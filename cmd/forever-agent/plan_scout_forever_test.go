@@ -799,13 +799,10 @@ func TestScoutForeverReadsEverySpotWhereItStands(t *testing.T) {
 	}
 	fake := newFakeForeverServe()
 	fake.unitsAt = func(x, _ float32) []serveclient.Unit {
-		var out []serveclient.Unit
-		if x < 50 {
-			out = append(out, unit("0x00000000000000000000000000000065", 25))
-		} else {
-			out = append(out, unit("0x00000000000000000000000000000066", 85))
-		}
-		return out
+		// The read is wider than 40 yd (it allows for a landing offset), so the far pack is also returned to the near
+		// spot (65 yd away) and must be cut back to the spot's own 40 yd.
+		_ = x
+		return []serveclient.Unit{unit("0x00000000000000000000000000000065", 25), unit("0x00000000000000000000000000000066", 85)}
 	}
 	useFakeForeverServe(t, fake)
 	code, _, errOut := runCLI("plan-scout", "scout_two", "--dir", dir, "--mmaps", mmaps,
@@ -817,6 +814,12 @@ func TestScoutForeverReadsEverySpotWhereItStands(t *testing.T) {
 	defer fake.mu.Unlock()
 	var near, far bool
 	for _, r := range fake.rays {
+		if r.From[0] < 50 && r.To[0] > 70 {
+			t.Fatalf("a spot read a pack more than 40 yd from it: %+v", r)
+		}
+		if r.From[0] > 50 && r.To[0] < 30 {
+			t.Fatalf("a spot read a pack more than 40 yd from it: %+v", r)
+		}
 		near = near || r.To[0] < 30
 		far = far || (r.From[0] > 70 && r.To[0] > 70)
 	}

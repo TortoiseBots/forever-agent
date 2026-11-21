@@ -359,7 +359,9 @@ func runScoutForeverLive(ctx context.Context, o *planScoutOptions, in planscout.
 				}
 				at = spot.Point
 			}
-			units, err := client.Units(ctx, serveclient.UnitsParams{Within: scoutForeverUnitsYd})
+			// The session may stand up to scoutLandYd from the spot (a landing within tolerance, or a spot read without
+			// moving), so the read is widened by that much and then cut back to the spot's own 40 yd.
+			units, err := client.Units(ctx, serveclient.UnitsParams{Within: scoutForeverUnitsYd + scoutLandYd})
 			if err != nil {
 				if r := ceiling(); r != "" {
 					return abort(r)
@@ -368,6 +370,9 @@ func runScoutForeverLive(ctx context.Context, o *planScoutOptions, in planscout.
 			}
 			wu := make([]world.Unit, 0, len(units))
 			for _, u := range units {
+				if foreverDist2D(u.X, u.Y, spot.Point.X, spot.Point.Y) > scoutForeverUnitsYd {
+					continue
+				}
 				wu = append(wu, foreverWorldUnit(u))
 			}
 			data.Units[spot.Step] = wu
