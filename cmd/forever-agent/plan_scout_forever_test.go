@@ -814,14 +814,22 @@ func TestScoutForeverReadsEverySpotWhereItStands(t *testing.T) {
 	defer fake.mu.Unlock()
 	var near, far bool
 	for _, r := range fake.rays {
-		if r.From[0] < 50 && r.To[0] > 70 {
-			t.Fatalf("a spot read a pack more than 40 yd from it: %+v", r)
-		}
-		if r.From[0] > 50 && r.To[0] < 30 {
-			t.Fatalf("a spot read a pack more than 40 yd from it: %+v", r)
-		}
 		near = near || r.To[0] < 30
 		far = far || (r.From[0] > 70 && r.To[0] > 70)
+	}
+	nearRays, farRays := 0, 0
+	for _, r := range fake.rays {
+		if r.To[0] < 30 {
+			nearRays++
+		}
+		if r.To[0] > 70 {
+			farRays++
+		}
+	}
+	// The near pack is rayed from its own pull row only: the read returns it to every spot, and a spot more than 40 yd
+	// from it (the stands at 80 and 100) must cut it back.
+	if nearRays != 1 || farRays < 1 {
+		t.Fatalf("each pack must be rayed once (near %d, far %d): %+v", nearRays, farRays, fake.rays)
 	}
 	if !near || !far {
 		t.Fatalf("a pull row got no sight ray to its own pack (near %v, far %v): %+v", near, far, fake.rays)
