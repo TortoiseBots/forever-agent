@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/pjerra/forever-agent/internal/forever/addonmsg"
+	"github.com/pjerra/forever-agent/internal/forever/bg"
 	"github.com/pjerra/forever-agent/internal/forever/chat"
 	"github.com/pjerra/forever-agent/internal/forever/combat"
 	"github.com/pjerra/forever-agent/internal/forever/command"
@@ -200,6 +201,10 @@ type Options struct {
 	// Round S7: forever dungeon-watch. DungeonWatch watches a run the server module leads: the same ports, PREPARE and
 	// ENTER as a run, then the module's status and events and no order of ours. A nil value runs none of it.
 	DungeonWatch *driver.Config
+	// Round BG-A1: forever bg-watch. BGWatch queues the character into a
+	// battleground, accepts, observes the match and records it. A nil value
+	// runs none of it.
+	BGWatch *bg.WatcherConfig
 	// RouteWalk runs `forever route-walk`: enter the plan's instance, walk every selected leg on the navmesh, and
 	// confirm every planned point with the server's own `.gps` position. A nil value runs none of it.
 	RouteWalk *RouteWalkOptions
@@ -312,6 +317,8 @@ type Report struct {
 	Dungeon *driver.Result
 	// Round S7: the watch's result, nil when the session ran something else.
 	Watch *driver.Result
+	// Round BG-A1: the bg-watch result, nil when the session ran something else.
+	BGWatch *bg.Result
 	// RouteWalk is the whole-plan walk's table, nil when the session ran something else.
 	RouteWalk *RouteWalkReport
 	// GMWalk is the GM walk's report, nil when the session ran something else.
@@ -351,6 +358,9 @@ type ObjectSummary struct {
 	ByType       map[string]int
 	// Resurrections counts units the model saw come back from the ghost state.
 	Resurrections int
+	// OnTaxi counts the other units whose UnitData flags carry UNIT_FLAG_ON_TAXI: a bot that travels by flight path
+	// is on a taxi, not teleported (W2).
+	OnTaxi int
 }
 
 // UnitRow is one line of the nearest-units table.
@@ -600,6 +610,16 @@ type session struct {
 	// Round R3: the vendor's answers since the last step cleared them (vendor.go, vendor_act.go).
 	vendor vendorWatch
 
+	// Round R4: the trainer's answers since the last step cleared them (trainer.go, trainer_act.go).
+	trainer trainerWatch
+
+	// Round R6: the flight master's answers since the last step cleared them (taxi.go, taxi_act.go).
+	taxi taxiWatch
+
+	// Round R6: the character's own UNIT_FLAG_ON_TAXI, recorded packet by packet (taxi.go), and the accepted flight
+	// whose landing has not been seen yet: the movement guard reads them.
+	taxiFlight taxiFlightState
+
 	// Round R5: the quest answers since the last step cleared them, and the character's own log (quest.go,
 	// quest_act.go). The log starts from the login create block on first use and an own create re-seeds it.
 	quest    questWatch
@@ -624,6 +644,9 @@ type session struct {
 	// Round W4: the last mount answer this session saw (mount.go): SMSG_MOUNT_RESULT's int32, kept for the cast
 	// loop's wait. Only the session goroutine touches it.
 	mount mountWatch
+	// Round BG-A1: the battleground watch's decoded state (world states,
+	// invite, match end, join refusal). Only the session goroutine touches it.
+	bg *bgState
 	// Round CORE-GAINS-3: the DB record cache (tables.Cache), made on first use. One entry per (table, id) so
 	// the agent never asks twice for the same record.
 	db *tables.Cache
@@ -1270,6 +1293,14 @@ func (s *session) enter(ctx context.Context) error {
 		}
 		return s.logout(ctx)
 	}
+	if s.opts.BGWatch != nil {
+		res, err := s.bgWatch(ctx, s.opts.BGWatch)
+		s.report.BGWatch = res
+		if err != nil {
+			return err
+		}
+		return s.logout(ctx)
+	}
 	if err := s.stay(ctx); err != nil {
 		return err
 	}
@@ -1664,6 +1695,7 @@ func (s *session) objectSummary() ObjectSummary {
 		Unparsed:      make(map[string]int, len(c.Unparsed)),
 		ByType:        make(map[string]int),
 		Resurrections: c.Resurrections,
+		OnTaxi:        s.onTaxiUnits(),
 	}
 	for kind, n := range c.PartialKinds {
 		summary.PartialKinds[kind] = n
@@ -1692,6 +1724,9 @@ func (s *session) summarise(x, y, z float32) {
 		s.opts.logf("  %-16s %d", name, summary.ByType[name])
 	}
 	s.opts.logf("world: %d created, %d updated, %d destroyed, %d out of range", summary.Created, summary.Updated, summary.Destroyed, summary.OutOfRange)
+	if summary.OnTaxi > 0 {
+		s.opts.logf("world: %d other unit(s) on a taxi flight", summary.OnTaxi)
+	}
 	if c.Partial > 0 {
 		s.opts.logf("world: %d object(s) partial: a block naming them was not decoded to its declared end", c.Partial)
 		kinds := make([]string, 0, len(c.PartialKinds))
@@ -2033,6 +2068,7 @@ func (s *session) handle(ctx context.Context, ev event) error {
 		s.applyUpdate(u)
 		now := s.transport().Now()
 		s.world.Apply(u, now)
+		s.noteSelfTaxi()
 		s.combatDeaths(now)
 		s.observeSelfIfTracking()
 	case wire.SMSGOnMonsterMove:
@@ -2090,6 +2126,13 @@ func (s *session) handle(ctx context.Context, ev event) error {
 		if t.MoverGUID == s.self {
 			s.selfTeleports++
 			s.statedSelfPosition(t.X, t.Y, t.Z, s.transport().Now())
+			if s.taxiFlight.pending {
+				// The server moved the character itself: whatever the flight was, it is over (the flight's own
+				// landing clears ON_TAXI and then teleports; a lost landing update would otherwise block movement
+				// for the rest of the session).
+				s.taxiFlight.pending = false
+				s.opts.logf("world: a teleport of the character ends the flight whose landing was not seen")
+			}
 			// The graveyard teleport carries TransportGUID as an *engaged* empty GUID: RepopAtGraveyard passes
 			// ObjectGuid::Empty into the Optional (Player.cpp:5254-5259), so the bit is set while the GUID is
 			// empty. An empty transport is no transport (the capture's release teleport is exactly this shape).
@@ -2184,6 +2227,17 @@ func (s *session) handle(ctx context.Context, ev event) error {
 	case wire.SMSGTransferPending, wire.SMSGSuspendToken, wire.SMSGResumeToken, wire.SMSGNewWorld,
 		wire.SMSGTransferAborted, wire.SMSGUpdateLastInstance, wire.SMSGWorldServerInfo, wire.SMSGInstanceInfo:
 		return s.handleTransfer(ctx, p)
+	// Round BG-A1's handlers live in bg_session.go; this is their one registration line.
+	case wire.SMSGBattlefieldStatusNeedConfirmation, wire.SMSGBattlefieldStatusActive,
+		wire.SMSGBattlefieldStatusQueued, wire.SMSGBattlefieldStatusNone,
+		wire.SMSGBattlefieldStatusFailed, wire.SMSGBattlefieldList,
+		wire.SMSGBattlegroundPlayerPositions, wire.SMSGUpdateCapturePoint,
+		wire.SMSGCapturePointRemoved, wire.SMSGBattlegroundPlayerJoined,
+		wire.SMSGBattlegroundPlayerLeft, wire.SMSGPVPMatchStatistics,
+		wire.SMSGPVPMatchSetState, wire.SMSGPVPMatchComplete,
+		wire.SMSGPVPMatchInitialize, wire.SMSGAreaSpiritHealerTime,
+		wire.SMSGInitWorldStates, wire.SMSGUpdateWorldState:
+		return s.handleBG(p)
 	default:
 		if isLootPacket(p.Core) {
 			return s.handleLoot(p)
@@ -2196,6 +2250,12 @@ func (s *session) handle(ctx context.Context, ev event) error {
 		}
 		if isQuestPacket(p.Core) {
 			return s.handleQuest(p)
+		}
+		if isTrainerPacket(p.Core) {
+			return s.handleTrainer(p)
+		}
+		if isTaxiPacket(p.Core) {
+			return s.handleTaxi(p)
 		}
 		s.handleCombat(p)
 	}
@@ -2710,6 +2770,7 @@ func (s *session) applyUpdate(u *objects.Update) {
 					Sender:     s.transport(),
 					ClientTime: func(time.Time) uint32 { return clientTimeMs() },
 					Logf:       s.opts.logf,
+					Refuse:     s.taxiMovementBlocked,
 					X:          b.Movement.X,
 					Y:          b.Movement.Y,
 					Z:          b.Movement.Z,

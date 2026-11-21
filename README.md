@@ -23,6 +23,8 @@ to "the server treats the player as fully in the world"; movement, objects and g
 | Item actions (round R2) | **Works** (`forever act` steps equip, store, swap, split, destroy, use, open an item and `inv`; the inventory follows every action without a relog: gains come from the push result, backpack moves from the player's own InvSlots update, moves the server has not confirmed shown as the client's guess and then unknown, refusals from `SMSG_INVENTORY_CHANGE_FAILURE` with the result's name and tail; `equip` names its destination and `use` its spell, and `--capture-dir` writes every packet the run's handlers see, see [docs/forever/WORLD-R2-NOTES.md](docs/forever/WORLD-R2-NOTES.md)) |
 | Vendor (round R3) | **Works against the fake world; a live run is the next step** (`forever act` steps `vendor`, `buy entry= n=`, `sell entry= n=`, `sell-junk`, `buyback slot=`, `repair`; the vendor opens the Classic way — its gossip option, or `CMSG_LIST_INVENTORY` twice for a vendor without one — the list's rows are printed one per line, a purchase names the row's `Muid` (slot +1) and the character's own GUID as the container, a sale that worked is silent and is read back as the item moving into a buyback slot, and money changes print as `est.`; see [docs/forever/WORLD-R3-R5-NOTES.md](docs/forever/WORLD-R3-R5-NOTES.md)) |
 | Quests (round R5) | **Works against the fake world; a live run is the next step** (`forever act` steps `quest-status`, `quests`, `quest-accept id=`, `quest-progress [id=]`, `quest-complete id=`, `quest-reward id= choice=entry`, `quest-abandon id=`; the giver's status is the core's uint64 mask, an accept records the quest in the first free log slot (the server answers only the gossip close), a turn-in reads the request-items screen and asks for the reward when it says the quest is ready, the reward screen's choices are named, the credits land in the log's progress, and the log is re-read from the create block on a relog or map change; see [docs/forever/WORLD-R3-R5-NOTES.md](docs/forever/WORLD-R3-R5-NOTES.md)) |
+| Trainer (round R4) | **Works against the fake world; a live run is the next step** (`forever act` steps `trainer` and `learn spell=`; a trainer opens through its "Train me." gossip option, or with `CMSG_TRAINER_LIST` when it has no gossip menu; the list's 33-byte Classic rows are printed one per line (spell, price, required level, skill and abilities), a purchase names the list's `TrainerID` and the spell, and it is confirmed only by an `SMSG_LEARNED_SPELLS` that names the spell — a refusal prints the core's reason — and the learned spell joins the session's spellbook; see [docs/forever/WORLD-R4-R6-NOTES.md](docs/forever/WORLD-R4-R6-NOTES.md)) |
+| Flight paths (round R6) | **Works against the fake world; a live run is the next step** (`forever act` steps `taxi-nodes`, `taxi-status` and `fly node=`; the window opens through the flight master's taxi gossip option, or with `CMSG_TAXI_QUERY_AVAILABLE_NODES` for one without a gossip menu, and prints the current node and both masks' node ids; a flight sends one `CMSG_ACTIVATE_TAXI` and nothing while the character's own `UNIT_FLAG_ON_TAXI` is set, its clearing is the landing (15 minute cap), and the world summary counts other units on a taxi flight, so a bot that flies is not mistaken for a teleport; see [docs/forever/WORLD-R4-R6-NOTES.md](docs/forever/WORLD-R4-R6-NOTES.md)) |
 | Loot and game objects (round LOOT-1) | **Works against the fake world; a live run is the next step** (`forever-agent forever loot-check` and `forever object-use`: open a corpse's or chest's window, read the items, money, slots and roll-required flags, vote on a group roll (need, greed or pass; need only when asked), take money and items, release the window; use a door, lever, chest or quest object and read its open/closed state from the object updates; see [docs/forever/LOOT-R1-NOTES.md](docs/forever/LOOT-R1-NOTES.md)) |
 | ForeverCore world export (round L3) | **Works offline** (`tools/dungeongen/export-forever.sh` writes the TSVs `worldspawn.Load` reads from a ForeverCore 25fc7ca world database — creatures, formations, waypoint paths, game objects, entrances — and `worldspawn.LoadForeverDB` reads them: levels in the order the core applies them (classic spawn row, classic entry row, content tuning; 60 when unknown), normal difficulty only, and the core groupAI bits mapped to the reader's flags (the leader's own formation row counts); see [docs/forever/L3-NOTES.md](docs/forever/L3-NOTES.md)) |
 | Plan scout on Forever (round K4) | **Offline draft works; the live pass is wired, not yet run** (`forever-agent plan-scout --forever --spawns DIR --mmaps DIR [--parent MAP=PARENT]` drafts from `worldspawn.LoadForeverDB` on the v16 planner and its output passes `plan-check --forever`; `--live --slot DIR` drives a running `forever serve` with `.gm on`, `.instance unbind all`, a `.go xyz` and a `units {within:40}` read per stop — levels the core has no row for take the live unit's — a `path_to` per hop and `walk_path` of the risky hops in the walk budget; allow-list checked before every line; see [docs/forever/CLI-K2-K6-NOTES.md](docs/forever/CLI-K2-K6-NOTES.md)) |
@@ -117,14 +119,20 @@ session (the ring is read under its own lock, not through the call queue). `epoc
 above the log's seq (the daemon restarted and the seq began again at 1) answers `reset: true` and reads from the
 start. `events` is unchanged.
 
-`act` (`steps`, a list of `--step 'verb k=v'` lines, and `timeout_ms` up to 600,000) parses every step before it
+`act` (`steps`, a list of `--step 'verb k=v'` lines, and `timeout_ms`) parses every step before it
 runs one, runs them in order on the session goroutine and answers `{lines, ok}` with the lines `forever act`
 prints (`step 1 wait ok ...`, a menu's option lines included; only the run's own lines, at most 500, never another
-handler's chat); a `timeout_ms` of 0 is the default 60 s budget, never no deadline; a `gm` step goes through the same
+handler's chat); a `timeout_ms` of 0 is the default 60 s budget, never no deadline, and a script with a `fly` step
+gets that flight's own budget instead (15 minutes and its waits) because a budget cannot cut a flight mid-air: a
+`timeout_ms` may be up to that figure and may not be below what the script's flights need (refused before anything
+is sent); a `gm` step goes through the same
 `--allow-gm-units` / `trial_units` boundary as the raw `gm` method; a step that fails ends the run with `ok: false`
 and its own `fail` line, and a script with an unparseable step is refused before anything is sent. Its verbs are
 `wait`, `gm line=`, `goto`, `npc`, `open`, `select`, `close`, `mount spell=`, `dismount` and
 `follow lead= dur= [near= far= lost_s= tick_ms=]` (a script's follow needs `dur=`; both follow forms need `--navmesh`).
+The feature rounds add `inv`, `equip`, `store`, `swap`, `split`, `destroy`, `use`, `vendor`, `buy`, `sell`,
+`sell-junk`, `buyback`, `repair`, `quest-status`, `quests`, `quest-accept`, `quest-progress`, `quest-complete`,
+`quest-reward`, `quest-abandon`, `trainer`, `learn`, `taxi-nodes`, `taxi-status` and `fly`, one line each.
 
 `mount {"spell": N}` casts the riding spell through the ordinary cast path and is mounted when the character's own
 `UNIT_FIELD_MOUNTDISPLAYID` goes non-zero; a non-zero `SMSG_MOUNT_RESULT` is the server's refusal and is named with
@@ -206,23 +214,25 @@ result in the error's `data` (the lines that went out, the bots, `card` and `fin
 sees an order in `sent` knows it went out and never retries it blindly. An order while a run is running or paused
 is refused `run-active` unless `pause_run` is true (the module pauses the run itself).
 The module's own order path is `cmd`: `move <x> <y> <z> [direct]`, `pullback <tgt>`, `focus <tgt>`, `rest`,
-`revive party` (package P3) and `loot <tgt> [bot] [itemId]`, `open|use <tgt> [bot]`, `gossip <tgt> [bot] [option]`,
-`state [bot]`, `lootmethod <method> [threshold]` (package P6) go out as `.tb cmd ...`, and their answers are typed
+`revive party` (package P3), `loot <tgt> [bot] [itemId]`, `open|use <tgt> [bot]`, `gossip <tgt> [bot] [option]`,
+`state [bot]`, `lootmethod <method> [threshold]` (package P6) and `place`, `rally`, `fallback`, `resume`
+(package PL, the placement package) go out as `.tb cmd ...`, and their answers are typed
 into the same result shape as the `.tb order party` verbs: `sent` is the exact wire line (a `0x` guid shows as the
 bare digits the module saw), and `bots` names the bots the answer accounts for (`accepted` is reported as `queued`,
 a whole-party answer is expanded from the card the guard read, and a P6 task's `target`, `busy` and `entry` keys are
 carried; a whole-order key such as `lootmethod`'s `method` and `threshold` is the answer's `fields`). The module's
 `.tb cmd` takes no lead: it acts on the caller's own binding, so the call is scoped to the named lead first (the run
 guard reads that lead's card) and a P3 answer whose `lead=` is not that lead is refused `lead-mismatch`, with none
-of its bots reported (a card with no lead is served by the module's first bound bot, which is accepted only when it is one of the card's members). A bot word of a cmd verb (`state`'s, `loot`'s, `open`'s, `use`'s, `gossip`'s, `revive`'s)
+of its bots reported (the placement verbs act on every bot bound to the character, so their run guard reads every
+card and a placement answer whose `lead=` is none of the character's cards is refused `lead-mismatch` too) (a card with no lead is served by the module's first bound bot, which is accepted only when it is one of the card's members). A placement answer (`place`, `rally`, `fallback`, `resume`) is the `cmd` head in snake_case with one row per bot instead: `place` on the answer as well as `sent`/`bots`, absent numbers omitted, end counts reconciled (`placed + refused == rows`, or `released + refused == rows` for `place follow`/`resume`; a `to=` row counts as placed). A refused row's reason is the row's `code`; a refused row moved nothing, so a bound bot the module names by its guid (`code=no-character`) never makes the call `not-owned`. A bot word of a cmd verb (`state`'s, `loot`'s, `open`'s, `use`'s, `gossip`'s, `revive`'s, `place`'s who words)
 must be one of the character's own bots, or the call is refused `not-owned` before any line is sent; a `state`
 answer that names a bot the character does not command is refused, and none of it is returned. An answer is bound to the verb
 sent (another verb, no record for an order verb, `status=refused` or an unknown status is an error). A cmd answer
-carries no per-bot sequence, so `wait_ms` cannot confirm one (`final` stays `{}`); `.tb state`'s `ord=` shows the
+carries no per-bot sequence, so `wait_ms` cannot confirm one (`final` stays `{}`) — except a placement answer, whose rows carry the queued `seq=` the wait polls for; `.tb state`'s `ord=` shows the
 module's own sequence after the fact. A verb of a module package that is not installed answers `not-available`
 after one probe per session: P3 is present when `.tb cmd` with no verb answers `error code=missing-verb cmd=cmd`
 and absent on `unknown-verb`; P6 is present when `.tb cmd state <bot>` (one of the character's own bots, so a raid-sized party's answer stays one record) answers a report and absent on `unsupported` (what
-a P3-only module answers), and absent without a probe once P3 is known absent. Only those definite answers are remembered, until the world link is re-entered; a
+a P3-only module answers), and absent without a probe once P3 is known absent; PL is present when `.tb cmd place` without its shape answers `error code=missing-argument cmd=cmd` and absent on the order grammar's refusal (`invalid`, `unknown-verb`, `unsupported`; a module without PL refuses the word there). Only those definite answers are remembered, until the world link is re-entered; a
 timeout (the probe keeps its own 3 s budget, so a silent module never costs the caller's whole deadline), a deadline, `not-bound`, `not-in-world`, any other code or an unexpected reply is not remembered and
 answers `not-available: <verb>: the module's answer to the <package> probe is not known (...)`, and the next call
 probes again. `view` is the port's cut verb:
@@ -877,6 +887,7 @@ It reads the slot's token file itself and prints only the call's `result`. See
 - Walk the navmesh and draw the run as a map: [navigation](docs/okf/navigation/index.md).
 - Fight with data: rotations, tactics, the brain: [combat](docs/okf/combat/index.md).
 - Watch it live, record and score it: [observability](docs/okf/observability/index.md).
+- Watch a battleground (WSG/AB queue, passive observer, score/flag/node record, report card): `forever-agent forever bg-watch --map wsg|ab [--dry]` (see [BG-A1 notes](docs/forever/BG-A1-NOTES.md)).
 
 ## Documentation
 
