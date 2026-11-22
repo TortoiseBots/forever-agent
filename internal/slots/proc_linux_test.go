@@ -11,13 +11,13 @@ import (
 	"testing"
 )
 
-// startReady starts bin (a copy of cat) and returns only after it has exec'd and is running: it writes one byte to the
-// child's stdin and reads it back from its stdout, which a cat that is still the forked test binary cannot answer. No
+// startReady starts bin (a copy of sh) and returns only after it has exec'd and is running: it reads the line
+// the exec'd shell prints first (sh, not cat: a multi-call coreutils cat refuses to run under another name). No
 // timing is involved: right after Start /proc/<pid>/exe can still name the test binary, and this handshake is what makes
 // the first AgentPID call a check of the dir's binary and not of the scheduler.
 func startReady(t *testing.T, bin string) (*exec.Cmd, io.WriteCloser) {
 	t.Helper()
-	cmd := exec.Command(bin)
+	cmd := exec.Command(bin, "-c", "echo x; read l")
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -29,10 +29,6 @@ func startReady(t *testing.T, bin string) (*exec.Cmd, io.WriteCloser) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := in.Write([]byte("x")); err != nil {
-		cmd.Process.Kill()
-		t.Fatal(err)
-	}
 	if _, err := io.ReadFull(out, make([]byte, 1)); err != nil {
 		cmd.Process.Kill()
 		t.Fatalf("child never answered after its exec: %v", err)
@@ -41,7 +37,7 @@ func startReady(t *testing.T, bin string) (*exec.Cmd, io.WriteCloser) {
 }
 
 // 11. AgentPID trusts only the dir's own binary: the test binary is refused,
-// a copied cat started as <dir>/forever-agent is alive, then dead after kill.
+// a copied sh started as <dir>/forever-agent is alive, then dead after kill.
 func TestAgentPIDNeedsTheDirsBinary(t *testing.T) {
 	p := LinuxProbe{}
 	dir := t.TempDir()
@@ -51,9 +47,9 @@ func TestAgentPIDNeedsTheDirsBinary(t *testing.T) {
 	if _, alive := p.AgentPID(dir); alive {
 		t.Fatal("test binary reported alive as the dir's agent")
 	}
-	raw, err := os.ReadFile("/bin/cat")
+	raw, err := os.ReadFile("/bin/sh")
 	if err != nil {
-		t.Skip("no /bin/cat")
+		t.Skip("no /bin/sh")
 	}
 	bin := filepath.Join(dir, "forever-agent")
 	if err := os.WriteFile(bin, raw, 0o755); err != nil {
@@ -84,7 +80,7 @@ func TestAgentPIDNeedsTheDirsBinary(t *testing.T) {
 	}
 	writeStart(st)
 	if pid, alive := p.AgentPID(dir); !alive || pid != cmd.Process.Pid {
-		t.Fatalf("copied cat: pid=%d alive=%v, want alive", pid, alive)
+		t.Fatalf("copied sh: pid=%d alive=%v, want alive", pid, alive)
 	}
 	if err := cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
