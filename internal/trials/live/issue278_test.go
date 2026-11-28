@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -140,9 +141,12 @@ func TestSetupEndsALeftoverSessionBeforeLoggingInAgain(t *testing.T) {
 		Client: s.runner.client, Ledger: NewLedger(""),
 		Marks: NewMarks(t.TempDir() + "/marks.jsonl")}
 	rep.Guard = NewGuard(s.runner.client, GuardOptions{PlayerGUID: "0x0000000000000001"})
+	sessions := filepath.Join(t.TempDir(), "bench-sessions.json")
+	seedBenchSession(t, sessions, BenchSession{Server: "test2", Account: "slot-acct", Character: "Bheal"})
 	setup := &LiveSetup{Player: "Acmd", Pool: map[string][]string{"priest": {"Bheal"}},
 		Timeout: 2 * time.Second, TBRunner: s.runner,
-		Server: "test2", GrantPath: filepath.Join(t.TempDir(), "grants.json")}
+		Server: "test2", GrantPath: filepath.Join(t.TempDir(), "grants.json"),
+		Account: "slot-acct", SessionPath: sessions}
 	doc, err := setup.Run(context.Background(), rep)
 	if err != nil {
 		t.Fatalf("setup: %v", err)
@@ -214,10 +218,13 @@ func TestExtraHireEndsALeftoverSessionBeforeLoggingInAgain(t *testing.T) {
 		}
 		return nil
 	}
+	sessions := filepath.Join(t.TempDir(), "bench-sessions.json")
+	seedBenchSession(t, sessions, BenchSession{Server: "test2", Account: "slot-acct", Character: "Bx"})
 	prov := &Provisioner{Client: s.runner.client, TB: tbcmd.NewClient(s.runner), Server: "test2",
 		Ledger: NewLedger(""), Player: "Acmd", Pool: map[string][]string{"priest": {"Bx"}},
 		Timeout: 2 * time.Second, LogoutWait: 100 * time.Millisecond, LogoutPoll: 5 * time.Millisecond,
-		GrantPath: filepath.Join(t.TempDir(), "grants.json")}
+		GrantPath: filepath.Join(t.TempDir(), "grants.json"),
+		Account:   "slot-acct", SessionPath: sessions}
 	rep := &Repeat{Client: s.runner.client, Ledger: NewLedger(""), TrialID: "t"}
 	prov.OnExtra = func(name string) { rep.noteHire(name, "") }
 	prov.OnHireGUID = func(name, guid string) { rep.noteHire(name, guid) }
@@ -365,4 +372,231 @@ func (a *abortingSetup) Run(ctx context.Context, rep *Repeat) (map[string]any, e
 	rep.noteHire("Bheal", gHire)
 	rep.BotName, rep.Guids.Bot = "Bheal", gHire
 	return nil, errors.New("timed out after 20s: the call was aborted and the connection is closed")
+}
+
+// seedBenchSession writes one bench-started session record (see sessions.go):
+// the proof a leftover session under a pool name is the bench's own.
+func seedBenchSession(t *testing.T, path string, rec BenchSession) {
+	t.Helper()
+	sf := &sessionFile{path: path}
+	if err := sf.add(rec); err != nil {
+		t.Fatalf("seed a session record: %v", err)
+	}
+}
+
+// An online pool bot with no bench record is not the bench's to end: the
+// `already logged in` answer names no owner, so it may be a human's login, a
+// hire of another runner, or another account's character with the same name.
+// The setup sends no logout and SKIPS the trial with the reason.
+func TestSetupSkipsAnOnlineSessionItDidNotStart(t *testing.T) {
+	s, _ := newSetupFake(t)
+	trial := healLatencyTrial(t)
+	var mu sync.Mutex
+	var sent []string
+	s.tbFn = func(line string) []string {
+		mu.Lock()
+		sent = append(sent, line)
+		mu.Unlock()
+		if strings.HasPrefix(line, ".tb login") {
+			return []string{"TortoiseBots: Bheal not logged in: that bot is already logged in or loading."}
+		}
+		return nil
+	}
+	scriptPriestSetup(s)
+
+	rep := &Repeat{Trial: trial, TrialID: "priest-holy-heal-latency",
+		Client: s.runner.client, Ledger: NewLedger(""),
+		Marks: NewMarks(t.TempDir() + "/marks.jsonl")}
+	rep.Guard = NewGuard(s.runner.client, GuardOptions{PlayerGUID: "0x0000000000000001"})
+	setup := &LiveSetup{Player: "Acmd", Pool: map[string][]string{"priest": {"Bheal"}},
+		Timeout: 2 * time.Second, TBRunner: s.runner,
+		Server: "test2", GrantPath: filepath.Join(t.TempDir(), "grants.json")}
+	_, err := setup.Run(context.Background(), rep)
+	needs, skipped := IsSkipped(err)
+	if !skipped || needs != "bot_present" {
+		t.Fatalf("an online session the bench did not start must SKIP needs=bot_present, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "did not start") {
+		t.Fatalf("the skip must say why the session was left alone: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, line := range sent {
+		if strings.HasPrefix(line, ".tb logout") {
+			t.Fatalf("a session the bench did not start must never be logged out: %v", sent)
+		}
+	}
+	if got := acquiredHires(rep); len(got) != 0 {
+		t.Fatalf("no hire was acquired, so the teardown list must stay empty: %+v", got)
+	}
+}
+
+// A record of the same pool name on another account (or another server) is a
+// different session: the record must match server AND account AND character.
+func TestLeftoverSessionNeedsTheSameAccountAndCharacter(t *testing.T) {
+	s, _ := newSetupFake(t)
+	s.tbFn = func(line string) []string {
+		if strings.HasPrefix(line, ".tb login") {
+			return []string{"TortoiseBots: Bheal not logged in: that bot is already logged in or loading."}
+		}
+		return nil
+	}
+	sessions := filepath.Join(t.TempDir(), "bench-sessions.json")
+	seedBenchSession(t, sessions, BenchSession{Server: "test2", Account: "another-acct", Character: "Bheal"})
+	seedBenchSession(t, sessions, BenchSession{Server: "other-server", Account: "slot-acct", Character: "Bheal"})
+	prov := &Provisioner{Client: s.runner.client, TB: tbcmd.NewClient(s.runner), Server: "test2",
+		Ledger: NewLedger(""), Player: "Acmd", Pool: map[string][]string{"priest": {"Bheal"}},
+		Timeout: 2 * time.Second, LogoutWait: 20 * time.Millisecond, LogoutPoll: 5 * time.Millisecond,
+		GrantPath: filepath.Join(t.TempDir(), "grants.json"),
+		Account:   "slot-acct", SessionPath: sessions}
+	trial := map[string]any{"bot": map[string]any{"class": "priest", "role": "healer", "level": float64(40)}}
+	_, rows, err := prov.Provision(context.Background(), trial, map[string]any{"player": "0x0000000000000001"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) == 0 || rowOK(rows[0]) || !strings.Contains(rowEvidence(rows[0]), "SKIPPED needs=bot_present") {
+		t.Fatalf("a record of another account or server must not end the session: %v", rows)
+	}
+}
+
+// A give the module applied whose answer cannot name the copies it created is
+// an unrecorded grant: no grant names the copy's GUID, so no later clear can
+// prove it removed. The setup stops with that reason (a fatal error), never as
+// a SKIPPED row that lets the next trial give into the same bags again.
+func TestSetupStopsOnAGiveItsAnswerCannotName(t *testing.T) {
+	s, _ := newSetupFake(t)
+	trial := healLatencyTrial(t)
+	// The module answers the human line only: no `additem ... created=` record.
+	s.tbFn = answerNoCreated
+	scriptPriestSetup(s)
+	// status/units: the player and the hire at their levels, so provisioning
+	// reaches the gear give.
+	s.fake.status = map[string]any{"state": "in_world", "guid": "0x0000000000000001",
+		"character": "Acmd", "level": 40, "health": 2000, "max_health": 2000,
+		"power": 100, "max_power": 100, "mono_ms": 1000, "target": "", "x": 0, "y": 0, "z": 0}
+	s.fake.units = []map[string]any{
+		{"guid": "0x0000000000000002", "name": "Bheal", "level": 40, "health": 1500, "max_health": 1500,
+			"power": 2000, "max_power": 2000, "in_combat": false, "auras": []any{}, "casting": nil, "target": ""},
+	}
+	s.fake.script["unit"] = []any{map[string]any{"guid": "0x0000000000000001", "name": "Acmd",
+		"health": 2000, "max_health": 2000, "power": 100, "max_power": 100,
+		"auras": []any{map[string]any{"spell_id": 71}}, "casting": nil, "target": ""}}
+	s.scriptParty("Acmd", "Bheal")
+	rep := &Repeat{Trial: trial, TrialID: "priest-holy-heal-latency",
+		Client: s.runner.client, Ledger: NewLedger(""),
+		Marks: NewMarks(t.TempDir() + "/marks.jsonl")}
+	rep.Guard = NewGuard(s.runner.client, GuardOptions{PlayerGUID: "0x0000000000000001"})
+	setup := &LiveSetup{Player: "Acmd", Pool: map[string][]string{"priest": {"Bheal"}},
+		Timeout: 2 * time.Second, TBRunner: s.runner,
+		Server: "test2", GrantPath: filepath.Join(t.TempDir(), "grants.json")}
+	_, err := setup.Run(context.Background(), rep)
+	if err == nil {
+		t.Fatal("a give whose answer names no copy must stop the setup")
+	}
+	if needs, skipped := IsSkipped(err); skipped {
+		t.Fatalf("an unrecorded grant is no SKIP (needs=%s): %v", needs, err)
+	}
+	if !strings.Contains(err.Error(), "cannot be recorded") {
+		t.Fatalf("the stop must say the grant could not be recorded: %v", err)
+	}
+	if got := readGrants(t, setup.GrantPath); len(got) != 0 {
+		t.Fatalf("no grant may be recorded: %+v", got)
+	}
+}
+
+// hireThenAbortSetup provisions a hire in its first repeat and aborts the
+// second in player setup, before provisioning: the earlier repeat's hire is
+// still online when the trial ends.
+type hireThenAbortSetup struct{ runs int }
+
+func (h *hireThenAbortSetup) Run(ctx context.Context, rep *Repeat) (map[string]any, error) {
+	h.runs++
+	if h.runs > 1 {
+		return nil, errors.New("levelup: the call was aborted and the connection is closed")
+	}
+	rep.noteHire("Bheal", gHire)
+	return map[string]any{
+		"ok": true, "bot_name": "Bheal", "extra_names": []any{},
+		"guids": map[string]any{"player": "0x0000000000000001", "bot": gHire,
+			"pet": nil, "mobs": []any{}, "marked": nil},
+		"checks": []any{map[string]any{"id": "bot_present", "ok": true, "value": "Bheal", "evidence": "test"}},
+		"config": map[string]any{"critical": 20, "low": 50, "medium": 70, "ok": false, "source": "default"},
+	}, nil
+}
+
+// A hire outlives its repeat. When repeat 1 acquired the hire and repeat 2
+// aborts in player setup before provisioning anything, the last repeat's own
+// release list is empty; the trial teardown must still log out repeat 1's
+// hire, so it reads the trial-scoped list.
+func TestTrialTeardownReleasesHiresOfEveryRepeat(t *testing.T) {
+	s, _ := newSetupFake(t)
+	for range 60 {
+		s.scriptParty("Atank")
+	}
+	s.scriptTB(".tb role clear", "role-begin #T",
+		"role bot=Acmd role= seq=8 status=queued #T",
+		"role-end role= target=Acmd count=1 records=1 queued=1 #T")
+	var mu sync.Mutex
+	var sent []string
+	s.tbFn = func(line string) []string {
+		mu.Lock()
+		sent = append(sent, line)
+		mu.Unlock()
+		if strings.HasPrefix(line, ".tb logout") {
+			return []string{"TortoiseBots: The character is logging out."}
+		}
+		return nil
+	}
+	r := teardownRunner(s)
+	r.Out = t.TempDir()
+	r.Setup = &hireThenAbortSetup{}
+	trial := map[string]any{"id": "two-reps", "min_valid_s": float64(0)}
+	if err := r.runRepeat(context.Background(), trial, "two-reps", "two-reps", 1); err != nil {
+		t.Fatalf("repeat 1: %v", err)
+	}
+	if err := r.runRepeat(context.Background(), trial, "two-reps", "two-reps", 2); err == nil {
+		t.Fatal("the aborted second repeat must fail")
+	}
+	if rep := r.lastRep; rep == nil || len(rep.Hires) != 0 {
+		t.Fatalf("the last repeat provisioned nothing, its own list must be empty: %+v", rep)
+	}
+	problems := r.trialTeardown(context.Background(), r.lastRep, "two-reps")
+	mu.Lock()
+	defer mu.Unlock()
+	loggedOut := false
+	for _, line := range sent {
+		if strings.HasPrefix(line, ".tb logout Bheal") {
+			loggedOut = true
+		}
+	}
+	if !loggedOut {
+		t.Fatalf("the first repeat's hire must be released by the trial teardown: %v", sent)
+	}
+	for _, p := range problems {
+		if strings.Contains(p, "Bheal") {
+			t.Fatalf("the first repeat's hire must be released without a problem: %v", problems)
+		}
+	}
+}
+
+// answerNoCreated answers a give and its instance preflight the way a module
+// that cannot name the copies it created does: itemscan names one instance per
+// asked id, additem answers the human line only (no `created=` record).
+func answerNoCreated(line string) []string {
+	f := strings.Fields(line)
+	switch {
+	case len(f) >= 4 && f[1] == "itemscan":
+		ids := f[3:]
+		out := []string{"itemscan-begin #T"}
+		for i, id := range ids {
+			out = append(out, fmt.Sprintf("itemscan bot=%s item=%s exists=yes class=0:0 canequip=no instances=%032x:255:35:1 #T",
+				f[2], id, uint64(0x5000000000000000)+uint64(i)+1))
+		}
+		out = append(out, fmt.Sprintf("itemscan-end bot=%s count=%d records=%d exist=%d canequip=0 #T",
+			f[2], len(ids), len(ids), len(ids)))
+		return out
+	case len(f) >= 4 && f[1] == "additem":
+		return []string{"TortoiseBots: " + f[2] + " now carries the item."}
+	}
+	return nil
 }

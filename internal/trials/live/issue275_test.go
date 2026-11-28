@@ -444,23 +444,44 @@ type gearFakeWorld struct {
 	backpack    map[int32]bool
 	equipped    map[int]int32
 	unconfirmed map[int32]bool
-	learned     []int
-	added       []int32
-	equipCalls  []int32
-	dropAddItem bool
-	unconfirmEq bool
-	equipErr    string
+	// eqUnconfirmed marks equipment slots whose row is the client's guess
+	// (an own move the server has not confirmed); pending lists the slots an
+	// unconfirmed move touched.
+	eqUnconfirmed map[int]bool
+	pending       []int
+	// slotGUID overrides the instance GUID the snapshot names for a slot (an
+	// older copy of the same entry, an earlier slot view).
+	slotGUID map[int]string
+	// nextInstance numbers the item instance GUIDs the fake hands out.
+	nextInstance int
+	learned      []int
+	added        []int32
+	equipCalls   []int32
+	dropAddItem  bool
+	unconfirmEq  bool
+	equipErr     string
+}
+
+// instanceGUID is one item instance's GUID in the fake: distinct per slot, so a
+// snapshot row can only prove the instance an equip answer named.
+func (gw *gearFakeWorld) instanceGUID(slot int) string {
+	if slot < 0 {
+		slot = 0
+	}
+	return fmt.Sprintf("0x%016x", uint64(0x5000000000000000)+uint64(slot)+1)
 }
 
 func newGearFakeWorld(t *testing.T) *gearFakeWorld {
 	t.Helper()
 	f := newFakeServe(t)
 	gw := &gearFakeWorld{
-		f:           f,
-		known:       true,
-		backpack:    map[int32]bool{},
-		equipped:    map[int]int32{},
-		unconfirmed: map[int32]bool{},
+		f:             f,
+		known:         true,
+		backpack:      map[int32]bool{},
+		equipped:      map[int]int32{},
+		unconfirmed:   map[int32]bool{},
+		eqUnconfirmed: map[int]bool{},
+		slotGUID:      map[int]string{},
 	}
 	target := ""
 	f.statusFn = func() map[string]any {
@@ -508,8 +529,8 @@ func newGearFakeWorld(t *testing.T) *gearFakeWorld {
 			}
 			for eqSlot, entry := range gw.equipped {
 				items = append(items, map[string]any{
-					"guid": "0x4000000000000002", "container": 255, "slot": eqSlot,
-					"entry": entry, "count": 1, "placed": true, "unconfirmed": gw.unconfirmed[entry],
+					"guid": gw.instanceGUID(eqSlot), "container": 255, "slot": eqSlot,
+					"entry": entry, "count": 1, "placed": true, "unconfirmed": gw.eqUnconfirmed[eqSlot],
 				})
 			}
 			for entry := range gw.unconfirmed {
@@ -539,17 +560,30 @@ func newGearFakeWorld(t *testing.T) *gearFakeWorld {
 			gw.mu.Lock()
 			rows := []map[string]any{}
 			for eqSlot, entry := range gw.equipped {
+				guid := gw.instanceGUID(eqSlot)
+				if over := gw.slotGUID[eqSlot]; over != "" {
+					guid = over
+				}
 				rows = append(rows, map[string]any{
 					"slot": eqSlot, "slot_name": slotNameForTest(eqSlot),
-					"guid": "0x4000000000000002", "item_entry": entry,
+					"guid": guid, "item_entry": entry,
+					"unconfirmed": gw.eqUnconfirmed[eqSlot],
 				})
 			}
+			ans := map[string]any{"slots": rows}
+			if len(gw.pending) > 0 {
+				ans["pending"] = gw.pending
+			}
 			f.mu.Lock()
-			f.script["equipment"] = append(f.script["equipment"], rows)
+			f.script["equipment"] = append(f.script["equipment"], ans)
 			f.mu.Unlock()
 			gw.mu.Unlock()
 		case "equip":
 			entry := int32(numOrZero(params["item_entry"]))
+			dst := -1
+			if _, ok := params["dst"]; ok {
+				dst = int(numOrZero(params["dst"]))
+			}
 			gw.mu.Lock()
 			gw.equipCalls = append(gw.equipCalls, entry)
 			if gw.equipErr != "" {
@@ -561,31 +595,32 @@ func newGearFakeWorld(t *testing.T) *gearFakeWorld {
 				return
 			}
 			delete(gw.backpack, entry)
-			if gw.unconfirmEq {
-				gw.unconfirmed[entry] = true
-				f.mu.Lock()
-				f.script["equip"] = append(f.script["equip"], map[string]any{
-					"bag": 255, "slot": 255, "item_entry": entry, "placed": false, "unconfirmed": true,
-				})
-				f.mu.Unlock()
-				gw.mu.Unlock()
-				return
-			}
-			var slot int
+			slot := dst
 			if entry == 10758 { // X'caliboar two-hander: clears off-hand
 				slot = 15
 				delete(gw.equipped, 16)
+				delete(gw.eqUnconfirmed, 16)
 			} else if entry == 9404 {
 				slot = 16
-			} else {
+			} else if slot < 0 {
 				for slot = 0; slot == 15 || slot == 16 || gw.equipped[slot] != 0; slot++ {
 				}
 			}
 			gw.equipped[slot] = entry
+			gw.nextInstance++
+			guid := gw.instanceGUID(slot)
+			ans := map[string]any{
+				"bag": 255, "slot": slot, "guid": guid, "item_entry": entry, "placed": true, "unconfirmed": false,
+			}
+			if gw.unconfirmEq {
+				// The server never confirms the move: the slot's row is the
+				// client's guess and the slot is pending.
+				gw.eqUnconfirmed[slot] = true
+				gw.pending = append(gw.pending, slot)
+				ans["slot"], ans["guid"], ans["placed"], ans["unconfirmed"] = 255, guid, false, true
+			}
 			f.mu.Lock()
-			f.script["equip"] = append(f.script["equip"], map[string]any{
-				"bag": 255, "slot": slot, "item_entry": entry, "placed": true, "unconfirmed": false,
-			})
+			f.script["equip"] = append(f.script["equip"], ans)
 			f.mu.Unlock()
 			gw.mu.Unlock()
 		}
@@ -668,12 +703,8 @@ func TestPlayerGearAlreadyEquippedSkipsAdditemAndEquip(t *testing.T) {
 	gw := newGearFakeWorld(t)
 	trial := warriorTierTrial()
 	kit, _, _ := gear.PickKit(trial["player"].(map[string]any))
-	for i, item := range kit {
-		slot := i
-		if item.Slot == "twohand" {
-			slot = 15
-		}
-		gw.equipped[slot] = int32(item.Entry)
+	for _, item := range kit {
+		gw.equipped[kitSlotIndex(item.Slot)] = int32(item.Entry)
 	}
 	s, rep := gearTestSetup(gw)
 	row := s.ensurePlayerGear(context.Background(), rep, trial)
@@ -726,33 +757,53 @@ func TestPlayerGearFailsClosedOnUnconfirmedOrRefused(t *testing.T) {
 			t.Fatalf("the equipment read must pass player_no_shield with an empty off-hand: %v", rows[1])
 		}
 	})
-	t.Run("unconfirmed move with the kit worn is not a gear failure", func(t *testing.T) {
-		// The live case: an earlier repeat's equipment move stays
-		// unconfirmed (the client decodes no ActivePlayerData), so every
-		// later tank trial failed player_gear and player_no_shield on an
-		// entry that was not even the kit. The worn kit and the empty
-		// off-hand are both proved by the equipment read.
+	t.Run("a kit slot an unconfirmed move touched is no confirmation", func(t *testing.T) {
+		// This core never confirms an equipment move (its answer is an
+		// ActivePlayerData block the client does not decode), so a kit slot
+		// an earlier repeat moved stays unconfirmed. The snapshot's row for
+		// that slot is the client's guess: it must not pass player_gear, or a
+		// pending move on the kit would read as a pass forever.
 		gw := newGearFakeWorld(t)
 		trial := warriorTierTrial()
 		kit, _, _ := gear.PickKit(trial["player"].(map[string]any))
-		for i, item := range kit {
-			slot := i
-			if item.Slot == "twohand" {
-				slot = 15
-			}
-			gw.equipped[slot] = int32(item.Entry)
+		for _, item := range kit {
+			gw.equipped[kitSlotIndex(item.Slot)] = int32(item.Entry)
 		}
-		gw.unconfirmed[int32(kit[0].Entry)] = true
+		// The head slot: the first kit piece's own slot.
+		head := kitSlotIndex(kit[0].Slot)
+		gw.eqUnconfirmed[head] = true
+		gw.pending = []int{head}
 		s, rep := gearTestSetup(gw)
 		rows := s.playerGearRows(context.Background(), rep, trial, wantedChecks(trial))
 		if len(rows) != 2 {
 			t.Fatalf("rows = %d, want 2", len(rows))
 		}
-		if !rowOK(rows[0]) {
-			t.Fatalf("a worn kit must pass player_gear despite an unconfirmed move: %v", rows[0])
+		if rowOK(rows[0]) {
+			t.Fatalf("a kit slot with an unconfirmed move must not pass player_gear: %v", rows[0])
 		}
+		if !strings.Contains(rowEvidence(rows[0]), "UNVERIFIED") || !strings.Contains(rowEvidence(rows[0]), "unconfirmed") {
+			t.Fatalf("the row must fail closed naming the unconfirmed move: %v", rows[0])
+		}
+		// The off-hand was not touched by that move: an empty slot it cannot
+		// see is not an empty slot.
 		if !rowOK(rows[1]) {
-			t.Fatalf("an empty off-hand must pass player_no_shield despite an unconfirmed move: %v", rows[1])
+			t.Fatalf("an empty, untouched off-hand must pass player_no_shield: %v", rows[1])
+		}
+	})
+	t.Run("a slot holding another instance of the piece is no confirmation", func(t *testing.T) {
+		// The snapshot row for the kit slot shares the entry but names an
+		// older instance: the move this run asked for is not what the row
+		// shows, so matching the entry would pass a move the snapshot cannot
+		// see.
+		gw := newGearFakeWorld(t)
+		gw.slotGUID[0] = "0x0000000000000abc"
+		s, rep := gearTestSetup(gw)
+		row := s.ensurePlayerGear(context.Background(), rep, warriorTierTrial())
+		if rowOK(row) || !strings.Contains(rowEvidence(row), "UNVERIFIED") {
+			t.Fatalf("an older instance in the kit slot must fail player_gear UNVERIFIED: %v", row)
+		}
+		if !strings.Contains(rowEvidence(row), "not the instance") {
+			t.Fatalf("the row must name the instance mismatch (the snapshot holds another copy): %v", row)
 		}
 	})
 	t.Run("nil gear is no gear requested", func(t *testing.T) {
@@ -774,6 +825,21 @@ func TestPlayerNoShieldReadsOffHandSlot(t *testing.T) {
 		row := s.playerNoShield(context.Background(), rep)
 		if !rowOK(row) || strOf(row["value"]) != "none" {
 			t.Fatalf("empty off-hand must pass with none: %v", row)
+		}
+	})
+	t.Run("an unconfirmed move on the off-hand fails closed", func(t *testing.T) {
+		// The snapshot lists no off-hand row and the tracker says a move
+		// touched slot 16: the shield may still be worn on the server, so an
+		// empty-looking slot is no proof.
+		gw := newGearFakeWorld(t)
+		gw.pending = []int{16}
+		s, rep := gearTestSetup(gw)
+		row := s.playerNoShield(context.Background(), rep)
+		if rowOK(row) || !strings.Contains(rowEvidence(row), "UNVERIFIED") {
+			t.Fatalf("a pending off-hand move must fail player_no_shield UNVERIFIED: %v", row)
+		}
+		if !strings.Contains(rowEvidence(row), "unconfirmed") || !strings.Contains(rowEvidence(row), "off_hand") {
+			t.Fatalf("the row must name the unconfirmed off-hand move: %v", row)
 		}
 	})
 	t.Run("shield in slot 16 fails", func(t *testing.T) {
@@ -995,7 +1061,7 @@ func TestBotItemsMissingBlueKitsSkipWithReason(t *testing.T) {
 				return nil
 			}
 			prov := levelProv(s)
-			row := prov.ensureBotGear(context.Background(), BotSpec{Class: tc.class, Gear: "blue", Level: tc.level}, "Bbot")
+			row, _ := prov.ensureBotGear(context.Background(), BotSpec{Class: tc.class, Gear: "blue", Level: tc.level}, "Bbot")
 			if row == nil || rowOK(row) {
 				t.Fatalf("expected failed SKIPPED row for %+v, got %v", tc, row)
 			}

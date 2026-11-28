@@ -66,9 +66,13 @@ type Provisioner struct {
 	// Server names the test server the grants belong to (a character name
 	// may exist on two servers); GrantPath is the item grant file of the
 	// items this trial gives (see items.go); empty keeps the grants in
-	// memory only.
-	Server    string
-	GrantPath string
+	// memory only. Account is the slot's game account and SessionPath the
+	// file of the sessions the bench started (see sessions.go): the setup
+	// ends a leftover session only when both name it.
+	Server      string
+	GrantPath   string
+	Account     string
+	SessionPath string
 
 	// CharGUIDs maps a hire's lower-case name to the character GUID the
 	// setup read, so a grant records the character beyond its name.
@@ -82,8 +86,9 @@ type Provisioner struct {
 	OnExtra    func(name string)
 	OnHireGUID func(name, guid string)
 
-	markOnce sync.Once
-	grantLog *grantFile
+	markOnce   sync.Once
+	grantLog   *grantFile
+	sessionLog *sessionFile
 }
 
 // BotSpec is trial["bot"] (or one extra_bots entry): what to provision.
@@ -145,20 +150,34 @@ type ProvisionResult struct {
 }
 
 // alreadyLoggedIn is the module's "that bot is already logged in or
-// loading" answer: a session is online under the pool bot's name. The name
-// comes from the slot's pool (the bench's own character), so such a session
-// is a leftover of an earlier run: the setup ends it before using the bot.
+// loading" answer: a session is online under the pool bot's name. The answer
+// names no owner, so the name alone proves nothing: only a session the bench
+// started (recorded in sessions.go, matched by server, this slot's account
+// and character) is the bench's to end. Any other online session is left
+// alone and the trial SKIPS with the reason.
 func alreadyLoggedIn(lines []string) bool {
 	return strings.Contains(strings.ToLower(strings.Join(lines, " ")), "already logged in")
 }
 
+// loginOutcome is one pool login: the module's answer and error, the
+// evidence of what happened to a leftover session (leftover, "" when there
+// was none), and foreign: the reason an online session under the name is not
+// one the bench started (the trial must not end it).
+type loginOutcome struct {
+	lines    []string
+	err      error
+	leftover string
+	foreign  string
+}
+
 // loginPoolBot logs one pool bot in. A session already online under that
-// pool name is ended first (a teardown that lost its connection can leave
-// one), proved gone through the party roster, and the login is tried once
-// more. leftover is the evidence of what happened to the session ("" when
-// there was none); the caller still checks alreadyLoggedIn on the returned
-// lines, because a logout can race the module's own login.
-func (p *Provisioner) loginPoolBot(ctx context.Context, name string) (lines []string, err error, leftover string) {
+// pool name is ended first and the login is tried once more, but only when
+// the bench's own session records prove it started that session; anything
+// else online is reported as foreign and left untouched. A login that
+// succeeds is recorded before it is used, so a killed run's leftover is
+// provable by the next one. The caller still checks alreadyLoggedIn on the
+// returned lines, because a logout can race the module's own login.
+func (p *Provisioner) loginPoolBot(ctx context.Context, name string) loginOutcome {
 	login := func() ([]string, error) {
 		loginCtx, cancel := p.ctxOf(ctx)
 		defer cancel()
@@ -166,13 +185,29 @@ func (p *Provisioner) loginPoolBot(ctx context.Context, name string) (lines []st
 		p.Ledger.Add(map[string]any{"kind": "login", "bot": name, "reply": firstLines(l), "error": errText(e)})
 		return l, e
 	}
-	lines, err = login()
-	if !alreadyLoggedIn(lines) {
-		return lines, err, ""
+	out := loginOutcome{}
+	out.lines, out.err = login()
+	if !alreadyLoggedIn(out.lines) {
+		if out.err == nil {
+			p.recordSession(name)
+		}
+		return out
 	}
-	leftover = p.endLeftoverSession(ctx, name)
-	lines, err = login()
-	return lines, err, leftover
+	owned, why := p.ownsSession(name)
+	if !owned {
+		out.foreign = why
+		return out
+	}
+	out.leftover = p.endLeftoverSession(ctx, name)
+	out.lines, out.err = login()
+	if out.err == nil && !alreadyLoggedIn(out.lines) {
+		// The leftover session is gone (the retried login proved it) and this
+		// login is a fresh one: the old record is settled, the new one
+		// recorded.
+		p.forgetSession(name)
+		p.recordSession(name)
+	}
+	return out
 }
 
 // endLeftoverSession ends a pool bot's leftover session: `.tb logout` on
@@ -304,14 +339,20 @@ func (p *Provisioner) Provision(ctx context.Context, trial map[string]any, guids
 			return out, rows, nil
 		}
 		name = candidate
-		lines, err, leftover := p.loginPoolBot(ctx, name)
-		if alreadyLoggedIn(lines) {
-			rows = append(rows, rowOf("bot_present", false, nil, ".tb login "+name+
-				": the character is still online in a session this trial did not start; ending it did not free the pool bot ("+leftover+")"))
+		res := p.loginPoolBot(ctx, name)
+		if res.foreign != "" {
+			rows = append(rows, rowOf("bot_present", false, nil, "SKIPPED needs=bot_present: .tb login "+name+
+				": the character is online in a session this bench did not start ("+res.foreign+
+				"); the setup ends only a session it recorded as its own, so the pool bot is left alone"))
 			return out, rows, nil
 		}
-		if err != nil {
-			rows = append(rows, rowOf("bot_present", false, nil, ".tb login "+name+": "+tbErrText(err, lines)))
+		if alreadyLoggedIn(res.lines) {
+			rows = append(rows, rowOf("bot_present", false, nil, ".tb login "+name+
+				": the character is still online in a session this trial did not start; ending it did not free the pool bot ("+res.leftover+")"))
+			return out, rows, nil
+		}
+		if res.err != nil {
+			rows = append(rows, rowOf("bot_present", false, nil, ".tb login "+name+": "+tbErrText(res.err, res.lines)))
 			return out, rows, nil
 		}
 		// The login is confirmed: this trial acquired the session, so from
@@ -377,8 +418,16 @@ func (p *Provisioner) Provision(ctx context.Context, trial map[string]any, guids
 	if r := p.ensureTalents(ctx, spec, name); r != nil {
 		rows = append(rows, r)
 	}
-	if r := p.ensureBotGear(ctx, spec, name); r != nil {
-		rows = append(rows, r)
+	if r, gerr := p.ensureBotGear(ctx, spec, name); r != nil || gerr != nil {
+		if r != nil {
+			rows = append(rows, r)
+		}
+		if gerr != nil {
+			// A copy the give created but no grant names can never be
+			// proved removed: the repeat stops here and the sweep stops
+			// with it (see items.go).
+			return out, rows, gerr
+		}
 	}
 	if r := p.ensureRole(ctx, spec, name); r != nil {
 		rows = append(rows, r)
@@ -430,22 +479,29 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 				continue
 			}
 			name = candidate
-			lines, err, leftover := p.loginPoolBot(ctx, name)
-			if alreadyLoggedIn(lines) {
+			res := p.loginPoolBot(ctx, name)
+			if res.foreign != "" {
 				presentOK = false
-				presentEv = append(presentEv, fmt.Sprintf("extra%d: .tb login %s: still online in a session this trial did not start; ending it did not free the pool bot (%s)", i+1, name, leftover))
+				presentEv = append(presentEv, fmt.Sprintf("extra%d: SKIPPED needs=extra_bots_present: .tb login %s: the character is online in a session this bench did not start (%s); the setup ends only a session it recorded as its own, so the pool bot is left alone", i+1, name, res.foreign))
 				names = append(names, "")
 				guidList = append(guidList, "")
 				continue
 			}
-			if err != nil {
+			if alreadyLoggedIn(res.lines) {
 				presentOK = false
-				presentEv = append(presentEv, fmt.Sprintf("extra%d: .tb login %s: %s", i+1, name, tbErrText(err, lines)))
+				presentEv = append(presentEv, fmt.Sprintf("extra%d: .tb login %s: still online in a session this trial did not start; ending it did not free the pool bot (%s)", i+1, name, res.leftover))
 				names = append(names, "")
 				guidList = append(guidList, "")
 				continue
 			}
-			p.Ledger.Add(map[string]any{"kind": "hire", "name": name, "class": spec.Class, "extra": i + 1, "reply": firstLines(lines)})
+			if res.err != nil {
+				presentOK = false
+				presentEv = append(presentEv, fmt.Sprintf("extra%d: .tb login %s: %s", i+1, name, tbErrText(res.err, res.lines)))
+				names = append(names, "")
+				guidList = append(guidList, "")
+				continue
+			}
+			p.Ledger.Add(map[string]any{"kind": "hire", "name": name, "class": spec.Class, "extra": i + 1, "reply": firstLines(res.lines)})
 			presentEv = append(presentEv, fmt.Sprintf("extra%d: .tb login %s", i+1, name))
 		}
 		p.hiredExtra(name)
@@ -476,7 +532,10 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 			roleEv = append(roleEv, fmt.Sprintf("extra%d %s: %s", i+1, name, rowEvidence(r)))
 		}
 		if len(spec.Items) > 0 || spec.Gear != "" {
-			if r := p.ensureBotGear(ctx, spec, name); r != nil && !rowOK(r) {
+			if r, gerr := p.ensureBotGear(ctx, spec, name); gerr != nil {
+				// An unrecorded grant stops the provisioning and the sweep.
+				return out, rows, gerr
+			} else if r != nil && !rowOK(r) {
 				ev := rowEvidence(r)
 				if skippedIn(ev) == "bot_items" {
 					// The overlay carries no such kit (no Forever item
@@ -872,9 +931,9 @@ func specOverlay(over any, class, spec string, base []any) []any {
 // overlay carries no kit for the other classes, so a spec that wants worn
 // gear returns ok=false with a SKIPPED reason: a required row that is SKIPPED
 // makes the trial SKIPPED, never PASS.
-func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name string) map[string]any {
+func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name string) (map[string]any, error) {
 	if spec.Gear == "" && len(spec.Items) == 0 {
-		return nil
+		return nil, nil
 	}
 	// What an earlier trial (or a killed run) left behind is taken back
 	// before the new items go in, but only the item instances those trials'
@@ -886,34 +945,34 @@ func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name stri
 	if !clearOK {
 		p.Ledger.Add(map[string]any{"kind": "items_clear_failed", "bot": name, "evidence": clearEv})
 		if noInstanceList(clearEv) {
-			return rowOf("bot_items", false, itemIDs(spec.Items), "SKIPPED needs=bot_items: module/core gap — "+clearEv)
+			return rowOf("bot_items", false, itemIDs(spec.Items), "SKIPPED needs=bot_items: module/core gap — "+clearEv), nil
 		}
-		return rowOf("bot_items", false, itemIDs(spec.Items), "leftover trial items not cleared: "+clearEv)
+		return rowOf("bot_items", false, itemIDs(spec.Items), "leftover trial items not cleared: "+clearEv), nil
 	}
 	if spec.Gear != "" {
 		kit := botGearKit(spec.Class, spec.Gear, spec.Level)
 		if len(kit) == 0 {
 			return rowOf("bot_items", false, kitSummary(spec),
-				"SKIPPED needs=bot_items: no "+spec.Gear+" kit for "+spec.Class+" level "+itoa(spec.Level)+" in the Forever overlay (nothing scanned or equipped)")
+				"SKIPPED needs=bot_items: no "+spec.Gear+" kit for "+spec.Class+" level "+itoa(spec.Level)+" in the Forever overlay (nothing scanned or equipped)"), nil
 		}
 		return p.wearKit(ctx, spec, name, kit)
 	}
 	for _, item := range spec.Items {
 		id := mustItemID(item.Name)
 		if id == 0 {
-			return rowOf("bot_items", false, nil, "no item id for "+item.Name)
+			return rowOf("bot_items", false, nil, "no item id for "+item.Name), nil
 		}
 		lines, err := p.giveItem(ctx, name, id, uint32(item.Count))
 		p.Ledger.Add(map[string]any{"kind": "additem", "bot": name, "item": item.Name, "item_id": id, "count": item.Count, "reply": firstLines(lines)})
 		if err != nil {
-			return p.giveFailedRow(ctx, name, item.Name, nil, err, lines)
+			return p.giveFailedRow(ctx, name, item.Name, nil, err, lines), grantFailure(err)
 		}
 	}
 	row := p.scanItems(ctx, name, itemIDs(spec.Items))
 	if row != nil {
-		return row
+		return row, nil
 	}
-	return rowOf("bot_items", true, len(spec.Items), ".tb itemscan proves every consumable exists")
+	return rowOf("bot_items", true, len(spec.Items), ".tb itemscan proves every consumable exists"), nil
 }
 
 // giveFailedRow is the bot_items row for a refused give. A full bag gets one
@@ -943,7 +1002,7 @@ var botKitProficiencies = map[string][]uint32{
 // wearKit grants, scans and wears one bot kit: every piece must scan as
 // existing and equippable and every equip must answer "equipped", else the
 // row is a failed read-back (the core's own refusal is the evidence).
-func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, kit []botKitItem) map[string]any {
+func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, kit []botKitItem) (map[string]any, error) {
 	ids := make([]uint32, 0, len(kit))
 	for _, item := range kit {
 		ids = append(ids, item.Entry)
@@ -958,7 +1017,7 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 		lines, err := p.giveItem(ctx, name, item.Entry, 1)
 		p.Ledger.Add(map[string]any{"kind": "additem", "bot": name, "item": item.Name, "item_id": item.Entry, "count": 1, "reply": firstLines(lines)})
 		if err != nil {
-			return p.giveFailedRow(ctx, name, item.Name, ids, err, lines)
+			return p.giveFailedRow(ctx, name, item.Name, ids, err, lines), grantFailure(err)
 		}
 	}
 	tctx, cancel := p.ctxOf(ctx)
@@ -966,7 +1025,7 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 	cancel()
 	p.Ledger.Add(map[string]any{"kind": "itemscan", "bot": name, "reply": itemScanSummary(rep, err)})
 	if err != nil {
-		return rowOf("bot_items", false, ids, ".tb itemscan "+name+": "+err.Error())
+		return rowOf("bot_items", false, ids, ".tb itemscan "+name+": "+err.Error()), nil
 	}
 	byID := map[uint32]tbcmd.ItemScanResult{}
 	for _, r := range rep.Results {
@@ -975,10 +1034,10 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 	for _, item := range kit {
 		r, ok := byID[item.Entry]
 		if !ok || !r.Exists {
-			return rowOf("bot_items", false, ids, fmt.Sprintf(".tb itemscan %s: item %d (%s) not proven to exist", name, item.Entry, item.Name))
+			return rowOf("bot_items", false, ids, fmt.Sprintf(".tb itemscan %s: item %d (%s) not proven to exist", name, item.Entry, item.Name)), nil
 		}
 		if r.HasCan && !r.CanEquip {
-			return rowOf("bot_items", false, ids, fmt.Sprintf(".tb itemscan %s: item %d (%s) cannot be equipped", name, item.Entry, item.Name))
+			return rowOf("bot_items", false, ids, fmt.Sprintf(".tb itemscan %s: item %d (%s) cannot be equipped", name, item.Entry, item.Name)), nil
 		}
 	}
 	equipped := 0
@@ -988,17 +1047,17 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 		cancel()
 		p.Ledger.Add(map[string]any{"kind": "equip", "bot": name, "item": item.Entry, "reply": eq.Result + " " + eq.Why})
 		if err != nil {
-			return rowOf("bot_items", false, ids, fmt.Sprintf(".tb equip %s %d: %s", name, item.Entry, tbErrText(err, nil)))
+			return rowOf("bot_items", false, ids, fmt.Sprintf(".tb equip %s %d: %s", name, item.Entry, tbErrText(err, nil))), nil
 		}
 		if !strings.EqualFold(eq.Result, "equipped") {
-			return rowOf("bot_items", false, ids, fmt.Sprintf(".tb equip %s %d (%s): %s %s", name, item.Entry, item.Name, eq.Result, eq.Why))
+			return rowOf("bot_items", false, ids, fmt.Sprintf(".tb equip %s %d (%s): %s %s", name, item.Entry, item.Name, eq.Result, eq.Why)), nil
 		}
 		equipped++
 		// The grant is the instance GUID: a worn piece keeps the same GUID,
 		// so the clear finds it in the server's instance list (worn, with
 		// its slot) and unequips exactly that copy.
 	}
-	return rowOf("bot_items", true, ids, fmt.Sprintf("%s kit: %d piece(s) scanned exists and equipped", spec.Gear, equipped))
+	return rowOf("bot_items", true, ids, fmt.Sprintf("%s kit: %d piece(s) scanned exists and equipped", spec.Gear, equipped)), nil
 }
 
 // botKitItem is one piece of a bot gear kit.

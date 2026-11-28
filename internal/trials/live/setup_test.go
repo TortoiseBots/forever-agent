@@ -3,6 +3,7 @@ package live
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -31,6 +32,9 @@ type setupFake struct {
 	// tbFn, when set, answers a `.tb` line first (nil falls through to the
 	// prefix script).
 	tbFn func(line string) []string
+
+	// itemSeq numbers the item instances fakeAddItem names.
+	itemSeq int
 }
 
 type chatLinePage struct {
@@ -94,6 +98,14 @@ func (s *setupFake) bot(ctx context.Context, line string, waitMS, maxLines int) 
 			return BotResult{Sent: line, Lines: stamped, Complete: true}, nil
 		}
 	}
+	// A give nobody scripted is answered the way the module does: the human
+	// line and the additem record naming the instance it created. Without
+	// that record the give would be an unrecorded grant, which stops the
+	// trial, and a fixture that means to test something else must not model a
+	// module that cannot name its own copies.
+	if lines := fakeAddItem(s, line); lines != nil {
+		return BotResult{Sent: line, Lines: lines, Complete: true}, nil
+	}
 	// A typed line nobody scripted answers the module's error record at once;
 	// left empty it would spin for the runner's whole 15 s deadline.
 	if lines := fastTypedError(line); lines != nil {
@@ -103,6 +115,24 @@ func (s *setupFake) bot(ctx context.Context, line string, waitMS, maxLines int) 
 		return BotResult{Sent: line, Lines: lines, Complete: true}, nil
 	}
 	return BotResult{Sent: line, Lines: []string{}, Complete: true}, nil
+}
+
+// fakeAddItem answers one free-text `.tb additem <bot> <id> [count]` with a
+// created= record naming a fresh 32-hex instance, so the give is recorded (no
+// line for any other command).
+func fakeAddItem(s *setupFake, line string) []string {
+	f := strings.Fields(line)
+	if len(f) < 4 || f[0] != ".tb" || f[1] != "additem" {
+		return nil
+	}
+	s.fake.mu.Lock()
+	s.itemSeq++
+	seq := s.itemSeq
+	s.fake.mu.Unlock()
+	return []string{
+		"TortoiseBots: " + f[2] + " now carries item " + f[3] + ".",
+		fmt.Sprintf("additem bot=%s item=%s created=%032x", f[2], f[3], 0x4000000000000000+uint64(seq)),
+	}
 }
 
 // scriptTB queues the visible lines for a `.tb` prefix.
@@ -162,7 +192,6 @@ func scriptPriestSetup(s *setupFake) {
 	s.scriptTB(".tb engine", "TortoiseBots: engine on.")
 	s.scriptTB(".tb level", "TortoiseBots: Bheal is level 40: health 1500/1500, mana 2000/2000.")
 	s.scriptTB(".tb train", "TortoiseBots: Bheal learned 10 spell(s).")
-	s.scriptTB(".tb additem", "TortoiseBots: Bheal now has 20 of item 17083.")
 	s.scriptTB(".tb learn Bheal 52943", "learn-begin "+tok,
 		"learn bot=Bheal spell=52943 result=learned name=Book%20of%20Prayer "+tok,
 		"learn-end bot=Bheal count=1 records=1 learned=1 "+tok)
@@ -240,7 +269,8 @@ func TestSetupPriestHealLatencyRows(t *testing.T) {
 		Marks: NewMarks(t.TempDir() + "/marks.jsonl")}
 	rep.Guard = NewGuard(s.runner.client, GuardOptions{PlayerGUID: "0x0000000000000001"})
 	setup := &LiveSetup{Player: "Acmd", Pool: map[string][]string{"priest": {"Bheal"}}, Timeout: 0, TBRunner: s.runner,
-		Server: "test2", GrantPath: filepath.Join(t.TempDir(), "grants.json")}
+		Server: "test2", GrantPath: filepath.Join(t.TempDir(), "grants.json"),
+		Account: "slot-acct", SessionPath: filepath.Join(t.TempDir(), "bench-sessions.json")}
 	// The priest kit exists in the Forever overlay, but this fake never
 	// answers the kit's additem/scan/equip reads: the row is a failed
 	// read-back (the trial INVALID), never a pass and never a SKIP.

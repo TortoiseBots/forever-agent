@@ -417,7 +417,14 @@ func (r *Runner) trialTeardown(ctx context.Context, rep *Repeat, trialID string)
 	// filtered setup document: a hire that logged in and then failed its
 	// party identity check is still logged out and cleared here.
 	hires := acquiredHires(rep)
-	prov := &Provisioner{Client: rep.Client, TB: tb, Ledger: rep.Ledger, Server: r.Server, GrantPath: rep.GrantPath}
+	prov := &Provisioner{Client: rep.Client, TB: tb, Ledger: rep.Ledger, Server: r.Server,
+		GrantPath: rep.GrantPath, Account: rep.Account, SessionPath: rep.SessionPath}
+	if prov.Server == "" {
+		prov.Server = rep.Server
+	}
+	if prov.Account == "" {
+		prov.Account = r.Account
+	}
 	// Items first, on the teardown context. Only the item instances a grant
 	// recorded are deleted, each by its own GUID on the exact character the
 	// grant names; a copy no record names (the hire's own, a merged stack) is
@@ -457,6 +464,11 @@ func (r *Runner) trialTeardown(ctx context.Context, rep *Repeat, trialID string)
 		if !proved {
 			r.logf("%s: .tb logout %s: %s", trialID, h.name, ev)
 			problems = append(problems, "logout of "+h.name+" not confirmed: "+ev)
+		} else {
+			// The session is gone: its bench record is settled. A logout that
+			// could not be proved keeps the record, so the next run may end
+			// the leftover it names.
+			prov.forgetSession(h.name)
 		}
 		rep.Ledger.Add(map[string]any{"kind": "logged_out", "bot": h.name, "guid": guid, "reply": firstLines(lines),
 			"error": ev})

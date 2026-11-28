@@ -33,14 +33,26 @@ type serveEquipmentParams struct {
 	Names bool `json:"names,omitempty"`
 }
 
-// ServeEquipmentItem is one occupied equipment slot.
+// ServeEquipmentItem is one occupied equipment slot. Unconfirmed means the
+// slot's item is one an own move touched and the server has not confirmed:
+// the row is the client's guess, never the server's word.
 type ServeEquipmentItem struct {
-	Slot      int    `json:"slot"`
-	SlotName  string `json:"slot_name"`
-	GUID      GUID   `json:"guid"`
-	ItemEntry int32  `json:"item_entry"`
-	Name      string `json:"name,omitempty"`
-	Quality   *int8  `json:"quality,omitempty"`
+	Slot        int    `json:"slot"`
+	SlotName    string `json:"slot_name"`
+	GUID        GUID   `json:"guid"`
+	ItemEntry   int32  `json:"item_entry"`
+	Name        string `json:"name,omitempty"`
+	Quality     *int8  `json:"quality,omitempty"`
+	Unconfirmed bool   `json:"unconfirmed,omitempty"`
+}
+
+// ServeEquipment is equipment's result: the occupied slots, and the slots
+// whose view an unconfirmed own move touched (an empty slot among them may
+// still hold an item on the server). A reader that needs the server's word
+// for a slot must skip both an unconfirmed row and a pending slot.
+type ServeEquipment struct {
+	Slots   []ServeEquipmentItem `json:"slots"`
+	Pending []int                `json:"pending,omitempty"`
 }
 
 // serveEquipParams is equip's parameter object.
@@ -73,7 +85,7 @@ func registerItemMethods(srv *rpc.Server, st *serveState) {
 	srv.Register("inventory", serveCallTyped(st, func(s *session, _ context.Context, p serveInventoryParams) ([]ServeInvItem, error) {
 		return s.serveInventoryItems(p)
 	}))
-	srv.Register("equipment", serveCallTyped(st, func(s *session, _ context.Context, p serveEquipmentParams) ([]ServeEquipmentItem, error) {
+	srv.Register("equipment", serveCallTyped(st, func(s *session, _ context.Context, p serveEquipmentParams) (ServeEquipment, error) {
 		return s.serveEquipment(p)
 	}))
 	srv.Register("equip", serveCallTyped(st, func(s *session, ctx context.Context, p serveEquipParams) (ServeInvItem, error) {
@@ -160,13 +172,15 @@ func (s *session) fillInvItemNames(rows []ServeInvItem) {
 	}
 }
 
-// serveEquipment answers equipment: the occupied slots 0-18 with the core's names.
-func (s *session) serveEquipment(p serveEquipmentParams) ([]ServeEquipmentItem, error) {
+// serveEquipment answers equipment: the occupied slots 0-18 with the core's
+// names, each row's confirmation state, and the slots an unconfirmed own move
+// touched.
+func (s *session) serveEquipment(p serveEquipmentParams) (ServeEquipment, error) {
 	inv := s.inventoryNow()
 	if !inv.Known {
-		return nil, errors.New("equipment: the character's own create has not arrived yet")
+		return ServeEquipment{}, errors.New("equipment: the character's own create has not arrived yet")
 	}
-	rows := make([]ServeEquipmentItem, 0, items.EquippedSlots)
+	out := ServeEquipment{Slots: make([]ServeEquipmentItem, 0, items.EquippedSlots)}
 	for slot, guid := range inv.Equipped {
 		if guid.IsZero() {
 			continue
@@ -174,29 +188,33 @@ func (s *session) serveEquipment(p serveEquipmentParams) ([]ServeEquipmentItem, 
 		row := ServeEquipmentItem{Slot: slot, SlotName: equipmentSlotName(slot), GUID: GUID(guid)}
 		if it, ok := rowByGUID(inv, guid); ok {
 			row.ItemEntry = it.Entry
+			row.Unconfirmed = it.Unconfirmed
 		}
-		rows = append(rows, row)
+		out.Slots = append(out.Slots, row)
 	}
-	if p.Names && len(rows) > 0 {
-		entries := make([]int32, 0, len(rows))
-		for _, r := range rows {
+	if s.inv != nil {
+		out.Pending = s.inv.PendingEquipSlots(s.transport().Now())
+	}
+	if p.Names && len(out.Slots) > 0 {
+		entries := make([]int32, 0, len(out.Slots))
+		for _, r := range out.Slots {
 			if r.ItemEntry != 0 {
 				entries = append(entries, r.ItemEntry)
 			}
 		}
 		if infos, err := s.itemInfos(entries); err == nil {
-			for i := range rows {
-				info, ok := infos[rows[i].ItemEntry]
+			for i := range out.Slots {
+				info, ok := infos[out.Slots[i].ItemEntry]
 				if !ok || !info.Found {
 					continue
 				}
-				rows[i].Name = info.Name
+				out.Slots[i].Name = info.Name
 				q := info.Quality
-				rows[i].Quality = &q
+				out.Slots[i].Quality = &q
 			}
 		}
 	}
-	return rows, nil
+	return out, nil
 }
 
 // itemStepArgs turns the method's item selector into the act step's entry= and slot= arguments. A caller may give

@@ -47,14 +47,25 @@ type Repeat struct {
 	// the repeat acquired, keyed by name and filled when the login
 	// succeeded, before any later check can fail. The teardown works from
 	// Hires, never from the setup document: a hire whose party identity was
-	// never proved is still logged out and cleared.
+	// never proved is still logged out and cleared. TrialHires is the same
+	// registry at trial scope (every repeat's hires), which the teardown
+	// uses: a hire persists between repeats, so a repeat that fails before
+	// provisioning must still release the earlier repeats'.
 	BotName    string
 	ExtraNames []string
 	Hires      []hireTarget
+	TrialHires *[]hireTarget
+
+	// Account is the leased slot's game account: the bench-owned account
+	// the module runs under, which the setup keys its session records by.
+	Account string
 
 	// GrantPath is the item grant file of the items the setup gave; the
 	// teardown clears them (see items.go). Empty: in-memory grants only.
-	GrantPath string
+	// SessionPath is the file of the sessions the bench started (sessions.go):
+	// the teardown removes each hire's record once its logout is proved.
+	GrantPath   string
+	SessionPath string
 
 	// Server is the test server's name (item grants are per server).
 	Server string
@@ -78,6 +89,11 @@ type Runner struct {
 	Client *Client
 	Ledger *Ledger
 	Hold   *Hold
+
+	// Account is the leased slot's game account (the bench-owned account a
+	// bot session is recorded under, see sessions.go): the setup and the
+	// teardown key their session records by it.
+	Account string
 
 	Setup     Setup
 	Situation Situation
@@ -106,15 +122,16 @@ type Runner struct {
 	// checks it before every GM line.
 	Abort func() string
 
-	started  string
-	repLog   []map[string]any
-	trials   map[string]map[string]any
-	trialIDs []string
-	repeats  map[string]int
-	skipped  map[string]string
-	lastRep  *Repeat
-	reaped   map[string]bool // summon guids a repeat teardown proved dead or gone
-	unproven map[string][]string
+	started    string
+	repLog     []map[string]any
+	trials     map[string]map[string]any
+	trialIDs   []string
+	repeats    map[string]int
+	skipped    map[string]string
+	lastRep    *Repeat
+	trialHires []hireTarget    // every hire this trial acquired, across its repeats
+	reaped     map[string]bool // summon guids a repeat teardown proved dead or gone
+	unproven   map[string][]string
 }
 
 // findTrial resolves a TRIAL arg: an embedded path, an embedded id, or a
@@ -240,7 +257,10 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 	}
 	// The hires, items and summons of this trial are cleaned on EVERY way out
 	// (an error, SKIPPED, a disconnect, a panic) on a teardown context of its
-	// own, not only after the last repeat finished normally.
+	// own, not only after the last repeat finished normally. The registry is
+	// per trial: a hire of an earlier repeat is still released when a later
+	// repeat never provisions one.
+	r.trialHires = nil
 	tornDown := false
 	var unproven []string
 	teardownTrial := func() {
@@ -405,7 +425,8 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 		return errDisconnected(serr)
 	}
 	rep := &Repeat{Index: index, Dir: repDir, Trial: trial, TrialID: id,
-		Client: r.Client, Marks: marks, Ledger: r.Ledger}
+		Client: r.Client, Marks: marks, Ledger: r.Ledger,
+		TrialHires: &r.trialHires, Account: r.Account}
 	collect := NewCollector(r.Client, repDir, marks, &rep.Guids, r.Ledger)
 	guard := NewGuard(r.Client, GuardOptions{Ledger: r.Ledger, Marks: marks,
 		PlayerGUID: playerGUID, DryRun: r.dry(), Abort: r.Abort,

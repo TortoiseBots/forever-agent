@@ -511,17 +511,28 @@ func (c *Client) Inv(ctx context.Context) (InvSnapshot, error) {
 }
 
 // EquipmentItem is one occupied slot row from the serve's `equipment` method.
+// Unconfirmed means an own move touched the item and the server has not
+// confirmed the slot: the row is the client's guess, not the server's word.
 type EquipmentItem struct {
-	Slot      int    `json:"slot"`
-	SlotName  string `json:"slot_name"`
-	GUID      string `json:"guid"`
-	ItemEntry int32  `json:"item_entry"`
-	Name      string `json:"name"`
+	Slot        int    `json:"slot"`
+	SlotName    string `json:"slot_name"`
+	GUID        string `json:"guid"`
+	ItemEntry   int32  `json:"item_entry"`
+	Name        string `json:"name"`
+	Unconfirmed bool   `json:"unconfirmed"`
+}
+
+// EquipmentSnapshot is the serve's `equipment` answer: the occupied slots and
+// the slots an unconfirmed own move touched (Pending; an empty slot among them
+// may still hold an item on the server).
+type EquipmentSnapshot struct {
+	Slots   []EquipmentItem `json:"slots"`
+	Pending []int           `json:"pending"`
 }
 
 // Equipment reads the session character's equipped slots (0-18) from `equipment`.
-func (c *Client) Equipment(ctx context.Context) ([]EquipmentItem, error) {
-	var out []EquipmentItem
+func (c *Client) Equipment(ctx context.Context) (EquipmentSnapshot, error) {
+	var out EquipmentSnapshot
 	err := c.call(ctx, "equipment", map[string]any{"names": true}, &out, 10*time.Second)
 	return out, err
 }

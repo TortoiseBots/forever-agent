@@ -34,7 +34,7 @@ really has 35-50), the bank 63+ and the buyback 72-83. A position is either a ba
 |---|---|---|
 | `inv` | none | the full inventory snapshot (read-only) |
 | `inventory` | `bags`, `names` | array of item rows |
-| `equipment` | `names` | array of worn items |
+| `equipment` | `names` | the worn slots and the slots an unconfirmed move touched |
 | `equip` | `item_entry` or `bag` + `slot`, optional `dst` | the item's row after the move |
 | `use_item` | `item_entry` or `bag` + `slot`, `spell_id`, `target` | the item's row |
 | `mount` | `spell` or `entry` (+ `spell`) | mount state |
@@ -80,7 +80,8 @@ world.
 
 # equipment
 
-`equipment` lists the occupied equipment slots, lowest slot first:
+`equipment` lists the occupied equipment slots, lowest slot first, and the slots whose view an unconfirmed own move
+touched:
 
 | Slot | Name | Slot | Name |
 |---|---|---|---|
@@ -95,7 +96,11 @@ world.
 | 8 | wrists | 18 | tabard |
 | 9 | hands | | |
 
-Each row is `slot`, `slot_name`, `guid`, `item_entry`, and with `names: true` also `name` and `quality`.
+The answer is an object: `slots` holds one row per occupied slot — `slot`, `slot_name`, `guid`, `item_entry`,
+`unconfirmed`, and with `names: true` also `name` and `quality` — and `pending` lists the slots an unconfirmed own move
+touched, where an empty slot may still hold an item on the server. `unconfirmed` on a row means the slot's item is a
+move this client made that the server has not confirmed: the row is the client's guess, not the server's word. A
+reader that needs the server's word for a slot must refuse both an unconfirmed row and a pending slot.
 
 The call is refused with `equipment: the character's own create has not arrived yet` until the session is in the
 world.

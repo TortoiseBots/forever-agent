@@ -15,7 +15,9 @@ type hireTarget struct {
 }
 
 // noteHire records a character the repeat acquired, keyed by name, the moment
-// its login succeeded; a later call fills its character GUID. It never
+// its login succeeded; a later call fills its character GUID. It writes the
+// trial-scoped registry too (TrialHires), because a hire outlives its repeat:
+// a later repeat that never provisions still has to release it. It never
 // removes an entry: a hire whose party identity check failed is still in the
 // teardown list.
 func (rep *Repeat) noteHire(name, guid string) {
@@ -23,27 +25,43 @@ func (rep *Repeat) noteHire(name, guid string) {
 		return
 	}
 	g := canonGUID(guid)
-	for i := range rep.Hires {
-		if strings.EqualFold(rep.Hires[i].name, name) {
+	noteHireIn(&rep.Hires, name, g)
+	if rep.TrialHires != nil {
+		noteHireIn(rep.TrialHires, name, g)
+	}
+}
+
+// noteHireIn adds or updates one name in a hire registry.
+func noteHireIn(list *[]hireTarget, name, g string) {
+	for i := range *list {
+		if strings.EqualFold((*list)[i].name, name) {
 			if g != "" {
-				rep.Hires[i].guid = g
+				(*list)[i].guid = g
 			}
 			return
 		}
 	}
-	rep.Hires = append(rep.Hires, hireTarget{name: name, guid: g})
+	*list = append(*list, hireTarget{name: name, guid: g})
 }
 
-// acquiredHires is the teardown list: every character the repeat acquired,
-// in acquisition order. The setup document's filtered names are never used
-// for it.
+// acquiredHires is the teardown list: every character the trial acquired, in
+// acquisition order, from every repeat (the trial registry first, the
+// repeat's own names after it). A repeat that fails before provisioning has
+// an empty Hires, and the hires of the earlier repeats are still released.
+// The setup document's filtered names are never used for it.
 func acquiredHires(rep *Repeat) []hireTarget {
-	if len(rep.Hires) > 0 {
-		return rep.Hires
+	var out []hireTarget
+	if rep.TrialHires != nil {
+		out = append(out, (*rep.TrialHires)...)
+	}
+	for _, h := range rep.Hires {
+		noteHireIn(&out, h.name, h.guid)
+	}
+	if len(out) > 0 {
+		return out
 	}
 	// A repeat whose provisioner had no callbacks (older tests, a dry run)
 	// still releases the hires the setup named.
-	var out []hireTarget
 	if rep.BotName != "" {
 		out = append(out, hireTarget{name: rep.BotName, guid: canonGUID(rep.Guids.Bot)})
 	}

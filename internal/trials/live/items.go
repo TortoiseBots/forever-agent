@@ -37,6 +37,7 @@ package live
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -248,7 +249,10 @@ func (g *grantFile) forCharacter(server, character string) ([]ItemGrant, error) 
 }
 
 func (p *Provisioner) grants() *grantFile {
-	p.markOnce.Do(func() { p.grantLog = &grantFile{path: p.GrantPath} })
+	p.markOnce.Do(func() {
+		p.grantLog = &grantFile{path: p.GrantPath}
+		p.sessionLog = &sessionFile{path: p.SessionPath}
+	})
 	return p.grantLog
 }
 
@@ -299,13 +303,58 @@ func (p *Provisioner) itemInstances(ctx context.Context, character string, item 
 	return nil, fmt.Sprintf("item %d: UNVERIFIED (itemscan %s held no record for it)", item, character), false
 }
 
+// UnrecordedGrant is a give whose copies the bench cannot name: the module's
+// answer carried no created= instance list, the answer was lost after the
+// give was sent, or the record could not be written. The copy may be on the
+// hire and no grant names its GUID, so ClearGiven can never prove it gone.
+// That is not a trial-level problem: every later trial would give into bags
+// the bench cannot certify, so the repeat stops AND the sweep stops.
+type UnrecordedGrant struct {
+	Item      uint32
+	Character string
+	Why       string
+	Cause     error
+}
+
+func (e *UnrecordedGrant) Error() string {
+	why := e.Why
+	if why == "" {
+		why = "no item instance was named or recorded"
+	}
+	return fmt.Sprintf("the give of item %d on %s cannot be recorded: %s; the copy may be on the hire and no grant names it, so no clear can prove it removed: the trial and the sweep stop", e.Item, e.Character, why)
+}
+
+// Unwrap returns the giveaway's own error.
+func (e *UnrecordedGrant) Unwrap() error { return e.Cause }
+
+// asUnrecordedGrant reports whether err is an *UnrecordedGrant.
+func asUnrecordedGrant(err error) (*UnrecordedGrant, bool) {
+	var u *UnrecordedGrant
+	if errors.As(err, &u) {
+		return u, true
+	}
+	return nil, false
+}
+
+// grantFailure is the error a gear row hands back to provisioning: an
+// unrecorded grant stops the provisioning (and the sweep), any other failed
+// give is only that row's problem.
+func grantFailure(err error) error {
+	if _, ok := asUnrecordedGrant(err); ok {
+		return err
+	}
+	return nil
+}
+
 // giveItem sends one `.tb additem` and records the item instances the
 // module's answer says that give created (created=), on the character the
 // answer names, before the next server call. The instance list is read first
 // only as a capability check: a module that cannot list its copies by GUID
-// can never prove a later deletion, so nothing is given. A give whose answer
-// names no created instance records nothing and is reported; no scan, count
-// or inventory difference ever stands in for that answer.
+// can never prove a later deletion, so nothing is given (a SKIP, nothing
+// mutated). A give the module applied whose answer names no created instance,
+// whose answer is lost, or whose record cannot be written is an
+// *UnrecordedGrant: no scan, count or inventory difference ever stands in for
+// that answer, and the trial and the sweep stop on it.
 func (p *Provisioner) giveItem(ctx context.Context, bot string, item uint32, count uint32) ([]string, error) {
 	if count == 0 {
 		count = 1
@@ -317,13 +366,20 @@ func (p *Provisioner) giveItem(ctx context.Context, bot string, item uint32, cou
 	res, lines, err := p.TB.AddItemInstances(tctx, bot, item, count)
 	cancel()
 	if err != nil {
-		// A refusal, a malformed record or a transport failure: whatever
-		// the give may have done, no answer named its copies, so none is
-		// recorded and none will be deleted.
-		return lines, err
+		if tbcmd.IsRefusal(err) {
+			// The module refused the give: nothing was created, so
+			// nothing is left behind.
+			return lines, err
+		}
+		// A lost or malformed answer: whatever the give may have done, no
+		// answer named its copies, so none is recorded and none can be
+		// proved gone.
+		return lines, &UnrecordedGrant{Item: item, Character: bot, Cause: err,
+			Why: "the answer was lost or unreadable (" + trimReason(err.Error()) + ")"}
 	}
 	if !res.HasCreated {
-		return lines, fmt.Errorf("the give of item %d on %s is UNVERIFIED: the additem answer named no created item instance list, so no copy's GUID is known; nothing recorded, nothing will be deleted", item, bot)
+		return lines, &UnrecordedGrant{Item: item, Character: bot,
+			Why: "the additem answer named no created item instance list, so no copy's GUID is known"}
 	}
 	if len(res.Created) == 0 {
 		return lines, fmt.Errorf("the give of item %d on %s created no item instance of its own (merged into a copy the hire carried): nothing recorded, nothing will be deleted", item, bot)
@@ -334,7 +390,8 @@ func (p *Provisioner) giveItem(ctx context.Context, bot string, item uint32, cou
 			Item: item, GUID: guid, Grant: nextGrant()})
 	}
 	if aerr := p.grants().add(grants); aerr != nil {
-		return lines, fmt.Errorf("the give of %d item instance(s) %d on %s was not recorded: %w", len(grants), item, bot, aerr)
+		return lines, &UnrecordedGrant{Item: item, Character: bot, Cause: aerr,
+			Why: fmt.Sprintf("the %d item instance(s) the server named were not written to the grant file", len(grants))}
 	}
 	return lines, nil
 }
@@ -501,6 +558,10 @@ func itemsGiveRow(bot, item string, ids any, err error, lines []string, clearEvi
 			"SKIPPED needs=bot_bag_space: .tb additem %s %s: bags full (clearing recorded items: %s)", bot, item, clearEvidence))
 	}
 	text := tbErrText(err, lines)
+	if _, unrecorded := asUnrecordedGrant(err); unrecorded {
+		// Not a SKIP: the copy may be on the hire, so the trial stops.
+		return rowOf("bot_items", false, ids, "STOP: "+text)
+	}
 	if noInstanceList(text) {
 		return rowOf("bot_items", false, ids, "SKIPPED needs=bot_items: module/core gap — "+text)
 	}

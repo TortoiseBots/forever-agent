@@ -168,7 +168,7 @@ func TestBotGearNeedsScanAndEquip(t *testing.T) {
 	prov := &Provisioner{Client: s.runner.client, TB: tbcmd.NewClient(s.runner),
 		Guard:  NewGuard(s.runner.client, GuardOptions{PlayerGUID: "0x0000000000000001"}),
 		Ledger: NewLedger(""), Player: "Acmd"}
-	row := prov.ensureBotGear(context.Background(), spec, "Bheal")
+	row, _ := prov.ensureBotGear(context.Background(), spec, "Bheal")
 	if row == nil {
 		t.Fatal("gear spec with no kit source must write a bot_items row, not nil")
 	}
@@ -351,7 +351,8 @@ func TestVisibleFinalizesAfterHire(t *testing.T) {
 		Marks: NewMarks(t.TempDir() + "/marks.jsonl")}
 	rep.Guard = NewGuard(s.runner.client, GuardOptions{PlayerGUID: "0x0000000000000001"})
 	setup := &LiveSetup{Player: "Acmd", Pool: map[string][]string{"priest": {"Bheal"}}, TBRunner: s.runner,
-		Server: "test2", GrantPath: filepath.Join(t.TempDir(), "grants.json")}
+		Server: "test2", GrantPath: filepath.Join(t.TempDir(), "grants.json"),
+		Account: "slot-acct", SessionPath: filepath.Join(t.TempDir(), "bench-sessions.json")}
 	doc, err := setup.Run(context.Background(), rep)
 	if err != nil {
 		t.Fatalf("setup: %v", err)

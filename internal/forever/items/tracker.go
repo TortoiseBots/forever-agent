@@ -603,6 +603,42 @@ func (t *Tracker) Destroyed(guids []wire.GUID) {
 	}
 }
 
+// PendingEquipSlots lists the equipment slots (0-18) whose view is not the
+// server's: a live own move touched the slot (its destination, or a position
+// it names) and the server has not confirmed it. An equipment move of this
+// core is never confirmed (the block that names it is one the client does not
+// decode), so a slot it touched stays pending for the session. A reader that
+// needs the server's word for a slot must not use the snapshot for it.
+func (t *Tracker) PendingEquipSlots(at time.Time) []int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	seen := map[int]bool{}
+	for _, m := range t.moves {
+		if !m.live() || !m.needs {
+			continue
+		}
+		for _, c := range m.changes {
+			addEquipSlot(seen, c.To)
+		}
+		for pos := range m.waiting {
+			addEquipSlot(seen, pos)
+		}
+	}
+	out := make([]int, 0, len(seen))
+	for slot := range seen {
+		out = append(out, slot)
+	}
+	sort.Ints(out)
+	return out
+}
+
+// addEquipSlot records pos when it is an equipment slot.
+func addEquipSlot(seen map[int]bool, pos Pos) {
+	if pos.Container == BackpackContainer && pos.Slot < EquippedSlots {
+		seen[int(pos.Slot)] = true
+	}
+}
+
 // State reports where one request stands, and the refusal when it was refused.
 func (t *Tracker) State(seq uint64, now time.Time) (MoveState, *ChangeFailure) {
 	t.mu.Lock()

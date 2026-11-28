@@ -110,7 +110,7 @@ func TestGiveWithoutAnInstanceListGivesNothing(t *testing.T) {
 	// The setup row names the module gap: SKIPPED needs=bot_items (a required
 	// row that is SKIPPED makes the trial SKIPPED), never a trial failure.
 	spec := BotSpec{Class: "priest", Level: 40, Items: []TrialItem{{Name: "Sweet Nectar", Count: 20}}}
-	row := prov.ensureBotGear(context.Background(), spec, "Bheal")
+	row, _ := prov.ensureBotGear(context.Background(), spec, "Bheal")
 	if row == nil || rowOK(row) {
 		t.Fatalf("a module without item instances must fail the row: %v", row)
 	}
@@ -230,7 +230,7 @@ func TestCorruptGrantFileFailsClosed(t *testing.T) {
 			if got := bags.count(1708); got != 20 {
 				t.Fatalf("nothing may be removed on an unreadable grant file, bags=%d", got)
 			}
-			row := prov.ensureBotGear(context.Background(), spec, "Bheal")
+			row, _ := prov.ensureBotGear(context.Background(), spec, "Bheal")
 			if row == nil || rowOK(row) {
 				t.Fatalf("the setup must fail closed on an unreadable grant file: %v", row)
 			}
@@ -395,7 +395,10 @@ func TestSetupClearsWornLeftoversBeforeItGivesNewGear(t *testing.T) {
 		t.Fatalf("equip failed: %v %+v", err, eq)
 	}
 	start := len(bags.lines)
-	row := prov.ensureBotGear(context.Background(), BotSpec{Class: "priest", Gear: "blue", Level: 40}, "Bheal")
+	row, gerr := prov.ensureBotGear(context.Background(), BotSpec{Class: "priest", Gear: "blue", Level: 40}, "Bheal")
+	if gerr != nil {
+		t.Fatalf("the new kit must provision after the leftover clear: %v", gerr)
+	}
 	if !rowOK(row) {
 		t.Fatalf("the new kit must provision after the leftover clear: %v", row)
 	}
@@ -442,7 +445,7 @@ func TestKitLearnsItsArmorProficienciesBeforeItGives(t *testing.T) {
 		mu.Unlock()
 		return inner(line)
 	}
-	_ = prov.ensureBotGear(context.Background(), BotSpec{Class: "paladin", Gear: "blue", Level: 40}, "Bheal")
+	_, _ = prov.ensureBotGear(context.Background(), BotSpec{Class: "paladin", Gear: "blue", Level: 40}, "Bheal")
 	mu.Lock()
 	defer mu.Unlock()
 	learn, give := -1, -1
@@ -590,14 +593,16 @@ func TestRefusedGiveRecordsNothingEvenWhenACopyArrives(t *testing.T) {
 }
 
 // A give whose answer names no created instance (a module without the
-// created= record) records nothing, even though the bags gained a copy: the
-// scan difference is not evidence. The row is the module gap.
-func TestGiveWithoutACreatedRecordRecordsNothing(t *testing.T) {
+// created= record) applied the copy and cannot record it: the copy is on the
+// hire and no grant names its GUID, so no clear can ever prove it removed.
+// That stops the trial AND the sweep (an *UnrecordedGrant), never a SKIP that
+// lets the next trial give into the same bags again.
+func TestGiveWithoutACreatedRecordStopsTheTrial(t *testing.T) {
 	prov, _, bags := bagProv(t)
 	bags.noCreated = true
 	_, err := prov.giveItem(context.Background(), "Bheal", 1708, 20)
-	if err == nil || !strings.Contains(err.Error(), "named no created item instance") {
-		t.Fatalf("a give with no created= record must not be recorded: %v", err)
+	if _, ok := asUnrecordedGrant(err); !ok {
+		t.Fatalf("a give with no created= record is an unrecorded grant, got %v", err)
 	}
 	if got := readGrants(t, prov.GrantPath); len(got) != 0 {
 		t.Fatalf("no grant may be written: %+v", got)
@@ -606,9 +611,12 @@ func TestGiveWithoutACreatedRecordRecordsNothing(t *testing.T) {
 		t.Fatalf("the unrecorded copy stays where it is, bags=%d", got)
 	}
 	spec := BotSpec{Class: "priest", Level: 40, Items: []TrialItem{{Name: "Sweet Nectar", Count: 20}}}
-	row := prov.ensureBotGear(context.Background(), spec, "Bheal")
-	if row == nil || rowOK(row) || skippedIn(rowEvidence(row)) != "bot_items" {
-		t.Fatalf("the module gap must be SKIPPED needs=bot_items: %v", row)
+	row, gerr := prov.ensureBotGear(context.Background(), spec, "Bheal")
+	if _, ok := asUnrecordedGrant(gerr); !ok {
+		t.Fatalf("the gear provisioning must hand the unrecorded grant up, got %v", gerr)
+	}
+	if row == nil || rowOK(row) {
+		t.Fatalf("the row must not pass: %v", row)
 	}
 }
 
@@ -679,5 +687,48 @@ func TestHireThatFailedPartyVerificationIsStillReleased(t *testing.T) {
 	}
 	if !loggedOut {
 		t.Fatalf("the failed hire must still be logged out: %v", sent)
+	}
+}
+
+// unrecordedGrantSetup is a setup whose give cannot be recorded: the sweep
+// must stop on it, because every later trial would give into bags no clear can
+// certify.
+type unrecordedGrantSetup struct{}
+
+func (unrecordedGrantSetup) Run(context.Context, *Repeat) (map[string]any, error) {
+	return nil, &UnrecordedGrant{Item: 1708, Character: "Bheal",
+		Why: "the additem answer named no created item instance list, so no copy's GUID is known"}
+}
+
+// A trial that stops on an unrecorded grant stops the sweep: the trials after
+// it are not run, so the sweep never reads as complete.
+func TestRunSweepStopsOnAnUnrecordedGrant(t *testing.T) {
+	fake := sweepFakeServe(t)
+	base := t.TempDir()
+	var plan []SweepTrial
+	for _, id := range []string{"sw-1", "sw-2", "sw-3"} {
+		if err := writeTrialFile(filepath.Join(base, id), sweepTrialDoc(id, ">= 0")); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, SweepTrial{ID: id, Arg: trialFilePath(filepath.Join(base, id), id)})
+	}
+	rows := RunSweep(context.Background(), base, plan, 1, func(dir string) *Runner {
+		r := sweepFakeRunner(t, fake, dir)
+		if strings.HasSuffix(dir, "sw-2") {
+			r.Setup = unrecordedGrantSetup{}
+		}
+		return r
+	}, nil)
+	if len(rows) != 3 {
+		t.Fatalf("rows = %d, want one per planned trial", len(rows))
+	}
+	if rows[0].Verdict != "PASS" || rows[1].Verdict != "INVALID" {
+		t.Fatalf("the unrecorded grant must make its trial INVALID: %+v", rows)
+	}
+	if rows[2].Verdict != "SKIPPED" || !strings.Contains(rows[2].Reason, "sweep stopped (an item grant of sw-2") {
+		t.Fatalf("the sweep must stop after an unrecorded grant: %+v", rows[2])
+	}
+	if SweepExit(rows, 3) == 0 {
+		t.Fatal("a stopped sweep exits 0")
 	}
 }

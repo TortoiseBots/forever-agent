@@ -83,9 +83,14 @@ type LiveSetup struct {
 
 	// Server is the test server's name (the item grants' word);
 	// GrantPath is the item grant file of the items the trial gives; empty
-	// means GrantPathFor(server, player) under the state dir.
-	Server    string
-	GrantPath string
+	// means GrantPathFor(server, player) under the state dir. Account is the
+	// slot's game account and SessionPath the file of the sessions the bench
+	// started: empty means the repeat's account and
+	// SessionPathFor(server, player).
+	Server      string
+	GrantPath   string
+	Account     string
+	SessionPath string
 
 	// TBRunner overrides the `.tb` transport (tests inject the scripted
 	// fake); nil means the serve-backed runner over Client.
@@ -158,8 +163,10 @@ func (s *LiveSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) 
 		grants = GrantPathFor(s.Server, s.playerOr(r))
 	}
 	r.GrantPath = grants
+	r.SessionPath = s.sessionPathOf(r)
 	prov := &Provisioner{Client: s.clientOr(r), TB: tb, Guard: r.Guard, Ledger: s.ledgerOr(r),
-		Player: s.playerOr(r), Pool: s.Pool, Timeout: s.Timeout, Server: s.Server, GrantPath: grants, CharGUIDs: map[string]string{}}
+		Player: s.playerOr(r), Pool: s.Pool, Timeout: s.Timeout, Server: s.Server, GrantPath: grants,
+		Account: s.accountOf(r), SessionPath: r.SessionPath, CharGUIDs: map[string]string{}}
 	// The hires are known to the repeat the moment they log in: a setup that
 	// fails or is SKIPPED later still gets them logged out and cleared, and
 	// the guid joins the registry as soon as the party roster proves it.
@@ -304,6 +311,27 @@ func (s *LiveSetup) clientOr(r *Repeat) *Client {
 		return s.Client
 	}
 	return r.Client
+}
+
+// accountOf is the slot's game account: the setup's own when set (tests),
+// else the repeat's, which the run fills from the leased slot record.
+func (s *LiveSetup) accountOf(r *Repeat) string {
+	if s.Account != "" {
+		return s.Account
+	}
+	if r != nil {
+		return r.Account
+	}
+	return ""
+}
+
+// sessionPathOf is the bench-session file of this server and slot character,
+// beside the item grants; the setup's own when set.
+func (s *LiveSetup) sessionPathOf(r *Repeat) string {
+	if s.SessionPath != "" {
+		return s.SessionPath
+	}
+	return SessionPathFor(s.Server, s.playerOr(r))
 }
 
 func (s *LiveSetup) ledgerOr(r *Repeat) *Ledger {
@@ -492,9 +520,23 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 	if readWhy != "" {
 		return rowOf("player_gear", false, entries, readWhy)
 	}
-	if missing := missingKitEntries(kit, eq); len(missing) == 0 {
+	placements := kitPlacements(kit)
+	missing := 0
+	for i := range placements {
+		_, state, why := placements[i].proof(eq)
+		switch state {
+		case placementUnknown:
+			// The snapshot cannot see this slot's true state (a move the
+			// server has not confirmed): moving the piece again would be a
+			// guess on top of a guess.
+			return rowOf("player_gear", false, entries, "UNVERIFIED: "+why)
+		case placementMissing:
+			missing++
+		}
+	}
+	if missing == 0 {
 		return rowOf("player_gear", true, entries,
-			fmt.Sprintf("tier kit (level %d): %d piece(s) confirmed by equipment read", kitLevel, len(kit)))
+			fmt.Sprintf("tier kit (level %d): %d piece(s) confirmed in the snapshot by their slots and instance GUIDs", kitLevel, len(kit)))
 	}
 	guard := s.guardOr(r)
 	self := playerGUIDOf(r, s)
@@ -512,34 +554,38 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 			return rowOf("player_gear", false, entries, fmt.Sprintf(".learn proficiency %d: %s", sp, err.Error()))
 		}
 	}
-	equipped := equippedEntrySet(eq)
-	for _, item := range kit {
-		entry := int32(item.Entry)
-		if equipped[entry] {
+	for i := range placements {
+		pl := &placements[i]
+		if _, state, _ := pl.proof(eq); state == placementWorn {
+			// The piece already stands in its slot, proved by the
+			// snapshot's own row: nothing to move.
 			continue
 		}
-		if err := s.ensurePlayerItemInBags(ctx, r, guard, cl, self, inv, item); err != nil {
+		entry := int32(pl.item.Entry)
+		if err := s.ensurePlayerItemInBags(ctx, r, guard, cl, self, inv, pl.item); err != nil {
 			return rowOf("player_gear", false, entries, err.Error())
 		}
 		ectx, ecancel := context.WithTimeout(ctx, s.timeoutVal())
-		res, err := cl.EquipSlot(ectx, entry, kitSlotIndex(item.Slot))
+		res, err := cl.EquipSlot(ectx, entry, pl.slot)
 		ecancel()
 		s.ledgerOr(r).Add(map[string]any{"kind": "equip", "player": s.playerOr(r),
 			"item": entry, "slot": res.Slot, "placed": res.Placed, "unconfirmed": res.Unconfirmed})
 		if err != nil {
-			return rowOf("player_gear", false, entries, fmt.Sprintf("equip %d (%s): %s", entry, item.Name, err.Error()))
+			return rowOf("player_gear", false, entries, fmt.Sprintf("equip %d (%s): %s", entry, pl.item.Name, err.Error()))
 		}
+		// The move's own answer names the instance it picked: only that
+		// instance in that slot, in a server-confirmed row, confirms it.
+		if res.GUID == "" {
+			return rowOf("player_gear", false, entries,
+				fmt.Sprintf("UNVERIFIED: equip %d (%s) answered no item instance GUID, so the moved copy cannot be named", entry, pl.item.Name))
+		}
+		pl.guid = normGUIDOf(res.GUID)
 	}
-	eqAfter, confirmWhy := s.awaitConfirmedKit(ctx, cl, kit)
-	if confirmWhy != "" {
+	if _, confirmWhy := s.awaitConfirmedKit(ctx, cl, placements); confirmWhy != "" {
 		return rowOf("player_gear", false, entries, confirmWhy)
 	}
-	if missing := missingKitEntries(kit, eqAfter); len(missing) > 0 {
-		return rowOf("player_gear", false, entries,
-			fmt.Sprintf("UNVERIFIED: equipment read-back missing %d piece(s): %v", len(missing), missing))
-	}
 	return rowOf("player_gear", true, entries,
-		fmt.Sprintf("tier kit (level %d): %d piece(s) equipped and confirmed by equipment read", kitLevel, len(kit)))
+		fmt.Sprintf("tier kit (level %d): %d piece(s) equipped and confirmed by their slots and instance GUIDs", kitLevel, len(kit)))
 }
 
 // ensurePlayerItemInBags gives item through GM .additem if it is not already
@@ -574,21 +620,31 @@ func (s *LiveSetup) ensurePlayerItemInBags(ctx context.Context, r *Repeat, guard
 	}
 }
 
-func (s *LiveSetup) awaitConfirmedKit(ctx context.Context, cl *Client, kit []gear.Kit) ([]EquipmentItem, string) {
+func (s *LiveSetup) awaitConfirmedKit(ctx context.Context, cl *Client, placements []kitPlacement) (EquipmentSnapshot, string) {
 	deadline := time.Now().Add(s.equipWaitVal())
 	for {
 		tctx, cancel := context.WithTimeout(ctx, s.timeoutVal())
 		_, eq, why := readConfirmedEquipment(tctx, cl)
 		cancel()
-		if why == "" && len(missingKitEntries(kit, eq)) == 0 {
-			return eq, ""
+		if why == "" {
+			missing := missingPlacements(placements, eq)
+			if len(missing) == 0 {
+				return eq, ""
+			}
+			why = missing[0]
 		}
 		if !time.Now().Before(deadline) {
 			sleepCtx(ctx, s.equipPollVal())
 			tctx, cancel := context.WithTimeout(ctx, s.timeoutVal())
 			_, eq2, why2 := readConfirmedEquipment(tctx, cl)
 			cancel()
-			return eq2, why2
+			if why2 != "" {
+				return eq2, why2
+			}
+			if missing := missingPlacements(placements, eq2); len(missing) > 0 {
+				return eq2, "UNVERIFIED: " + missing[0]
+			}
+			return eq2, ""
 		}
 		sleepCtx(ctx, s.equipPollVal())
 	}
@@ -597,7 +653,7 @@ func (s *LiveSetup) awaitConfirmedKit(ctx context.Context, cl *Client, kit []gea
 // awaitConfirmedRead waits/polls for a transient inventory read gap (a
 // snapshot the session does not have yet, one the server called stale) and
 // retries once at the deadline, failing closed if the gap remains.
-func (s *LiveSetup) awaitConfirmedRead(ctx context.Context, cl *Client) (InvSnapshot, []EquipmentItem, string) {
+func (s *LiveSetup) awaitConfirmedRead(ctx context.Context, cl *Client) (InvSnapshot, EquipmentSnapshot, string) {
 	deadline := time.Now().Add(s.equipWaitVal())
 	for {
 		tctx, cancel := context.WithTimeout(ctx, s.timeoutVal())
@@ -655,18 +711,28 @@ func kitSlotIndex(slot string) int {
 }
 
 // playerNoShield checks the player's off-hand slot (slot 16 / off_hand)
-// through inv and equipment, failing closed whenever the state cannot be
-// confirmed (unknown, stale, unconfirmed move, or RPC error).
+// through the server's equipment snapshot, failing closed whenever the state
+// cannot be confirmed (unknown, stale, an unconfirmed move on the slot, or an
+// RPC error). An empty slot whose view an unconfirmed move touched is not an
+// empty slot: the item a move took out of it may still be worn on the server,
+// and the snapshot would show the item's guess, not the server's word.
 func (s *LiveSetup) playerNoShield(ctx context.Context, r *Repeat) map[string]any {
 	_, eq, why := s.awaitConfirmedRead(ctx, s.clientOr(r))
 	if why != "" {
 		return rowOf("player_no_shield", false, "unreadable", why)
 	}
-	for _, row := range eq {
+	if eq.pending(16) {
+		return rowOf("player_no_shield", false, "unconfirmed",
+			"UNVERIFIED: slot 16 (off_hand) has an unconfirmed item move, so the snapshot cannot prove it empty")
+	}
+	for _, row := range eq.Slots {
 		if row.Slot == 16 || row.SlotName == "off_hand" {
 			desc := fmt.Sprintf("slot 16 (%s) holds item %d", row.SlotName, row.ItemEntry)
 			if row.Name != "" {
 				desc += " (" + row.Name + ")"
+			}
+			if row.Unconfirmed {
+				desc += ", an unconfirmed move the server has not confirmed"
 			}
 			return rowOf("player_no_shield", false, row.ItemEntry, desc)
 		}
@@ -674,30 +740,29 @@ func (s *LiveSetup) playerNoShield(ctx context.Context, r *Repeat) map[string]an
 	return rowOf("player_no_shield", true, "none", "equipment read confirms off-hand slot 16 is empty")
 }
 
-// readConfirmedEquipment reads the inventory and the equipped rows. A move
-// the client tracker has not confirmed is not a failure here: an equipment
-// move is answered with an ActivePlayerData block behind a PlayerData one
-// this client does not decode (docs/forever/WORLD-R2-NOTES.md), so the row
-// stays unconfirmed for the whole session, while the server's equipment
-// snapshot is a read of its own and names every worn slot. The inventory is
-// used only to place a piece that is still in the bags, and
-// hasPlacedConfirmedItem still requires that piece's own confirmation. An
-// unknown snapshot, or one the server called stale, has no slots to place a
-// piece in and is the failure.
-func readConfirmedEquipment(ctx context.Context, cl *Client) (InvSnapshot, []EquipmentItem, string) {
+// readConfirmedEquipment reads the inventory and the equipment snapshot. The
+// snapshot is read of its own (the server's update fields), and it says which
+// of its rows are the client's guess (an own move the server has not
+// confirmed) and which slots such a move touched: a reader that needs the
+// server's word must refuse both (an unconfirmed row is a guess, and an empty
+// pending slot may still hold an item). The inventory is used only to place a
+// piece that is still in the bags, and hasPlacedConfirmedItem still requires
+// that piece's own confirmation. An unknown inventory, or one the server
+// called stale, has no slots to place a piece in and is the failure.
+func readConfirmedEquipment(ctx context.Context, cl *Client) (InvSnapshot, EquipmentSnapshot, string) {
 	inv, err := cl.Inv(ctx)
 	if err != nil {
-		return InvSnapshot{}, nil, "UNVERIFIED: no inv read: " + err.Error()
+		return InvSnapshot{}, EquipmentSnapshot{}, "UNVERIFIED: no inv read: " + err.Error()
 	}
 	if !inv.Known {
-		return inv, nil, "UNVERIFIED: inventory not known yet (own create not arrived)"
+		return inv, EquipmentSnapshot{}, "UNVERIFIED: inventory not known yet (own create not arrived)"
 	}
 	if inv.Stale {
-		return inv, nil, "UNVERIFIED: inventory is stale (" + inv.StaleReason + ")"
+		return inv, EquipmentSnapshot{}, "UNVERIFIED: inventory is stale (" + inv.StaleReason + ")"
 	}
 	eq, err := cl.Equipment(ctx)
 	if err != nil {
-		return inv, nil, "UNVERIFIED: no equipment read: " + err.Error()
+		return inv, EquipmentSnapshot{}, "UNVERIFIED: no equipment read: " + err.Error()
 	}
 	return inv, eq, ""
 }
@@ -721,23 +786,97 @@ func hasPlacedConfirmedItem(inv InvSnapshot, entry int32) bool {
 	return false
 }
 
-func equippedEntrySet(eq []EquipmentItem) map[int32]bool {
-	out := make(map[int32]bool, len(eq))
-	for _, row := range eq {
-		if row.ItemEntry > 0 {
-			out[row.ItemEntry] = true
+// pending reports whether an unconfirmed own move touched one slot.
+func (e EquipmentSnapshot) pending(slot int) bool {
+	for _, s := range e.Pending {
+		if s == slot {
+			return true
 		}
+	}
+	return false
+}
+
+// kitPlacement is one kit piece's proof: the slot it belongs in, and the
+// item instance this run's equip named for it ("" while the piece is one the
+// snapshot already shows worn).
+type kitPlacement struct {
+	item gear.Kit
+	slot int
+	guid string
+}
+
+// kitPlacements maps every kit piece to its equipment slot. A slot name the
+// client has no index for is -1: no snapshot row can prove it.
+func kitPlacements(kit []gear.Kit) []kitPlacement {
+	out := make([]kitPlacement, 0, len(kit))
+	for _, item := range kit {
+		out = append(out, kitPlacement{item: item, slot: kitSlotIndex(item.Slot)})
 	}
 	return out
 }
 
-func missingKitEntries(kit []gear.Kit, eq []EquipmentItem) []int32 {
-	have := equippedEntrySet(eq)
-	var missing []int32
-	for _, item := range kit {
-		entry := int32(item.Entry)
-		if !have[entry] {
-			missing = append(missing, entry)
+// placementState is how far one kit placement is proved by the snapshot.
+type placementState int
+
+const (
+	// placementWorn: the snapshot proves the piece in its slot.
+	placementWorn placementState = iota
+	// placementMissing: the slot holds no such piece; the piece can be given
+	// and moved into it.
+	placementMissing
+	// placementUnknown: the snapshot cannot see the slot's true state (a move
+	// the server has not confirmed, or no slot to move into); no read can
+	// prove the piece worn, and a move on top of a guess is no better.
+	placementUnknown
+)
+
+// proof finds the snapshot row that proves one placement: the kit slot, a
+// server-confirmed row (never an unconfirmed guess), an instance GUID, the
+// piece's entry, and the instance this run placed when it placed one. A row
+// that only shares the entry (an earlier copy, an older slot view) is not a
+// proof of this move.
+func (p kitPlacement) proof(eq EquipmentSnapshot) (EquipmentItem, placementState, string) {
+	if p.slot < 0 {
+		return EquipmentItem{}, placementUnknown,
+			fmt.Sprintf("the kit piece %d names slot %q, which maps to no equipment slot", p.item.Entry, p.item.Slot)
+	}
+	slotName := p.item.Slot
+	if eq.pending(p.slot) {
+		return EquipmentItem{}, placementUnknown,
+			fmt.Sprintf("slot %d (%s) has an unconfirmed equipment move, so the snapshot cannot confirm it", p.slot, slotName)
+	}
+	for _, row := range eq.Slots {
+		if row.Slot != p.slot {
+			continue
+		}
+		if row.Unconfirmed {
+			return EquipmentItem{}, placementUnknown, fmt.Sprintf("slot %d (%s) shows an unconfirmed item move (guid %s): the snapshot cannot confirm it",
+				p.slot, slotName, row.GUID)
+		}
+		if row.ItemEntry != int32(p.item.Entry) {
+			return EquipmentItem{}, placementMissing, fmt.Sprintf("slot %d (%s) holds item %d, not the kit piece %d",
+				p.slot, slotName, row.ItemEntry, p.item.Entry)
+		}
+		if strings.TrimSpace(row.GUID) == "" {
+			return EquipmentItem{}, placementUnknown,
+				fmt.Sprintf("slot %d (%s) names no item instance GUID, so the worn copy is unknown", p.slot, slotName)
+		}
+		if p.guid != "" && normGUIDOf(row.GUID) != normGUIDOf(p.guid) {
+			return EquipmentItem{}, placementUnknown, fmt.Sprintf("slot %d (%s) holds instance %s, not the instance %s this run placed",
+				p.slot, slotName, row.GUID, p.guid)
+		}
+		return row, placementWorn, ""
+	}
+	return EquipmentItem{}, placementMissing, fmt.Sprintf("slot %d (%s) holds no item", p.slot, slotName)
+}
+
+// missingPlacements lists the reasons the snapshot does not prove the
+// placements (a worn piece is no reason).
+func missingPlacements(placements []kitPlacement, eq EquipmentSnapshot) []string {
+	var missing []string
+	for _, p := range placements {
+		if _, state, why := p.proof(eq); state != placementWorn {
+			missing = append(missing, why)
 		}
 	}
 	return missing
