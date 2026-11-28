@@ -432,13 +432,13 @@ func (r *Runner) trialTeardown(ctx context.Context, rep *Repeat, trialID string)
 			problems = append(problems, "items of "+h.name+" not cleared: "+trimReason(clearEv))
 		}
 	}
-	// The release steps then run on a fresh teardown context whose clock
-	// starts only now: the clear may use its whole window, and starting the
-	// release budget beside it left stay, free and logout on an expired
-	// context, so the pool hire stayed online.
-	releaseCtx, cancelRelease := r.teardownCtx(ctx)
-	defer cancelRelease()
+	// The release steps then run on a fresh teardown context of their own,
+	// one per hire: the clear may use its whole window, and one hire whose
+	// logout waits its window out must not spend the next hire's. Starting
+	// the release budget beside the clear left stay, free and logout on an
+	// expired context, so the pool hire stayed online.
 	for _, h := range hires {
+		releaseCtx, cancelRelease := r.teardownCtx(ctx)
 		if _, err := tb.Stay(releaseCtx, h.name); err != nil {
 			r.logf("%s: .tb order %s stay: %v", trialID, h.name, err)
 		}
@@ -453,6 +453,7 @@ func (r *Runner) trialTeardown(ctx context.Context, rep *Repeat, trialID string)
 		// resolved now, from the registry or the party roster.
 		guid := r.resolveHireGUID(releaseCtx, rep, h)
 		lines, ev, proved := r.logoutProved(releaseCtx, rep.Client, tb, h.name, guid)
+		cancelRelease()
 		if !proved {
 			r.logf("%s: .tb logout %s: %s", trialID, h.name, ev)
 			problems = append(problems, "logout of "+h.name+" not confirmed: "+ev)
@@ -460,9 +461,12 @@ func (r *Runner) trialTeardown(ctx context.Context, rep *Repeat, trialID string)
 		rep.Ledger.Add(map[string]any{"kind": "logged_out", "bot": h.name, "guid": guid, "reply": firstLines(lines),
 			"error": ev})
 	}
-	if _, err := tb.RoleSelf(releaseCtx, "clear"); err != nil {
-		r.logf("%s: role self clear: %v", trialID, err)
-		problems = append(problems, "forced role not cleared: "+trimReason(err.Error()))
+	roleCtx, cancelRole := r.teardownCtx(ctx)
+	_, roleErr := tb.RoleSelf(roleCtx, "clear")
+	cancelRole()
+	if roleErr != nil {
+		r.logf("%s: role self clear: %v", trialID, roleErr)
+		problems = append(problems, "forced role not cleared: "+trimReason(roleErr.Error()))
 	}
 	return problems
 }

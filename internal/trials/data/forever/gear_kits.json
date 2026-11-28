@@ -2,15 +2,672 @@
   "priest": {
     "blue": {
       "40": [
-        {"entry": 7720, "name": "Whitemane's Chapeau", "slot": "head"},
-        {"entry": 19507, "name": "Inquisitor's Shawl", "slot": "shoulder"},
-        {"entry": 9434, "name": "Elemental Raiment", "slot": "chest"},
-        {"entry": 10771, "name": "Deathmage Sash", "slot": "waist"},
-        {"entry": 9407, "name": "Stoneweaver Leggings", "slot": "legs"},
-        {"entry": 13100, "name": "Furen's Boots", "slot": "feet"},
-        {"entry": 274380, "name": "Decaying Flesh Bands", "slot": "wrist"},
-        {"entry": 9390, "name": "Revelosh's Gloves", "slot": "hands"},
-        {"entry": 10776, "name": "Silky Spider Cape", "slot": "back"}
+        {
+          "entry": 7720,
+          "name": "Whitemane's Chapeau",
+          "slot": "head"
+        },
+        {
+          "entry": 19507,
+          "name": "Inquisitor's Shawl",
+          "slot": "shoulder"
+        },
+        {
+          "entry": 9434,
+          "name": "Elemental Raiment",
+          "slot": "chest"
+        },
+        {
+          "entry": 10771,
+          "name": "Deathmage Sash",
+          "slot": "waist"
+        },
+        {
+          "entry": 9407,
+          "name": "Stoneweaver Leggings",
+          "slot": "legs"
+        },
+        {
+          "entry": 13100,
+          "name": "Furen's Boots",
+          "slot": "feet"
+        },
+        {
+          "entry": 274380,
+          "name": "Decaying Flesh Bands",
+          "slot": "wrist"
+        },
+        {
+          "entry": 9390,
+          "name": "Revelosh's Gloves",
+          "slot": "hands"
+        },
+        {
+          "entry": 10776,
+          "name": "Silky Spider Cape",
+          "slot": "back"
+        }
+      ],
+      "60": [
+        {
+          "entry": 7720,
+          "name": "Whitemane's Chapeau",
+          "slot": "head"
+        },
+        {
+          "entry": 19507,
+          "name": "Inquisitor's Shawl",
+          "slot": "shoulder"
+        },
+        {
+          "entry": 9434,
+          "name": "Elemental Raiment",
+          "slot": "chest"
+        },
+        {
+          "entry": 10771,
+          "name": "Deathmage Sash",
+          "slot": "waist"
+        },
+        {
+          "entry": 9407,
+          "name": "Stoneweaver Leggings",
+          "slot": "legs"
+        },
+        {
+          "entry": 13100,
+          "name": "Furen's Boots",
+          "slot": "feet"
+        },
+        {
+          "entry": 274380,
+          "name": "Decaying Flesh Bands",
+          "slot": "wrist"
+        },
+        {
+          "entry": 9390,
+          "name": "Revelosh's Gloves",
+          "slot": "hands"
+        },
+        {
+          "entry": 10776,
+          "name": "Silky Spider Cape",
+          "slot": "back"
+        }
+      ]
+    }
+  },
+  "mage": {
+    "blue": {
+      "40": [
+        {
+          "entry": 7720,
+          "name": "Whitemane's Chapeau",
+          "slot": "head"
+        },
+        {
+          "entry": 19507,
+          "name": "Inquisitor's Shawl",
+          "slot": "shoulder"
+        },
+        {
+          "entry": 9434,
+          "name": "Elemental Raiment",
+          "slot": "chest"
+        },
+        {
+          "entry": 10771,
+          "name": "Deathmage Sash",
+          "slot": "waist"
+        },
+        {
+          "entry": 9407,
+          "name": "Stoneweaver Leggings",
+          "slot": "legs"
+        },
+        {
+          "entry": 13100,
+          "name": "Furen's Boots",
+          "slot": "feet"
+        },
+        {
+          "entry": 274380,
+          "name": "Decaying Flesh Bands",
+          "slot": "wrist"
+        },
+        {
+          "entry": 9390,
+          "name": "Revelosh's Gloves",
+          "slot": "hands"
+        },
+        {
+          "entry": 10776,
+          "name": "Silky Spider Cape",
+          "slot": "back"
+        }
+      ],
+      "50": [
+        {
+          "entry": 7720,
+          "name": "Whitemane's Chapeau",
+          "slot": "head"
+        },
+        {
+          "entry": 19507,
+          "name": "Inquisitor's Shawl",
+          "slot": "shoulder"
+        },
+        {
+          "entry": 9434,
+          "name": "Elemental Raiment",
+          "slot": "chest"
+        },
+        {
+          "entry": 10771,
+          "name": "Deathmage Sash",
+          "slot": "waist"
+        },
+        {
+          "entry": 9407,
+          "name": "Stoneweaver Leggings",
+          "slot": "legs"
+        },
+        {
+          "entry": 13100,
+          "name": "Furen's Boots",
+          "slot": "feet"
+        },
+        {
+          "entry": 274380,
+          "name": "Decaying Flesh Bands",
+          "slot": "wrist"
+        },
+        {
+          "entry": 9390,
+          "name": "Revelosh's Gloves",
+          "slot": "hands"
+        },
+        {
+          "entry": 10776,
+          "name": "Silky Spider Cape",
+          "slot": "back"
+        }
+      ]
+    }
+  },
+  "druid": {
+    "blue": {
+      "40": [
+        {
+          "entry": 9420,
+          "name": "Adventurer's Pith Helmet",
+          "slot": "head"
+        },
+        {
+          "entry": 10774,
+          "name": "Fleshhide Shoulders",
+          "slot": "shoulder"
+        },
+        {
+          "entry": 286999,
+          "name": "Deathcrawler's Chest",
+          "slot": "chest"
+        },
+        {
+          "entry": 274602,
+          "name": "Brinebelly Leggings",
+          "slot": "legs"
+        },
+        {
+          "entry": 287000,
+          "name": "Skin-Flayed Footguards",
+          "slot": "feet"
+        },
+        {
+          "entry": 19508,
+          "name": "Branded Leather Bracers",
+          "slot": "wrist"
+        },
+        {
+          "entry": 274610,
+          "name": "Ritual-Binder's Gloves",
+          "slot": "hands"
+        },
+        {
+          "entry": 10776,
+          "name": "Silky Spider Cape",
+          "slot": "back"
+        }
+      ],
+      "50": [
+        {
+          "entry": 9420,
+          "name": "Adventurer's Pith Helmet",
+          "slot": "head"
+        },
+        {
+          "entry": 10774,
+          "name": "Fleshhide Shoulders",
+          "slot": "shoulder"
+        },
+        {
+          "entry": 286999,
+          "name": "Deathcrawler's Chest",
+          "slot": "chest"
+        },
+        {
+          "entry": 274602,
+          "name": "Brinebelly Leggings",
+          "slot": "legs"
+        },
+        {
+          "entry": 287000,
+          "name": "Skin-Flayed Footguards",
+          "slot": "feet"
+        },
+        {
+          "entry": 19508,
+          "name": "Branded Leather Bracers",
+          "slot": "wrist"
+        },
+        {
+          "entry": 274610,
+          "name": "Ritual-Binder's Gloves",
+          "slot": "hands"
+        },
+        {
+          "entry": 10776,
+          "name": "Silky Spider Cape",
+          "slot": "back"
+        }
+      ],
+      "60": [
+        {
+          "entry": 9420,
+          "name": "Adventurer's Pith Helmet",
+          "slot": "head"
+        },
+        {
+          "entry": 10774,
+          "name": "Fleshhide Shoulders",
+          "slot": "shoulder"
+        },
+        {
+          "entry": 286999,
+          "name": "Deathcrawler's Chest",
+          "slot": "chest"
+        },
+        {
+          "entry": 274602,
+          "name": "Brinebelly Leggings",
+          "slot": "legs"
+        },
+        {
+          "entry": 287000,
+          "name": "Skin-Flayed Footguards",
+          "slot": "feet"
+        },
+        {
+          "entry": 19508,
+          "name": "Branded Leather Bracers",
+          "slot": "wrist"
+        },
+        {
+          "entry": 274610,
+          "name": "Ritual-Binder's Gloves",
+          "slot": "hands"
+        },
+        {
+          "entry": 10776,
+          "name": "Silky Spider Cape",
+          "slot": "back"
+        }
+      ]
+    }
+  },
+  "rogue": {
+    "blue": {
+      "40": [
+        {
+          "entry": 9420,
+          "name": "Adventurer's Pith Helmet",
+          "slot": "head"
+        },
+        {
+          "entry": 10774,
+          "name": "Fleshhide Shoulders",
+          "slot": "shoulder"
+        },
+        {
+          "entry": 286999,
+          "name": "Deathcrawler's Chest",
+          "slot": "chest"
+        },
+        {
+          "entry": 274602,
+          "name": "Brinebelly Leggings",
+          "slot": "legs"
+        },
+        {
+          "entry": 287000,
+          "name": "Skin-Flayed Footguards",
+          "slot": "feet"
+        },
+        {
+          "entry": 19508,
+          "name": "Branded Leather Bracers",
+          "slot": "wrist"
+        },
+        {
+          "entry": 274610,
+          "name": "Ritual-Binder's Gloves",
+          "slot": "hands"
+        },
+        {
+          "entry": 10776,
+          "name": "Silky Spider Cape",
+          "slot": "back"
+        }
+      ],
+      "50": [
+        {
+          "entry": 9420,
+          "name": "Adventurer's Pith Helmet",
+          "slot": "head"
+        },
+        {
+          "entry": 10774,
+          "name": "Fleshhide Shoulders",
+          "slot": "shoulder"
+        },
+        {
+          "entry": 286999,
+          "name": "Deathcrawler's Chest",
+          "slot": "chest"
+        },
+        {
+          "entry": 274602,
+          "name": "Brinebelly Leggings",
+          "slot": "legs"
+        },
+        {
+          "entry": 287000,
+          "name": "Skin-Flayed Footguards",
+          "slot": "feet"
+        },
+        {
+          "entry": 19508,
+          "name": "Branded Leather Bracers",
+          "slot": "wrist"
+        },
+        {
+          "entry": 274610,
+          "name": "Ritual-Binder's Gloves",
+          "slot": "hands"
+        },
+        {
+          "entry": 10776,
+          "name": "Silky Spider Cape",
+          "slot": "back"
+        }
+      ],
+      "60": [
+        {
+          "entry": 9420,
+          "name": "Adventurer's Pith Helmet",
+          "slot": "head"
+        },
+        {
+          "entry": 10774,
+          "name": "Fleshhide Shoulders",
+          "slot": "shoulder"
+        },
+        {
+          "entry": 286999,
+          "name": "Deathcrawler's Chest",
+          "slot": "chest"
+        },
+        {
+          "entry": 274602,
+          "name": "Brinebelly Leggings",
+          "slot": "legs"
+        },
+        {
+          "entry": 287000,
+          "name": "Skin-Flayed Footguards",
+          "slot": "feet"
+        },
+        {
+          "entry": 19508,
+          "name": "Branded Leather Bracers",
+          "slot": "wrist"
+        },
+        {
+          "entry": 274610,
+          "name": "Ritual-Binder's Gloves",
+          "slot": "hands"
+        },
+        {
+          "entry": 10776,
+          "name": "Silky Spider Cape",
+          "slot": "back"
+        }
+      ]
+    }
+  },
+  "paladin": {
+    "blue": {
+      "40": [
+        {
+          "entry": 7922,
+          "name": "Steel Plate Helm",
+          "slot": "head"
+        },
+        {
+          "entry": 7928,
+          "name": "Ornate Mithril Shoulder",
+          "slot": "shoulder"
+        },
+        {
+          "entry": 14821,
+          "name": "Symbolic Breastplate",
+          "slot": "chest"
+        },
+        {
+          "entry": 8140,
+          "name": "Chromite Girdle",
+          "slot": "waist"
+        },
+        {
+          "entry": 7921,
+          "name": "Heavy Mithril Pants",
+          "slot": "legs"
+        },
+        {
+          "entry": 8141,
+          "name": "Chromite Greaves",
+          "slot": "feet"
+        },
+        {
+          "entry": 8137,
+          "name": "Chromite Bracers",
+          "slot": "wrist"
+        },
+        {
+          "entry": 7938,
+          "name": "Truesilver Gauntlets",
+          "slot": "hands"
+        },
+        {
+          "entry": 8120,
+          "name": "Heraldic Cloak",
+          "slot": "back"
+        },
+        {
+          "entry": 9404,
+          "name": "Olaf's All Purpose Shield",
+          "slot": "off_hand"
+        }
+      ],
+      "50": [
+        {
+          "entry": 17734,
+          "name": "Helm of the Mountain",
+          "slot": "head"
+        },
+        {
+          "entry": 13066,
+          "name": "Wyrmslayer Spaulders",
+          "slot": "shoulder"
+        },
+        {
+          "entry": 11678,
+          "name": "Carapace of Anub'shiah",
+          "slot": "chest"
+        },
+        {
+          "entry": 11703,
+          "name": "Stonewall Girdle",
+          "slot": "waist"
+        },
+        {
+          "entry": 17711,
+          "name": "Elemental Rockridge Leggings",
+          "slot": "legs"
+        },
+        {
+          "entry": 12555,
+          "name": "Battlechaser's Greaves",
+          "slot": "feet"
+        },
+        {
+          "entry": 12550,
+          "name": "Runed Golem Shackles",
+          "slot": "wrist"
+        },
+        {
+          "entry": 8314,
+          "name": "Alabaster Plate Gauntlets",
+          "slot": "hands"
+        },
+        {
+          "entry": 12552,
+          "name": "Blisterbane Wrap",
+          "slot": "back"
+        },
+        {
+          "entry": 11631,
+          "name": "Stoneshell Guard",
+          "slot": "off_hand"
+        }
+      ]
+    }
+  },
+  "warrior": {
+    "blue": {
+      "40": [
+        {
+          "entry": 7922,
+          "name": "Steel Plate Helm",
+          "slot": "head"
+        },
+        {
+          "entry": 7928,
+          "name": "Ornate Mithril Shoulder",
+          "slot": "shoulder"
+        },
+        {
+          "entry": 14821,
+          "name": "Symbolic Breastplate",
+          "slot": "chest"
+        },
+        {
+          "entry": 8140,
+          "name": "Chromite Girdle",
+          "slot": "waist"
+        },
+        {
+          "entry": 7921,
+          "name": "Heavy Mithril Pants",
+          "slot": "legs"
+        },
+        {
+          "entry": 8141,
+          "name": "Chromite Greaves",
+          "slot": "feet"
+        },
+        {
+          "entry": 8137,
+          "name": "Chromite Bracers",
+          "slot": "wrist"
+        },
+        {
+          "entry": 7938,
+          "name": "Truesilver Gauntlets",
+          "slot": "hands"
+        },
+        {
+          "entry": 8120,
+          "name": "Heraldic Cloak",
+          "slot": "back"
+        },
+        {
+          "entry": 9404,
+          "name": "Olaf's All Purpose Shield",
+          "slot": "off_hand"
+        }
+      ],
+      "50": [
+        {
+          "entry": 17734,
+          "name": "Helm of the Mountain",
+          "slot": "head"
+        },
+        {
+          "entry": 13066,
+          "name": "Wyrmslayer Spaulders",
+          "slot": "shoulder"
+        },
+        {
+          "entry": 11678,
+          "name": "Carapace of Anub'shiah",
+          "slot": "chest"
+        },
+        {
+          "entry": 11703,
+          "name": "Stonewall Girdle",
+          "slot": "waist"
+        },
+        {
+          "entry": 17711,
+          "name": "Elemental Rockridge Leggings",
+          "slot": "legs"
+        },
+        {
+          "entry": 12555,
+          "name": "Battlechaser's Greaves",
+          "slot": "feet"
+        },
+        {
+          "entry": 12550,
+          "name": "Runed Golem Shackles",
+          "slot": "wrist"
+        },
+        {
+          "entry": 8314,
+          "name": "Alabaster Plate Gauntlets",
+          "slot": "hands"
+        },
+        {
+          "entry": 12552,
+          "name": "Blisterbane Wrap",
+          "slot": "back"
+        },
+        {
+          "entry": 11631,
+          "name": "Stoneshell Guard",
+          "slot": "off_hand"
+        }
       ]
     }
   }

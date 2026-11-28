@@ -57,6 +57,12 @@ type Provisioner struct {
 	// Timeout bounds one provisioning step; 0 means 20 s.
 	Timeout time.Duration
 
+	// LogoutWait and LogoutPoll bound the wait for a leftover session (a
+	// pool bot found already online) to leave the party roster; 0 means 20 s
+	// and 500 ms.
+	LogoutWait time.Duration
+	LogoutPoll time.Duration
+
 	// Server names the test server the grants belong to (a character name
 	// may exist on two servers); GrantPath is the item grant file of the
 	// items this trial gives (see items.go); empty keeps the grants in
@@ -139,12 +145,116 @@ type ProvisionResult struct {
 }
 
 // alreadyLoggedIn is the module's "that bot is already logged in or
-// loading" answer: a session this trial did not start is online under that
-// name. Nothing proves whose it is (a leftover of an earlier run, another
-// bench, a person driving it), so it is a refusal: the trial never adopts,
-// logs out or tears down a session it did not acquire.
+// loading" answer: a session is online under the pool bot's name. The name
+// comes from the slot's pool (the bench's own character), so such a session
+// is a leftover of an earlier run: the setup ends it before using the bot.
 func alreadyLoggedIn(lines []string) bool {
 	return strings.Contains(strings.ToLower(strings.Join(lines, " ")), "already logged in")
+}
+
+// loginPoolBot logs one pool bot in. A session already online under that
+// pool name is ended first (a teardown that lost its connection can leave
+// one), proved gone through the party roster, and the login is tried once
+// more. leftover is the evidence of what happened to the session ("" when
+// there was none); the caller still checks alreadyLoggedIn on the returned
+// lines, because a logout can race the module's own login.
+func (p *Provisioner) loginPoolBot(ctx context.Context, name string) (lines []string, err error, leftover string) {
+	login := func() ([]string, error) {
+		loginCtx, cancel := p.ctxOf(ctx)
+		defer cancel()
+		l, e := p.TB.FreeTextLogin(loginCtx, name, p.Player)
+		p.Ledger.Add(map[string]any{"kind": "login", "bot": name, "reply": firstLines(l), "error": errText(e)})
+		return l, e
+	}
+	lines, err = login()
+	if !alreadyLoggedIn(lines) {
+		return lines, err, ""
+	}
+	leftover = p.endLeftoverSession(ctx, name)
+	lines, err = login()
+	return lines, err, leftover
+}
+
+// endLeftoverSession ends a pool bot's leftover session: `.tb logout` on
+// that character (a transport failure gets a second send) and a wait for it
+// to leave the party roster. It returns its evidence; the caller proves the
+// end with the login that follows (the module's "logging in" answer), since
+// a party roster alone cannot name a session. A refusal or an unreadable
+// roster is reported, never read as "the session is gone".
+func (p *Provisioner) endLeftoverSession(ctx context.Context, name string) string {
+	var notes []string
+	for send := 1; send <= 2; send++ {
+		tctx, cancel := p.ctxOf(ctx)
+		lines, err := p.TB.FreeTextLogout(tctx, name)
+		cancel()
+		p.Ledger.Add(map[string]any{"kind": "leftover_logout", "bot": name, "send": send,
+			"reply": firstLines(lines), "error": errText(err)})
+		if err == nil {
+			notes = append(notes, ".tb logout "+name+" sent")
+			break
+		}
+		notes = append(notes, ".tb logout "+name+": "+tbErrText(err, lines))
+		// A module refusal is its answer and ends the attempts; only a
+		// transport failure (an aborted call, a closed connection) is no
+		// answer at all and gets the second send.
+		if tbcmd.IsRefusal(err) || send == 2 || ctx.Err() != nil {
+			return strings.Join(notes, "; ")
+		}
+	}
+	deadline := time.Now().Add(p.leftoverLogoutWait())
+	var last string
+	for {
+		members, err := p.partyMembers(ctx)
+		switch {
+		case err != nil:
+			last = "the party roster is unreadable: " + trimReason(err.Error())
+		case !hasName(members, name):
+			notes = append(notes, "the party roster no longer lists it")
+			return strings.Join(notes, "; ")
+		default:
+			last = "still in the party roster"
+		}
+		if !time.Now().Before(deadline) || ctx.Err() != nil {
+			notes = append(notes, last+" after the wait")
+			return strings.Join(notes, "; ")
+		}
+		select {
+		case <-ctx.Done():
+			notes = append(notes, last+" when the context ended")
+			return strings.Join(notes, "; ")
+		case <-time.After(p.leftoverLogoutPoll()):
+		}
+	}
+}
+
+func (p *Provisioner) leftoverLogoutWait() time.Duration {
+	if p.LogoutWait > 0 {
+		return p.LogoutWait
+	}
+	return 20 * time.Second
+}
+
+func (p *Provisioner) leftoverLogoutPoll() time.Duration {
+	if p.LogoutPoll > 0 {
+		return p.LogoutPoll
+	}
+	return 500 * time.Millisecond
+}
+
+// partyMembers reads the party roster's member names. A read failure is
+// returned, never an empty roster: "nobody on it" must be a proved answer.
+func (p *Provisioner) partyMembers(ctx context.Context) ([]string, error) {
+	tctx, cancel := p.ctxOf(ctx)
+	defer cancel()
+	info, err := p.Client.Party(tctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(info.Members))
+	for _, m := range info.Members {
+		out = append(out, m.Name)
+	}
+	return out, nil
 }
 
 // timeoutOf bounds one step.
@@ -194,16 +304,10 @@ func (p *Provisioner) Provision(ctx context.Context, trial map[string]any, guids
 			return out, rows, nil
 		}
 		name = candidate
-		loginCtx, cancel := p.ctxOf(ctx)
-		lines, err := p.TB.FreeTextLogin(loginCtx, name, p.Player)
-		cancel()
-		p.Ledger.Add(map[string]any{"kind": "login", "bot": name, "reply": firstLines(lines)})
+		lines, err, leftover := p.loginPoolBot(ctx, name)
 		if alreadyLoggedIn(lines) {
-			// A session this trial did not start: left alone and reported.
-			// It never reaches the teardown list, so no stay, free or logout
-			// is ever sent to it.
 			rows = append(rows, rowOf("bot_present", false, nil, ".tb login "+name+
-				": the character is already online in a session this trial did not start; left alone (end it by hand to free the hire)"))
+				": the character is still online in a session this trial did not start; ending it did not free the pool bot ("+leftover+")"))
 			return out, rows, nil
 		}
 		if err != nil {
@@ -326,15 +430,10 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 				continue
 			}
 			name = candidate
-			loginCtx, cancel := p.ctxOf(ctx)
-			lines, err := p.TB.FreeTextLogin(loginCtx, name, p.Player)
-			cancel()
-			p.Ledger.Add(map[string]any{"kind": "login", "bot": name, "extra": i + 1, "reply": firstLines(lines)})
+			lines, err, leftover := p.loginPoolBot(ctx, name)
 			if alreadyLoggedIn(lines) {
-				// A session this trial did not start: left alone, never on
-				// the teardown list (the main hire's rule).
 				presentOK = false
-				presentEv = append(presentEv, fmt.Sprintf("extra%d: .tb login %s: the character is already online in a session this trial did not start; left alone", i+1, name))
+				presentEv = append(presentEv, fmt.Sprintf("extra%d: .tb login %s: still online in a session this trial did not start; ending it did not free the pool bot (%s)", i+1, name, leftover))
 				names = append(names, "")
 				guidList = append(guidList, "")
 				continue
@@ -828,6 +927,19 @@ func (p *Provisioner) giveFailedRow(ctx context.Context, bot, item string, ids a
 	return itemsGiveRow(bot, item, ids, err, lines, ev, ok)
 }
 
+// botKitProficiencies are the armor and shield proficiency spells a bot kit
+// needs, by class. Cloth needs none, and a hire is levelled with `.tb level`,
+// which does not train armor skills on every build; a GM-levelled paladin
+// had no plate, so the plate pieces answered canequip=no. `.tb learn` on the
+// bot is the module's own command (the same one the talent kit uses); a
+// refusal is logged and the equip read-back still decides.
+var botKitProficiencies = map[string][]uint32{
+	"paladin": {750, 9116}, // plate, shields
+	"warrior": {750, 9116},
+	"druid":   {9077}, // leather
+	"rogue":   {9077},
+}
+
 // wearKit grants, scans and wears one bot kit: every piece must scan as
 // existing and equippable and every equip must answer "equipped", else the
 // row is a failed read-back (the core's own refusal is the evidence).
@@ -835,6 +947,12 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 	ids := make([]uint32, 0, len(kit))
 	for _, item := range kit {
 		ids = append(ids, item.Entry)
+	}
+	if spells := botKitProficiencies[strings.ToLower(spec.Class)]; len(spells) > 0 {
+		tctx, cancel := p.ctxOf(ctx)
+		rep, err := p.TB.Learn(tctx, name, spells...)
+		cancel()
+		p.Ledger.Add(map[string]any{"kind": "kit_proficiency", "bot": name, "spells": spells, "reply": learnSummary(rep, err)})
 	}
 	for _, item := range kit {
 		lines, err := p.giveItem(ctx, name, item.Entry, 1)

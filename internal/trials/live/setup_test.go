@@ -154,32 +154,9 @@ func testkitToken(t *testing.T, lines ...string) []string {
 	return out
 }
 
-// TestSetupPriestHealLatencyRows wires the whole A3 setup against the fake:
-// the doc's real v2 records drive the fake, and the bench rule holds end to
-// end (FIX-TRIALS-A3): a setup row is ok ONLY on a server read-back. The
-// `blue` bot kit has no Forever item source, so the trial cannot provision
-// gear and ends SKIPPED with needs=bot_items (never PASS) — the false
-// positive the review flagged. Consumables prove through `ItemScan`
-// (exists=yes) and visibility finalizes against the hire's State dm.
-func TestSetupPriestHealLatencyRows(t *testing.T) {
-	s, f := newSetupFake(t)
-	trial := healLatencyTrial(t)
-
-	// status: the player at trial level, hp full.
-	f.status = map[string]any{"state": "in_world", "guid": "0x0000000000000001",
-		"character": "Acmd", "level": 40, "health": 2000, "max_health": 2000,
-		"power": 100, "max_power": 100, "mono_ms": 1000, "target": "",
-		"x": 0, "y": 0, "z": 0}
-	// units: the hire in view at trial level with full hp.
-	f.units = []map[string]any{
-		{"guid": "0x0000000000000002", "name": "Bheal", "level": 40, "health": 1500, "max_health": 1500,
-			"power": 2000, "max_power": 2000, "in_combat": false, "auras": []any{}, "casting": nil, "target": ""},
-	}
-	f.script["unit"] = []any{map[string]any{"guid": "0x0000000000000001", "name": "Acmd",
-		"health": 2000, "max_health": 2000, "power": 100, "max_power": 100,
-		"auras": []any{map[string]any{"spell_id": 71}}, "casting": nil, "target": ""}}
-
-	// Typed `.tb` answers (the doc's real records, token ends every line).
+// scriptPriestSetup queues the typed `.tb` records and the free-text
+// acceptances of a healthy priest setup on the fake.
+func scriptPriestSetup(s *setupFake) {
 	tok := "#T"
 	s.scriptTB(".tb login", "TortoiseBots: Bheal is logging in.")
 	s.scriptTB(".tb engine", "TortoiseBots: engine on.")
@@ -218,13 +195,41 @@ func TestSetupPriestHealLatencyRows(t *testing.T) {
 		"party member=Acmd leader=yes online=yes bot=no class=warrior level=40 role=tank engine=no master= commanded=no "+tok,
 		"party member=Bheal leader=no online=yes bot=yes class=priest level=40 role=healer engine=yes master=Acmd commanded=no "+tok,
 		"party-end leader=Acmd count=2 records=2 bots=1 raid=no commander= "+tok)
-
 	// chat_log: free-text acceptances arrive as system lines.
 	s.scriptLog("TortoiseBots: Bheal is logging in.",
 		"TortoiseBots: engine on.",
 		"TortoiseBots: Bheal is level 40: health 1500/1500, mana 2000/2000.",
 		"TortoiseBots: Bheal learned 10 spell(s).",
 		"TortoiseBots: Bheal now has 20 of item 17083.")
+}
+
+// TestSetupPriestHealLatencyRows wires the whole A3 setup against the fake:
+// the doc's real v2 records drive the fake, and the bench rule holds end to
+// end (FIX-TRIALS-A3): a setup row is ok ONLY on a server read-back. The
+// `blue` bot kit has no Forever item source, so the trial cannot provision
+// gear and ends SKIPPED with needs=bot_items (never PASS) — the false
+// positive the review flagged. Consumables prove through `ItemScan`
+// (exists=yes) and visibility finalizes against the hire's State dm.
+func TestSetupPriestHealLatencyRows(t *testing.T) {
+	s, f := newSetupFake(t)
+	trial := healLatencyTrial(t)
+
+	// status: the player at trial level, hp full.
+	f.status = map[string]any{"state": "in_world", "guid": "0x0000000000000001",
+		"character": "Acmd", "level": 40, "health": 2000, "max_health": 2000,
+		"power": 100, "max_power": 100, "mono_ms": 1000, "target": "",
+		"x": 0, "y": 0, "z": 0}
+	// units: the hire in view at trial level with full hp.
+	f.units = []map[string]any{
+		{"guid": "0x0000000000000002", "name": "Bheal", "level": 40, "health": 1500, "max_health": 1500,
+			"power": 2000, "max_power": 2000, "in_combat": false, "auras": []any{}, "casting": nil, "target": ""},
+	}
+	f.script["unit"] = []any{map[string]any{"guid": "0x0000000000000001", "name": "Acmd",
+		"health": 2000, "max_health": 2000, "power": 100, "max_power": 100,
+		"auras": []any{map[string]any{"spell_id": 71}}, "casting": nil, "target": ""}}
+
+	// Typed `.tb` answers (the doc's real records, token ends every line).
+	scriptPriestSetup(s)
 
 	_ = testkitToken
 	_ = json.Marshal

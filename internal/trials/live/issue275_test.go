@@ -11,9 +11,10 @@ package live
 //     the command; a lagging snapshot read 19% for a 15% set (item 4).
 //   - `.tb logout` answers before the bot leaves, so the next trial's login
 //     found it "already logged in"; teardown must see it leave (item 5).
-//   - a spec kit the Forever spell table does not hold (rogue combat 52507)
-//     cannot be learned: the trial is SKIPPED with needs=bot_spec, never an
-//     INVALID from a learn the server can only answer `unknown` (item 6).
+//   - a spec kit spell the server answers `unknown` for cannot be learned: the
+//     trial is SKIPPED with needs=bot_spec, never an INVALID from a learn the
+//     server can only answer `unknown` (item 6). The overlay's Forever kits
+//     now ask for the core's own spells (rogue combat 13877).
 
 import (
 	"context"
@@ -392,13 +393,14 @@ func TestTrialTeardownUnitReadErrorIsNoProof(t *testing.T) {
 	}
 }
 
-// TestTalentKitAbsentOnForeverIsSkipped pins item 6: rogue combat's copied
-// marker kit is 52507 (Blade Rush), which the server answers `unknown` for.
-// The trial must be SKIPPED with needs=bot_spec, never INVALID from the learn.
+// TestTalentKitAbsentOnForeverIsSkipped pins item 6: when the server answers
+// `unknown` for a kit spell, the trial must be SKIPPED with needs=bot_spec,
+// never INVALID from the learn. The Forever kit asks for Blade Flurry (13877);
+// a server that lacks even that must still skip and name it.
 func TestTalentKitAbsentOnForeverIsSkipped(t *testing.T) {
 	s, _ := newSetupFake(t)
-	s.scriptTB(".tb learn Bnrog 52507", "learn-begin #T",
-		"learn bot=Bnrog spell=52507 result=unknown name=Blade%20Rush #T",
+	s.scriptTB(".tb learn Bnrog 13877", "learn-begin #T",
+		"learn bot=Bnrog spell=13877 result=unknown name=Blade%20Flurry #T",
 		"learn-end bot=Bnrog count=1 records=1 learned=0 #T")
 	prov := levelProv(s)
 	prov.TB = tbcmd.NewClient(s.runner)
@@ -413,7 +415,7 @@ func TestTalentKitAbsentOnForeverIsSkipped(t *testing.T) {
 	if needs := skippedIn(ev); needs != "bot_spec" {
 		t.Fatalf("want SKIPPED needs=bot_spec, got %q", ev)
 	}
-	if !strings.Contains(ev, "52507") || !strings.Contains(ev, "Blade Rush") || !strings.Contains(ev, "unknown") || !strings.Contains(ev, "module/core gap") {
+	if !strings.Contains(ev, "13877") || !strings.Contains(ev, "Blade Flurry") || !strings.Contains(ev, "unknown") || !strings.Contains(ev, "module/core gap") {
 		t.Fatalf("the skip must name the missing id and spell, the server's answer, and module/core gap: %q", ev)
 	}
 }
@@ -422,8 +424,8 @@ func TestTalentKitAbsentOnForeverIsSkipped(t *testing.T) {
 // the server knows the spell and refused it, which is not a server gap.
 func TestTalentKitInvalidIsStillAFailure(t *testing.T) {
 	s, _ := newSetupFake(t)
-	s.scriptTB(".tb learn Bnrog 52507", "learn-begin #T",
-		"learn bot=Bnrog spell=52507 result=not-learned name=Blade%20Rush #T",
+	s.scriptTB(".tb learn Bnrog 13877", "learn-begin #T",
+		"learn bot=Bnrog spell=13877 result=not-learned name=Blade%20Flurry #T",
 		"learn-end bot=Bnrog count=1 records=1 learned=0 #T")
 	prov := levelProv(s)
 	prov.TB = tbcmd.NewClient(s.runner)
@@ -705,7 +707,7 @@ func TestPlayerGearFailsClosedOnUnconfirmedOrRefused(t *testing.T) {
 			t.Fatalf("refused equip must fail with server reason: %v", row)
 		}
 	})
-	t.Run("unconfirmed equip fails both gear and shield closed", func(t *testing.T) {
+	t.Run("unconfirmed equip leaves the kit unworn but the shield read stands", func(t *testing.T) {
 		gw := newGearFakeWorld(t)
 		gw.unconfirmEq = true
 		s, rep := gearTestSetup(gw)
@@ -715,10 +717,42 @@ func TestPlayerGearFailsClosedOnUnconfirmedOrRefused(t *testing.T) {
 			t.Fatalf("rows = %d, want 2", len(rows))
 		}
 		if rowOK(rows[0]) || !strings.Contains(rowEvidence(rows[0]), "UNVERIFIED") {
-			t.Fatalf("unconfirmed equip must fail player_gear UNVERIFIED: %v", rows[0])
+			t.Fatalf("an equip the server did not place must fail player_gear UNVERIFIED: %v", rows[0])
 		}
-		if rowOK(rows[1]) || !strings.Contains(rowEvidence(rows[1]), "UNVERIFIED") {
-			t.Fatalf("unconfirmed equip must fail player_no_shield UNVERIFIED: %v", rows[1])
+		// The equipment read is the answer for the off-hand slot: an
+		// unconfirmed inventory move does not hide a shield the server did
+		// not put there.
+		if !rowOK(rows[1]) || strOf(rows[1]["value"]) != "none" {
+			t.Fatalf("the equipment read must pass player_no_shield with an empty off-hand: %v", rows[1])
+		}
+	})
+	t.Run("unconfirmed move with the kit worn is not a gear failure", func(t *testing.T) {
+		// The live case: an earlier repeat's equipment move stays
+		// unconfirmed (the client decodes no ActivePlayerData), so every
+		// later tank trial failed player_gear and player_no_shield on an
+		// entry that was not even the kit. The worn kit and the empty
+		// off-hand are both proved by the equipment read.
+		gw := newGearFakeWorld(t)
+		trial := warriorTierTrial()
+		kit, _, _ := gear.PickKit(trial["player"].(map[string]any))
+		for i, item := range kit {
+			slot := i
+			if item.Slot == "twohand" {
+				slot = 15
+			}
+			gw.equipped[slot] = int32(item.Entry)
+		}
+		gw.unconfirmed[int32(kit[0].Entry)] = true
+		s, rep := gearTestSetup(gw)
+		rows := s.playerGearRows(context.Background(), rep, trial, wantedChecks(trial))
+		if len(rows) != 2 {
+			t.Fatalf("rows = %d, want 2", len(rows))
+		}
+		if !rowOK(rows[0]) {
+			t.Fatalf("a worn kit must pass player_gear despite an unconfirmed move: %v", rows[0])
+		}
+		if !rowOK(rows[1]) {
+			t.Fatalf("an empty off-hand must pass player_no_shield despite an unconfirmed move: %v", rows[1])
 		}
 	})
 	t.Run("nil gear is no gear requested", func(t *testing.T) {
@@ -758,7 +792,6 @@ func TestPlayerNoShieldReadsOffHandSlot(t *testing.T) {
 		}{
 			{"unknown", func(gw *gearFakeWorld) { gw.known = false }},
 			{"stale", func(gw *gearFakeWorld) { gw.stale = true; gw.staleReason = "lost slot" }},
-			{"unconfirmed", func(gw *gearFakeWorld) { gw.unconfirmed[9404] = true }},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				gw := newGearFakeWorld(t)
@@ -939,19 +972,19 @@ func TestPlayerGearEquipsWithSlotDstAndConfirmsTransientUnconfirmed(t *testing.T
 	}
 }
 
-// Item (3) of #278: Forever overlay has no blue kits for paladin, druid, or mage
-// (and Forever provides no item kit source to verify them against), so ensureBotGear
-// skips cleanly with SKIPPED needs=bot_items before sending any additem/itemscan/equip.
+// Item (3) of #278: a class or level the Forever overlay has no blue kit for
+// still skips cleanly with SKIPPED needs=bot_items before sending any
+// additem/itemscan/equip. The overlay now covers every class the trials hire;
+// this pins the rule for the next class a trial asks for.
 func TestBotItemsMissingBlueKitsSkipWithReason(t *testing.T) {
 	cases := []struct {
 		class string
 		level int
 	}{
-		{"paladin", 40},
-		{"druid", 40},
-		{"mage", 40},
-		{"mage", 45},
-		{"mage", 50},
+		{"hunter", 40},
+		{"warlock", 40},
+		{"shaman", 40},
+		{"paladin", 30},
 	}
 	for _, tc := range cases {
 		t.Run(fmt.Sprintf("%s-%d", tc.class, tc.level), func(t *testing.T) {

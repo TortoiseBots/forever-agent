@@ -594,21 +594,17 @@ func (s *LiveSetup) awaitConfirmedKit(ctx context.Context, cl *Client, kit []gea
 	}
 }
 
-// awaitConfirmedRead waits/polls for a transient unconfirmed item move to clear
-// and retries once at the deadline, failing closed if it remains unconfirmed.
-// Which moves clear is the module's: an equipment move is answered with an
-// ActivePlayerData update behind a PlayerData one the client does not decode
-// (docs/forever/WORLD-R2-NOTES.md), so it is never confirmed and stays
-// UNVERIFIED; targeting the slot on equip (`dst`) keeps unrelated worn items
-// out of that move so one equip no longer marks the whole worn set.
+// awaitConfirmedRead waits/polls for a transient inventory read gap (a
+// snapshot the session does not have yet, one the server called stale) and
+// retries once at the deadline, failing closed if the gap remains.
 func (s *LiveSetup) awaitConfirmedRead(ctx context.Context, cl *Client) (InvSnapshot, []EquipmentItem, string) {
 	deadline := time.Now().Add(s.equipWaitVal())
 	for {
 		tctx, cancel := context.WithTimeout(ctx, s.timeoutVal())
 		inv, eq, why := readConfirmedEquipment(tctx, cl)
 		cancel()
-		if why == "" || !strings.Contains(why, "unconfirmed item move") {
-			return inv, eq, why
+		if why == "" {
+			return inv, eq, ""
 		}
 		if !time.Now().Before(deadline) {
 			sleepCtx(ctx, s.equipPollVal())
@@ -678,6 +674,16 @@ func (s *LiveSetup) playerNoShield(ctx context.Context, r *Repeat) map[string]an
 	return rowOf("player_no_shield", true, "none", "equipment read confirms off-hand slot 16 is empty")
 }
 
+// readConfirmedEquipment reads the inventory and the equipped rows. A move
+// the client tracker has not confirmed is not a failure here: an equipment
+// move is answered with an ActivePlayerData block behind a PlayerData one
+// this client does not decode (docs/forever/WORLD-R2-NOTES.md), so the row
+// stays unconfirmed for the whole session, while the server's equipment
+// snapshot is a read of its own and names every worn slot. The inventory is
+// used only to place a piece that is still in the bags, and
+// hasPlacedConfirmedItem still requires that piece's own confirmation. An
+// unknown snapshot, or one the server called stale, has no slots to place a
+// piece in and is the failure.
 func readConfirmedEquipment(ctx context.Context, cl *Client) (InvSnapshot, []EquipmentItem, string) {
 	inv, err := cl.Inv(ctx)
 	if err != nil {
@@ -688,11 +694,6 @@ func readConfirmedEquipment(ctx context.Context, cl *Client) (InvSnapshot, []Equ
 	}
 	if inv.Stale {
 		return inv, nil, "UNVERIFIED: inventory is stale (" + inv.StaleReason + ")"
-	}
-	for _, it := range inv.Items {
-		if it.Unconfirmed {
-			return inv, nil, fmt.Sprintf("UNVERIFIED: inventory has unconfirmed item move (entry %d)", it.Entry)
-		}
 	}
 	eq, err := cl.Equipment(ctx)
 	if err != nil {

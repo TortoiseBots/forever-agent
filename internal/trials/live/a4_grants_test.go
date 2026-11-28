@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/pjerra/forever-agent/internal/forever/command/tbcmd"
@@ -369,6 +370,95 @@ func TestWornGrantIsUnequippedAndDeletedByIdentity(t *testing.T) {
 	}
 	if got := bags.seen(".bot item"); len(got) != 0 {
 		t.Fatalf("nothing may be unequipped by slot: %v", got)
+	}
+}
+
+// The setup takes back an earlier trial's worn kit piece before it gives any
+// of the new kit: the clear (unequip by GUID, then remove by GUID) lands
+// before the first `.tb additem` of this setup. A pool priest whose bags were
+// full from an earlier run's worn gear failed `.tb equip` with "bags full" on
+// every later priest trial until the instance clear ran at setup.
+func TestSetupClearsWornLeftoversBeforeItGivesNewGear(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	kit := botGearKit("priest", "blue", 40)
+	if len(kit) == 0 {
+		t.Fatal("no priest blue kit")
+	}
+	for i, item := range kit {
+		bags.itemSlot[item.Entry] = i
+	}
+	first := kit[0].Entry
+	if _, err := prov.giveItem(context.Background(), "Bheal", first, 1); err != nil {
+		t.Fatal(err)
+	}
+	if eq, err := prov.TB.Equip(context.Background(), "Bheal", first, true); err != nil || eq.Result != "equipped" {
+		t.Fatalf("equip failed: %v %+v", err, eq)
+	}
+	start := len(bags.lines)
+	row := prov.ensureBotGear(context.Background(), BotSpec{Class: "priest", Gear: "blue", Level: 40}, "Bheal")
+	if !rowOK(row) {
+		t.Fatalf("the new kit must provision after the leftover clear: %v", row)
+	}
+	clearIdx, giveIdx := -1, -1
+	for i, line := range bags.lines[start:] {
+		if strings.HasPrefix(line, ".tb unequip Bheal guid ") && clearIdx < 0 {
+			clearIdx = i
+		}
+		if strings.HasPrefix(line, ".tb additem Bheal ") && giveIdx < 0 {
+			giveIdx = i
+		}
+	}
+	if clearIdx < 0 {
+		t.Fatalf("the worn leftover must be unequipped by its GUID: %v", bags.lines)
+	}
+	if giveIdx < 0 || clearIdx > giveIdx {
+		t.Fatalf("the leftover clear must run before the first give (clear=%d give=%d): %v", clearIdx, giveIdx, bags.lines)
+	}
+	if left := readGrants(t, prov.GrantPath); len(left) == 0 {
+		t.Fatalf("the new kit's give must be recorded as grants")
+	}
+}
+
+// A plate or leather kit learns the armor and shield proficiencies through
+// the module's own learn before the pieces are given: a hire levelled with
+// `.tb level` is not guaranteed to have them (the player tier path learns
+// them for the same reason), and an equip without the proficiency answers
+// canequip=no.
+func TestKitLearnsItsArmorProficienciesBeforeItGives(t *testing.T) {
+	prov, s, bags := bagProv(t)
+	kit := botGearKit("paladin", "blue", 40)
+	if len(kit) == 0 {
+		t.Fatal("no paladin blue kit")
+	}
+	for i, item := range kit {
+		bags.itemSlot[item.Entry] = i
+	}
+	var mu sync.Mutex
+	var lines []string
+	inner := s.tbFn
+	s.tbFn = func(line string) []string {
+		mu.Lock()
+		lines = append(lines, line)
+		mu.Unlock()
+		return inner(line)
+	}
+	_ = prov.ensureBotGear(context.Background(), BotSpec{Class: "paladin", Gear: "blue", Level: 40}, "Bheal")
+	mu.Lock()
+	defer mu.Unlock()
+	learn, give := -1, -1
+	for i, line := range lines {
+		if strings.HasPrefix(line, ".tb learn Bheal 750 9116") && learn < 0 {
+			learn = i
+		}
+		if strings.HasPrefix(line, ".tb additem Bheal ") && give < 0 {
+			give = i
+		}
+	}
+	if learn < 0 {
+		t.Fatalf("the plate and shield proficiencies must be learned: %v", lines)
+	}
+	if give < 0 || learn > give {
+		t.Fatalf("the proficiency learn must run before the first give (learn=%d give=%d): %v", learn, give, lines)
 	}
 }
 

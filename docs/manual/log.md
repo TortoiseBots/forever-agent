@@ -2,6 +2,7 @@
 
 ## 2026-11-28
 
+* **Fix**: Bench setup and teardown in [trials](testing/trials.md): a pool bot found already online at setup is logged out and proved off the party roster before the hire logs in again (a teardown that lost its connection left it online and 12 later trials failed with "already logged in"), each hire's release steps get their own teardown budget so one aborted logout cannot spend the next hire's, the Forever gear overlay carries a `blue` bot kit for every class a trial asks for (`priest`/`mage` cloth, `druid`/`rogue` leather, `paladin`/`warrior` plate and a shield) with every entry from the core's own item data and each kit's armor and shield proficiencies learned on the hire before equipping, the spec overlay replaces the Turtle-only paladin protection and rogue combat markers with the core's own spells (Holy Shield `20925`, Blade Flurry `13877`), and `player_gear`/`player_no_shield` judge the server's `equipment` snapshot instead of failing on an unconfirmed inventory move the client cannot decode.
 * **Update**: Added party quest sharing and shared-quest accept/decline in [Quests and loot](player-actions/quests-and-loot.md), [Method index](daemon/method-index.md) and [Events and logs](daemon/events-and-logs.md): `quest_share`, `quest_share_accept` and `quest_share_decline` daemon methods plus the one-shot `forever quest-share` command (`--quest`, `--accept`, `--decline`, `--from`, `--wait`), reporting per-member `SMSG_QUEST_PUSH_RESULT` answers and `quest_shared`, `quest_share_declined` and `quest_push_result` events.
 
 ## 2026-11-27
