@@ -118,11 +118,12 @@ event stream (an offline member's answer, or a one-member check's finish, can ar
 The core ends a check itself once every member has answered or its 35 s timer runs out. It broadcasts the offline
 members' answers (and a one-member check's finish) before the `ready_check_started` row, so the rows keep that order;
 the session applies those early answers and that finish to the check this client asked for (including when the core
-start arrives after the 5 s wait), and to no later one. A finish the character saw for a check it never started (it
-joined or reconnected during the check) stays an event: it never ends the next check. Checks are keyed by party, so a
-home check and an instance check reported to the same member at once never replace each other. The core marks the
-member who starts the check ready at the start and broadcasts no answer row for them, so a two-member check with one
-answer reads one answer.
+start arrives after the 5 s wait), and to no later one. A retry after a timed-out `ready_check` is a request of its
+own: its own early answers, and the earlier request's start never confirms it. A finish the character saw for a check
+it never started (it joined or reconnected during the check) stays an event: it never ends the next check. Checks are
+keyed by party, so a home check and an instance check reported to the same member at once never replace each other.
+The core marks the member who starts the check ready at the start and broadcasts no answer row for them, so a
+two-member check with one answer reads one answer.
 
 Read the rows with the `events` method (`forever rpc DIR events '{"since": 0}'`) or the event stream on
 [Events and logs](../daemon/events-and-logs.md).

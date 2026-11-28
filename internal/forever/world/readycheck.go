@@ -22,22 +22,22 @@ func (s *session) readyCheck(ctx context.Context) (*party.ReadyCheck, error) {
 		return nil, err
 	}
 	partyGUID, index := s.party.PartyGUID, s.party.Index
-	before := s.party.ReadyChecks
 	// The answers and a one-member finish the core sends before the start belong to the check asked for here, and
-	// to no later one.
-	s.party.BeginReadyCheck(index)
+	// to no later one. A retry after a timed-out request is its own request: it gets its own number, so an earlier
+	// request's start never confirms it.
+	seq := s.party.BeginReadyCheck(index)
 	if err := s.Send(wire.CMSGDoReadyCheck, party.BuildDoReadyCheck(index)); err != nil {
-		s.party.CancelReadyCheck()
+		s.party.CancelReadyCheck(seq)
 		return nil, err
 	}
 	s.opts.logf("party: sent a ready check for %d member(s) (index %d)", len(s.party.Members), index)
 	err := s.waitGroupConfirm(ctx, what, groupConfirmWait, func() bool {
 		rc := s.party.ReadyCheckOf(partyGUID)
-		return s.party.ReadyChecks > before && rc != nil && rc.Initiator == s.party.SelfGUID && rc.PartyGUID == partyGUID
+		return seq != 0 && rc != nil && rc.Requested == seq
 	})
 	if err != nil {
 		// Keep the pending request armed so a late core start (with pre-start offline answers) still matches it;
-		// BeginReadyCheck replaces it on a new request, and another member's start ignores it.
+		// the request keeps its number and a retry gets a new one.
 		return nil, err
 	}
 	return s.party.ReadyCheckOf(partyGUID), nil

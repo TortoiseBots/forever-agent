@@ -21,9 +21,13 @@ var (
 	readyTestInitiator = wire.GUID{Low: 0x3344, High: 0x0100000000000000}
 )
 
-func readyStartedPayload() []byte {
+func readyStartedPayload() []byte { return readyStartedPayloadAt(0) }
+
+// readyStartedPayloadAt is the same start for a group whose roster carried the given party index
+// (Group::StartReadyCheck writes GetGroupCategory(), Group.cpp:1488-1493).
+func readyStartedPayloadAt(index byte) []byte {
 	return []byte{
-		0x00,                         // the party index
+		index,                        // the party index
 		0x03, 0x80, 0x22, 0x11, 0x08, // the party GUID
 		0x03, 0x80, 0x44, 0x33, 0x01, // the initiator
 		0x50, 0x46, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 18,000 ms
@@ -168,7 +172,7 @@ func TestReadyCheckSendsTheLeaderStart(t *testing.T) {
 		sentCore, sent = core, append([]byte(nil), payload...)
 		return nil
 	}}
-	s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayload()}}
+	s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayloadAt(1)}}
 	if _, err := s.readyCheck(context.Background()); err != nil {
 		t.Fatalf("readyCheck: %v", err)
 	}
@@ -233,6 +237,92 @@ func TestReadyCheckLateStartKeepsOfflineAnswers(t *testing.T) {
 	}
 	if ready, ok := rc.Answers[offline]; !ok || ready {
 		t.Fatalf("pre-start offline answer was lost after timeout: %+v", rc.Answers)
+	}
+}
+
+// TestReadyCheckRetryStartsItsOwnInstance: a request whose start never came keeps its held answer and one-member
+// finish. A retry after that timeout is a request of its own, so the first request's delayed start (which carries
+// those packets) answers the first request and never confirms the retry.
+func TestReadyCheckRetryStartsItsOwnInstance(t *testing.T) {
+	s := newSession(Options{Logf: func(string, ...any) {}}, &Report{Counts: make(map[string]int)}, context.Background())
+	defer s.pumpCancel()
+	s.initChat()
+	offline := wire.GUID{Low: 0x2222, High: 0x0800000000000000}
+	s.party.SelfGUID = readyTestInitiator
+	s.party.InParty = true
+	s.party.RosterValid = true
+	s.party.LeaderGUID = readyTestInitiator
+	s.party.PartyGUID = readyTestParty
+	s.party.Index = 0
+	s.party.Order = []wire.GUID{readyTestInitiator, offline}
+	s.party.Members[readyTestInitiator] = &party.Member{GUID: readyTestInitiator, Name: "Leader", Connected: true}
+	s.party.Members[offline] = &party.Member{GUID: offline, Name: "Offline", Connected: false}
+	old := groupConfirmWait
+	groupConfirmWait = 30 * time.Millisecond
+	t.Cleanup(func() { groupConfirmWait = old })
+	s.fightSender = &talkFake{t: t, send: func(uint32, []byte) error { return nil }}
+
+	// The first request's pre-start offline answer and one-member finish arrive; its start stays in flight.
+	s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckResponse,
+		Payload: []byte{0x03, 0x80, 0x22, 0x11, 0x08, 0x03, 0x80, 0x22, 0x22, 0x08, 0x00}}}
+	s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckCompleted,
+		Payload: []byte{0x00, 0x03, 0x80, 0x22, 0x11, 0x08}}}
+	if _, err := s.readyCheck(context.Background()); err == nil {
+		t.Fatal("the first readyCheck succeeded without a start")
+	}
+	// The retry goes out before that start; the start belongs to the first request.
+	s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayload()}}
+	if _, err := s.readyCheck(context.Background()); err == nil {
+		t.Fatal("the retry claimed the first request's start")
+	}
+	rc := s.party.ReadyCheckOf(readyTestParty)
+	if rc == nil || rc.Active || !rc.Complete {
+		t.Fatalf("the first request's check = %+v, want the one-member finish applied", rc)
+	}
+	if ready, ok := rc.Answers[offline]; !ok || ready {
+		t.Fatalf("the first request's held answer was lost: %+v", rc.Answers)
+	}
+}
+
+// TestReadyCheckRefusedRequestDoesNotTakeTheNextStart: a request sent while a check runs is refused by the core
+// (Group.cpp:1474-1475) and gets no start. When that check ends, its finish retires the refused request, so the next
+// request is confirmed by the start it asked for instead of losing it to the refused one.
+func TestReadyCheckRefusedRequestDoesNotTakeTheNextStart(t *testing.T) {
+	s := newSession(Options{Logf: func(string, ...any) {}}, &Report{Counts: make(map[string]int)}, context.Background())
+	defer s.pumpCancel()
+	s.initChat()
+	s.party.SelfGUID = readyTestInitiator
+	s.party.InParty = true
+	s.party.RosterValid = true
+	s.party.LeaderGUID = readyTestInitiator
+	s.party.PartyGUID = readyTestParty
+	s.party.Index = 0
+	s.party.Order = []wire.GUID{readyTestInitiator}
+	s.party.Members[readyTestInitiator] = &party.Member{GUID: readyTestInitiator, Name: "Leader", Connected: true}
+	old := groupConfirmWait
+	groupConfirmWait = 30 * time.Millisecond
+	t.Cleanup(func() { groupConfirmWait = old })
+	s.fightSender = &talkFake{t: t, send: func(uint32, []byte) error { return nil }}
+
+	// A check is already running, so the core refuses a second start and answers nothing.
+	if err := s.handleParty(worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayload()}); err != nil {
+		t.Fatalf("the running check's start: %v", err)
+	}
+	if _, err := s.readyCheck(context.Background()); err == nil {
+		t.Fatal("the refused readyCheck was confirmed")
+	}
+	// Its finish retires the request the core refused.
+	if err := s.handleParty(worldconn.Packet{Core: wire.SMSGReadyCheckCompleted, Payload: []byte{0x00, 0x03, 0x80, 0x22, 0x11, 0x08}}); err != nil {
+		t.Fatalf("the running check's finish: %v", err)
+	}
+	// The next request is accepted; its own start must confirm it.
+	s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayload()}}
+	rc, err := s.readyCheck(context.Background())
+	if err != nil {
+		t.Fatalf("the accepted readyCheck lost its start: %v", err)
+	}
+	if rc == nil || !rc.Active {
+		t.Fatalf("the accepted check = %+v, want a running check", rc)
 	}
 }
 

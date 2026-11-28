@@ -255,9 +255,9 @@ func TestReadyCheckRequestScopesTheEarlyPackets(t *testing.T) {
 	// A request whose start never came (the core refuses a second start, Group.cpp:1474-1475) is cancelled, and
 	// its held answer cannot reach the next request either.
 	s.ApplyReadyCheckCompleted(ReadyCheckCompleted{Index: 0, PartyGUID: readyPartyGUID})
-	s.BeginReadyCheck(0)
+	seq := s.BeginReadyCheck(0)
 	s.ApplyReadyCheckResponse(ReadyCheckResponse{PartyGUID: readyPartyGUID, Player: offline, Ready: true})
-	s.CancelReadyCheck()
+	s.CancelReadyCheck(seq)
 	s.ApplyReadyCheckStarted(ReadyCheckStarted{Index: 0, PartyGUID: readyPartyGUID, Initiator: readyInitiatorGUID})
 	if next := s.ReadyCheck; next == rc || len(next.Answers) != 0 || next.Complete {
 		t.Fatalf("a cancelled request's answer reached the next check: %+v", next)
