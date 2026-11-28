@@ -16,9 +16,9 @@ import (
 // readyCheck starts a ready check and waits for the start the core broadcasts to the group, returning that start's
 // check. This character must lead the group; a raid is allowed, as GroupHandler.cpp's leader-or-assistant rule is the
 // raid's own. The answers and the finish arrive later as party events (ready_check_response,
-// ready_check_completed); the returned check is the one a reader must wait on, never a later check of the party. A
-// check of the party that is still running is refused before anything is sent (the core answers a second start with
-// nothing), so the call arms no request that the running check's finish could erase.
+// ready_check_completed); the returned check is the one a reader must wait on, never a later check of the party.
+// A wait that ends without the start retires the request (the core answers a start it refuses with nothing), so a
+// start that arrives later is a check of its own and a retry is answered by its own start.
 func (s *session) readyCheck(ctx context.Context) (*party.ReadyCheck, error) {
 	const what = "ready_check"
 	if err := s.raidLeaderRank(what); err != nil {
@@ -26,12 +26,9 @@ func (s *session) readyCheck(ctx context.Context) (*party.ReadyCheck, error) {
 	}
 	partyGUID, index := s.party.PartyGUID, s.party.Index
 	// The answers and a one-member finish the core sends before the start belong to the check asked for here, and
-	// to no later one. A retry after a timed-out request is its own request: it gets its own number, so an earlier
-	// request's start never confirms it.
+	// to no later one. One request per party is armed: a second call while this one waits is refused.
 	seq, err := s.party.BeginReadyCheck(index)
 	if err != nil {
-		// A check of the party still runs: the core refuses a second start and answers nothing, so nothing is
-		// sent, and the running check's finish arrives as a party event the caller waits on.
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	if err := s.Send(wire.CMSGDoReadyCheck, party.BuildDoReadyCheck(index)); err != nil {
@@ -44,8 +41,9 @@ func (s *session) readyCheck(ctx context.Context) (*party.ReadyCheck, error) {
 		return seq != 0 && rc != nil && rc.Requested == seq
 	})
 	if err != nil {
-		// Keep the pending request armed so a late core start (with pre-start offline answers) still matches it;
-		// the request keeps its number and a retry gets a new one.
+		// The core answers a refused start with nothing, and a start that arrives after the wait is not this
+		// call's: retiring the request keeps it from taking the next start, so a retry is confirmed by its own.
+		s.party.CancelReadyCheck(seq)
 		return nil, err
 	}
 	return s.party.ReadyCheckOf(partyGUID), nil

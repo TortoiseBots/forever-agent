@@ -268,28 +268,59 @@ func TestReadyCheckRequestScopesTheEarlyPackets(t *testing.T) {
 	}
 }
 
-// TestBeginReadyCheckRefusedWhileThePartyCheckRuns: a request is armed only while no check of the party runs, so a
-// packet of an earlier instance can never clear it. The core refuses a second start and answers nothing
-// (Group.cpp:1474-1475), and a request armed during a running check could be accepted the moment it ends, with its
-// finish still in flight; that finish must not erase the check the request produces. The finish that ends the
-// running check leaves the party ready for a request of its own, which its own start confirms.
-func TestBeginReadyCheckRefusedWhileThePartyCheckRuns(t *testing.T) {
+// TestBeginReadyCheckRefusedWhileARequestIsUnresolved: one request per party is armed at a time. The core answers
+// the requests in the order they went out, so a start that arrives while a second request waits answers the first;
+// if the core had refused the first silently, the retry would lose its own confirmation. The caller retries after its
+// wait has retired the first request (CancelReadyCheck), and then its own start confirms the retry.
+func TestBeginReadyCheckRefusedWhileARequestIsUnresolved(t *testing.T) {
 	s := NewState()
 	s.PartyGUID = readyPartyGUID
 	s.RosterValid = true
 	s.SelfGUID = readyInitiatorGUID
-	s.ApplyReadyCheckStarted(ReadyCheckStarted{Index: 0, PartyGUID: readyPartyGUID, Initiator: readyInitiatorGUID})
-	if seq, err := s.BeginReadyCheck(0); !errors.Is(err, ErrReadyCheckRunning) || seq != 0 {
-		t.Fatalf("a request armed while a check ran: seq=%d err=%v", seq, err)
-	}
-	s.ApplyReadyCheckCompleted(ReadyCheckCompleted{Index: 0, PartyGUID: readyPartyGUID})
 	seq, err := s.BeginReadyCheck(0)
 	if err != nil || seq == 0 {
-		t.Fatalf("a request after the finish: seq=%d err=%v", seq, err)
+		t.Fatalf("the first request: seq=%d err=%v", seq, err)
+	}
+	if second, err := s.BeginReadyCheck(0); !errors.Is(err, ErrReadyCheckPending) || second != 0 {
+		t.Fatalf("a second request armed while the first waited: seq=%d err=%v", second, err)
+	}
+	s.CancelReadyCheck(seq)
+	seq, err = s.BeginReadyCheck(0)
+	if err != nil || seq == 0 {
+		t.Fatalf("the retry after the wait retired the first request: seq=%d err=%v", seq, err)
 	}
 	s.ApplyReadyCheckStarted(ReadyCheckStarted{Index: 0, PartyGUID: readyPartyGUID, Initiator: readyInitiatorGUID})
 	if rc := s.ReadyCheck; rc == nil || !rc.Active || rc.Requested != seq {
-		t.Fatalf("the start did not confirm the request: %+v want request %d", rc, seq)
+		t.Fatalf("the retry's start did not confirm it: %+v want request %d", rc, seq)
+	}
+}
+
+// TestReadyCheckUnseenFinishDoesNotCompleteTheNext: a character that joined during a check sees that check's finish
+// with no start (the core broadcasts the finish to every member, Group.cpp:1496-1511). That finish can arrive after
+// a request is armed; it belongs to the check the character joined, not to the one the request produces, which the
+// core cannot have ended before broadcasting its start while another member is online.
+func TestReadyCheckUnseenFinishDoesNotCompleteTheNext(t *testing.T) {
+	s := NewState()
+	s.PartyGUID = readyPartyGUID
+	s.RosterValid = true
+	s.SelfGUID = readyInitiatorGUID
+	peer := wire.GUID{Low: 0x5555, High: 0x0800000000000000}
+	s.Members[readyInitiatorGUID] = &Member{GUID: readyInitiatorGUID, Connected: true}
+	s.Members[peer] = &Member{GUID: peer, Connected: true}
+	s.BeginReadyCheck(0)
+	s.ApplyReadyCheckCompleted(ReadyCheckCompleted{Index: 0, PartyGUID: readyPartyGUID})
+	s.ApplyReadyCheckStarted(ReadyCheckStarted{Index: 0, PartyGUID: readyPartyGUID, Initiator: readyInitiatorGUID})
+	rc := s.ReadyCheck
+	if rc == nil || rc.Requested == 0 || !rc.Active || rc.Complete {
+		t.Fatalf("an unseen check's finish completed the new check: %+v", rc)
+	}
+	if len(rc.Answers) != 0 {
+		t.Fatalf("the unseen check's packets entered the new check: %+v", rc.Answers)
+	}
+	// The new check's own finish still ends it.
+	s.ApplyReadyCheckCompleted(ReadyCheckCompleted{Index: 0, PartyGUID: readyPartyGUID})
+	if rc.Active || !rc.Complete {
+		t.Fatalf("the new check's own finish was lost: %+v", rc)
 	}
 }
 

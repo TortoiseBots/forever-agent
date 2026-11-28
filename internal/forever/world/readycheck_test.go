@@ -202,9 +202,10 @@ func TestReadyCheckSendsTheLeaderStart(t *testing.T) {
 	}
 }
 
-// TestReadyCheckLateStartKeepsOfflineAnswers: if the core's SMSG_READY_CHECK_STARTED arrives after readyCheck's 5s
-// wait has timed out, pre-start offline answers held for the request are still attached when the late start arrives.
-func TestReadyCheckLateStartKeepsOfflineAnswers(t *testing.T) {
+// TestReadyCheckLateStartIsNotConfirmed: the core answers a start it refuses with nothing (Group.cpp:1474-1475).
+// When the wait ends without a start, readyCheck retires its request, so a start that arrives later is a check of
+// its own: it carries no request number and takes none of the packets that arrived while the call waited.
+func TestReadyCheckLateStartIsNotConfirmed(t *testing.T) {
 	s := newSession(Options{Logf: func(string, ...any) {}}, &Report{Counts: make(map[string]int)}, context.Background())
 	defer s.pumpCancel()
 	s.initChat()
@@ -235,93 +236,95 @@ func TestReadyCheckLateStartKeepsOfflineAnswers(t *testing.T) {
 	if rc == nil {
 		t.Fatal("the late start was not recorded")
 	}
-	if ready, ok := rc.Answers[offline]; !ok || ready {
-		t.Fatalf("pre-start offline answer was lost after timeout: %+v", rc.Answers)
+	if rc.Requested != 0 {
+		t.Fatalf("the late start confirmed the retired request: requested=%d", rc.Requested)
+	}
+	if len(rc.Answers) != 0 {
+		t.Fatalf("the retired request's held answer entered the check: %+v", rc.Answers)
+	}
+	if !rc.Active || rc.Complete {
+		t.Fatalf("the late start = %+v, want a running check", rc)
 	}
 }
 
-// TestReadyCheckRetryStartsItsOwnInstance: a request whose start never came keeps its held answer and one-member
-// finish. A retry after that timeout is a request of its own, so the first request's delayed start (which carries
-// those packets) answers the first request and never confirms the retry.
-func TestReadyCheckRetryStartsItsOwnInstance(t *testing.T) {
+// TestReadyCheckRetryAfterASilentRefusalIsConfirmed: a request the core refused without an answer (another check
+// ran) leaves no start. The wait retires it, and the retry that the core accepts when that check has ended must be
+// confirmed by its own start, never by the retired request's number: the older request would have taken this start
+// and the retry would time out although the group got a check.
+func TestReadyCheckRetryAfterASilentRefusalIsConfirmed(t *testing.T) {
 	s := newSession(Options{Logf: func(string, ...any) {}}, &Report{Counts: make(map[string]int)}, context.Background())
 	defer s.pumpCancel()
 	s.initChat()
-	offline := wire.GUID{Low: 0x2222, High: 0x0800000000000000}
+	peer := wire.GUID{Low: 0x2222, High: 0x0800000000000000}
 	s.party.SelfGUID = readyTestInitiator
 	s.party.InParty = true
 	s.party.RosterValid = true
 	s.party.LeaderGUID = readyTestInitiator
 	s.party.PartyGUID = readyTestParty
 	s.party.Index = 0
-	s.party.Order = []wire.GUID{readyTestInitiator, offline}
+	s.party.Order = []wire.GUID{readyTestInitiator, peer}
 	s.party.Members[readyTestInitiator] = &party.Member{GUID: readyTestInitiator, Name: "Leader", Connected: true}
-	s.party.Members[offline] = &party.Member{GUID: offline, Name: "Offline", Connected: false}
-	old := groupConfirmWait
-	groupConfirmWait = 30 * time.Millisecond
-	t.Cleanup(func() { groupConfirmWait = old })
-	s.fightSender = &talkFake{t: t, send: func(uint32, []byte) error { return nil }}
-
-	// The first request's pre-start offline answer and one-member finish arrive; its start stays in flight.
-	s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckResponse,
-		Payload: []byte{0x03, 0x80, 0x22, 0x11, 0x08, 0x03, 0x80, 0x22, 0x22, 0x08, 0x00}}}
-	s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckCompleted,
-		Payload: []byte{0x00, 0x03, 0x80, 0x22, 0x11, 0x08}}}
-	if _, err := s.readyCheck(context.Background()); err == nil {
-		t.Fatal("the first readyCheck succeeded without a start")
-	}
-	// The retry goes out before that start; the start belongs to the first request.
-	s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayload()}}
-	if _, err := s.readyCheck(context.Background()); err == nil {
-		t.Fatal("the retry claimed the first request's start")
-	}
-	rc := s.party.ReadyCheckOf(readyTestParty)
-	if rc == nil || rc.Active || !rc.Complete {
-		t.Fatalf("the first request's check = %+v, want the one-member finish applied", rc)
-	}
-	if ready, ok := rc.Answers[offline]; !ok || ready {
-		t.Fatalf("the first request's held answer was lost: %+v", rc.Answers)
-	}
-}
-
-// TestReadyCheckRefusedWhileACheckRuns: the core refuses a second start while one runs and answers with nothing
-// (Group.cpp:1474-1475), so a request sent during a check would spend its 5 s wait and stay armed for that check's
-// finish to erase it — or, had the core accepted it the moment the check ended, for the finish still in flight to
-// erase the check it started. The call refuses at once instead, before anything is sent; once the finish has
-// arrived, the next request is armed and its own start confirms it.
-func TestReadyCheckRefusedWhileACheckRuns(t *testing.T) {
-	s := newSession(Options{Logf: func(string, ...any) {}}, &Report{Counts: make(map[string]int)}, context.Background())
-	defer s.pumpCancel()
-	s.initChat()
-	s.party.SelfGUID = readyTestInitiator
-	s.party.InParty = true
-	s.party.RosterValid = true
-	s.party.LeaderGUID = readyTestInitiator
-	s.party.PartyGUID = readyTestParty
-	s.party.Index = 0
-	s.party.Order = []wire.GUID{readyTestInitiator}
-	s.party.Members[readyTestInitiator] = &party.Member{GUID: readyTestInitiator, Name: "Leader", Connected: true}
+	s.party.Members[peer] = &party.Member{GUID: peer, Name: "Mate", Connected: true}
 	old := groupConfirmWait
 	groupConfirmWait = 30 * time.Millisecond
 	t.Cleanup(func() { groupConfirmWait = old })
 	sent := 0
-	s.fightSender = &talkFake{t: t, send: func(uint32, []byte) error { sent++; return nil }}
+	s.fightSender = &talkFake{t: t, send: func(uint32, []byte) error {
+		sent++
+		if sent == 2 {
+			// The check that refused the first request ended before the retry arrived: the core starts the retry.
+			s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayload()}}
+		}
+		return nil
+	}}
 
-	// A check is already running, so the core refuses a second start and answers nothing.
+	if _, err := s.readyCheck(context.Background()); err == nil {
+		t.Fatal("the silently refused readyCheck was confirmed")
+	}
+	rc, err := s.readyCheck(context.Background())
+	if err != nil {
+		t.Fatalf("the retry lost its own start: %v", err)
+	}
+	if rc == nil || !rc.Active || rc.Requested == 0 {
+		t.Fatalf("the retry's check = %+v, want a running check confirmed by its own request", rc)
+	}
+	if sent != 2 {
+		t.Fatalf("sent %d packet(s), want 2", sent)
+	}
+}
+
+// TestReadyCheckRequestKeepsItsStartAcrossAnEarlierFinish: the core refuses a second start while one runs, but the
+// request can reach it just after that check ended, so the finish is still in flight when the core starts the
+// request's check. The finish must end only the check it names; the request it finds armed is the new one, whose start
+// is on the way.
+func TestReadyCheckRequestKeepsItsStartAcrossAnEarlierFinish(t *testing.T) {
+	s := newSession(Options{Logf: func(string, ...any) {}}, &Report{Counts: make(map[string]int)}, context.Background())
+	defer s.pumpCancel()
+	s.initChat()
+	peer := wire.GUID{Low: 0x2222, High: 0x0800000000000000}
+	s.party.SelfGUID = readyTestInitiator
+	s.party.InParty = true
+	s.party.RosterValid = true
+	s.party.LeaderGUID = readyTestInitiator
+	s.party.PartyGUID = readyTestParty
+	s.party.Index = 0
+	s.party.Order = []wire.GUID{readyTestInitiator, peer}
+	s.party.Members[readyTestInitiator] = &party.Member{GUID: readyTestInitiator, Name: "Leader", Connected: true}
+	s.party.Members[peer] = &party.Member{GUID: peer, Name: "Mate", Connected: true}
+	old := groupConfirmWait
+	groupConfirmWait = 30 * time.Millisecond
+	t.Cleanup(func() { groupConfirmWait = old })
+	s.fightSender = &talkFake{t: t, send: func(uint32, []byte) error {
+		// The check that was running ends, and the core starts the request's check.
+		s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckCompleted, Payload: []byte{0x00, 0x03, 0x80, 0x22, 0x11, 0x08}}}
+		s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayload()}}
+		return nil
+	}}
+
+	// That check is running when the request goes out.
 	if err := s.handleParty(worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayload()}); err != nil {
 		t.Fatalf("the running check's start: %v", err)
 	}
-	if _, err := s.readyCheck(context.Background()); err == nil || !strings.Contains(err.Error(), "already running") {
-		t.Fatalf("readyCheck during a running check: %v, want an immediate refusal", err)
-	}
-	if sent != 0 {
-		t.Fatalf("the refused ready check sent %d packet(s)", sent)
-	}
-	// Its finish ends it; the next request is armed, goes out, and its own start confirms it.
-	if err := s.handleParty(worldconn.Packet{Core: wire.SMSGReadyCheckCompleted, Payload: []byte{0x00, 0x03, 0x80, 0x22, 0x11, 0x08}}); err != nil {
-		t.Fatalf("the running check's finish: %v", err)
-	}
-	s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayload()}}
 	rc, err := s.readyCheck(context.Background())
 	if err != nil {
 		t.Fatalf("the accepted readyCheck lost its start: %v", err)
@@ -329,8 +332,46 @@ func TestReadyCheckRefusedWhileACheckRuns(t *testing.T) {
 	if rc == nil || !rc.Active || rc.Requested == 0 {
 		t.Fatalf("the accepted check = %+v, want a running check confirmed by its own request", rc)
 	}
-	if sent != 1 {
-		t.Fatalf("the accepted ready check sent %d packet(s), want 1", sent)
+	if rc.Complete {
+		t.Fatalf("the earlier check's finish completed the new check: %+v", rc)
+	}
+}
+
+// TestReadyCheckUnseenFinishDoesNotCompleteTheNewCheck: a character that joined during a check sees its finish with
+// no start. When that finish arrives after this client's request, it belongs to the joined check: with another member
+// online the core could not have ended the request's check before broadcasting its start, so the returned check must
+// stay running.
+func TestReadyCheckUnseenFinishDoesNotCompleteTheNewCheck(t *testing.T) {
+	s := newSession(Options{Logf: func(string, ...any) {}}, &Report{Counts: make(map[string]int)}, context.Background())
+	defer s.pumpCancel()
+	s.initChat()
+	peer := wire.GUID{Low: 0x2222, High: 0x0800000000000000}
+	s.party.SelfGUID = readyTestInitiator
+	s.party.InParty = true
+	s.party.RosterValid = true
+	s.party.LeaderGUID = readyTestInitiator
+	s.party.PartyGUID = readyTestParty
+	s.party.Index = 0
+	s.party.Order = []wire.GUID{readyTestInitiator, peer}
+	s.party.Members[readyTestInitiator] = &party.Member{GUID: readyTestInitiator, Name: "Leader", Connected: true}
+	s.party.Members[peer] = &party.Member{GUID: peer, Name: "Mate", Connected: true}
+	old := groupConfirmWait
+	groupConfirmWait = 30 * time.Millisecond
+	t.Cleanup(func() { groupConfirmWait = old })
+	s.fightSender = &talkFake{t: t, send: func(uint32, []byte) error { return nil }}
+
+	// The joined check's finish, then the start of the check the request produces.
+	s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckCompleted, Payload: []byte{0x00, 0x03, 0x80, 0x22, 0x11, 0x08}}}
+	s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayload()}}
+	rc, err := s.readyCheck(context.Background())
+	if err != nil {
+		t.Fatalf("readyCheck: %v", err)
+	}
+	if rc == nil || !rc.Active || rc.Complete || rc.Requested == 0 {
+		t.Fatalf("the joined check's finish reached the new check: %+v", rc)
+	}
+	if len(rc.Answers) != 0 {
+		t.Fatalf("the joined check's packets entered the new check: %+v", rc.Answers)
 	}
 }
 
