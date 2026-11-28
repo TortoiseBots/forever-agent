@@ -3,6 +3,7 @@ package party
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -179,9 +180,10 @@ func TestApplyReadyCheckBeforeTheStart(t *testing.T) {
 	}
 	// A second check in the same party follows the same order, but only for its own request: the client asks
 	// again, and its answer and finish arrive before its start while the previous finished check is still the
-	// model's most recent one.
+	// model's most recent one. The pre-run's answers are not-ready answers of offline members: the core marks
+	// them so itself (Group.cpp:1543-1551).
 	s.BeginReadyCheck(0)
-	s.ApplyReadyCheckResponse(ReadyCheckResponse{PartyGUID: readyPartyGUID, Player: offline, Ready: true})
+	s.ApplyReadyCheckResponse(ReadyCheckResponse{PartyGUID: readyPartyGUID, Player: offline, Ready: false})
 	s.ApplyReadyCheckCompleted(ReadyCheckCompleted{PartyGUID: readyPartyGUID})
 	s.ApplyReadyCheckStarted(ReadyCheckStarted{PartyGUID: readyPartyGUID, Initiator: readyInitiatorGUID})
 	second := s.ReadyCheck
@@ -191,7 +193,7 @@ func TestApplyReadyCheckBeforeTheStart(t *testing.T) {
 	if !second.Complete || second.Active {
 		t.Fatalf("the second check did not take the pre-start finish: %+v", second)
 	}
-	if ready, ok := second.Answers[offline]; !ok || !ready {
+	if ready, ok := second.Answers[offline]; !ok || ready {
 		t.Fatalf("the second check did not take the pre-start answer: %+v", second.Answers)
 	}
 }
@@ -268,10 +270,11 @@ func TestReadyCheckRequestScopesTheEarlyPackets(t *testing.T) {
 	}
 }
 
-// TestBeginReadyCheckRefusedWhileARequestIsUnresolved: one request per party is armed at a time. The core answers
-// the requests in the order they went out, so a start that arrives while a second request waits answers the first;
-// if the core had refused the first silently, the retry would lose its own confirmation. The caller retries after its
-// wait has retired the first request (CancelReadyCheck), and then its own start confirms the retry.
+// TestBeginReadyCheckRefusedWhileARequestIsUnresolved: one request per party is armed at a time, so a second call
+// while the first waits is refused before anything is sent. A wait that ended (CancelReadyCheck) leaves its request
+// pending: a start that arrives afterwards may still be that request's. With two requests outstanding, a start
+// answers neither (the ordering table's codex-r3 rows), so the retry's caller is told the check was not confirmed
+// instead of being handed the older request's check.
 func TestBeginReadyCheckRefusedWhileARequestIsUnresolved(t *testing.T) {
 	s := NewState()
 	s.PartyGUID = readyPartyGUID
@@ -290,8 +293,8 @@ func TestBeginReadyCheckRefusedWhileARequestIsUnresolved(t *testing.T) {
 		t.Fatalf("the retry after the wait retired the first request: seq=%d err=%v", seq, err)
 	}
 	s.ApplyReadyCheckStarted(ReadyCheckStarted{Index: 0, PartyGUID: readyPartyGUID, Initiator: readyInitiatorGUID})
-	if rc := s.ReadyCheck; rc == nil || !rc.Active || rc.Requested != seq {
-		t.Fatalf("the retry's start did not confirm it: %+v want request %d", rc, seq)
+	if rc := s.ReadyCheck; rc == nil || !rc.Active || rc.Requested != 0 {
+		t.Fatalf("a start that may answer either request answered one: %+v want no request", rc)
 	}
 }
 
@@ -410,4 +413,423 @@ func TestApplyReadyCheckBoundsToTheRoster(t *testing.T) {
 	if got, ok := s.ReadyCheck.Answers[readyPartyGUID]; !ok || got {
 		t.Fatalf("the member's answer was not recorded: %+v", s.ReadyCheck.Answers)
 	}
+}
+
+// TestReadyCheckOrdering is the ready-check model's table (see the model comment above readyChain in model.go). Each
+// row plays one order of the events a ready check can produce across an OLD and a NEW request/instance and states
+// what the model must report: which check answers which request, which answers are held for the next start, which
+// held finish survives, and which check is complete. The event vocabulary:
+//
+//	begin LABEL        our CMSG_DO_READY_CHECK; LABEL names the request
+//	begin-refused      a second request while one is armed (the client's explicit refusal; the core answers a
+//	                   refused start with nothing at all)
+//	timeout LABEL      the caller's wait ends without a start (CancelReadyCheck)
+//	start LABEL        a start this client's own request produced; LABEL names the check
+//	fstart LABEL       a start another member produced
+//	answer LABEL MEMBER ready|notready   an SMSG_READY_CHECK_RESPONSE
+//	finish LABEL       an SMSG_READY_CHECK_COMPLETED
+//
+// The four Codex cases of rounds 2-4 are named rows: codex-r2 (an old finish must not erase the retry),
+// codex-r3 (a silently refused request then the retry's start; an unseen finish must not complete the next check),
+// codex-r4 (a delayed old start must not confirm the retry; an unseen instance's answers must not carry over).
+func TestReadyCheckOrdering(t *testing.T) {
+	self := readyInitiatorGUID
+	online := wire.GUID{Low: 0x6001, High: 0x0800000000000000}
+	offline := wire.GUID{Low: 0x6002, High: 0x0800000000000000}
+	offline2 := wire.GUID{Low: 0x6003, High: 0x0800000000000000}
+	guidOf := map[string]wire.GUID{"self": self, "online": online, "offline": offline, "offline2": offline2}
+	nameOf := map[wire.GUID]string{self: "self", online: "online", offline: "offline", offline2: "offline2"}
+
+	type checkWant struct {
+		active   bool
+		complete bool
+		answers  map[string]bool // member name -> ready
+	}
+	type want struct {
+		confirmed  []string // check labels whose start answers the request of the same label
+		armed      string   // request label whose caller still waits
+		pending    int      // requests the model has not seen a start for
+		held       []string // held answers, as member names, in order
+		heldFinish bool     // a pre-run finish is held for the next start
+		checks     map[string]checkWant
+	}
+	type row struct {
+		name   string
+		online bool // whether the roster member "online" is connected in this row
+		events []string
+		want   want
+	}
+
+	rows := []row{
+		{
+			name:   "start-answers-the-sole-request",
+			online: true,
+			events: []string{"begin old", "start old"},
+			want: want{
+				confirmed: []string{"old"},
+				checks:    map[string]checkWant{"old": {active: true}},
+			},
+		},
+		{
+			name:   "silent-refusal-times-out",
+			online: true,
+			events: []string{"begin old", "timeout old"},
+			want:   want{pending: 1},
+		},
+		{
+			name:   "second-request-while-armed-is-refused",
+			online: true,
+			events: []string{"begin old", "begin-refused"},
+			want:   want{armed: "old", pending: 1},
+		},
+		{
+			name:   "offline-answer-is-held-until-the-start",
+			online: false,
+			events: []string{"begin old", "answer old offline notready"},
+			want:   want{armed: "old", pending: 1, held: []string{"offline"}},
+		},
+		{
+			name:   "pre-run-finish-is-held-until-the-start",
+			online: false,
+			events: []string{"begin old", "answer old offline notready", "finish old"},
+			want:   want{armed: "old", pending: 1, held: []string{"offline"}, heldFinish: true},
+		},
+		{
+			name:   "pre-run-answer-and-finish-before-the-start",
+			online: false,
+			events: []string{"begin old", "answer old offline notready", "finish old", "start old"},
+			want: want{
+				confirmed: []string{"old"},
+				checks: map[string]checkWant{"old": {
+					complete: true, answers: map[string]bool{"offline": false},
+				}},
+			},
+		},
+		{
+			name:   "codex-r3-unseen-finish-does-not-complete-the-next-check",
+			online: true,
+			events: []string{"begin old", "finish old", "start old"},
+			want: want{
+				confirmed: []string{"old"},
+				checks:    map[string]checkWant{"old": {active: true}},
+			},
+		},
+		{
+			name:   "offline-answer-before-the-start",
+			online: true,
+			events: []string{"begin old", "answer old offline notready", "start old"},
+			want: want{
+				confirmed: []string{"old"},
+				checks: map[string]checkWant{"old": {
+					active: true, answers: map[string]bool{"offline": false},
+				}},
+			},
+		},
+		{
+			name:   "codex-r4-unseen-answers-do-not-carry-over",
+			online: true,
+			events: []string{"begin old", "answer old online ready", "finish old", "start old"},
+			want: want{
+				confirmed: []string{"old"},
+				checks:    map[string]checkWant{"old": {active: true}},
+			},
+		},
+		{
+			name:   "online-notready-answer-is-an-unseen-tail",
+			online: true,
+			events: []string{"begin old", "answer old online notready", "finish old", "start old"},
+			want: want{
+				confirmed: []string{"old"},
+				checks:    map[string]checkWant{"old": {active: true}},
+			},
+		},
+		{
+			name:   "offline-answer-then-an-unseen-finish-clears-the-held-answer",
+			online: true,
+			events: []string{"begin old", "answer old offline notready", "finish old", "start old"},
+			want: want{
+				confirmed: []string{"old"},
+				checks:    map[string]checkWant{"old": {active: true}},
+			},
+		},
+		{
+			name:   "answer-after-a-held-finish-drops-it-and-the-earlier-answers",
+			online: false,
+			events: []string{"begin old", "finish old", "answer old offline notready", "start old"},
+			want: want{
+				confirmed: []string{"old"},
+				checks: map[string]checkWant{"old": {
+					active: true, answers: map[string]bool{"offline": false},
+				}},
+			},
+		},
+		{
+			name:   "answers-before-the-old-finish-are-discarded-with-it",
+			online: false,
+			events: []string{"begin old", "answer old offline notready", "finish old", "answer old offline2 notready", "start old"},
+			want: want{
+				confirmed: []string{"old"},
+				checks: map[string]checkWant{"old": {
+					active: true, answers: map[string]bool{"offline2": false},
+				}},
+			},
+		},
+		{
+			name:   "codex-r4-delayed-old-start-does-not-confirm-the-retry",
+			online: true,
+			events: []string{"begin old", "timeout old", "begin new", "start old"},
+			want: want{
+				pending: 0,
+				checks:  map[string]checkWant{"old": {active: true}},
+			},
+		},
+		{
+			name:   "codex-r3-silent-refusal-retry-start-is-indeterminate",
+			online: true,
+			events: []string{"begin old", "timeout old", "begin new", "start new"},
+			want: want{
+				pending: 0,
+				checks:  map[string]checkWant{"new": {active: true}},
+			},
+		},
+		{
+			name:   "codex-r2-old-finish-keeps-the-retry-armed",
+			online: true,
+			events: []string{"start i1", "begin old", "timeout old", "begin new", "finish i1"},
+			want: want{
+				armed:   "new",
+				pending: 2,
+				checks:  map[string]checkWant{"i1": {complete: true}},
+			},
+		},
+		{
+			name:   "codex-r2-retry-start-after-the-old-finish-is-indeterminate",
+			online: true,
+			events: []string{"start i1", "begin old", "timeout old", "begin new", "finish i1", "start new"},
+			want: want{
+				pending: 0,
+				checks: map[string]checkWant{
+					"i1":  {complete: true},
+					"new": {active: true},
+				},
+			},
+		},
+		{
+			name:   "the-ambiguity-ends-at-the-next-start",
+			online: true,
+			events: []string{"begin old", "timeout old", "begin new", "start old", "begin third", "start third"},
+			want: want{
+				confirmed: []string{"third"},
+				checks: map[string]checkWant{
+					"old":   {active: true},
+					"third": {active: true},
+				},
+			},
+		},
+		{
+			name:   "foreign-start-does-not-consume-the-request",
+			online: true,
+			events: []string{"begin old", "fstart i1", "start old"},
+			want: want{
+				confirmed: []string{"old"},
+				checks: map[string]checkWant{
+					"i1":  {active: true},
+					"old": {active: true},
+				},
+			},
+		},
+		{
+			name:   "request-after-a-finished-instance-is-confirmed",
+			online: true,
+			events: []string{"start i1", "finish i1", "begin old", "start old"},
+			want: want{
+				confirmed: []string{"old"},
+				checks: map[string]checkWant{
+					"i1":  {complete: true},
+					"old": {active: true},
+				},
+			},
+		},
+		{
+			name:   "finish-with-no-request-is-an-event",
+			online: true,
+			events: []string{"finish i1"},
+			want:   want{},
+		},
+		{
+			name:   "a-full-check-answers-and-finishes",
+			online: true,
+			events: []string{"begin old", "start old", "answer old online ready", "finish old"},
+			want: want{
+				confirmed: []string{"old"},
+				checks: map[string]checkWant{"old": {
+					complete: true, answers: map[string]bool{"online": true},
+				}},
+			},
+		},
+		{
+			name:   "old-and-new-checks-in-sequence",
+			online: true,
+			events: []string{
+				"begin old", "start old", "answer old online ready", "finish old",
+				"begin new", "start new", "answer new online notready", "finish new",
+			},
+			want: want{
+				confirmed: []string{"old", "new"},
+				checks: map[string]checkWant{
+					"old": {complete: true, answers: map[string]bool{"online": true}},
+					"new": {complete: true, answers: map[string]bool{"online": false}},
+				},
+			},
+		},
+	}
+
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewState()
+			s.PartyGUID = readyPartyGUID
+			s.Index = 0
+			s.RosterValid = true
+			s.SelfGUID = self
+			s.Order = []wire.GUID{self, online, offline, offline2}
+			s.Members[self] = &Member{GUID: self, Name: "Self", Connected: true}
+			s.Members[online] = &Member{GUID: online, Name: "Online", Connected: tc.online}
+			s.Members[offline] = &Member{GUID: offline, Name: "Offline", Connected: false}
+			s.Members[offline2] = &Member{GUID: offline2, Name: "Offline2", Connected: false}
+
+			seq := map[string]uint64{}
+			checks := map[string]*ReadyCheck{}
+			for _, ev := range tc.events {
+				f := strings.Fields(ev)
+				switch f[0] {
+				case "begin":
+					got, err := s.BeginReadyCheck(0)
+					if err != nil {
+						t.Fatalf("%s: %v", ev, err)
+					}
+					seq[f[1]] = got
+				case "begin-refused":
+					if got, err := s.BeginReadyCheck(0); !errors.Is(err, ErrReadyCheckPending) || got != 0 {
+						t.Fatalf("%s: seq=%d err=%v, want the pending refusal", ev, got, err)
+					}
+				case "timeout":
+					q, ok := seq[f[1]]
+					if !ok || q == 0 {
+						t.Fatalf("%s: no request %q", ev, f[1])
+					}
+					s.CancelReadyCheck(q)
+				case "start", "fstart":
+					initiator := self
+					if f[0] == "fstart" {
+						initiator = online
+					}
+					s.ApplyReadyCheckStarted(ReadyCheckStarted{Index: 0, PartyGUID: readyPartyGUID, Initiator: initiator})
+					checks[f[1]] = s.ReadyCheck
+				case "answer":
+					s.ApplyReadyCheckResponse(ReadyCheckResponse{
+						PartyGUID: readyPartyGUID,
+						Player:    guidOf[f[2]],
+						Ready:     f[3] == "ready",
+					})
+				case "finish":
+					s.ApplyReadyCheckCompleted(ReadyCheckCompleted{Index: 0, PartyGUID: readyPartyGUID})
+				default:
+					t.Fatalf("%s: unknown event", ev)
+				}
+			}
+
+			// Which request a check answers: exactly the listed labels, and only their own request.
+			gotConfirmed := map[string]bool{}
+			for label, rc := range checks {
+				if rc.Requested != 0 {
+					gotConfirmed[label] = true
+					if want, ok := seq[label]; !ok || rc.Requested != want {
+						t.Errorf("%s: check answers request %d, want its own request %d", label, rc.Requested, want)
+					}
+				}
+			}
+			for _, label := range tc.want.confirmed {
+				if !gotConfirmed[label] {
+					t.Errorf("%s: the check did not answer its request", label)
+				}
+			}
+			for label := range gotConfirmed {
+				if !contains(tc.want.confirmed, label) {
+					t.Errorf("%s: the check answers a request it must not", label)
+				}
+			}
+
+			// The chain: the outstanding requests, the waiting caller and the held pre-run packets.
+			c := s.readyChainFor(readyPartyGUID)
+			var pending int
+			var armed string
+			var held []string
+			var heldFinish bool
+			if c != nil {
+				pending = c.pending
+				for label, q := range seq {
+					if q == c.armed {
+						armed = label
+					}
+				}
+				for _, a := range c.answers {
+					held = append(held, nameOf[a.Player])
+				}
+				heldFinish = c.complete != nil
+			}
+			if pending != tc.want.pending {
+				t.Errorf("pending %d, want %d", pending, tc.want.pending)
+			}
+			if armed != tc.want.armed {
+				t.Errorf("armed %q, want %q", armed, tc.want.armed)
+			}
+			if len(held) != len(tc.want.held) {
+				t.Fatalf("held answers %v, want %v", held, tc.want.held)
+			}
+			for i := range held {
+				if held[i] != tc.want.held[i] {
+					t.Fatalf("held answers %v, want %v", held, tc.want.held)
+				}
+			}
+			if heldFinish != tc.want.heldFinish {
+				t.Errorf("held finish %v, want %v", heldFinish, tc.want.heldFinish)
+			}
+
+			// The checks a start produced.
+			for label, w := range tc.want.checks {
+				rc, ok := checks[label]
+				if !ok {
+					t.Errorf("%s: no such start", label)
+					continue
+				}
+				if rc.Active != w.active || rc.Complete != w.complete {
+					t.Errorf("%s: active=%v complete=%v, want active=%v complete=%v",
+						label, rc.Active, rc.Complete, w.active, w.complete)
+				}
+				got := map[string]bool{}
+				for g, ready := range rc.Answers {
+					got[nameOf[g]] = ready
+				}
+				if len(got) != len(w.answers) {
+					t.Errorf("%s: answers %v, want %v", label, got, w.answers)
+					continue
+				}
+				for name, ready := range w.answers {
+					if r, ok := got[name]; !ok || r != ready {
+						t.Errorf("%s: answers %v, want %v", label, got, w.answers)
+						break
+					}
+				}
+			}
+		})
+	}
+}
+
+func contains(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }

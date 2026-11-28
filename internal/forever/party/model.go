@@ -16,10 +16,9 @@ const MaxEvents = 128
 // slack for a group switch. A hostile server cannot grow the model with invented party GUIDs.
 const MaxReadyChecks = 4
 
-// MaxReadyRequests bounds the ready-check requests this client sent whose start has not arrived yet: at most one per
-// party (the home and the instance group), with slack for a group switch. The bound keeps a confused caller or a
-// party GUID it invented from growing the model.
-const MaxReadyRequests = 4
+// MaxReadyChains bounds the parties whose ready-check requests the model tracks: the home and the instance group,
+// with slack for a group switch. The bound keeps a party GUID a hostile server invented from growing the model.
+const MaxReadyChains = 4
 
 // EventKind names one group event.
 type EventKind int
@@ -57,7 +56,8 @@ type ReadyCheck struct {
 	Initiator wire.GUID
 	Duration  time.Duration
 	// Requested is the sequence number of this client's ready-check request this check answers (see
-	// BeginReadyCheck), and 0 for a check started by another member or by a request the model no longer holds.
+	// BeginReadyCheck), and 0 when the start cannot answer a request without guessing: another member started it,
+	// or more than one request of the party was still waiting for its start (see the ready-check model).
 	// A caller that asked for a check waits on its own number, never on whatever start arrives next.
 	Requested uint64
 	Answers   map[wire.GUID]bool
@@ -138,14 +138,11 @@ type State struct {
 	ReadyCheck *ReadyCheck
 	// checks holds one check per party, oldest start first, at most MaxReadyChecks of them.
 	checks []*ReadyCheck
-	// readyReqs holds the ready checks this client asked the core for whose start has not arrived yet, at most one
-	// per party. The core may broadcast the offline members' answers and finish a one-member check before it
-	// broadcasts the started packet (Group.cpp:1484-1493); those packets belong to that party's armed request only.
-	// Without a request they are events, never answers or a finish of a later check: a character that joined or
-	// reconnected during a check sees that check's completion without its start.
-	readyReqs []*readyRequest
-	// readySeq numbers the requests. A start resolves the armed request of its party and the check it stores
-	// records that request's number (ReadyCheck.Requested), so a start never confirms a request it does not answer.
+	// readyChains holds one chain per party this client asked for a ready check in: the requests whose start the
+	// model has not seen, the armed one, and the pre-start packets held for the next start (see the model above).
+	readyChains []*readyChain
+	// readySeq numbers the requests. A start records the number of the request it answers in
+	// ReadyCheck.Requested, and 0 when it cannot answer one without guessing.
 	readySeq uint64
 
 	// pending is the first roster a transition must produce: the accepted invite's leader, or the name of an
@@ -201,17 +198,45 @@ type pendingRoster struct {
 	why    string
 }
 
-// readyRequest is the ready check this client asked the core for: its sequence number, its party and party index,
-// and the answers and finish the core sent before that check's start. Group::StartReadyCheck sends the offline
-// members' answers and may end a one-member check before it broadcasts SMSG_READY_CHECK_STARTED (Group.cpp:1484-1493),
-// so those packets can precede their start; they belong to this request's check and to no later one. The answers are
-// bounded like a check's own.
-type readyRequest struct {
-	seq      uint64
+// The ready-check model
+//
+// INSTANCE. A ready-check instance is one Group::StartReadyCheck run in a group (Group.cpp:1472-1493). Seen from
+// this client it is unseen (its start was never delivered: the character joined or reconnected during it), pre-run
+// (offline members' answers, maybe the finish, no start yet), running (start seen, finish not) or finished. The core
+// starts at most one instance per group at a time: StartReadyCheck returns silently while m_readyCheckStarted is set
+// (Group.cpp:1474-1475), and HandleDoReadyCheckOpcode returns silently when the sender is not the leader or an
+// assistant, or when the party index names no group (GroupHandler.cpp:584-605). An instance emits, in this order:
+// the offline members' not-ready answers (Group.cpp:1543-1551); the finish, when marking them completed the check
+// (the starter is marked without a packet, Group.cpp:1484-1486); the start; the online members' answers; the finish
+// if it has not gone out yet (Group.cpp:1496-1511). The protocol carries no instance id. An instance is identified
+// by its initiator and its place in the party's start order: instances of one party are serialized on the wire, so
+// a packet belongs to the newest start of its party that precedes it. A packet seen before any start of the party is
+// the pre-run of the instance this client's own request produces only when it has the pre-run's shape -- a not-ready
+// answer of a member the roster holds offline, or the finish while no member but this one is connected; any other
+// pre-start packet is the tail of an instance whose start this client never saw (it joined or reconnected during
+// it), and the start that follows cannot make that tail its check's. Both pre-run shapes are judged from the last
+// roster's Connected bits, the same trust the roster already carries: a roster that lags a member's disconnect or
+// reconnect can misclassify one packet.
+//
+// REQUEST. A request is one CMSG_DO_READY_CHECK this client sent (BeginReadyCheck). It is armed while its caller
+// waits, then answered (a start is attributed to it), retired (its wait ended without a start, CancelReadyCheck), or
+// settled (a start of its party consumed it without answering its caller). The core handles one connection's
+// packets in send order and refuses a request silently -- it has no refusal packet -- so a start with
+// initiator == self answers one of the requests sent before it, and which one is not observable: the accepted
+// request and the refused ones look the same. (The only explicit refusal is the client's own, for a second armed
+// request.)
+// THE ONE RULE: a start answers a request only when that request is the sole one whose start the model has not seen
+// (pending == 1). With more than one outstanding request the start may answer any of them, so it answers none -- the
+// caller is told the check was not confirmed instead of being handed an older request's check -- and it settles all
+// of them. Requests and instances are keyed by party, so a home check and an instance check never mix.
+type readyChain struct {
 	party    wire.GUID
-	index    int8
-	answers  []ReadyCheckResponse
-	complete *ReadyCheckCompleted
+	index    int8    // the party index the requests named (the roster's group category)
+	pending  int     // requests of this party sent whose start the model has not seen
+	armed    uint64  // the request whose caller still waits; 0 once its wait ended
+	answers  []ReadyCheckResponse // held not-ready answers of offline members
+	complete *ReadyCheckCompleted // held finish of the same pre-run
+	tail     bool    // a packet of an instance whose start was never seen is in progress
 }
 
 // NewState returns an empty party.
@@ -639,9 +664,9 @@ func (s *State) markDestroyed(why string) {
 		// The group that ran this check is gone; nothing will broadcast its finish, so the check is history.
 		rc.Active = false
 	}
-	// The destroyed party was the one this client asked for a check in; a start that never came must not hand its
-	// held packets to a later check.
-	s.dropReadyRequests(s.PartyGUID)
+	// The destroyed party was the one this client asked for a check in; its requests and held packets can no
+	// longer be answered by a start of that party.
+	s.dropReadyChains(s.PartyGUID)
 	s.clearMarks()
 	s.addEvent(Event{Kind: EventDestroyed, Text: why})
 }
@@ -662,74 +687,77 @@ func (s *State) ApplyLeaderChanged(l LeaderChanged) {
 	s.addEvent(Event{Kind: EventLeaderChanged, Name: l.Name, Text: "leader is now " + l.Name})
 }
 
-// ErrReadyCheckPending refuses a second ready-check request while one of the party's has no start yet. The core
-// answers the requests in the order they went out, so with a second request also armed a single start is read as the
-// older one's: a silent refusal of the older request would then take the retry's own start, and the retry would time
-// out. The caller retries once its own wait has retired the first request (see CancelReadyCheck).
+// ErrReadyCheckPending refuses a second ready-check request while the party's own is still armed: one caller waits
+// per party, so a second request cannot be told apart from the first in the answer. The caller retries after its
+// wait ended (CancelReadyCheck).
 var ErrReadyCheckPending = errors.New("a ready check request is still unresolved")
 
 // ErrReadyCheckNoParty refuses a request without a valid roster: there is no group to ask for a check.
 var ErrReadyCheckNoParty = errors.New("no valid party roster")
 
 // BeginReadyCheck records that this client asked the core for a ready check, in the party at the given party index,
-// and returns the request's sequence number. The core may broadcast the offline members' answers and finish a
-// one-member check before it broadcasts the start (Group.cpp:1484-1493); those packets are held for the request and
-// applied only to the start it produces. One request per party is armed at a time, and a request whose wait ended
-// without a start is retired with CancelReadyCheck, so a start still on the way after that is a check of its own
-// with no request number and can never be read as a retry's confirmation.
+// and returns the request's sequence number. The request joins its party's chain: it becomes armed for its caller
+// and pending until a start of the party is seen. The pre-start packets that follow are held for that start (see
+// ApplyReadyCheckResponse).
 func (s *State) BeginReadyCheck(index uint8) (uint64, error) {
 	if !s.RosterValid || s.PartyGUID.IsZero() {
 		return 0, ErrReadyCheckNoParty
 	}
-	if s.pendingReadyRequest(s.PartyGUID) != nil {
+	if c := s.readyChainFor(s.PartyGUID); c != nil && c.armed != 0 {
 		return 0, ErrReadyCheckPending
 	}
 	s.readySeq++
-	req := &readyRequest{seq: s.readySeq, party: s.PartyGUID, index: int8(index)}
-	if len(s.readyReqs) >= MaxReadyRequests {
-		s.readyReqs = s.readyReqs[1:]
-	}
-	s.readyReqs = append(s.readyReqs, req)
-	return req.seq, nil
+	c := s.armReadyChain(s.PartyGUID, int8(index))
+	c.pending++
+	c.armed = s.readySeq
+	return s.readySeq, nil
 }
 
-// CancelReadyCheck forgets the request with the given sequence number: its wait ended without a start, or its send
-// failed. A start that arrives afterwards is a check of its own (ReadyCheck.Requested is 0) and takes none of the
-// request's held packets, so an ambiguous start is never read as this request's confirmation.
+// CancelReadyCheck retires the request with the given sequence number: its wait ended without a start, or its send
+// failed. The request stays pending, because a start it produced may still be on the way; it is settled by the next
+// start of its party, and until then it is one more request a start might answer (see the model above).
 func (s *State) CancelReadyCheck(seq uint64) {
-	s.dropReadyRequest(seq)
-}
-
-// pendingReadyRequest returns the party's armed request, the one the next start of that party answers; the core
-// handles the requests in the order they went out.
-func (s *State) pendingReadyRequest(party wire.GUID) *readyRequest {
-	for _, req := range s.readyReqs {
-		if req.party == party {
-			return req
-		}
-	}
-	return nil
-}
-
-// dropReadyRequest forgets the request with the given sequence number.
-func (s *State) dropReadyRequest(seq uint64) {
-	for i, req := range s.readyReqs {
-		if req.seq == seq {
-			s.readyReqs = append(s.readyReqs[:i], s.readyReqs[i+1:]...)
+	for _, c := range s.readyChains {
+		if c.armed == seq {
+			c.armed = 0
 			return
 		}
 	}
 }
 
-// dropReadyRequests drops every unresolved request of a party, for a group this character has left.
-func (s *State) dropReadyRequests(party wire.GUID) {
-	kept := s.readyReqs[:0]
-	for _, req := range s.readyReqs {
-		if req.party != party {
-			kept = append(kept, req)
+// readyChainFor returns the party's request chain, or nil when the model tracks none.
+func (s *State) readyChainFor(party wire.GUID) *readyChain {
+	for _, c := range s.readyChains {
+		if c.party == party {
+			return c
 		}
 	}
-	s.readyReqs = kept
+	return nil
+}
+
+// armReadyChain returns the party's chain, creating it (bounded) when the party has none.
+func (s *State) armReadyChain(party wire.GUID, index int8) *readyChain {
+	if c := s.readyChainFor(party); c != nil {
+		c.index = index
+		return c
+	}
+	if len(s.readyChains) >= MaxReadyChains {
+		s.readyChains = s.readyChains[1:]
+	}
+	c := &readyChain{party: party, index: index}
+	s.readyChains = append(s.readyChains, c)
+	return c
+}
+
+// dropReadyChains forgets every request of a party, for a group this character has left or lost.
+func (s *State) dropReadyChains(party wire.GUID) {
+	kept := s.readyChains[:0]
+	for _, c := range s.readyChains {
+		if c.party != party {
+			kept = append(kept, c)
+		}
+	}
+	s.readyChains = kept
 }
 
 // ReadyCheckOf returns the check of the given party, or nil when the model saw none. Checks are keyed by party, so a
@@ -763,15 +791,14 @@ func (s *State) storeReadyCheck(rc *ReadyCheck) {
 	s.checks = append(s.checks, rc)
 }
 
-// ApplyReadyCheckStarted records SMSG_READY_CHECK_STARTED: a new check replaces that party's last one and starts a
-// fresh answer list. The core refuses a second start while one runs in a group (Group.cpp:1474-1475), so a start is
-// authoritative for its party. The answers and the finish that belong to this start (the offline members' answers
-// and a one-member check's finish, Group.cpp:1484-1493) arrived before it only when this client asked for the check;
-// they are applied now, without new events (the event ring already has those rows). The start answers the party's
-// armed request, and the check records that request's number; a start that arrives with no request armed, or whose
-// shape is not the request's, confirms no request. A held finish ends the check only when the group's own shape
-// explains it (see readyCheckEndsAtStart): any other finish that arrived first is some other check's, and must never
-// mark this one complete.
+// ApplyReadyCheckStarted records SMSG_READY_CHECK_STARTED: a new instance of the party's check replaces that
+// party's last check and opens a fresh answer list. The core starts at most one instance per group at a time
+// (Group.cpp:1474-1475), so a start is the party's next instance in order. It settles every request of the party the
+// model had not seen a start for: one of them is the request this start answers and the others the core refused
+// (or it accepted one after this start was emitted, whose own start then follows); only when exactly one was
+// outstanding is the start that request's (see the model above). The
+// held pre-run packets belong to this instance and are applied to the new check; the ones read as another instance's
+// tail (see ApplyReadyCheckResponse) never enter it.
 func (s *State) ApplyReadyCheckStarted(r ReadyCheckStarted) {
 	s.ReadyChecks++
 	rc := &ReadyCheck{
@@ -784,33 +811,47 @@ func (s *State) ApplyReadyCheckStarted(r ReadyCheckStarted) {
 	}
 	s.storeReadyCheck(rc)
 	s.ReadyCheck = rc
-	if req := s.pendingReadyRequest(r.PartyGUID); req != nil {
-		// The start of the requested party answers the armed request: its held packets go to this check only
-		// when the start is this client's own and names the requested group. A start another member got (the
-		// core refused this request because their check already ran) is a different check and takes none of the
-		// held packets.
-		s.dropReadyRequests(r.PartyGUID)
-		if req.index == r.Index && r.Initiator == s.SelfGUID {
-			rc.Requested = req.seq
-			for _, a := range req.answers {
+	if c := s.readyChainFor(r.PartyGUID); c != nil {
+		if r.Initiator == s.SelfGUID && r.Index == c.index && c.pending > 0 {
+			// The start answers one of this client's requests. It is that request's only when no other request of
+			// the party was still waiting for its start; otherwise the older request's delayed start and this
+			// one's own look the same, and confirming either would be a guess.
+			if c.pending == 1 && c.armed != 0 {
+				rc.Requested = c.armed
+			}
+			for _, a := range c.answers {
 				s.recordReadyResponse(rc, a)
 			}
-			if req.complete != nil && s.readyCheckEndsAtStart() {
+			if c.complete != nil {
 				rc.Active = false
 				rc.Complete = true
 			}
+			c.pending, c.armed = 0, 0
 		}
+		// Whatever the held packets were, the start opens a new instance: they can only have belonged to an
+		// earlier one, and the next pre-start packet starts a new pre-run.
+		c.answers, c.complete, c.tail = nil, nil, false
 	}
 	s.addEvent(Event{Kind: EventReadyCheckStarted, Text: "ready check started"})
 }
 
-// readyCheckEndsAtStart reports whether the core's StartReadyCheck finishes this check before it broadcasts the
-// start: Group::StartReadyCheck marks the offline members ready first and the starter last, and EndReadyCheck runs as
-// soon as every member is marked (Group.cpp:1484-1486), so the finish precedes the started packet only when no other
-// member of the group is online. A finish that arrived before a start in any other group belongs to a check this
-// client never saw start (it joined or reconnected during it), and completing this check with it would report the
-// answers of a check that never ended.
-func (s *State) readyCheckEndsAtStart() bool {
+// readyPreRunResponse reports whether an answer can belong to the pre-run this client's own request produces. The
+// core's pre-run is SetOfflineMembersReadyChecked, which broadcasts Ready=false for each member it finds offline
+// (Group.cpp:1543-1551); the starter is marked without a packet. So a pre-run answer is a not-ready answer of a
+// member the roster holds offline. A ready answer, this character's own, or an unknown member's cannot be one.
+func (s *State) readyPreRunResponse(r ReadyCheckResponse) bool {
+	if !s.RosterValid || r.Ready || r.Player == s.SelfGUID {
+		return false
+	}
+	m, ok := s.Members[r.Player]
+	return ok && !m.Connected
+}
+
+// readyPreRunFinish reports whether the core's StartReadyCheck can finish an instance before broadcasting its start:
+// it marks the offline members first and the starter last, and EndReadyCheck runs as soon as every member is marked
+// (Group.cpp:1484-1486), so the finish precedes the start only when no member other than the starter is online. A
+// finish that arrives before a start and does not meet this is another instance's.
+func (s *State) readyPreRunFinish() bool {
 	if !s.RosterValid {
 		return false
 	}
@@ -822,10 +863,12 @@ func (s *State) readyCheckEndsAtStart() bool {
 	return true
 }
 
-// ApplyReadyCheckResponse records SMSG_READY_CHECK_RESPONSE. An answer merges into its party's running check; with
-// none, it is held only for the start this client's own request will produce and is otherwise just an event. The
-// order matters: a member that joined or reconnected during a check sees its later answers and its finish with no
-// start, and those must never be read as answers of the next check.
+// ApplyReadyCheckResponse records SMSG_READY_CHECK_RESPONSE. An answer merges into its party's running instance;
+// with none, it is held only when it has the shape of the pre-run of the instance this client's own request will
+// start. Any other answer before a start is the tail of an instance whose start this client never saw (it joined or
+// reconnected during that instance); it drops the held pre-run and keeps the rest of the tail out until the tail's
+// finish. The held finish is dropped by an answer that follows it: a pre-run's answers precede its finish, so that
+// finish was an earlier instance's and so were the held answers before it.
 func (s *State) ApplyReadyCheckResponse(r ReadyCheckResponse) {
 	s.ReadyCheckAnswers++
 	text := "not ready"
@@ -841,16 +884,21 @@ func (s *State) ApplyReadyCheckResponse(r ReadyCheckResponse) {
 		s.recordReadyResponse(rc, r)
 		return
 	}
-	if req := s.pendingReadyRequest(r.PartyGUID); req != nil {
-		if req.complete != nil {
-			// The core sends a check's finish after all of its answers (EndReadyCheck runs from
-			// SetMemberReadyChecked, Group.cpp:1484-1493), so a finish that a later answer for the same party
-			// follows is the previous check's, held while this request was in flight; it must not end this one.
-			req.complete = nil
-		}
-		if len(req.answers) < MaxRaidMembers {
-			req.answers = append(req.answers, r)
-		}
+	c := s.readyChainFor(r.PartyGUID)
+	if c == nil || c.pending == 0 {
+		return // no request of this party to hold it for: the packet is an event only
+	}
+	if c.complete != nil {
+		c.complete = nil
+		c.answers = nil
+	}
+	if c.tail || !s.readyPreRunResponse(r) {
+		c.answers = nil
+		c.tail = true
+		return
+	}
+	if len(c.answers) < MaxRaidMembers {
+		c.answers = append(c.answers, r)
 	}
 }
 
@@ -872,14 +920,16 @@ func (s *State) recordReadyResponse(rc *ReadyCheck, r ReadyCheckResponse) {
 	rc.Answers[r.Player] = r.Ready
 }
 
-// ApplyReadyCheckCompleted records SMSG_READY_CHECK_COMPLETED: the core ends a check itself once every member of the
-// group has answered or its timer ran out (Group.cpp:1496-1511), so the model keeps that check's answers and marks
-// it finished. It reports whether a tracked check ended. A finish ends the check instance it names and never clears a
-// request: a request armed before this finish arrived may have been accepted by the core the moment that check ended,
-// with its start still on the way, so clearing it would lose that start. A finish with no running check of the party
-// is held for the party's armed request, because the core may have ended that request's check before its start; the
-// start then decides, from the group's online members, whether the held finish can be that check's (see
-// readyCheckEndsAtStart). A request the core refused is retired by its caller's wait, taking any held finish with it.
+// ApplyReadyCheckCompleted records SMSG_READY_CHECK_COMPLETED. It reports whether a tracked check ended. A finish
+// ends the running instance of its party and nothing else: it never clears or settles a request, because a request
+// armed before this finish arrived may have been accepted the moment that instance ended, with its start still on
+// the way. With no running instance the finish is an instance's last packet:
+//   - while the model holds the tail of an instance whose start it never saw, the finish ends that tail; the tail's
+//     answers were never held, and the next packets may be this client's own pre-run;
+//   - otherwise it can be the pre-run finish of the instance this client's request will start, but only when the
+//     group's shape allows it (no member other than this one is online, see readyPreRunFinish); then it is held for
+//     the start. Any other finish is an instance this client never saw start, and it also discards the held answers
+//     that preceded it (a pre-run's answers precede its finish, so they belonged to that instance).
 func (s *State) ApplyReadyCheckCompleted(r ReadyCheckCompleted) bool {
 	s.ReadyCheckCompletes++
 	applied := false
@@ -887,9 +937,22 @@ func (s *State) ApplyReadyCheckCompleted(r ReadyCheckCompleted) bool {
 		rc.Active = false
 		rc.Complete = true
 		applied = true
-	} else if req := s.pendingReadyRequest(r.PartyGUID); req != nil && req.complete == nil {
-		c := r
-		req.complete = &c
+	} else if c := s.readyChainFor(r.PartyGUID); c != nil && c.pending > 0 {
+		switch {
+		case c.tail:
+			// The unseen instance ends here; none of its packets were this client's check's.
+			c.tail = false
+			c.answers, c.complete = nil, nil
+		case s.readyPreRunFinish():
+			// The pre-run's finish: held for the start, with the answers that preceded it.
+			if c.complete == nil {
+				fin := r
+				c.complete = &fin
+			}
+		default:
+			// Another instance's finish; the held answers before it were that instance's pre-run.
+			c.answers, c.complete = nil, nil
+		}
 	}
 	s.addEvent(Event{Kind: EventReadyCheckCompleted, Text: "ready check finished"})
 	return applied
@@ -918,7 +981,7 @@ func (s *State) ApplyCommandResult(c CommandResult) {
 			// This client is no longer a member of the group, so its check can have no further answers or finish.
 			rc.Active = false
 		}
-		s.dropReadyRequests(s.PartyGUID)
+		s.dropReadyChains(s.PartyGUID)
 		s.clearMarks()
 		s.addEvent(Event{Kind: EventLeft, Text: "left the group"})
 	}

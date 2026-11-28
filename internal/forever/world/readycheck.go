@@ -17,8 +17,10 @@ import (
 // check. This character must lead the group; a raid is allowed, as GroupHandler.cpp's leader-or-assistant rule is the
 // raid's own. The answers and the finish arrive later as party events (ready_check_response,
 // ready_check_completed); the returned check is the one a reader must wait on, never a later check of the party.
-// A wait that ends without the start retires the request (the core answers a start it refuses with nothing), so a
-// start that arrives later is a check of its own and a retry is answered by its own start.
+// A wait that ends without the start retires the request (the core answers a start it refuses with nothing). A start
+// that arrives afterwards may still be that request's, so a retry sent after the wait cannot be told apart from it
+// and is reported as unconfirmed rather than confirmed by a start that may belong to the older request (see the
+// party model's one rule).
 func (s *session) readyCheck(ctx context.Context) (*party.ReadyCheck, error) {
 	const what = "ready_check"
 	if err := s.raidLeaderRank(what); err != nil {
@@ -41,8 +43,9 @@ func (s *session) readyCheck(ctx context.Context) (*party.ReadyCheck, error) {
 		return seq != 0 && rc != nil && rc.Requested == seq
 	})
 	if err != nil {
-		// The core answers a refused start with nothing, and a start that arrives after the wait is not this
-		// call's: retiring the request keeps it from taking the next start, so a retry is confirmed by its own.
+		// The core answers a refused start with nothing. The request stays in its party's chain, because a start
+		// that arrives after the wait may still be its: retiring the caller keeps that start from being read as a
+		// later request's confirmation.
 		s.party.CancelReadyCheck(seq)
 		return nil, err
 	}

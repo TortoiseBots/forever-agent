@@ -203,8 +203,9 @@ func TestReadyCheckSendsTheLeaderStart(t *testing.T) {
 }
 
 // TestReadyCheckLateStartIsNotConfirmed: the core answers a start it refuses with nothing (Group.cpp:1474-1475).
-// When the wait ends without a start, readyCheck retires its request, so a start that arrives later is a check of
-// its own: it carries no request number and takes none of the packets that arrived while the call waited.
+// When the wait ends without a start, readyCheck retires its request; a start that arrives later is that request's
+// check in the party model's start order, but no caller waits on it any more, so it carries no request number. The
+// check is recorded as the running one, and the packets that arrived while the call waited are its own pre-run.
 func TestReadyCheckLateStartIsNotConfirmed(t *testing.T) {
 	s := newSession(Options{Logf: func(string, ...any) {}}, &Report{Counts: make(map[string]int)}, context.Background())
 	defer s.pumpCancel()
@@ -239,19 +240,17 @@ func TestReadyCheckLateStartIsNotConfirmed(t *testing.T) {
 	if rc.Requested != 0 {
 		t.Fatalf("the late start confirmed the retired request: requested=%d", rc.Requested)
 	}
-	if len(rc.Answers) != 0 {
-		t.Fatalf("the retired request's held answer entered the check: %+v", rc.Answers)
-	}
 	if !rc.Active || rc.Complete {
 		t.Fatalf("the late start = %+v, want a running check", rc)
 	}
 }
 
-// TestReadyCheckRetryAfterASilentRefusalIsConfirmed: a request the core refused without an answer (another check
-// ran) leaves no start. The wait retires it, and the retry that the core accepts when that check has ended must be
-// confirmed by its own start, never by the retired request's number: the older request would have taken this start
-// and the retry would time out although the group got a check.
-func TestReadyCheckRetryAfterASilentRefusalIsConfirmed(t *testing.T) {
+// TestReadyCheckRetryAfterASilentRefusalIsIndeterminate: a request the core refused without an answer (another
+// check ran) leaves no start, and its wait retires it. The core may then accept the retry, but its start and the
+// retired request's delayed start are the same packet: the core names the initiator, not the request, and refuses
+// silently. The retry's call therefore reports the check as unconfirmed (see the party model's one rule). The next
+// request after that start is unambiguous and is confirmed.
+func TestReadyCheckRetryAfterASilentRefusalIsIndeterminate(t *testing.T) {
 	s := newSession(Options{Logf: func(string, ...any) {}}, &Report{Counts: make(map[string]int)}, context.Background())
 	defer s.pumpCancel()
 	s.initChat()
@@ -271,8 +270,12 @@ func TestReadyCheckRetryAfterASilentRefusalIsConfirmed(t *testing.T) {
 	sent := 0
 	s.fightSender = &talkFake{t: t, send: func(uint32, []byte) error {
 		sent++
-		if sent == 2 {
+		switch sent {
+		case 2:
 			// The check that refused the first request ended before the retry arrived: the core starts the retry.
+			s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayload()}}
+		case 3:
+			// The first ambiguous start was observed, so this request is the only one outstanding.
 			s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayload()}}
 		}
 		return nil
@@ -281,15 +284,18 @@ func TestReadyCheckRetryAfterASilentRefusalIsConfirmed(t *testing.T) {
 	if _, err := s.readyCheck(context.Background()); err == nil {
 		t.Fatal("the silently refused readyCheck was confirmed")
 	}
+	if _, err := s.readyCheck(context.Background()); err == nil {
+		t.Fatal("the retry was confirmed by a start that may be the older request's")
+	}
 	rc, err := s.readyCheck(context.Background())
 	if err != nil {
-		t.Fatalf("the retry lost its own start: %v", err)
+		t.Fatalf("the request after the ambiguous start lost its own start: %v", err)
 	}
 	if rc == nil || !rc.Active || rc.Requested == 0 {
-		t.Fatalf("the retry's check = %+v, want a running check confirmed by its own request", rc)
+		t.Fatalf("the third check = %+v, want a running check confirmed by its own request", rc)
 	}
-	if sent != 2 {
-		t.Fatalf("sent %d packet(s), want 2", sent)
+	if sent != 3 {
+		t.Fatalf("sent %d packet(s), want 3", sent)
 	}
 }
 
