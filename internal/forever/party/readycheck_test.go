@@ -202,7 +202,12 @@ func TestApplyReadyCheckBeforeTheStart(t *testing.T) {
 // same: never the next check's answers.
 func TestReadyCheckUnmatchedFinishDoesNotEndTheNext(t *testing.T) {
 	s := NewState()
+	s.PartyGUID = readyPartyGUID
+	s.RosterValid = true
+	s.SelfGUID = readyInitiatorGUID
 	midCheckAnswer := wire.GUID{Low: 0x3333, High: 0x0800000000000000}
+	s.Members[readyInitiatorGUID] = &Member{GUID: readyInitiatorGUID}
+	s.Members[midCheckAnswer] = &Member{GUID: midCheckAnswer}
 	s.ApplyReadyCheckResponse(ReadyCheckResponse{PartyGUID: readyPartyGUID, Player: midCheckAnswer, Ready: true})
 	s.ApplyReadyCheckCompleted(ReadyCheckCompleted{Index: 0, PartyGUID: readyPartyGUID})
 	s.ApplyReadyCheckStarted(ReadyCheckStarted{Index: 0, PartyGUID: readyPartyGUID, Initiator: readyInitiatorGUID})
@@ -235,6 +240,8 @@ func TestReadyCheckRequestScopesTheEarlyPackets(t *testing.T) {
 	s.RosterValid = true
 	s.SelfGUID = readyInitiatorGUID
 	offline := wire.GUID{Low: 0x2222, High: 0x0800000000000000}
+	s.Members[readyInitiatorGUID] = &Member{GUID: readyInitiatorGUID}
+	s.Members[offline] = &Member{GUID: offline}
 	// A check this client did not start and never saw start: its answer and finish arrive first.
 	s.ApplyReadyCheckResponse(ReadyCheckResponse{PartyGUID: readyPartyGUID, Player: offline, Ready: false})
 	s.ApplyReadyCheckCompleted(ReadyCheckCompleted{Index: 0, PartyGUID: readyPartyGUID})
@@ -266,6 +273,7 @@ func TestReadyCheckAnswerAfterTheFinishDropsIt(t *testing.T) {
 	s.RosterValid = true
 	s.SelfGUID = readyInitiatorGUID
 	offline := wire.GUID{Low: 0x2222, High: 0x0800000000000000}
+	s.Members[readyInitiatorGUID] = &Member{GUID: readyInitiatorGUID}
 	s.Members[offline] = &Member{GUID: offline}
 	s.BeginReadyCheck(0)
 	// The previous check's finish, then this request's own offline answer.

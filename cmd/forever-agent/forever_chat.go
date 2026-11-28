@@ -368,7 +368,9 @@ func foreverPartyCheckCmd(ctx context.Context, args []string, stdout, stderr io.
 		fmt.Fprintln(stderr, "forever party-check: --ready-wait is at most 2m")
 		return exitUsage
 	}
-	if *readyWait != 40*time.Second && !*readyCheck {
+	given := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	if given["ready-wait"] && !*readyCheck {
 		fmt.Fprintln(stderr, "forever party-check: --ready-wait needs --ready-check")
 		return exitUsage
 	}

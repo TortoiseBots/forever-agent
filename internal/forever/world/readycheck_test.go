@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/pjerra/forever-agent/internal/events"
+	"github.com/pjerra/forever-agent/internal/forever/party"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
 	"github.com/pjerra/forever-agent/internal/forever/worldconn"
 )
@@ -107,6 +108,8 @@ func TestReadyCheckFinishBeforeTheStart(t *testing.T) {
 	s.party.LeaderGUID = readyTestInitiator
 	s.party.PartyGUID = readyTestParty
 	s.party.Index = 0
+	s.party.Order = []wire.GUID{readyTestInitiator}
+	s.party.Members[readyTestInitiator] = &party.Member{GUID: readyTestInitiator, Name: "Leader", Connected: true}
 	s.fightSender = &talkFake{t: t, send: func(uint32, []byte) error { return nil }}
 	s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckCompleted, Payload: []byte{0x00, 0x03, 0x80, 0x22, 0x11, 0x08}}}
 	s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayload()}}
@@ -155,6 +158,10 @@ func TestReadyCheckSendsTheLeaderStart(t *testing.T) {
 	s.party.LeaderGUID = readyTestInitiator
 	s.party.PartyGUID = readyTestParty
 	s.party.Index = 1 // GROUP_CATEGORY_INSTANCE: the index the roster carried
+	peer := wire.GUID{Low: 0x5566, High: 0x0800000000000000}
+	s.party.Order = []wire.GUID{readyTestInitiator, peer}
+	s.party.Members[readyTestInitiator] = &party.Member{GUID: readyTestInitiator, Name: "Leader", Connected: true}
+	s.party.Members[peer] = &party.Member{GUID: peer, Name: "Mate", Connected: true}
 	var sentCore uint32
 	var sent []byte
 	s.fightSender = &talkFake{t: t, send: func(core uint32, payload []byte) error {
@@ -173,6 +180,59 @@ func TestReadyCheckSendsTheLeaderStart(t *testing.T) {
 	}
 	if rc := s.party.ReadyCheck; rc == nil || !rc.Active || rc.Initiator != readyTestInitiator {
 		t.Fatalf("the start was not applied: %+v", rc)
+	}
+	// An answer from a GUID outside party.Members is dropped by the roster bound, while a member's answer is kept.
+	unknownResp := []byte{0x03, 0x80, 0x22, 0x11, 0x08, 0x03, 0x80, 0x99, 0x99, 0x08, 0x80}
+	if err := s.handleParty(worldconn.Packet{Core: wire.SMSGReadyCheckResponse, Payload: unknownResp}); err != nil {
+		t.Fatalf("unknown response: %v", err)
+	}
+	if len(s.party.ReadyCheck.Answers) != 0 {
+		t.Fatalf("an answer outside party.Members entered the check: %+v", s.party.ReadyCheck.Answers)
+	}
+	peerResp := []byte{0x03, 0x80, 0x22, 0x11, 0x08, 0x03, 0x80, 0x66, 0x55, 0x08, 0x80}
+	if err := s.handleParty(worldconn.Packet{Core: wire.SMSGReadyCheckResponse, Payload: peerResp}); err != nil {
+		t.Fatalf("peer response: %v", err)
+	}
+	if got, ok := s.party.ReadyCheck.Answers[peer]; !ok || !got {
+		t.Fatalf("the roster member's answer was not recorded: %+v", s.party.ReadyCheck.Answers)
+	}
+}
+
+// TestReadyCheckLateStartKeepsOfflineAnswers: if the core's SMSG_READY_CHECK_STARTED arrives after readyCheck's 5s
+// wait has timed out, pre-start offline answers held for the request are still attached when the late start arrives.
+func TestReadyCheckLateStartKeepsOfflineAnswers(t *testing.T) {
+	s := newSession(Options{Logf: func(string, ...any) {}}, &Report{Counts: make(map[string]int)}, context.Background())
+	defer s.pumpCancel()
+	s.initChat()
+	offline := wire.GUID{Low: 0x2222, High: 0x0800000000000000}
+	s.party.SelfGUID = readyTestInitiator
+	s.party.InParty = true
+	s.party.RosterValid = true
+	s.party.LeaderGUID = readyTestInitiator
+	s.party.PartyGUID = readyTestParty
+	s.party.Index = 0
+	s.party.Order = []wire.GUID{readyTestInitiator, offline}
+	s.party.Members[readyTestInitiator] = &party.Member{GUID: readyTestInitiator, Name: "Leader", Connected: true}
+	s.party.Members[offline] = &party.Member{GUID: offline, Name: "Offline", Connected: false}
+	old := groupConfirmWait
+	groupConfirmWait = 30 * time.Millisecond
+	t.Cleanup(func() { groupConfirmWait = old })
+	s.fightSender = &talkFake{t: t, send: func(uint32, []byte) error { return nil }}
+
+	offlineResp := []byte{0x03, 0x80, 0x22, 0x11, 0x08, 0x03, 0x80, 0x22, 0x22, 0x08, 0x00}
+	s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckResponse, Payload: offlineResp}}
+	if _, err := s.readyCheck(context.Background()); err == nil {
+		t.Fatal("readyCheck succeeded without a start")
+	}
+	if err := s.handleParty(worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayload()}); err != nil {
+		t.Fatalf("late start: %v", err)
+	}
+	rc := s.party.ReadyCheckOf(readyTestParty)
+	if rc == nil {
+		t.Fatal("the late start was not recorded")
+	}
+	if ready, ok := rc.Answers[offline]; !ok || ready {
+		t.Fatalf("pre-start offline answer was lost after timeout: %+v", rc.Answers)
 	}
 }
 

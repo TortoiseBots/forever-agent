@@ -36,9 +36,8 @@ func (s *session) readyCheck(ctx context.Context) (*party.ReadyCheck, error) {
 		return s.party.ReadyChecks > before && rc != nil && rc.Initiator == s.party.SelfGUID && rc.PartyGUID == partyGUID
 	})
 	if err != nil {
-		// The core refuses a second start while one runs and answers with nothing; its held packets must not reach
-		// the next check.
-		s.party.CancelReadyCheck()
+		// Keep the pending request armed so a late core start (with pre-start offline answers) still matches it;
+		// BeginReadyCheck replaces it on a new request, and another member's start ignores it.
 		return nil, err
 	}
 	return s.party.ReadyCheckOf(partyGUID), nil
