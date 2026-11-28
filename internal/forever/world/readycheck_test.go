@@ -284,10 +284,12 @@ func TestReadyCheckRetryStartsItsOwnInstance(t *testing.T) {
 	}
 }
 
-// TestReadyCheckRefusedRequestDoesNotTakeTheNextStart: a request sent while a check runs is refused by the core
-// (Group.cpp:1474-1475) and gets no start. When that check ends, its finish retires the refused request, so the next
-// request is confirmed by the start it asked for instead of losing it to the refused one.
-func TestReadyCheckRefusedRequestDoesNotTakeTheNextStart(t *testing.T) {
+// TestReadyCheckRefusedWhileACheckRuns: the core refuses a second start while one runs and answers with nothing
+// (Group.cpp:1474-1475), so a request sent during a check would spend its 5 s wait and stay armed for that check's
+// finish to erase it — or, had the core accepted it the moment the check ended, for the finish still in flight to
+// erase the check it started. The call refuses at once instead, before anything is sent; once the finish has
+// arrived, the next request is armed and its own start confirms it.
+func TestReadyCheckRefusedWhileACheckRuns(t *testing.T) {
 	s := newSession(Options{Logf: func(string, ...any) {}}, &Report{Counts: make(map[string]int)}, context.Background())
 	defer s.pumpCancel()
 	s.initChat()
@@ -302,27 +304,33 @@ func TestReadyCheckRefusedRequestDoesNotTakeTheNextStart(t *testing.T) {
 	old := groupConfirmWait
 	groupConfirmWait = 30 * time.Millisecond
 	t.Cleanup(func() { groupConfirmWait = old })
-	s.fightSender = &talkFake{t: t, send: func(uint32, []byte) error { return nil }}
+	sent := 0
+	s.fightSender = &talkFake{t: t, send: func(uint32, []byte) error { sent++; return nil }}
 
 	// A check is already running, so the core refuses a second start and answers nothing.
 	if err := s.handleParty(worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayload()}); err != nil {
 		t.Fatalf("the running check's start: %v", err)
 	}
-	if _, err := s.readyCheck(context.Background()); err == nil {
-		t.Fatal("the refused readyCheck was confirmed")
+	if _, err := s.readyCheck(context.Background()); err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Fatalf("readyCheck during a running check: %v, want an immediate refusal", err)
 	}
-	// Its finish retires the request the core refused.
+	if sent != 0 {
+		t.Fatalf("the refused ready check sent %d packet(s)", sent)
+	}
+	// Its finish ends it; the next request is armed, goes out, and its own start confirms it.
 	if err := s.handleParty(worldconn.Packet{Core: wire.SMSGReadyCheckCompleted, Payload: []byte{0x00, 0x03, 0x80, 0x22, 0x11, 0x08}}); err != nil {
 		t.Fatalf("the running check's finish: %v", err)
 	}
-	// The next request is accepted; its own start must confirm it.
 	s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayload()}}
 	rc, err := s.readyCheck(context.Background())
 	if err != nil {
 		t.Fatalf("the accepted readyCheck lost its start: %v", err)
 	}
-	if rc == nil || !rc.Active {
-		t.Fatalf("the accepted check = %+v, want a running check", rc)
+	if rc == nil || !rc.Active || rc.Requested == 0 {
+		t.Fatalf("the accepted check = %+v, want a running check confirmed by its own request", rc)
+	}
+	if sent != 1 {
+		t.Fatalf("the accepted ready check sent %d packet(s), want 1", sent)
 	}
 }
 

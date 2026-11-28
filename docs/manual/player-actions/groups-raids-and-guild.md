@@ -103,8 +103,10 @@ as the playing character and answers once the core's broadcast start arrived. Th
 raid is allowed. (The core also takes the start from an assistant, but this method sends only as the leader.)
 Outside a group, without a valid roster, or as a non-leader the call is refused before anything is sent
 (`ready_check: not in a group`, `ready_check: no valid party roster (...)`, `ready_check: only the leader can (the
-leader is NAME)`). A start the core refuses (for example another check already runs) gets no answer, so the call
-fails with `ready_check: the server did not confirm it within 5s (...)`.
+leader is NAME)`). A check of the party that is still running is refused at once, also before anything is sent
+(`ready_check: a ready check is already running`): the core answers a second start with silence, so wait for that
+check's `ready_check_completed` row and call again. A start the core refuses for any other reason gets no answer, so
+the call fails with `ready_check: the server did not confirm it within 5s (...)`.
 
 The members' answers and the finish are packets the core broadcasts; they arrive as `party` events in the session's
 event stream (an offline member's answer, or a one-member check's finish, can arrive before the call returns):
@@ -119,9 +121,12 @@ The core ends a check itself once every member has answered or its 35 s timer ru
 members' answers (and a one-member check's finish) before the `ready_check_started` row, so the rows keep that order;
 the session applies those early answers and that finish to the check this client asked for (including when the core
 start arrives after the 5 s wait), and to no later one. A retry after a timed-out `ready_check` is a request of its
-own: its own early answers, and the earlier request's start never confirms it. A finish the character saw for a check
-it never started (it joined or reconnected during the check) stays an event: it never ends the next check. Checks are
-keyed by party, so a home check and an instance check reported to the same member at once never replace each other.
+own: its own early answers, and the earlier request's start never confirms it. A request is armed only while the party
+has no check running, and a finish ends the check it names and nothing else, so a check asked for right after a
+running one ended keeps its start even when that earlier check's finish was still in flight. A finish the character
+saw for a check it never started (it joined or reconnected during the check) stays an event: it never ends the next
+check. Checks are keyed by party, so a home check and an instance check reported to the same member at once never
+replace each other.
 The core marks the member who starts the check ready at the start and broadcasts no answer row for them, so a
 two-member check with one answer reads one answer.
 
@@ -299,8 +304,10 @@ refused group command gets no answer)`.
   with one of them`.
 - `raid_move: needs the group leader or an assistant`.
 - `convert_raid: the group has 1 member(s): the core converts a group of two or more`.
-- `ready_check: only the leader can (the leader is Otherchar)`; `ready_check: the server did not confirm it within
-  5s (...)`, which is what a core that refused the start (another check running) answers.
+- `ready_check: only the leader can (the leader is Otherchar)`; `ready_check: a ready check is already running`,
+  refused before anything is sent (wait for that check's `ready_check_completed` row and call again);
+  `ready_check: the server did not confirm it within 5s (...)`, which is what a core that answered the start with
+  silence gives.
 - `accept_guild_invite: no pending guild invite`.
 - `guild_invite: the server did not confirm it within 5s (...); the invitee may have ignored the invite (the core sends
   nothing)`.

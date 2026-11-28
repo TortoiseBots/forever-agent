@@ -2,6 +2,7 @@
 
 ## 2026-11-28
 
+* **Update**: `ready_check` in [Groups, raids and guilds](player-actions/groups-raids-and-guild.md#ready-check) is refused at once (`ready_check: a ready check is already running`) while a check of the party still runs, instead of sending a start the core answers with silence, and a running check's finish never clears the request armed after it ended.
 * **Update**: Corrected shared-quest routing in [Quests and loot](player-actions/quests-and-loot.md#quest_share_accept-and-quest_share_decline): an NPC quest answer that carries a stale non-zero `InformUnit` no longer replaces a pending share, and a confirmed leave result clears the offer before `leave_group` reports the leave. A retry after a timed-out `ready_check` is its own request in [Groups, raids and guilds](player-actions/groups-raids-and-guild.md#ready-check).
 * **Update**: Updated shared-quest handling in [Quests and loot](player-actions/quests-and-loot.md#quest_share_accept-and-quest_share_decline): kept pending share offers separate from ordinary NPC quest-details packets, cleared stale offers on map change and party leave, and documented the confirm-accept sharer clear, busy confirm decline, push-wait stopping and `wait_ms` accept timeout.
 * **Update**: Updated `ready_check` and `forever party-check` in [Groups, raids and guilds](player-actions/groups-raids-and-guild.md#ready-check): pre-start offline answers are kept when a core start arrives late, and `--ready-wait` without `--ready-check` (including `--ready-wait 40s`) is a usage error.

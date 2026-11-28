@@ -2,6 +2,7 @@ package party
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 	"time"
 
@@ -255,12 +256,40 @@ func TestReadyCheckRequestScopesTheEarlyPackets(t *testing.T) {
 	// A request whose start never came (the core refuses a second start, Group.cpp:1474-1475) is cancelled, and
 	// its held answer cannot reach the next request either.
 	s.ApplyReadyCheckCompleted(ReadyCheckCompleted{Index: 0, PartyGUID: readyPartyGUID})
-	seq := s.BeginReadyCheck(0)
+	seq, err := s.BeginReadyCheck(0)
+	if err != nil {
+		t.Fatalf("BeginReadyCheck: %v", err)
+	}
 	s.ApplyReadyCheckResponse(ReadyCheckResponse{PartyGUID: readyPartyGUID, Player: offline, Ready: true})
 	s.CancelReadyCheck(seq)
 	s.ApplyReadyCheckStarted(ReadyCheckStarted{Index: 0, PartyGUID: readyPartyGUID, Initiator: readyInitiatorGUID})
 	if next := s.ReadyCheck; next == rc || len(next.Answers) != 0 || next.Complete {
 		t.Fatalf("a cancelled request's answer reached the next check: %+v", next)
+	}
+}
+
+// TestBeginReadyCheckRefusedWhileThePartyCheckRuns: a request is armed only while no check of the party runs, so a
+// packet of an earlier instance can never clear it. The core refuses a second start and answers nothing
+// (Group.cpp:1474-1475), and a request armed during a running check could be accepted the moment it ends, with its
+// finish still in flight; that finish must not erase the check the request produces. The finish that ends the
+// running check leaves the party ready for a request of its own, which its own start confirms.
+func TestBeginReadyCheckRefusedWhileThePartyCheckRuns(t *testing.T) {
+	s := NewState()
+	s.PartyGUID = readyPartyGUID
+	s.RosterValid = true
+	s.SelfGUID = readyInitiatorGUID
+	s.ApplyReadyCheckStarted(ReadyCheckStarted{Index: 0, PartyGUID: readyPartyGUID, Initiator: readyInitiatorGUID})
+	if seq, err := s.BeginReadyCheck(0); !errors.Is(err, ErrReadyCheckRunning) || seq != 0 {
+		t.Fatalf("a request armed while a check ran: seq=%d err=%v", seq, err)
+	}
+	s.ApplyReadyCheckCompleted(ReadyCheckCompleted{Index: 0, PartyGUID: readyPartyGUID})
+	seq, err := s.BeginReadyCheck(0)
+	if err != nil || seq == 0 {
+		t.Fatalf("a request after the finish: seq=%d err=%v", seq, err)
+	}
+	s.ApplyReadyCheckStarted(ReadyCheckStarted{Index: 0, PartyGUID: readyPartyGUID, Initiator: readyInitiatorGUID})
+	if rc := s.ReadyCheck; rc == nil || !rc.Active || rc.Requested != seq {
+		t.Fatalf("the start did not confirm the request: %+v want request %d", rc, seq)
 	}
 }
 

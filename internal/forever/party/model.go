@@ -1,6 +1,7 @@
 package party
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -661,15 +662,29 @@ func (s *State) ApplyLeaderChanged(l LeaderChanged) {
 	s.addEvent(Event{Kind: EventLeaderChanged, Name: l.Name, Text: "leader is now " + l.Name})
 }
 
+// ErrReadyCheckRunning refuses a ready-check request while a check of the party still runs. The core refuses a
+// second start and answers with nothing (Group.cpp:1474-1475), and a request armed now could be accepted the moment
+// that check ends while its finish is still in flight: that finish belongs to an earlier instance, so it may not
+// clear the request (see ApplyReadyCheckCompleted), and the model arms none instead.
+var ErrReadyCheckRunning = errors.New("a ready check is already running")
+
+// ErrReadyCheckNoParty refuses a request without a valid roster: there is no group to ask for a check.
+var ErrReadyCheckNoParty = errors.New("no valid party roster")
+
 // BeginReadyCheck records that this client asked the core for a ready check, in the party at the given party index,
 // and returns the request's sequence number. The core may broadcast the offline members' answers and finish a
 // one-member check before it broadcasts the start (Group.cpp:1484-1493); those packets are held for the oldest
 // unresolved request and applied only to the start it produces. A retry after a request whose start never came is a
-// request of its own: it keeps its own held packets, and the earlier request keeps its own start. Returns 0 when the
-// roster is not valid, because no request is then recorded.
-func (s *State) BeginReadyCheck(index uint8) uint64 {
+// request of its own: it keeps its own held packets, and the earlier request keeps its own start.
+//
+// A request is armed only while no check of the party runs, so every request belongs to the instance the core starts
+// after its predecessor ended; a packet of that predecessor can then never clear it. See ErrReadyCheckRunning.
+func (s *State) BeginReadyCheck(index uint8) (uint64, error) {
 	if !s.RosterValid || s.PartyGUID.IsZero() {
-		return 0
+		return 0, ErrReadyCheckNoParty
+	}
+	if rc := s.ReadyCheckOf(s.PartyGUID); rc != nil && rc.Active {
+		return 0, ErrReadyCheckRunning
 	}
 	s.readySeq++
 	req := &readyRequest{seq: s.readySeq, party: s.PartyGUID, index: int8(index)}
@@ -677,7 +692,7 @@ func (s *State) BeginReadyCheck(index uint8) uint64 {
 		s.readyReqs = s.readyReqs[1:]
 	}
 	s.readyReqs = append(s.readyReqs, req)
-	return req.seq
+	return req.seq, nil
 }
 
 // CancelReadyCheck forgets the request with the given sequence number, one whose start never came (the core refuses
@@ -844,9 +859,10 @@ func (s *State) recordReadyResponse(rc *ReadyCheck, r ReadyCheckResponse) {
 // group has answered or its timer ran out (Group.cpp:1496-1511), so the model keeps that check's answers and marks
 // it finished. It reports whether a tracked check ended: a finish for a start that has not arrived is held only for
 // the check this client asked for and whose start is still owed, and any other finish (a check whose start this
-// client never saw) is an event, never the next check's finish. A request still unresolved when the check ends was
-// sent while the check ran, so the core refused it (Group.cpp:1474-1475); it is dropped rather than left to take the
-// next start.
+// client never saw) is an event, never the next check's finish. A finish ends the instance it names and nothing
+// else: no request of that instance can still be armed (BeginReadyCheck arms one only while no check of the party
+// runs, and a start retires the party's requests), so the requests still queued belong to a later check that the
+// core may already have started while this finish was in flight. Clearing them here would erase that check's start.
 func (s *State) ApplyReadyCheckCompleted(r ReadyCheckCompleted) bool {
 	s.ReadyCheckCompletes++
 	applied := false
@@ -854,7 +870,6 @@ func (s *State) ApplyReadyCheckCompleted(r ReadyCheckCompleted) bool {
 		rc.Active = false
 		rc.Complete = true
 		applied = true
-		s.dropReadyRequests(r.PartyGUID)
 	} else if req := s.pendingReadyRequest(r.PartyGUID); req != nil && req.complete == nil {
 		c := r
 		req.complete = &c
