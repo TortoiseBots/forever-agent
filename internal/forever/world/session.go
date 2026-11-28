@@ -141,6 +141,10 @@ type Options struct {
 	PartyPromoteBack time.Duration
 	PartyLoot        string
 	PartyMark        string
+	// #288: PartyReadyCheck starts a ready check as the group leader and PartyReadyWait then waits up to that long
+	// for the member answers and the finish (40 s covers the core's own 35 s check; 0 sends the start and returns).
+	PartyReadyCheck bool
+	PartyReadyWait  time.Duration
 	// MapCheck runs round A7's map check (forever map-check): settle, print the map, send one area trigger when
 	// AreaTrigger is set, then stay in the world and follow every map change the server makes.
 	MapCheck    bool
@@ -222,10 +226,17 @@ type Options struct {
 	// command's own default).
 	LootCheck bool
 	ObjectUse bool
-	Roll      string
-	LootMoney bool
-	TakeItems int
-	LootRange float32
+	// QuestShareCheck runs `forever quest-share`: share a quest with the party or accept/decline a shared quest.
+	QuestShareCheck bool
+	QuestShareMode  string // "share", "accept", or "decline"
+	QuestShareID    int32
+	QuestShareFrom  string
+	QuestShareWait  time.Duration
+	QuestShareStay  time.Duration
+	Roll            string
+	LootMoney       bool
+	TakeItems       int
+	LootRange       float32
 	// At is --at x,y,z: the point a game-object target must be picked at when several objects of the entry are in
 	// range (object-use, and loot-check's chest); AtRange is how close an object must stand to that point in yards
 	// (0: objectAtRange).
@@ -370,8 +381,9 @@ type Report struct {
 	GMConfirmed bool
 	TBState     *TBStateTable
 	// Round LOOT-1: the loot window loot-check opened and what the rolls did, and the object-use observation.
-	Loot      LootReport
-	ObjectUse ObjectUseReport
+	Loot       LootReport
+	ObjectUse  ObjectUseReport
+	QuestShare *QuestShareReport
 	// Round D2: the dungeon run's result (states, orders, summary, stop reason and exit), nil when the session
 	// ran something else.
 	Dungeon *driver.Result
@@ -1402,6 +1414,13 @@ func (s *session) enter(ctx context.Context) error {
 		}
 		return s.logout(ctx)
 	}
+	if s.opts.QuestShareCheck {
+		err := s.questShareCheck(ctx)
+		if err != nil {
+			return err
+		}
+		return s.logout(ctx)
+	}
 	if s.opts.WalkCheck {
 		if err := s.walkCheck(ctx); err != nil {
 			return err
@@ -2403,7 +2422,8 @@ func (s *session) handle(ctx context.Context, ev event) error {
 		wire.SMSGSendRaidTargetUpdateSingle, wire.SMSGSendRaidTargetUpdateAll,
 		wire.SMSGReadyCheckStarted, wire.SMSGReadyCheckResponse, wire.SMSGReadyCheckCompleted:
 		return s.handleParty(p)
-	case wire.SMSGGuildInvite, wire.SMSGGuildEventPlayerJoined, wire.SMSGGuildCommandResult:
+	case wire.SMSGGuildInvite, wire.SMSGGuildEventPlayerJoined, wire.SMSGGuildCommandResult,
+		wire.SMSGGuildInviteDeclined, wire.SMSGGuildInviteExpired, wire.SMSGPetitionSignResults:
 		return s.handleGuild(p)
 	case wire.SMSGDeathReleaseLoc, wire.SMSGCorpseReclaimDelay, wire.SMSGPreRessurect,
 		wire.SMSGResurrectRequest, wire.SMSGSummonRequest, wire.SMSGCorpseLocation, wire.SMSGCorpseTransportQuery,

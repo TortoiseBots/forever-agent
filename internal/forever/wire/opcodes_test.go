@@ -237,6 +237,9 @@ func TestClientOpcodeTranslation(t *testing.T) {
 		{0x430016, "CMSG_PLAYER_LOGIN", 0x440016, 0x440016},
 		// arithmetic group+1: 0x43 -> 0x44
 		{0x430024, "CMSG_LOADING_SCREEN_NOTIFY", 0x440024, 0x440024},
+		// #288: CMSG_DO_READY_CHECK is not in ClassicClientOpcodes.inc, so the pure group arithmetic names it:
+		// 0x43 -> 0x44, index 0x5E below the main-group insert (0x13B) on both client builds.
+		{0x43005E, "CMSG_DO_READY_CHECK", 0x44005E, 0x44005E},
 		{0x4300AB, "CMSG_KEEP_ALIVE", 0x4400AB, 0x4400AD},
 		{0x430000, "CMSG_CONNECT_TO_FAILED", 0x440000, 0x440000},
 		// .inc 0x420064/0x42005C -> 0x410064/0x41005C (groups below 0x44: no shift)
@@ -267,6 +270,9 @@ func TestClientOpcodeTranslation(t *testing.T) {
 		{0x3E002F, "CMSG_QUEST_GIVER_CHOOSE_REWARD", 0x3F0031, 0x3F0031},
 		{0x3E00EC, "CMSG_QUEST_GIVER_CLOSE_QUEST", 0x3F00EF, 0x3F00EF},
 		{0x3E00D0, "CMSG_QUEST_LOG_REMOVE_QUEST", 0x3F00D3, 0x3F00D3},
+		{0x3E0033, "CMSG_QUEST_CONFIRM_ACCEPT", 0x3F0035, 0x3F0035},
+		{0x3E0034, "CMSG_PUSH_QUEST_TO_PARTY", 0x3F0036, 0x3F0036},
+		{0x3E0035, "CMSG_QUEST_PUSH_RESULT", 0x3F0037, 0x3F0037},
 		// R4 trainer and R6 taxi rows in the same 0x3E group, listed by the .inc region-2 table: wire = core+2,
 		// unchanged at 70938.
 		{0x3E0043, "CMSG_TRAINER_LIST", 0x3F0045, 0x3F0045},
@@ -382,6 +388,59 @@ func TestGuildOpcodesTranslate(t *testing.T) {
 		}
 		if got := table.TranslateClientWire(w); got != c.core {
 			t.Errorf("client wire 0x%06X named 0x%06X, want %s", w, got, c.name)
+		}
+	}
+}
+
+// TestGuildOfferOpcodesTranslate: #290's invite and charter offer are the client's explicit numbers, and the three
+// answers are the core's server numbers translated like every other guild packet.
+func TestGuildOfferOpcodesTranslate(t *testing.T) {
+	for _, build := range []uint32{realmBuild70707, clientBuild70938} {
+		table := NewOpcodeTable(build, realmBuild70707)
+		for _, c := range []struct {
+			core uint32
+			name string
+			wire uint32
+		}{
+			{CMSGGuildInviteByName, "CMSG_GUILD_INVITE_BY_NAME", 0x440034},
+			{CMSGOfferPetition, "CMSG_OFFER_PETITION", 0x3E028C},
+		} {
+			if got := ClientName(c.core); got != c.name {
+				t.Errorf("ClientName(0x%06X) = %q, want %q", c.core, got, c.name)
+			}
+			w, ok := table.WireForClient(c.core)
+			if !ok || w != c.wire {
+				t.Errorf("build %d %s: wire 0x%06X (ok=%v), want 0x%06X", build, c.name, w, ok, c.wire)
+				continue
+			}
+			if got := table.TranslateClientWire(w); got != c.core {
+				t.Errorf("build %d: client wire 0x%06X named 0x%06X, want %s", build, w, got, c.name)
+			}
+		}
+		signWire := uint32(0x4701F7)
+		if build >= build70790First {
+			signWire = 0x4701F8
+		}
+		for _, c := range []struct {
+			core uint32
+			name string
+			wire uint32
+		}{
+			{SMSGGuildInviteDeclined, "SMSG_GUILD_INVITE_DECLINED", 0x53002F},
+			{SMSGGuildInviteExpired, "SMSG_GUILD_INVITE_EXPIRED", 0x530030},
+			{SMSGPetitionSignResults, "SMSG_PETITION_SIGN_RESULTS", signWire},
+		} {
+			if got := ServerName(c.core); got != c.name {
+				t.Errorf("ServerName(0x%06X) = %q, want %q", c.core, got, c.name)
+			}
+			w := table.TranslateServerCore(c.core)
+			if w != c.wire {
+				t.Errorf("build %d %s: wire 0x%06X, want 0x%06X", build, c.name, w, c.wire)
+				continue
+			}
+			if got := table.TranslateServerWire(w); got != c.core {
+				t.Errorf("build %d: server wire 0x%06X named 0x%06X, want %s", build, w, got, c.name)
+			}
 		}
 	}
 }
@@ -545,6 +604,68 @@ func TestBuild71037IsInThe70790Class(t *testing.T) {
 	for _, b := range SupportedClientBuilds() {
 		if b == Build71037 {
 			t.Errorf("71037 is claimed on its own before a live login has checked it")
+		}
+	}
+}
+
+func TestQuestShareOpcodesTranslate(t *testing.T) {
+	for _, build := range []uint32{realmBuild70707, clientBuild70938} {
+		table := NewOpcodeTable(build, realmBuild70707)
+		for _, c := range []struct {
+			core uint32
+			name string
+		}{
+			{SMSGQuestConfirmAccept, "SMSG_QUEST_CONFIRM_ACCEPT"},
+			{SMSGQuestPushResult, "SMSG_QUEST_PUSH_RESULT"},
+		} {
+			if got := ServerName(c.core); got != c.name {
+				t.Errorf("ServerName(0x%06X) = %q, want %q", c.core, got, c.name)
+			}
+			w := table.TranslateServerCore(c.core)
+			if w == UnknownOpcode {
+				t.Errorf("%s build %d has no wire number", c.name, build)
+				continue
+			}
+			if got := table.TranslateServerWire(w); got != c.core {
+				t.Errorf("%s build %d: wire 0x%06X named 0x%06X, want 0x%06X", c.name, build, w, got, c.core)
+			}
+		}
+		for _, c := range []struct {
+			core uint32
+			name string
+		}{
+			{CMSGQuestConfirmAccept, "CMSG_QUEST_CONFIRM_ACCEPT"},
+			{CMSGPushQuestToParty, "CMSG_PUSH_QUEST_TO_PARTY"},
+			{CMSGQuestPushResult, "CMSG_QUEST_PUSH_RESULT"},
+		} {
+			if got := ClientName(c.core); got != c.name {
+				t.Errorf("ClientName(0x%06X) = %q, want %q", c.core, got, c.name)
+			}
+			w, ok := table.WireForClient(c.core)
+			if !ok {
+				t.Errorf("%s build %d has no wire number", c.name, build)
+				continue
+			}
+			if got := table.TranslateClientWire(w); got != c.core {
+				t.Errorf("%s build %d: wire 0x%06X named 0x%06X, want 0x%06X", c.name, build, w, got, c.core)
+			}
+		}
+	}
+}
+
+// TestReadyCheckClientOpcode: #288's CMSG_DO_READY_CHECK is named and translated on both supported client builds.
+func TestReadyCheckClientOpcode(t *testing.T) {
+	if got := ClientName(CMSGDoReadyCheck); got != "CMSG_DO_READY_CHECK" {
+		t.Fatalf("ClientName(0x%06X) = %q, want CMSG_DO_READY_CHECK", CMSGDoReadyCheck, got)
+	}
+	for _, build := range []uint32{realmBuild70707, clientBuild70938} {
+		table := NewOpcodeTable(build, realmBuild70707)
+		w, ok := table.WireForClient(CMSGDoReadyCheck)
+		if !ok || w != 0x44005E {
+			t.Errorf("build %d: wire 0x%06X (ok=%v), want 0x44005E", build, w, ok)
+		}
+		if back := table.TranslateClientWire(0x44005E); back != CMSGDoReadyCheck {
+			t.Errorf("build %d: wire 0x44005E named 0x%06X, want 0x%06X", build, back, CMSGDoReadyCheck)
 		}
 	}
 }

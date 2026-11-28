@@ -184,6 +184,7 @@ sent is in the model.
 | `gm_set_hp` | implemented |
 | `gossip_hello` | implemented |
 | `gossip_select` | implemented |
+| `guild_invite` | implemented |
 | `guild_leave` | implemented |
 | `inv` | implemented |
 | `inventory` | implemented |
@@ -218,6 +219,7 @@ sent is in the model.
 | `mark` | implemented |
 | `marks` | implemented |
 | `mount` | implemented |
+| `offer_charter` | implemented |
 | `open_object` | implemented |
 | `party` | implemented |
 | `path_to` | implemented |
@@ -232,7 +234,11 @@ sent is in the model.
 | `quest_log` | implemented |
 | `quest_query` | implemented |
 | `quest_reward` | implemented |
+| `quest_share` | implemented |
+| `quest_share_accept` | implemented |
+| `quest_share_decline` | implemented |
 | `raid_move` | implemented |
+| `ready_check` | implemented |
 | `reclaim_corpse` | implemented |
 | `release_spirit` | implemented |
 | `roll` | implemented |
