@@ -119,13 +119,16 @@ member answered `success` or `accepted` without a self-refusal. Each `SMSG_QUEST
 
 ## quest_share_accept and quest_share_decline
 
-When another group member shares a quest (`SMSG_QUEST_GIVER_QUEST_DETAILS` carrying a non-zero `InformUnit`) or a
-shared-on-accept quest opens a confirmation popup (`SMSG_QUEST_CONFIRM_ACCEPT`), the session records the pending offer
-and emits a `quest_shared` event (`data.share_kind` is `push` or `confirm`). Pending share offers are kept separate from
-ordinary NPC quest-details packets (`InformUnit == 0`), so opening or querying an NPC quest never overwrites a pending
-share offer and an incoming share never overwrites an NPC quest-details screen. Stale offers are cleared on map change
-(`SMSG_NEW_WORLD`) and when leaving or being removed from the party (`SMSG_GROUP_UNINVITE`, `SMSG_GROUP_DESTROYED` or
-a destroyed `SMSG_PARTY_UPDATE`).
+When another group member shares a quest, the core sends `SMSG_QUEST_GIVER_QUEST_DETAILS` naming the recipient itself
+as the quest giver and the sharing player in `InformUnit`; a shared-on-accept quest opens a confirmation popup
+(`SMSG_QUEST_CONFIRM_ACCEPT`). The session records the pending offer and emits a `quest_shared` event
+(`data.share_kind` is `push` or `confirm`). Pending share offers are kept separate from NPC quest-details packets, so
+opening or querying an NPC quest never overwrites a pending share offer and an incoming share never overwrites an NPC
+quest-details screen. The core fills `InformUnit` from the recipient's own sharing state, so an NPC answer can carry a
+non-zero `InformUnit`; its quest giver stays the NPC, and that giver is what marks a pushed share. Stale offers are
+cleared on map change (`SMSG_NEW_WORLD`) and when leaving or being removed from the party (`SMSG_GROUP_UNINVITE`,
+`SMSG_GROUP_DESTROYED`, a destroyed `SMSG_PARTY_UPDATE`, or the confirmed leave's `SMSG_PARTY_COMMAND_RESULT` with
+`PARTY_OP_LEAVE`, which arrives before the destroyed roster).
 
 - `quest_share_accept` takes the pending shared quest: it sends `CMSG_QUEST_GIVER_ACCEPT_QUEST` naming the sharing
   player (`InformUnit`) for a `push` offer, or `CMSG_QUEST_CONFIRM_ACCEPT` for a `confirm` offer, and waits up to the

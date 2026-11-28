@@ -392,6 +392,21 @@ func TestQuestShareKeepsOfferSeparateFromNPCDetails(t *testing.T) {
 		}
 	})
 
+	t.Run("npc details with stale sharing state while share pending", func(t *testing.T) {
+		q := questMaskWorld(t)
+		setupShareParty(t, q)
+		q.deliver(wire.SMSGQuestGiverQuestDetails, questDetailsSharedFrom(itemSelf, shareSenderGUID, questNew, "Shared Quest"))
+		// The core fills InformUnit from the recipient's sharing state, so an NPC query answer can carry the
+		// sharer's GUID too; its giver stays the NPC, which is what keeps the two packets apart.
+		q.deliver(wire.SMSGQuestGiverQuestDetails, questDetailsSharedFrom(questNPCGUID, shareSenderGUID, questTaken, "NPC Quest"))
+		if q.s.quest.details == nil || q.s.quest.details.QuestID != questTaken || q.s.quest.details.Giver != questNPCGUID {
+			t.Fatalf("NPC details = %+v, want quest %d from %s", q.s.quest.details, questTaken, questNPCGUID)
+		}
+		if q.s.quest.shared == nil || q.s.quest.shared.QuestID != questNew || q.s.quest.shared.From != shareSenderGUID {
+			t.Fatalf("pending share offer = %+v, want quest %d from %s", q.s.quest.shared, questNew, shareSenderGUID)
+		}
+	})
+
 	t.Run("share while npc details open", func(t *testing.T) {
 		q := questMaskWorld(t)
 		setupShareParty(t, q)
@@ -458,6 +473,24 @@ func TestQuestShareClearsStaleOfferOnMapChangeAndPartyLeave(t *testing.T) {
 		}
 		if _, err := q.s.serveQuestShareAccept(context.Background(), serveQuestShareAcceptParams{}); err == nil || !strings.Contains(err.Error(), "no pending shared quest") {
 			t.Fatalf("stale share survived destroyed roster update: %v", err)
+		}
+	})
+
+	t.Run("confirmed leave result", func(t *testing.T) {
+		q := questMaskWorld(t)
+		setupShareParty(t, q)
+		q.deliver(wire.SMSGQuestGiverQuestDetails, questDetailsSharedFrom(itemSelf, shareSenderGUID, questNew, "Shared Quest"))
+		// The core sends the successful PARTY_OP_LEAVE result before the destroyed roster; leave_group returns on
+		// that result, so the offer must already be gone when the next method runs.
+		if err := q.s.handleParty(worldconn.Packet{Core: wire.SMSGPartyCommandResult, Payload: fakePartyResult(2, 0, "")}); err != nil {
+			t.Fatalf("SMSG_PARTY_COMMAND_RESULT leave: %v", err)
+		}
+		sent := len(q.sent)
+		if _, err := q.s.serveQuestShareDecline(serveQuestShareDeclineParams{}); err == nil || !strings.Contains(err.Error(), "no pending shared quest") {
+			t.Fatalf("a stale share survived the confirmed leave: %v", err)
+		}
+		if len(q.sent) != sent {
+			t.Fatalf("decline after the leave sent %d packet(s)", len(q.sent)-sent)
 		}
 	})
 }
