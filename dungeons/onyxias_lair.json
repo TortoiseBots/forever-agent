@@ -3,7 +3,7 @@
   "name": "onyxias_lair",
   "kind": "raid",
   "status": "draft (prepped 2026-11-09 for core 1181dev b26c3cc; not mapped, not live-checked)",
-  "forever_status": "refused (2026-11-27: the map has 7 ForeverCore spawns; the Turtle-only 49016/49017 and the phase targets Cindarion 50143 and Onyxian Hatcher 50144 have none, 11 of 14 pack unit rows miss a core spawn of their entry within the row's radius (one Warder 61 yd off), and the core's Onyxia summons Onyxian Whelps 11262 instead; plan-export --forever refuses legs[1].boss.phase_entries and no leg is remapped; plan-check fails 0 of 28 points with 28 lints (1 error), plan-scout fails 1 of 34 steps)",
+  "forever_status": "refused (2026-11-27: the map has 7 ForeverCore spawns; the Turtle-only 49016/49017 and the phase targets Cindarion 50143 and Onyxian Hatcher 50144 have none, 11 of 14 pack unit rows miss a core spawn of their entry within the row's radius (one Warder 61 yd off), and the core's Onyxia summons Onyxian Whelps 11262 instead; plan-export --forever refuses the draft (\"draft (prepped 2026-11-09 for core 1181dev b26c3cc; not mapped, not live-checked)\") and, with --allow-draft, refuses the raid because no leg is remapped (\"no leg is remapped for ForeverCore (forever_checked)\"); legs[1].boss.phase_entries is a field finding only: the module's plan table has no column for an encounter's other entries, and no CLI reaches that table for this raid because the leg selection stops the export first; plan-check fails 0 of 28 points with 28 lints (1 error), plan-scout fails 1 of 34 steps)",
   "map": 249,
   "entrance": {"x": 30.8916, "y": -54.079, "z": -5.02784},
   "entrance_trigger": 2848,

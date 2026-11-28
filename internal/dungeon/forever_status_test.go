@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -473,6 +475,59 @@ func TestZulGurubForeverStatusChecked(t *testing.T) {
 				break
 			}
 		}
+	}
+}
+
+// TestBlackwingLairWhelpBreakdownSums: Blackwing Lair's Forever check accounts for every pack unit row. The core loads
+// any Corrupted Whelp spawn as one of 14022-14025 at random, so the check counts the four entries as one family; the
+// status text splits the whelp rows into exact-entry matches, family matches and misses, and the other pack rows into
+// matches and misses. Each part must add up to its group and the groups to the plan's own pack unit rows (counted
+// here), so a reader can see where all 273 rows went and a count that drifts from the plan fails.
+func TestBlackwingLairWhelpBreakdownSums(t *testing.T) {
+	p, err := Load(filepath.Join(plansDir, "blackwing_lair.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	whelps := map[uint32]bool{14022: true, 14023: true, 14024: true, 14025: true}
+	rows, whelpRows := 0, 0
+	for _, l := range p.Legs {
+		for _, g := range l.PullGroups {
+			for _, e := range g.Entries {
+				rows++
+				if whelps[e] {
+					whelpRows++
+				}
+			}
+		}
+	}
+	// the status text's own breakdown sentence
+	re := regexp.MustCompile(`the (\d+) Corrupted Whelp rows are (\d+) matched by exact entry, (\d+) matched as the randomized family and (\d+) missing, and its (\d+) other pack rows are (\d+) matched and (\d+) missing, so (\d+) of the (\d+) pack unit rows match`)
+	m := re.FindStringSubmatch(p.ForeverStatus)
+	if m == nil {
+		t.Fatalf("forever_status does not state the whelp breakdown and its total: %q", p.ForeverStatus)
+	}
+	n := make([]int, len(m))
+	for i := 1; i < len(m); i++ {
+		if n[i], err = strconv.Atoi(m[i]); err != nil {
+			t.Fatalf("breakdown number %q: %v", m[i], err)
+		}
+	}
+	gWhelp, exact, family, whelpMiss := n[1], n[2], n[3], n[4]
+	gOther, otherMatch, otherMiss, matched, total := n[5], n[6], n[7], n[8], n[9]
+	if gWhelp != whelpRows {
+		t.Errorf("breakdown names %d Corrupted Whelp rows; the plan has %d of 14022-14025", gWhelp, whelpRows)
+	}
+	if gWhelp+gOther != total || total != rows {
+		t.Errorf("breakdown groups %d + %d name %d rows; the plan has %d pack unit rows", gWhelp, gOther, total, rows)
+	}
+	if exact+family+whelpMiss != gWhelp {
+		t.Errorf("whelp rows: %d exact + %d family + %d missing = %d; want %d", exact, family, whelpMiss, exact+family+whelpMiss, gWhelp)
+	}
+	if otherMatch+otherMiss != gOther {
+		t.Errorf("other rows: %d matched + %d missing = %d; want %d", otherMatch, otherMiss, otherMatch+otherMiss, gOther)
+	}
+	if matched != exact+family+otherMatch || matched+whelpMiss+otherMiss != total {
+		t.Errorf("%d of %d rows match; the parts give %d matched and %d missing", matched, total, exact+family+otherMatch, whelpMiss+otherMiss)
 	}
 }
 

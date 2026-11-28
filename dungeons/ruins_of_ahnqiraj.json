@@ -3,7 +3,7 @@
   "name": "ruins_of_ahnqiraj",
   "kind": "raid",
   "status": "draft (not mapped, not live-checked)",
-  "forever_status": "refused (2026-11-27: 16 of 218 pack unit rows miss a ForeverCore map-509 spawn of their entry within the row's radius (14.9-87.7 yd off); plan-export --forever refuses the Andorov gossip, Rajaxx's unit wait and nested hold, and no leg is remapped; plan-check fails 51 of 331 points with 262 lints (63 errors), plan-scout fails 57 of 350 steps)",
+  "forever_status": "refused (2026-11-27: 16 of 218 pack unit rows miss a ForeverCore map-509 spawn of their entry within the row's radius (14.9-87.7 yd off); plan-export --forever refuses the draft (\"draft (not mapped, not live-checked)\") and, with --allow-draft, refuses the raid because no leg is remapped (\"no leg is remapped for ForeverCore (forever_checked)\"); the Andorov gossip, Rajaxx's unit wait and the nested hold are field findings only: the module's plan table has no row for them, and no CLI reaches that table for this raid because the leg selection stops the export first; plan-check fails 51 of 331 points with 262 lints (63 errors), plan-scout fails 57 of 350 steps)",
   "map": 509,
   "entrance": {"x": -8436.53, "y": 1519.17, "z": 31.907},
   "entrance_trigger": 4008,

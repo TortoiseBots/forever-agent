@@ -3,7 +3,7 @@
   "name": "temple_of_ahnqiraj",
   "kind": "raid",
   "status": "draft (not mapped, not live-checked)",
-  "forever_status": "refused (2026-11-27: 18 of 521 pack unit rows miss a ForeverCore map-531 spawn of their entry within the row's radius (5.7-87.2 yd off), Princess Huhuran 15509 stands 34.3 yd from its only spawn and Ouro 15517 has no static spawn; plan-export --forever refuses legs[9].boss.hold and no leg is remapped; plan-check fails 3 of 688 points with 721 lints (162 errors), plan-scout fails 157 of 750 steps)",
+  "forever_status": "refused (2026-11-27: 18 of 521 pack unit rows miss a ForeverCore map-531 spawn of their entry within the row's radius (5.7-87.2 yd off), Princess Huhuran 15509 stands 34.3 yd from its only spawn and Ouro 15517 has no static spawn; plan-export --forever refuses the draft (\"draft (not mapped, not live-checked)\") and, with --allow-draft, refuses the raid because no leg is remapped (\"no leg is remapped for ForeverCore (forever_checked)\"); legs[9].boss.hold is a field finding only: the module's plan table has no hold rows, and no CLI reaches that table for this raid because the leg selection stops the export first; plan-check fails 3 of 688 points with 721 lints (162 errors), plan-scout fails 157 of 750 steps)",
   "map": 531,
   "entrance": {"x": -8221.35, "y": 2014.34, "z": 129.071},
   "entrance_trigger": 4010,

@@ -3,7 +3,7 @@
   "name": "naxxramas",
   "kind": "raid",
   "status": "draft (not mapped, not live-checked)",
-  "forever_status": "refused (2026-11-27: plan-export --forever refuses the two gm_cross vias (legs 12 and 14), so plan-scout refuses the plan and plan-check has no lints; 3 of 719 pack unit rows miss a ForeverCore map-533 spawn of their entry within the row's radius and Sapphiron 15989 has no static spawn; plan-check fails 12 of 776 points (3 unreachable, 9 look points too far))",
+  "forever_status": "refused (2026-11-27: plan-export --forever refuses the draft (\"draft (not mapped, not live-checked)\") and, with --allow-draft, refuses the raid because no leg is remapped (\"no leg is remapped for ForeverCore (forever_checked)\"); plan-check --forever then skips its lints: \"the exporter refused the plan: plan naxxramas: leg 12 (gluth): via 3094.3 -3046.5 268.2 is a gm_cross: a GM moves the party there in a remote run, and the TortoiseBots run leader has no such step\"; the two gm_cross vias (legs 12 and 14) are field findings only: a GM move has no row in the module's plan table; 3 of 719 pack unit rows miss a ForeverCore map-533 spawn of their entry within the row's radius and Sapphiron 15989 has no static spawn; plan-check fails 12 of 776 points (3 unreachable, 9 look points too far))",
   "map": 533,
   "entrance": {"x": 3005.87, "y": -3435.01, "z": 293.882},
   "entrance_trigger": 4055,

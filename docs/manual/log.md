@@ -1,5 +1,9 @@
 # Directory Update Log
 
+## 2026-11-28
+
+* **Update**: [dungeon plans](dungeons/plans.md) describes the raid plans' Forever refusal the way the tools report it: `plan-export --forever` refuses each draft and, with `--allow-draft`, the raid because no leg is remapped, while the Turtle-only content, the off-radius spawns and the plan fields the module's table cannot carry are separate findings. Blackwing Lair's status accounts for every pack unit row (26 whelp rows match by exact entry, 99 as the randomized family, 9 miss; 112 other rows match, 27 miss), and Molten Core's 36 misses split into 30 absent Turtle-only trash rows and six rows whose ForeverCore spawns stand outside the radius.
+
 ## 2026-11-27
 
 * **Update**: Corrected the Forever check of the raid plans in [dungeon plans](dungeons/plans.md) and `docs/forever/PLAN-STATUS.md`: Blackwing Lair's Corrupted Whelps are one randomized family (14022-14025) with 36 of 273 pack unit rows still off their rows' radius, Upper Blackrock Spire's Lord Valthalak is a registered core encounter whose quest summon leaves no static spawn rather than Turtle-only content, Molten Core's Smoldaris is kept beside Basalthar, and Onyxia's Cindarion and Onyxian Hatchers are named Turtle-only with the core's Onyxian Whelps as the replacement.
