@@ -2,6 +2,7 @@
 
 ## 2026-11-28
 
+* **Update**: Updated `guild_invite` and `offer_charter` in [Groups, raids and guilds](player-actions/groups-raids-and-guild.md#invite-a-character-and-offer-a-charter) to name the ignored-invite timeout case and the silent missing-petition/offline-target cases alongside the client's already-guilded pre-check.
 * **Update**: Added party quest sharing and shared-quest accept/decline in [Quests and loot](player-actions/quests-and-loot.md), [Method index](daemon/method-index.md) and [Events and logs](daemon/events-and-logs.md): `quest_share`, `quest_share_accept` and `quest_share_decline` daemon methods plus the one-shot `forever quest-share` command (`--quest`, `--accept`, `--decline`, `--from`, `--wait`), reporting per-member `SMSG_QUEST_PUSH_RESULT` answers and `quest_shared`, `quest_share_declined` and `quest_push_result` events.
 
 ## 2026-11-27

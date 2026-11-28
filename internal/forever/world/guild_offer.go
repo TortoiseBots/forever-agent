@@ -45,12 +45,15 @@ func (s *session) guildInvite(ctx context.Context, name string) error {
 			return false
 		}
 		// A success names the invited character; the core's rank refusal (result 8) carries no name.
-		if r.Result == guild.ResultSuccess && !strings.EqualFold(r.Name, norm) {
+		if r.Result == guild.ResultSuccess && !strings.EqualFold(chat.SanitiseName(r.Name), chat.SanitiseName(norm)) {
 			return false
 		}
 		answer = r
 		return true
 	}); err != nil {
+		if strings.Contains(err.Error(), "did not confirm") {
+			return fmt.Errorf("%w; the invitee may have ignored the invite (the core sends nothing)", err)
+		}
 		return err
 	}
 	if answer.Result != guild.ResultSuccess {
@@ -69,7 +72,7 @@ func guildCharterForOffer(inv items.Inventory, want wire.GUID) (items.Item, erro
 				continue
 			}
 			if it.Entry != guild.GuildCharterItem {
-				return items.Item{}, fmt.Errorf("item %s is not a guild charter (entry %d)", want, guild.GuildCharterItem)
+				return items.Item{}, fmt.Errorf("item %s is not a guild charter (entry %d)", want, it.Entry)
 			}
 			return it, nil
 		}

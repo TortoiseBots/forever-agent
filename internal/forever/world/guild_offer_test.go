@@ -133,6 +133,81 @@ func TestOfferCharterSendsTheClientPacket(t *testing.T) {
 	}
 }
 
+// TestGuildInviteTimeoutNamesIgnoredCase: an invitee who ignores the invite gets nothing from the core, so the
+// timeout names that case rather than blaming only a lost reply.
+func TestGuildInviteTimeoutNamesIgnoredCase(t *testing.T) {
+	s, f, self := newGuildWorld(t)
+	setSelfGuild(t, s, self, wire.GUID{Low: 2, High: uint64(28) << 58})
+	old := guildConfirmWait
+	guildConfirmWait = 40 * time.Millisecond
+	t.Cleanup(func() { guildConfirmWait = old })
+
+	err := s.guildInvite(context.Background(), "Altchar")
+	if err == nil || !strings.Contains(err.Error(), "did not confirm") || !strings.Contains(err.Error(), "ignored the invite") {
+		t.Fatalf("the timed-out invite: %v", err)
+	}
+	if n := f.count(); n != 1 {
+		t.Fatalf("sent %d packet(s), want 1", n)
+	}
+}
+
+// TestGuildInviteMatchesTargetOnSuccess: a success result for another character does not confirm this invite, while
+// this character's normalised/sanitised name does.
+func TestGuildInviteMatchesTargetOnSuccess(t *testing.T) {
+	s, f, self := newGuildWorld(t)
+	setSelfGuild(t, s, self, wire.GUID{Low: 2, High: uint64(28) << 58})
+
+	done := make(chan error, 1)
+	go func() { done <- s.guildInvite(context.Background(), "altchar") }()
+	waitForSend(t, f, 1, done)
+
+	f.push(wire.SMSGGuildCommandResult, buildGuildResultPacket(0, guild.CommandInvitePlayer, "Otherchar"))
+	select {
+	case err := <-done:
+		t.Fatalf("another player's result confirmed the invite: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	f.push(wire.SMSGGuildCommandResult, buildGuildResultPacket(0, guild.CommandInvitePlayer, "Altchar"))
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("the invite: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the invite did not answer after the matching command result")
+	}
+}
+
+// TestOfferCharterRefusesNonCharterNamesItsEntry: passing an item in the inventory that is not a guild charter
+// reports that item's own entry, not the charter entry constant 5863.
+func TestOfferCharterRefusesNonCharterNamesItsEntry(t *testing.T) {
+	s, f, self := newGuildWorld(t)
+	addOfferWorld(t, s, self, offerTestTarget, offerTestCharter)
+
+	nonCharter := wire.GUID{Low: 0x5566, High: 0x0400000000000000}
+	player := &objects.Player{}
+	player.InvSlots[35] = offerTestCharter
+	player.InvSlots[36] = nonCharter
+	selfInfo := objects.Info{Type: objects.TypeActivePlayer, Player: player}
+	selfInfo.Complete()
+	otherInfo := objects.Info{Type: objects.TypeItem, Item: &objects.ItemData{Owner: self, ContainedIn: self, StackCount: 1}}
+	otherInfo.Entry = 6948
+	otherInfo.Complete()
+	s.world.Apply(&objects.Update{Blocks: []objects.WorldFragment{
+		{GUID: self, ObjectType: objects.TypeActivePlayer, Info: selfInfo, ValuesComplete: true},
+		{GUID: nonCharter, ObjectType: objects.TypeItem, Info: otherInfo, ValuesComplete: true},
+	}}, time.Now())
+
+	err := s.offerCharter(context.Background(), offerTestTarget, "", nonCharter)
+	if err == nil || !strings.Contains(err.Error(), "entry 6948") || strings.Contains(err.Error(), "entry 5863") {
+		t.Fatalf("non-charter error = %v", err)
+	}
+	if n := f.count(); n != 0 {
+		t.Fatalf("a refused offer sent %d packet(s)", n)
+	}
+}
+
 // TestOfferCharterRefusesWhatItCannotOffer: no charter, an item that is not a charter, a target that is not a
 // player, this character itself and a target already in a guild all refuse before a packet goes out.
 func TestOfferCharterRefusesWhatItCannotOffer(t *testing.T) {

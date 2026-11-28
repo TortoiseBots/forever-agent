@@ -4,7 +4,7 @@ title: Groups, raids and guilds
 description: Invite and leave a group, read the party roster, lead a party (promote, ready check, loot method, marks, disband), convert it to a raid, invite a character to a guild, offer a charter, handle guild invites, and check the group code live.
 tags: [player-actions, party, raid, guild, group-control]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-27T00:00:00Z }
+generated: { by: forever-agent docs, at: 2026-11-28T00:00:00Z }
 sources:
   - id: serve-session
     resource: internal/forever/world/serve_session.go
@@ -158,13 +158,17 @@ with `guild_leave: not in a guild`.
 as the playing character and answers the core's guild command result for `GUILD_COMMAND_INVITE_PLAYER` and that name:
 `ERR_GUILD_COMMAND_SUCCESS` (`0`) is the invite; another result is an error naming the number (`guild_invite: the
 server refused it: result 11 for command 1`). The character must be in a guild (`guild_invite: not in a guild`). The
-command result is also a `guild` `result` event.
+command result is also a `guild` `result` event. An invitee who ignores the inviter gets nothing from the core, so
+`guild_invite` times out (`guild_invite: the server did not confirm it within 5s (...); the invitee may have ignored
+the invite (the core sends nothing)`), the same as a lost packet.
 
 `offer_charter` sends `CMSG_OFFER_PETITION` (the core's `0x3D0289`, wire `0x3E028C`) with the charter item's packed
 GUID and the target player's packed GUID. `item` names a charter in the inventory; without it the call uses the only
 item of entry 5863 (the guild charter) and refuses zero or several. The target is a GUID or a name in view and must
-be a player who is not in a guild (`offer_charter: ... is not a player`, `... is already in a guild`). The core sends
-no success packet for an offer; the refusals it answers arrive as the same `guild` `result` event the guild window reads.
+be a player who is not in a guild (`offer_charter: ... is not a player`, `... is already in a guild`; already-guilded
+targets are pre-checked by the client before sending). The core sends no success packet for an offer; the refusals it
+answers arrive as the same `guild` `result` event the guild window reads, while a missing petition or an offline
+target gets no reply at all from the core.
 
 The answers reach the event stream as `guild` rows:
 
@@ -295,4 +299,6 @@ refused group command gets no answer)`.
 - `ready_check: only the leader can (the leader is Otherchar)`; `ready_check: the server did not confirm it within
   5s (...)`, which is what a core that refused the start (another check running) answers.
 - `accept_guild_invite: no pending guild invite`.
+- `guild_invite: the server did not confirm it within 5s (...); the invitee may have ignored the invite (the core sends
+  nothing)`.
 - `leave_group: not in a group`; `no valid party roster (...)` when the roster lost an update.
