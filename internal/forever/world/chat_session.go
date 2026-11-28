@@ -317,6 +317,9 @@ func (s *session) handleParty(p worldconn.Packet) error {
 			return fmt.Errorf("world: SMSG_PARTY_UPDATE: %w", err)
 		}
 		applied := s.party.ApplyUpdate(u)
+		if u.Flags&party.FlagDestroyed != 0 {
+			s.clearSharedQuest()
+		}
 		if !applied {
 			switch {
 			case s.party.LastInvalid != "":
@@ -362,6 +365,7 @@ func (s *session) handleParty(p worldconn.Packet) error {
 			return fmt.Errorf("world: SMSG_GROUP_UNINVITE: %w", err)
 		}
 		s.party.ApplyKicked(reason)
+		s.clearSharedQuest()
 		s.eventPartyPacket("kicked", map[string]any{"reason": reason}, wire.EmptyGUID, "")
 		s.opts.logf("party: kicked from the group (reason %d)", reason)
 	case wire.SMSGGroupDestroyed:
@@ -369,6 +373,7 @@ func (s *session) handleParty(p worldconn.Packet) error {
 			return fmt.Errorf("world: %w", err)
 		}
 		s.party.ApplyDestroyed()
+		s.clearSharedQuest()
 		s.eventPartyPacket("destroyed", nil, wire.EmptyGUID, "")
 		s.opts.logf("party: group destroyed")
 	case wire.SMSGGroupNewLeader:

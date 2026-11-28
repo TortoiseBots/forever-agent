@@ -68,15 +68,16 @@ func (s *session) handleQuest(p worldconn.Packet) error {
 			s.noteParseError(p, err)
 			return nil
 		}
-		s.quest.details = &v
-		// The details start the interaction on the giver (GossipDef.cpp:484).
-		s.bankInteractionAt(v.Giver)
 		// The details name the quest's objectives in the order its progress slots use, which is what a later
 		// credit needs to land in the right slot.
 		s.questBook().RememberObjectives(v.QuestID, v.Objectives)
 		if !v.InformUnit.IsZero() {
 			s.recordSharedQuest("push", v.QuestID, v.InformUnit, v.Title)
+			return nil
 		}
+		s.quest.details = &v
+		// The details start the interaction on the giver (GossipDef.cpp:484).
+		s.bankInteractionAt(v.Giver)
 	case wire.SMSGQuestGiverRequestItems:
 		v, err := quest.ParseRequestItems(p.Payload)
 		if err != nil {

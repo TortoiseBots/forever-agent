@@ -95,6 +95,9 @@ type QuestShareReport struct {
 	Reason    string
 }
 
+// clearSharedQuest forgets any pending shared-quest offer (after accept, decline, map change or party leave).
+func (s *session) clearSharedQuest() { s.quest.shared = nil }
+
 func (s *session) recordSharedQuest(kind string, questID int32, from wire.GUID, title string) {
 	s.quest.shared = &questShareOffer{
 		Kind:    kind,

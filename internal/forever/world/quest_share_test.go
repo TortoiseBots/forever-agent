@@ -9,9 +9,11 @@ import (
 	"time"
 
 	"github.com/pjerra/forever-agent/internal/events"
+	"github.com/pjerra/forever-agent/internal/forever/objects"
 	"github.com/pjerra/forever-agent/internal/forever/party"
 	"github.com/pjerra/forever-agent/internal/forever/quest"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
+	"github.com/pjerra/forever-agent/internal/forever/worldconn"
 )
 
 var (
@@ -366,6 +368,96 @@ func TestQuestShareOneShotModes(t *testing.T) {
 		}
 		if q.s.report.QuestShare == nil || !q.s.report.QuestShare.OK || q.s.report.QuestShare.QuestID != questNew {
 			t.Fatalf("report = %+v", q.s.report.QuestShare)
+		}
+	})
+}
+
+// TestQuestShareKeepsOfferSeparateFromNPCDetails: an ordinary NPC quest-details packet arriving while a share is
+// pending leaves the pending share intact, and an incoming shared quest does not replace an open NPC details screen.
+func TestQuestShareKeepsOfferSeparateFromNPCDetails(t *testing.T) {
+	t.Run("npc details while share pending", func(t *testing.T) {
+		q := questMaskWorld(t)
+		setupShareParty(t, q)
+		q.deliver(wire.SMSGQuestGiverQuestDetails, questDetailsSharedFrom(itemSelf, shareSenderGUID, questNew, "Shared Quest"))
+		q.deliver(wire.SMSGQuestGiverQuestDetails, questDetailsSharedFrom(questNPCGUID, wire.EmptyGUID, questTaken, "NPC Quest"))
+		if q.s.quest.details == nil || q.s.quest.details.QuestID != questTaken || q.s.quest.details.Giver != questNPCGUID {
+			t.Fatalf("NPC details = %+v, want quest %d from %s", q.s.quest.details, questTaken, questNPCGUID)
+		}
+		res, err := q.s.serveQuestShareAccept(context.Background(), serveQuestShareAcceptParams{})
+		if err != nil {
+			t.Fatalf("quest_share_accept: %v", err)
+		}
+		if !res.OK || res.QuestID != questNew {
+			t.Fatalf("accept result = %+v, want quest %d", res, questNew)
+		}
+	})
+
+	t.Run("share while npc details open", func(t *testing.T) {
+		q := questMaskWorld(t)
+		setupShareParty(t, q)
+		q.deliver(wire.SMSGQuestGiverQuestDetails, questDetailsSharedFrom(questNPCGUID, wire.EmptyGUID, questTaken, "NPC Quest"))
+		q.deliver(wire.SMSGQuestGiverQuestDetails, questDetailsSharedFrom(itemSelf, shareSenderGUID, questNew, "Shared Quest"))
+		if q.s.quest.details == nil || q.s.quest.details.QuestID != questTaken || q.s.quest.details.Giver != questNPCGUID {
+			t.Fatalf("shared quest overwrote NPC details: %+v", q.s.quest.details)
+		}
+		if q.s.quest.shared == nil || q.s.quest.shared.QuestID != questNew || q.s.quest.shared.From != shareSenderGUID {
+			t.Fatalf("pending share offer = %+v, want quest %d from %s", q.s.quest.shared, questNew, shareSenderGUID)
+		}
+	})
+}
+
+// TestQuestShareClearsStaleOfferOnMapChangeAndPartyLeave: a pending share offer is cleared on map change and when
+// the character leaves or is removed from the party.
+func TestQuestShareClearsStaleOfferOnMapChangeAndPartyLeave(t *testing.T) {
+	t.Run("map change", func(t *testing.T) {
+		q := questMaskWorld(t)
+		setupShareParty(t, q)
+		q.deliver(wire.SMSGQuestGiverQuestDetails, questDetailsSharedFrom(itemSelf, shareSenderGUID, questNew, "Shared Quest"))
+		q.s.mapChg.phase = transferSuspended
+		if err := q.s.applyNewWorld(context.Background(), objects.NewWorldPacket{
+			MapID: 1, X: 100, Y: 200, Z: 10, O: 0, Reason: objects.NewWorldReasonNormal, Counter: 1,
+		}); err != nil {
+			t.Fatalf("applyNewWorld: %v", err)
+		}
+		if _, err := q.s.serveQuestShareAccept(context.Background(), serveQuestShareAcceptParams{}); err == nil || !strings.Contains(err.Error(), "no pending shared quest") {
+			t.Fatalf("stale share survived map change: %v", err)
+		}
+	})
+
+	t.Run("party uninvite", func(t *testing.T) {
+		q := questMaskWorld(t)
+		setupShareParty(t, q)
+		q.deliver(wire.SMSGQuestGiverQuestDetails, questDetailsSharedFrom(itemSelf, shareSenderGUID, questNew, "Shared Quest"))
+		if err := q.s.handleParty(worldconn.Packet{Core: wire.SMSGGroupUninvite, Payload: []byte{0}}); err != nil {
+			t.Fatalf("SMSGGroupUninvite: %v", err)
+		}
+		if _, err := q.s.serveQuestShareAccept(context.Background(), serveQuestShareAcceptParams{}); err == nil || !strings.Contains(err.Error(), "no pending shared quest") {
+			t.Fatalf("stale share survived uninvite: %v", err)
+		}
+	})
+
+	t.Run("party destroyed", func(t *testing.T) {
+		q := questMaskWorld(t)
+		setupShareParty(t, q)
+		q.deliver(wire.SMSGQuestConfirmAccept, questConfirmAcceptPayload(uint32(questNew), shareSenderGUID, "Escort Quest"))
+		if err := q.s.handleParty(worldconn.Packet{Core: wire.SMSGGroupDestroyed}); err != nil {
+			t.Fatalf("SMSGGroupDestroyed: %v", err)
+		}
+		if _, err := q.s.serveQuestShareAccept(context.Background(), serveQuestShareAcceptParams{}); err == nil || !strings.Contains(err.Error(), "no pending shared quest") {
+			t.Fatalf("stale confirm offer survived group destroy: %v", err)
+		}
+	})
+
+	t.Run("destroyed roster update", func(t *testing.T) {
+		q := questMaskWorld(t)
+		setupShareParty(t, q)
+		q.deliver(wire.SMSGQuestGiverQuestDetails, questDetailsSharedFrom(itemSelf, shareSenderGUID, questNew, "Shared Quest"))
+		destroyed := fakePartyUpdateFull(sharePartyGUID, itemSelf, itemSelf, nil, nil, nil, nil, nil, false, false, true)
+		if err := q.s.handleParty(worldconn.Packet{Core: wire.SMSGPartyUpdate, Payload: destroyed}); err != nil {
+			t.Fatalf("SMSGPartyUpdate destroyed: %v", err)
+		}
+		if _, err := q.s.serveQuestShareAccept(context.Background(), serveQuestShareAcceptParams{}); err == nil || !strings.Contains(err.Error(), "no pending shared quest") {
+			t.Fatalf("stale share survived destroyed roster update: %v", err)
 		}
 	})
 }

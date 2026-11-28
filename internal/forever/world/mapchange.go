@@ -421,6 +421,7 @@ func (s *session) applyNewWorld(ctx context.Context, nw objects.NewWorldPacket) 
 
 	s.zUnknown = false
 	s.clearSummonOffer()
+	s.clearSharedQuest()
 	s.eventSession("map_change", map[string]any{"from": from, "to": nw.MapID, "reason": nw.Reason})
 	s.report.MapID = nw.MapID
 	s.report.Position = pos
