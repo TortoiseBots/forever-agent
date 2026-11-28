@@ -70,7 +70,7 @@ Call shape, error codes and the `rpc` command are on [RPC basics](rpc-basics.md)
 | `death_status` | `{}` | Death phase and corpse | [Status](status-and-world-reads.md#death_status) |
 | `inv` | `{}` | The character's inventory and money | [Items](../player-actions/items-and-inventory.md) |
 | `inventory` | `bags`, `names` | Inventory rows, optionally bag contents and names | [Items](../player-actions/items-and-inventory.md) |
-| `equipment` | `names` | Worn slots and the slots an unconfirmed move touched | [Items](../player-actions/items-and-inventory.md) |
+| `equipment` | `names` | Worn slots, the slots an unconfirmed move touched, and `equip_moves_confirmed` (whether an own equipment move can be confirmed) | [Items](../player-actions/items-and-inventory.md) |
 | `spells` | `spell_id`, `name`, `highest`, `passive` | The spellbook with cooldowns | [Spells](../player-actions/spells-and-combat.md) |
 | `cast_state` | `{}` | Current cast, GCD, last cast, combo points | [Spells](../player-actions/spells-and-combat.md) |
 | `party` | `{}` | Party or raid roster, loot settings, marks | [Groups](../player-actions/groups-raids-and-guild.md) |

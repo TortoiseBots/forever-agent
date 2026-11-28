@@ -156,6 +156,30 @@ func (g *grantFile) store(list []ItemGrant) error {
 	return os.Rename(tmp, g.path)
 }
 
+// writable proves the journal can take a record before anything is given: a
+// state dir that cannot be made, an unreadable journal, or a file that cannot
+// be replaced stops the trial with nothing created. A give the server applies
+// is only the trial's to take back when its GUIDs were recorded, so no give
+// may happen without a durable place to put them. The proof is the record's
+// own write path — read the list and store it again through the same
+// temporary file and rename add() uses — so a read-only filesystem, a full
+// disk or a path through a regular file is found here, never after the server
+// mutated the inventory.
+func (g *grantFile) writable() error {
+	if g.path == "" {
+		return nil // in memory: the grant lives as long as this process
+	}
+	grantMu.Lock()
+	defer grantMu.Unlock()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	list, err := g.load()
+	if err != nil {
+		return err
+	}
+	return g.store(list)
+}
+
 // add records grants in one write; a record already stored (same server,
 // character, item and GUID) is not written twice. A grant that does not name
 // its server, character, item and 32-hex GUID is refused here: the file must
@@ -348,16 +372,20 @@ func grantFailure(err error) error {
 
 // giveItem sends one `.tb additem` and records the item instances the
 // module's answer says that give created (created=), on the character the
-// answer names, before the next server call. The instance list is read first
-// only as a capability check: a module that cannot list its copies by GUID
-// can never prove a later deletion, so nothing is given (a SKIP, nothing
-// mutated). A give the module applied whose answer names no created instance,
-// whose answer is lost, or whose record cannot be written is an
+// answer names, before the next server call. Two things are proved before the
+// give: the grant journal can be written (a give whose GUIDs no durable record
+// can hold is a copy nothing could ever take back, so nothing is given), and
+// the module can list its copies by GUID (a module that cannot say which
+// instances exist can never prove a later deletion). A give the module applied
+// whose answer names no created instance, or whose answer is lost, is an
 // *UnrecordedGrant: no scan, count or inventory difference ever stands in for
 // that answer, and the trial and the sweep stop on it.
 func (p *Provisioner) giveItem(ctx context.Context, bot string, item uint32, count uint32) ([]string, error) {
 	if count == 0 {
 		count = 1
+	}
+	if err := p.grants().writable(); err != nil {
+		return nil, fmt.Errorf("nothing given: the item grant journal cannot be written, so a copy this give created could not be recorded for cleanup: %w", err)
 	}
 	if _, note, ok := p.itemInstances(ctx, bot, item); !ok {
 		return nil, fmt.Errorf("nothing given: %s", note)

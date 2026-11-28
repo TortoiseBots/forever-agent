@@ -194,6 +194,7 @@ func TestTrialTeardownWaitsForTheLogoutToLand(t *testing.T) {
 	r.tbRunner = s.runner
 	rep := &Repeat{Client: s.runner.client, Ledger: r.Ledger, BotName: "Bheal", TrialID: "t",
 		Guids: Guids{Bot: gHire}}
+	proveHireSessions(t, s, rep, "test2", "Acmd", "Bheal")
 	problems := r.trialTeardown(context.Background(), rep, "t")
 	for _, p := range problems {
 		if strings.Contains(p, "logout") {
@@ -235,6 +236,7 @@ func TestTrialTeardownLogsOutWhenTheClearRanOutOfTime(t *testing.T) {
 	r.tbRunner = s.runner
 	rep := &Repeat{Client: s.runner.client, Ledger: r.Ledger, BotName: "Bheal", TrialID: "t",
 		Guids: Guids{Bot: gHire}}
+	proveHireSessions(t, s, rep, "test2", "Acmd", "Bheal")
 	dead, cancel := context.WithCancel(context.Background())
 	cancel() // the live case: the teardown context was already used up
 	problems := r.trialTeardown(dead, rep, "t")
@@ -296,6 +298,7 @@ func TestTrialTeardownReleaseBudgetStartsAfterTheClear(t *testing.T) {
 	r.tbRunner = s.runner
 	rep := &Repeat{Client: s.runner.client, Ledger: r.Ledger, BotName: "Bheal", TrialID: "t",
 		Guids: Guids{Bot: gHire}, GrantPath: prov.GrantPath}
+	proveHireSessions(t, s, rep, "test2", "Acmd", "Bheal")
 	// The clear starts on a deadline far longer than the release budget and
 	// holds it until it expires: a release clock started beside it is dead.
 	ctx, cancel := context.WithTimeout(context.Background(), 700*time.Millisecond)
@@ -340,6 +343,7 @@ func TestTrialTeardownDoesNotProveALogoutFromTheRosterAlone(t *testing.T) {
 	r.tbRunner = s.runner
 	rep := &Repeat{Client: s.runner.client, Ledger: r.Ledger, BotName: "Bheal", TrialID: "t",
 		Guids: Guids{Bot: gHire}}
+	proveHireSessions(t, s, rep, "test2", "Acmd", "Bheal")
 	problems := r.trialTeardown(context.Background(), rep, "t")
 	found := false
 	for _, p := range problems {
@@ -381,6 +385,7 @@ func TestTrialTeardownUnitReadErrorIsNoProof(t *testing.T) {
 	r.tbRunner = s.runner
 	rep := &Repeat{Client: s.runner.client, Ledger: r.Ledger, BotName: "Bheal", TrialID: "t",
 		Guids: Guids{Bot: gHire}}
+	proveHireSessions(t, s, rep, "test2", "Acmd", "Bheal")
 	problems := r.trialTeardown(context.Background(), rep, "t")
 	found := false
 	for _, p := range problems {
@@ -449,6 +454,10 @@ type gearFakeWorld struct {
 	// unconfirmed move touched.
 	eqUnconfirmed map[int]bool
 	pending       []int
+	// equipMovesConfirmed is the `equipment` answer's own capability: true
+	// models a core whose equipment update the client decodes, false the
+	// ForeverCore behaviour (the move's slot stays pending).
+	equipMovesConfirmed bool
 	// slotGUID overrides the instance GUID the snapshot names for a slot (an
 	// older copy of the same entry, an earlier slot view).
 	slotGUID map[int]string
@@ -482,6 +491,11 @@ func newGearFakeWorld(t *testing.T) *gearFakeWorld {
 		unconfirmed:   map[int32]bool{},
 		eqUnconfirmed: map[int]bool{},
 		slotGUID:      map[int]string{},
+		// The default fake is a core whose equipment move the snapshot can
+		// confirm: the gear path's move-then-prove tests need one. The
+		// ForeverCore behaviour (the answer cannot confirm a move) is set
+		// per test.
+		equipMovesConfirmed: true,
 	}
 	target := ""
 	f.statusFn = func() map[string]any {
@@ -570,7 +584,7 @@ func newGearFakeWorld(t *testing.T) *gearFakeWorld {
 					"unconfirmed": gw.eqUnconfirmed[eqSlot],
 				})
 			}
-			ans := map[string]any{"slots": rows}
+			ans := map[string]any{"slots": rows, "equip_moves_confirmed": gw.equipMovesConfirmed}
 			if len(gw.pending) > 0 {
 				ans["pending"] = gw.pending
 			}
@@ -713,6 +727,33 @@ func TestPlayerGearAlreadyEquippedSkipsAdditemAndEquip(t *testing.T) {
 	}
 	if len(gw.added) != 0 || len(gw.equipCalls) != 0 {
 		t.Fatalf("already-equipped kit sent additem=%v equip=%v", gw.added, gw.equipCalls)
+	}
+}
+
+// A fresh kit on a core whose equipment answer cannot confirm an own move
+// (equip_moves_confirmed=false: ForeverCore answers an equipment change with a
+// block this client does not decode, so the slot stays pending). Setup must
+// not give or equip a piece then: the moves would change the player's
+// inventory and end UNVERIFIED with no read that can ever prove them. Before
+// this fix it sent every give and equip and failed that way.
+func TestPlayerGearSkipsAMoveTheSnapshotCannotConfirm(t *testing.T) {
+	gw := newGearFakeWorld(t)
+	gw.equipMovesConfirmed = false
+	s, rep := gearTestSetup(gw)
+	trial := warriorTierTrial()
+	rows := s.playerGearRows(context.Background(), rep, trial, wantedChecks(trial))
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want 2: %v", len(rows), rows)
+	}
+	if rowOK(rows[0]) || skippedIn(rowEvidence(rows[0])) != "player_gear" {
+		t.Fatalf("an unconfirmable kit move must SKIP needs=player_gear: %v", rows[0])
+	}
+	if len(gw.added) != 0 || len(gw.equipCalls) != 0 || len(gw.learned) != 0 {
+		t.Fatalf("nothing may be given, equipped or learned when the move cannot be confirmed: additem=%v equip=%v learn=%v",
+			gw.added, gw.equipCalls, gw.learned)
+	}
+	if !rowOK(rows[1]) {
+		t.Fatalf("the off-hand read needs no move and must still pass: %v", rows[1])
 	}
 }
 

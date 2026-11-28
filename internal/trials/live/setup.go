@@ -164,13 +164,17 @@ func (s *LiveSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) 
 	}
 	r.GrantPath = grants
 	r.SessionPath = s.sessionPathOf(r)
+	player := s.playerOr(r)
 	prov := &Provisioner{Client: s.clientOr(r), TB: tb, Guard: r.Guard, Ledger: s.ledgerOr(r),
-		Player: s.playerOr(r), Pool: s.Pool, Timeout: s.Timeout, Server: s.Server, GrantPath: grants,
+		Player: player, Pool: s.Pool, Timeout: s.Timeout, Server: s.Server, GrantPath: grants,
 		Account: s.accountOf(r), SessionPath: r.SessionPath, CharGUIDs: map[string]string{}}
 	// The hires are known to the repeat the moment they log in: a setup that
 	// fails or is SKIPPED later still gets them logged out and cleared, and
-	// the guid joins the registry as soon as the party roster proves it.
-	prov.OnHire = func(name string) { r.BotName = name; r.noteHire(name, "") }
+	// the guid joins the registry as soon as the party roster proves it. The
+	// master this login named is recorded with each one, so the teardown can
+	// tell the session it started from a later login of the same character
+	// even when the session record file is not at hand.
+	prov.OnHire = func(name string) { r.BotName = name; r.noteHireBy(name, "", player) }
 	prov.OnExtra = func(name string) {
 		for _, have := range r.ExtraNames {
 			if have == name {
@@ -178,7 +182,7 @@ func (s *LiveSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) 
 			}
 		}
 		r.ExtraNames = append(r.ExtraNames, name)
-		r.noteHire(name, "")
+		r.noteHireBy(name, "", player)
 	}
 	prov.OnHireGUID = func(name, guid string) { r.noteHire(name, guid) }
 	ps := &PlayerSetup{Client: s.clientOr(r), TB: tb, Guard: r.Guard, Ledger: s.ledgerOr(r),
@@ -486,7 +490,10 @@ func (s *LiveSetup) playerGearRows(ctx context.Context, r *Repeat, trial map[str
 // ensurePlayerGear provisions the player's tier gear kit using the same flow
 // as wearKit (learn proficiencies, grant missing items via GM .additem
 // verified by inv read-back, equip through the daemon's equip method) and
-// passes only when inv and equipment confirm every kit piece is worn.
+// passes only when inv and equipment confirm every kit piece is worn. A kit
+// that needs a move the server's equipment answer cannot confirm (the snapshot
+// reports equip_moves_confirmed=false, as on ForeverCore, whose equipment
+// update this client does not decode) is SKIPPED before anything is given.
 func (s *LiveSetup) ensurePlayerGear(ctx context.Context, r *Repeat, trial map[string]any) map[string]any {
 	return s.ensurePlayerGearFor(ctx, r, trial, wantedChecks(trial)["player_no_shield"])
 }
@@ -537,6 +544,17 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 	if missing == 0 {
 		return rowOf("player_gear", true, entries,
 			fmt.Sprintf("tier kit (level %d): %d piece(s) confirmed in the snapshot by their slots and instance GUIDs", kitLevel, len(kit)))
+	}
+	// The kit needs moves. An equipment move is only the trial's to make when
+	// the snapshot can confirm its result: a core whose equipment update this
+	// client does not decode leaves every slot an own move touched pending for
+	// the session, so the pieces would be given and worn with no read that can
+	// ever prove them — a mutation ending UNVERIFIED. Nothing is given or moved
+	// then; the row is a SKIP naming the gap, and the trial decides on it.
+	if !eq.EquipMovesConfirmed {
+		return rowOf("player_gear", false, entries, fmt.Sprintf(
+			"SKIPPED needs=player_gear: the equipment snapshot cannot confirm an equipment move this client makes (the core's equipment update is not decoded; a slot a move touched stays pending), and the tier kit (level %d) needs %d piece(s) worn — nothing was given or equipped",
+			kitLevel, missing))
 	}
 	guard := s.guardOr(r)
 	self := playerGUIDOf(r, s)

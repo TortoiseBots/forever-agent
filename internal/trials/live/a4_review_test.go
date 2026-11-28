@@ -274,6 +274,12 @@ type fixtureSetup struct {
 
 func (s *fixtureSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) {
 	r.BotName = "Bheal" // the login already happened
+	// The login recorded the session (sessions.go): the teardown can tie the
+	// hire's live session to this run's master.
+	r.Account = "slot-acct"
+	r.SessionPath = joinPath(r.Dir, "bench-sessions.json")
+	_ = (&sessionFile{path: r.SessionPath}).add(BenchSession{Server: r.Server, Account: r.Account,
+		Character: "Bheal", Master: "Acmd"})
 	switch s.mode {
 	case "skipped":
 		return nil, &skippedTrial{needs: "bot_engine", why: "SKIPPED needs=bot_engine"}
@@ -330,6 +336,8 @@ func newRunnerFixture(t *testing.T, ctx context.Context) *runnerFixture {
 			return []string{"TortoiseBots: Bheal is logging out."}
 		case strings.HasPrefix(line, ".tb hurt"):
 			return []string{"TortoiseBots: Bheal health is 1000/1000."}
+		case strings.HasPrefix(line, ".tb party"):
+			return hireRoster("Acmd", "Bheal")
 		}
 		return fastTypedError(line)
 	}

@@ -223,6 +223,7 @@ func TestTrialTeardownReportsWhatItCouldNotProve(t *testing.T) {
 	rep := &Repeat{Client: s.runner.client, Ledger: r.Ledger, BotName: "Bheal",
 		GrantPath: prov.GrantPath, TrialID: "t"}
 	r.tbRunner = s.runner
+	proveHireSessions(t, s, rep, "test2", "Acmd", "Bheal")
 	problems := r.trialTeardown(context.Background(), rep, "t")
 	found := false
 	for _, p := range problems {

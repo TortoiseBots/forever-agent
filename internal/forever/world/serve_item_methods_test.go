@@ -198,6 +198,11 @@ func TestServeEquipmentShowsAnUnconfirmedMove(t *testing.T) {
 	if !slices.Contains(snap.Pending, 16) {
 		t.Fatalf("an empty slot an unconfirmed move touched must stay pending: %+v", snap.Pending)
 	}
+	// The answer says so as well: it cannot confirm an equipment move this client makes, and a reader that needs
+	// the server's word for a slot has to read that before it moves anything.
+	if snap.EquipMovesConfirmed {
+		t.Fatal("a slot that stays pending for the session must not be reported as confirmable")
+	}
 }
 
 func TestServeEquipSendsAutoEquip(t *testing.T) {

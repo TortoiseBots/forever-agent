@@ -678,6 +678,7 @@ func TestHireThatFailedPartyVerificationIsStillReleased(t *testing.T) {
 	if names := acquiredHires(rep); len(names) != 1 || !strings.EqualFold(names[0].name, "Bx") {
 		t.Fatalf("the failed hire must stay in the teardown list: %+v", names)
 	}
+	proveHireSessions(t, s, rep, "test2", "Acmd", "Bx")
 	_ = r.trialTeardown(context.Background(), rep, "t")
 	loggedOut := false
 	for _, l := range sent {
@@ -730,5 +731,45 @@ func TestRunSweepStopsOnAnUnrecordedGrant(t *testing.T) {
 	}
 	if SweepExit(rows, 3) == 0 {
 		t.Fatal("a stopped sweep exits 0")
+	}
+}
+
+// A give the server applies is only the trial's to take back when one record per
+// created instance is on disk. The journal is proved writable before the give,
+// so a run whose state dir cannot hold a record stops with NOTHING given: before
+// this fix it sent `.tb additem`, the server created the copies, and only then
+// did the failed write leave GUIDs no clear could ever name.
+func TestGiveStopsBeforeTheServerWhenTheJournalCannotBeWritten(t *testing.T) {
+	s, _ := newSetupFake(t)
+	prov := levelProv(s)
+	prov.Server = "test2"
+	blocker := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The journal's parent is a regular file: no record can be written there.
+	prov.GrantPath = filepath.Join(blocker, "grants.json")
+	var mu sync.Mutex
+	var sent []string
+	inner := s.tbFn
+	s.tbFn = func(line string) []string {
+		mu.Lock()
+		sent = append(sent, line)
+		mu.Unlock()
+		if inner != nil {
+			return inner(line)
+		}
+		return nil
+	}
+	_, err := prov.giveItem(context.Background(), "Bheal", 1708, 1)
+	if err == nil || !strings.Contains(err.Error(), "grant journal cannot be written") {
+		t.Fatalf("a give with no writable journal must stop before the server: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, line := range sent {
+		if strings.HasPrefix(line, ".tb additem") {
+			t.Fatalf("the server must not be asked for an item whose GUIDs cannot be recorded: %v", sent)
+		}
 	}
 }

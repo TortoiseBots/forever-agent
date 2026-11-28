@@ -402,8 +402,12 @@ func (r *Runner) waitFull(ctx context.Context, client *Client, guid string) (hp,
 // trialTeardown releases the trial's hires at trial end: stay, free, logout
 // for every character the trial acquired, with the module's own answers
 // ledgered. It returns what it could not prove (items not cleared, a logout
-// the module refused, the forced role not cleared): the runner records it and
-// a sweep stops on it. It never changes a verdict.
+// the module refused, a session it could not tie to this run, the forced role
+// not cleared): the runner records it and a sweep stops on it. It never
+// changes a verdict. A hire's session is logged out only when the bench's
+// record and the module's live binding still agree it is the session this run
+// logged in (sessions.go): between acquisition and teardown it may have ended
+// and the character logged in again, and that session is not the bench's.
 func (r *Runner) trialTeardown(ctx context.Context, rep *Repeat, trialID string) []string {
 	if r.dry() {
 		return nil
@@ -446,6 +450,20 @@ func (r *Runner) trialTeardown(ctx context.Context, rep *Repeat, trialID string)
 	// expired context, so the pool hire stayed online.
 	for _, h := range hires {
 		releaseCtx, cancelRelease := r.teardownCtx(ctx)
+		// The session may have ended and the same character logged in again
+		// since this run acquired it. `.tb logout` acts on whatever session
+		// holds the character now, so the bench ends only the session its own
+		// record and the module's live binding still name (sessions.go): a
+		// replacement session is left alone and reported, never logged out.
+		if owned, why := prov.ownsSession(releaseCtx, h.name, h.master); !owned {
+			cancelRelease()
+			ev := "left alone: " + why
+			r.logf("%s: .tb logout %s: %s", trialID, h.name, ev)
+			problems = append(problems, "logout of "+h.name+" not sent: "+ev)
+			rep.Ledger.Add(map[string]any{"kind": "logged_out", "bot": h.name, "guid": "", "reply": []any{},
+				"error": ev})
+			continue
+		}
 		if _, err := tb.Stay(releaseCtx, h.name); err != nil {
 			r.logf("%s: .tb order %s stay: %v", trialID, h.name, err)
 		}

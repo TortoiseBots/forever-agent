@@ -524,10 +524,14 @@ type EquipmentItem struct {
 
 // EquipmentSnapshot is the serve's `equipment` answer: the occupied slots and
 // the slots an unconfirmed own move touched (Pending; an empty slot among them
-// may still hold an item on the server).
+// may still hold an item on the server). EquipMovesConfirmed says whether the
+// answer's rows can confirm an equipment move this client makes: false on a
+// core whose equipment update block this client does not decode, where a slot
+// an own move touched stays pending for the session.
 type EquipmentSnapshot struct {
-	Slots   []EquipmentItem `json:"slots"`
-	Pending []int           `json:"pending"`
+	Slots               []EquipmentItem `json:"slots"`
+	Pending             []int           `json:"pending"`
+	EquipMovesConfirmed bool            `json:"equip_moves_confirmed"`
 }
 
 // Equipment reads the session character's equipped slots (0-18) from `equipment`.

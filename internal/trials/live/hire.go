@@ -9,9 +9,10 @@ import (
 	"github.com/pjerra/forever-agent/internal/forever/command/tbcmd"
 )
 
-// hireTarget is one of the repeat's own hires: its name, and its guid when the hire reply gave one.
+// hireTarget is one of the repeat's own hires: its name, its guid when the hire reply gave one, and the
+// master this run logged it in with (the session's own binding, see sessions.go).
 type hireTarget struct {
-	name, guid string
+	name, guid, master string
 }
 
 // noteHire records a character the repeat acquired, keyed by name, the moment
@@ -21,27 +22,37 @@ type hireTarget struct {
 // removes an entry: a hire whose party identity check failed is still in the
 // teardown list.
 func (rep *Repeat) noteHire(name, guid string) {
+	rep.noteHireBy(name, guid, "")
+}
+
+// noteHireBy is noteHire with the master the login named: the teardown proves the live session's binding
+// against it, so a hire this run logged in can still be ended when its session record is not on disk.
+func (rep *Repeat) noteHireBy(name, guid, master string) {
 	if strings.TrimSpace(name) == "" {
 		return
 	}
 	g := canonGUID(guid)
-	noteHireIn(&rep.Hires, name, g)
+	noteHireIn(&rep.Hires, hireTarget{name: name, guid: g, master: master})
 	if rep.TrialHires != nil {
-		noteHireIn(rep.TrialHires, name, g)
+		noteHireIn(rep.TrialHires, hireTarget{name: name, guid: g, master: master})
 	}
 }
 
-// noteHireIn adds or updates one name in a hire registry.
-func noteHireIn(list *[]hireTarget, name, g string) {
+// noteHireIn adds or updates one name in a hire registry; a field the new record leaves empty keeps the
+// stored one.
+func noteHireIn(list *[]hireTarget, rec hireTarget) {
 	for i := range *list {
-		if strings.EqualFold((*list)[i].name, name) {
-			if g != "" {
-				(*list)[i].guid = g
+		if strings.EqualFold((*list)[i].name, rec.name) {
+			if rec.guid != "" {
+				(*list)[i].guid = rec.guid
+			}
+			if rec.master != "" {
+				(*list)[i].master = rec.master
 			}
 			return
 		}
 	}
-	*list = append(*list, hireTarget{name: name, guid: g})
+	*list = append(*list, rec)
 }
 
 // acquiredHires is the teardown list: every character the trial acquired, in
@@ -55,7 +66,7 @@ func acquiredHires(rep *Repeat) []hireTarget {
 		out = append(out, (*rep.TrialHires)...)
 	}
 	for _, h := range rep.Hires {
-		noteHireIn(&out, h.name, h.guid)
+		noteHireIn(&out, h)
 	}
 	if len(out) > 0 {
 		return out

@@ -34,7 +34,7 @@ really has 35-50), the bank 63+ and the buyback 72-83. A position is either a ba
 |---|---|---|
 | `inv` | none | the full inventory snapshot (read-only) |
 | `inventory` | `bags`, `names` | array of item rows |
-| `equipment` | `names` | the worn slots and the slots an unconfirmed move touched |
+| `equipment` | `names` | the worn slots, the slots an unconfirmed move touched, and whether an own equipment move can be confirmed |
 | `equip` | `item_entry` or `bag` + `slot`, optional `dst` | the item's row after the move |
 | `use_item` | `item_entry` or `bag` + `slot`, `spell_id`, `target` | the item's row |
 | `mount` | `spell` or `entry` (+ `spell`) | mount state |
@@ -100,7 +100,11 @@ The answer is an object: `slots` holds one row per occupied slot — `slot`, `sl
 `unconfirmed`, and with `names: true` also `name` and `quality` — and `pending` lists the slots an unconfirmed own move
 touched, where an empty slot may still hold an item on the server. `unconfirmed` on a row means the slot's item is a
 move this client made that the server has not confirmed: the row is the client's guess, not the server's word. A
-reader that needs the server's word for a slot must refuse both an unconfirmed row and a pending slot.
+reader that needs the server's word for a slot must refuse both an unconfirmed row and a pending slot. The answer's
+`equip_moves_confirmed` says whether these rows can confirm an equipment move at all: this core answers an equipment
+change with an `ActivePlayerData` update the client does not decode, so it is `false` and a slot an own move touched
+stays pending for the session. A reader that must not move gear it cannot confirm — the trials bench's `player_gear`
+— reads that field before it moves anything and skips the kit while it is false.
 
 The call is refused with `equipment: the character's own create has not arrived yet` until the session is in the
 world.
@@ -114,8 +118,8 @@ auto-equip so the server chooses the slot (touching existing equipped slots).
 
 Two limits from the protocol are worth knowing: equipping a two-handed weapon can send the off-hand item to a free
 slot the client cannot name, and an equip is never confirmed by this server's answer in the current version, so the
-moved item (and any displaced item) reads `unconfirmed` for a moment and then unknown. Read the equipment again after a
-moment to see the result.
+moved item (and any displaced item) reads `unconfirmed` for a moment and then unknown, and its slot stays in
+`equipment`'s `pending` for the session (see `equip_moves_confirmed` above).
 
 # use_item
 

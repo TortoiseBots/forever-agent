@@ -152,9 +152,10 @@ type ProvisionResult struct {
 // alreadyLoggedIn is the module's "that bot is already logged in or
 // loading" answer: a session is online under the pool bot's name. The answer
 // names no owner, so the name alone proves nothing: only a session the bench
-// started (recorded in sessions.go, matched by server, this slot's account
-// and character) is the bench's to end. Any other online session is left
-// alone and the trial SKIPS with the reason.
+// started and can still tie to that login (recorded in sessions.go, matched
+// by server, this slot's account and character, and by the master the module
+// reports for the live session) is the bench's to end. Any other online
+// session is left alone and the trial SKIPS with the reason.
 func alreadyLoggedIn(lines []string) bool {
 	return strings.Contains(strings.ToLower(strings.Join(lines, " ")), "already logged in")
 }
@@ -172,11 +173,14 @@ type loginOutcome struct {
 
 // loginPoolBot logs one pool bot in. A session already online under that
 // pool name is ended first and the login is tried once more, but only when
-// the bench's own session records prove it started that session; anything
-// else online is reported as foreign and left untouched. A login that
-// succeeds is recorded before it is used, so a killed run's leftover is
-// provable by the next one. The caller still checks alreadyLoggedIn on the
-// returned lines, because a logout can race the module's own login.
+// the bench's own record and the module's live session agree that it is the
+// session this slot character logged in (recordSession/liveSession: the
+// master the record names must be the one the module reports for the session
+// online now); anything else online is reported as foreign and left
+// untouched. A login that succeeds is recorded before it is used, so a
+// killed run's leftover is provable by the next one. The caller still checks
+// alreadyLoggedIn on the returned lines, because a logout can race the
+// module's own login.
 func (p *Provisioner) loginPoolBot(ctx context.Context, name string) loginOutcome {
 	login := func() ([]string, error) {
 		loginCtx, cancel := p.ctxOf(ctx)
@@ -193,7 +197,7 @@ func (p *Provisioner) loginPoolBot(ctx context.Context, name string) loginOutcom
 		}
 		return out
 	}
-	owned, why := p.ownsSession(name)
+	owned, why := p.ownsSession(ctx, name, "")
 	if !owned {
 		out.foreign = why
 		return out
@@ -343,7 +347,7 @@ func (p *Provisioner) Provision(ctx context.Context, trial map[string]any, guids
 		if res.foreign != "" {
 			rows = append(rows, rowOf("bot_present", false, nil, "SKIPPED needs=bot_present: .tb login "+name+
 				": the character is online in a session this bench did not start ("+res.foreign+
-				"); the setup ends only a session it recorded as its own, so the pool bot is left alone"))
+				"); the setup ends only a session its own record and the module's live binding agree it started, so the pool bot is left alone"))
 			return out, rows, nil
 		}
 		if alreadyLoggedIn(res.lines) {
@@ -482,7 +486,7 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 			res := p.loginPoolBot(ctx, name)
 			if res.foreign != "" {
 				presentOK = false
-				presentEv = append(presentEv, fmt.Sprintf("extra%d: SKIPPED needs=extra_bots_present: .tb login %s: the character is online in a session this bench did not start (%s); the setup ends only a session it recorded as its own, so the pool bot is left alone", i+1, name, res.foreign))
+				presentEv = append(presentEv, fmt.Sprintf("extra%d: SKIPPED needs=extra_bots_present: .tb login %s: the character is online in a session this bench did not start (%s); the setup ends only a session its own record and the module's live binding agree it started, so the pool bot is left alone", i+1, name, res.foreign))
 				names = append(names, "")
 				guidList = append(guidList, "")
 				continue

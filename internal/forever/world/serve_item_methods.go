@@ -46,13 +46,22 @@ type ServeEquipmentItem struct {
 	Unconfirmed bool   `json:"unconfirmed,omitempty"`
 }
 
-// ServeEquipment is equipment's result: the occupied slots, and the slots
-// whose view an unconfirmed own move touched (an empty slot among them may
-// still hold an item on the server). A reader that needs the server's word
-// for a slot must skip both an unconfirmed row and a pending slot.
+// ServeEquipment is equipment's result: the occupied slots, the slots whose
+// view an unconfirmed own move touched (an empty slot among them may still
+// hold an item on the server), and whether an equipment move this client makes
+// can be confirmed at all. A reader that needs the server's word for a slot
+// must skip both an unconfirmed row and a pending slot.
 type ServeEquipment struct {
 	Slots   []ServeEquipmentItem `json:"slots"`
 	Pending []int                `json:"pending,omitempty"`
+	// EquipMovesConfirmed reports whether the answer's own rows can confirm an
+	// equipment move this client makes. The core answers an equipment change
+	// with an ActivePlayerData update behind a PlayerData one, and this client
+	// does not decode that block (objects.Info.ActivePlayerSkipped): a slot an
+	// own move touched stays pending for the session, so the answer is always
+	// false here. A reader that must not move gear it cannot confirm reads this
+	// before it moves anything.
+	EquipMovesConfirmed bool `json:"equip_moves_confirmed"`
 }
 
 // serveEquipParams is equip's parameter object.
@@ -172,15 +181,24 @@ func (s *session) fillInvItemNames(rows []ServeInvItem) {
 	}
 }
 
+// equipMovesConfirmed is whether the equipment answer can confirm an
+// equipment move this client makes: false, because the core answers an
+// equipment change with an ActivePlayerData update this client does not decode
+// (objects.Info.ActivePlayerSkipped), so a slot an own move touched stays
+// pending for the whole session. A client that decodes that block would flip
+// this and the same rows would confirm the moves.
+const equipMovesConfirmed = false
+
 // serveEquipment answers equipment: the occupied slots 0-18 with the core's
-// names, each row's confirmation state, and the slots an unconfirmed own move
-// touched.
+// names, each row's confirmation state, the slots an unconfirmed own move
+// touched, and whether a move this client makes can be confirmed at all.
 func (s *session) serveEquipment(p serveEquipmentParams) (ServeEquipment, error) {
 	inv := s.inventoryNow()
 	if !inv.Known {
 		return ServeEquipment{}, errors.New("equipment: the character's own create has not arrived yet")
 	}
-	out := ServeEquipment{Slots: make([]ServeEquipmentItem, 0, items.EquippedSlots)}
+	out := ServeEquipment{Slots: make([]ServeEquipmentItem, 0, items.EquippedSlots),
+		EquipMovesConfirmed: equipMovesConfirmed}
 	for slot, guid := range inv.Equipped {
 		if guid.IsZero() {
 			continue
