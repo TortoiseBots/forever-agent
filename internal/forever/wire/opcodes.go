@@ -115,21 +115,30 @@ const (
 	CMSGChatUnregisterAllAddonPrefixes uint32 = 0x2C0006
 	CMSGPartyInvite                    uint32 = 0x430030
 	CMSGPartyInviteResponse            uint32 = 0x430032
-	CMSGPartyUninvite                  uint32 = 0x430073
-	CMSGSetLootMethod                  uint32 = 0x430074
-	CMSGLeaveGroup                     uint32 = 0x430075
-	CMSGSetPartyLeader                 uint32 = 0x430076
-	CMSGChangeSubGroup                 uint32 = 0x430078
-	CMSGSwapSubGroups                  uint32 = 0x430079
-	CMSGConvertRaid                    uint32 = 0x43007A
-	CMSGSetAssistantLeader             uint32 = 0x43007B
-	CMSGUpdateRaidTarget               uint32 = 0x43007C
-	CMSGRequestPartyMemberStats        uint32 = 0x43007F
+	// #288: the group leader's ready-check start (Opcodes.h:343, PartyPackets.cpp:416-421). The core value is
+	// 0x43005E; the client wire number is the group arithmetic 0x44005E, because ClassicClientOpcodes.inc has no row
+	// for it.
+	CMSGDoReadyCheck            uint32 = 0x43005E
+	CMSGPartyUninvite           uint32 = 0x430073
+	CMSGSetLootMethod           uint32 = 0x430074
+	CMSGLeaveGroup              uint32 = 0x430075
+	CMSGSetPartyLeader          uint32 = 0x430076
+	CMSGChangeSubGroup          uint32 = 0x430078
+	CMSGSwapSubGroups           uint32 = 0x430079
+	CMSGConvertRaid             uint32 = 0x43007A
+	CMSGSetAssistantLeader      uint32 = 0x43007B
+	CMSGUpdateRaidTarget        uint32 = 0x43007C
+	CMSGRequestPartyMemberStats uint32 = 0x43007F
 	// The guild invite flow this client sends (Opcodes.h:40, 429, 439). The accept carries the invite's packed
 	// guild GUID (GuildPackets.cpp:159-162); the decline and the leave carry no body (GuildHandler.cpp:82, :125-129).
+	// #290 adds the invite itself: CMSG_GUILD_INVITE_BY_NAME (Opcodes.h:438; the client's own 0x440034,
+	// ClassicClientOpcodes.inc:526) and the charter offer CMSG_OFFER_PETITION (Opcodes.h:730; the client's own
+	// 0x3E028C, ClassicClientOpcodes.inc:272 and PetitionPackets.cpp:164-168).
 	CMSGGuildAcceptInvite      uint32 = 0x430029
 	CMSGGuildDeclineInvitation uint32 = 0x43002A
 	CMSGGuildLeave             uint32 = 0x2E0003
+	CMSGGuildInviteByName      uint32 = 0x430034
+	CMSGOfferPetition          uint32 = 0x3D0289
 
 	SMSGChat                       uint32 = 0x4A0001
 	SMSGChatPlayerAmbiguous        uint32 = 0x4A0004
@@ -163,6 +172,13 @@ const (
 	SMSGGuildInvite            uint32 = 0x510012
 	SMSGGuildEventPlayerJoined uint32 = 0x510032
 	SMSGGuildCommandResult     uint32 = 0x510002
+	// #290: the answers to a guild invite and a charter offer. The two invite packets are the client's own
+	// (Opcodes.h:1647-1648); this core declares them STATUS_UNHANDLED and has no writer, so a server that sends one
+	// still gets a row. SMSG_PETITION_SIGN_RESULTS (Opcodes.h:2089; PetitionPackets.cpp:128-137) is the core's
+	// answer to every signature, sent to the signer and the charter's owner.
+	SMSGGuildInviteDeclined uint32 = 0x510030
+	SMSGGuildInviteExpired  uint32 = 0x510031
+	SMSGPetitionSignResults uint32 = 0x4501F6
 
 	// Object and movement traffic of round 3 (Opcodes.h:1919-1998, 2185, 2174).
 	SMSGUpdateObject       uint32 = 0x5C0000
@@ -353,6 +369,9 @@ const (
 	CMSGQuestGiverChooseReward     uint32 = 0x3E002F
 	CMSGQuestGiverCloseQuest       uint32 = 0x3E00EC
 	CMSGQuestLogRemoveQuest        uint32 = 0x3E00D0
+	CMSGQuestConfirmAccept         uint32 = 0x3E0033
+	CMSGPushQuestToParty           uint32 = 0x3E0034
+	CMSGQuestPushResult            uint32 = 0x3E0035
 	SMSGQuestGiverStatus           uint32 = 0x65001B
 	SMSGQuestGiverQuestDetails     uint32 = 0x650012
 	SMSGQuestGiverRequestItems     uint32 = 0x650013
@@ -364,6 +383,8 @@ const (
 	SMSGQuestUpdateAddCreditSimple uint32 = 0x65000D
 	SMSGQuestUpdateComplete        uint32 = 0x650009
 	SMSGQuestLogFull               uint32 = 0x650007
+	SMSGQuestConfirmAccept         uint32 = 0x65000F
+	SMSGQuestPushResult            uint32 = 0x650010
 )
 
 // The trainer of round R4 (Opcodes.h:1019-1020, 1886, 2430-2431): the list ask (an NPC hello), the purchase, and
@@ -559,6 +580,7 @@ var clientNames = map[uint32]string{
 	CMSGChatAddonMessageTargeted:       "CMSG_CHAT_ADDON_MESSAGE_TARGETED",
 	CMSGChatRegisterAddonPrefixes:      "CMSG_CHAT_REGISTER_ADDON_PREFIXES",
 	CMSGChatUnregisterAllAddonPrefixes: "CMSG_CHAT_UNREGISTER_ALL_ADDON_PREFIXES",
+	CMSGDoReadyCheck:                   "CMSG_DO_READY_CHECK",
 	CMSGPartyInvite:                    "CMSG_PARTY_INVITE",
 	CMSGPartyInviteResponse:            "CMSG_PARTY_INVITE_RESPONSE",
 	CMSGPartyUninvite:                  "CMSG_PARTY_UNINVITE",
@@ -574,6 +596,8 @@ var clientNames = map[uint32]string{
 	CMSGGuildAcceptInvite:              "CMSG_ACCEPT_GUILD_INVITE",
 	CMSGGuildDeclineInvitation:         "CMSG_GUILD_DECLINE_INVITATION",
 	CMSGGuildLeave:                     "CMSG_GUILD_LEAVE",
+	CMSGGuildInviteByName:              "CMSG_GUILD_INVITE_BY_NAME",
+	CMSGOfferPetition:                  "CMSG_OFFER_PETITION",
 	CMSGSetSelection:                   "CMSG_SET_SELECTION",
 	CMSGTalkToGossip:                   "CMSG_TALK_TO_GOSSIP",
 	CMSGGossipSelectOption:             "CMSG_GOSSIP_SELECT_OPTION",
@@ -626,6 +650,9 @@ var clientNames = map[uint32]string{
 	CMSGQuestGiverChooseReward:  "CMSG_QUEST_GIVER_CHOOSE_REWARD",
 	CMSGQuestGiverCloseQuest:    "CMSG_QUEST_GIVER_CLOSE_QUEST",
 	CMSGQuestLogRemoveQuest:     "CMSG_QUEST_LOG_REMOVE_QUEST",
+	CMSGQuestConfirmAccept:      "CMSG_QUEST_CONFIRM_ACCEPT",
+	CMSGPushQuestToParty:        "CMSG_PUSH_QUEST_TO_PARTY",
+	CMSGQuestPushResult:         "CMSG_QUEST_PUSH_RESULT",
 
 	CMSGTrainerList:     "CMSG_TRAINER_LIST",
 	CMSGTrainerBuySpell: "CMSG_TRAINER_BUY_SPELL",

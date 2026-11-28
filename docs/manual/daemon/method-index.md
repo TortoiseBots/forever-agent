@@ -16,6 +16,8 @@ sources:
     resource: internal/forever/world/serve_npc_methods.go
   - id: method-groups-quest
     resource: internal/forever/world/serve_quest_methods.go
+  - id: method-groups-quest-share
+    resource: internal/forever/world/quest_share.go
   - id: method-groups-mail
     resource: internal/forever/world/serve_mail_methods.go
   - id: method-groups-auction
@@ -151,6 +153,9 @@ Call shape, error codes and the `rpc` command are on [RPC basics](rpc-basics.md)
 | `quest_reward` | `guid`, `quest_id`, `choice`, `wait_ms` | Pick the reward | [Quests and loot](../player-actions/quests-and-loot.md) |
 | `quest_abandon` | `quest_id`, `wait_ms` | Abandon a quest | [Quests and loot](../player-actions/quests-and-loot.md) |
 | `quest_log` | `{}` | The character's quest log | [Quests and loot](../player-actions/quests-and-loot.md) |
+| `quest_share` | `quest_id`, `wait_ms` | Share a held quest with the party | [Quests and loot](../player-actions/quests-and-loot.md#quest_share) |
+| `quest_share_accept` | `quest_id`, `wait_ms` | Accept a pending shared quest or confirm popup | [Quests and loot](../player-actions/quests-and-loot.md#quest_share_accept-and-quest_share_decline) |
+| `quest_share_decline` | `quest_id` | Decline a pending shared quest or dismiss confirm popup | [Quests and loot](../player-actions/quests-and-loot.md#quest_share_accept-and-quest_share_decline) |
 
 # Death and the corpse run
 
@@ -174,11 +179,14 @@ Call shape, error codes and the `rpc` command are on [RPC basics](rpc-basics.md)
 | `assistant` | `name`, `clear` | Set or clear a raid assistant (a raid only) | [Groups](../player-actions/groups-raids-and-guild.md#party-leader-controls) |
 | `convert_raid` | `{}` | Convert the party to a raid | [Groups](../player-actions/groups-raids-and-guild.md) |
 | `raid_move` | `guid`, `name`, `subgroup`, `swap_with` | Move a member to a subgroup | [Groups](../player-actions/groups-raids-and-guild.md) |
+| `ready_check` | `{}` | Start a ready check as the group leader; the answers and the finish are party events | [Groups](../player-actions/groups-raids-and-guild.md#ready-check) |
 | `loot_method` | `method`, `master`, `threshold` | Set the group's loot rule | [Groups](../player-actions/groups-raids-and-guild.md) |
 | `mark` | `guid`, `name`, `icon` | Set a raid target icon | [Groups](../player-actions/groups-raids-and-guild.md) |
 | `accept_guild_invite` | `{}` | Accept a guild invite | [Groups](../player-actions/groups-raids-and-guild.md) |
 | `decline_guild_invite` | `{}` | Decline a guild invite | [Groups](../player-actions/groups-raids-and-guild.md) |
 | `guild_leave` | `{}` | Leave the guild | [Groups](../player-actions/groups-raids-and-guild.md) |
+| `guild_invite` | `name` | Invite a character to this character's guild | [Groups](../player-actions/groups-raids-and-guild.md#invite-a-character-and-offer-a-charter) |
+| `offer_charter` | `guid`, `name`, `item` | Offer a guild charter for signing | [Groups](../player-actions/groups-raids-and-guild.md#invite-a-character-and-offer-a-charter) |
 
 # Dungeon runs
 
