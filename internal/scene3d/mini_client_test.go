@@ -80,7 +80,7 @@ func checkMiniFile(t *testing.T, path string, what uint32) {
 		len(g.doc.Skins[0].Joints), miniTriangles(g.doc), names)
 }
 
-func miniTriangles(doc miniGLBJSON) int {
+func miniTriangles(doc miniTestDoc) int {
 	n := 0
 	for _, p := range doc.Meshes[0].Primitives {
 		n += doc.Accessors[p.Indices].Count / 3

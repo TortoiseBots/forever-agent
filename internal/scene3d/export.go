@@ -39,6 +39,7 @@ type Index struct {
 	Global  bool     `json:"global"`
 	WMO     []uint32 `json:"wmo"`
 	M2      []uint32 `json:"m2"`
+	Minis   []uint32 `json:"minis"`
 }
 
 // Around selects the tiles within Radius of the tile that holds x,y. A radius of 0 is that one tile.
@@ -59,6 +60,14 @@ type Options struct {
 	// WDT-level WMO exports that alone, and any other map is an error.
 	Tiles  []minimap.Tile
 	Around *Around
+	// AllTiles exports every tile the WDT names, which is what an instance with an outdoor part needs.
+	AllTiles bool
+	// Minis are the CreatureDisplayInfo ids to write under minis/; nil writes none.
+	Minis []uint32
+	// RaceMinis also writes the playable races' base models (race-<raceID>-<gender>.glb).
+	RaceMinis bool
+	// CDN lets a streamed install fetch the files it lacks (the studio's textures) from the build's own CDN.
+	CDN casc.CDNOptions
 	// With names the parts to write: WithTerrain, WithWMO, WithM2.
 	With []string
 	// OutDir is the base folder; the files go to <OutDir>/<map>/.
@@ -69,25 +78,28 @@ type Options struct {
 
 // Summary is what one run did.
 type Summary struct {
-	Map         uint32
-	Name        string
-	Directory   string
-	Build       string
-	Tiles       []minimap.Tile
-	Global      bool
-	TerrainNew  int
-	TerrainKept int
-	TerrainGone int
-	Placements  int
-	WMOPieces   int
-	M2Pieces    int
-	WMOExported int
-	M2Exported  int
-	ListedWMO   int
-	ListedM2    int
-	Legacy      int
-	Bytes       int64
-	Errors      []string
+	Map          uint32
+	Name         string
+	Directory    string
+	Build        string
+	Tiles        []minimap.Tile
+	Global       bool
+	TerrainNew   int
+	TerrainKept  int
+	TerrainGone  int
+	Placements   int
+	WMOPieces    int
+	M2Pieces     int
+	WMOExported  int
+	M2Exported   int
+	ListedWMO    int
+	ListedM2     int
+	ListedMinis  int
+	Legacy       int
+	MinisOK      int
+	MinisRefused []string
+	Bytes        int64
+	Errors       []string
 }
 
 // fileSource is the read side of the client the parsers use: the open CASC storage in a run, synthetic bytes in
@@ -119,7 +131,7 @@ func Run(o Options) (Summary, error) {
 	if o.DB2Dir == "" {
 		return Summary{}, errors.New("--db2 is empty: Map.db2 names the map's WDT")
 	}
-	st, err := casc.Open(o.Install, o.Product)
+	st, err := casc.OpenWithOptions(o.Install, o.Product, o.CDN)
 	if err != nil {
 		return Summary{}, err
 	}
@@ -155,9 +167,17 @@ func run(o Options, with map[string]bool, st *casc.Storage, src fileSource, row 
 		return Summary{}, fmt.Errorf("map %d: WDT MODF: %w", o.Map, err)
 	}
 
-	tiles, err := selectTiles(o, len(globalRaw) > 0)
-	if err != nil {
-		return Summary{}, err
+	var tiles []minimap.Tile
+	if o.AllTiles {
+		if len(o.Tiles) > 0 || o.Around != nil {
+			return Summary{}, errors.New("--all-tiles and --tiles/--around are alternatives; give one")
+		}
+		tiles = wdt.allTiles()
+	} else {
+		tiles, err = selectTiles(o, len(globalRaw) > 0)
+		if err != nil {
+			return Summary{}, err
+		}
 	}
 	if len(tiles) > MaxTiles {
 		return Summary{}, fmt.Errorf("--with %d tiles: one export is at most %d", len(tiles), MaxTiles)
@@ -182,11 +202,30 @@ func run(o Options, with map[string]bool, st *casc.Storage, src fileSource, row 
 	if err := e.exportModels(); err != nil {
 		return e.sum, err
 	}
+	e.exportMinis()
 	if err := e.writeIndex(); err != nil {
 		e.sum.Errors = append(e.sum.Errors, err.Error())
 	}
 	e.sum.Bytes = dirBytes(mapDir)
 	return e.sum, nil
+}
+
+// Maps returns every row of the server's Map.db2, so a caller can pick the instance maps by their InstanceType
+// (1 party, 2 raid) without a second DB2 reader.
+func Maps(dir string) ([]db2.Map, error) {
+	path, ok := minimap.FindFile(dir, "Map.db2")
+	if !ok {
+		return nil, fmt.Errorf("Map.db2 is not in %s (the server's extracted dbc/<locale> folder names each map's WDT)", dir)
+	}
+	f, err := db2.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	rows, _, err := f.Maps()
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 // mapRow finds one row of Map.db2.
@@ -195,11 +234,7 @@ func mapRow(dir string, id uint32) (db2.Map, error) {
 	if !ok {
 		return db2.Map{}, fmt.Errorf("Map.db2 is not in %s (the server's extracted dbc/<locale> folder names each map's WDT)", dir)
 	}
-	f, err := db2.Open(path)
-	if err != nil {
-		return db2.Map{}, err
-	}
-	rows, _, err := f.Maps()
+	rows, err := Maps(dir)
 	if err != nil {
 		return db2.Map{}, err
 	}
@@ -268,8 +303,8 @@ type exporter struct {
 	log    func(string, ...any)
 	mapDir string
 	sum    Summary
-	// WMO and M2 FileDataIDs met while converting placements, merged into the index.
-	wmo, m2 []uint32
+	// WMO, M2 and mini FileDataIDs met during the run, merged into the index.
+	wmo, m2, minis []uint32
 }
 
 // tile exports one grid tile's terrain and placements. A tile that has no root ADT is counted and skipped, not an
@@ -342,8 +377,9 @@ func (e *exporter) exportModels() error {
 	}
 	for _, id := range uniqueSorted(e.m2) {
 		if err := ExportM2(e.st, id, e.mapDir); err != nil {
-			if errors.Is(err, ErrNotBuilt) {
-				return err
+			if errors.Is(err, ErrNoGeometry) {
+				e.log("M2 FileDataID %d has no static geometry; skipped", id)
+				continue
 			}
 			e.sum.Errors = append(e.sum.Errors, fmt.Sprintf("M2 FileDataID %d: %v", id, err))
 			continue
@@ -351,6 +387,40 @@ func (e *exporter) exportModels() error {
 		e.sum.M2Exported++
 	}
 	return nil
+}
+
+// exportMinis writes one miniature per CreatureDisplayInfo id, through the model catalog in DB2Dir. A model that
+// cannot be a miniature (a .skel skeleton, more than the triangle cap, a file the install lacks) is refused and
+// listed; the run goes on, because one oversized display must not fail a whole instance.
+func (e *exporter) exportMinis() {
+	if e.st == nil || (len(e.o.Minis) == 0 && !e.o.RaceMinis) {
+		return
+	}
+	cat, err := OpenMiniCatalog(e.o.DB2Dir)
+	if err != nil {
+		e.sum.Errors = append(e.sum.Errors, fmt.Sprintf("minis: %v", err))
+		return
+	}
+	for _, id := range uniqueSorted(e.o.Minis) {
+		if err := ExportMini(e.st, cat, id, e.mapDir); err != nil {
+			e.sum.MinisRefused = append(e.sum.MinisRefused, fmt.Sprintf("%d: %v", id, err))
+			continue
+		}
+		e.sum.MinisOK++
+		e.minis = append(e.minis, id)
+	}
+	if !e.o.RaceMinis {
+		return
+	}
+	for race := uint32(1); race <= 12; race++ {
+		for gender := uint32(0); gender <= 1; gender++ {
+			if err := ExportRaceMini(e.st, cat, race, gender, e.mapDir); err != nil {
+				e.sum.MinisRefused = append(e.sum.MinisRefused, fmt.Sprintf("race-%d-%d: %v", race, gender, err))
+				continue
+			}
+			e.sum.MinisOK++
+		}
+	}
 }
 
 // terrain writes one tile's GLB: its root ADT's heights, holes and normals, textured by its minimap picture.
@@ -470,6 +540,7 @@ func (e *exporter) writeIndex() error {
 		Global:  e.sum.Global,
 		WMO:     uniqueSorted(append(e.wmo, old.WMO...)),
 		M2:      uniqueSorted(append(e.m2, old.M2...)),
+		Minis:   uniqueSorted(append(e.minis, old.Minis...)),
 	}
 	if idx.WMO == nil {
 		idx.WMO = []uint32{}
@@ -477,10 +548,14 @@ func (e *exporter) writeIndex() error {
 	if idx.M2 == nil {
 		idx.M2 = []uint32{}
 	}
+	if idx.Minis == nil {
+		idx.Minis = []uint32{}
+	}
 	if idx.Tiles == nil {
 		idx.Tiles = [][2]int{}
 	}
 	e.sum.ListedWMO, e.sum.ListedM2 = len(idx.WMO), len(idx.M2)
+	e.sum.ListedMinis = len(idx.Minis)
 	return writeJSON(filepath.Join(e.mapDir, "index.json"), idx)
 }
 

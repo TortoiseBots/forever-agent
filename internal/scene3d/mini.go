@@ -238,7 +238,13 @@ func exportDisplayMini(src miniSource, cat *MiniCatalog, displayID uint32, outDi
 	if d.ModelFDID == 0 {
 		return fmt.Errorf("scene3d: display %d names no model in CreatureModelData.db2", displayID)
 	}
-	return exportMiniModel(src, d.ModelFDID, d.Textures, fmt.Sprintf("%d", displayID), outDir)
+	byType := map[int]uint32{}
+	for i, fdid := range d.Textures {
+		if fdid != 0 {
+			byType[11+i] = fdid
+		}
+	}
+	return exportMiniModelTypes(src, d.ModelFDID, byType, fmt.Sprintf("%d", displayID), outDir, nil, true)
 }
 
 // ExportMiniModel writes minis/<name>.glb for one model FileDataID, with up to four replaceable textures. It is
@@ -272,7 +278,7 @@ func exportRaceMini(src miniSource, cat *MiniCatalog, raceID, gender uint32, out
 		if tr.hair != 0 {
 			byType[6] = tr.hair
 		}
-		return exportMiniModelTypes(src, fdid, byType, name, outDir, nil)
+		return exportMiniModelTypes(src, fdid, byType, name, outDir, nil, true)
 	}
 	body := func(id uint16) bool { return id < 100 }
 	return exportMiniModelFiltered(src, r.ModelFDID, r.Textures, name, outDir, body)
@@ -354,12 +360,13 @@ func exportMiniModelFiltered(src miniSource, modelFDID uint32, textures [4]uint3
 			byType[11+i] = fdid
 		}
 	}
-	return exportMiniModelTypes(src, modelFDID, byType, name, outDir, keep)
+	return exportMiniModelTypes(src, modelFDID, byType, name, outDir, keep, false)
 }
 
 // exportMiniModelTypes writes a mini with replaceable textures chosen by M2 texture type (1 skin, 6 hair,
-// 11..13 monster skins).
-func exportMiniModelTypes(src miniSource, modelFDID uint32, texturesByType map[int]uint32, name, outDir string, keep func(uint16) bool) error {
+// 11..13 monster skins). defaults keeps a character's naked body: body parts, one hair/facial variant and the
+// "none" variant of each clothing group.
+func exportMiniModelTypes(src miniSource, modelFDID uint32, texturesByType map[int]uint32, name, outDir string, keep func(uint16) bool, defaults bool) error {
 	if modelFDID == 0 {
 		return errors.New("scene3d: mini model file id 0")
 	}
@@ -371,7 +378,7 @@ func exportMiniModelTypes(src miniSource, modelFDID uint32, texturesByType map[i
 	if err != nil {
 		return fmt.Errorf("scene3d: mini model %d: %w", modelFDID, err)
 	}
-	asset, err := miniParse(src, data, texturesByType, keep)
+	asset, err := miniParse(src, data, texturesByType, keep, defaults)
 	if err != nil {
 		return fmt.Errorf("scene3d: mini model %d: %w", modelFDID, err)
 	}
@@ -394,7 +401,7 @@ func exportMiniModelTypes(src miniSource, modelFDID uint32, texturesByType map[i
 
 // miniParse reads the standard MD20 layout (version 272/274 without the 0x200000 reordering). A model whose
 // skeleton lives in a .skel file is refused with a clear error rather than misread.
-func miniParse(src miniSource, data []byte, texturesByType map[int]uint32, keep func(uint16) bool) (*miniAsset, error) {
+func miniParse(src miniSource, data []byte, texturesByType map[int]uint32, keep func(uint16) bool, defaults bool) (*miniAsset, error) {
 	chunks, err := miniChunks(data)
 	if err != nil {
 		return nil, err
@@ -556,11 +563,11 @@ func miniParse(src miniSource, data []byte, texturesByType map[int]uint32, keep 
 	if err != nil {
 		return nil, fmt.Errorf("skin %d: %w", skinFDID, err)
 	}
-	if err := miniAddSkin(a, skin, int(nVertices), materials, textures, lookup, override, chunks["TXID"], keep); err != nil {
+	if err := miniAddSkin(a, skin, int(nVertices), materials, textures, lookup, override, chunks["TXID"], keep, defaults); err != nil {
 		return nil, fmt.Errorf("skin %d: %w", skinFDID, err)
 	}
 	if len(a.mesh.drawables) == 0 {
-		return nil, errors.New("no static geometry (the skin has no drawable triangle)")
+		return nil, ErrNoGeometry
 	}
 	miniCompactVertices(a)
 	miniCompactBones(a)
@@ -609,7 +616,7 @@ func miniChunks(data []byte) (map[string][]byte, error) {
 
 // miniAddSkin reads the LOD 0 sections and batches, and the material/texture of each, as the static doodad export
 // does, with the display's texture variations applied over the model's replaceable textures.
-func miniAddSkin(a *miniAsset, skin []byte, vertices int, materials []m2MaterialInfo, textures []uint32, lookup []uint16, override map[uint32]uint32, txid []byte, keep func(uint16) bool) error {
+func miniAddSkin(a *miniAsset, skin []byte, vertices int, materials []m2MaterialInfo, textures []uint32, lookup []uint16, override map[uint32]uint32, txid []byte, keep func(uint16) bool, defaults bool) error {
 	if len(skin) < 4 || string(skin[:4]) != "SKIN" {
 		return errors.New("not a SKIN file")
 	}
@@ -639,6 +646,10 @@ func miniAddSkin(a *miniAsset, skin []byte, vertices int, materials []m2Material
 		return uint32(v), true
 	}
 	done := make([]bool, nSection)
+	var defaultParts map[uint16]bool
+	if defaults {
+		defaultParts = miniDefaultParts(skin[offSection:], nSection)
+	}
 	for b := uint32(0); b < nBatch; b++ {
 		batch := skin[offBatch+b*m2SkinBatchSize:]
 		sectionIndex := le.Uint16(batch[4:])
@@ -649,7 +660,11 @@ func miniAddSkin(a *miniAsset, skin []byte, vertices int, materials []m2Material
 		if le.Uint16(section[2:]) != 0 {
 			continue
 		}
-		if keep != nil && !keep(le.Uint16(section[0:])) {
+		part := le.Uint16(section[0:])
+		if keep != nil && !keep(part) {
+			continue
+		}
+		if defaultParts != nil && !defaultParts[part] {
 			continue
 		}
 		indexStart, indexCount := uint32(le.Uint16(section[8:])), uint32(le.Uint16(section[10:]))
@@ -685,6 +700,43 @@ func miniAddSkin(a *miniAsset, skin []byte, vertices int, materials []m2Material
 		a.mesh.drawables = append(a.mesh.drawables, m2Drawable{indices: indices, material: mat})
 	}
 	return nil
+}
+
+// miniDefaultParts returns the mesh part ids a naked character shows: every body part, the first hair/facial
+// variant of each 100..399 group, and the "none" variant (xx01) of each clothing group. A character model carries
+// every customization patch as its own section; drawing them all dresses the body in flat cloth.
+func miniDefaultParts(sections []byte, count uint32) map[uint16]bool {
+	first := map[uint16]uint16{}
+	for i := range count {
+		s := sections[i*m2SkinSectionSize:]
+		if binary.LittleEndian.Uint16(s[2:]) != 0 {
+			continue
+		}
+		part := binary.LittleEndian.Uint16(s[0:])
+		if part >= 100 && part < 400 {
+			group := part / 100 * 100
+			if have, ok := first[group]; !ok || part < have {
+				first[group] = part
+			}
+		}
+	}
+	keep := make(map[uint16]bool)
+	for i := range count {
+		s := sections[i*m2SkinSectionSize:]
+		if binary.LittleEndian.Uint16(s[2:]) != 0 {
+			continue
+		}
+		part := binary.LittleEndian.Uint16(s[0:])
+		switch {
+		case part < 100:
+			keep[part] = true
+		case part < 400:
+			keep[first[part/100*100]] = true
+		case part%100 == 1:
+			keep[part] = true
+		}
+	}
+	return keep
 }
 
 // miniBatchTexture resolves a batch's base texture: a display variation first, then a hardcoded type 0 texture

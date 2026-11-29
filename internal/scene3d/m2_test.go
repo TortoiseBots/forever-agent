@@ -199,8 +199,87 @@ func m2TestQuad() []m2TestVertex {
 	}
 }
 
+// m2TestDoc mirrors the glTF JSON members the M2 tests read.
+type m2TestDoc struct {
+	Buffers     []m2TestBuffer     `json:"buffers"`
+	BufferViews []m2TestBufferView `json:"bufferViews"`
+	Accessors   []m2TestAccessor   `json:"accessors"`
+	Meshes      []m2TestMesh       `json:"meshes"`
+	Nodes       []any              `json:"nodes"`
+	Scenes      []any              `json:"scenes"`
+	Materials   []m2TestMaterial   `json:"materials"`
+	Textures    []m2TestTexture    `json:"textures"`
+	Images      []m2TestImage      `json:"images"`
+	Samplers    []m2TestSampler    `json:"samplers"`
+}
+
+type m2TestBuffer struct {
+	ByteLength int `json:"byteLength"`
+}
+
+type m2TestBufferView struct {
+	ByteOffset int `json:"byteOffset"`
+	ByteLength int `json:"byteLength"`
+}
+
+type m2TestAccessor struct {
+	BufferView    int       `json:"bufferView"`
+	ByteOffset    int       `json:"byteOffset"`
+	ComponentType int       `json:"componentType"`
+	Count         int       `json:"count"`
+	Type          string    `json:"type"`
+	Min           []float32 `json:"min"`
+	Max           []float32 `json:"max"`
+}
+
+type m2TestPrimitive struct {
+	Attributes map[string]int `json:"attributes"`
+	Indices    int            `json:"indices"`
+	Material   int            `json:"material"`
+}
+
+type m2TestMesh struct {
+	Primitives []m2TestPrimitive `json:"primitives"`
+}
+
+type m2TestTextureRef struct {
+	Index int `json:"index"`
+}
+
+type m2TestPBR struct {
+	BaseColorTexture *m2TestTextureRef `json:"baseColorTexture"`
+	BaseColorFactor  []float64         `json:"baseColorFactor"`
+}
+
+type m2TestMaterial struct {
+	AlphaMode   string    `json:"alphaMode"`
+	AlphaCutoff *float64  `json:"alphaCutoff"`
+	DoubleSided bool      `json:"doubleSided"`
+	PBR         m2TestPBR `json:"pbrMetallicRoughness"`
+}
+
+type m2TestTexture struct {
+	Sampler int `json:"sampler"`
+	Source  int `json:"source"`
+}
+
+type m2TestImage struct {
+	BufferView int `json:"bufferView"`
+}
+
+type m2TestSampler struct {
+	WrapS     int `json:"wrapS"`
+	WrapT     int `json:"wrapT"`
+	MinFilter int `json:"minFilter"`
+}
+
+const (
+	m2TestJSONChunk = 0x4E4F534A // "JSON"
+	m2TestBINChunk  = 0x004E4942 // "BIN\0"
+)
+
 type m2TestGLB struct {
-	doc m2GLBJSON
+	doc m2TestDoc
 	bin []byte
 }
 
@@ -217,13 +296,13 @@ func m2ReadTestGLB(t *testing.T, data []byte) m2TestGLB {
 		t.Fatalf("header length %d, file is %d bytes", got, len(data))
 	}
 	jsonLen, jsonType := int(le.Uint32(data[12:])), le.Uint32(data[16:])
-	if jsonType != m2GLBJSONChunk {
+	if jsonType != m2TestJSONChunk {
 		t.Fatalf("first chunk type %#x, want JSON", jsonType)
 	}
 	if 20+jsonLen > len(data) {
 		t.Fatalf("JSON chunk of %d bytes leaves the file", jsonLen)
 	}
-	var doc m2GLBJSON
+	var doc m2TestDoc
 	if err := json.Unmarshal(data[20:20+jsonLen], &doc); err != nil {
 		t.Fatalf("JSON chunk: %v", err)
 	}
@@ -232,7 +311,7 @@ func m2ReadTestGLB(t *testing.T, data []byte) m2TestGLB {
 		t.Fatalf("no BIN chunk")
 	}
 	binLen, binType := int(le.Uint32(data[at:])), le.Uint32(data[at+4:])
-	if binType != m2GLBBINChunk {
+	if binType != m2TestBINChunk {
 		t.Fatalf("second chunk type %#x, want BIN", binType)
 	}
 	if at+8+binLen > len(data) {
@@ -264,16 +343,28 @@ func (g m2TestGLB) accessor(t *testing.T, i int) (start, end int) {
 	}
 	v := g.doc.BufferViews[a.BufferView]
 	elems := map[string]int{"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[a.Type]
-	if elems == 0 || a.ComponentType != m2GLBComponentFloat && a.ComponentType != m2GLBComponentUint {
+	if elems == 0 || (a.ComponentType != 5126 && a.ComponentType != 5125 && a.ComponentType != 5123) {
 		t.Fatalf("accessor %d: type %q component %d", i, a.Type, a.ComponentType)
 	}
-	size := 4 * elems * a.Count
+	size := 4
+	if a.ComponentType == 5123 {
+		size = 2
+	}
 	start = v.ByteOffset + a.ByteOffset
+	size *= elems * a.Count
 	end = start + size
-	if start < 0 || end > len(g.bin) || (v.ByteOffset+a.ByteOffset)%4 != 0 {
+	if start < 0 || end > len(g.bin) || (v.ByteOffset+a.ByteOffset)%size0(a.ComponentType) != 0 {
 		t.Fatalf("accessor %d = [%d,+%d) leaves the buffer or is misaligned", i, start, size)
 	}
 	return start, end
+}
+
+// size0 is the byte size of one component of an accessor.
+func size0(component int) int {
+	if component == 5123 {
+		return 2
+	}
+	return 4
 }
 
 func (g m2TestGLB) floats(t *testing.T, i int) []float32 {
@@ -289,6 +380,14 @@ func (g m2TestGLB) floats(t *testing.T, i int) []float32 {
 func (g m2TestGLB) uints(t *testing.T, i int) []uint32 {
 	t.Helper()
 	start, end := g.accessor(t, i)
+	a := g.doc.Accessors[i]
+	if a.ComponentType == 5123 {
+		out := make([]uint32, (end-start)/2)
+		for k := range out {
+			out[k] = uint32(binary.LittleEndian.Uint16(g.bin[start+k*2:]))
+		}
+		return out
+	}
 	out := make([]uint32, (end-start)/4)
 	for k := range out {
 		out[k] = binary.LittleEndian.Uint32(g.bin[start+k*4:])
@@ -332,7 +431,7 @@ func TestExportM2Quad(t *testing.T) {
 	if tex.Source != 0 || tex.Sampler != 0 || len(g.doc.Samplers) != 1 {
 		t.Fatalf("texture %+v, %d samplers", tex, len(g.doc.Samplers))
 	}
-	if s := g.doc.Samplers[0]; s.WrapS != m2GLBWrapRepeat || s.WrapT != m2GLBWrapRepeat || s.MinFilter != m2GLBFilterMipmap {
+	if s := g.doc.Samplers[0]; s.WrapS != 33071 || s.WrapT != 33071 || s.MinFilter != 9987 {
 		t.Errorf("sampler %+v", s)
 	}
 
@@ -549,14 +648,14 @@ func TestExportM2BadFiles(t *testing.T) {
 func TestDownscale(t *testing.T) {
 	// The longest side becomes max, the aspect stays.
 	src := image.NewNRGBA(image.Rect(0, 0, 600, 300))
-	out := m2Downscale(src, 512)
+	out := shrink(src, 512)
 	if b := out.Bounds(); b.Dx() != 512 || b.Dy() != 256 {
 		t.Errorf("600x300 -> %dx%d, want 512x256", b.Dx(), b.Dy())
 	}
-	if b := m2Downscale(image.NewNRGBA(image.Rect(0, 0, 1024, 512)), 512).Bounds(); b.Dx() != 512 || b.Dy() != 256 {
+	if b := shrink(image.NewNRGBA(image.Rect(0, 0, 1024, 512)), 512).Bounds(); b.Dx() != 512 || b.Dy() != 256 {
 		t.Errorf("1024x512 -> %dx%d, want 512x256", b.Dx(), b.Dy())
 	}
-	if small := image.NewNRGBA(image.Rect(0, 0, 64, 32)); m2Downscale(small, 512) != small {
+	if small := image.NewNRGBA(image.Rect(0, 0, 64, 32)); shrink(small, 512) != small {
 		t.Error("a texture within the cap was replaced")
 	}
 
@@ -571,7 +670,7 @@ func TestDownscale(t *testing.T) {
 			img.SetNRGBA(x, y, c)
 		}
 	}
-	half := m2Downscale(img, 2)
+	half := shrink(img, 2)
 	if b := half.Bounds(); b.Dx() != 2 || b.Dy() != 2 {
 		t.Fatalf("4x4 -> %v, want 2x2", b)
 	}

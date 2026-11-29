@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -223,8 +224,60 @@ func miniTestBuildWithType(ids []uint16, withGlobal, withDead bool, sections, in
 	return model
 }
 
+type miniTestDoc struct {
+	Buffers     []struct{ ByteLength int } `json:"buffers"`
+	BufferViews []struct {
+		ByteOffset int `json:"byteOffset"`
+		ByteLength int `json:"byteLength"`
+	} `json:"bufferViews"`
+	Accessors []struct {
+		BufferView    int    `json:"bufferView"`
+		ByteOffset    int    `json:"byteOffset"`
+		ComponentType int    `json:"componentType"`
+		Count         int    `json:"count"`
+		Type          string `json:"type"`
+	} `json:"accessors"`
+	Meshes []struct {
+		Primitives []struct {
+			Attributes map[string]int `json:"attributes"`
+			Indices    int            `json:"indices"`
+		} `json:"primitives"`
+	} `json:"meshes"`
+	Materials []struct {
+		PBR struct {
+			BaseColorTexture *struct {
+				Index int `json:"index"`
+			} `json:"baseColorTexture"`
+		} `json:"pbrMetallicRoughness"`
+	} `json:"materials"`
+	Images   []struct{} `json:"images"`
+	Textures []struct{} `json:"textures"`
+	Skins    []struct {
+		InverseBindMatrices int   `json:"inverseBindMatrices"`
+		Joints              []int `json:"joints"`
+	} `json:"skins"`
+	Animations []miniTestAnimation `json:"animations"`
+}
+
+type miniTestChannel struct {
+	Sampler int `json:"sampler"`
+	Target  struct {
+		Node int    `json:"node"`
+		Path string `json:"path"`
+	} `json:"target"`
+}
+
+type miniTestAnimation struct {
+	Name     string `json:"name"`
+	Samplers []struct {
+		Input  int `json:"input"`
+		Output int `json:"output"`
+	} `json:"samplers"`
+	Channels []miniTestChannel `json:"channels"`
+}
+
 type miniTestGLB struct {
-	doc miniGLBJSON
+	doc miniTestDoc
 	bin []byte
 }
 
@@ -238,7 +291,7 @@ func miniReadTestGLB(t *testing.T, data []byte) miniTestGLB {
 		t.Fatalf("header length %d, file is %d bytes", got, len(data))
 	}
 	jlen := int(le.Uint32(data[12:]))
-	var doc miniGLBJSON
+	var doc miniTestDoc
 	if err := json.Unmarshal(data[20:20+jlen], &doc); err != nil {
 		t.Fatalf("JSON chunk: %v", err)
 	}
@@ -267,9 +320,9 @@ func (g miniTestGLB) bytes(t *testing.T, accessor int) []byte {
 	}
 	size := 4
 	switch a.ComponentType {
-	case miniGLBComponentByte:
+	case 5121:
 		size = 1
-	case miniGLBComponentShort:
+	case 5123:
 		size = 2
 	}
 	n := a.Count * comps * size
@@ -289,7 +342,7 @@ func (g miniTestGLB) floats(t *testing.T, accessor int) []float32 {
 	return out
 }
 
-func miniTestFindClip(doc miniGLBJSON, name string) *miniGLBAnimation {
+func miniTestFindClip(doc miniTestDoc, name string) *miniTestAnimation {
 	for i := range doc.Animations {
 		if doc.Animations[i].Name == name {
 			return &doc.Animations[i]
@@ -342,7 +395,7 @@ func TestExportMiniSkinned(t *testing.T) {
 	if stand == nil {
 		t.Fatal("no Stand clip")
 	}
-	var rot *miniGLBChannel
+	var rot *miniTestChannel
 	for i := range stand.Channels {
 		if stand.Channels[i].Target.Node == 1 && stand.Channels[i].Target.Path == "rotation" {
 			rot = &stand.Channels[i]
@@ -548,8 +601,8 @@ func TestMiniJointWidth(t *testing.T) {
 	}
 	g := miniReadTestGLB(t, data)
 	joints := g.bytes(t, g.doc.Meshes[0].Primitives[0].Attributes["JOINTS_0"])
-	if got := g.doc.Accessors[g.doc.Meshes[0].Primitives[0].Attributes["JOINTS_0"]].ComponentType; got != miniGLBComponentShort {
-		t.Fatalf("JOINTS_0 component type %d, want %d", got, miniGLBComponentShort)
+	if got := g.doc.Accessors[g.doc.Meshes[0].Primitives[0].Attributes["JOINTS_0"]].ComponentType; got != 5123 {
+		t.Fatalf("JOINTS_0 component type %d, want %d", got, 5123)
 	}
 	if got := binary.LittleEndian.Uint16(joints); got != 299 {
 		t.Errorf("first joint = %d, want 299", got)
@@ -562,7 +615,7 @@ func TestMiniTextureByType(t *testing.T) {
 	src := &m2FakeSource{files: map[uint32][]byte{
 		100: model, 200: miniTestSkin(3, 1, 3), 300: m2TestBLP(1, 1, color.NRGBA{4, 5, 6, 255}),
 	}}
-	asset, err := miniParse(src, model, map[int]uint32{1: 300}, nil)
+	asset, err := miniParse(src, model, map[int]uint32{1: 300}, nil, false)
 	if err != nil {
 		t.Fatalf("miniParse: %v", err)
 	}
@@ -577,5 +630,28 @@ func TestClassicRaceTextureDefaults(t *testing.T) {
 		if !ok || tr.skin == 0 || tr.hair == 0 {
 			t.Errorf("race %v has no default skin/hair texture: %+v (present %v)", key, tr, ok)
 		}
+	}
+}
+
+// A character model carries every hair style and every robe, tabard and boot patch as its own skin section; the
+// default set keeps the body, one hair and facial variant per group, and the xx01 "none" variant of the clothing
+// groups. Drawing all of them dresses the character in flat white cloth.
+func TestMiniDefaultParts(t *testing.T) {
+	parts := []uint16{0, 2, 18, 102, 103, 110, 201, 202, 302, 311, 401, 402, 505, 701, 702, 1501, 1502, 4002}
+	skin := make([]byte, len(parts)*m2SkinSectionSize)
+	for i, p := range parts {
+		binary.LittleEndian.PutUint16(skin[i*m2SkinSectionSize:], p)
+	}
+	got := miniDefaultParts(skin, uint32(len(parts)))
+	want := []uint16{0, 2, 18, 102, 201, 302, 401, 701, 1501}
+	for _, p := range parts {
+		_, kept := got[p]
+		should := slices.Contains(want, p)
+		if kept != should {
+			t.Errorf("part %d kept = %v, want %v", p, kept, should)
+		}
+	}
+	if _, dup := got[4002]; dup {
+		t.Error("group 40's first variant was kept as a clothing 'none'")
 	}
 }

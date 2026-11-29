@@ -112,6 +112,10 @@ type m2MaterialInfo struct {
 	texture  uint32 // texture FileDataID; 0 for a neutral material
 }
 
+// ErrNoGeometry marks a model whose skin draws no triangle (a particle-only or ribbon-only prop). The exporters
+// report it as a skip, not a failed run.
+var ErrNoGeometry = errors.New("no static geometry (the skin has no drawable triangle)")
+
 // m2Parse reads an M2 container and its LOD 0 skin. The returned mesh has no drawable when the model has no
 // triangle, which the caller treats like a corrupt model.
 func m2Parse(src m2Source, data []byte) (*m2Mesh, error) {
@@ -186,7 +190,7 @@ func m2Parse(src m2Source, data []byte) (*m2Mesh, error) {
 		return nil, fmt.Errorf("skin %d: %w", skinFDID, err)
 	}
 	if len(mesh.drawables) == 0 {
-		return nil, errors.New("no static geometry (the skin has no drawable triangle)")
+		return nil, ErrNoGeometry
 	}
 	return mesh, nil
 }

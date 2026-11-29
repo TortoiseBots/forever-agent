@@ -68,6 +68,20 @@ func (w wdtFile) tileFDID(t minimap.Tile, part int) uint32 {
 	return binary.LittleEndian.Uint32(w.maid[at+part*4:])
 }
 
+// allTiles returns every tile the WDT names a root ADT for, row-major. An instance's outdoor part is such a map; a
+// dungeon with only a WDT-level WMO names none.
+func (w wdtFile) allTiles() []minimap.Tile {
+	var tiles []minimap.Tile
+	for row := range maidGrid {
+		for col := range maidGrid {
+			if w.tileFDID(minimap.Tile{Row: row, Col: col}, maidADT) != 0 {
+				tiles = append(tiles, minimap.Tile{Row: row, Col: col})
+			}
+		}
+	}
+	return tiles
+}
+
 // adtChunk is one MCNK of a root ADT: its 9 x 9 outer height grid, its 8 x 8 cell-centre heights, the cells the
 // client draws as holes, and where it sits in the world.
 type adtChunk struct {

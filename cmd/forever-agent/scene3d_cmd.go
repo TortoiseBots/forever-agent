@@ -5,20 +5,25 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"path/filepath"
+	"os"
 	"strconv"
 	"strings"
 
+	"github.com/pjerra/forever-agent/internal/casc"
+	"github.com/pjerra/forever-agent/internal/db2"
 	"github.com/pjerra/forever-agent/internal/minimap"
 	"github.com/pjerra/forever-agent/internal/scene3d"
+	"github.com/pjerra/forever-agent/internal/worlddb"
 )
 
-const scene3dUsage = "usage: forever-agent scene3d-export --install DIR --db2 DIR --map ID (--tiles r:c,... | --around x,y [--radius N]) [--with terrain,wmo,m2] [--product P] [--out DIR]\n" +
-	"  writes the 3D view's scene files for one map into <out>/<map>/ (default ~/forever-agent/scene3d):\n" +
+const scene3dUsage = "usage: forever-agent scene3d-export --install DIR --db2 DIR (--map ID (--tiles r:c,... | --around x,y [--radius N]) | --instances all|dungeons|raids|ID,...) [--with terrain,wmo,m2]\n" +
+	"  [--minis ID,...|all-on-map] [--race-minis] [--all-tiles] [--world-dsn DSN] [--cdn-cache DIR] [--no-cdn] [--product P] [--out DIR]\n" +
+	"  writes the 3D view's scene files into <out>/<map>/ (default ~/forever-agent/scene3d):\n" +
 	"  terrain/<row>_<col>.glb per ADT tile (heights, holes, normals, the tile's minimap texture), placements/*.json,\n" +
-	"  and index.json; --with wmo,m2 also writes wmo/<fdid>.glb and m2/<fdid>.glb. An existing file is kept.\n" +
+	"  wmo/<fdid>.glb, m2/<fdid>.glb, minis/<displayId>.glb and index.json. An existing file is kept.\n" +
 	"  --install is the CASC install holding .build.info; --db2 is the server's dbc/<locale> folder with Map.db2, which\n" +
-	"  names each map's WDT. A map with a WDT-level WMO (a dungeon) needs no tile selection and exports that alone."
+	"  names each map's WDT. --instances runs every party (dungeon) or raid map of Map.db2 and exports all its ADT\n" +
+	"  tiles plus the WDT-level WMO; --minis all-on-map resolves the creatures that spawn there through --world-dsn."
 
 // scene3dCmd exports the 3D view's scene files from the client the owner owns.
 func scene3dCmd(args []string, stdout, stderr io.Writer) int {
@@ -28,22 +33,32 @@ func scene3dCmd(args []string, stdout, stderr io.Writer) int {
 	product := fs.String("product", "", "the .build.info product row to read; the only active row by default")
 	db2Dir := fs.String("db2", "", "the server's dbc/<locale> folder holding Map.db2, which names the map's WDT")
 	mapID := fs.Uint("map", 0, "the map id to export")
+	instances := fs.String("instances", "", "export every instance map: all, dungeons, raids, or comma separated map ids")
 	tiles := fs.String("tiles", "", "tiles to export, comma separated as row:col (the server's MMMM_<row>_<col>.mmtile numbers)")
 	around := fs.String("around", "", "export the tiles around a world position x,y instead of --tiles")
 	radius := fs.Int("radius", 1, "with --around: how many tiles on each side of the position's tile")
+	allTiles := fs.Bool("all-tiles", false, "export every tile the WDT names (an instance's outdoor part)")
 	with := fs.String("with", "terrain,wmo,m2", "parts to write: terrain, wmo, m2")
+	minis := fs.String("minis", "", "miniatures to write: CreatureDisplayInfo ids, or all-on-map")
+	raceMinis := fs.Bool("race-minis", false, "also write the playable races' base models (race-<race>-<gender>.glb)")
+	worldDSN := fs.String("world-dsn", os.Getenv("FOREVER_WORLD_DSN"), "MySQL DSN of the ForeverCore world database (read only); --minis all-on-map needs it")
+	cache := fs.String("cdn-cache", casc.DefaultCDNCacheDir, "folder for the client files fetched from the build's CDN")
+	noCDN := fs.Bool("no-cdn", false, "read only the install's local files, never the build's CDN")
 	out := fs.String("out", "~/forever-agent/scene3d", "base folder; the files go to <out>/<map>/")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
-	mapGiven := false
+	mapGiven, instancesGiven := false, false
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "map" {
+		switch f.Name {
+		case "map":
 			mapGiven = true
+		case "instances":
+			instancesGiven = true
 		}
 	})
 	// Map 0 is a real map, so only a missing --map is unset.
-	if fs.NArg() != 0 || *install == "" || *db2Dir == "" || !mapGiven || *mapID > math.MaxUint32 {
+	if fs.NArg() != 0 || *install == "" || *db2Dir == "" || mapGiven == instancesGiven || *mapID > math.MaxUint32 {
 		fmt.Fprintln(stderr, scene3dUsage)
 		return exitUsage
 	}
@@ -62,44 +77,204 @@ func scene3dCmd(args []string, stdout, stderr io.Writer) int {
 			return exitUsage
 		}
 	}
-	sel := scene3d.Options{Install: expandHome(*install), Product: *product, DB2Dir: expandHome(*db2Dir),
-		Map: uint32(*mapID), With: parts, OutDir: expandHome(*out)}
-	switch {
-	case *around != "":
-		x, y, err := parseXY(*around)
-		if err != nil {
-			fmt.Fprintf(stderr, "scene3d-export: --around: %v\n", err)
-			return exitUsage
-		}
-		sel.Around = &scene3d.Around{X: x, Y: y, Radius: *radius}
-	case *tiles != "":
-		ts, err := parseTiles(*tiles)
-		if err != nil {
-			fmt.Fprintf(stderr, "scene3d-export: --tiles: %v\n", err)
-			return exitUsage
-		}
-		sel.Tiles = ts
+	cdn := casc.DefaultCDNOptions()
+	cdn.CacheDir = expandHome(*cache)
+	cdn.Disabled = *noCDN
+	base := scene3d.Options{
+		Install: expandHome(*install), Product: *product, DB2Dir: expandHome(*db2Dir),
+		With: parts, OutDir: expandHome(*out), CDN: cdn, RaceMinis: *raceMinis,
 	}
+	fail := 0
+	if instancesGiven {
+		rows, err := selectInstances(expandHome(*db2Dir), *instances)
+		if err != nil {
+			fmt.Fprintln(stderr, "scene3d-export: --instances:", err)
+			return exitUsage
+		}
+		for _, row := range rows {
+			sel := base
+			sel.Map, sel.AllTiles = row.ID, true
+			sel.Minis, err = resolveMinis(*minis, row.ID, *worldDSN)
+			if err != nil {
+				fmt.Fprintf(stderr, "scene3d-export: map %d %s: %v\n", row.ID, row.MapName, err)
+				fail = 1
+				continue
+			}
+			sum, err := scene3d.Run(sel)
+			if code := reportRun(sum, err, stdout, stderr, true); code != 0 {
+				fail = 1
+			}
+		}
+	} else {
+		sel := base
+		sel.Map = uint32(*mapID)
+		sel.AllTiles = *allTiles
+		switch {
+		case *around != "":
+			x, y, err := parseXY(*around)
+			if err != nil {
+				fmt.Fprintf(stderr, "scene3d-export: --around: %v\n", err)
+				return exitUsage
+			}
+			sel.Around = &scene3d.Around{X: x, Y: y, Radius: *radius}
+		case *tiles != "":
+			ts, err := parseTiles(*tiles)
+			if err != nil {
+				fmt.Fprintf(stderr, "scene3d-export: --tiles: %v\n", err)
+				return exitUsage
+			}
+			sel.Tiles = ts
+		}
+		var err error
+		sel.Minis, err = parseMinis(*minis)
+		if err != nil {
+			fmt.Fprintf(stderr, "scene3d-export: --minis: %v\n", err)
+			return exitUsage
+		}
+		if *minis == "all-on-map" {
+			sel.Minis, err = resolveMinis(*minis, sel.Map, *worldDSN)
+			if err != nil {
+				fmt.Fprintln(stderr, "scene3d-export:", err)
+				return 1
+			}
+		}
+		sum, err := scene3d.Run(sel)
+		if code := reportRun(sum, err, stdout, stderr, false); code != 0 {
+			fail = 1
+		}
+	}
+	return fail
+}
 
-	sum, err := scene3d.Run(sel)
+// reportRun prints one run's summary and returns the command's exit code for it.
+func reportRun(sum scene3d.Summary, err error, stdout, stderr io.Writer, oneLine bool) int {
 	if err != nil {
 		fmt.Fprintln(stderr, "scene3d-export:", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "map %d %s [%s]: build %s, %d tile(s), global %t\n",
-		sum.Map, sum.Name, sum.Directory, sum.Build, len(sum.Tiles), sum.Global)
-	fmt.Fprintf(stdout, "terrain: %d written, %d kept, %d without ADT; placements: %d file(s), %d wmo, %d m2\n",
-		sum.TerrainNew, sum.TerrainKept, sum.TerrainGone, sum.Placements, sum.WMOPieces, sum.M2Pieces)
-	fmt.Fprintf(stdout, "models: %d wmo, %d m2 exported; index: %d wmo, %d m2; %d placement(s) without a FileDataID\n",
-		sum.WMOExported, sum.M2Exported, sum.ListedWMO, sum.ListedM2, sum.Legacy)
+	if oneLine {
+		fmt.Fprintf(stdout, "map %d %s [%s]: %d tile(s), global %t, wmo %d/%d, m2 %d, minis %d (refused %d), %d bytes\n",
+			sum.Map, sum.Name, sum.Directory, len(sum.Tiles), sum.Global, sum.WMOExported, sum.ListedWMO,
+			sum.M2Exported, sum.MinisOK, len(sum.MinisRefused), sum.Bytes)
+	} else {
+		fmt.Fprintf(stdout, "map %d %s [%s]: build %s, %d tile(s), global %t\n",
+			sum.Map, sum.Name, sum.Directory, sum.Build, len(sum.Tiles), sum.Global)
+		fmt.Fprintf(stdout, "terrain: %d written, %d kept, %d without ADT; placements: %d file(s), %d wmo, %d m2\n",
+			sum.TerrainNew, sum.TerrainKept, sum.TerrainGone, sum.Placements, sum.WMOPieces, sum.M2Pieces)
+		fmt.Fprintf(stdout, "models: %d wmo, %d m2 exported; minis: %d written; index: %d wmo, %d m2, %d minis; %d placement(s) without a FileDataID\n",
+			sum.WMOExported, sum.M2Exported, sum.MinisOK, sum.ListedWMO, sum.ListedM2, sum.ListedMinis, sum.Legacy)
+		if len(sum.MinisRefused) > 0 {
+			fmt.Fprintf(stdout, "minis refused: %d\n", len(sum.MinisRefused))
+		}
+	}
+	for _, r := range sum.MinisRefused {
+		fmt.Fprintf(stderr, "scene3d-export: map %d: mini %s\n", sum.Map, r)
+	}
 	for _, e := range sum.Errors {
 		fmt.Fprintln(stderr, "scene3d-export:", e)
 	}
-	fmt.Fprintf(stdout, "%d bytes in %s\n", sum.Bytes, filepath.Join(expandHome(*out), strconv.FormatUint(uint64(sum.Map), 10)))
 	if len(sum.Errors) > 0 {
 		return 1
 	}
-	return exitOK
+	return 0
+}
+
+// selectInstances resolves --instances to Map rows: every party map, every raid map, every instance, or the named ids.
+func selectInstances(db2Dir, what string) ([]db2.Map, error) {
+	rows, err := scene3d.Maps(db2Dir)
+	if err != nil {
+		return nil, err
+	}
+	pick := map[uint32]bool{}
+	switch strings.TrimSpace(what) {
+	case "all":
+		for _, r := range rows {
+			if r.InstanceType == 1 || r.InstanceType == 2 {
+				pick[r.ID] = true
+			}
+		}
+	case "dungeons":
+		for _, r := range rows {
+			if r.InstanceType == 1 {
+				pick[r.ID] = true
+			}
+		}
+	case "raids":
+		for _, r := range rows {
+			if r.InstanceType == 2 {
+				pick[r.ID] = true
+			}
+		}
+	default:
+		ids, err := parseIDs(what)
+		if err != nil {
+			return nil, err
+		}
+		known := map[uint32]bool{}
+		for _, r := range rows {
+			known[r.ID] = true
+		}
+		for _, id := range ids {
+			if !known[id] {
+				return nil, fmt.Errorf("map %d is not in Map.db2", id)
+			}
+			pick[id] = true
+		}
+	}
+	var out []db2.Map
+	for _, r := range rows {
+		if pick[r.ID] {
+			out = append(out, r)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%q names no instance map", what)
+	}
+	return out, nil
+}
+
+// parseMinis reads --minis: empty, all-on-map, or a comma separated id list.
+func parseMinis(s string) ([]uint32, error) {
+	switch strings.TrimSpace(s) {
+	case "", "all-on-map":
+		return nil, nil
+	}
+	return parseIDs(s)
+}
+
+// resolveMinis resolves --minis for one map; all-on-map needs the world database.
+func resolveMinis(what string, mapID uint32, dsn string) ([]uint32, error) {
+	if strings.TrimSpace(what) != "all-on-map" {
+		return parseMinis(what)
+	}
+	if dsn == "" {
+		return nil, nil
+	}
+	ids, err := worlddb.DisplayIDs(dsn, mapID)
+	if err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+// parseIDs reads a comma separated id list.
+func parseIDs(s string) ([]uint32, error) {
+	var out []uint32
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			return nil, fmt.Errorf("%q holds an empty id", s)
+		}
+		id, err := strconv.ParseUint(part, 10, 32)
+		if err != nil {
+			return nil, fmt.Errorf("%q: %v", part, err)
+		}
+		out = append(out, uint32(id))
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%q names no id", s)
+	}
+	return out, nil
 }
 
 // parseTiles reads "r:c,r:c".

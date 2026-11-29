@@ -37,9 +37,6 @@ func wmoChunk(id string, payload []byte) []byte {
 func wmoChunks(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
 
 func putU32(b []byte, o int, v uint32) { binary.LittleEndian.PutUint32(b[o:], v) }
-func putF32(b []byte, o int, v float32) {
-	binary.LittleEndian.PutUint32(b[o:], math.Float32bits(v))
-}
 
 const (
 	testWMORoot   = 42
@@ -222,8 +219,49 @@ func wmoTestFiles() wmoFixture {
 	}
 }
 
+// wmoTestDoc mirrors the glTF JSON members the WMO tests read.
+type wmoTestDoc struct {
+	Scenes []struct {
+		Nodes  []int           `json:"nodes"`
+		Extras *wmoSceneExtras `json:"extras"`
+	} `json:"scenes"`
+	Nodes []struct {
+		Extras *wmoGroupExtras `json:"extras"`
+	} `json:"nodes"`
+	Meshes []struct {
+		Primitives []struct {
+			Attributes map[string]int      `json:"attributes"`
+			Indices    int                 `json:"indices"`
+			Mode       int                 `json:"mode"`
+			Extras     *wmoPrimitiveExtras `json:"extras"`
+		} `json:"primitives"`
+	} `json:"meshes"`
+	Accessors []struct {
+		BufferView    int  `json:"bufferView"`
+		ComponentType int  `json:"componentType"`
+		Count         int  `json:"count"`
+		Normalized    bool `json:"normalized"`
+	} `json:"accessors"`
+	BufferViews []struct {
+		ByteOffset int `json:"byteOffset"`
+		ByteLength int `json:"byteLength"`
+	} `json:"bufferViews"`
+	Materials []struct {
+		DoubleSided          bool `json:"doubleSided"`
+		PBRMetallicRoughness struct {
+			BaseColorFactor  []float64 `json:"baseColorFactor"`
+			BaseColorTexture *struct {
+				Index int `json:"index"`
+			} `json:"baseColorTexture"`
+		} `json:"pbrMetallicRoughness"`
+	} `json:"materials"`
+	Images []struct {
+		BufferView int `json:"bufferView"`
+	} `json:"images"`
+}
+
 // readGLB splits a GLB into its document and binary chunk, checking the framing.
-func readGLB(t *testing.T, path string) (wmoGLBDoc, []byte) {
+func readGLB(t *testing.T, path string) (wmoTestDoc, []byte) {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -246,7 +284,7 @@ func readGLB(t *testing.T, path string) (wmoGLBDoc, []byte) {
 	jlen := int(le.Uint32(data[at:]))
 	j := data[at+8 : at+8+jlen]
 	at += 8 + jlen
-	var doc wmoGLBDoc
+	var doc wmoTestDoc
 	if err := json.Unmarshal(bytes.TrimRight(j, " "), &doc); err != nil {
 		t.Fatalf("%s: JSON: %v", path, err)
 	}
@@ -260,7 +298,7 @@ func readGLB(t *testing.T, path string) (wmoGLBDoc, []byte) {
 	return doc, bin
 }
 
-func accessorBytes(t *testing.T, doc wmoGLBDoc, bin []byte, index int) []byte {
+func accessorBytes(t *testing.T, doc wmoTestDoc, bin []byte, index int) []byte {
 	t.Helper()
 	if index < 0 || index >= len(doc.Accessors) {
 		t.Fatalf("accessor %d of %d", index, len(doc.Accessors))
@@ -268,7 +306,7 @@ func accessorBytes(t *testing.T, doc wmoGLBDoc, bin []byte, index int) []byte {
 	return viewBytes(t, doc, bin, doc.Accessors[index].BufferView)
 }
 
-func viewBytes(t *testing.T, doc wmoGLBDoc, bin []byte, index int) []byte {
+func viewBytes(t *testing.T, doc wmoTestDoc, bin []byte, index int) []byte {
 	t.Helper()
 	if index < 0 || index >= len(doc.BufferViews) {
 		t.Fatalf("bufferView %d of %d", index, len(doc.BufferViews))
@@ -290,14 +328,14 @@ func TestExportWMO(t *testing.T) {
 		t.Fatalf("%d doodad placements, want 1", len(placements))
 	}
 	p := placements[0]
-	if p.Kind != "m2" || p.Fdid != testWMODoodad {
+	if p.Kind != "m2" || p.FDID != testWMODoodad {
 		t.Errorf("placement %+v, want m2/%d", p, testWMODoodad)
 	}
-	if p.Pos != [3]float64{-1, 3, 2} {
+	if p.Pos != [3]float32{-1, 3, 2} {
 		t.Errorf("doodad pos %v, want (-1, 3, 2) from local (1, 2, 3)", p.Pos)
 	}
 	for i, want := range []float64{0, 0.8, 0.6, 0} {
-		if math.Abs(p.Rot[i]-want) > 1e-6 {
+		if math.Abs(float64(p.Rot[i])-want) > 1e-6 {
 			t.Errorf("doodad rot %v, want (0, 0.8, 0.6, 0) from local (0, 0.6, 0.8, 0)", p.Rot)
 			break
 		}
@@ -335,7 +373,13 @@ func TestExportWMO(t *testing.T) {
 	}
 	idx := accessorBytes(t, doc, bin, prim.Indices)
 	for i, want := range []uint32{0, 1, 2} {
-		if got := binary.LittleEndian.Uint32(idx[i*4:]); got != want {
+		var got uint32
+		if doc.Accessors[prim.Indices].ComponentType == 5123 {
+			got = uint32(binary.LittleEndian.Uint16(idx[i*2:]))
+		} else {
+			got = binary.LittleEndian.Uint32(idx[i*4:])
+		}
+		if got != want {
 			t.Errorf("index[%d] = %d, want %d", i, got, want)
 		}
 	}
@@ -360,14 +404,12 @@ func TestExportWMO(t *testing.T) {
 	if got := math.Float32frombits(binary.LittleEndian.Uint32(uv[4:])); got != 0.2 {
 		t.Errorf("uv[0].v = %v, want 0.2", got)
 	}
-	if a := doc.Accessors[prim.Attributes["COLOR_0"]]; !a.Normalized {
-		t.Errorf("COLOR_0 accessor is not normalized")
-	}
 	col := accessorBytes(t, doc, bin, prim.Attributes["COLOR_0"])
-	wantCol := []uint8{30, 20, 10, 200, 60, 50, 40, 210, 90, 80, 70, 220}
+	wantCol := []float32{30, 20, 10, 200, 60, 50, 40, 210, 90, 80, 70, 220}
 	for i, want := range wantCol {
-		if col[i] != want {
-			t.Errorf("colour[%d] = %d, want %d (BGRA source)", i, col[i], want)
+		got := math.Float32frombits(binary.LittleEndian.Uint32(col[i*4:])) * 255
+		if math.Abs(float64(got-want)) > 0.01 {
+			t.Errorf("colour[%d] = %v, want %v (BGRA source)", i, got, want)
 		}
 	}
 	if len(doc.Materials) != 1 {
@@ -416,7 +458,7 @@ func TestExportWMOMissingTextureUsesDiffuse(t *testing.T) {
 	}
 	for i, w := range want {
 		if math.Abs(pbr.BaseColorFactor[i]-w) > 1e-9 {
-			t.Errorf("base colour factor %v, want %v (BGRA diffuse 30 20 10 ff)", *pbr.BaseColorFactor, want)
+			t.Errorf("base colour factor %v, want %v (BGRA diffuse 30 20 10 ff)", pbr.BaseColorFactor, want)
 			break
 		}
 	}
@@ -497,9 +539,9 @@ func TestExportWMOSplitsCeilings(t *testing.T) {
 
 func TestWMOTextureMax(t *testing.T) {
 	src := image.NewNRGBA(image.Rect(0, 0, 1024, 2))
-	got := downscaleWMO(src, wmoTextureMax)
-	if got.Bounds().Dx() != wmoTextureMax || got.Bounds().Dy() != 1 {
-		t.Fatalf("1024x2 became %v, want %dx1", got.Bounds(), wmoTextureMax)
+	got := shrink(src, maxTexture)
+	if got.Bounds().Dx() != maxTexture || got.Bounds().Dy() != 1 {
+		t.Fatalf("1024x2 became %v, want %dx1", got.Bounds(), maxTexture)
 	}
 }
 

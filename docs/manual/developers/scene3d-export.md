@@ -30,7 +30,8 @@ by FileDataID, and a modern install carries no listfile to turn a map name into 
 # Usage
 
 ```
-forever-agent scene3d-export --install DIR --db2 DIR --map ID (--tiles r:c,... | --around x,y [--radius N]) [--with terrain,wmo,m2] [--product P] [--out DIR]
+forever-agent scene3d-export --install DIR --db2 DIR (--map ID (--tiles r:c,... | --around x,y [--radius N]) | --instances all|dungeons|raids|ID,...)
+    [--with terrain,wmo,m2] [--minis ID,...|all-on-map] [--all-tiles] [--world-dsn DSN] [--cdn-cache DIR] [--no-cdn] [--product P] [--out DIR]
 ```
 
 | Flag | Meaning |
@@ -38,10 +39,17 @@ forever-agent scene3d-export --install DIR --db2 DIR --map ID (--tiles r:c,... |
 | `--install DIR` | The CASC install folder, holding `.build.info`; read only. |
 | `--db2 DIR` | The server's `dbc/<locale>` folder holding `Map.db2`. |
 | `--map ID` | The map id. `0` is a real map (Eastern Kingdoms), so the flag is always given. |
+| `--instances WHAT` | Instead of `--map`: every party map (`dungeons`), every raid map (`raids`), both (`all`), or a comma separated list of ids. Each instance exports all the ADT tiles its WDT names and its WDT-level WMO. |
 | `--tiles r:c,...` | Tiles by grid row and column, the server's `MMMM_<row>_<col>.mmtile` numbers (0-63). |
 | `--around x,y` | Instead of a tile list: the tiles around the world position, in game yards (x north, y west). |
 | `--radius N` | With `--around`: whole tiles on each side of the position's tile (default 1; `0` is that tile). |
+| `--all-tiles` | Export every tile the WDT names, for an instance with an outdoor part. `--instances` sets it. |
 | `--with PARTS` | What to write, comma separated: `terrain`, `wmo`, `m2` (default all three). |
+| `--minis ID,...` | Miniatures by `CreatureDisplayInfo` id. `all-on-map` asks the world database for the creatures that spawn on the map. |
+| `--race-minis` | Also write the playable races' base models as `minis/race-<race>-<gender>.glb`. |
+| `--world-dsn DSN` | MySQL connection string of the ForeverCore world database, read only; default from `FOREVER_WORLD_DSN`. Without it `--minis all-on-map` writes nothing. |
+| `--cdn-cache DIR` | Where a streamed install's missing files (textures) are fetched and cached; default `~/forever-agent/cdn-cache`. |
+| `--no-cdn` | Read only the install's local files; a file the streamed install lacks then stays untextured. |
 | `--product P` | The `.build.info` row when several products are installed. |
 | `--out DIR` | Base folder; the files go to `<out>/<map>/`. Default `~/forever-agent/scene3d`. |
 
@@ -61,20 +69,22 @@ the files that did succeed stay), `2` a usage error before the client is opened.
   placements/global.json     only for a map with a WDT-level WMO
   wmo/<fdid>.glb             one WMO root (with --with wmo)
   m2/<fdid>.glb              one static model (with --with m2)
+  minis/<displayId>.glb      one animated creature (with --minis)
+  minis/race-<race>-<gender>.glb
 ```
 
 `index.json` is the list the viewer trusts:
 
 ```json
-{"version":1,"map":389,"build":"1.60.1.71139","tiles":[],"global":true,"wmo":[109483],"m2":[]}
+{"version":1,"map":389,"build":"1.60.1.71139","tiles":[],"global":true,"wmo":[109483],"m2":[],"minis":[2007,11609]}
 ```
 
 * `tiles` names the tiles that have a `terrain/<row>_<col>.glb`, row first; a requested tile the client has no ADT
   for is not listed.
 * `global` says the map has a WDT-level WMO.
-* `wmo` and `m2` list every model the folder should hold. The terrain exporter writes the lists from the placements;
-  the WMO and M2 exporters merge the models their own pass discovered (`AddIndexModels`), so a later terrain-only
-  run never drops them.
+* `wmo`, `m2` and `minis` list every model the folder should hold. The terrain exporter writes the lists from the
+  placements; the WMO and M2 exporters merge the models their own pass discovered (`AddIndexModels`), so a later
+  terrain-only run never drops them, and the minis pass merges the displays it wrote.
 * `build` is the client's `.build.info` version.
 
 A placement file is a list, `[]` when the tile has none, so the viewer never has to tell "no placements" from "no
@@ -109,6 +119,27 @@ minimap is not installed is written untextured with a flat colour instead of fai
 The reader is defensive about the tile it was handed: every chunk's own header position must fall inside the
 requested tile, and duplicate chunk indices are refused. Both mistakes would otherwise draw a neighbour's ground or
 double geometry, and both are silent in a rendered scene.
+
+# The models
+
+`--with wmo` writes one GLB per placed WMO root: every render group merged, one primitive per used material and
+ceiling/non-ceiling face, the textures embedded as PNG. Each group is its own node with `{group, interior, flags,
+min, max}` extras, and each primitive carries `{group, material, ceiling}`, so a viewer hides the roofs of a dungeon
+without any client data. A material whose texture the install lacks keeps the WMO's own diffuse colour.
+
+`--with m2` writes one static GLB per placed model, skin 0 only, textures embedded; a particle-only model is logged
+and skipped.
+
+`--minis` writes one skinned GLB per `CreatureDisplayInfo`: the model's bones and the clips it has (`Stand`, `Walk`,
+`Run`, `Attack`, `SpellCast`, `Death`, `Dead`), one identity inverse bind matrix per joint, and the display's replaceable
+textures. A miniature above 15,000 triangles or one whose bones live in a `.skel` file is refused and listed; the rest
+of the map still exports. A character model carries every customization patch as its own skin section; the export keeps
+a naked character's set (all body parts, the first hair/facial variant of each group, and the "none" variant `xx01` of
+each clothing group) instead of drawing every robe and tabard at once.
+
+`--race-minis` adds the playable races' classic base models, with the default skin and hair texture. A race whose
+modern model is a `.skel` skeleton uses that classic model; it is the same one the character creation screen's oldest
+preset shows.
 
 # Limits and re-runs
 
