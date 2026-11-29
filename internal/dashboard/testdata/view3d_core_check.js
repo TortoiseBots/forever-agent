@@ -259,6 +259,10 @@ assert.strictEqual(C.roleKind("", "rogue"), "dps");
 assert.strictEqual(C.roleColor("heal"), "#55d078");
 assert.strictEqual(C.unitClassColor("party", "warrior"), "#c79c6e");
 assert.strictEqual(C.unitClassColor("hostile", "warrior"), "#e5534b");
+// ground ring radius: slightly wider than the footprint, clamped for a tiny or a boss-sized body
+assert.strictEqual(C.ringRadius(0), 0.55);
+assert.ok(Math.abs(C.ringRadius(2) - 1.24) < 1e-9);
+assert.strictEqual(C.ringRadius(99), 3.2);
 assert.strictEqual(C.unitClassColor("neutral", ""), "#9c9480");
 assert.strictEqual(C.markerModel([{ id: "a", kind: "party", role: "heal" }])[0].role_kind, "heal");
 

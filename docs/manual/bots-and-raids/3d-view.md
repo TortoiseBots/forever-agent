@@ -73,10 +73,12 @@ unit models under `minis/`. The 3D view loads the tiles around the focus, the wa
 
 The look is the dashboard v2's navy + gold: the background is `#070913`, panels and the HUD use `#0b0c16` with
 `#e8c46a` gold hairlines, and headings use the Cinzel display face. Lighting is a warm sun with soft shadows, a
-warm hemisphere bounce and a slight distance fog. Every unit is a screen-facing, gold-rimmed **ring** that carries
-its health and resource arcs, role pip, facing notch and cast marker (see section 5), with its mini or a neutral
-capsule standing inside it. There is no coin face and no class initial. A dead unit's arcs and notch go grey; the
-chosen unit gets a gold-light outer rim.
+warm hemisphere bounce and a slight distance fog. Every unit stands in a **ground decal** ring — a flat unit frame
+lying on the floor at its feet, turned to the floor's slope and carrying its health and resource arcs, role pip,
+facing notch and cast marker (see section 5) — with its mini or a neutral capsule standing inside it. There is no
+coin face and no class initial. A dead unit's arcs and notch go grey; the chosen unit gets a thin gold-light outer
+circle. The decal is depth-tested, so the model's legs and walls cover it; a unit that is fully hidden leaves only a
+faint see-through ring.
 
 The header toggles follow the art:
 
@@ -114,27 +116,32 @@ status line instead of showing an empty scene.
 
 ## 5. What the unit rings mean
 
-The unit marker is **our** ring, not a game coin: one screen-facing, circular unit frame per unit in the dashboard's
-navy + gold language. Everything a fight needs sits on that ring; there is no class-coloured disc and no stack of
-plates over every unit.
+The unit marker is **our** ring, not a game coin: one **ground decal** per unit in the dashboard's navy + gold
+language. It lies flat on the floor at the unit's feet, in perspective, and belongs to the world: a downward ray
+finds the floor under the unit and the decal turns to that floor's normal (a slope tilts it), sits a few
+centimetres above the surface to avoid z-fighting, is sized to the model's footprint (slightly wider than the body)
+and is depth-tested, so the model's legs and walls cover it. There is no class-coloured disc and no stack of plates
+over every unit.
 
 | Part of the ring | What it says |
 |---|---|
-| Outer arc | Health, filling clockwise from 12 o'clock: green at full, amber at half, red at low, on a navy track with a thin gold rim |
+| Outer arc | Health, filling clockwise from world north: green at full, amber at half, red at low, on a soft navy track with a thin gold rim and a gentle glow; no hard dark outline |
 | Inner thin arc | Resource: mana blue, rage red, energy yellow, focus deep gold, runic power pale cyan |
-| Pip at 12 o'clock | The party role: a shield for a tank, a cross for a healer, a sword for damage. It is drawn for players and bots only; a creature has no role |
-| Notch on the rim | Facing, in the unit's **class colour** (enemy red, neutral dim gold). It points the way the unit faces as seen from the camera |
+| Pip at north (12 o'clock) | The party role: a shield for a tank, a cross for a healer, a sword for damage. It is drawn for players and bots only; a creature has no role |
+| Notch on the rim | Facing, in the unit's **class colour** (enemy red, neutral dim gold), projected on the floor plane |
 | Gold dot travelling the rim | Cast progress; a cast with no timing pulses |
-| Rounded gold-framed square beside the head | The spell being cast, from the client's own icon (a gold diamond when the icon was not exported) |
+| Rounded gold-framed square beside the head | The spell being cast, from the client's own icon (a gold diamond when the icon was not exported), floating in world space on the unit's right |
 | Neutral capsule inside the ring | A unit with no mini model at all: a simple body at a small creature's height |
-| Name | The chosen unit and the unit under the pointer, only |
+| Name | The chosen unit only |
 | Thin plate above the chosen unit | The **selected unit's** health and resource bar; no other unit carries a plate |
 
-The marker is the only colour-coded class element; the ring itself is navy and gold. The ring, its notch and the
-selected plate draw over the geometry, so a unit behind a wall still shows where it stands and what its numbers are;
-the mini (or the fallback capsule) is depth-tested and is hidden by a wall. The plate, the icon and a shown name keep
-a bounded on-screen size whatever the zoom (about 40-70 px for the plate, 24-40 px for the icon and 60-130 px for a
-name), while the ring stays between 60 and 88 px.
+The marker is the only colour-coded class element; the ring itself is navy and gold. Because the decal is
+depth-tested, a wall or the model's legs hide it the way they hide the body. When **both** the body centre and the
+head are behind geometry (a faded cut-away wall does not count), the decal switches to a faint see-through copy so
+the unit can still be found; its plate, cast icon and name are hidden for as long as it is fully hidden. The plate,
+the icon and the name keep a bounded on-screen size whatever the zoom (about 40-70 px for the plate, 24-40 px for
+the icon and 60-130 px for a name); the ring itself is world-sized from the model's footprint, not clamped in
+pixels, so it shrinks with distance like the floor it lies on.
 
 The chosen unit's target line is dashed: **gold** when the chosen unit is on our side, **red** when it is an enemy.
 The planned path stays a solid green line.

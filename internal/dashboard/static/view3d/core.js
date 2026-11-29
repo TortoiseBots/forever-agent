@@ -69,6 +69,13 @@
     return CLASS_COLORS[String(klass || "").toLowerCase()] || "#e8c46a";
   }
 
+  // The ground ring's radius from a footprint (the body's narrower horizontal extent): slightly wider than the body,
+  // clamped for a tiny or a boss-sized model.
+  function ringRadius(footprint) {
+    const f = Number.isFinite(footprint) ? footprint : 1.1;
+    return Math.max(0.55, Math.min(3.2, f * 0.62));
+  }
+
   // Game coordinates (x north, y west, z up) to the scene's (x north, y up, z east): north is +x and west is -z,
   // so +z is east. One unit is one yard.
   function worldPos(x, y, z) { return { x: x, y: z, z: -y }; }
@@ -446,7 +453,7 @@
   const api = { TILE_YARDS, TILE_GRID, MAX_TILES, SPEEDS, KINDS, worldPos, tileOf, tileExtent, selectTiles, sceneURL, liveURL,
     recordsURL, replayURL, assetURL, indexURL, terrainURL, placementsURL, globalPlacementsURL, modelURL, iconURL, tileKey, tileOfKey,
     miniPath, miniPaths, miniURL, castModel, castProgress, speedOf, miniClip, thirdPersonYaw, nextUnit,
-    tokenColor, unitClassColor, hpColor, powerColor, roleKind, roleColor, mixHex,
+    tokenColor, unitClassColor, hpColor, powerColor, roleKind, roleColor, ringRadius, mixHex,
     normalizeIndex, normalizePlacements, availableTiles,
     markerModel, facingYaw, answerMap, fraction, interpolate, shortAngle, newTimeline, setRate, seek, playPause, advance,
     cleanText, setText, normalizeAnswer, normalizeScene, statusText, recordLabel, pollDue };

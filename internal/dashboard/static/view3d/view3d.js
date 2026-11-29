@@ -1,7 +1,7 @@
-// The 3D view (#250): the walkable mesh around the agent as a shaded surface and, when the folder
+// The 3D view: the walkable mesh around the agent as a shaded surface and, when the folder
 // `forever-agent scene3d-export` wrote exists for the map, the terrain, buildings and dungeon walls generated from
-// the user's own game client on top of it. The units are capsules with a facing wedge, a name and a health bar; an
-// orbit camera follows the agent. Two modes feed it: live (the dashboard's own poll of a serve slot) and replay (a
+// the user's own game client on top of it. Every unit stands in a ground ring decal with a mini or a capsule on it;
+// an orbit camera follows the agent. Two modes feed it: live (the dashboard's own poll of a serve slot) and replay (a
 // recorded run, with a timeline). The data contract is in docs/manual/developers/view3d-data-format.md; core.js
 // holds the pure model, overlay.js the HTML overlay.
 import * as THREE from "./three.module.min.js";
@@ -21,7 +21,7 @@ const state = {
   index: null, indexMap: null, navTiles: new Map(), terrain: new Map(), terrainLoading: new Set(), terrainMissing: new Set(),
   placements: new Map(), placementLoading: new Set(), placementMissing: new Set(), placed: new Map(), models: new Map(),
   cutGroups: [],
-  keys: new Set(), hover: "", navmeshGone: false, faded: new Map(), lastZoom: 0,
+  keys: new Set(), navmeshGone: false, faded: new Map(), lastZoom: 0,
 };
 
 // ---------------------------------------------------------------- renderer, camera, lights
@@ -115,10 +115,7 @@ canvas.addEventListener("pointerup", (e) => {
   if (click) pickUnit(e);
 });
 canvas.addEventListener("pointermove", (e) => {
-  if (!drag) {
-    hoverUnit(e);
-    return;
-  }
+  if (!drag) return;
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
   drag.x = e.clientX;
   drag.y = e.clientY;
@@ -545,15 +542,16 @@ const markers = new Map(); // guid -> marker
 const minis = new Map(); // model URL -> Promise<{scene, animations}|null>
 const miniMissing = new Set(); // a URL the folder does not hold: not asked again this session
 
-// Our unit ring, in the dashboard's navy + gold language: one screen-facing ring carries health (outer arc,
-// clockwise from 12), resource (inner arc), the role pip at 12 and the cast marker; the class colour appears only
-// as the small facing notch. The ring is the token; a mini or the fallback capsule stands in it.
+// Our unit ring, in the dashboard's navy + gold language: one ground decal lies flat on the floor at the unit's
+// feet (turned to the floor normal), sized to the model's footprint. It carries health (outer arc, clockwise from
+// world north), resource (inner arc), the role pip at 12, the facing notch in the class colour and the cast marker.
+// The decal is depth-tested, so the model's legs and walls cover it; a faint depth-test-off copy appears only while
+// the unit is fully hidden.
 const TOKEN = { radius: 0.85, top: 2.2 };
-const RING_PX = [60, 88], ICON_PX = [24, 40], BAR_PX = [40, 70], NAME_PX = [60, 130];
+const ICON_PX = [24, 40], BAR_PX = [40, 70], NAME_PX = [60, 130];
 const NAVY = "#0b0c16", NAVY_SOFT = "rgba(7,9,19,0.88)", GOLD = "#e8c46a", GOLD_LIGHT = "#fff3cc", GOLD_INK = "#2a1a06";
-const shadowGeo = new THREE.PlaneGeometry(TOKEN.radius * 4.2, TOKEN.radius * 4.2);
 // The body every token gets when its unit has no mini: a neutral capsule at a small creature's height. It is
-// depth-tested like a unit, so a wall hides the body while the ring stays readable.
+// depth-tested like a unit, so a wall hides the body while the faint hidden ring still marks it.
 const bodyGeo = new THREE.CapsuleGeometry(0.48, 1.35, 4, 12);
 
 let shadowTexture = null;
@@ -571,6 +569,23 @@ function shadowMap() {
   g.fillRect(0, 0, 128, 128);
   shadowTexture = new THREE.CanvasTexture(c);
   return shadowTexture;
+}
+
+// The soft additive blob under a ring: it lifts the floor a little instead of drawing a painted circle.
+let glowTexture = null;
+function glowMap() {
+  if (glowTexture) return glowTexture;
+  const c = document.createElement("canvas");
+  c.width = c.height = 128;
+  const g = c.getContext("2d");
+  const grad = g.createRadialGradient(64, 64, 2, 64, 64, 62);
+  grad.addColorStop(0, "rgba(255,243,204,0.55)");
+  grad.addColorStop(0.45, "rgba(232,196,106,0.22)");
+  grad.addColorStop(1, "rgba(232,196,106,0)");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 128, 128);
+  glowTexture = new THREE.CanvasTexture(c);
+  return glowTexture;
 }
 
 function labelMaterial(name, color) {
@@ -597,18 +612,48 @@ function labelMaterial(name, color) {
   return m;
 }
 
-// The ring panel: one 192 px canvas per unit, redrawn only when a value, the role, the selection or the facing
-// notch (which depends on the camera) moves. It is a sprite, so the health arc always starts at screen 12 o'clock.
-function makeRingPanel() {
+// The ground decal: one 256 px canvas per unit, redrawn only when a value, the role, the selection, the cast or the
+// floor-tangent facing moves. It is a plane in the floor, so the arcs foreshorten with the view.
+function makeRingDecal() {
   const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = 192;
+  canvas.width = canvas.height = 256;
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true, depthWrite: false }));
-  sprite.scale.set(2.4, 2.4, 1);
-  sprite.position.y = 0.18;
-  sprite.renderOrder = 2;
-  return { sprite, canvas, ctx: canvas.getContext("2d"), tex, hp: -1, pw: -1, cast: -1, role: "", sel: false, dead: false, notch: 99, color: "" };
+  tex.generateMipmaps = false; // the thin arcs must stay crisp at a distance, not average into the floor
+  tex.minFilter = THREE.LinearFilter;
+  const geom = new THREE.PlaneGeometry(1, 1);
+  const mat = new THREE.MeshBasicMaterial({
+    map: tex, transparent: true, depthWrite: false, depthTest: true, side: THREE.DoubleSide,
+    polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
+  });
+  const mesh = new THREE.Mesh(geom, mat);
+  mesh.renderOrder = 2;
+  const ghostMat = mat.clone();
+  ghostMat.depthTest = false;
+  ghostMat.opacity = 0.24;
+  const ghost = new THREE.Mesh(geom, ghostMat);
+  ghost.renderOrder = 9;
+  ghost.visible = false;
+  const glow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({
+    map: glowMap(), color: GOLD, transparent: true, opacity: 0.18, depthWrite: false,
+    blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+  }));
+  glow.position.z = -0.008;
+  glow.renderOrder = 1;
+  // The soft contact shadow belongs to the floor too; it is depth-tested so a body or a wall covers it.
+  const shadow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({
+    map: shadowMap(), transparent: true, opacity: 0.5, depthWrite: false, depthTest: true,
+    side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+  }));
+  shadow.position.z = -0.012;
+  shadow.renderOrder = 0;
+  const group = new THREE.Group();
+  group.add(shadow, glow, mesh, ghost);
+  return {
+    group, mesh, ghost, glow, shadow, geom, canvas, ctx: canvas.getContext("2d"), tex, radius: 0.62,
+    normal: new THREE.Vector3(0, 1, 0), floor: null,
+    hp: -1, pw: -1, cast: -1, role: "", sel: false, dead: false, notch: 99, color: "",
+  };
 }
 
 function roleGlyph(g, role) {
@@ -642,7 +687,7 @@ function roleGlyph(g, role) {
   }
 }
 
-function drawRing(rec, m, now) {
+function drawRingDecal(rec, m, now) {
   const p = rec.ring;
   const hp = Core.fraction(m.hp, m.max_hp);
   const pw = Core.fraction(m.power, m.max_power);
@@ -650,50 +695,48 @@ function drawRing(rec, m, now) {
   const sel = m.id === state.selected;
   const role = m.role_kind || "dps";
   const color = m.dead ? "#6f6857" : Core.unitClassColor(m.kind, m.class);
-  // The notch points where the unit faces as seen from the camera: project its ground direction on the camera
-  // right/up axes.
-  const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
-  const up = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1);
-  const sx = m.dirX * right.x + m.dirZ * right.z;
-  const sy = m.dirX * up.x + m.dirZ * up.z;
-  const notch = Math.atan2(-sy, sx);
+  // The notch points where the unit faces on the floor: the facing direction projected on the floor plane, measured
+  // from the north tangent. Canvas up is north, canvas right is east.
+  const north = new THREE.Vector3(1, 0, 0).projectOnPlane(p.normal);
+  if (north.lengthSq() < 1e-6) north.set(0, 0, 1); else north.normalize();
+  const east = new THREE.Vector3().crossVectors(north, p.normal).normalize();
+  const dir = new THREE.Vector3(m.dirX, 0, m.dirZ).projectOnPlane(p.normal);
+  const notch = dir.lengthSq() > 1e-6 ? Math.atan2(dir.dot(east), dir.dot(north)) : 0;
   if (p.hp >= 0 && Math.abs(p.hp - hp) < 0.01 && Math.abs(p.pw - pw) < 0.02 && Math.abs(p.cast - cast) < 0.01 &&
       p.role === role && p.sel === sel && p.dead === !!m.dead && Math.abs(p.notch - notch) < 0.04 && p.color === color) {
     return;
   }
   p.hp = hp; p.pw = pw; p.cast = cast; p.role = role; p.sel = sel; p.dead = !!m.dead; p.notch = notch; p.color = color;
-  const g = p.ctx, S = 192, c = S / 2, R = 80;
+  const g = p.ctx, S = 256, c = 128, R = 100;
   g.clearRect(0, 0, S, S);
-  // Naval track and its thin gold rims.
+  // A soft navy track and a thin gold rim, no dark outline.
   g.beginPath(); g.arc(c, c, R, 0, Math.PI * 2);
-  g.strokeStyle = NAVY; g.lineWidth = 16; g.stroke();
-  g.beginPath(); g.arc(c, c, R + 9, 0, Math.PI * 2);
-  g.strokeStyle = GOLD; g.lineWidth = 2; g.stroke();
-  g.beginPath(); g.arc(c, c, R - 9, 0, Math.PI * 2);
-  g.strokeStyle = "rgba(232,196,106,0.45)"; g.lineWidth = 1; g.stroke();
-  // Outer health arc, clockwise from the top; green at full, amber at half, red at low.
+  g.strokeStyle = "rgba(11,12,22,0.55)"; g.lineWidth = 13; g.stroke();
+  g.beginPath(); g.arc(c, c, R + 8, 0, Math.PI * 2);
+  g.strokeStyle = "rgba(232,196,106,0.85)"; g.lineWidth = 1.5; g.stroke();
+  // Health, clockwise from north; the soft shadow makes the arc glow on the floor.
   if (hp > 0.002) {
+    const hc = m.dead ? "#6f6857" : Core.hpColor(hp);
+    g.save(); g.shadowColor = hc; g.shadowBlur = 6;
     g.beginPath(); g.arc(c, c, R, -Math.PI / 2, -Math.PI / 2 + hp * Math.PI * 2);
-    g.strokeStyle = m.dead ? "#6f6857" : Core.hpColor(hp);
-    g.lineWidth = 10; g.stroke();
+    g.strokeStyle = hc; g.lineWidth = 10; g.stroke(); g.restore();
   }
-  // Inner resource arc, thin, same start.
+  // Resource, thin, same start.
   if (m.max_power > 0 && pw > 0.002) {
-    g.beginPath(); g.arc(c, c, R - 18, -Math.PI / 2, -Math.PI / 2 + pw * Math.PI * 2);
-    g.strokeStyle = Core.powerColor(m.power_type); g.lineWidth = 4; g.stroke();
+    const pc = Core.powerColor(m.power_type);
+    g.save(); g.shadowColor = pc; g.shadowBlur = 4;
+    g.beginPath(); g.arc(c, c, R - 13, -Math.PI / 2, -Math.PI / 2 + pw * Math.PI * 2);
+    g.strokeStyle = pc; g.lineWidth = 4; g.stroke(); g.restore();
   }
-  // Facing notch in the unit's class colour (enemy red, neutral dim), on the rim.
+  // Facing notch in the class colour (enemy red, neutral dim), on the rim, glow instead of a hard stroke.
   g.save(); g.translate(c, c); g.rotate(notch);
-  g.beginPath(); g.moveTo(R - 3, -10); g.lineTo(R + 17, 0); g.lineTo(R - 3, 10); g.closePath();
-  g.fillStyle = color; g.fill();
-  g.strokeStyle = NAVY; g.lineWidth = 2; g.stroke();
+  g.beginPath(); g.moveTo(R - 2, -8); g.lineTo(R + 13, 0); g.lineTo(R - 2, 8); g.closePath();
+  g.fillStyle = color; g.shadowColor = color; g.shadowBlur = 6; g.fill();
   g.restore();
-  // Role pip at 12 o'clock: a party slot has a role, a creature does not.
+  // Role pip at 12 o'clock: a gold glyph over the rim; a creature carries no role.
   if (m.kind === "agent" || m.kind === "party") {
-    g.save(); g.translate(c, c - R);
-    g.beginPath(); g.arc(0, 0, 16, 0, Math.PI * 2);
-    g.fillStyle = NAVY; g.fill();
-    g.strokeStyle = GOLD; g.lineWidth = 2; g.stroke();
+    g.save(); g.translate(c, c - R); g.scale(1.45, 1.45);
+    g.shadowColor = NAVY; g.shadowBlur = 5;
     roleGlyph(g, m.dead ? "dps" : role);
     g.restore();
   }
@@ -701,27 +744,119 @@ function drawRing(rec, m, now) {
   if (m.cast) {
     const a = -Math.PI / 2 + cast * Math.PI * 2;
     const x = c + Math.cos(a) * R, y = c + Math.sin(a) * R;
-    g.beginPath(); g.arc(x, y, 6, 0, Math.PI * 2);
-    g.fillStyle = GOLD_LIGHT; g.fill();
-    g.strokeStyle = GOLD_INK; g.lineWidth = 2; g.stroke();
+    g.save(); g.shadowColor = GOLD_LIGHT; g.shadowBlur = 7;
+    g.beginPath(); g.arc(x, y, 5, 0, Math.PI * 2);
+    g.fillStyle = GOLD_LIGHT; g.fill(); g.restore();
   }
-  // Selection: a gold-light outer rim.
+  // Selection: one thin gold-light circle just outside the rim.
   if (sel) {
-    g.beginPath(); g.arc(c, c, R + 12, 0, Math.PI * 2);
-    g.strokeStyle = GOLD_LIGHT; g.lineWidth = 3; g.stroke();
+    g.beginPath(); g.arc(c, c, R + 13, 0, Math.PI * 2);
+    g.strokeStyle = "rgba(255,243,204,0.9)"; g.lineWidth = 1.5; g.stroke();
   }
   p.tex.needsUpdate = true;
 }
 
-// drawAllRings refreshes the rings at 10 Hz: the cast marker and the camera-dependent facing notch move even when
-// no new frame has arrived (a live slot answers every 1.5 s).
+// A downward ray finds the floor under the unit; the first visible up-facing hit is the floor (a wall is skipped).
+const floorRay = new THREE.Raycaster();
+const viewRay = new THREE.Raycaster();
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
+const floorBasis = new THREE.Matrix4();
+const floorOrigin = new THREE.Vector3();
+const floorDir = new THREE.Vector3(0, -1, 0);
+
+function floorAt(x, y, z) {
+  floorOrigin.set(x, y + 0.9, z);
+  floorRay.set(floorOrigin, floorDir);
+  floorRay.far = 8;
+  const hits = floorRay.intersectObjects([terrainGroup, propGroup], true);
+  for (const h of hits) {
+    if (!h.object.visible) continue;
+    const n = h.face ? h.face.normal.clone().transformDirection(h.object.matrixWorld) : WORLD_UP.clone();
+    if (n.y < 0.25) continue;
+    return { point: h.point.clone(), normal: n.normalize() };
+  }
+  return { point: new THREE.Vector3(x, y + 0.02, z), normal: WORLD_UP.clone() };
+}
+
+// placeRing puts the decal in the floor plane at the unit's feet: the floor hit gives the point and normal, the model
+// footprint gives the radius. The ray is throttled: a unit that stands still costs four rays a second.
+function placeRing(rec, m, now) {
+  const p = rec.ring;
+  const ox = m.x + rec.vis.x, oz = m.z + rec.vis.z;
+  const moved = !rec.floorRef || Math.abs(ox - rec.floorRef.x) + Math.abs(oz - rec.floorRef.z) > 0.15;
+  if (now >= (rec.nextFloor || 0) && (moved || now >= (rec.lastFloor || 0) + 1000)) {
+    rec.nextFloor = now + 300;
+    rec.lastFloor = now;
+    rec.floorRef = { x: ox, z: oz };
+    p.floor = floorAt(ox, m.y, oz);
+    p.normal.copy(p.floor.normal);
+  }
+  const fl = p.floor;
+  if (!fl) return;
+  const north = new THREE.Vector3(1, 0, 0).projectOnPlane(fl.normal);
+  if (north.lengthSq() < 1e-6) north.set(0, 0, 1); else north.normalize();
+  const east = new THREE.Vector3().crossVectors(north, fl.normal).normalize();
+  floorBasis.makeBasis(east, north, fl.normal);
+  p.group.position.copy(fl.point).addScaledVector(fl.normal, 0.06);
+  p.group.quaternion.setFromRotationMatrix(floorBasis);
+  const s = p.radius * 2.55;
+  p.mesh.scale.set(s, s, 1);
+  p.ghost.scale.set(s, s, 1);
+  p.glow.scale.set(p.radius * 3.4, p.radius * 3.4, 1);
+  p.shadow.scale.set(p.radius * 2.2, p.radius * 2.2, 1);
+}
+
+// A unit is fully hidden when both its body centre and its head are behind geometry; a faded wall does not count.
+function blockedFromCamera(target) {
+  const origin = camera.position;
+  const dir = target.clone().sub(origin);
+  const dist = dir.length();
+  if (dist < 0.6) return false;
+  dir.divideScalar(dist);
+  viewRay.set(origin, dir);
+  viewRay.far = dist - 0.35;
+  const hits = viewRay.intersectObjects([terrainGroup, propGroup], true);
+  for (const h of hits) {
+    if (!h.object.visible || state.faded.has(h.object)) continue;
+    return true;
+  }
+  return false;
+}
+
+function hiddenFromCamera(rec, m) {
+  const hx = m.x + rec.vis.x, hz = m.z + rec.vis.z;
+  const top = Math.max(rec.top, rec.height || 0);
+  const centre = new THREE.Vector3(hx, m.y + Math.min(1.4, Math.max(0.6, top * 0.5)), hz);
+  const head = new THREE.Vector3(hx, m.y + top * 0.9, hz);
+  return blockedFromCamera(centre) && blockedFromCamera(head);
+}
+
+// updateRings refreshes the decals: the style draw at 10 Hz (the cast marker moves even without a new frame), the
+// floor ray at 4 Hz, the hidden test at 4 Hz. A hidden unit shows only the faint depth-test-off ring.
 let nextRingDraw = 0;
-function drawAllRings(now) {
-  if (now < nextRingDraw) return;
-  nextRingDraw = now + 100;
+function updateRings(now) {
+  const draw = now >= nextRingDraw;
+  if (draw) nextRingDraw = now + 100;
   for (const [id, rec] of markers) {
     const m = state.unitsById.get(id);
-    if (m) drawRing(rec, m, now);
+    if (!m) continue;
+    placeRing(rec, m, now);
+    if (draw) drawRingDecal(rec, m, now);
+    if (now >= (rec.occAt || 0)) {
+      rec.occAt = now + 300;
+      rec.hidden = hiddenFromCamera(rec, m);
+    }
+    const hidden = !!rec.hidden;
+    rec.ring.ghost.visible = hidden;
+    rec.ring.glow.visible = !hidden;
+    if (hidden) {
+      rec.icon.visible = false;
+      rec.vitals.sprite.visible = false;
+      rec.label.visible = false;
+    } else {
+      rec.icon.visible = !!m.cast;
+      rec.label.visible = m.id === state.selected;
+    }
   }
 }
 
@@ -830,12 +965,11 @@ function drawVitals(rec, m) {
 function makeMarker(m) {
   const group = new THREE.Group();
   group.userData.uid = m.id;
-  const shadow = new THREE.Mesh(shadowGeo, new THREE.MeshBasicMaterial({ map: shadowMap(), transparent: true, opacity: 0.55, depthTest: false, depthWrite: false }));
-  shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.02;
-  shadow.renderOrder = 1;
-  // The ring is a sprite, so it faces the camera and its health arc starts at screen 12 o'clock.
-  const ring = makeRingPanel();
+  // The ring is a ground decal in the marker group, not a child of the unit: it lies in the floor plane, which the
+  // model does not share. The floor ray, the normal and the hidden test live on the ring record.
+  const ring = makeRingDecal();
+  ring.radius = Core.ringRadius(1.1);
+  markerGroup.add(ring.group);
   // A token's body: the mini replaces it when one loads; every other unit still reads as a figure, not a bare ring.
   const body = new THREE.Mesh(bodyGeo, new THREE.MeshStandardMaterial({ color: Core.mixHex(m.token, "#6b7280", 0.45), roughness: 0.85, metalness: 0 }));
   body.position.y = 1.155;
@@ -845,21 +979,23 @@ function makeMarker(m) {
   label.scale.set(4.2, 0.63, 1);
   label.position.y = TOKEN.top + 1.55;
   label.renderOrder = 5;
-  label.visible = false; // names only for the selected and the hovered unit
+  label.visible = false; // names only for the selected unit
   const vitals = makeVitals();
   vitals.sprite.position.y = TOKEN.top + 0.3;
   vitals.sprite.visible = false; // the separate plate is for the selected unit only
-  const icon = new THREE.Sprite(new THREE.SpriteMaterial({ map: fallbackIconFrame(), depthTest: false, transparent: true }));
+  // The cast icon floats next to the head in world space and is depth-tested, so a wall hides it with the unit.
+  const icon = new THREE.Sprite(new THREE.SpriteMaterial({ map: fallbackIconFrame(), transparent: true }));
   icon.scale.set(0.8, 0.8, 1);
   icon.position.set(0.9, TOKEN.top + 0.55, 0);
   icon.renderOrder = 6;
   icon.visible = false;
-  group.add(shadow, ring.sprite, body, vitals.sprite, icon, label);
+  group.add(body, vitals.sprite, icon, label);
   markerGroup.add(group);
   const rec = {
-    group, shadow, ring, body, vitals, icon, label,
+    group, ring, body, vitals, icon, label,
     bodyBase: Core.mixHex(m.token, "#6b7280", 0.45),
-    name: m.name, kind: m.kind, class: m.class, id: m.id, iconId: 0, top: TOKEN.top,
+    name: m.name, kind: m.kind, class: m.class, id: m.id, iconId: 0, top: TOKEN.top, height: TOKEN.top,
+    vis: { x: 0, z: 0, top: TOKEN.top },
     mini: null, mixer: null, actions: {}, clip: "", deadDone: false, prev: null, prevAt: 0,
   };
   markers.set(m.id, rec);
@@ -918,11 +1054,42 @@ function applyMini(rec, g) {
   rec.group.add(obj);
   obj.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
   rec.body.visible = false;
-  // The drop shadow follows the model's footprint; the ring is a screen-sized HUD and does not scale with it.
-  const k = Math.max(0.55, Math.min(1.8, (Math.max(size.x, size.z) * 0.35) / TOKEN.radius));
-  rec.shadow.scale.setScalar(k);
+  // The ground ring and the contact shadow follow the model footprint: slightly wider than the body.
+  rec.ring.radius = Core.ringRadius(Math.min(size.x, size.z));
   rec.top = top;
+  rec.height = top;
   playClip(rec, "Stand");
+}
+
+// measureMini reads the posed skinned bounds. The exported animation can move the visible body away from the group
+// origin, so the ring, the overheads and the hidden test follow the body the viewer actually sees, not the bind pose.
+function measureMini(rec) {
+  if (!rec.mini) return;
+  rec.group.updateWorldMatrix(true, true);
+  const box = new THREE.Box3();
+  let any = false;
+  rec.mini.traverse((o) => {
+    if (!o.isMesh || !o.visible) return;
+    if (o.isSkinnedMesh) {
+      o.computeBoundingBox();
+      if (!o.boundingBox) return;
+      box.union(o.boundingBox.clone().applyMatrix4(o.matrixWorld));
+    } else {
+      box.expandByObject(o);
+    }
+    any = true;
+  });
+  if (!any || box.isEmpty()) return;
+  const gp = rec.group.position;
+  rec.vis = {
+    x: (box.min.x + box.max.x) / 2 - gp.x,
+    z: (box.min.z + box.max.z) / 2 - gp.z,
+    top: Math.max(1.5, box.max.y - gp.y),
+  };
+  rec.top = rec.vis.top;
+  const width = Math.max(0.3, Math.min(box.max.x - box.min.x, box.max.z - box.min.z));
+  const want = Core.ringRadius(width);
+  rec.ring.radius += (want - rec.ring.radius) * 0.2;
 }
 
 // playClip switches a mini's animation: the exporter's names first, then a case-insensitive prefix (a clip called
@@ -963,7 +1130,6 @@ function updateMarkers(units) {
     }
     rec.group.position.set(m.x, m.y, m.z);
     rec.body.material.color.set(m.dead ? "#6f6857" : rec.bodyBase);
-    drawRing(rec, m, now);
     drawVitals(rec, m);
     const cast = m.cast;
     rec.icon.visible = !!cast;
@@ -997,49 +1163,48 @@ function updateMarkers(units) {
   return agent;
 }
 
-// updateLabels shows a name only for the chosen unit and the unit under the pointer; the per-unit plate is the
-// selected unit's alone.
+// updateLabels shows a name only for the chosen unit; the per-unit plate is the selected unit's alone.
 function updateLabels() {
   for (const [id, rec] of markers) {
-    rec.label.visible = id === state.selected || id === state.hover;
+    rec.label.visible = id === state.selected;
   }
 }
 
-// sizeOverheads keeps the ring, icon, selected plate and name readable at any zoom. The ring is a screen-sized
-// radial HUD (56-92 px), the cast icon a gold-framed square to the right of the head (24-40 px), and the selected
-// unit's plate and name are clamped in pixels too.
+// sizeOverheads keeps the cast icon, the selected plate and the name readable at any zoom. The ground ring is
+// world-sized now, but the cast icon is a gold-framed square beside the unit's right shoulder (24-40 px) that
+// follows the unit's facing, and the selected unit's plate and name are clamped in pixels too.
 function sizeOverheads() {
   const h = canvas.clientHeight || 700;
   const perYard = h / (2 * Math.tan((camera.fov * Math.PI) / 360));
-  const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
   for (const rec of markers.values()) {
     const d = Math.max(1, camera.position.distanceTo(rec.group.position));
     const ppy = perYard / d;
-    const ringPx = Math.max(RING_PX[0], Math.min(RING_PX[1], 2.2 * ppy));
-    const ringW = ringPx / ppy;
-    rec.ring.sprite.scale.set(ringW, ringW, 1);
-    rec.ring.sprite.position.y = 0.18;
     const iconPx = Math.max(ICON_PX[0], Math.min(ICON_PX[1], 0.8 * ppy));
     const iconW = iconPx / ppy;
     rec.icon.scale.set(iconW, iconW, 1);
-    const side = ringW * 0.42 + iconW * 0.55;
-    rec.icon.position.set(right.x * side, rec.top * 0.72 + 0.2, right.z * side);
+    // The unit's right side in world space: forward is (dirX, dirZ), so right is (-dirZ, dirX).
+    const m = state.unitsById.get(rec.id);
+    const dx = m ? m.dirX : 1, dz = m ? m.dirZ : 0;
+    const side = rec.ring.radius * 0.55 + iconW * 0.55;
+    const hx = rec.vis.x, hz = rec.vis.z;
+    const uiTop = Math.max(rec.top, rec.height || 0);
+    rec.icon.position.set(hx - dz * side, uiTop + 0.15, hz + dx * side);
     const sel = rec.id === state.selected;
     rec.vitals.sprite.visible = sel;
-    let barY = rec.top + 0.3, barH = 0;
+    let barY = uiTop + 0.3, barH = 0;
     if (sel) {
       const barPx = Math.max(BAR_PX[0], Math.min(BAR_PX[1], 1.25 * ppy));
       const barW = barPx / ppy;
       barH = barW * 0.31 / 1.25;
       rec.vitals.sprite.scale.set(barW, barH, 1);
-      rec.vitals.sprite.position.y = barY;
+      rec.vitals.sprite.position.set(hx, barY, hz);
     }
     const namePx = Math.max(NAME_PX[0], Math.min(NAME_PX[1], 4.2 * ppy));
     const nameW = namePx / ppy;
     const nameH = nameW * 0.63 / 4.2;
     rec.label.scale.set(nameW, nameH, 1);
-    const baseY = sel ? barY + barH / 2 : rec.top + 0.6;
-    rec.label.position.y = baseY + 0.12 + nameH / 2;
+    const baseY = sel ? barY + barH / 2 : uiTop + 0.6;
+    rec.label.position.set(hx, baseY + 0.12 + nameH / 2, hz);
   }
 }
 
@@ -1072,9 +1237,15 @@ function removeMarker(id) {
   const rec = markers.get(id);
   if (!rec) return;
   markerGroup.remove(rec.group);
-  rec.shadow.material.dispose();
-  rec.ring.sprite.material.map.dispose();
-  rec.ring.sprite.material.dispose();
+  markerGroup.remove(rec.ring.group);
+  rec.ring.mesh.material.map.dispose();
+  rec.ring.mesh.material.dispose();
+  rec.ring.ghost.material.dispose();
+  rec.ring.glow.material.dispose();
+  rec.ring.shadow.material.dispose();
+  rec.ring.geom.dispose();
+  rec.ring.glow.geometry.dispose();
+  rec.ring.shadow.geometry.dispose();
   rec.body.material.dispose();
   rec.vitals.sprite.material.map.dispose();
   rec.vitals.sprite.material.dispose();
@@ -1088,9 +1259,12 @@ function drawTargetLine(units, selected) {
   const target = selected && units.find((u) => u.id === selected.target);
   if (!selected || !target) { targetLine.visible = false; return; }
   targetLine.material.color.set(selected.kind === "hostile" ? "#e5534b" : GOLD);
+  const sm = markers.get(selected.id), tm = markers.get(target.id);
+  const sx = selected.x + (sm ? sm.vis.x : 0), sz = selected.z + (sm ? sm.vis.z : 0);
+  const tx = target.x + (tm ? tm.vis.x : 0), tz = target.z + (tm ? tm.vis.z : 0);
   const p = targetLine.geometry.attributes.position;
-  p.setXYZ(0, selected.x, selected.y + 0.5, selected.z);
-  p.setXYZ(1, target.x, target.y + 0.5, target.z);
+  p.setXYZ(0, sx, selected.y + 0.5, sz);
+  p.setXYZ(1, tx, target.y + 0.5, tz);
   p.needsUpdate = true;
   targetLine.geometry.computeBoundingSphere();
   targetLine.computeLineDistances();
@@ -1160,14 +1334,15 @@ function setCameraMode(mode) {
 function groupFocus() {
   const members = [...state.unitsById.values()].filter((u) => u.kind === "agent" || u.kind === "party");
   if (!members.length) return null;
+  const off = (u) => markers.get(u.id) || { vis: { x: 0, z: 0 } };
   let sx = 0, sy = 0, sz = 0;
-  for (const u of members) { sx += u.x; sy += u.y; sz += u.z; }
+  for (const u of members) { sx += u.x + off(u).vis.x; sy += u.y; sz += u.z + off(u).vis.z; }
   let n = members.length;
   const mx = sx / n, mz = sz / n;
   for (const u of state.unitsById.values()) {
     if (u.kind !== "hostile") continue;
     if (Math.hypot(u.x - mx, u.z - mz) > 30) continue;
-    sx += u.x; sy += u.y; sz += u.z; n++;
+    sx += u.x + off(u).vis.x; sy += u.y; sz += u.z + off(u).vis.z; n++;
   }
   return new THREE.Vector3(sx / n, sy / n + 1.5, sz / n);
 }
@@ -1197,7 +1372,9 @@ function updateCamera(dt) {
   }
   const unit = selectedModel();
   if (unit && $("follow").checked) {
-    state.focus.lerp(new THREE.Vector3(unit.x, unit.y + 1.6, unit.z), Math.min(1, dt * 10));
+    const rec = markers.get(unit.id);
+    const ox = rec ? rec.vis.x : 0, oz = rec ? rec.vis.z : 0;
+    state.focus.lerp(new THREE.Vector3(unit.x + ox, unit.y + 1.6, unit.z + oz), Math.min(1, dt * 10));
     state.focusSet = true;
   }
   cam.target.lerp(state.focus, Math.min(1, dt * 12));
@@ -1278,7 +1455,9 @@ function unitAt(e) {
   let best = null, bestD = 44;
   camera.updateMatrixWorld();
   for (const u of state.unitsById.values()) {
-    v.set(u.x, u.y + 1.6, u.z).project(camera);
+    const rec = markers.get(u.id);
+    const ox = rec ? rec.vis.x : 0, oz = rec ? rec.vis.z : 0, top = rec ? Math.max(rec.top, rec.height || 0) : 1.6;
+    v.set(u.x + ox, u.y + top * 0.55, u.z + oz).project(camera);
     if (v.z < -1 || v.z > 1) continue;
     const sx = (v.x * 0.5 + 0.5) * rect.width, sy = (-v.y * 0.5 + 0.5) * rect.height;
     const d = Math.hypot(sx - x, sy - y);
@@ -1291,24 +1470,6 @@ function pickUnit(e) {
   const id = unitAt(e);
   if (id) selectUnit(id);
 }
-
-// hoverUnit names the unit under the pointer, throttled: a 12 Hz pick is plenty and keeps the label logic off the
-// mouse-move path.
-let hoverAt = 0;
-function hoverUnit(e) {
-  const now = performance.now();
-  if (now < hoverAt) return;
-  hoverAt = now + 80;
-  const id = unitAt(e) || "";
-  if (id !== state.hover) {
-    state.hover = id;
-    updateLabels();
-  }
-}
-canvas.addEventListener("pointerleave", () => {
-  state.hover = "";
-  updateLabels();
-});
 
 // ---------------------------------------------------------------- live and replay
 
@@ -1563,7 +1724,15 @@ function tick() {
     $("clock").textContent = state.timeline.t.toFixed(1) + " / " + state.timeline.duration.toFixed(1) + " s";
   }
   updateCamera(dt);
-  for (const rec of markers.values()) if (rec.mixer) rec.mixer.update(dt);
+  for (const rec of markers.values()) {
+    if (!rec.mixer) continue;
+    rec.mixer.update(dt);
+    const now = performance.now();
+    if (now >= (rec.measureAt || 0) && camera.position.distanceToSquared(rec.group.position) < 14400) {
+      rec.measureAt = now + 500;
+      measureMini(rec);
+    }
+  }
   // The tiles follow the selected unit (or the free camera): a reload only when the 49-tile set changed.
   if (performance.now() > nextScene) {
     nextScene = performance.now() + 1000;
@@ -1576,7 +1745,7 @@ function tick() {
   }
   placeCamera(dt);
   sizeOverheads();
-  drawAllRings(performance.now());
+  updateRings(performance.now());
   fadeOccluders(performance.now());
   renderer.render(scene, camera);
 }
@@ -1584,3 +1753,4 @@ tick();
 
 // Live answers come from the dashboard's poll cache; the first one also names the map and the focus.
 setInterval(() => { if (state.mode === "live") loadAgents(); }, 15000);
+
