@@ -302,9 +302,23 @@ func (v *vendorWorld) open(t *testing.T, a *actState) error {
 // vendorDecodeBuy reads the Muid, item id and quantity of one CMSG_BUY_ITEM.
 func vendorDecodeBuy(t *testing.T, payload []byte) (muid uint32, itemID int32, quantity int32) {
 	t.Helper()
+	muid, itemID, quantity, _, _ = vendorDecodeBuyAll(t, payload)
+	return muid, itemID, quantity
+}
+
+// vendorDecodeBuyDest reads the destination of one CMSG_BUY_ITEM: the container GUID and the slot inside it.
+func vendorDecodeBuyDest(t *testing.T, payload []byte) (container wire.GUID, slot uint32) {
+	t.Helper()
+	_, _, _, container, slot = vendorDecodeBuyAll(t, payload)
+	return container, slot
+}
+
+// vendorDecodeBuyAll reads every field of one CMSG_BUY_ITEM (ItemPackets.cpp:29-38).
+func vendorDecodeBuyAll(t *testing.T, payload []byte) (muid uint32, itemID int32, quantity int32, container wire.GUID, slot uint32) {
+	t.Helper()
 	r := wire.NewReader(payload)
 	_ = wire.ReadPackedGUID(r) // vendor
-	_ = wire.ReadPackedGUID(r) // container
+	container = wire.ReadPackedGUID(r)
 	itemID = r.ReadI32()
 	if mods := r.ReadBits(7); mods != 0 {
 		t.Fatalf("the purchased item names %d modification(s)", mods)
@@ -316,7 +330,8 @@ func vendorDecodeBuy(t *testing.T, payload []byte) (muid uint32, itemID int32, q
 	r.FlushBits()
 	quantity = r.ReadI32()
 	muid = r.ReadU32()
-	return muid, itemID, quantity
+	slot = r.ReadU32()
+	return muid, itemID, quantity, container, slot
 }
 
 // vendorOpenResult writes SMSG_NPC_INTERACTION_OPEN_RESULT (NPCPackets.cpp:99-107).

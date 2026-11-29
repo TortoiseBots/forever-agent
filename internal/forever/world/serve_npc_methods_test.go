@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/pjerra/forever-agent/internal/events"
+	"github.com/pjerra/forever-agent/internal/forever/items"
 	"github.com/pjerra/forever-agent/internal/forever/npc"
 	"github.com/pjerra/forever-agent/internal/forever/objects"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
@@ -108,6 +109,10 @@ func TestServeBuyThroughMethods(t *testing.T) {
 	if v.clientSends(wire.CMSGBuyItem) != 1 {
 		t.Fatal("no purchase went out")
 	}
+	container, dest := vendorDecodeBuyDest(t, v.buy)
+	if container != itemSelf || dest != uint32(items.NullSlot) {
+		t.Fatalf("the default purchase named container %s slot %d, want the character itself and NullSlot", container, dest)
+	}
 
 	// A second buy reuses the cached list: no new ask.
 	asks := v.listSends
@@ -139,29 +144,72 @@ func TestServeBuyByMuid(t *testing.T) {
 	}
 }
 
+// TestServeBuyIntoABagSlot: bag= and slot= name the destination, so a purchase fits when the backpack is full. The
+// container is the bag item's own GUID and the slot is the index inside it (HandleBuyItemOpcode, ItemHandler.cpp:589-593).
+func TestServeBuyIntoABagSlot(t *testing.T) {
+	v := newVendorWorld(t, npc.NPCFlagVendor)
+	bag, slot := int(items.FirstBagSlot), 3
+	p := vendorParams()
+	p.ItemEntry = testI32(117)
+	p.Bag, p.Slot = &bag, &slot
+	res, err := v.s.serveBuy(context.Background(), p)
+	if err != nil || !res.OK {
+		t.Fatalf("buy into a bag: %+v %v\n%s", res, err, joinLines(v.lines))
+	}
+	container, dest := vendorDecodeBuyDest(t, v.buy)
+	if container != itemBag || dest != uint32(slot) {
+		t.Fatalf("the purchase named container %s slot %d, want the bag in slot %d and slot %d", container, dest, bag, slot)
+	}
+
+	// A backpack slot names the character itself, as the default does. A fresh world, because the fake answers
+	// every purchase with the same item GUID and a second one in the same world is no new row.
+	v = newVendorWorld(t, npc.NPCFlagVendor)
+	backpack, backSlot := int(items.BackpackContainer), int(items.LastBackpackSlot)
+	p = vendorParams()
+	p.ItemEntry = testI32(117)
+	p.Bag, p.Slot = &backpack, &backSlot
+	if res, err = v.s.serveBuy(context.Background(), p); err != nil || !res.OK {
+		t.Fatalf("buy into the backpack: %+v %v\n%s", res, err, joinLines(v.lines))
+	}
+	container, dest = vendorDecodeBuyDest(t, v.buy)
+	if container != itemSelf || dest != uint32(backSlot) {
+		t.Fatalf("the backpack purchase named container %s slot %d", container, dest)
+	}
+}
+
 func TestServeBuyRefusesBadParamsBeforeAnySend(t *testing.T) {
 	v := newVendorWorld(t, npc.NPCFlagVendor)
-	one := new(int)
-	*one = 0
+	zero, bag, emptyBag, backpackSlot := 0, int(items.FirstBagSlot), int(items.FirstBagSlot)+1, 34
+	bagSlot99, wornBag := 99, 15
 	cases := map[string]serveNPCParams{
-		"bag":        {GUID: GUID(vendorNPCGUID), ItemEntry: testI32(117), Bag: one},
-		"slot":       {GUID: GUID(vendorNPCGUID), ItemEntry: testI32(117), Slot: one},
-		"neither":    {GUID: GUID(vendorNPCGUID)},
-		"both":       {GUID: GUID(vendorNPCGUID), ItemEntry: testI32(117), MUID: new(uint32)},
-		"count 256":  {GUID: GUID(vendorNPCGUID), ItemEntry: testI32(117), Count: 256},
-		"count -1":   {GUID: GUID(vendorNPCGUID), ItemEntry: testI32(117), Count: -1},
-		"no guid":    {ItemEntry: testI32(117)},
-		"bad entry":  {GUID: GUID(vendorNPCGUID), ItemEntry: testI32(-4)},
-		"bad wait":   {GUID: GUID(vendorNPCGUID), ItemEntry: testI32(117), WaitMS: 99999},
-		"unknown id": {GUID: GUID(wire.GUID{Low: 9}), ItemEntry: testI32(117)},
+		"bag":           {GUID: GUID(vendorNPCGUID), ItemEntry: testI32(117), Bag: &bag},
+		"slot":          {GUID: GUID(vendorNPCGUID), ItemEntry: testI32(117), Slot: &zero},
+		"neither":       {GUID: GUID(vendorNPCGUID)},
+		"both":          {GUID: GUID(vendorNPCGUID), ItemEntry: testI32(117), MUID: new(uint32)},
+		"count 256":     {GUID: GUID(vendorNPCGUID), ItemEntry: testI32(117), Count: 256},
+		"count -1":      {GUID: GUID(vendorNPCGUID), ItemEntry: testI32(117), Count: -1},
+		"no guid":       {ItemEntry: testI32(117)},
+		"bad entry":     {GUID: GUID(vendorNPCGUID), ItemEntry: testI32(-4)},
+		"bad wait":      {GUID: GUID(vendorNPCGUID), ItemEntry: testI32(117), WaitMS: 99999},
+		"unknown id":    {GUID: GUID(wire.GUID{Low: 9}), ItemEntry: testI32(117)},
+		"no such bag":   {GUID: GUID(vendorNPCGUID), ItemEntry: testI32(117), Bag: &emptyBag, Slot: &zero},
+		"bag slot 99":   {GUID: GUID(vendorNPCGUID), ItemEntry: testI32(117), Bag: &bag, Slot: &bagSlot99},
+		"backpack 34":   {GUID: GUID(vendorNPCGUID), ItemEntry: testI32(117), Slot: &backpackSlot},
+		"worn bag slot": {GUID: GUID(vendorNPCGUID), ItemEntry: testI32(117), Bag: &wornBag, Slot: &zero},
 	}
 	for name, p := range cases {
 		if _, err := v.s.serveBuy(context.Background(), p); err == nil {
 			t.Fatalf("%s: the buy passed", name)
 		}
 	}
-	if _, err := v.s.serveBuy(context.Background(), cases["bag"]); err == nil || !strings.Contains(err.Error(), "backpack") {
+	if _, err := v.s.serveBuy(context.Background(), cases["bag"]); err == nil || !strings.Contains(err.Error(), "needs slot") {
 		t.Fatalf("the bag refusal is %v", err)
+	}
+	if _, err := v.s.serveBuy(context.Background(), cases["no such bag"]); err == nil || !strings.Contains(err.Error(), "no bag in slot") {
+		t.Fatalf("the empty-bag refusal is %v", err)
+	}
+	if _, err := v.s.serveBuy(context.Background(), cases["backpack 34"]); err == nil || !strings.Contains(err.Error(), "backpack slot") {
+		t.Fatalf("the backpack-slot refusal is %v", err)
 	}
 	if len(v.sent) != 0 {
 		t.Fatalf("refused buys sent %d packets", len(v.sent))

@@ -3,12 +3,14 @@ package world
 // The vendor of round R3 as act steps: vendor (open the list), buy, sell, sell-junk, buyback and repair. The flow
 // is the core's own: Classic opens a vendor only through a gossip option (Player.cpp:15160-15181); a vendor without
 // the gossip flag answers CMSG_LIST_INVENTORY with the open result first and only its second send with the list
-// (ItemHandler.cpp:619-645). A purchase names the row's MuID (its slot +1) and the character's own GUID as the
-// container, which means the backpack (F3); a sale that worked is silent and shows as its item moving into a buyback
-// slot (F11), so every verb waits for the server's own evidence instead of assuming success.
+// (ItemHandler.cpp:619-645). A purchase names the row's MuID (its slot +1); a sale that worked is silent and shows as
+// its item moving into a buyback slot (F11), so every verb waits for the server's own evidence instead of assuming
+// success. A purchase's container is the character's own GUID for the backpack (bag 255) or a carried bag's item GUID
+// (bag 30-33), and its slot is the index inside it or NULL_SLOT for the server's choice (ItemHandler.cpp:589-593).
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -266,8 +268,72 @@ func heldCount(inv items.Inventory, entry int32) uint64 {
 	return n
 }
 
+// maxBagSlot is MAX_BAG_SIZE (Bag.h:22): BuyItemFromVendorSlot silently refuses a bag slot above it
+// (Player.cpp:25064-25066), so the client refuses it first instead of waiting for an answer that never comes.
+const maxBagSlot = 98
+
+// buyDestination turns a purchase's bag= and slot= into the container GUID and the destination slot inside it. bag 255
+// (and no bag) is the backpack with slots 35-62; bag 30-33 is a carried bag, whose item GUID is the container, with a
+// slot up to maxBagSlot. No bag or slot at all keeps the default: the character's own GUID and NullSlot, which lets
+// the server choose the free slot (ItemHandler.cpp:589-593, Player.cpp:25072-25074).
+func buyDestination(inv items.Inventory, self wire.GUID, bag, slot *int) (wire.GUID, uint32, error) {
+	if bag == nil && slot == nil {
+		return self, uint32(items.NullSlot), nil
+	}
+	if slot == nil {
+		return wire.GUID{}, 0, errors.New("bag= needs slot=")
+	}
+	b := int(items.BackpackContainer)
+	if bag != nil {
+		b = *bag
+	}
+	if b == int(items.BackpackContainer) {
+		if *slot < int(items.FirstBackpackSlot) || *slot > int(items.LastBackpackSlot) {
+			return wire.GUID{}, 0, fmt.Errorf("backpack slot %d is not %d-%d", *slot, items.FirstBackpackSlot, items.LastBackpackSlot)
+		}
+		return self, uint32(*slot), nil
+	}
+	if b < int(items.FirstBagSlot) || b >= int(items.FirstBagSlot+items.BagSlots) {
+		return wire.GUID{}, 0, fmt.Errorf("bag %d is neither 255 nor a bag slot 30-33", b)
+	}
+	if *slot < 0 || *slot > maxBagSlot {
+		return wire.GUID{}, 0, fmt.Errorf("slot %d is not 0-%d", *slot, maxBagSlot)
+	}
+	container := inv.Bags[b-int(items.FirstBagSlot)]
+	if container.IsZero() {
+		return wire.GUID{}, 0, fmt.Errorf("no bag in slot %d", b)
+	}
+	return container, uint32(*slot), nil
+}
+
+// buyStepDestination reads a buy step's bag= and slot= arguments.
+func buyStepDestination(step ActStep) (bag, slot *int, err error) {
+	parse := func(key string) (*int, error) {
+		raw, ok := step.Args[key]
+		if !ok {
+			return nil, nil
+		}
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			return nil, fmt.Errorf("%s=%q is not a number", key, raw)
+		}
+		return &n, nil
+	}
+	if bag, err = parse("bag"); err != nil {
+		return nil, nil, err
+	}
+	if slot, err = parse("slot"); err != nil {
+		return nil, nil, err
+	}
+	if bag != nil && slot == nil {
+		return nil, nil, errors.New("bag= needs slot=")
+	}
+	return bag, slot, nil
+}
+
 // actBuy buys from the open vendor: entry= or muid= names the row, n= the quantity of items (default 1; the price
-// is for the row's stack size, ceil(price*n/stack), Player.cpp:25229). The step waits for the purchase's own answer:
+// is for the row's stack size, ceil(price*n/stack), Player.cpp:25229), and bag=/slot= name the destination (default:
+// the backpack, the server choosing the slot). The step waits for the purchase's own answer:
 // a refusal (SMSG_BUY_FAILED or, for a full bag and the like, SMSG_INVENTORY_CHANGE_FAILURE) fails it with the
 // server's reason, and a success counts only when the inventory then holds more of the item.
 func (s *session) actBuy(ctx context.Context, a *actState, step ActStep) error {
@@ -308,15 +374,23 @@ func (s *session) actBuy(ctx context.Context, a *actState, step ActStep) error {
 	if self.IsZero() {
 		return s.actFail(a, step, fmt.Errorf("buy: the character's own GUID is not known yet"))
 	}
+	bag, slot, err := buyStepDestination(step)
+	if err != nil {
+		return s.actFail(a, step, err)
+	}
 	before := s.inventoryNow()
+	container, destSlot, err := buyDestination(before, self, bag, slot)
+	if err != nil {
+		return s.actFail(a, step, fmt.Errorf("buy: %w", err))
+	}
 	s.vendor.bought, s.vendor.buyFail, s.vendor.sold, s.invFail = nil, nil, nil, nil
 	payload := items.BuildBuyItem(items.BuyRequest{
 		Vendor:    unit.GUID,
-		Container: self, // the player's own GUID means the backpack (ItemHandler.cpp:589-593)
+		Container: container,
 		ItemID:    row.Item.ItemID,
 		Quantity:  int32(quantity),
 		Muid:      row.MuID,
-		Slot:      uint32(items.NullSlot),
+		Slot:      destSlot,
 		ItemType:  items.ItemVendorTypeItem,
 	})
 	if err := s.transport().Send(wire.CMSGBuyItem, payload); err != nil {

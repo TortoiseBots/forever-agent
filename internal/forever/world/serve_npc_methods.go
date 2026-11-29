@@ -163,13 +163,10 @@ func (s *session) serveVendorList(parent context.Context, p serveNPCParams) (Ser
 	return res, nil
 }
 
-// serveBuy buys from the vendor: the purchase goes to the backpack (bag and slot are refused), the list is read
-// first when this NPC's is not cached, and the answer is the server's own (a refusal is ok false with
-// vendor_buy_failed, never an RPC error).
+// serveBuy buys from the vendor: the item goes to the backpack by default, or into the bag slot bag= and slot= name,
+// the list is read first when this NPC's is not cached, and the answer is the server's own (a refusal is ok false
+// with vendor_buy_failed, never an RPC error).
 func (s *session) serveBuy(parent context.Context, p serveNPCParams) (ServeNPCResult, error) {
-	if p.Bag != nil || p.Slot != nil {
-		return ServeNPCResult{}, errors.New("buy places the item in the backpack on this server (bag and slot are not accepted)")
-	}
 	if (p.ItemEntry == nil) == (p.MUID == nil) {
 		return ServeNPCResult{}, errors.New("buy needs exactly one of item_entry or muid")
 	}
@@ -205,6 +202,20 @@ func (s *session) serveBuy(parent context.Context, p serveNPCParams) (ServeNPCRe
 	before := s.inventoryNow()
 	if !before.Known {
 		return ServeNPCResult{}, errors.New("buy: the character's own create has not arrived yet")
+	}
+	// The destination is resolved before the list is read: a bag this character does not carry is refused while no
+	// packet has gone out.
+	_, destSlot, err := buyDestination(before, s.selfGUID(), p.Bag, p.Slot)
+	if err != nil {
+		return ServeNPCResult{}, fmt.Errorf("buy: %w", err)
+	}
+	if p.Bag != nil || p.Slot != nil {
+		bag := int(items.BackpackContainer)
+		if p.Bag != nil {
+			bag = *p.Bag
+		}
+		args["bag"] = strconv.Itoa(bag)
+		args["slot"] = strconv.Itoa(int(destSlot))
 	}
 	a := s.methodState()
 	step := ActStep{Verb: "buy", Args: args}
