@@ -186,11 +186,14 @@ func newRunID() string {
 	return fmt.Sprintf("%d-%d", time.Now().UnixNano(), runSeq.Add(1))
 }
 
-// GrantPathFor is the item grant file of a player's trials on one server:
-// <state dir>/items-grants-<server>-<player>.json, beside the arena locks.
+// GrantPathFor is the item grant journal of one bench character on one
+// server: <state dir>/items-grants-<server>-<character>.json, beside the
+// arena locks. The key is the CHARACTER the items are on, not the slot player
+// running the trial: a pool bot is shared by every slot player of the server,
+// so its records must be visible to any of their next run starts (items.go).
 // The server is in the name: the same character name on two servers must not
 // share grants.
-func GrantPathFor(server, player string) string {
+func GrantPathFor(server, character string) string {
 	safe := func(in string) string {
 		return strings.Map(func(r rune) rune {
 			if r == '/' || r == '\\' || r == 0 || r == ':' {
@@ -199,7 +202,7 @@ func GrantPathFor(server, player string) string {
 			return r
 		}, in)
 	}
-	return filepath.Join(ArenaStateDir(), "items-grants-"+safe(server)+"-"+safe(player)+".json")
+	return filepath.Join(ArenaStateDir(), "items-grants-"+safe(server)+"-"+safe(character)+".json")
 }
 
 // load reads the grant file. A missing file is no grants; an unreadable file,
@@ -663,12 +666,65 @@ func (g *grantFile) forCharacter(server, character string) ([]ItemGrant, error) 
 	return out, nil
 }
 
-func (p *Provisioner) grants() *grantFile {
+func (p *Provisioner) initFiles() {
 	p.markOnce.Do(func() {
 		p.grantLog = &grantFile{path: p.GrantPath}
 		p.sessionLog = &sessionFile{path: p.SessionPath}
 	})
+}
+
+// grants is this run's single journal: GrantPath, or memory when it is empty.
+// Only a provisioner outside GrantPerCharacter mode reads it.
+func (p *Provisioner) grants() *grantFile {
+	p.initFiles()
 	return p.grantLog
+}
+
+// grantsFor is the item-grant journal of one character. The bench's run is
+// keyed by the character the items are on, never by the slot player: a pool
+// bot is shared by every slot player of the server, so a crashed run's
+// kit/pending records on it must be visible to the next player's run start
+// instead of being adopted as that run's baseline (items.go, rule 3). A
+// provisioner with GrantPath set keeps one file for every character (the
+// tests' and a caller's pinned journal).
+func (p *Provisioner) grantsFor(character string) *grantFile {
+	if !p.GrantPerCharacter {
+		return p.grants()
+	}
+	key := strings.ToLower(strings.TrimSpace(character))
+	if key == "" {
+		return p.grants()
+	}
+	p.grantMu.Lock()
+	defer p.grantMu.Unlock()
+	if p.grantLogs == nil {
+		p.grantLogs = map[string]*grantFile{}
+	}
+	if g, ok := p.grantLogs[key]; ok {
+		return g
+	}
+	g := &grantFile{path: GrantPathFor(p.Server, character)}
+	p.grantLogs[key] = g
+	return g
+}
+
+// retireGrants retires records from the journal each record names, one write
+// per character's journal (grantsFor).
+func (p *Provisioner) retireGrants(settled []ItemGrant) error {
+	if len(settled) == 0 {
+		return nil
+	}
+	byCharacter := map[string][]ItemGrant{}
+	for _, rec := range settled {
+		key := strings.ToLower(strings.TrimSpace(rec.Character))
+		byCharacter[key] = append(byCharacter[key], rec)
+	}
+	for _, recs := range byCharacter {
+		if err := p.grantsFor(recs[0].Character).retire(recs); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // markKit records the kit state of one give's own instance: whether it is
@@ -790,7 +846,7 @@ func nextSeq() uint64 { return nextGrant() }
 // records this run, trial and repeat wrote. It is how the kit finds the copy
 // its own give created when the answer's created= list is not on hand.
 func (p *Provisioner) grantedInstances(character string, item uint32) []ItemGrant {
-	grants, err := p.grants().forCharacter(p.Server, character)
+	grants, err := p.grantsFor(character).forCharacter(p.Server, character)
 	if err != nil {
 		return nil
 	}
@@ -1014,7 +1070,7 @@ func (p *Provisioner) giveItem(ctx context.Context, bot, itemName string, item u
 			p.Ledger.Add(row)
 		}
 	}()
-	if err := p.grants().writable(); err != nil {
+	if err := p.grantsFor(bot).writable(); err != nil {
 		return nil, fmt.Errorf("nothing given: the item grant journal cannot be written, so an instance this give created could not be recorded for cleanup: %w", err)
 	}
 	// A bench character's carried items are bench property (baseline.go): the
@@ -1043,7 +1099,7 @@ func (p *Provisioner) giveItem(ctx context.Context, bot, itemName string, item u
 			return nil, fmt.Errorf("nothing given: %s", note)
 		}
 		baseline = before
-		if leftover, perr := p.grants().pendingFor(p.Server, bot); perr != nil {
+		if leftover, perr := p.grantsFor(bot).pendingFor(p.Server, bot); perr != nil {
 			return nil, fmt.Errorf("nothing given: the item grant journal cannot be read, so an unresolved pending grant cannot be ruled out: %w", perr)
 		} else if len(leftover) > 0 {
 			return nil, &PendingGrant{Character: bot, Grants: leftover}
@@ -1054,7 +1110,7 @@ func (p *Provisioner) giveItem(ctx context.Context, bot, itemName string, item u
 	}
 	pending = ItemGrant{Server: p.Server, Character: bot, CharGUID: p.charGUID(bot), Trial: p.Trial,
 		Repeat: p.Repeat, Run: p.runID(), Item: item, Units: int(count), Baseline: baseline, Grant: nextGrant()}
-	if berr := p.grants().beginPending(pending); berr != nil {
+	if berr := p.grantsFor(pending.Character).beginPending(pending); berr != nil {
 		return nil, fmt.Errorf("nothing given: the pending grant record cannot be written, so a give this run applies could not be accounted for after a crash: %w", berr)
 	}
 	pending.Pending = true
@@ -1066,7 +1122,7 @@ func (p *Provisioner) giveItem(ctx context.Context, bot, itemName string, item u
 		if tbcmd.IsRefusal(err) {
 			// The module refused the give: nothing was created, so the
 			// pending record must not block the next give.
-			if derr := p.grants().dropPending(pending); derr != nil {
+			if derr := p.grantsFor(pending.Character).dropPending(pending); derr != nil {
 				return lines, fmt.Errorf("the give was refused, but its pending grant record cannot be removed, so the next give to %s would be blocked: %w", bot, derr)
 			}
 			return lines, err
@@ -1095,13 +1151,13 @@ func (p *Provisioner) giveItem(ctx context.Context, bot, itemName string, item u
 				grants = append(grants, ItemGrant{Server: p.Server, Character: bot, CharGUID: p.charGUID(bot), Run: p.runID(),
 					Trial: p.Trial, Repeat: p.Repeat, Item: item, GUID: guid, Units: int(count), Baseline: baseline, Grant: nextGrant()})
 			}
-			if aerr := p.grants().resolvePending(pending, grants); aerr != nil {
+			if aerr := p.grantsFor(pending.Character).resolvePending(pending, grants); aerr != nil {
 				return lines, &UnrecordedGrant{Item: item, Character: bot, Cause: aerr,
 					Why: fmt.Sprintf("the %d item instance(s) the server named were not written to the grant file; this run keeps them in memory for its teardown, but no later run can clear them", len(grants))}
 			}
 			return lines, nil
 		}
-		if derr := p.grants().dropPending(pending); derr != nil {
+		if derr := p.grantsFor(pending.Character).dropPending(pending); derr != nil {
 			return lines, fmt.Errorf("the give created no item instance of its own, but its pending grant record cannot be removed: %w", derr)
 		}
 		return lines, nil
@@ -1111,7 +1167,7 @@ func (p *Provisioner) giveItem(ctx context.Context, bot, itemName string, item u
 			Why: "the additem answer named no created item instance list, so no copy's instance is known; the pending grant record for " + bot + " stays"}
 	}
 	if len(res.Created) == 0 {
-		if derr := p.grants().dropPending(pending); derr != nil {
+		if derr := p.grantsFor(pending.Character).dropPending(pending); derr != nil {
 			return lines, fmt.Errorf("the give created no item instance of its own, but its pending grant record cannot be removed, so the next give to %s would be blocked: %w", bot, derr)
 		}
 		return lines, fmt.Errorf("the give of item %d on %s created no item instance of its own (merged into a copy the hire carried): nothing recorded, nothing will be deleted", item, bot)
@@ -1131,7 +1187,7 @@ func (p *Provisioner) giveItem(ctx context.Context, bot, itemName string, item u
 		grants = append(grants, ItemGrant{Server: p.Server, Character: bot, CharGUID: p.charGUID(bot), Run: p.runID(),
 			Trial: p.Trial, Repeat: p.Repeat, Item: item, GUID: guid, Units: int(count), Baseline: baseline, Grant: nextGrant()})
 	}
-	if aerr := p.grants().resolvePending(pending, grants); aerr != nil {
+	if aerr := p.grantsFor(pending.Character).resolvePending(pending, grants); aerr != nil {
 		return lines, &UnrecordedGrant{Item: item, Character: bot, Cause: aerr,
 			Why: fmt.Sprintf("the %d item instance(s) the server named were not written to the grant file; this run keeps them in memory for its teardown, but no later run can clear them", len(grants))}
 	}
@@ -1242,11 +1298,11 @@ func (p *Provisioner) startBench(ctx context.Context, character string) string {
 // unproven and one note per unproven item (what was refused), for the
 // run-start reason.
 func (p *Provisioner) clearEarlierRun(ctx context.Context, character string) ([]uint32, []string, error) {
-	pending, err := p.grants().pendingFor(p.Server, character)
+	pending, err := p.grantsFor(character).pendingFor(p.Server, character)
 	if err != nil {
 		return nil, nil, err
 	}
-	grants, err := p.grants().forCharacter(p.Server, character)
+	grants, err := p.grantsFor(character).forCharacter(p.Server, character)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1592,11 +1648,11 @@ func (p *Provisioner) unequipWornOf(ctx context.Context, character string, item 
 // are back at the baseline: the grants and the pending records both go, in
 // their own writes.
 func (p *Provisioner) retireEarlier(character string, grants, pending []ItemGrant) error {
-	if err := p.grants().retire(grants); err != nil {
+	if err := p.grantsFor(character).retire(grants); err != nil {
 		return err
 	}
 	for _, pg := range pending {
-		if err := p.grants().dropPending(pg); err != nil {
+		if err := p.grantsFor(pg.Character).dropPending(pg); err != nil {
 			return err
 		}
 	}
@@ -1811,7 +1867,7 @@ func grantStampOf(v any) string {
 // still bagged. Each step clears its mark in the journal only after the server
 // confirmed it, so a retry after a partial failure never acts on a piece twice.
 func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (bool, []string) {
-	grants, err := p.grants().forCharacter(p.Server, character)
+	grants, err := p.grantsFor(character).forCharacter(p.Server, character)
 	if err != nil {
 		return false, []string{"item grants unreadable: " + err.Error()}
 	}
@@ -1889,7 +1945,7 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 				}
 				// The send's outcome is settled (the copy is not worn); only
 				// the pieces this read did not prove stay in the record.
-				if merr := p.grants().markKit(p.Server, character, g.Item, g.GUID, false, -1, displaced, offhand); merr != nil {
+				if merr := p.grantsFor(character).markKit(p.Server, character, g.Item, g.GUID, false, -1, displaced, offhand); merr != nil {
 					fail("item %d (instance %s): the lost equip did not land but its restore record cannot be settled (%s)",
 						g.Item, g.GUID, merr)
 					continue
@@ -1943,7 +1999,7 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 			if !moved {
 				continue
 			}
-			if merr := p.grants().markKit(p.Server, character, g.Item, g.GUID, false, -1, displaced, offhand); merr != nil {
+			if merr := p.grantsFor(character).markKit(p.Server, character, g.Item, g.GUID, false, -1, displaced, offhand); merr != nil {
 				notes = append(notes, fmt.Sprintf("item %d (instance %s): the unequip held but its record cannot be cleared (%s)", g.Item, g.GUID, merr))
 			}
 			after, aerr := p.gearSlots(ctx, character)
@@ -1969,12 +2025,18 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 			if _, worn := wornSlotByGUID(slots, guid); worn {
 				return true // already back on (a retry after the journal write failed)
 			}
-			if slot >= 0 {
-				if s, occupied := slots[slot]; occupied && strings.TrimSpace(s.GUID) != "" {
-					fail("item %d: %s %s belongs in slot %d, which holds instance %s; nothing is put back",
-						g.Item, what, guid, slot, s.GUID)
-					return false
-				}
+			if slot < 0 {
+				// No recorded slot to prove empty: the module's equip-by-guid
+				// would put the piece into its natural slot and may push out
+				// whatever holds it, moving a piece this record never moved.
+				fail("item %d: %s %s has no recorded slot, so the bench cannot prove its place is free; nothing is put back",
+					g.Item, what, guid)
+				return false
+			}
+			if s, occupied := slots[slot]; occupied && strings.TrimSpace(s.GUID) != "" {
+				fail("item %d: %s %s belongs in slot %d, which holds instance %s; nothing is put back",
+					g.Item, what, guid, slot, s.GUID)
+				return false
 			}
 			tctx, cancel := p.ctxOf(ctx)
 			eres, eerr := p.TB.EquipItemInstance(tctx, character, guid)
@@ -2014,12 +2076,12 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 			return true
 		}
 		if displaced != "" && putBack("the displaced piece", displaced, destSlot) {
-			if merr := p.grants().markKitRestored(p.Server, character, g.Item, g.GUID, true, false); merr != nil {
+			if merr := p.grantsFor(character).markKitRestored(p.Server, character, g.Item, g.GUID, true, false); merr != nil {
 				notes = append(notes, fmt.Sprintf("item %d (instance %s): the displaced piece is worn but its record cannot be cleared (%s)", g.Item, g.GUID, merr))
 			}
 		}
 		if offhand != "" && putBack("the displaced off-hand", offhand, kitSlotIndex("off_hand")) {
-			if merr := p.grants().markKitRestored(p.Server, character, g.Item, g.GUID, false, true); merr != nil {
+			if merr := p.grantsFor(character).markKitRestored(p.Server, character, g.Item, g.GUID, false, true); merr != nil {
 				notes = append(notes, fmt.Sprintf("item %d (instance %s): the off-hand is worn but its record cannot be cleared (%s)", g.Item, g.GUID, merr))
 			}
 		}
@@ -2081,11 +2143,11 @@ func (p *Provisioner) ClearGiven(ctx context.Context, character string) (string,
 	if p.isBench(character) {
 		return p.clearBench(ctx, character, restoreNotes)
 	}
-	pending, perr := p.grants().pendingFor(p.Server, character)
+	pending, perr := p.grantsFor(character).pendingFor(p.Server, character)
 	if perr != nil {
 		return "item grants unreadable: " + perr.Error(), false
 	}
-	grants, err := p.grants().forCharacter(p.Server, character)
+	grants, err := p.grantsFor(character).forCharacter(p.Server, character)
 	if err != nil {
 		return "item grants unreadable: " + err.Error(), false
 	}
@@ -2105,7 +2167,7 @@ func (p *Provisioner) ClearGiven(ctx context.Context, character string) (string,
 			// give wrote) is resolvable now: the answer names its instances,
 			// so the pending record becomes a normal grant this clear handles.
 			if gs, ok := p.pendingFromLedger(pg); ok {
-				if rerr := p.grants().resolvePending(pg, gs); rerr != nil {
+				if rerr := p.grantsFor(pg.Character).resolvePending(pg, gs); rerr != nil {
 					allOK = false
 					notes = append(notes, fmt.Sprintf("item %d: the give's answer is in the ledger but its instances cannot be recorded (%s); the pending record stays", pg.Item, rerr))
 					keep = append(keep, pg)
@@ -2116,7 +2178,7 @@ func (p *Provisioner) ClearGiven(ctx context.Context, character string) (string,
 			}
 			now, _, ok := p.itemCount(ctx, character, pg.Item)
 			if ok && now == 0 && pg.Baseline == 0 {
-				if derr := p.grants().dropPending(pg); derr != nil {
+				if derr := p.grantsFor(pg.Character).dropPending(pg); derr != nil {
 					allOK = false
 					notes = append(notes, "an unanswered pending grant whose item is not carried cannot be retired: "+derr.Error())
 					keep = append(keep, pg)
@@ -2129,7 +2191,7 @@ func (p *Provisioner) ClearGiven(ctx context.Context, character string) (string,
 		}
 		if recovered > 0 {
 			notes = append(notes, fmt.Sprintf("recorded %d unresolved pending grant(s) from the give's own answer in the ledger", recovered))
-			if g2, gerr := p.grants().forCharacter(p.Server, character); gerr == nil {
+			if g2, gerr := p.grantsFor(character).forCharacter(p.Server, character); gerr == nil {
 				grants = g2
 			}
 		}
@@ -2235,7 +2297,7 @@ func (p *Provisioner) ClearGiven(ctx context.Context, character string) (string,
 		settled = append(settled, itemGrants...)
 		cleared++
 	}
-	if err := p.grants().retire(settled); err != nil {
+	if err := p.retireGrants(settled); err != nil {
 		allOK = false
 		notes = append(notes, "item grants not retired: "+err.Error())
 	}
@@ -2312,7 +2374,7 @@ func (p *Provisioner) clearBench(ctx context.Context, character string, restoreN
 // move (it should have been settled at the run start). ok is false when the
 // module refused a move for any other reason (nothing is removed then).
 func (p *Provisioner) unequipGrantsOf(ctx context.Context, character string, item uint32) (bool, []string) {
-	grants, err := p.grants().forCharacter(p.Server, character)
+	grants, err := p.grantsFor(character).forCharacter(p.Server, character)
 	if err != nil {
 		return false, []string{"item grants unreadable: " + err.Error()}
 	}
@@ -2358,7 +2420,7 @@ func (p *Provisioner) unequipGrantsOf(ctx context.Context, character string, ite
 // run start is the only place that may clear it.
 func (p *Provisioner) settleItem(character string, item uint32) error {
 	run := p.runID()
-	grants, err := p.grants().forCharacter(p.Server, character)
+	grants, err := p.grantsFor(character).forCharacter(p.Server, character)
 	if err != nil {
 		return err
 	}
@@ -2368,16 +2430,16 @@ func (p *Provisioner) settleItem(character string, item uint32) error {
 			settled = append(settled, grant)
 		}
 	}
-	if err := p.grants().retire(settled); err != nil {
+	if err := p.retireGrants(settled); err != nil {
 		return err
 	}
-	pending, err := p.grants().pendingFor(p.Server, character)
+	pending, err := p.grantsFor(character).pendingFor(p.Server, character)
 	if err != nil {
 		return err
 	}
 	for _, pg := range pending {
 		if pg.Item == item && pg.Run == run {
-			if err := p.grants().dropPending(pg); err != nil {
+			if err := p.grantsFor(pg.Character).dropPending(pg); err != nil {
 				return err
 			}
 		}

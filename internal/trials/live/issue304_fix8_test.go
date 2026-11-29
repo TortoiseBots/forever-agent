@@ -165,11 +165,13 @@ func TestUnownedCharacterIsRefusedBeforeAnyProvisioning(t *testing.T) {
 			if !strings.Contains(ev, "SKIPPED needs="+tc.wantNeeds) || !strings.Contains(ev, tc.wantReason) {
 				t.Fatalf("%s evidence must be the SKIP with the reason %q: %q", rowID, tc.wantReason, ev)
 			}
-			if tc.fresh {
+			if tc.fresh && !tc.extra {
 				if err != nil {
-					t.Fatalf("the fresh foreign-session path refuses with a row, not an error: %v", err)
+					t.Fatalf("the main hire's fresh foreign-session path refuses with a row, not an error: %v", err)
 				}
 			} else {
+				// Round 10: an extra's foreign session is an environment
+				// SKIP too, not an INVALID trial (setup.go's skippedNeed).
 				needs, skipped := IsSkipped(err)
 				if !skipped || needs != tc.wantNeeds {
 					t.Fatalf("the gate must end the trial SKIPPED needs=%s, got %v", tc.wantNeeds, err)

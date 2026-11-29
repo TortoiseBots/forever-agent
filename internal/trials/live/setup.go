@@ -172,20 +172,24 @@ func (s *LiveSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) 
 	}
 	wanted := wantedChecks(trial)
 	tb := tbcmd.NewClient(s.runnerOr(r))
+	// A journal the caller pinned is this run's one file. Otherwise the
+	// journal is keyed by the character the items are on (GrantPathFor), so a
+	// pool bot shared by the server's slot players carries its records where
+	// any player's next run start can see them (items.go, rule 3).
 	grants := s.GrantPath
-	if grants == "" {
-		grants = GrantPathFor(s.Server, s.playerOr(r))
-	}
+	perCharacter := grants == ""
 	r.GrantPath = grants
+	r.GrantPerCharacter = perCharacter
 	r.SessionPath = s.sessionPathOf(r)
 	player := s.playerOr(r)
+	r.Player = player
 	if reason, blocked := r.Blocked.Reason(player); blocked {
 		return nil, &skippedTrial{needs: "bot_items",
 			why: "character " + player + " is blocked by an earlier trial's teardown: " + reason + "; the trial does not start"}
 	}
 	prov := &Provisioner{Client: s.clientOr(r), TB: tb, Guard: r.Guard, Ledger: s.ledgerOr(r),
 		Player: player, Pool: s.Pool, Timeout: s.Timeout, CombatWait: s.CombatWait, CombatPoll: s.CombatPoll,
-		Server: s.Server, GrantPath: grants,
+		Server: s.Server, GrantPath: grants, GrantPerCharacter: perCharacter,
 		Account: s.accountOf(r), SessionPath: r.SessionPath, CharGUIDs: map[string]string{}, Trial: r.TrialID, Repeat: r.Index,
 		Baseline: r.RunBaseline, OnBench: r.OnBench, Run: r.Run, Blocked: r.Blocked}
 	// The hires are known to the repeat the moment they log in: a setup that
@@ -757,20 +761,38 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 		if why != "" {
 			return rowOf("player_gear", false, entries, why)
 		}
-		if needGive {
+		// A first attempt's give whose answer was lost (a timeout, an
+		// unreadable placement) left its record without an instance. The
+		// retry either finds the copy in the bags — then that instance is
+		// pinned on the same record, so the teardown can remove it — or gives
+		// again on the same record, never a second phantom move.
+		givenIdx, retried := st.givenMove(pl.slot, entry)
+		if needGive && !retried {
 			// The give's record goes down BEFORE the send: if this run dies
 			// after the item is in the bags, its units can still be removed.
 			st.addMove(playerGearMove{Slot: pl.slot, Entry: entry, Kind: "given", Units: 1, Baseline: 0})
-			idx := len(st.Moves) - 1
+			givenIdx = len(st.Moves) - 1
 			if err := st.save(path); err != nil {
 				return rowOf("player_gear", false, entries,
 					"the give's record cannot be written ("+err.Error()+"); nothing was given")
 			}
+		}
+		if !needGive && retried && strings.TrimSpace(piece.GUID) != "" {
+			st.Moves[givenIdx].GUID = piece.GUID
+			if err := st.save(path); err != nil {
+				return rowOf("player_gear", false, entries,
+					"item "+fmt.Sprint(entry)+" is in the bags but the bench record cannot be written ("+err.Error()+")")
+			}
+		}
+		if needGive {
 			guid, gerr := io.give(ctx, guard, self, entry)
 			if gerr != nil {
+				// The record stays without an instance: if the give landed,
+				// the retry pins it; if it did not, the teardown fails closed
+				// on the unit it cannot name.
 				return rowOf("player_gear", false, entries, fmt.Sprintf("give item %d (%s): %s", entry, pl.item.Name, gerr.Error()))
 			}
-			st.Moves[idx].GUID = guid
+			st.Moves[givenIdx].GUID = guid
 			if err := st.save(path); err != nil {
 				return rowOf("player_gear", false, entries,
 					"item "+fmt.Sprint(entry)+" is in the bags but the bench record cannot be written ("+err.Error()+")")

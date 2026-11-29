@@ -431,7 +431,8 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 	// party identity check is still logged out and cleared here.
 	hires := acquiredHires(rep)
 	prov := &Provisioner{Client: rep.Client, TB: tb, Ledger: rep.Ledger, Server: r.Server,
-		GrantPath: rep.GrantPath, Account: rep.Account, SessionPath: rep.SessionPath, Trial: rep.TrialID,
+		GrantPath: rep.GrantPath, GrantPerCharacter: rep.GrantPerCharacter, Player: rep.Player,
+		Account: rep.Account, SessionPath: rep.SessionPath, Trial: rep.TrialID,
 		Repeat: rep.Index, Baseline: rep.RunBaseline, OnBench: rep.OnBench, Run: rep.Run,
 		Blocked: rep.Blocked}
 	if prov.Server == "" {
@@ -446,8 +447,25 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 	// never touched. A clear that cannot be proved is ledgered, its grants
 	// stay for the next run, and the teardown reports it. No count is read or
 	// used: the server's instance list is the only evidence.
+	//
+	// The clear runs only on a session the bench still owns: `.tb gear show`,
+	// `.tb unequip`, `.tb equip` and `.tb removeitem` all act on whatever
+	// session holds the character now, so a replacement login that appeared
+	// after acquisition would be mutated before the release loop's own check
+	// (sessions.go; the same gate decides both).
 	for _, h := range hires {
-		clearEv, cleared := prov.ClearGiven(ctx, h.name)
+		clearCtx, cancelClear := r.teardownCtx(ctx)
+		if owned, why := prov.benchOwned(clearCtx, h.name); !owned {
+			cancelClear()
+			ev := "left alone: " + why
+			r.logf("%s: items of %s not cleared: %s", trialID, h.name, ev)
+			problems = append(problems, "items of "+h.name+" not cleared: "+ev)
+			blocked[h.name] = "items not cleared: " + ev
+			rep.Ledger.Add(map[string]any{"kind": "items_cleared", "bot": h.name, "ok": false, "evidence": ev})
+			continue
+		}
+		clearEv, cleared := prov.ClearGiven(clearCtx, h.name)
+		cancelClear()
 		rep.Ledger.Add(map[string]any{"kind": "items_cleared", "bot": h.name, "ok": cleared, "evidence": clearEv})
 		if !cleared {
 			r.logf("%s: items of %s not cleared: %s", trialID, h.name, clearEv)
@@ -466,6 +484,13 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 	if st, serr := rep.Client.StatusOf(restoreCtx); serr == nil {
 		player = st.Character
 	}
+	if player == "" {
+		// The live status read can fail after the setup already moved the
+		// player's gear (a transient read, not a proof nothing moved): the
+		// record names the character the setup used, and the module's own
+		// gear read is proved by that name.
+		player = rep.Player
+	}
 	if player != "" {
 		path := rep.PlayerGearPath
 		if strings.TrimSpace(path) == "" {
@@ -478,7 +503,9 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 			problems = append(problems, "player gear not restored: "+trimReason(ev))
 			blocked[player] = "player gear not restored: " + trimReason(ev)
 		}
-	} else if rep.Guids.Player != "" {
+	} else if rep.Guids.Player != "" || playerGearRecorded(rep.PlayerGearPath) {
+		// A record with moves is a character left changed: the verdict must
+		// say so even when the session's own character cannot be read.
 		problems = append(problems, "player gear not restored: the session's own character cannot be read")
 	}
 	cancelRestore()
@@ -558,6 +585,10 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 			blocked[player] = "forced role not cleared: " + trimReason(roleErr.Error())
 		}
 	}
+	// One trial is one run for the item baseline: the next trial on this
+	// runner reads its own counts and marks its own gives, never this
+	// trial's Given set or a count read before its gives (baseline.go).
+	rep.RunBaseline.Reset()
 	return problems, blocked
 }
 

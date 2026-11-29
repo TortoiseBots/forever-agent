@@ -76,15 +76,23 @@ type Repeat struct {
 	// the module runs under, which the setup keys its session records by.
 	Account string
 
+	// Player is the player's character name the setup used (the slots file's
+	// `player`, or the serve's own status): the teardown restores the gear
+	// record by this name when the live status cannot be read.
+	Player string
+
 	// GrantPath is the item grant file of the items the setup gave; the
-	// teardown clears them (see items.go). Empty: in-memory grants only.
+	// teardown clears them (see items.go). Empty: in-memory grants only,
+	// unless GrantPerCharacter keys one journal per character
+	// (GrantPathFor(server, character)) as the live setup does.
 	// SessionPath is the file of the sessions the bench started (sessions.go):
 	// the teardown removes each hire's record once its logout is proved.
 	// PlayerGearPath is the record of the player gear moves this trial made
 	// (playergear.go); empty means playerGearPath(server, player).
-	GrantPath      string
-	SessionPath    string
-	PlayerGearPath string
+	GrantPath         string
+	GrantPerCharacter bool
+	SessionPath       string
+	PlayerGearPath    string
 
 	// RunBaseline is this run's per-character, per-item baseline, and OnBench
 	// says whether a character is named in the slots file (baseline.go): the

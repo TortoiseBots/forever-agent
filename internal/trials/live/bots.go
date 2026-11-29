@@ -72,13 +72,18 @@ type Provisioner struct {
 	// Server names the test server the grants belong to (a character name
 	// may exist on two servers); GrantPath is the item grant file of the
 	// items this trial gives (see items.go); empty keeps the grants in
-	// memory only. Account is the slot's game account and SessionPath the
+	// memory only. GrantPerCharacter keys the journal by the character the
+	// items are on instead (GrantPathFor(server, character)): a pool bot is
+	// shared by every slot player of the server, so its leftover records
+	// must be visible to any of them, never hidden under the slot player's
+	// name. Account is the slot's game account and SessionPath the
 	// file of the sessions the bench started (see sessions.go): the setup
 	// ends a leftover session only when both name it.
-	Server      string
-	GrantPath   string
-	Account     string
-	SessionPath string
+	Server            string
+	GrantPath         string
+	GrantPerCharacter bool
+	Account           string
+	SessionPath       string
 	// Trial names the trial whose gives this provisioner records, so a
 	// pending grant record can say which trial sent the give that never
 	// answered. It is evidence only, never part of a match. Repeat is the
@@ -116,6 +121,10 @@ type Provisioner struct {
 	markOnce   sync.Once
 	grantLog   *grantFile
 	sessionLog *sessionFile
+	// grantLogs is the per-character journals of GrantPerCharacter mode,
+	// keyed by the lower-case character; grantMu guards the map.
+	grantLogs map[string]*grantFile
+	grantMu   sync.Mutex
 }
 
 // BotSpec is trial["bot"] (or one extra_bots entry): what to provision.
@@ -228,7 +237,7 @@ func (p *Provisioner) loginPoolBot(ctx context.Context, name string) loginOutcom
 		}
 		return out
 	}
-	owned, why := p.ownsSession(ctx, name, "")
+	owned, why := p.ownsSession(ctx, name, p.Player)
 	if !owned {
 		out.foreign = why
 		return out
@@ -259,7 +268,7 @@ func (p *Provisioner) endLeftoverSession(ctx context.Context, name string) (stri
 		// The record and the module's live binding proved the login before
 		// this call; re-read them now, because `.tb logout` acts on whatever
 		// session holds the character at the moment of the send.
-		if owned, why := p.ownsSession(ctx, name, ""); !owned {
+		if owned, why := p.ownsSession(ctx, name, p.Player); !owned {
 			leftAlone := "left alone: the bench's proof of the login cannot be shown again immediately before the logout (" +
 				why + "); no logout sent"
 			notes = append(notes, leftAlone)
@@ -608,11 +617,14 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 		} else {
 			res := p.loginPoolBot(ctx, name)
 			if res.foreign != "" {
-				presentOK = false
-				presentEv = append(presentEv, fmt.Sprintf("extra%d: SKIPPED needs=extra_bots_present: .tb login %s: the character is online in a session this bench did not start (%s); the setup ends only a session its own record and the module's live binding agree it started, so the pool bot is left alone", i+1, name, res.foreign))
-				names = append(names, "")
-				guidList = append(guidList, "")
-				continue
+				// An extra's session this bench did not start is an
+				// environment SKIP, like the main hire's unowned reuse: the
+				// setup must not run the fight rows on a trial that cannot
+				// provision its extra (setup.go's skippedNeed reads it).
+				why := fmt.Sprintf("extra%d: .tb login %s: the character is online in a session this bench did not start (%s); the setup ends only a session its own record and the module's live binding agree it started, so the pool bot is left alone", i+1, name, res.foreign)
+				rows = append(rows, rowOf("extra_bots_present", false, nil,
+					"SKIPPED needs=extra_bots_present: "+why))
+				return out, rows, &skippedTrial{needs: "extra_bots_present", why: why}
 			}
 			if alreadyLoggedIn(res.lines) {
 				presentOK = false
@@ -1375,7 +1387,7 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 			return rowOf("bot_items", false, ids, ".tb gear "+name+" show: "+tbErrText(serr, nil)), nil
 		}
 		if wslot, worn := wornSlotByGUID(slots, guid); worn {
-			if merr := p.grants().markKit(p.Server, name, item.Entry, guid, true, wslot, "", ""); merr != nil {
+			if merr := p.grantsFor(name).markKit(p.Server, name, item.Entry, guid, true, wslot, "", ""); merr != nil {
 				return nil, fmt.Errorf("item %d (%s): the worn instance %s cannot be recorded for the teardown: %w", item.Entry, item.Name, guid, merr)
 			}
 			equipped++
@@ -1399,7 +1411,7 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 				preOffhand = old.GUID
 			}
 		}
-		if merr := p.grants().markKitPending(p.Server, name, item.Entry, guid, slot, preDisplaced, preOffhand); merr != nil {
+		if merr := p.grantsFor(name).markKitPending(p.Server, name, item.Entry, guid, slot, preDisplaced, preOffhand); merr != nil {
 			return nil, fmt.Errorf("item %d (%s): the equip of instance %s (displacing %s) cannot be recorded before the send: %w",
 				item.Entry, item.Name, guid, preDisplaced, merr)
 		}
@@ -1417,7 +1429,7 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 		if eres.Result != "equipped" {
 			// The module answered that it moved nothing: the pending record
 			// must not make the teardown restore a piece nothing displaced.
-			if merr := p.grants().markKit(p.Server, name, item.Entry, guid, false, -1, "", ""); merr != nil {
+			if merr := p.grantsFor(name).markKit(p.Server, name, item.Entry, guid, false, -1, "", ""); merr != nil {
 				return nil, fmt.Errorf("item %d (%s): the refused equip of instance %s cannot be cleared from the restore record: %w",
 					item.Entry, item.Name, guid, merr)
 			}
@@ -1463,7 +1475,7 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 		if eres.HasSlot {
 			slot = eres.Slot
 		}
-		if merr := p.grants().markKit(p.Server, name, item.Entry, guid, true, slot, displaced, offhand); merr != nil {
+		if merr := p.grantsFor(name).markKit(p.Server, name, item.Entry, guid, true, slot, displaced, offhand); merr != nil {
 			return nil, fmt.Errorf("item %d (%s): the worn instance %s (displaced %s) cannot be recorded for the teardown: %w",
 				item.Entry, item.Name, guid, displaced, merr)
 		}

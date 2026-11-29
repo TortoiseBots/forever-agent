@@ -181,6 +181,19 @@ func (st *playerGearState) addMove(mv playerGearMove) {
 	st.Moves = append(st.Moves, mv)
 }
 
+// givenMove finds this bench's unresolved "given" move of one kit piece: a
+// give whose answer was lost left the move without its instance, and only
+// that instance lets the teardown remove the copy (playergear.go).
+func (st playerGearState) givenMove(slot int, entry int64) (int, bool) {
+	for i := len(st.Moves) - 1; i >= 0; i-- {
+		mv := st.Moves[i]
+		if mv.Kind == "given" && mv.Slot == slot && mv.Entry == entry && strings.TrimSpace(mv.GUID) == "" {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
 // insertMoveAt puts a move before another one: a two-hander that displaces the
 // off-hand must be undone after the off-hand is put back, i.e. the
 // displacement has to come first in the list.
@@ -660,6 +673,20 @@ func (io *playerGearIO) undoMove(ctx context.Context, st *playerGearState, mv pl
 	default:
 		return fmt.Errorf("unknown player gear move %q on slot %d", mv.Kind, mv.Slot)
 	}
+}
+
+// playerGearRecorded reports whether the gear record names at least one move
+// the bench made (an unreadable record counts: fail closed, the verdict says
+// the character may be changed).
+func playerGearRecorded(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	st, err := loadPlayerGear(path)
+	if err != nil {
+		return true
+	}
+	return len(st.Moves) > 0
 }
 
 // restorePlayerGear undoes every move this bench recorded on the player's

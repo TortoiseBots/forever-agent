@@ -60,6 +60,22 @@ type baselineAt struct {
 	Given bool
 }
 
+// Reset drops every read this run took and every give it marked, so the next
+// trial on the same runner starts from its own reads. One trial is one run
+// for the item baseline: a stale Given entry or a baseline read before an
+// earlier trial's gives would make the next clear act on units that trial
+// never gave (items.go's clearBench).
+func (b *RunBaseline) Reset() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.carried = nil
+	b.started = nil
+	b.counts = nil
+}
+
 // NewRunBaseline returns an empty run baseline. The zero value is usable.
 func NewRunBaseline() *RunBaseline { return &RunBaseline{} }
 
