@@ -9,8 +9,10 @@ package live
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -175,6 +177,205 @@ func TestClearRemovesTheIdTheZeroBaselineProves(t *testing.T) {
 	}
 	if left := readGrants(t, prov.GrantPath); len(left) != 0 {
 		t.Fatalf("the settled grant must be retired: %+v", left)
+	}
+}
+
+// A hire that used part of a give and then looted the same id reads like a
+// whole stack: the count equals what the give put there, but one unit is not
+// the bench's. Nothing may be removed (the old clear accepted `now <= units`
+// and deleted 18, the looted unit included).
+func TestClearLeavesAStackThatWasUsedAndLooted(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err != nil {
+		t.Fatal(err)
+	}
+	bags.consume(1708, 3)
+	bags.loot(1708, 1)
+	if got := bags.count(1708); got != 18 {
+		t.Fatalf("the fake must carry 18 units (20 given, 3 used, 1 looted), has %d", got)
+	}
+	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+	if ok || !strings.Contains(ev, "no longer proves every unit") {
+		t.Fatalf("a used-then-looted stack must be left and reported: ok=%v %q", ok, ev)
+	}
+	if got := bags.count(1708); got != 18 {
+		t.Fatalf("nothing may be removed while units were used and added, bags=%d", got)
+	}
+	if got := bags.seen(".tb removeitem"); len(got) != 0 {
+		t.Fatalf("no removal may go out: %v", got)
+	}
+	if got := readGrants(t, prov.GrantPath); len(got) != 1 {
+		t.Fatalf("the grant must stay for the report: %+v", got)
+	}
+}
+
+// A grant left by a killed run whose units the hire used up, followed by a
+// later loot of the same id: the stale grant does not own the looted units,
+// so the count (2) is neither the give's nor zero and nothing is removed.
+func TestClearLeavesALootAfterAStaleGrantFellToZero(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err != nil {
+		t.Fatal(err)
+	}
+	bags.consume(1708, 20)
+	bags.loot(1708, 2)
+	if got := bags.count(1708); got != 2 {
+		t.Fatalf("the fake must carry the 2 looted units, has %d", got)
+	}
+	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+	if ok || !strings.Contains(ev, "no longer proves every unit") {
+		t.Fatalf("a loot after a stale grant must be left and reported: ok=%v %q", ok, ev)
+	}
+	if got := bags.count(1708); got != 2 {
+		t.Fatalf("the looted units must stay, bags=%d", got)
+	}
+	if got := readGrants(t, prov.GrantPath); len(got) != 1 {
+		t.Fatalf("the unproved grant must stay: %+v", got)
+	}
+}
+
+// A grant whose units are all gone names copies that are no longer there:
+// its record is retired without a removal (nothing is carried).
+func TestClearRetiresAGrantWhoseCountFellToZero(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err != nil {
+		t.Fatal(err)
+	}
+	bags.consume(1708, 20)
+	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+	if !ok {
+		t.Fatalf("a grant with nothing carried must retire cleanly: %q", ev)
+	}
+	if got := bags.seen(".tb removeitem"); len(got) != 0 {
+		t.Fatalf("nothing is carried, so nothing may be removed: %v", got)
+	}
+	if got := readGrants(t, prov.GrantPath); len(got) != 0 {
+		t.Fatalf("the gone grant must be retired: %+v", got)
+	}
+}
+
+// The 2026-11-29 sweep's exact answer: the Forever module answers a give with
+// its own human line carrying created=<low part> (`TortoiseBots: Bnwar now has
+// 1 of item 7921. created=3519`). The give must record that instance and
+// retire its pending record; the parser required an `additem bot=...` record,
+// so every give was an UnrecordedGrant, its pending record stayed, and the
+// trial's own teardown then reported "an unresolved pending grant blocks the
+// clear (item 7921, 1 unit(s) granted)" for every later trial on that hire.
+func TestGiveReadsTheModulesOwnAddItemAnswer(t *testing.T) {
+	prov, s, bags := bagProv(t)
+	inner := s.tbFn
+	s.tbFn = func(line string) []string {
+		out := inner(line)
+		f := strings.Fields(line)
+		if len(f) >= 4 && f[0] == ".tb" && f[1] == "additem" {
+			item, _ := strconv.Atoi(f[3])
+			return []string{fmt.Sprintf("TortoiseBots: %s now has %d of item %d. created=%s",
+				f[2], bags.count(uint32(item)), item, strings.Join(bagGUIDs(bags, uint32(item)), ";"))}
+		}
+		return out
+	}
+	lines, err := prov.giveItem(context.Background(), "Bheal", 7921, 1)
+	if err != nil {
+		t.Fatalf("the module's own answer must resolve the give: %v (%v)", err, lines)
+	}
+	got := readGrants(t, prov.GrantPath)
+	if len(got) != 1 || got[0].Item != 7921 || got[0].GUID == "" || got[0].Pending {
+		t.Fatalf("the give must record the instance the answer named: %+v", got)
+	}
+	if pending, _ := prov.grants().pendingFor("test2", "Bheal"); len(pending) != 0 {
+		t.Fatalf("the give's pending record must be resolved: %+v", pending)
+	}
+	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+	if !ok || !strings.Contains(ev, "cleared") {
+		t.Fatalf("the trial's own give must clear at its teardown: ok=%v %q", ok, ev)
+	}
+	if got := bags.count(7921); got != 0 {
+		t.Fatalf("the given copy must be gone, bags=%d", got)
+	}
+}
+
+// An unanswered pending record whose item the character no longer carries has
+// nothing left to name and nothing left to remove: the clear retires it
+// instead of blocking every later trial on it.
+func TestClearRetiresAPendingGrantWithNothingCarried(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	pg := ItemGrant{Server: "test2", Character: "Bheal", Item: 7921, Units: 1,
+		Baseline: 0, Grant: nextGrant(), Pending: true}
+	if err := prov.grants().beginPending(pg); err != nil {
+		t.Fatal(err)
+	}
+	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+	if !ok || !strings.Contains(ev, "retired 1 unanswered pending grant") {
+		t.Fatalf("a pending whose item is gone must retire: ok=%v %q", ok, ev)
+	}
+	if pending, _ := prov.grants().pendingFor("test2", "Bheal"); len(pending) != 0 {
+		t.Fatalf("the retired pending record must be gone: %+v", pending)
+	}
+	if got := bags.seen(".tb removeitem"); len(got) != 0 {
+		t.Fatalf("nothing is carried, so nothing may be removed: %v", got)
+	}
+	if _, err := prov.giveItem(context.Background(), "Bheal", 7921, 1); err != nil {
+		t.Fatalf("the retired record must not block the next give: %v", err)
+	}
+}
+
+// A pending record whose item the character still carries names no instance:
+// it stays, nothing is removed, and the clear says why.
+func TestClearKeepsAPendingGrantWhoseItemIsCarried(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	bags.set(7921, 1)
+	pg := ItemGrant{Server: "test2", Character: "Bheal", Item: 7921, Units: 1,
+		Baseline: 0, Grant: nextGrant(), Pending: true}
+	if err := prov.grants().beginPending(pg); err != nil {
+		t.Fatal(err)
+	}
+	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+	if ok || !strings.Contains(ev, "unresolved pending grant blocks the clear") {
+		t.Fatalf("a carried pending must block the clear: ok=%v %q", ok, ev)
+	}
+	if pending, _ := prov.grants().pendingFor("test2", "Bheal"); len(pending) != 1 {
+		t.Fatalf("the carried pending record must stay: %+v", pending)
+	}
+	if got := bags.count(7921); got != 1 {
+		t.Fatalf("nothing may be removed on a carried pending, bags=%d", got)
+	}
+	if got := bags.seen(".tb removeitem"); len(got) != 0 {
+		t.Fatalf("no removal may go out: %v", got)
+	}
+}
+
+// The live sweep's exact sequence: the give's answer reached the ledger
+// ("TortoiseBots: Bnwar now has 1 of item 7921. created=3519") but the journal
+// write did not happen. At its own teardown the clear records the instances
+// from that answer and removes them, instead of reporting an unresolved
+// pending grant that blocks every later trial on the hire.
+func TestClearResolvesAPendingFromTheGivesOwnAnswerInTheLedger(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	bags.mu.Lock()
+	it := bags.newItemLocked(7921, 255, bags.freeBagSlotLocked(), 1, false)
+	it.guid = "3519"
+	bags.inv[7921] = 1
+	bags.mu.Unlock()
+	pg := ItemGrant{Server: "test2", Character: "Bheal", Item: 7921, Units: 1,
+		Baseline: 0, Grant: nextGrant(), Pending: true}
+	if err := prov.grants().beginPending(pg); err != nil {
+		t.Fatal(err)
+	}
+	prov.Ledger.Add(map[string]any{"kind": "additem", "bot": "Bheal", "item": "Heavy Mithril Pants",
+		"item_id": 7921, "count": 1,
+		"reply": "TortoiseBots: Bheal now has 1 of item 7921. created=3519 / TortoiseBots: Bheal now has 1 of item 7921. created=3519"})
+	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+	if !ok || !strings.Contains(ev, "recorded 1 unresolved pending grant") || !strings.Contains(ev, "cleared") {
+		t.Fatalf("the ledger's own answer must resolve the pending and clear it: ok=%v %q", ok, ev)
+	}
+	if got := bags.count(7921); got != 0 {
+		t.Fatalf("the recovered instance must be removed, bags=%d", got)
+	}
+	if pending, _ := prov.grants().pendingFor("test2", "Bheal"); len(pending) != 0 {
+		t.Fatalf("the pending record must be gone: %+v", pending)
+	}
+	if left := readGrants(t, prov.GrantPath); len(left) != 0 {
+		t.Fatalf("the recovered grant must retire with the removal: %+v", left)
 	}
 }
 
@@ -567,7 +768,7 @@ func TestForeignSameEntryCopyDuringAGiveIsNeverDeleted(t *testing.T) {
 		t.Fatalf("only the instance the give named may be recorded (foreign %s): %+v", foreign, got)
 	}
 	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
-	if ok || !strings.Contains(ev, "may be among them") {
+	if ok || !strings.Contains(ev, "no longer proves every unit") {
 		t.Fatalf("a count the give did not leave must be left and reported: ok=%v %q", ok, ev)
 	}
 	if ids := bagGUIDs(bags, 1708); len(ids) != 2 {

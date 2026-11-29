@@ -120,6 +120,38 @@ func TestLogCompleteScoresTheHireRule(t *testing.T) {
 	}
 }
 
+// A latency rule keeps its filters in trigger/response and has no `where`:
+// the healer watching the player cross 50 percent and casting from a stand-off
+// is exactly the case the gate exists for. On a core without the watch the
+// rule is INVALID, not a scored FAIL/INCONCLUSIVE from rows that never reached
+// the recording.
+func TestLogIncompleteInvalidatesAReactionRuleWithoutWhere(t *testing.T) {
+	trial := map[string]any{
+		"id": "latency-incomplete", "min_valid_s": float64(0),
+		"rules": []any{map[string]any{
+			"id": "REACTION", "pass_if": ">= 0.8",
+			"check": map[string]any{
+				"metric":   "latency",
+				"trigger":  map[string]any{"kind": "cross", "unit": "$player", "below": 50},
+				"response": map[string]any{"kind": "cast", "src": "$bot", "dst": "$player"},
+				"within_s": float64(4),
+			},
+		}},
+	}
+	rep := logIncompleteRep(t, map[string]any{"log_incomplete": "gm_combatlog: unsupported-core: the core has no .gm combatlog"})
+	out, err := ScoreRepE(rep, trial, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ruleVerdicts(t, out)
+	if v := pyjson.Str(got["REACTION"]["verdict"]); v != "INVALID" {
+		t.Fatalf("a reaction rule with no where must be INVALID without the watch, got %q: %v", v, got["REACTION"])
+	}
+	if reason := pyjson.Str(got["REACTION"]["invalid_reason"]); !strings.Contains(reason, "combat-log watch did not start") {
+		t.Fatalf("the INVALID must name the missing watch: %v", got["REACTION"])
+	}
+}
+
 func TestRuleNeedsWatch(t *testing.T) {
 	row := func(check map[string]any) rules.Row { return rules.Row{"check": check} }
 	cases := []struct {
@@ -133,6 +165,24 @@ func TestRuleNeedsWatch(t *testing.T) {
 		{"hire hp sample", row(map[string]any{"where": map[string]any{"kind": "aura_on", "unit": "$bot", "hp_lt": 50}}), true},
 		{"save metric", row(map[string]any{"where": map[string]any{"kind": "aura_on", "unit": "$bot"}}), true},
 		{"no roles", row(map[string]any{"where": map[string]any{"kind": "cast"}}), false},
+		{"latency response src", row(map[string]any{"metric": "latency",
+			"trigger":  map[string]any{"kind": "cross", "unit": "$player"},
+			"response": map[string]any{"kind": "cast", "src": "$bot"}}), true},
+		{"latency response player", row(map[string]any{"metric": "latency",
+			"trigger":  map[string]any{"kind": "cross", "unit": "$player"},
+			"response": map[string]any{"kind": "cast", "src": "$player"}}), false},
+		{"reaction trigger dst", row(map[string]any{"metric": "latency",
+			"trigger":  map[string]any{"kind": "cast", "dst": "$bot"},
+			"response": map[string]any{"kind": "aura_on", "unit": "$player"}}), true},
+		{"response_dst mode", row(map[string]any{"metric": "latency",
+			"trigger":      map[string]any{"kind": "cast", "src": "$bot"},
+			"response":     map[string]any{"kind": "aura_on"},
+			"response_dst": "$trigger.src"}), true},
+		{"response_dst in where", row(map[string]any{"metric": "latency",
+			"where":    map[string]any{"response_dst": "$trigger.dst"},
+			"response": map[string]any{"kind": "aura_on"}}), true},
+		{"response_dst on a sample filter", row(map[string]any{"metric": "uptime",
+			"where": map[string]any{"kind": "aura_on", "response_dst": "$trigger.src"}}), false},
 	}
 	for _, c := range cases {
 		if got := ruleNeedsWatch(c.rule); got != c.want {

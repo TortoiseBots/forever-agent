@@ -355,6 +355,45 @@ func (b *bagModel) set(item uint32, n int) {
 	b.mu.Unlock()
 }
 
+// consume is the hire using n units of item (a potion drunk): the units leave
+// the stack the give created.
+func (b *bagModel) consume(item uint32, n int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	left := n
+	for _, it := range b.items {
+		if left == 0 {
+			break
+		}
+		if it.worn || it.item != item {
+			continue
+		}
+		take := min(it.count, left)
+		it.count -= take
+		left -= take
+	}
+	keep := b.items[:0]
+	for _, it := range b.items {
+		if it.count > 0 {
+			keep = append(keep, it)
+		}
+	}
+	b.items = keep
+	b.inv[item] -= n
+	if b.inv[item] <= 0 {
+		delete(b.inv, item)
+	}
+}
+
+// loot is a copy of item arriving from elsewhere (a loot or a mail): its own
+// instance, never one a grant names.
+func (b *bagModel) loot(item uint32, n int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.newItemLocked(item, 255, b.freeBagSlotLocked(), n, false)
+	b.inv[item] += n
+}
+
 func (b *bagModel) seen(prefix string) []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()

@@ -443,6 +443,32 @@ func (r *Runner) trialTeardown(ctx context.Context, rep *Repeat, trialID string)
 			problems = append(problems, "items of "+h.name+" not cleared: "+trimReason(clearEv))
 		}
 	}
+	// The player's own gear goes back, and the kit copies the bench gave are
+	// removed, at the end of every trial: the moves are the trial's own record
+	// (playergear.go) and the module's gear read proves each one. A copy the
+	// bench did not create is never removed; a move that cannot be undone
+	// stays in the record for the next run. The restore gets its own budget:
+	// the hire clear above may have used the whole teardown window.
+	player := ""
+	restoreCtx, cancelRestore := r.teardownCtx(ctx)
+	if st, serr := rep.Client.StatusOf(restoreCtx); serr == nil {
+		player = st.Character
+	}
+	if player != "" {
+		path := rep.PlayerGearPath
+		if strings.TrimSpace(path) == "" {
+			path = playerGearPath(prov.Server, player)
+		}
+		ev, ok := restorePlayerGear(restoreCtx, rep, tb, path, player)
+		rep.Ledger.Add(map[string]any{"kind": "player_gear_restored", "player": player, "ok": ok, "evidence": ev})
+		if !ok {
+			r.logf("%s: player gear not restored: %s", trialID, ev)
+			problems = append(problems, "player gear not restored: "+trimReason(ev))
+		}
+	} else if rep.Guids.Player != "" {
+		problems = append(problems, "player gear not restored: the session's own character cannot be read")
+	}
+	cancelRestore()
 	// The release steps then run on a fresh teardown context of their own,
 	// one per hire: the clear may use its whole window, and one hire whose
 	// logout waits its window out must not spend the next hire's. Starting

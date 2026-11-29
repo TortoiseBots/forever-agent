@@ -3,6 +3,7 @@ package tbcmd
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -554,26 +555,42 @@ func firstNonEmpty(raws []string, fallback string) string {
 
 // AddItemResult is the module's own account of one `.tb additem`: the item
 // instances that give created, each as the module names it (the GUID low
-// part, see ItemInstanceGUID), on the character the answer names. HasCreated
-// is false when the answer carried no `additem ... created=` record at all:
-// the module did not say which copies it made, so none of them may ever be
-// treated as the trial's. An empty created= value is "this give made no
-// instance of its own" (it merged into a stack the character already held).
+// part, see ItemInstanceGUID), on the character the answer names, and the
+// carried count the answer read back. HasCreated is false when the answer
+// carried no `created=` value at all: the module did not say which copies it
+// made, so none of them may ever be treated as the trial's. An empty created=
+// value is "this give made no instance of its own" (it merged into a stack the
+// character already held).
 type AddItemResult struct {
 	Bot        string
 	Item       uint32
+	Count      int
+	HasCount   bool
 	Created    []string
 	HasCreated bool
 }
 
+// addItemHuman is the module's own `.tb additem` answer (TbScripts.cpp: the
+// carried count is the human line and the created instances are appended to
+// it): `TortoiseBots: <name> now has <count> of item <entry>. created=<low
+// part>[;<low part>...]`. An empty value means the store merged into a stack
+// the character already had (nothing new was created).
+var addItemHuman = regexp.MustCompile(`^TortoiseBots:\s+(\S+)\s+now has\s+(\d+)\s+of item\s+(\d+)\.\s+created=(\S*)$`)
+
 // AddItemInstances sends `.tb additem <bot> <item id> [count]` and reads the
-// module's record of what it created:
-// `additem bot=<name> item=<id> created=<low part>[;<low part>...]`. The
-// record must name the asked character and item, and every created value must
-// be an item instance the module names (a decimal GUID low part, or the
-// 32-hex text); anything else is ErrBadReport. An answer without the record
-// is not an error here (HasCreated false): the caller must record nothing for
-// it.
+// module's own answer of what it created. Two shapes are accepted, both the
+// module's own:
+//
+//	TortoiseBots: <name> now has <count> of item <entry>. created=<low[;low...]>
+//	additem bot=<name> item=<entry> created=<low[;low...]>
+//
+// (the first is what the Forever module writes, the second the typed form its
+// older builds and the test fakes use). The answer must name the asked
+// character and item, and every created value must be an item instance the
+// module names (a decimal GUID low part, or the 32-hex text); anything else is
+// ErrBadReport. An answer without a created= value is not an error here
+// (HasCreated false): the caller must record nothing for it. A "was not
+// stored" answer is the module's refusal and never a record.
 func (c *Client) AddItemInstances(ctx context.Context, bot string, item uint32, count uint32) (AddItemResult, []string, error) {
 	setup, err := setupName("additem", bot)
 	if err != nil {
@@ -593,12 +610,20 @@ func (c *Client) AddItemInstances(ctx context.Context, bot string, item uint32, 
 	if err != nil {
 		return AddItemResult{}, raws, err
 	}
-	// The record is read before any refusal words: a GUID is hex and can
-	// spell one ("dead").
+	// The record is read before the refusal words: a GUID is hex and can
+	// spell one ("dead"). A give the module did not store is not a record,
+	// though: its line carries the refusal and still appends created= (empty).
+	joined := strings.Join(raws, "\n")
+	if rep != nil && rep.Refusal != nil {
+		return AddItemResult{}, raws, &TestkitRefused{Cmd: "additem", Text: firstNonEmpty(raws, rep.RefusalText)}
+	}
 	res, ok, perr := parseAddItem(raws)
 	if ok {
 		if perr != nil {
 			return AddItemResult{}, raws, perr
+		}
+		if looksLikeNotStored(joined) {
+			return AddItemResult{}, raws, &TestkitRefused{Cmd: "additem", Text: joined}
 		}
 		if !strings.EqualFold(res.Bot, setup) || res.Item != item {
 			return AddItemResult{}, raws, fmt.Errorf("%w: additem answered for %q item %d, asked for %q item %d",
@@ -606,20 +631,60 @@ func (c *Client) AddItemInstances(ctx context.Context, bot string, item uint32, 
 		}
 		return res, raws, nil
 	}
-	joined := strings.Join(raws, "\n")
-	if rep != nil && rep.Refusal != nil {
-		return AddItemResult{}, raws, &TestkitRefused{Cmd: "additem", Text: firstNonEmpty(raws, rep.RefusalText)}
-	}
 	if looksLikeRefusal(joined) {
 		return AddItemResult{}, raws, &TestkitRefused{Cmd: "additem", Text: joined}
 	}
 	return AddItemResult{}, raws, nil
 }
 
-// parseAddItem finds the `additem bot= item= created=` record. ok is false
-// when no line carries the record word with a created= key; err is set when
-// the record is there but malformed.
+// looksLikeNotStored reports the module's own refusal of a give it could not
+// store ("the item was not stored (bags full?). created="). Its line still
+// appends created=, so it must be refused before the record is trusted.
+func looksLikeNotStored(text string) bool {
+	lower := strings.ToLower(text)
+	return strings.Contains(lower, "was not stored") || strings.Contains(lower, "bags full")
+}
+
+// ParseAddItemAnswer reads the module's own `.tb additem` answer lines (the
+// shapes AddItemInstances accepts). A caller that kept the answer — the
+// bench's ledger keeps the give's reply — can record what a give created even
+// when the journal write or the answer's read at give time did not.
+func ParseAddItemAnswer(raws []string) (AddItemResult, bool, error) {
+	return parseAddItem(raws)
+}
+
+// parseAddItem finds the module's answer record. ok is false when no line
+// carries a created= value; err is set when the record is there but malformed.
 func parseAddItem(raws []string) (AddItemResult, bool, error) {
+	for _, raw := range raws {
+		line := strings.TrimSpace(raw)
+		if m := addItemHuman.FindStringSubmatch(line); m != nil {
+			var res AddItemResult
+			res.Bot = m[1]
+			count, cerr := strconv.Atoi(m[2])
+			id, ierr := strconv.ParseUint(m[3], 10, 32)
+			if cerr != nil || ierr != nil || id == 0 {
+				return res, true, fmt.Errorf("%w: additem answer needs a count and an item: %q", ErrBadReport, raw)
+			}
+			res.Item, res.Count, res.HasCount = uint32(id), count, true
+			res.HasCreated = true
+			seen := map[string]bool{}
+			for _, part := range strings.Split(m[4], ";") {
+				if strings.TrimSpace(part) == "" {
+					continue
+				}
+				g, gerr := ItemInstanceGUID(part)
+				if gerr != nil {
+					return AddItemResult{}, true, fmt.Errorf("%w: additem created= value: %v", ErrBadReport, gerr)
+				}
+				if !seen[g] {
+					seen[g] = true
+					res.Created = append(res.Created, g)
+				}
+			}
+			return res, true, nil
+		}
+	}
 	for _, raw := range raws {
 		fields := strings.Fields(raw)
 		at := -1
@@ -652,6 +717,9 @@ func parseAddItem(raws []string) (AddItemResult, bool, error) {
 			return res, true, fmt.Errorf("%w: additem record needs bot= and item=: %q", ErrBadReport, raw)
 		}
 		res.Item = uint32(id)
+		if n, nerr := strconv.Atoi(kv["inv"]); nerr == nil {
+			res.Count, res.HasCount = n, true
+		}
 		res.HasCreated = true
 		seen := map[string]bool{}
 		for _, part := range strings.Split(created, ";") {

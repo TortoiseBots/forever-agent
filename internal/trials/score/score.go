@@ -573,15 +573,22 @@ var logKinds = map[string]bool{
 }
 
 // ruleRoles are the filter keys that name the unit a rule reads events from.
-var ruleRoles = []string{"src", "dst", "unit", "response_dst", "victim"}
+var ruleRoles = []string{"src", "dst", "unit", "victim"}
 
 // ruleNeedsWatch reports whether a rule reads a unit other than the session's
 // own player through a combat-log event. Such a rule cannot be judged from a
 // recording made with the core's GM combat-log watch off: only the player's own
 // rows (and units in range) are there.
+//
+// A count or pair rule keeps its filter in `where` (with `where_fallback`); a
+// latency or reaction rule keeps one in `trigger` and another in `response`,
+// and often has no `where` at all (the healer standing off is the case this
+// gate exists for). `response_dst` is not a unit name in a filter: it is a
+// mode (e.g. `$trigger.src`) at the check's top level, and matching the
+// response against a unit the trigger named needs the same watch.
 func ruleNeedsWatch(rule rules.Row) bool {
 	check, _ := pyjson.Object(rule["check"])
-	for _, key := range []string{"where", "where_fallback", "num", "den"} {
+	for _, key := range []string{"where", "where_fallback", "trigger", "response", "num", "den"} {
 		filter, ok := pyjson.Object(check[key])
 		if !ok {
 			continue
@@ -596,7 +603,21 @@ func ruleNeedsWatch(rule rules.Row) bool {
 			}
 		}
 	}
-	return false
+	// The latency evaluator reads response_dst from the check, and from the
+	// where map as its fallback.
+	mode := ""
+	if v, ok := check["response_dst"].(string); ok {
+		mode = v
+	} else if where, ok := pyjson.Object(check["where"]); ok {
+		if v, ok := where["response_dst"].(string); ok {
+			mode = v
+		}
+	}
+	if mode == "" || mode == "$player" {
+		return false
+	}
+	resp, ok := pyjson.Object(check["response"])
+	return ok && logKinds[pyjson.Str(resp["kind"])]
 }
 
 func invalidRules(trial Trial, reason string) []any {

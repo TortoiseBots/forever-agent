@@ -450,6 +450,94 @@ func (c *Client) ItemScan(ctx context.Context, bot string, items ...uint32) (Ite
 	return parseItemScan(rep)
 }
 
+// ---- gear show ----
+
+// GearSlot is one occupied equipment slot from a gear-show answer: the slot,
+// the item the server holds in it, and the item's level and stat score.
+type GearSlot struct {
+	Bot   string
+	Slot  int
+	Item  uint32
+	Ilvl  int
+	Score int
+}
+
+var gearRecordKeys = map[string]bool{"bot": true, "slot": true, "item": true,
+	"ilvl": true, "score": true, "res": true}
+
+// GearReport is a whole gear-show answer: one record per occupied slot.
+type GearReport struct {
+	Bot   string
+	Bots  int
+	Slots []GearSlot
+	Raw   []string
+}
+
+// parseGearShow reads `.tb gear <character> show`'s answer: `gear-begin`, one
+// `gear bot=.. slot=<0..18> item=<id> ilvl=<n> score=<n> res=..` record per
+// OCCUPIED slot, `gear-end ... target=.. bots=..`. A record for another
+// character is a bad report, not a confirmation.
+func parseGearShow(rep *command.Reply, want string) (GearReport, error) {
+	// The identity is the slot: one record per slot, and the module names the
+	// same character on every record of a single-name read.
+	r, err := parseReport(rep, "gear-begin", "gear-end", "gear", "slot")
+	if err != nil {
+		return GearReport{}, err
+	}
+	out := GearReport{Raw: append([]string(nil), rep.Raw...)}
+	if out.Bots, err = r.End.requireInt("bots", 0, math.MaxInt32); err != nil {
+		return out, err
+	}
+	for _, rec := range r.Records {
+		var slot GearSlot
+		if slot.Bot, err = rec.requireText("bot"); err != nil {
+			return out, err
+		}
+		if !strings.EqualFold(slot.Bot, want) {
+			return out, fmt.Errorf("%w: gear answered for %q, asked for %q", ErrBadReport, slot.Bot, want)
+		}
+		if out.Bot == "" {
+			out.Bot = slot.Bot
+		}
+		if slot.Slot, err = rec.requireInt("slot", 0, 18); err != nil {
+			return out, err
+		}
+		if slot.Item, err = rec.requireUint32("item"); err != nil {
+			return out, err
+		}
+		if slot.Ilvl, _, err = rec.optionalInt("ilvl", 0, math.MaxInt32); err != nil {
+			return out, err
+		}
+		if slot.Score, _, err = rec.optionalInt("score", 0, math.MaxInt32); err != nil {
+			return out, err
+		}
+		if _, err = rec.extra(gearRecordKeys); err != nil {
+			return out, err
+		}
+		out.Slots = append(out.Slots, slot)
+	}
+	return out, nil
+}
+
+// GearShow sends `.tb gear <character> show`: a READ-ONLY read of the
+// server's own equipment rows, one per occupied slot. It is the fresh server
+// read a caller uses after a server-side move this client cannot decode (the
+// client's `equipment` snapshot keeps the slot's old view after such a move,
+// and marks only its own move pending). The answer names the item in each
+// slot, never the item instance's GUID.
+func (c *Client) GearShow(ctx context.Context, target string) (GearReport, error) {
+	name, err := setupName("gear", target)
+	if err != nil {
+		return GearReport{}, err
+	}
+	line := ".tb gear " + name + " show"
+	rep, err := c.call(ctx, line, "gear-end")
+	if err != nil {
+		return GearReport{}, err
+	}
+	return parseGearShow(rep, name)
+}
+
 // ---- kill and gm ----
 
 // KillResult is one bot's line of a kill answer.

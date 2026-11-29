@@ -11,16 +11,19 @@ package live
 // units the give sent, the carried count just before it, and the character.
 //
 // A give is recorded at grant time, from the give's own answer: setup sends
-// `.tb additem` and the module answers
-// `additem bot= item= created=<low part>[;<low part>...]`, naming every item
-// instance that very give created on that character (TB-COMMANDS.md, the test
-// kit's item commands). Those instances, and only those, are recorded. Before
-// the send, a pending record (trial, character, item, the units about to be
-// granted) is written; the answer then replaces it, in one write, with the
-// grants it proved. A give whose answer is lost, or a process that dies after
-// the send, leaves the pending record behind: the next run sends no give to
-// that character and says why, because the copies that give may have created
-// cannot be named. Inventory differences are never evidence: a copy that
+// `.tb additem` and the module answers its own line
+// `TortoiseBots: <character> now has <count> of item <id>. created=<low
+// part>[;<low part>...]`, naming every item instance that very give created on
+// that character (and its refused "the item was not stored" line names none).
+// Those instances, and only those, are recorded. Before the send, a pending
+// record (trial, character, item, the units about to be granted) is written;
+// the answer then replaces it, in one write, with the grants it proved. A give
+// whose answer is lost, or a process that dies after the send, leaves the
+// pending record behind: the next run sends no give to that character and says
+// why, because the copies that give may have created cannot be named. A
+// pending record whose item the character no longer carries has nothing left
+// to name or remove, so the clear retires it; one whose item is still carried
+// stays and is reported. Inventory differences are never evidence: a copy that
 // appears between two reads may have been looted, mailed or traded in, and a
 // read cannot say what created it. A give whose answer names no created
 // instance records nothing and is reported: those copies are never the
@@ -29,19 +32,21 @@ package live
 // `.tb itemscan` names the carried count (inv=), never the instances, so the
 // carried count is what makes the cleanup provable: a give is made only when
 // the character carries none of the item (itemscan inv= 0), and the clear
-// acts only while the count is not above what the give put there (units the
-// hire used up leave the count lower, which is still the bench's). With a zero
-// baseline every unit of that id on the character is the bench's, so the
-// module's id-based `.tb removeitem <character> <item id> <count>` takes
-// exactly the bench's units. A worn copy is first moved to the bags with
-// `.tb unequip <character> guid <instance>`, which the module checks against
-// the instance in the slot at the moment of the move; nothing is ever
+// acts only while the count is exactly what the give put there. A lower count
+// means the hire used units, a higher one that a loot or a mail added units:
+// neither can be told apart from a whole stack (three used and one looted
+// reads the same), so any other count is left in place and reported. With a
+// zero baseline and the exact count, every unit of that id on the character is
+// the bench's, so the module's id-based `.tb removeitem <character> <item id>
+// <count>` takes exactly the bench's units. A worn copy is first moved to the
+// bags with `.tb unequip <character> guid <instance>`, which the module checks
+// against the instance in the slot at the moment of the move; nothing is ever
 // unequipped by slot, because the slot can hold a replacement copy of the
-// same item by then. A count that no longer matches, a refusal, or a read-back
-// that cannot prove the count gone leaves the item in place and reports it:
-// the clear never retries, never deletes another copy in its place, and never
-// restores a budget. A recorded instance the character no longer holds is
-// retired: the copy is gone.
+// same item by then. A count that changed, a refusal, or a read-back that
+// cannot prove the count gone leaves the item in place and reports it: the
+// clear never retries, never deletes another copy in its place, and never
+// restores a budget. A recorded instance the character no longer holds (a
+// count of 0) is retired: the copy is gone.
 
 import (
 	"context"
@@ -877,6 +882,53 @@ func (p *Provisioner) giveItem(ctx context.Context, bot string, item uint32, cou
 	return lines, nil
 }
 
+// pendingFromLedger reads a give's own answer out of this trial's ledger: the
+// row the give wrote carries the server's reply even when the journal record
+// of it could not be written or read at give time. It names the instances only
+// when exactly one additem row matches the pending record's character, item
+// and units and that row's reply names created= copies of the item.
+func (p *Provisioner) pendingFromLedger(pg ItemGrant) ([]ItemGrant, bool) {
+	if p.Ledger == nil {
+		return nil, false
+	}
+	var matched []tbcmd.AddItemResult
+	seen := map[string]bool{}
+	for _, row := range p.Ledger.OfKind("additem") {
+		bot, _ := row["bot"].(string)
+		if !strings.EqualFold(bot, pg.Character) || intOf(row["item_id"]) != int64(pg.Item) ||
+			intOf(row["count"]) != int64(pg.Units) {
+			continue
+		}
+		reply, _ := row["reply"].(string)
+		for _, line := range strings.Split(reply, " / ") {
+			res, ok, err := tbcmd.ParseAddItemAnswer([]string{line})
+			if !ok || err != nil {
+				continue
+			}
+			if !strings.EqualFold(res.Bot, pg.Character) || res.Item != pg.Item || len(res.Created) == 0 {
+				continue
+			}
+			// The collector can report the same answer line twice: that is
+			// one answer, not an ambiguity.
+			key := strings.Join(res.Created, ";")
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			matched = append(matched, res)
+		}
+	}
+	if len(matched) != 1 {
+		return nil, false
+	}
+	grants := make([]ItemGrant, 0, len(matched[0].Created))
+	for _, guid := range matched[0].Created {
+		grants = append(grants, ItemGrant{Server: pg.Server, Character: pg.Character, CharGUID: pg.CharGUID,
+			Trial: pg.Trial, Item: pg.Item, GUID: guid, Units: pg.Units, Baseline: pg.Baseline, Grant: nextGrant()})
+	}
+	return grants, true
+}
+
 // ClearGiven deletes every item instance a trial recorded for character, and
 // only those: each grant names one instance the module's own answer said the
 // give created, and the item is cleared only because the character carried
@@ -888,7 +940,11 @@ func (p *Provisioner) giveItem(ctx context.Context, bot string, item uint32, cou
 // after; a count that no longer equals baseline+units means units the bench did
 // not create may be in there, so the item is left and reported, never guessed
 // at. A recorded instance the character no longer holds is retired (it is
-// gone). The evidence is one line; ok is false when any recorded item could not
+// gone). An unanswered pending record whose item the character no longer
+// carries is retired (there is nothing left to name or remove); one whose give
+// answer this trial's ledger kept is recorded from that answer and cleared;
+// one whose item is still carried and has no kept answer stays and blocks the
+// clear. The evidence is one line; ok is false when any recorded item could not
 // be proved handled.
 func (p *Provisioner) ClearGiven(ctx context.Context, character string) (string, bool) {
 	pending, perr := p.grants().pendingFor(p.Server, character)
@@ -902,17 +958,58 @@ func (p *Provisioner) ClearGiven(ctx context.Context, character string) (string,
 	allOK := true
 	var notes []string
 	if len(pending) > 0 {
-		// A give was sent and never recorded: no instance can be named for the
-		// copies it may have created, so the record stays for a human and the
-		// clear cannot certify these bags.
-		allOK = false
-		notes = append(notes, "an unresolved pending grant blocks the clear ("+describePending(pending)+"): no copy of it can be named, so it is left in place")
+		// A pending record says a give was sent and never answered. When the
+		// character no longer carries any unit of its item, there is nothing
+		// left to take back: the record is retired (it names no copy, and no
+		// copy is there). While the item is still carried, no instance can be
+		// named for it, so the record stays and the clear cannot certify these
+		// bags.
+		var keep []ItemGrant
+		retired, recovered := 0, 0
+		for _, pg := range pending {
+			// A give whose answer this trial already saw (the ledger row the
+			// give wrote) is resolvable now: the answer names its instances,
+			// so the pending record becomes a normal grant this clear handles.
+			if gs, ok := p.pendingFromLedger(pg); ok {
+				if rerr := p.grants().resolvePending(pg, gs); rerr != nil {
+					allOK = false
+					notes = append(notes, fmt.Sprintf("item %d: the give's answer is in the ledger but its instances cannot be recorded (%s); the pending record stays", pg.Item, rerr))
+					keep = append(keep, pg)
+					continue
+				}
+				recovered++
+				continue
+			}
+			now, _, ok := p.itemCount(ctx, character, pg.Item)
+			if ok && now == 0 && pg.Baseline == 0 {
+				if derr := p.grants().dropPending(pg); derr != nil {
+					allOK = false
+					notes = append(notes, "an unanswered pending grant whose item is not carried cannot be retired: "+derr.Error())
+					keep = append(keep, pg)
+					continue
+				}
+				retired++
+				continue
+			}
+			keep = append(keep, pg)
+		}
+		if recovered > 0 {
+			notes = append(notes, fmt.Sprintf("recorded %d unresolved pending grant(s) from the give's own answer in the ledger", recovered))
+			if g2, gerr := p.grants().forCharacter(p.Server, character); gerr == nil {
+				grants = g2
+			}
+		}
+		if retired > 0 {
+			notes = append(notes, fmt.Sprintf("retired %d unanswered pending grant(s) whose item the character no longer carries", retired))
+		}
+		pending = keep
+		if len(pending) > 0 {
+			allOK = false
+			notes = append(notes, "an unresolved pending grant blocks the clear ("+describePending(pending)+"): no copy of it can be named, so it is left in place")
+		}
 	}
 	if len(grants) == 0 {
-		if len(notes) == 0 {
-			return "no items to clear", true
-		}
-		return formatClearSummary(0, notes), false
+		return formatClearSummary(0, notes), allOK
 	}
 	// One pass per item: its grants all come from one give (no give is made
 	// while the item is carried), so they share Units and Baseline.
@@ -947,19 +1044,20 @@ func (p *Provisioner) ClearGiven(ctx context.Context, character string) (string,
 			notes = append(notes, note)
 			continue
 		}
-		if now == baseline {
+		if now == 0 {
 			// Nothing of the item is carried: every recorded instance is gone.
 			settled = append(settled, itemGrants...)
 			continue
 		}
-		// With a zero baseline every unit of the id is the bench's, and the
-		// count can only fall without units arriving from elsewhere (the hire
-		// drinks a potion during the trial). A count above what the give sent
-		// means something else added units to the same id: those may not be
-		// the bench's, so the item is left in place and reported.
-		if now > baseline+units {
+		// The count proves every unit is the bench's only while it is exactly
+		// what the give put there. A lower count means units left the stack
+		// (the hire drank a potion); a higher one means units arrived (a
+		// loot or a mail). Both can hide units the bench did not create: a
+		// stack with three used and one looted reads like a whole one, so it
+		// is left in place and reported, never guessed at.
+		if now != baseline+units {
 			allOK = false
-			notes = append(notes, fmt.Sprintf("item %d: the character carries %d unit(s) where the give put at most %d on top of %d; units the bench did not create may be among them, so the item is left in place",
+			notes = append(notes, fmt.Sprintf("item %d: the character carries %d unit(s) where the give put %d on top of %d; the count no longer proves every unit is the bench's (units used or added since), so the item is left in place",
 				item, now, units, baseline))
 			continue
 		}
@@ -991,9 +1089,9 @@ func (p *Provisioner) ClearGiven(ctx context.Context, character string) (string,
 		if !moved {
 			continue
 		}
-		// Every remaining unit of the item is the bench's: remove them all
-		// from the bags the module can see.
-		want := now - baseline
+		// Every remaining unit of the item is the bench's: remove the units
+		// the give sent from the bags the module can see.
+		want := units
 		res, _, rerr := p.TB.RemoveItemByID(ctx, character, item, uint32(want))
 		if rerr != nil {
 			allOK = false

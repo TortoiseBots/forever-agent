@@ -221,12 +221,14 @@ func TestClearDeletesOnlyTheUnitsTheGivePutThere(t *testing.T) {
 		{
 			name:      "a stack topped up with units the bench did not create",
 			change:    func(b *bagModel, guid string) { b.topUpLocked(guid, 5) },
-			wantCount: 10, wantReason: "the give put at most",
+			wantCount: 10, wantReason: "no longer proves every unit",
 		},
 		{
-			name:        "a stack used down after the grant",
-			change:      func(b *bagModel, guid string) { b.consumeLocked(guid, 2) },
-			wantDeleted: true,
+			// A stack the hire used is no longer provably the bench's: three
+			// used and one looted reads like a whole stack (the review's case).
+			name:      "a stack used down after the grant",
+			change:    func(b *bagModel, guid string) { b.consumeLocked(guid, 2) },
+			wantCount: 3, wantReason: "no longer proves every unit",
 		},
 	}
 	for _, row := range rows {

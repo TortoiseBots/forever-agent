@@ -104,8 +104,8 @@ reader that needs the server's word for a slot must refuse both an unconfirmed r
 `equip_moves_confirmed` says whether these rows can confirm an equipment move at all: this core answers an equipment
 change with an `ActivePlayerData` update the client does not decode, so it is `false` and a slot an own move touched
 stays pending for the session. A reader must not take such a row for the server's word; the trials bench's
-`player_gear`, for one, wears the player's kit through the module's own `.tb equip` (whose answer is read back inside
-the server) and keeps its own record of the moves, instead of asking this snapshot to confirm them.
+`player_gear`, for one, reads the worn slots from the test kit's own `.tb gear <character> show` (the server's
+player) and keeps its own undo record of the moves, instead of asking this snapshot to confirm them.
 
 The call is refused with `equipment: the character's own create has not arrived yet` until the session is in the
 world.

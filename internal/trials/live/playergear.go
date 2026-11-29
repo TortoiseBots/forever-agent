@@ -1,50 +1,88 @@
 package live
 
 // playergear.go: the bench's own record of the moves it made on the trial
-// player's equipment.
+// player's equipment, and what it takes to undo them.
 //
-// The player's kit is worn through the test kit's `.tb equip <item id>` (the
-// module's own swap, confirmed inside the server: it reads the slot back and
-// answers result=equipped with the slot). What the bench cannot read is the
-// player's equipment after a move: the core answers an equipment change with
-// an ActivePlayerData update this client does not decode, so an own move
-// leaves the equipment snapshot guessing, then pending, for the session. A
-// snapshot read is therefore the proof only of the gear a login created; the
-// gear this bench itself put on is remembered here instead.
+// The player's kit is worn through the serve's own equip call (a bag item into
+// a named slot) and the server's equipment is read back with the test kit's
+// read-only `.tb gear <character> show`, which reports the item in every
+// occupied slot from the server's own Player. Neither read is the client's
+// `equipment` snapshot: this client never decodes the core's equipment update,
+// so after any move the bench makes the snapshot keeps its old rows and marks
+// only the client's own move pending. A snapshot row is therefore the proof of
+// nothing the bench moved, and an empty snapshot row never proves a slot empty.
 //
-// The record holds what the bench put on the character (the kit entries) and
-// whether it took the off-hand piece off, under the server and the character
-// name, in the state dir the item grants live in. It is written after every
-// move that the module's own answer confirmed, so a killed run does not repeat
-// a move that already landed (a repeat would make a second copy and leave it in
-// the bags). A kit entry whose snapshot row a later login proves worn is
-// dropped from the record: the server's own word wins over the record.
+// The record is an undo list, not a snapshot: one entry per move the bench
+// made (a piece it gave into the bags at a zero baseline, the kit piece it put
+// on a slot, the piece it took off, the off-hand a two-hander displaced),
+// oldest first. The trial teardown undoes the moves newest first: a piece the
+// bench gave is removed by the units the give sent, a kit piece it put on is
+// taken off by its own instance GUID (`.tb unequip <character> guid
+// <instance>`), and a piece the character already wore is put back on. A copy
+// the bench did not create is never removed: only a "given" move's units are,
+// and only while the bags hold exactly them.
 //
-// This is a record of the bench's actions, not a snapshot: a human who moves
-// the character's gear between runs makes it stale, and the row says so by
-// naming the record instead of the snapshot.
+// A kit piece is given while its slot is still occupied: the core's own
+// additem equips a piece whose slot is free, and an item on the body has no
+// instance the bench can name. An empty slot with no copy the character
+// carries is therefore a fail-closed row, never a guess.
+//
+// The record also remembers the instance the bench last saw in each slot
+// (`known`). A later run of the same session cannot read it from the snapshot
+// any more (the client lost the slot after the first move), so the record is
+// what lets the next move name the piece it must take off. A slot the bench
+// emptied is marked known-empty, so a stale snapshot row never fills it in.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/pjerra/forever-agent/internal/forever/command/tbcmd"
 )
 
-// playerGearState is one character's equipment as this bench left it.
+// playerGearPiece names one item instance on the player.
+type playerGearPiece struct {
+	Slot  int    `json:"slot"`
+	Entry int64  `json:"entry"`
+	GUID  string `json:"guid,omitempty"`
+}
+
+// playerGearMove is one move this bench made on the player's equipment.
+// Kind is "given" (the bench created Entry into the bags, Units of it, at
+// Baseline carried; its GUID is the instance the inventory read named),
+// "equipped" (the bench moved Entry into Slot), or "unequipped" (the bench
+// took the character's own piece out of Slot). Only a "given" move has units
+// to remove: a copy the bench did not create is never removed.
+type playerGearMove struct {
+	Slot     int    `json:"slot"`
+	Entry    int64  `json:"entry"`
+	GUID     string `json:"guid,omitempty"`
+	Kind     string `json:"kind"`
+	Units    int    `json:"units,omitempty"`
+	Baseline int    `json:"baseline,omitempty"`
+	At       string `json:"at,omitempty"`
+}
+
+// playerGearState is the bench's record of one character's equipment on one
+// server.
 type playerGearState struct {
-	Server string  `json:"server"`
-	Player string  `json:"player"`
-	Level  int64   `json:"level,omitempty"`
-	Worn   []int64 `json:"worn,omitempty"`
-	// OffHandEmpty is true when the bench took the off-hand piece off: the
-	// snapshot then shows no row for slot 16 and cannot prove it empty, so
-	// this record stands in for the server's word until a login shows it.
-	OffHandEmpty bool   `json:"off_hand_empty,omitempty"`
-	At           string `json:"at,omitempty"`
+	Server string           `json:"server"`
+	Player string           `json:"player"`
+	Level  int64            `json:"level,omitempty"`
+	Moves  []playerGearMove `json:"moves,omitempty"`
+	// Known is the instance this bench last saw in a slot (from the login
+	// snapshot, a give) or the marker that it emptied the slot (Entry 0). It
+	// is not cleared by a restore: the login snapshot cannot see the bench's
+	// own moves, so this is the only read that can name the piece a later
+	// trial must move.
+	Known map[string]playerGearPiece `json:"known,omitempty"`
+	At    string                     `json:"at,omitempty"`
 }
 
 // playerGearPath is the record file of one server's character.
@@ -101,32 +139,553 @@ func (st playerGearState) save(path string) error {
 	return os.Rename(tmp, path)
 }
 
-// worn reports whether this bench put the entry on the character.
-func (st playerGearState) worn(entry int64) bool {
-	for _, e := range st.Worn {
-		if e == entry {
+func slotKey(slot int) string { return strconv.Itoa(slot) }
+
+// knownPiece is the instance the bench last saw in one slot. ok is true when
+// the bench has a definite answer; Entry 0 means it emptied the slot itself.
+func (st playerGearState) knownPiece(slot int) (playerGearPiece, bool) {
+	p, ok := st.Known[slotKey(slot)]
+	return p, ok
+}
+
+// setKnown records the instance the bench put in a slot (or saw there).
+func (st *playerGearState) setKnown(p playerGearPiece) {
+	if st.Known == nil {
+		st.Known = map[string]playerGearPiece{}
+	}
+	p.GUID = canonGUID(p.GUID)
+	st.Known[slotKey(p.Slot)] = p
+}
+
+// clearKnown marks that the bench emptied a slot: no piece is known there, and
+// a stale snapshot row may not fill it in.
+func (st *playerGearState) clearKnown(slot int) {
+	st.setKnown(playerGearPiece{Slot: slot})
+}
+
+// newestMove is the last move on one slot, if any.
+func (st playerGearState) newestMove(slot int) (playerGearMove, bool) {
+	for i := len(st.Moves) - 1; i >= 0; i-- {
+		if st.Moves[i].Slot == slot {
+			return st.Moves[i], true
+		}
+	}
+	return playerGearMove{}, false
+}
+
+// addMove appends one move, oldest first.
+func (st *playerGearState) addMove(mv playerGearMove) {
+	mv.At = time.Now().UTC().Format(time.RFC3339)
+	st.Moves = append(st.Moves, mv)
+}
+
+// insertMoveAt puts a move before another one: a two-hander that displaces the
+// off-hand must be undone after the off-hand is put back, i.e. the
+// displacement has to come first in the list.
+func (st *playerGearState) insertMoveAt(idx int, mv playerGearMove) {
+	mv.At = time.Now().UTC().Format(time.RFC3339)
+	if idx < 0 || idx > len(st.Moves) {
+		st.Moves = append(st.Moves, mv)
+		return
+	}
+	st.Moves = append(st.Moves[:idx], append([]playerGearMove{mv}, st.Moves[idx:]...)...)
+}
+
+// seedKnown fills the slots the bench has no answer for from the client's
+// login snapshot. Only a server-confirmed row counts (never an unconfirmed
+// move, never a pending slot), and a slot the bench already knows is left
+// alone: a stale snapshot row is no newer word than the bench's own move.
+func (st *playerGearState) seedKnown(eq EquipmentSnapshot) {
+	for _, row := range eq.Slots {
+		if row.Unconfirmed || eq.pending(row.Slot) || strings.TrimSpace(row.GUID) == "" {
+			continue
+		}
+		if _, ok := st.knownPiece(row.Slot); ok {
+			continue
+		}
+		st.setKnown(playerGearPiece{Slot: row.Slot, Entry: int64(row.ItemEntry), GUID: row.GUID})
+	}
+}
+
+// ---- the module and serve reads/moves the record needs ----
+
+// playerGearIO is one character's gear handles: the session client (inv,
+// equipment, the serve's equip), the test kit client (gear show, unequip,
+// removeitem) and the bench's ledger.
+type playerGearIO struct {
+	Client  *Client
+	TB      *tbcmd.Client
+	Player  string
+	Ledger  *Ledger
+	Wait    time.Duration
+	Poll    time.Duration
+	Timeout time.Duration
+}
+
+func (io *playerGearIO) waitVal() time.Duration {
+	if io.Wait > 0 {
+		return io.Wait
+	}
+	return 2 * time.Second
+}
+
+func (io *playerGearIO) pollVal() time.Duration {
+	if io.Poll > 0 {
+		return io.Poll
+	}
+	return 100 * time.Millisecond
+}
+
+func (io *playerGearIO) timeoutVal() time.Duration {
+	if io.Timeout > 0 {
+		return io.Timeout
+	}
+	return 20 * time.Second
+}
+
+func (io *playerGearIO) ctxOf(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, io.timeoutVal())
+}
+
+func (io *playerGearIO) log(row map[string]any) {
+	if io.Ledger != nil {
+		io.Ledger.Add(row)
+	}
+}
+
+// gear is the module's own read of the worn slots: slot -> item id. It is the
+// server's word, never the client's snapshot.
+func (io *playerGearIO) gear(ctx context.Context) (map[int]int64, error) {
+	tctx, cancel := io.ctxOf(ctx)
+	defer cancel()
+	rep, err := io.TB.GearShow(tctx, io.Player)
+	if err != nil {
+		return nil, fmt.Errorf(".tb gear %s show: %w", io.Player, err)
+	}
+	worn := make(map[int]int64, len(rep.Slots))
+	for _, slot := range rep.Slots {
+		worn[slot.Slot] = int64(slot.Item)
+	}
+	return worn, nil
+}
+
+// waitGear polls the module's gear read until the named slots hold the named
+// entries and the absent slots are empty.
+func (io *playerGearIO) waitGear(ctx context.Context, present map[int]int64, absent map[int]bool) error {
+	deadline := time.Now().Add(io.waitVal())
+	var last string
+	for {
+		worn, err := io.gear(ctx)
+		if err == nil {
+			ok := true
+			for slot, entry := range present {
+				if worn[slot] != entry {
+					ok = false
+					last = fmt.Sprintf("slot %d holds item %d, not %d", slot, worn[slot], entry)
+					break
+				}
+			}
+			if ok {
+				for slot := range absent {
+					if worn[slot] != 0 {
+						ok = false
+						last = fmt.Sprintf("slot %d still holds item %d", slot, worn[slot])
+						break
+					}
+				}
+			}
+			if ok {
+				return nil
+			}
+		} else {
+			last = err.Error()
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("the module's gear read does not show the move after %s: %s", io.waitVal(), last)
+		}
+		sleepCtx(ctx, io.pollVal())
+	}
+}
+
+// items is the inventory read, refusing an unknown or stale one (its
+// positions may be wrong, and every move below is by instance or by position).
+func (io *playerGearIO) items(ctx context.Context) ([]InvItem, error) {
+	tctx, cancel := io.ctxOf(ctx)
+	defer cancel()
+	inv, err := io.Client.Inv(tctx)
+	if err != nil {
+		return nil, fmt.Errorf("inventory read: %w", err)
+	}
+	if !inv.Known {
+		return nil, fmt.Errorf("inventory not known yet (own create has not arrived)")
+	}
+	if inv.Stale {
+		return nil, fmt.Errorf("inventory is stale (%s)", strings.TrimSpace(inv.StaleReason))
+	}
+	return inv.Items, nil
+}
+
+// wornSlot reports the equipment slot of a worn row ("" otherwise). The
+// player's own container is 255 and its equipment slots are 0..18.
+func wornSlot(it InvItem) (int, bool) {
+	if it.Container == 255 && it.Slot >= 0 && it.Slot <= 18 {
+		return it.Slot, true
+	}
+	return 0, false
+}
+
+// bagUnits is how many units of an entry the bags hold, and bagGUIDs their
+// instances.
+func bagUnits(items []InvItem, entry int64) int {
+	n := 0
+	for _, it := range items {
+		if _, worn := wornSlot(it); worn {
+			continue
+		}
+		if it.Entry == int32(entry) {
+			n += int(it.Count)
+		}
+	}
+	return n
+}
+
+func hasBagGUID(items []InvItem, guid string) bool {
+	want := canonGUID(guid)
+	if want == "" {
+		return false
+	}
+	for _, it := range items {
+		if _, worn := wornSlot(it); worn {
+			continue
+		}
+		if canonGUID(it.GUID) == want {
 			return true
 		}
 	}
 	return false
 }
 
-// addWorn records one entry the module confirmed worn, once.
-func (st *playerGearState) addWorn(entry int64) {
-	if st.worn(entry) {
-		return
+// placedBagRow finds the placed, server-confirmed bag row of one instance (or
+// of one entry when guid is empty). It polls to the wait: a row that just
+// arrived may not carry its position yet.
+func (io *playerGearIO) placedBagRow(ctx context.Context, entry int64, guid string) (InvItem, error) {
+	deadline := time.Now().Add(io.waitVal())
+	want := canonGUID(guid)
+	var last string
+	for {
+		items, err := io.items(ctx)
+		if err == nil {
+			found := 0
+			var row InvItem
+			for _, it := range items {
+				if _, worn := wornSlot(it); worn {
+					continue
+				}
+				if it.Entry != int32(entry) {
+					continue
+				}
+				if want != "" && canonGUID(it.GUID) != want {
+					continue
+				}
+				if !it.Placed || it.Unconfirmed || strings.TrimSpace(it.GUID) == "" {
+					continue
+				}
+				found++
+				row = it
+			}
+			if found == 1 {
+				return row, nil
+			}
+			last = fmt.Sprintf("%d placed bag row(s) of item %d", found, entry)
+		} else {
+			last = err.Error()
+		}
+		if !time.Now().Before(deadline) {
+			return InvItem{}, fmt.Errorf("no confirmed bag position for item %d after %s (%s)", entry, io.waitVal(), last)
+		}
+		sleepCtx(ctx, io.pollVal())
 	}
-	st.Worn = append(st.Worn, entry)
-	sort.Slice(st.Worn, func(i, j int) bool { return st.Worn[i] < st.Worn[j] })
 }
 
-// dropWorn forgets one entry (the bench took it off again).
-func (st *playerGearState) dropWorn(entry int64) {
-	out := st.Worn[:0]
-	for _, e := range st.Worn {
-		if e != entry {
-			out = append(out, e)
+// waitBagGUID polls until the bags name one instance.
+func (io *playerGearIO) waitBagGUID(ctx context.Context, guid string) error {
+	deadline := time.Now().Add(io.waitVal())
+	var last string
+	for {
+		items, err := io.items(ctx)
+		if err == nil {
+			if hasBagGUID(items, guid) {
+				return nil
+			}
+			last = "no bag row names the instance"
+		} else {
+			last = err.Error()
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("instance %s is not in the bags after %s (%s)", guid, io.waitVal(), last)
+		}
+		sleepCtx(ctx, io.pollVal())
+	}
+}
+
+// equip moves one known bag instance into its slot through the serve's equip
+// (item_entry + dst, so no unrelated worn slot is touched) and reads the
+// module's gear back: the snapshot cannot confirm this move. The returned
+// instance is the one the server moved: when it is not the recorded copy, the
+// caller records the moved instance and fails, so the teardown still undoes
+// the move it did make.
+func (io *playerGearIO) equip(ctx context.Context, p playerGearPiece) (string, error) {
+	if strings.TrimSpace(p.GUID) == "" {
+		return "", fmt.Errorf("item %d has no recorded instance", p.Entry)
+	}
+	if _, err := io.placedBagRow(ctx, p.Entry, p.GUID); err != nil {
+		return "", err
+	}
+	tctx, cancel := io.ctxOf(ctx)
+	res, err := io.Client.EquipSlot(tctx, int32(p.Entry), p.Slot)
+	cancel()
+	moved := canonGUID(res.GUID)
+	io.log(map[string]any{"kind": "equip", "player": io.Player, "item": p.Entry,
+		"slot": res.Slot, "item_guid": p.GUID, "moved": moved, "error": errText(err)})
+	if err != nil {
+		return moved, fmt.Errorf("equip item %d into slot %d: %w", p.Entry, p.Slot, err)
+	}
+	if moved == "" {
+		return "", fmt.Errorf("equip item %d into slot %d answered no item instance", p.Entry, p.Slot)
+	}
+	if moved != canonGUID(p.GUID) {
+		return moved, fmt.Errorf("equip item %d into slot %d moved instance %s, not the recorded %s", p.Entry, p.Slot, moved, p.GUID)
+	}
+	if err := io.waitGear(ctx, map[int]int64{p.Slot: p.Entry}, nil); err != nil {
+		return moved, err
+	}
+	return moved, nil
+}
+
+// unequip takes one known worn instance off by its own GUID and proves it in
+// the bags. moved is false when the module answers not-worn (the instance is
+// not the one on the body); that is a report, not an error.
+func (io *playerGearIO) unequip(ctx context.Context, p playerGearPiece) (bool, string, error) {
+	if strings.TrimSpace(p.GUID) == "" {
+		return false, "", fmt.Errorf("item %d has no recorded instance", p.Entry)
+	}
+	tctx, cancel := io.ctxOf(ctx)
+	res, _, err := io.TB.UnequipItemInstance(tctx, io.Player, p.GUID)
+	cancel()
+	io.log(map[string]any{"kind": "unequip", "player": io.Player, "item_id": p.Entry,
+		"item_guid": p.GUID, "result": res.Result, "why": res.Why, "error": errText(err)})
+	if err != nil {
+		return false, "", fmt.Errorf("unequip instance %s of item %d: %w", p.GUID, p.Entry, err)
+	}
+	if !res.Moved() {
+		why := res.Why
+		if why == "" {
+			why = res.Result
+		}
+		if why == "not-worn" {
+			return false, why, nil
+		}
+		return false, why, fmt.Errorf("the module did not take instance %s off (item %d): %s", p.GUID, p.Entry, why)
+	}
+	if err := io.waitBagGUID(ctx, p.GUID); err != nil {
+		return true, "", err
+	}
+	return true, "", nil
+}
+
+// give creates one unit of an item on the player through the GM's own
+// `.additem` (the test kit's own additem is bot-only) and returns the
+// instance the inventory read names for it. The caller has proved a zero
+// baseline, so that new bag row is the give's own.
+func (io *playerGearIO) give(ctx context.Context, guard *Guard, self string, entry int64) (string, error) {
+	if guard == nil || self == "" {
+		return "", fmt.Errorf("no GM guard or player guid to give item %d", entry)
+	}
+	gctx, cancel := io.ctxOf(ctx)
+	err := guard.Send(gctx, "additem", TargetSelf, self, fmt.Sprint(entry), "1")
+	cancel()
+	io.log(map[string]any{"kind": "additem", "player": io.Player, "item_id": entry, "count": 1, "error": errText(err)})
+	if err != nil {
+		return "", fmt.Errorf(".additem %d: %w", entry, err)
+	}
+	deadline := time.Now().Add(io.waitVal())
+	var last string
+	for {
+		items, ierr := io.items(ctx)
+		if ierr == nil {
+			var found []InvItem
+			for _, it := range items {
+				if _, worn := wornSlot(it); worn {
+					continue
+				}
+				if it.Entry != int32(entry) || !it.Placed || it.Unconfirmed || strings.TrimSpace(it.GUID) == "" {
+					continue
+				}
+				found = append(found, it)
+			}
+			if len(found) == 1 {
+				return canonGUID(found[0].GUID), nil
+			}
+			last = fmt.Sprintf("%d placed bag row(s) of item %d", len(found), entry)
+		} else {
+			last = ierr.Error()
+		}
+		if !time.Now().Before(deadline) {
+			return "", fmt.Errorf("the give of item %d is not proved placed after %s (%s)", entry, io.waitVal(), last)
+		}
+		sleepCtx(ctx, io.pollVal())
+	}
+}
+
+// removeUnits removes exactly the units a give sent, and only while the bags
+// hold exactly them. A count of 0 means the copy is gone (nothing to do); any
+// other count may hide units the bench did not create, so nothing is removed.
+func (io *playerGearIO) removeUnits(ctx context.Context, entry int64, units int) (int, error) {
+	if units <= 0 {
+		return 0, fmt.Errorf("item %d: the give recorded no units", entry)
+	}
+	items, err := io.items(ctx)
+	if err != nil {
+		return 0, err
+	}
+	have := bagUnits(items, entry)
+	if have == 0 {
+		return 0, nil
+	}
+	if have != units {
+		return 0, fmt.Errorf("the bags hold %d unit(s) of item %d where the give put %d; left in place", have, entry, units)
+	}
+	tctx, cancel := io.ctxOf(ctx)
+	res, _, rerr := io.TB.RemoveItemByID(tctx, io.Player, uint32(entry), uint32(units))
+	cancel()
+	io.log(map[string]any{"kind": "removeitem", "player": io.Player, "item_id": entry,
+		"removed": res.Removed, "left": res.Left, "error": errText(rerr)})
+	if rerr != nil {
+		return 0, fmt.Errorf("removeitem %d: %w", entry, rerr)
+	}
+	if res.Removed != units {
+		return res.Removed, fmt.Errorf("the module removed %d unit(s) of item %d where %d had to go", res.Removed, entry, units)
+	}
+	items2, err := io.items(ctx)
+	if err != nil {
+		return res.Removed, fmt.Errorf("the removal of item %d is UNVERIFIED: %w", entry, err)
+	}
+	if left := bagUnits(items2, entry); left != 0 {
+		return res.Removed, fmt.Errorf("the removal of item %d is UNVERIFIED: the bags still hold %d unit(s)", entry, left)
+	}
+	return res.Removed, nil
+}
+
+// undoMove undoes one recorded move. The gear read is re-taken by the caller
+// after each move.
+func (io *playerGearIO) undoMove(ctx context.Context, st *playerGearState, mv playerGearMove, worn map[int]int64) error {
+	switch mv.Kind {
+	case "unequipped":
+		// The bench took this piece off; put the same instance back.
+		p := playerGearPiece{Slot: mv.Slot, Entry: mv.Entry, GUID: mv.GUID}
+		if strings.TrimSpace(p.GUID) == "" {
+			return fmt.Errorf("slot %d: the record names no instance of item %d", mv.Slot, mv.Entry)
+		}
+		if cur := worn[mv.Slot]; cur != 0 {
+			if cur != mv.Entry {
+				return fmt.Errorf("slot %d holds item %d, not the %d this bench took off; left in place", mv.Slot, cur, mv.Entry)
+			}
+			st.setKnown(p)
+			return nil
+		}
+		if _, err := io.equip(ctx, p); err != nil {
+			return fmt.Errorf("put item %d back in slot %d: %w", mv.Entry, mv.Slot, err)
+		}
+		st.setKnown(p)
+		return nil
+	case "equipped":
+		cur := worn[mv.Slot]
+		if cur != 0 {
+			if cur != mv.Entry {
+				return fmt.Errorf("slot %d holds item %d, not the kit piece %d; left in place", mv.Slot, cur, mv.Entry)
+			}
+			p := playerGearPiece{Slot: mv.Slot, Entry: mv.Entry, GUID: mv.GUID}
+			moved, _, err := io.unequip(ctx, p)
+			if err != nil {
+				return fmt.Errorf("take item %d off slot %d: %w", mv.Entry, mv.Slot, err)
+			}
+			if !moved {
+				return fmt.Errorf("slot %d shows item %d but the recorded instance %s is not worn; left in place",
+					mv.Slot, mv.Entry, mv.GUID)
+			}
+		}
+		st.clearKnown(mv.Slot)
+		return nil
+	case "given":
+		// The bench created these units into the bags; remove exactly them.
+		// A copy on the body cannot be named (the give equips only a free
+		// slot), so that is reported rather than guessed.
+		for slot, entry := range worn {
+			if entry == mv.Entry {
+				return fmt.Errorf("item %d (given instance %q) is worn in slot %d and cannot be named; left in place",
+					mv.Entry, mv.GUID, slot)
+			}
+		}
+		if _, err := io.removeUnits(ctx, mv.Entry, mv.Units); err != nil {
+			return fmt.Errorf("remove the given item %d: %w", mv.Entry, err)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unknown player gear move %q on slot %d", mv.Kind, mv.Slot)
+	}
+}
+
+// restorePlayerGear undoes every move this bench recorded on the player's
+// equipment, newest first, and reports what could not be undone. Its moves
+// stay in the record when they cannot be proved undone, so a later run can
+// retry them; a copy the bench did not create is never removed.
+func restorePlayerGear(ctx context.Context, rep *Repeat, tb *tbcmd.Client, path, player string) (string, bool) {
+	if strings.TrimSpace(player) == "" {
+		return "the player's name is unknown, so the gear record cannot be named", false
+	}
+	if strings.TrimSpace(path) == "" {
+		return "the player gear record's path is unknown", false
+	}
+	st, err := loadPlayerGear(path)
+	if err != nil {
+		return "the player gear record is unreadable: " + err.Error(), false
+	}
+	if len(st.Moves) == 0 {
+		return "no player gear move to restore", true
+	}
+	io := &playerGearIO{Client: rep.Client, TB: tb, Player: player, Ledger: rep.Ledger}
+	worn, err := io.gear(ctx)
+	if err != nil {
+		return "the module's gear read failed: " + err.Error(), false
+	}
+	total := len(st.Moves)
+	undone := 0
+	var problems []string
+	for i := len(st.Moves) - 1; i >= 0; i-- {
+		mv := st.Moves[i]
+		if uerr := io.undoMove(ctx, &st, mv, worn); uerr != nil {
+			// The undo list is ordered: an older move often builds on the one
+			// that failed (put the off-hand back only after the two-hander is
+			// off). Undoing past a failure would act on a state that is not
+			// the one the move was recorded against, so stop and keep the rest.
+			problems = append(problems, uerr.Error())
+			break
+		}
+		st.Moves = append(st.Moves[:i], st.Moves[i+1:]...)
+		undone++
+		if serr := st.save(path); serr != nil {
+			problems = append(problems, "the player gear record cannot be written: "+serr.Error())
+			break
+		}
+		if worn, err = io.gear(ctx); err != nil {
+			problems = append(problems, "the gear read after an undone move failed: "+err.Error())
+			break
 		}
 	}
-	st.Worn = out
+	summary := fmt.Sprintf("undid %d of %d player gear move(s)", undone, total)
+	if len(problems) > 0 {
+		summary += "; " + strings.Join(problems, "; ")
+		return summary, false
+	}
+	return summary, true
 }

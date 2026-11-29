@@ -2,17 +2,33 @@ package live
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/pjerra/forever-agent/internal/forever/command/tbcmd"
 	"github.com/pjerra/forever-agent/internal/trials/events"
 	"github.com/pjerra/forever-agent/internal/trials/pyjson"
 	"github.com/pjerra/forever-agent/internal/trials/scenario"
 	"github.com/pjerra/forever-agent/internal/trials/score"
 	"github.com/pjerra/forever-agent/internal/trials/trialdefs"
 )
+
+// logIncompleteReason reports whether a combat-log watch failure proves the
+// core has no such command, and names it. Only that answer means the recording
+// is in-range only (setup.json's log_incomplete, which makes the scorer mark a
+// rule that reads another unit's events INVALID). A transient failure says
+// nothing about what the core can do: the rule is scored from the rows the
+// recording does hold.
+func logIncompleteReason(err error) (string, bool) {
+	var ce *tbcmd.CommandError
+	if errors.As(err, &ce) && ce.Code == "unsupported-core" {
+		return err.Error(), true
+	}
+	return "", false
+}
 
 // Setup is one repeat's setup phase: read-backs that build setup.json
 // ({bot_name, extra_names, checks}). The A2 round ships only the --dry
@@ -64,8 +80,11 @@ type Repeat struct {
 	// teardown clears them (see items.go). Empty: in-memory grants only.
 	// SessionPath is the file of the sessions the bench started (sessions.go):
 	// the teardown removes each hire's record once its logout is proved.
-	GrantPath   string
-	SessionPath string
+	// PlayerGearPath is the record of the player gear moves this trial made
+	// (playergear.go); empty means playerGearPath(server, player).
+	GrantPath      string
+	SessionPath    string
+	PlayerGearPath string
 
 	// Server is the test server's name (item grants are per server).
 	Server string
@@ -530,13 +549,19 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 	}
 	marks.Add(map[string]any{"kind": "setup_ok", "guids": setupDoc["guids"]})
 	// The core's GM combat-log watch on the trial's subject (the player): the serve then collects the fight's rows
-	// from any distance, which is what the hurt-and-heal situations need when the healer stands off. A core without
-	// the command refuses it: the repeat goes on with the in-range log, and setup.json says so, so the scorer marks
-	// a rule that reads another unit's events INVALID instead of calling a working hire idle.
+	// from any distance, which is what the hurt-and-heal situations need when the healer stands off. Only a core
+	// that has no such command makes the recording in-range only: that is the case setup.json marks
+	// `log_incomplete`, so the scorer marks a rule that reads another unit's events INVALID instead of calling a
+	// working hire idle. A transient failure (a timeout, a lost reply) is reported as itself: it says nothing about
+	// what this core can do, and marking the log incomplete would hide the in-range FAILs the recording does hold.
 	if playerGUID != "" && !r.dry() {
 		if err := guard.CombatLogWatch(ctx, playerGUID, "unit"); err != nil && !IsDisconnected(err) {
-			setupDoc["log_incomplete"] = trimLen(err.Error(), 200)
-			r.logf("%s rep%d: combat-log watch: %v (the log is in range only)", id, index, err)
+			if reason, incomplete := logIncompleteReason(err); incomplete {
+				setupDoc["log_incomplete"] = trimLen(reason, 200)
+				r.logf("%s rep%d: combat-log watch: %v (the core has no command; the log is in range only)", id, index, err)
+			} else {
+				r.logf("%s rep%d: combat-log watch failed: %v (the repeat goes on; the log may be in range only)", id, index, err)
+			}
 		}
 	}
 	collect.Start(ctx)

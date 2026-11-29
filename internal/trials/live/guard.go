@@ -13,9 +13,11 @@ import (
 
 // The closed template set of gm_guard.py for ForeverCore, rendered here
 // instead of raw text: levelup learn unaura aura damage modify_hp
-// modify_mana modify_rage modify_energy npc_add_temp go_xyz cooldown
-// die gm_off gm_visible_on lookup_item. `.tb` lines go through TBM only
-// (the player's gear and the hires' items are the test kit's commands).
+// modify_mana modify_rage modify_energy npc_add_temp go_xyz additem cooldown
+// die gm_off gm_visible_on lookup_item. `.tb` lines go through TBM only (the
+// hires' items are the test kit's commands); additem is the one item a player
+// may be given, and only on the bench's own character (playergear.go gives a
+// kit piece when the character carries none of it).
 // There is one `gm` call site in this package (Guard.Send); the test
 // TestGuardOneCallSite greps for it.
 var guardTemplates = map[string]string{
@@ -30,6 +32,7 @@ var guardTemplates = map[string]string{
 	"modify_energy": ".modify energy {0} {1}",
 	"npc_add_temp":  ".npc add temp {0}",
 	"go_xyz":        ".go xyz {0} {1} {2} {3}",
+	"additem":       ".additem {0} {1}",
 	"cooldown":      ".cooldown",
 	"die":           ".die",
 	"gm_off":        ".gm off",
@@ -56,6 +59,7 @@ var guardClassifiers = []struct {
 	{regexp.MustCompile(`\.modify energy (\d{1,3}) (\d{1,3})`), "modify_energy"},
 	{regexp.MustCompile(`\.npc add temp (\d{1,6})`), "npc_add_temp"},
 	{regexp.MustCompile(`\.go xyz (-?\d{1,6}) (-?\d{1,6}) (-?\d{1,6})(?: (\d{1,2}))?`), "go_xyz"},
+	{regexp.MustCompile(`\.additem (\d{1,6}) (\d{1,2})`), "additem"},
 	{regexp.MustCompile(`\.cooldown`), "cooldown"},
 	{regexp.MustCompile(`\.die`), "die"},
 	{regexp.MustCompile(`\.lookup item ([A-Za-z0-9 ':.\-]{1,60})`), "lookup_item"},
@@ -76,6 +80,7 @@ var guardTargets = map[string][]string{
 	"modify_energy": {"hire"},
 	"npc_add_temp":  {"none"},
 	"go_xyz":        {"none", "self"},
+	"additem":       {"self"},
 	"cooldown":      {"self", "hire"},
 	"die":           {"summon"},
 	"lookup_item":   {"none"},
@@ -94,7 +99,7 @@ func (e *GmRefused) Error() string {
 var guardArgCounts = map[string]int{
 	"levelup": 1, "learn": 1, "unaura": 1, "aura": 1, "damage": 1,
 	"modify_hp": 2, "modify_mana": 2, "modify_rage": 2, "modify_energy": 2,
-	"npc_add_temp": 1, "go_xyz": 4, "cooldown": 0, "die": 0,
+	"npc_add_temp": 1, "go_xyz": 4, "additem": 2, "cooldown": 0, "die": 0,
 	"gm_off": 0, "gm_visible_on": 0, "lookup_item": 1,
 }
 
