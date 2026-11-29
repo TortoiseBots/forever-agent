@@ -151,13 +151,16 @@ type ServeAcceptSummon struct {
 	Accepted bool `json:"accepted"`
 }
 
-// ServeCorpse is corpse_query's result.
+// ServeCorpse is corpse_query's result: the map and position the ghost walks to, and the map the corpse is really
+// on. The two differ when the corpse lies inside another map (a dungeon): the position is then the dungeon's
+// entrance on Map, the map the client may show, and CorpseMap names the dungeon, so the ghost must take the portal.
 type ServeCorpse struct {
-	Found bool    `json:"found"`
-	Map   int32   `json:"map"`
-	X     float32 `json:"x"`
-	Y     float32 `json:"y"`
-	Z     float32 `json:"z"`
+	Found     bool    `json:"found"`
+	Map       int32   `json:"map"`
+	CorpseMap int32   `json:"corpse_map"`
+	X         float32 `json:"x"`
+	Y         float32 `json:"y"`
+	Z         float32 `json:"z"`
 }
 
 // ServeChatEvent is one chat_log row.
@@ -918,11 +921,7 @@ func registerServeMethods(srv *rpc.Server, st *serveState) {
 		return serveEmpty{}, s.Release(ctx)
 	}))
 	srv.Register("corpse_query", serveCallTyped(st, func(s *session, ctx context.Context, _ serveEmpty) (ServeCorpse, error) {
-		p, err := s.CorpseLocation(ctx)
-		if err != nil {
-			return ServeCorpse{}, err
-		}
-		return ServeCorpse{Found: true, Map: p.MapID, X: p.X, Y: p.Y, Z: p.Z}, nil
+		return s.serveCorpse(ctx)
 	}))
 	srv.Register("reclaim_corpse", serveCallTyped(st, func(s *session, ctx context.Context, _ serveEmpty) (serveEmpty, error) {
 		return serveEmpty{}, s.ReclaimCorpse(ctx)
@@ -2074,4 +2073,14 @@ func (s *session) serveDeath() ServeDeath {
 		}
 	}
 	return out
+}
+
+// serveCorpse answers corpse_query: the point the ghost walks to (on the map the answer shows) and the corpse's own
+// map, which differ when the corpse lies inside a dungeon.
+func (s *session) serveCorpse(ctx context.Context) (ServeCorpse, error) {
+	p, err := s.CorpseLocation(ctx)
+	if err != nil {
+		return ServeCorpse{}, err
+	}
+	return ServeCorpse{Found: true, Map: p.ShowMapID, CorpseMap: p.MapID, X: p.X, Y: p.Y, Z: p.Z}, nil
 }

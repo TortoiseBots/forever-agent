@@ -66,8 +66,9 @@ const (
 	// teleport; both are several server ticks, not minutes.
 	releaseWait = 10 * time.Second
 	graveWait   = 10 * time.Second
-	// corpseQueryWait bounds the answer to CMSG_QUERY_CORPSE_LOCATION_FROM_CLIENT (the server answers at once).
-	corpseQueryWait = 3 * time.Second
+	// corpseQueryWait bounds the answer to CMSG_QUERY_CORPSE_LOCATION_FROM_CLIENT. The server answers at once, but
+	// 5 s is the old daemon's own window and costs a slow link nothing: a missed answer only means "no corpse".
+	corpseQueryWait = 5 * time.Second
 	// reclaimAnswerWait bounds the wait for the resurrection a reclaim causes; a refusal is silent, so this is how
 	// long a silent server is given before the reclaim is called refused.
 	reclaimAnswerWait = 3 * time.Second
@@ -166,10 +167,14 @@ var (
 	ErrSpiritHealerRefused = errors.New("world: the spirit healer did not resurrect the character")
 )
 
-// CorpsePoint is where a corpse is.
+// CorpsePoint is where a corpse is. MapID is the corpse's own map and ShowMapID the map the position is on: the map
+// the client may show, which is the corpse's map unless the corpse lies inside another map (a dungeon), where the
+// position is that map's entrance and ShowMapID is the entrance map. MapID and ShowMapID are equal for a world
+// corpse.
 type CorpsePoint struct {
-	X, Y, Z float32
-	MapID   int32
+	X, Y, Z   float32
+	MapID     int32
+	ShowMapID int32
 }
 
 // ResurrectOffer is a pending SMSG_RESURRECT_REQUEST.
@@ -388,7 +393,7 @@ func (s *session) observeSelf(now time.Time) {
 func (s *session) deathPoint(now time.Time, why string) {
 	d := s.deathState()
 	if !d.hasCorpse && s.mover != nil {
-		p := CorpsePoint{X: s.mover.X, Y: s.mover.Y, Z: s.mover.Z, MapID: int32(s.world.MapID())}
+		p := CorpsePoint{X: s.mover.X, Y: s.mover.Y, Z: s.mover.Z, MapID: int32(s.world.MapID()), ShowMapID: int32(s.world.MapID())}
 		if !validPoint(p) {
 			d.ignoredNumbers++
 			s.deathStep(now, "%s at a position this client cannot use (%.1f %.1f %.1f): the corpse is unknown", why, p.X, p.Y, p.Z)
@@ -671,10 +676,10 @@ func (s *session) handleDeath(p worldconn.Packet) error {
 			return nil
 		}
 		d.corpseValid = true
-		d.corpse = CorpsePoint{X: c.X, Y: c.Y, Z: c.Z, MapID: c.ActualMapID}
+		d.corpse = CorpsePoint{X: c.X, Y: c.Y, Z: c.Z, MapID: c.ActualMapID, ShowMapID: c.MapID}
 		d.hasCorpse = true
 		d.corpseSeen = true
-		s.deathStep(now, "the corpse is on map %d at %.1f %.1f %.1f", c.ActualMapID, c.X, c.Y, c.Z)
+		s.deathStep(now, "the corpse is on map %d at %.1f %.1f %.1f (shown on map %d)", c.ActualMapID, c.X, c.Y, c.Z, c.MapID)
 	case wire.SMSGCorpseTransportQuery:
 		a, err := death.ParseCorpseTransportAnswer(p.Payload)
 		if err != nil {

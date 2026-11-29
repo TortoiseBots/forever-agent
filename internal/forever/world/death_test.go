@@ -578,14 +578,15 @@ func buildMoveSpeed(g wire.GUID, sequence uint32, speed float32) []byte {
 	return b.Bytes()
 }
 
-// buildCorpseLocation is SMSG_CORPSE_LOCATION (QueryPackets.cpp:393-405).
+// buildCorpseLocation is SMSG_CORPSE_LOCATION (QueryPackets.cpp:393-405): the corpse's own map, the map the client
+// may show (the entrance for a corpse inside a dungeon) and the position on that show map.
 func buildCorpseLocation(player wire.GUID, at CorpsePoint) []byte {
 	b := wire.NewWriter()
 	b.WriteBit(true)
 	b.FlushBits()
 	wire.WritePackedGUID(b, player)
 	b.WriteI32(at.MapID)
-	b.WriteI32(at.MapID)
+	b.WriteI32(at.ShowMapID)
 	wire.WritePackedGUID(b, wire.EmptyGUID)
 	b.WriteFloat32(at.X)
 	b.WriteFloat32(at.Y)
@@ -1010,6 +1011,37 @@ func TestServeDeathNamesTheOffer(t *testing.T) {
 		t.Fatalf("an expired offer is still reported: %+v", out)
 	}
 }
+
+// TestServeCorpseKeepsTheCorpsesOwnMap: a corpse inside another map is answered with the entrance on the map the
+// ghost stands on (map and position) and with the corpse's own map, so a script can tell the ghost must take the
+// portal rather than run to the position and reclaim there.
+func TestServeCorpseKeepsTheCorpsesOwnMap(t *testing.T) {
+	f := newDeathWorld(t)
+	ctx := context.Background()
+	f.killAndRelease(ctx)
+	// The corpse lies in the dungeon on map 1; the ghost is on map 0, where the entrance is.
+	f.corpseAt = CorpsePoint{X: 1000, Y: 2000, Z: 50, MapID: 1, ShowMapID: 0}
+	out, err := f.s.serveCorpse(ctx)
+	if err != nil {
+		t.Fatalf("serveCorpse: %v\n%s", err, strings.Join(f.lines, "\n"))
+	}
+	if !out.Found || out.Map != 0 || out.CorpseMap != 1 {
+		t.Fatalf("corpse_query = %+v, want the entrance map 0 and corpse_map 1", out)
+	}
+	if out.X != 1000 || out.Y != 2000 || out.Z != 50 {
+		t.Fatalf("the entrance position is %+v", out)
+	}
+	// A corpse on the map the ghost stands on names the same map twice.
+	f.corpseAt = CorpsePoint{X: 1000, Y: 2000, Z: 50, MapID: 1, ShowMapID: 1}
+	out, err = f.s.serveCorpse(ctx)
+	if err != nil {
+		t.Fatalf("serveCorpse on the corpse's map: %v", err)
+	}
+	if out.Map != 1 || out.CorpseMap != 1 {
+		t.Fatalf("corpse_query = %+v, want map and corpse_map 1", out)
+	}
+}
+
 // TestOfferAccepted: a resurrection offer arrives, AcceptResurrect answers 0 and the character comes back.
 func TestOfferAccepted(t *testing.T) {
 	f := newDeathWorld(t)
