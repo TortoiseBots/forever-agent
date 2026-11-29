@@ -2077,24 +2077,19 @@ func (r *Run) groupClear(g Group, units []Unit, claim packClaim) bool {
 	return false
 }
 
-// isPatrolMember says whether a unit is the group's patrol: one of its entries, not one of the group's own members
-// (the plan lists the same entry in both), and standing on the patrol's path. Like the rest of the driver,
-// patrolOnPath treats a multi-point Patrol.Path as a closed loop (counting the closing leg from the last waypoint back
-// to the first) and keeps the entry-only rule when Path is empty.
-func (r *Run) isPatrolMember(g Group, ui int, units []Unit, claim packClaim) bool {
-	if g.Patrol == nil {
-		return false
-	}
-	u := units[ui]
-	if u.Dead || u.Friendly || !entryIn(g.Patrol.Entries, u.Entry) {
-		return false
-	}
-	// A unit any plan group claims is a pack member, not the patrol: the plan lists the same entry in both, and a
-	// patrolling spawn that stands inside a pack's radius cannot be told from the pack without spawn data.
+// patrolMember says whether a visible unit is the group's patrol: one of its entries, standing on the patrol's path,
+// and not one of the plan's pack members. A unit any plan group claims by entry and position is a pack member, not
+// the patrol: the plan lists the same entry in both, a patrolling spawn that stands inside a pack's radius cannot be
+// told from the pack without spawn data, and a long loop passes within PatrolPathYd of other packs' units of its
+// entry (the two Wailing Caverns Druids of the Fang loops pass 0.07-7.55 yd from other packs' Druids). The claim
+// decides before the path does, so the claimed unit stays that pack's. Like the rest of the driver, patrolOnPath
+// treats a multi-point Patrol.Path as a closed loop (the closing leg from the last waypoint back to the first) and
+// keeps the entry-only rule when Path is empty.
+func patrolMember(g Group, ui int, units []Unit, claim packClaim) bool {
 	if _, ok := claim.GroupOf(ui); ok {
 		return false
 	}
-	return patrolOnPath(g, u)
+	return patrolOnPath(g, units[ui])
 }
 
 // PatrolPathYd is how near a patrol's path a unit must stand to count as that patrol's member: the watch driver's
@@ -2153,7 +2148,7 @@ func distToSegment(p, a, b Vec3) float64 {
 // patrolInView says whether one of the group's patrol members is in view.
 func (r *Run) patrolInView(g Group, units []Unit, claim packClaim) bool {
 	for ui := range units {
-		if r.isPatrolMember(g, ui, units, claim) && dist3(units[ui].Pos, r.pos) <= GroupViewYd {
+		if patrolMember(g, ui, units, claim) && dist3(units[ui].Pos, r.pos) <= GroupViewYd {
 			return true
 		}
 	}
@@ -2163,7 +2158,7 @@ func (r *Run) patrolInView(g Group, units []Unit, claim packClaim) bool {
 // patrolNear is a live patrol member within PatrolClearYd of the stand or the pack.
 func (r *Run) patrolNear(g Group, units []Unit, claim packClaim, stand Vec3) *Unit {
 	for ui := range units {
-		if !r.isPatrolMember(g, ui, units, claim) {
+		if !patrolMember(g, ui, units, claim) {
 			continue
 		}
 		if dist3(units[ui].Pos, stand) <= PatrolClearYd || dist3(units[ui].Pos, g.Centre) <= PatrolClearYd {
@@ -2176,7 +2171,7 @@ func (r *Run) patrolNear(g Group, units []Unit, claim packClaim, stand Vec3) *Un
 // patrolGroup finds the plan group a patrol belongs to, so the driver can pull the patrol as its own fight.
 func (r *Run) patrolGroup(g Group, units []Unit, claim packClaim) (Group, bool) {
 	for ui := range units {
-		if !r.isPatrolMember(g, ui, units, claim) {
+		if !patrolMember(g, ui, units, claim) {
 			continue
 		}
 		u := units[ui]

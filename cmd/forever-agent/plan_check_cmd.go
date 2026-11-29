@@ -21,7 +21,7 @@ import (
 // exitPlanCheck: plan-check found a point the navmesh cannot take (a failing plan is not a usage error).
 const exitPlanCheck = 11
 
-const planCheckUsage = "usage: forever-agent plan-check [--dir dungeons] --mmaps DIR [--from-leg N [--from-pull-group N]] [--spawns DIR] [--floor-aware] [--approach-hops] [--forever [--spawns DIR|FILE]] [--strict] [--json] <plan>... | forever-agent plan-check --mmaps DIR --sql FILE [--plan NAME] [--spawns DIR] [--forever [--spawns DIR|FILE]] [--strict] [--json]"
+const planCheckUsage = "usage: forever-agent plan-check [--dir dungeons] --mmaps DIR [--from-leg N [--from-pull-group N]] [--spawns DIR] [--floor-aware] [--approach-hops] [--forever [--spawns DIR|FILE] [--parent MAP=PARENT]...] [--strict] [--json] <plan>... | forever-agent plan-check --mmaps DIR --sql FILE [--plan NAME] [--spawns DIR] [--forever [--spawns DIR|FILE] [--parent MAP=PARENT]...] [--strict] [--json]"
 
 // planCheckCmd walks the named plans on the navmesh (README, "Plan check") and prints each failing point. It reads the plan files and
 // the mmaps folder and nothing else.
@@ -40,6 +40,8 @@ func planCheckCmd(args []string, stdout, stderr io.Writer) int {
 	strict := fs.Bool("strict", false, "make a lint finding fail the check (by default the lints are warnings)")
 	asJSON := fs.Bool("json", false, "print the results as JSON")
 	forever := fs.Bool("forever", false, "read --mmaps as the v16 tiles and --spawns as the spawns: a world export (a map folder, or a root of map<N> folders: tools/dungeongen/export-forever.sh) or a TSV spawn list (guid entry x y z movetype [kind: creature, or object for a game object]) for a server module that runs dungeon plans")
+	var parents foreverParents
+	fs.Var(&parents, "parent", "with --forever: the server's parent-map rule, MAP=PARENT (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -59,10 +61,15 @@ func planCheckCmd(args []string, stdout, stderr io.Writer) int {
 	case *sqlFile == "" && fs.NArg() == 0, *mmaps == "":
 		fmt.Fprintln(stderr, planCheckUsage)
 		return exitUsage
+	case len(parents) > 0 && !*forever:
+		fmt.Fprintln(stderr, "plan-check: --parent is the v16 tile set's parent-map rule and needs --forever")
+		return exitUsage
 	}
 	var planner *navmesh.Planner
 	if *forever {
-		planner = navmesh.NewForeverPlanner(*mmaps, nil)
+		// The live player-led run plans on the same parent-map rule (mapchange.go:725, s.opts.Parents): a parent-tile
+		// map checked without it would fail every hop into the parent's tiles.
+		planner = navmesh.NewForeverPlanner(*mmaps, parents)
 	} else {
 		planner = navmesh.NewPlanner(*mmaps)
 	}
@@ -106,17 +113,19 @@ func planCheckCmd(args []string, stdout, stderr io.Writer) int {
 		rep := planCheckReport{PlanCheck: *res, Lints: lints, LintCounts: planlint.Counts(lints), LintNote: note}
 		// A Forever-exported plan is run by a player-led run that computes the stand for a pull group the plan gives no
 		// approach point for; the plan cannot show that point, so its walk is checked here with the run's own route (the
-		// same planner.PathTo the live walker calls: the first live Wailing Caverns run stopped on such a stand, 2026-11-29).
-		var walkPoints []planexport.WalkPointIssue
+		// same planner.PathTo the live walker calls, one hop after another: the first live Wailing Caverns run stopped on
+		// such a stand, 2026-11-29).
+		var walk planexport.WalkCheck
 		if *forever {
-			if walkPoints, err = planexport.CheckWalkPoints(p, planner); err != nil {
+			if walk, err = planexport.CheckWalkPoints(p, planner); err != nil {
 				fmt.Fprintf(stderr, "plan-check: %s: %v\n", n, err)
 				return exitUsage
 			}
 		}
-		rep.WalkPoints = walkPoints
+		rep.WalkPoints = walk.Issues
+		rep.WalkPlanned, rep.WalkExempt = walk.Planned, walk.Exempt
 		results = append(results, rep)
-		failed = failed || !res.OK() || *strict && len(lints) > 0 || lintErrors(lints) > 0 || len(walkPoints) > 0
+		failed = failed || !res.OK() || *strict && len(lints) > 0 || lintErrors(lints) > 0 || len(walk.Issues) > 0
 		if *asJSON {
 			continue
 		}
@@ -125,10 +134,16 @@ func planCheckCmd(args []string, stdout, stderr io.Writer) int {
 		} else {
 			fmt.Fprintf(stdout, "%s: %d of %d points fail (%d root, %d re-anchored after an earlier failure)\n%s\n", n, len(res.Issues), res.Points, res.RootIssues(), res.Reanchored, res.Summary())
 		}
-		if len(walkPoints) > 0 {
-			fmt.Fprintf(stdout, "%s: %d walk points the run's own walk cannot complete (the client's route answers walk:none or walk:partial: the point over 7 yd from the mesh, or no corridor to it): the run stops there; give the element an approach point on the floor\n", n, len(walkPoints))
-			for _, wp := range walkPoints {
+		if len(walk.Issues) > 0 {
+			fmt.Fprintf(stdout, "%s: %d walk points the run's own walk cannot complete (the client's route answers walk:none or walk:partial: the point over 7 yd from the mesh, or no corridor to it): the run stops there; give the element an approach point on the floor\n", n, len(walk.Issues))
+			for _, wp := range walk.Issues {
 				fmt.Fprintf(stdout, "  %s %s\n", wp.Label(n), wp.String())
+			}
+		}
+		if *forever {
+			fmt.Fprintf(stdout, "%s: %d walk hops planned with the run's route, %d exempt (%s)\n", n, walk.Planned, len(walk.Exempt), walkExemptCounts(walk.Exempt))
+			for _, e := range walk.Exempt {
+				fmt.Fprintf(stdout, "  %s: %s\n", e.Label(n), e.Reason)
 			}
 		}
 		if len(res.Exempt) > 0 {
@@ -160,6 +175,40 @@ type planCheckReport struct {
 	LintNote   string             `json:"lint_note,omitempty"`
 	// WalkPoints are the plan's walk points the run's own walk cannot complete (a --forever check only).
 	WalkPoints []planexport.WalkPointIssue `json:"walk_points,omitempty"`
+	// WalkPlanned is how many walk hops the check planned with the run's own route.
+	WalkPlanned int `json:"walk_planned,omitempty"`
+	// WalkExempt are the hops the plan or the run does not path (check_skip, direct, gm_cross, inside the arrival radius).
+	WalkExempt []planexport.WalkExemption `json:"walk_exempt,omitempty"`
+}
+
+// walkExemptCounts counts a walk check's exempt hops by the reason they are exempt.
+func walkExemptCounts(es []planexport.WalkExemption) string {
+	direct, skip, gm, arrive := 0, 0, 0, 0
+	for _, e := range es {
+		switch e.Hop {
+		case planexport.WalkDirect:
+			direct++
+		case planexport.WalkSkip:
+			skip++
+		case planexport.WalkGM:
+			gm++
+		default:
+			arrive++
+		}
+	}
+	var parts []string
+	for _, p := range []struct {
+		n    int
+		name string
+	}{{direct, "direct"}, {skip, "check_skip"}, {gm, "gm_cross"}, {arrive, "within the arrival radius"}} {
+		if p.n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", p.n, p.name))
+		}
+	}
+	if len(parts) == 0 {
+		return "none"
+	}
+	return strings.Join(parts, ", ")
 }
 
 // planLintReport is the lints of a migration's rows (plan-check --sql).

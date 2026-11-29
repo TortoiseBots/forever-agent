@@ -211,24 +211,23 @@ func playTraceNames(t *testing.T, res *Result) []string {
 	return out
 }
 
-// TestIsPatrolMemberKeepsTheClaim is the watch driver's rule around the shared helper: a unit any plan group claims is
-// a pack member, never the patrol, even when it stands on the patrol's path.
-func TestIsPatrolMemberKeepsTheClaim(t *testing.T) {
+// TestPatrolMemberKeepsTheClaim is the rule both play drivers share: a unit any plan group claims is a pack member,
+// never the patrol, even when it stands on the patrol's path.
+func TestPatrolMemberKeepsTheClaim(t *testing.T) {
 	g := Group{
 		ID: 0, Entries: []uint32{11318}, Positions: []Vec3{{20, 0, 0}}, Radius: 5,
 		Patrol: &Patrol{Entries: []uint32{11318}, Path: []Vec3{{0, 0, 0}, {40, 0, 0}}},
 	}
 	units := []Unit{{Entry: 11318, Pos: Vec3{20, 0, 0}}}
-	r := &Run{}
 	claim := MatchPacks(units, []Group{g}, 1)
-	if r.isPatrolMember(g, 0, units, claim) {
+	if patrolMember(g, 0, units, claim) {
 		t.Error("a unit the group claims is a pack member, not the patrol")
 	}
-	if !r.isPatrolMember(g, 0, units, packClaim{units: make([][]int, 1), of: map[int]int{}}) {
+	if !patrolMember(g, 0, units, packClaim{units: make([][]int, 1), of: map[int]int{}}) {
 		t.Error("an unclaimed unit on the patrol's path is the patrol")
 	}
 	units[0].Pos = Vec3{20, 20, 0}
-	if r.isPatrolMember(g, 0, units, packClaim{units: make([][]int, 1), of: map[int]int{}}) {
+	if patrolMember(g, 0, units, packClaim{units: make([][]int, 1), of: map[int]int{}}) {
 		t.Error("an unclaimed unit 20 yd off the path is not the patrol")
 	}
 	// Multi-point paths are closed loops: an unclaimed unit on the closing leg (last point back to first) also matches.
@@ -237,7 +236,44 @@ func TestIsPatrolMemberKeepsTheClaim(t *testing.T) {
 		Patrol: &Patrol{Entries: []uint32{11318}, Path: []Vec3{{0, 0, 0}, {60, 0, 0}, {60, 60, 0}, {0, 60, 0}}},
 	}
 	units[0].Pos = Vec3{0, 30, 0}
-	if !r.isPatrolMember(loop, 0, units, packClaim{units: make([][]int, 1), of: map[int]int{}}) {
+	if !patrolMember(loop, 0, units, packClaim{units: make([][]int, 1), of: map[int]int{}}) {
 		t.Error("an unclaimed unit on a multi-point loop's closing leg is the patrol")
+	}
+}
+
+// TestPlayPatrolDoesNotTakeAnotherPacksUnit: G0 (entry 11318) is a patrol whose path runs along y = 0; G1 is a pack of
+// the same entry standing at x 40, on that path and next to the agent. G1's unit is G1's by position, so the play
+// driver's patrol rule must leave it there: liveMembers(G0) does not take it and packInWay names G1, not G0.
+//
+// Mutation this test catches: packInWay and liveMembers matching a patrol by patrolOnPath alone. The two Wailing
+// Caverns Druids of the Fang loops pass 0.07-7.55 yd from other packs' Druids of the Fang, and the walk within 20 yd
+// of one of those packs then pulled G0, or counted another pack's Druid as G0's member.
+func TestPlayPatrolDoesNotTakeAnotherPacksUnit(t *testing.T) {
+	p := playFightPlan()
+	p.Legs[0].To = dungeon.Point{X: 20}
+	p.Legs[0].PullGroups = []dungeon.PullGroup{
+		{
+			Entries: []uint32{11318}, Positions: []dungeon.Point{{X: 0}}, Radius: 6,
+			Patrol: &dungeon.Patrol{
+				Entries: []uint32{11318},
+				Path:    []dungeon.Point{{X: 0}, {X: 60}},
+				PeriodS: 60,
+			},
+		},
+		{Entries: []uint32{11318}, Positions: []dungeon.Point{{X: 40}}, Radius: 6},
+	}
+	rig := newPlayFightRig(t, p, func(f *PlayFake) {
+		f.AddUnit(Unit{GUID: fightGUID(62), Entry: 11318, Pos: Vec3{40, 0, 0}})
+	})
+	pr := barePlayRun(rig)
+	pr.self, pr.selfMap = Vec3{35, 0, 0}, pr.route.Map
+	groups := pr.route.AllGroups()
+	if g, ok := pr.packInWay(); !ok || g != groups[1].ID {
+		t.Fatalf("packInWay = %d (%v); want G1 %d: G1's unit stands on G0's patrol path, but it is G1's member", g, ok, groups[1].ID)
+	}
+	for _, u := range pr.liveMembers(groups[0]) {
+		if u.Pos == (Vec3{40, 0, 0}) {
+			t.Fatal("liveMembers(G0) took G1's unit as G0's patrol")
+		}
 	}
 }

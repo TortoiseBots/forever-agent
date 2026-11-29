@@ -4,10 +4,12 @@ title: Dungeon plans
 description: What a dungeon plan file is, every field it can carry, and what its status and forever_status mean.
 tags: [dungeons, plans, reference, format]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-28T20:35:33Z }
+generated: { by: forever-agent docs, at: 2026-11-29T16:00:00Z }
 sources:
   - id: plan-go
     resource: internal/dungeon/plan.go
+  - id: patrol-claim
+    resource: internal/forever/driver/states.go
   - id: plan-keys
     resource: internal/dungeon/plan_keys.go
   - id: plans-md
@@ -161,7 +163,10 @@ the entry-only rule: `entries`, `path`, `period_s`, `period_estimate`,
 `source`), `approach` (up to four points the run leader walks before pulling), `hold`, `stand_pull` with `clear_yd`,
 `max_bodies`, and `alt_entries` (per-server creature entry overrides `{"<server>": {"<plan entry>": <server entry>}}`;
 `plan-check --forever`, `plan-scout --forever`, `plan-export --forever` and the Forever driver read the `forever`
-key, and every other reader keeps `entries`).
+key, and every other reader keeps `entries`). A patrol's unit is told from a pack member by its entry and its place.
+A unit any pull group claims by entry and position is that group's member, never another group's patrol: a long loop
+that passes within 10 yd of another pack's unit of its entry does not pull that pack early, and a patrol unit that
+stands inside its own pack's radius is a member there.
 
 A pull group's members should stand within about 20 yd of each other (`PackSpreadYd`): the world data's
 `creature_groups` that aggro together (or a `creature_linking` aggro edge) is what links a pack, and a wide plan group

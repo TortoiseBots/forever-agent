@@ -126,10 +126,11 @@ func TestCheckWalkPointsRejectsWhatTheRunCannotWalk(t *testing.T) {
 	// The stand the run computes for pack 1 lands at (20, 79); the 40 yd band y 40-120 is off the mesh.
 	p := walkPlan(t)
 	pl := walkPlanner(t, walkGap())
-	issues, err := CheckWalkPoints(p, pl)
+	check, err := CheckWalkPoints(p, pl)
 	if err != nil {
 		t.Fatal(err)
 	}
+	issues := check.Issues
 	if len(issues) != 1 || issues[0].Part != "pull group 1 stand" || !issues[0].Computed {
 		t.Fatalf("issues %v, want one 'pull group 1 stand' computed issue", issues)
 	}
@@ -144,10 +145,11 @@ func TestCheckWalkPointsRejectsWhatTheRunCannotWalk(t *testing.T) {
 	// and the run stops `walk:partial`.
 	p = walkPlan(t)
 	p.Legs[0].PullGroups[1].Approach[1].Z = 8
-	issues, err = CheckWalkPoints(p, walkPlanner(t, walkFloor()))
+	check, err = CheckWalkPoints(p, walkPlanner(t, walkFloor()))
 	if err != nil {
 		t.Fatal(err)
 	}
+	issues = check.Issues
 	if len(issues) != 1 || issues[0].Part != "pull group 2 approach 2" || issues[0].Computed {
 		t.Fatalf("issues %v, want one authored 'pull group 2 approach 2' issue", issues)
 	}
@@ -158,11 +160,11 @@ func TestCheckWalkPointsRejectsWhatTheRunCannotWalk(t *testing.T) {
 	// 6 yd above the floor is inside FAR_FROM_POLY: the client walks it.
 	p = walkPlan(t)
 	p.Legs[0].PullGroups[1].Approach[1].Z = 6
-	issues, err = CheckWalkPoints(p, walkPlanner(t, walkFloor()))
+	check, err = CheckWalkPoints(p, walkPlanner(t, walkFloor()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, is := range issues {
+	for _, is := range check.Issues {
 		if is.Part == "pull group 2 approach 2" {
 			t.Errorf("a point 6 yd above the floor was flagged: %v", is)
 		}
@@ -173,10 +175,11 @@ func TestCheckWalkPointsRejectsWhatTheRunCannotWalk(t *testing.T) {
 	// partial there and the run stops. The pack at z 23 puts the look stand about 10 yd above the floor.
 	p = walkPlan(t)
 	p.Legs[0].PullGroups[0].Positions[0] = dungeon.Point{X: 20, Y: 66, Z: 23}
-	issues, err = CheckWalkPoints(p, walkPlanner(t, walkFloor()))
+	check, err = CheckWalkPoints(p, walkPlanner(t, walkFloor()))
 	if err != nil {
 		t.Fatal(err)
 	}
+	issues = check.Issues
 	if len(issues) != 1 || issues[0].Part != "pull group 1 stand" || !issues[0].Computed {
 		t.Fatalf("issues %v, want the computed 'pull group 1 stand' over 7 yd above the floor", issues)
 	}
@@ -191,10 +194,11 @@ func TestCheckWalkPointsChecksTheBossPosition(t *testing.T) {
 	p := walkPlan(t)
 	p.Legs[0].Boss.Approach = []dungeon.Point{{X: 140, Y: 140, Z: 0}}
 	p.Legs[0].Boss.Position.Z = 12
-	issues, err := CheckWalkPoints(p, walkPlanner(t, walkFloor()))
+	check, err := CheckWalkPoints(p, walkPlanner(t, walkFloor()))
 	if err != nil {
 		t.Fatal(err)
 	}
+	issues := check.Issues
 	if len(issues) != 1 || issues[0].Part != "boss" || issues[0].Computed {
 		t.Fatalf("issues %v, want one 'boss' issue", issues)
 	}
@@ -205,11 +209,146 @@ func TestCheckWalkPointsAsksEveryWalkPoint(t *testing.T) {
 	p := walkPlan(t)
 	p.Legs[0].PullGroups[0].Approach = []dungeon.Point{{X: 20, Y: 30, Z: 0}} // pack 1's stand would land in the gap
 	p.Legs[0].PullGroups[1].Approach = []dungeon.Point{{X: 100, Y: 60, Z: 0}}
-	issues, err := CheckWalkPoints(p, walkPlanner(t, walkGap()))
+	check, err := CheckWalkPoints(p, walkPlanner(t, walkGap()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(issues) != 1 || issues[0].Part != "pull group 2 approach 1" {
-		t.Fatalf("issues %v, want the approach hole at (100, 60)", issues)
+	if len(check.Issues) != 1 || check.Issues[0].Part != "pull group 2 approach 1" {
+		t.Fatalf("issues %v, want the approach hole at (100, 60)", check.Issues)
+	}
+}
+
+// walkCorridor is two 40 x 40 yd islands, 160 yd apart: every point on either is on the mesh, and there is no route
+// between them.
+func walkCorridor() []navfixture.Poly {
+	return []navfixture.Poly{
+		navfixture.Square(0, 0, 40, 40, 0),
+		navfixture.Square(0, 200, 40, 240, 0),
+	}
+}
+
+// TestCheckWalkPointsChainsTheHopsLikeTheLiveRun: a corridor that breaks between two points that are each on the mesh
+// fails. The walk starts at the plan's entrance (the live run's start) and asks one route per hop, from where the hop
+// before ended; the round-3 check asked each point to itself, and both points of the break passed it.
+func TestCheckWalkPointsChainsTheHopsLikeTheLiveRun(t *testing.T) {
+	p := &dungeon.Plan{
+		Name:     "corridor",
+		Map:      43,
+		Entrance: dungeon.Point{X: 20, Y: 20, Z: 0},
+		Legs:     []dungeon.Leg{{Name: "one", To: dungeon.Point{X: 20, Y: 220, Z: 0}}},
+	}
+	pl := walkPlanner(t, walkCorridor())
+	// Both points are on the mesh on their own: the point-to-itself check passed the break.
+	for _, q := range []dungeon.Point{p.Entrance, p.Legs[0].To} {
+		route, err := pl.PathTo(43, walkVec(q), walkVec(q))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if route.Kind != navmesh.RouteComplete {
+			t.Fatalf("the point %.0f %.0f %.0f is off the mesh on its own (%s): the fixture does not test the chain", q.X, q.Y, q.Z, route.Kind)
+		}
+	}
+	check, err := CheckWalkPoints(p, pl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(check.Issues) != 1 || check.Issues[0].Part != "to" {
+		t.Fatalf("issues %v, want the one break between the islands at 'to'", check.Issues)
+	}
+	if check.Planned != 1 {
+		t.Errorf("%d hops planned, want 1", check.Planned)
+	}
+}
+
+// walkRouteRecorder answers every hop with a complete route that ends 1 yd past its goal, so the test can see which
+// point the next hop starts from.
+type walkRouteRecorder struct {
+	calls [][2]navmesh.Vec3
+}
+
+func (r *walkRouteRecorder) PathTo(_ uint32, from, to navmesh.Vec3) (navmesh.Route, error) {
+	r.calls = append(r.calls, [2]navmesh.Vec3{from, to})
+	end := navmesh.Vec3{to[0] + 1, to[1], to[2]}
+	return navmesh.Route{Kind: navmesh.RouteComplete, Start: from, End: end, Points: []navmesh.Vec3{from, end}}, nil
+}
+
+// TestCheckWalkPointsPlansFromWhereTheWalkEnded: the first hop starts at the plan's entrance (where the live run
+// starts: route.Entrance), and every hop after it starts where the one before ended (route.End, the character's own
+// position), not at the plan's point.
+func TestCheckWalkPointsPlansFromWhereTheWalkEnded(t *testing.T) {
+	p := &dungeon.Plan{
+		Name:     "chain",
+		Map:      43,
+		Entrance: dungeon.Point{X: 0, Y: 0, Z: 0},
+		Legs: []dungeon.Leg{{
+			Name: "one",
+			Via:  []dungeon.Waypoint{{Point: dungeon.Point{X: 10, Y: 0, Z: 0}}},
+			To:   dungeon.Point{X: 20, Y: 0, Z: 0},
+		}},
+	}
+	rec := &walkRouteRecorder{}
+	check, err := CheckWalkPoints(p, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(check.Issues) != 0 {
+		t.Fatalf("issues %v, want none on the recorder's complete routes", check.Issues)
+	}
+	want := [][2]navmesh.Vec3{
+		{{0, 0, 0}, {10, 0, 0}},
+		{{11, 0, 0}, {20, 0, 0}},
+	}
+	if len(rec.calls) != len(want) {
+		t.Fatalf("%d path calls %v, want %d", len(rec.calls), rec.calls, len(want))
+	}
+	for i := range want {
+		if rec.calls[i] != want[i] {
+			t.Errorf("path call %d = %v, want %v (the hop starts where the one before ended)", i, rec.calls[i], want[i])
+		}
+	}
+}
+
+// TestCheckWalkPointsMarksTheUnplannedHops: the check lists the hops the run does not path instead of walking them:
+// the plan's check_skip, a direct waypoint, a gm_cross, and a point inside the run's arrival radius. Each continues
+// the chain from the plan's point, so the hop after it is still checked.
+func TestCheckWalkPointsMarksTheUnplannedHops(t *testing.T) {
+	mk := func(w dungeon.Waypoint) *dungeon.Plan {
+		return &dungeon.Plan{
+			Name:     "exempt",
+			Map:      43,
+			Entrance: dungeon.Point{X: 10, Y: 10, Z: 0},
+			Legs: []dungeon.Leg{{
+				Name: "one",
+				Via:  []dungeon.Waypoint{w},
+				To:   dungeon.Point{X: 60, Y: 50, Z: 0},
+			}},
+		}
+	}
+	tests := []struct {
+		name     string
+		via      dungeon.Waypoint
+		wantHop  WalkHop
+		wantPart string
+		planned  int
+	}{
+		{"a check_skip hop", dungeon.Waypoint{Point: dungeon.Point{X: 50, Y: 50}, Direct: true, CheckSkip: "a gap the mesh cannot judge"}, WalkSkip, "via 0", 1},
+		{"a direct hop", dungeon.Waypoint{Point: dungeon.Point{X: 50, Y: 50}, Direct: true}, WalkDirect, "via 0", 1},
+		{"a gm_cross", dungeon.Waypoint{Point: dungeon.Point{X: 50, Y: 50}, Direct: true, GMCross: true}, WalkGM, "via 0", 1},
+		{"a point inside the arrival radius", dungeon.Waypoint{Point: dungeon.Point{X: 11, Y: 11}}, WalkPath, "via 0", 1},
+	}
+	for _, tc := range tests {
+		check, err := CheckWalkPoints(mk(tc.via), walkPlanner(t, walkFloor()))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if len(check.Issues) != 0 {
+			t.Errorf("%s: issues %v, want none", tc.name, check.Issues)
+		}
+		if len(check.Exempt) != 1 || check.Exempt[0].Part != tc.wantPart || check.Exempt[0].Hop != tc.wantHop {
+			t.Fatalf("%s: exempt %+v, want one %s hop at %s", tc.name, check.Exempt, tc.name, tc.wantPart)
+		}
+		if check.Planned != tc.planned {
+			t.Errorf("%s: %d hops planned, want %d (the hop after the exempt one is still checked)", tc.name, check.Planned, tc.planned)
+		}
 	}
 }

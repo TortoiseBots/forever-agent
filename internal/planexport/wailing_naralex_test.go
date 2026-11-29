@@ -32,8 +32,8 @@ func TestWailingCavernsExportNeedsNoGMFlagAndNoCut(t *testing.T) {
 	if n := len(res.Rows.Legs); n != 13 || res.Rows.Legs[n-1].Name != "verdan" {
 		t.Fatalf("%d legs, want 13 with verdan last (zandara and vangros dropped)", n)
 	}
-	if len(res.Rows.Steps) != 134 || res.Rows.Count() != 148 {
-		t.Fatalf("%d steps and %d rows, want 134 and 148 (no navmesh: the mapped route only)", len(res.Rows.Steps), res.Rows.Count())
+	if len(res.Rows.Steps) != 135 || res.Rows.Count() != 149 {
+		t.Fatalf("%d steps and %d rows, want 135 and 149 (no navmesh: the mapped route only)", len(res.Rows.Steps), res.Rows.Count())
 	}
 }
 

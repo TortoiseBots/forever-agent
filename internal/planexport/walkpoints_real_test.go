@@ -43,15 +43,16 @@ func TestForeverWailingCavernsWalkPointsOnTheMesh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	issues, err := CheckWalkPoints(p, pl)
+	check, err := CheckWalkPoints(p, pl)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, is := range issues {
+	for _, is := range check.Issues {
 		t.Errorf("walk point %s: %s", is.Label(p.Name), is.Reason)
 	}
-	if len(issues) == 0 {
-		t.Logf("%d walk points of %s complete the client's route on map %d", len(ForeverWalkPoints(p)), p.Name, p.Map)
+	if len(check.Issues) == 0 {
+		t.Logf("%d walk points of %s complete the client's route on map %d: %d hops planned, %d exempt",
+			len(ForeverWalkPoints(p)), p.Name, p.Map, check.Planned, len(check.Exempt))
 	}
 }
 
