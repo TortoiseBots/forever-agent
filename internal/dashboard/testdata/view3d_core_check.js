@@ -124,4 +124,119 @@ assert.strictEqual(sc.low, -5); assert.strictEqual(sc.high, 3); assert.strictEqu
 assert.strictEqual(C.statusText("live", "no-serve", "no answer", 389), "No serve: no answer");
 assert.ok(C.statusText("replay", "live", "", 389).startsWith("Replay"));
 
+// The generated scene's files: one map folder under /api/view3d/assets, every name built from numbers the page
+// holds (the server matches the same shape).
+assert.strictEqual(C.assetURL(389, "index.json"), "/api/view3d/assets/389/index.json");
+assert.strictEqual(C.indexURL(389), "/api/view3d/assets/389/index.json");
+assert.strictEqual(C.terrainURL(389, { x: 30, y: 31 }), "/api/view3d/assets/389/terrain/30_31.glb");
+assert.strictEqual(C.placementsURL(389, { x: 30, y: 31 }), "/api/view3d/assets/389/placements/30_31.json");
+assert.strictEqual(C.globalPlacementsURL(389), "/api/view3d/assets/389/placements/global.json");
+assert.strictEqual(C.modelURL(389, "wmo", 123), "/api/view3d/assets/wmo/123.glb");
+assert.strictEqual(C.modelURL(389, "m2", 456), "/api/view3d/assets/m2/456.glb");
+assert.strictEqual(C.tileKey({ x: 30, y: 31 }), "30:31");
+assert.deepStrictEqual(C.tileOfKey("30:31"), { x: 30, y: 31 });
+
+// index.json: out-of-range and duplicate tiles go, a missing or non-numeric id goes, map 0 stays a map
+const idx = C.normalizeIndex({
+  version: 1, map: 389, global: false,
+  tiles: [[30, 31], ["31", "30"], [30, 31], [64, 0], [-1, 5], ["x", 1], "no"],
+  wmo: [1, "2", 1, -3, 0, "no"], m2: ["7", 7.9],
+});
+assert.deepStrictEqual(idx.tiles, [{ x: 30, y: 31 }, { x: 31, y: 30 }]);
+assert.deepStrictEqual(idx.wmo, [1, 2]);
+assert.deepStrictEqual(idx.m2, [7], "ids are whole numbers and unique");
+assert.strictEqual(idx.map, 389); assert.strictEqual(idx.global, false);
+assert.strictEqual(idx.version, 1);
+assert.strictEqual(C.normalizeIndex({ map: 0, global: true }).map, 0);
+assert.strictEqual(C.normalizeIndex({ map: 0, global: true }).global, true);
+assert.deepStrictEqual(C.normalizeIndex(null).tiles, []);
+
+// placements: the identity fills a partly written file, an unknown kind or an id of 0 is dropped
+const pl = C.normalizePlacements([
+  { kind: "wmo", fdid: 100, pos: [1, 2, 3], rot: [0, 0, 0, 1], scale: 2 },
+  { kind: "m2", fdid: "200", pos: [1, 2], rot: "x", scale: 0 },
+  { kind: "nope", fdid: 1 }, { kind: "m2", fdid: 0 }, null,
+]);
+assert.strictEqual(pl.length, 2);
+assert.deepStrictEqual(pl[0], { kind: "wmo", fdid: 100, pos: [1, 2, 3], rot: [0, 0, 0, 1], scale: 2 });
+assert.deepStrictEqual(pl[1].pos, [0, 0, 0]);
+assert.deepStrictEqual(pl[1].rot, [0, 0, 0, 1]);
+assert.strictEqual(pl[1].scale, 1);
+assert.deepStrictEqual(C.normalizePlacements("no"), []);
+
+// only the selected tiles the index lists have a terrain file to load
+assert.deepStrictEqual(C.availableTiles(idx, [{ x: 30, y: 31 }, { x: 5, y: 5 }, { x: 31, y: 30 }]), [{ x: 30, y: 31 }, { x: 31, y: 30 }]);
+assert.deepStrictEqual(C.availableTiles(null, [{ x: 1, y: 1 }]), []);
+
+// minis: a display id wins, else race and gender, else no model (the token stays)
+assert.strictEqual(C.miniPath({ display_id: 777 }), "minis/777.glb");
+assert.strictEqual(C.miniPath({ display_id: 0, race: 2, gender: 1 }), "minis/race-2-1.glb");
+assert.strictEqual(C.miniPath({}), "");
+assert.strictEqual(C.miniURL(389, { display_id: 777 }), "/api/view3d/assets/minis/777.glb");
+assert.strictEqual(C.miniURL(389, {}), "");
+assert.deepStrictEqual(C.miniPaths({ display_id: 7, race: 2, gender: 1 }), ["minis/7.glb", "minis/race-2-1.glb"]);
+assert.deepStrictEqual(C.miniPaths({ display_id: 0, race: 2, gender: 1 }), ["minis/race-2-1.glb"]);
+
+// the cast panel: the name and timing, and a progress that is real when the frame knows the cast time
+const cast = C.castModel({ id: 42, name: "Fireball", left_ms: 500, total_ms: 2000 });
+assert.deepStrictEqual(cast, { id: 42, name: "Fireball", left: 500, total: 2000, target: "" });
+assert.strictEqual(C.castModel(null, ""), null);
+assert.strictEqual(C.castModel({}, "spell 42").name, "spell 42");
+close(C.castProgress(cast), 0.75);
+assert.ok(C.castProgress({ left: 0, total: 0 }, 0) >= 0 && C.castProgress({ left: 0, total: 0 }, 0) <= 1);
+
+// movement speed and the mini clip it asks for
+close(C.speedOf({ x: 0, y: 0, z: 0 }, { x: 3, y: 0, z: 4 }, 1), 5);
+assert.strictEqual(C.miniClip({ dead: true }, 0), "Death");
+assert.strictEqual(C.miniClip({ cast: { name: "Fireball" } }, 0), "SpellCast");
+assert.strictEqual(C.miniClip({ action: "attack" }, 0), "Attack");
+assert.strictEqual(C.miniClip({}, 5), "Run");
+assert.strictEqual(C.miniClip({}, 1), "Walk");
+assert.strictEqual(C.miniClip({}, 0), "Stand");
+
+// the third-person camera sits behind the unit: facing north puts it south, facing west puts it east
+close(Math.cos(C.thirdPersonYaw(0)), -1);
+close(Math.sin(C.thirdPersonYaw(0)), 0);
+close(Math.cos(C.thirdPersonYaw(Math.PI / 2)), 0);
+close(Math.sin(C.thirdPersonYaw(Math.PI / 2)), 1);
+
+// Tab selection wraps round the units
+const list = [{ id: "a" }, { id: "b" }, { id: "c" }];
+assert.strictEqual(C.nextUnit(list, "b", 1).id, "c");
+assert.strictEqual(C.nextUnit(list, "c", 1).id, "a");
+assert.strictEqual(C.nextUnit(list, "a", -1).id, "c");
+assert.strictEqual(C.nextUnit(list, "zz", 1).id, "a");
+assert.strictEqual(C.nextUnit([], "a", 1), null);
+
+// markers and replay interpolation carry the model and cast facts
+const mm = C.markerModel([{ id: "u", display_id: 777, race: 2, gender: 1, action: "attack", cast_info: { id: 42, name: "Fireball", total_ms: 2000, left_ms: 1000 } }])[0];
+assert.strictEqual(mm.display_id, 777);
+assert.strictEqual(mm.race, 2);
+assert.strictEqual(mm.gender, 1);
+assert.strictEqual(mm.action, "attack");
+assert.strictEqual(mm.cast.name, "Fireball");
+close(mm.cast.total, 2000);
+assert.strictEqual(mm.cast.left, 1000);
+const fi = C.interpolate([
+  { t: 0, units: [{ id: "a", display_id: 777, cast_info: { id: 1, name: "x" }, action: "walk" }] },
+  { t: 2, units: [{ id: "a" }] },
+], 1);
+assert.strictEqual(fi.units[0].display_id, 777);
+assert.strictEqual(fi.units[0].cast_info.name, "x");
+assert.strictEqual(fi.units[0].action, "walk");
+
+// token and bar colours: class colour on the ring, rose enemies, cyan neutrals, red→amber→green health
+assert.strictEqual(C.tokenColor("party", "warrior"), "#c79c6e");
+assert.strictEqual(C.tokenColor("party", "death knight"), "#c41f3b");
+assert.strictEqual(C.tokenColor("hostile", "warrior"), "#fb7185");
+assert.strictEqual(C.tokenColor("neutral", ""), "#67e8f9");
+assert.strictEqual(C.tokenColor("agent", ""), C.KINDS.agent);
+assert.strictEqual(C.hpColor(0), "#ef4444");
+assert.strictEqual(C.hpColor(0.5), "#f59e0b");
+assert.strictEqual(C.hpColor(1), "#22c55e");
+assert.strictEqual(C.powerColor("rage"), "#d94a4a");
+assert.strictEqual(C.powerColor("energy"), "#e8c83a");
+assert.strictEqual(C.powerColor(""), "#3187e8");
+assert.strictEqual(C.mixHex("#000000", "#ffffff", 0.5), "#808080");
+
 console.log("ok");

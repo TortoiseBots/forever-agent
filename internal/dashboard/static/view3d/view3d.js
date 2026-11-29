@@ -1,19 +1,26 @@
-// The 3D view (#250, stage 1): the walkable mesh around the agent as a shaded surface, the units as capsules with a
-// facing wedge, a name and a health bar, and an orbit camera that follows the agent. Two modes feed it: live (the
-// dashboard's own poll of a serve slot) and replay (a recorded run, with a timeline). The data contract is in
-// docs/manual/developers/view3d-data-format.md; core.js holds the pure model, overlay.js the HTML overlay.
+// The 3D view (#250): the walkable mesh around the agent as a shaded surface and, when the folder
+// `forever-agent scene3d-export` wrote exists for the map, the terrain, buildings and dungeon walls generated from
+// the user's own game client on top of it. The units are capsules with a facing wedge, a name and a health bar; an
+// orbit camera follows the agent. Two modes feed it: live (the dashboard's own poll of a serve slot) and replay (a
+// recorded run, with a timeline). The data contract is in docs/manual/developers/view3d-data-format.md; core.js
+// holds the pure model, overlay.js the HTML overlay.
 import * as THREE from "./three.module.min.js";
+import { GLTFLoader } from "./GLTFLoader.js";
+import { clone as cloneSkeleton } from "./SkeletonUtils.js";
 
 const Core = window.View3DCore;
 const Overlay = window.View3DOverlay;
 const $ = (id) => document.getElementById(id);
 const POLL_MS = 2000; // the live poll: the dashboard answers from its own cache, this is its read rate
-const FOLLOW_RADIUS = 34, FOLLOW_PHI = 1.02;
+const FOLLOW_RADIUS = 9, FOLLOW_PHI = 0.95, TOP_PHI = 0.06;
 
 const state = {
   mode: "live", agent: "", record: "", answer: null, scene: null, map: null, sceneKey: "",
   timeline: Core.newTimeline(0), replayFrames: [], lastPoll: 0, focus: new THREE.Vector3(), focusSet: false,
   agentUnit: null, polling: false, ctrl: null,
+  index: null, indexMap: null, navTiles: new Map(), terrain: new Map(), terrainLoading: new Set(), terrainMissing: new Set(),
+  placements: new Map(), placementLoading: new Set(), placementMissing: new Set(), placed: new Map(), models: new Map(),
+  keys: new Set(),
 };
 
 // ---------------------------------------------------------------- renderer, camera, lights
@@ -22,23 +29,28 @@ const canvas = $("view");
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x0c1116);
-scene.fog = new THREE.Fog(0x0c1116, 220, 520);
+scene.background = new THREE.Color(0x11100d);
+// No fog: the raid-replay look keeps the far end of a cave fully coloured.
 
-const camera = new THREE.PerspectiveCamera(55, 1, 0.5, 4000);
-const cam = { radius: FOLLOW_RADIUS, theta: Math.PI * 0.25, phi: FOLLOW_PHI, target: new THREE.Vector3() };
+const camera = new THREE.PerspectiveCamera(45, 1, 0.5, 4000);
+const cam = { radius: FOLLOW_RADIUS, theta: Math.PI * 0.25, phi: FOLLOW_PHI, yawOffset: 0, target: new THREE.Vector3() };
 
-scene.add(new THREE.HemisphereLight(0xbfd4e6, 0x1a2229, 1.15));
-const sun = new THREE.DirectionalLight(0xfff2d9, 1.5);
-sun.position.set(-120, 260, 90);
+// Warm, flat light: ambient, one angled sun, and a cream/brown hemisphere for the cave albedo. No shadows.
+scene.add(new THREE.AmbientLight(0xffffff, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.4);
+sun.position.set(-30, 80, 40);
 scene.add(sun);
+scene.add(new THREE.HemisphereLight(0xfff4e0, 0x6b5a48, 1.2));
 
-const tileGroup = new THREE.Group();
+const tileGroup = new THREE.Group();    // the navmesh fallback (stage 1) and the walkable overlay
+const terrainGroup = new THREE.Group(); // the terrain GLBs of the generated scene
+const propGroup = new THREE.Group();    // the WMO and M2 placements on them
 const markerGroup = new THREE.Group();
 const lineGroup = new THREE.Group();
-scene.add(tileGroup, markerGroup, lineGroup);
+scene.add(tileGroup, terrainGroup, propGroup, markerGroup, lineGroup);
 
 const targetLine = makeLine(0xffd257, 0.55);
 const pathLine = makeLine(0x63e6be, 0.9);
@@ -65,24 +77,35 @@ window.addEventListener("resize", resize);
 
 let drag = null;
 canvas.addEventListener("pointerdown", (e) => {
-  drag = { x: e.clientX, y: e.clientY, button: e.button };
+  drag = { x: e.clientX, y: e.clientY, button: e.button, moved: 0, pointer: e.pointerId };
   canvas.setPointerCapture(e.pointerId);
 });
 canvas.addEventListener("pointerup", (e) => {
+  const click = drag && drag.button === 0 && drag.moved < 5;
   drag = null;
   try { canvas.releasePointerCapture(e.pointerId); } catch (_) { /* already released */ }
+  if (click) pickUnit(e);
 });
 canvas.addEventListener("pointermove", (e) => {
   if (!drag) return;
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
   drag.x = e.clientX;
   drag.y = e.clientY;
+  drag.moved += Math.abs(dx) + Math.abs(dy);
   if (drag.button === 0) {
-    cam.theta -= dx * 0.006;
-    cam.phi = Math.max(0.12, Math.min(1.52, cam.phi - dy * 0.005));
-  } else {
-    // The right button pans the focus over the ground. With Follow on the agent pulls it back; with Follow off the
-    // camera stays where it was put.
+    if (state.camera === "free") {
+      state.freeYaw -= dx * 0.005;
+      state.freePitch = Math.max(-1.45, Math.min(1.45, state.freePitch - dy * 0.005));
+    } else if (state.camera === "third") {
+      cam.yawOffset -= dx * 0.006;
+      cam.phi = Math.max(0.2, Math.min(1.45, cam.phi - dy * 0.005));
+    } else {
+      cam.theta -= dx * 0.006;
+      cam.phi = Math.max(0.12, Math.min(1.52, cam.phi - dy * 0.005));
+    }
+  } else if (state.camera !== "free") {
+    // The right button pans the focus over the ground. With Follow on the selected unit pulls it back; with Follow
+    // off the camera stays where it was put.
     const k = cam.radius * 0.0016;
     state.focus.x -= Math.cos(cam.theta) * dx * k + Math.sin(cam.theta) * dy * k;
     state.focus.z += Math.sin(cam.theta) * dx * k - Math.cos(cam.theta) * dy * k;
@@ -91,20 +114,50 @@ canvas.addEventListener("pointermove", (e) => {
 });
 canvas.addEventListener("wheel", (e) => {
   e.preventDefault();
-  cam.radius = Math.max(8, Math.min(900, cam.radius * (1 + Math.sign(e.deltaY) * 0.12)));
+  const step = Math.sign(e.deltaY);
+  if (state.camera === "free") {
+    state.flySpeed = Math.max(6, Math.min(320, state.flySpeed * (1 + step * 0.15)));
+  } else {
+    const lo = state.camera === "third" ? 3 : 12, hi = state.camera === "third" ? 120 : 1500;
+    cam.radius = Math.max(lo, Math.min(hi, cam.radius * (1 + step * 0.12)));
+  }
 }, { passive: false });
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
+// Keyboard: WASD/QE fly in free mode, Shift is faster, Tab (or Shift-Tab) changes the selected unit.
+window.addEventListener("keydown", (e) => {
+  const tag = e.target && e.target.tagName;
+  if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+  if (e.key === "Tab") {
+    e.preventDefault();
+    const n = Core.nextUnit([...state.unitsById.values()], state.selected, e.shiftKey ? -1 : 1);
+    if (n) selectUnit(n.id);
+    return;
+  }
+  const k = e.key.toLowerCase();
+  if (k === "shift" || "wasdqe".includes(k)) {
+    state.keys.add(k === "shift" ? "shift" : k);
+    if (state.camera === "free") e.preventDefault();
+  }
+});
+window.addEventListener("keyup", (e) => state.keys.delete(e.key.toLowerCase()));
+window.addEventListener("blur", () => state.keys.clear());
 
 // ---------------------------------------------------------------- tiles
 
 const heightLow = new THREE.Color(0x2f4a3c), heightHigh = new THREE.Color(0xd8c79a);
 
-function buildTiles(json, url) {
-  for (const child of [...tileGroup.children]) {
-    tileGroup.remove(child);
-    child.geometry.dispose();
-    child.material.dispose();
+function clearNavTiles() {
+  for (const mesh of state.navTiles.values()) {
+    tileGroup.remove(mesh);
+    mesh.geometry.dispose();
+    mesh.material.dispose();
   }
+  state.navTiles.clear();
+}
+
+function buildTiles(json, url) {
+  clearNavTiles();
   const sc = Core.normalizeScene(json);
   state.scene = sc;
   const span = Math.max(1, sc.high - sc.low);
@@ -124,12 +177,32 @@ function buildTiles(json, url) {
     geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
     geo.setIndex(t.indices);
     geo.computeVertexNormals();
+    const key = Core.tileKey(t);
     const mesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
-    mesh.name = "tile " + t.x + ":" + t.y;
+    mesh.name = "tile " + key;
+    mesh.userData.key = key;
+    state.navTiles.set(key, mesh);
     tileGroup.add(mesh);
   }
   state.sceneKey = url;
+  applyTileVisibility();
   if (sc.note || sc.truncated) setStatus(sc.note || "The mesh was cut to its tile or triangle budget around you.", true);
+}
+
+// A navmesh tile is the ground where the generated scene has no terrain GLB for that cell; the overlay turns it on
+// everywhere, transparent, so the walkable surface can be read through the art.
+function applyTileVisibility() {
+  const overlay = $("walk").checked;
+  for (const [key, mesh] of state.navTiles) {
+    mesh.visible = overlay || !state.terrain.has(key);
+    if (mesh.material.transparent !== overlay) {
+      mesh.material.transparent = overlay;
+      mesh.material.depthWrite = !overlay;
+      mesh.material.needsUpdate = true;
+    }
+    mesh.material.opacity = overlay ? 0.36 : 1;
+    mesh.material.color.set(overlay ? 0x63e6be : 0xffffff);
+  }
 }
 
 async function loadScene(focus) {
@@ -149,37 +222,304 @@ async function loadScene(focus) {
   }
 }
 
+// ---------------------------------------------------------------- the generated scene (`forever-agent scene3d-export`)
+
+const gltfLoader = new GLTFLoader(); // one manager for every file: the loader is stateless and safe to share
+
+function loadGLTF(url) {
+  return new Promise((resolve, reject) => {
+    gltfLoader.load(url, resolve, undefined, reject);
+  });
+}
+
+function loadGLB(url) {
+  return loadGLTF(url).then((g) => g.scene);
+}
+
+function disposeTree(obj) {
+  obj.traverse((o) => {
+    if (!o.isMesh) return;
+    o.geometry.dispose();
+    for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+      if (!m) continue;
+      for (const k of ["map", "normalMap", "emissiveMap", "roughnessMap", "metalnessMap", "aoMap"]) if (m[k]) m[k].dispose();
+      m.dispose();
+    }
+  });
+}
+
+// clearScene3D drops one map's art: the terrain tiles, the placed WMOs/M2s and the parsed files. Called on a map
+// change only; a changed tile set keeps what is still around the focus.
+function clearScene3D() {
+  for (const key of [...state.terrain.keys()]) removeTerrain(key);
+  for (const key of [...state.placed.keys()]) removePlaced(key);
+  for (const p of state.models.values()) p.then((o) => { if (o) disposeTree(o); }, () => {});
+  state.models.clear();
+  state.placements.clear();
+  state.placementLoading.clear();
+  state.placementMissing.clear();
+  state.terrainLoading.clear();
+  state.terrainMissing.clear();
+  state.index = null;
+  state.indexMap = null;
+}
+
+// loadScene3D asks for the map's index.json once. A map with no export (404) simply keeps the navmesh; a dashboard
+// started without --scene3d-dir (503) keeps it too and says why once.
+async function loadScene3D(map) {
+  if (map == null || state.indexMap === map) return;
+  clearScene3D();
+  state.indexMap = map;
+  try {
+    const json = await getJSON(Core.indexURL(map));
+    if (state.indexMap !== map) return;
+    state.index = Core.normalizeIndex(json);
+    refreshScene3D();
+  } catch (err) {
+    if (state.indexMap !== map) return;
+    if (err && err.status !== 404) setStatus("Scene art: " + String(err.message || err), true);
+  }
+}
+
+function refreshScene3D() {
+  const index = state.index;
+  if (!index || state.indexMap !== state.map) return;
+  const selected = Core.selectTiles(state.focus.x, -state.focus.z, Core.MAX_TILES);
+  const exported = Core.availableTiles(index, selected);
+  const keep = new Set(exported.map(Core.tileKey));
+  for (const key of [...state.terrain.keys()]) if (!keep.has(key)) removeTerrain(key);
+  for (const t of exported) {
+    loadTerrain(t);
+    loadPlacements(Core.tileKey(t));
+  }
+  if (index.global) loadPlacements("global");
+  for (const key of [...state.placed.keys()]) {
+    if (key !== "global" && !keep.has(key)) removePlaced(key);
+  }
+  applyTileVisibility();
+  applyModelToggle();
+}
+
+function loadTerrain(t) {
+  const key = Core.tileKey(t);
+  if (state.terrain.has(key) || state.terrainLoading.has(key) || state.terrainMissing.has(key)) return;
+  const map = state.map;
+  state.terrainLoading.add(key);
+  loadGLB(Core.terrainURL(map, t)).then((obj) => {
+    state.terrainLoading.delete(key);
+    if (state.indexMap !== map) return;
+    obj.name = "terrain " + key;
+    obj.traverse((o) => {
+      if (!o.isMesh) return;
+      o.frustumCulled = true;
+      o.receiveShadow = false;
+      // A terrain tile is a ground sheet: drawn from both sides so an exporter's winding can never hide the ground
+      // the page is standing on.
+      for (const m of Array.isArray(o.material) ? o.material : [o.material]) if (m) m.side = THREE.DoubleSide;
+    });
+    terrainGroup.add(obj);
+    state.terrain.set(key, obj);
+    applyTileVisibility();
+  }).catch(() => {
+    state.terrainLoading.delete(key);
+    if (state.indexMap === map) state.terrainMissing.add(key); // the navmesh stays for this cell
+  });
+}
+
+function removeTerrain(key) {
+  const obj = state.terrain.get(key);
+  if (!obj) return;
+  terrainGroup.remove(obj);
+  disposeTree(obj);
+  state.terrain.delete(key);
+}
+
+function loadPlacements(key) {
+  if (state.placed.has(key) || state.placementLoading.has(key) || state.placementMissing.has(key)) return;
+  if (state.placements.has(key)) {
+    placeAll(key);
+    return;
+  }
+  const map = state.map;
+  const url = key === "global" ? Core.globalPlacementsURL(map) : Core.placementsURL(map, Core.tileOfKey(key));
+  state.placementLoading.add(key);
+  getJSON(url).then((json) => {
+    state.placementLoading.delete(key);
+    if (state.indexMap !== map) return;
+    state.placements.set(key, Core.normalizePlacements(json));
+    placeAll(key);
+  }).catch((err) => {
+    state.placementLoading.delete(key);
+    if (state.indexMap === map && err && err.status === 404) state.placementMissing.add(key);
+  });
+}
+
+// modelFor caches one decoded GLB per file data id: every placement of that WMO or M2 is a clone of it, so the
+// geometry and textures live once. A failed load stays cached as null (the file will not appear again mid-session).
+function modelFor(kind, fdid) {
+  const key = kind + ":" + fdid;
+  let p = state.models.get(key);
+  if (!p) {
+    const map = state.map;
+    p = loadGLB(Core.modelURL(map, kind, fdid)).catch(() => null);
+    state.models.set(key, p);
+  }
+  return p;
+}
+
+async function placeAll(key) {
+  const list = state.placements.get(key) || [];
+  const group = new THREE.Group();
+  group.name = "placements " + key;
+  state.placed.set(key, group);
+  propGroup.add(group);
+  for (const p of list) {
+    const model = await modelFor(p.kind, p.fdid);
+    if (!model) continue;
+    if (state.placed.get(key) !== group) return; // the tile left the focus while its models loaded
+    const obj = model.clone(true); // the clone shares the cached geometry and materials
+    obj.position.set(p.pos[0], p.pos[1], p.pos[2]);
+    obj.quaternion.set(p.rot[0], p.rot[1], p.rot[2], p.rot[3]);
+    obj.scale.setScalar(p.scale);
+    obj.userData.kind = p.kind;
+    group.add(obj);
+  }
+  applyModelToggle();
+}
+
+function removePlaced(key) {
+  const group = state.placed.get(key);
+  if (!group) return;
+  propGroup.remove(group);
+  state.placed.delete(key);
+}
+
+// The M2 toggle hides the small models (doodads, props) and keeps the WMOs: a dungeon's walls stay, its clutter can
+// go when the machine is slow.
+function applyModelToggle() {
+  const show = $("models").checked;
+  for (const group of state.placed.values()) {
+    for (const obj of group.children) obj.visible = show || obj.userData.kind !== "m2";
+  }
+}
+
 // ---------------------------------------------------------------- markers
 
 const labels = new Map(); // "<kind>|<name>" -> SpriteMaterial
 const markers = new Map(); // guid -> marker
+const minis = new Map(); // model URL -> Promise<{scene, animations}|null>
+const miniMissing = new Set(); // a URL the folder does not hold: not asked again this session
 
-const capsuleGeo = new THREE.CapsuleGeometry(0.65, 1.7, 4, 10);
-const wedgeGeo = wedgeGeometry();
+// Token geometry, in yards: a flat coin on the floor (radius is a character's footprint, not its height), a soft
+// shadow under it, a ring in the class/enemy colour, and a facing notch that turns while the face stays north-up.
+const TOKEN = { radius: 0.85, edge: 0.16, top: 2.2 };
+const discGeo = new THREE.CircleGeometry(TOKEN.radius, 40);
+const edgeGeo = new THREE.CylinderGeometry(TOKEN.radius, TOKEN.radius, TOKEN.edge, 40, 1, true);
+const ringGeo = new THREE.RingGeometry(TOKEN.radius * 1.02, TOKEN.radius * 1.16, 40);
+const haloGeo = new THREE.RingGeometry(TOKEN.radius * 1.34, TOKEN.radius * 1.48, 40);
+const castArcGeo = new THREE.RingGeometry(TOKEN.radius * 1.08, TOKEN.radius * 1.22, 48, 1, 0, 0.001);
+const shadowGeo = new THREE.PlaneGeometry(TOKEN.radius * 3.4, TOKEN.radius * 3.4);
+const notchGeo = new THREE.BufferGeometry();
+notchGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array([
+  TOKEN.radius * 1.02, 0, -TOKEN.radius * 0.34,
+  TOKEN.radius * 1.02, 0, TOKEN.radius * 0.34,
+  TOKEN.radius * 1.58, 0, 0,
+]), 3));
 
-// A flat triangle in front of the capsule: the unit's facing.
-function wedgeGeometry() {
-  const g = new THREE.BufferGeometry();
-  g.setAttribute("position", new THREE.BufferAttribute(new Float32Array([0, 0, 0, 2.4, 0, 0.9, 2.4, 0, -0.9]), 3));
-  g.computeVertexNormals();
-  return g;
+const faceTextures = new Map(); // "<ring>|<glyph>|<dead>" -> CanvasTexture
+let shadowTexture = null;
+
+function shadowMap() {
+  if (shadowTexture) return shadowTexture;
+  const c = document.createElement("canvas");
+  c.width = c.height = 128;
+  const g = c.getContext("2d");
+  const grad = g.createRadialGradient(64, 64, 4, 64, 64, 62);
+  grad.addColorStop(0, "rgba(0,0,0,0.55)");
+  grad.addColorStop(0.65, "rgba(0,0,0,0.28)");
+  grad.addColorStop(1, "rgba(0,0,0,0)");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 128, 128);
+  shadowTexture = new THREE.CanvasTexture(c);
+  return shadowTexture;
 }
 
-function labelMaterial(name, kind) {
-  const key = kind + "|" + name;
+// The coin's top face: a class/enemy ring with a black keyline, a dark well (red for enemies), the class initial,
+// and a skull when dead. Redrawn only when its ring, glyph or death state changes.
+function faceTexture(ring, glyph, dead) {
+  const key = ring + "|" + glyph + "|" + dead;
+  let tex = faceTextures.get(key);
+  if (tex) return tex;
+  const c = document.createElement("canvas");
+  c.width = c.height = 256;
+  const g = c.getContext("2d");
+  g.clearRect(0, 0, 256, 256);
+  g.beginPath();
+  g.arc(128, 128, 124, 0, Math.PI * 2);
+  g.fillStyle = "#0c0a09";
+  g.fill();
+  g.beginPath();
+  g.arc(128, 128, 112, 0, Math.PI * 2);
+  g.fillStyle = dead ? "#5a5a5a" : ring;
+  g.fill();
+  g.beginPath();
+  g.arc(128, 128, 86, 0, Math.PI * 2);
+  const well = g.createRadialGradient(128, 118, 6, 128, 128, 86);
+  well.addColorStop(0, dead ? "#2a2a2a" : "#141414");
+  well.addColorStop(1, dead ? "#1a1a1a" : "#0c0a09");
+  g.fillStyle = well;
+  g.fill();
+  g.beginPath();
+  g.arc(128, 128, 92, 0, Math.PI * 2);
+  g.strokeStyle = "rgba(0,0,0,0.85)";
+  g.lineWidth = 4;
+  g.stroke();
+  if (dead) {
+    g.fillStyle = "#d4d4d4";
+    g.beginPath();
+    g.arc(128, 118, 38, Math.PI, 0);
+    g.fill();
+    g.fillRect(94, 118, 68, 34);
+    g.fillStyle = "#141414";
+    g.beginPath();
+    g.arc(113, 120, 11, 0, Math.PI * 2);
+    g.arc(143, 120, 11, 0, Math.PI * 2);
+    g.fill();
+    g.fillRect(120, 142, 6, 12);
+    g.fillRect(132, 142, 6, 12);
+  } else if (glyph) {
+    g.fillStyle = "#ffffff";
+    g.font = "700 74px " + getComputedStyle(document.body).fontFamily;
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    g.fillText(glyph.slice(0, 1).toUpperCase(), 128, 132);
+  }
+  tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  faceTextures.set(key, tex);
+  if (faceTextures.size > 200) {
+    const first = faceTextures.keys().next().value;
+    faceTextures.get(first).dispose();
+    faceTextures.delete(first);
+  }
+  return tex;
+}
+
+function labelMaterial(name, color) {
+  const key = color + "|" + name;
   let m = labels.get(key);
   if (m) return m;
   const c = document.createElement("canvas");
   c.width = 512; c.height = 72;
   const g = c.getContext("2d");
-  g.font = "600 34px " + getComputedStyle(document.body).fontFamily;
+  g.font = "600 32px " + getComputedStyle(document.body).fontFamily;
   g.textAlign = "center";
   g.textBaseline = "middle";
   const text = name.length > 32 ? name.slice(0, 31) + "…" : name;
   g.lineWidth = 6;
-  g.strokeStyle = "rgba(0,0,0,0.85)";
+  g.strokeStyle = "rgba(0,0,0,0.9)";
   g.strokeText(text, 256, 38);
-  g.fillStyle = Core.KINDS[kind] || Core.KINDS.neutral;
+  g.fillStyle = color;
   g.fillText(text, 256, 38);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -189,69 +529,343 @@ function labelMaterial(name, kind) {
   return m;
 }
 
+// The health/power plate over a unit: a near-black backing, red→amber→green health, and a thin power strip in the
+// power's own colour. One canvas per unit, redrawn when a displayed fraction moves by 1 %.
+function makeVitals() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 320;
+  canvas.height = 92;
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
+  sprite.scale.set(2.2, 0.63, 1);
+  sprite.renderOrder = 4;
+  return { sprite, canvas, ctx: canvas.getContext("2d"), tex, hp: -1, pw: -1, dead: false };
+}
+
+function drawVitals(rec, m) {
+  const v = rec.vitals;
+  const hp = Core.fraction(m.hp, m.max_hp);
+  const pw = Core.fraction(m.power, m.max_power);
+  const dead = !!m.dead;
+  if (v.hp >= 0 && Math.abs(v.hp - hp) < 0.01 && Math.abs(v.pw - pw) < 0.02 && v.dead === dead) return;
+  v.hp = hp; v.pw = pw; v.dead = dead;
+  const g = v.ctx, W = v.canvas.width;
+  g.clearRect(0, 0, W, v.canvas.height);
+  g.fillStyle = "rgba(12,10,9,0.9)";
+  g.fillRect(8, 10, W - 16, 46);
+  g.strokeStyle = "rgba(0,0,0,0.9)";
+  g.lineWidth = 3;
+  g.strokeRect(8, 10, W - 16, 46);
+  g.fillStyle = dead ? "#57534e" : Core.hpColor(hp);
+  g.fillRect(12, 14, (W - 24) * Math.max(0.002, hp), 38);
+  if (m.max_power > 0) {
+    g.fillStyle = "rgba(12,10,9,0.9)";
+    g.fillRect(8, 62, W - 16, 18);
+    g.fillStyle = Core.powerColor(m.power_type);
+    g.fillRect(12, 65, (W - 24) * Math.max(0.002, pw), 12);
+  }
+  v.tex.needsUpdate = true;
+}
+
 function makeMarker(m) {
   const group = new THREE.Group();
-  const color = new THREE.Color(m.color);
-  const body = new THREE.Mesh(capsuleGeo, new THREE.MeshLambertMaterial({ color }));
-  body.position.y = 1.6;
-  const wedge = new THREE.Mesh(wedgeGeo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.55, side: THREE.DoubleSide }));
-  wedge.position.y = 0.12;
-  const label = new THREE.Sprite(labelMaterial(m.name, m.kind));
-  label.scale.set(12, 1.7, 1);
-  label.position.y = 4.6;
+  group.userData.uid = m.id;
+  const color = new THREE.Color(m.token);
+  // The coin: a short cylinder edge under a flat top face. Both are depth-tested like a game unit's body.
+  const edge = new THREE.Mesh(edgeGeo, new THREE.MeshLambertMaterial({ color: 0x1b1b1b }));
+  edge.position.y = TOKEN.edge / 2;
+  const face = new THREE.Mesh(discGeo, new THREE.MeshBasicMaterial({ map: faceTexture(m.token, m.class, m.dead), transparent: true }));
+  face.rotation.x = -Math.PI / 2;
+  face.position.y = TOKEN.edge + 0.01;
+  const shadow = new THREE.Mesh(shadowGeo, new THREE.MeshBasicMaterial({ map: shadowMap(), transparent: true, depthWrite: false }));
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.y = 0.02;
+  shadow.renderOrder = 0;
+  const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, side: THREE.DoubleSide }));
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.03;
+  const halo = new THREE.Mesh(haloGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, side: THREE.DoubleSide }));
+  halo.rotation.x = -Math.PI / 2;
+  halo.position.y = 0.07;
+  halo.visible = false;
+  const notch = new THREE.Mesh(notchGeo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, side: THREE.DoubleSide }));
+  notch.position.y = 0.04;
+  const castArc = new THREE.Mesh(castArcGeo.clone(), new THREE.MeshBasicMaterial({ color: 0xffd257, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }));
+  castArc.rotation.x = -Math.PI / 2;
+  castArc.position.y = 0.06;
+  castArc.visible = false;
+  const label = new THREE.Sprite(labelMaterial(m.name, m.token));
+  label.scale.set(3.6, 0.54, 1);
+  label.position.y = TOKEN.top + 1.6;
   label.renderOrder = 3;
-  const barBg = new THREE.Sprite(new THREE.SpriteMaterial({ color: 0x11161a, depthTest: false, transparent: true, opacity: 0.85 }));
-  barBg.scale.set(5.0, 0.5, 1);
-  barBg.position.y = 3.55;
-  barBg.renderOrder = 2;
-  const bar = new THREE.Sprite(new THREE.SpriteMaterial({ color, depthTest: false }));
-  bar.scale.set(4.8, 0.3, 1);
-  bar.position.y = 3.55;
-  bar.renderOrder = 4;
-  group.add(body, wedge, label, barBg, bar);
+  const vitals = makeVitals();
+  vitals.sprite.position.y = TOKEN.top + 0.25;
+  const cast = makeCastPanel();
+  cast.sprite.position.y = TOKEN.top + 0.9;
+  group.add(shadow, edge, face, ring, halo, notch, castArc, vitals.sprite, cast.sprite, label);
   markerGroup.add(group);
-  const rec = { group, body, wedge, label, bar, barBg, name: m.name, kind: m.kind };
+  const rec = {
+    group, edge, face, ring, halo, notch, castArc, shadow, label, vitals, cast,
+    name: m.name, kind: m.kind, class: m.class, faceKey: "", castFrac: -1, top: TOKEN.top,
+    mini: null, mixer: null, actions: {}, clip: "", deadDone: false, prev: null, prevAt: 0, castModel: null,
+  };
   markers.set(m.id, rec);
   return rec;
 }
 
+// The cast panel over a unit: an icon square with the spell's initial (the client's own icon art is not exported
+// yet), the spell name, and its progress bar. One canvas per unit, redrawn only when the cast or its progress moves.
+function makeCastPanel() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 512;
+  canvas.height = 120;
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
+  sprite.scale.set(3.6, 0.84, 1);
+  sprite.position.y = 2.55;
+  sprite.renderOrder = 5;
+  sprite.visible = false;
+  return { sprite, canvas, ctx: canvas.getContext("2d"), tex, name: "", frac: -1, at: 0 };
+}
+
+function drawCast(rec, cast, now) {
+  const panel = rec.cast;
+  if (!cast) {
+    panel.sprite.visible = false;
+    panel.name = "";
+    return;
+  }
+  const frac = Core.castProgress(cast, now);
+  if (panel.name === cast.name && Math.abs(panel.frac - frac) < 0.02 && now - panel.at < 200) {
+    panel.sprite.visible = true;
+    return;
+  }
+  panel.name = cast.name;
+  panel.frac = frac;
+  panel.at = now;
+  const g = panel.ctx, W = panel.canvas.width, H = panel.canvas.height, font = getComputedStyle(document.body).fontFamily;
+  g.clearRect(0, 0, W, H);
+  g.fillStyle = "#16202a";
+  g.fillRect(8, 8, 76, 76);
+  g.strokeStyle = "#f0a85e";
+  g.lineWidth = 3;
+  g.strokeRect(8, 8, 76, 76);
+  g.fillStyle = "#ffd257";
+  g.font = "700 44px " + font;
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillText((cast.name[0] || "?").toUpperCase(), 46, 48);
+  g.textAlign = "left";
+  g.fillStyle = "#e6edf3";
+  g.font = "600 30px " + font;
+  g.fillText(cast.name.slice(0, 28), 96, 34);
+  g.fillStyle = "#1b2733";
+  g.fillRect(96, 54, W - 112, 16);
+  g.fillStyle = "#f0a85e";
+  g.fillRect(96, 54, (W - 112) * frac, 16);
+  panel.tex.needsUpdate = true;
+  panel.sprite.visible = true;
+}
+
+// The cast bars move with the clock (a paused replay still shows its progress): redrawn at 10 Hz, not per frame.
+let nextCastDraw = 0;
+function updateCastBars(now) {
+  if (now < nextCastDraw) return;
+  nextCastDraw = now + 100;
+  for (const rec of markers.values()) drawCast(rec, rec.castModel, now);
+}
+
+// A miniature from the scene folder: minis/<displayId>.glb, else minis/race-<race>-<gender>.glb. A skinned model is
+// cloned with SkeletonUtils (a plain clone shares the skeleton and would move every placement together) and gets its
+// own mixer. When every file is missing the token stays.
+function attachMini(rec, m) {
+  if (rec.miniTried) return;
+  const urls = Core.miniPaths(m).map((p) => "/api/view3d/assets/" + p);
+  if (!urls.length) return;
+  rec.miniTried = true;
+  const tryNext = (i) => {
+    if (i >= urls.length) return;
+    const url = urls[i];
+    if (miniMissing.has(url)) return tryNext(i + 1);
+    let p = minis.get(url);
+    if (!p) {
+      p = loadGLTF(url).catch(() => null);
+      minis.set(url, p);
+    }
+    p.then((g) => {
+      if (!g) {
+        miniMissing.add(url);
+        return tryNext(i + 1);
+      }
+      if (markers.get(m.id) !== rec || rec.mini) return;
+      applyMini(rec, g);
+    });
+  };
+  tryNext(0);
+}
+
+// applyMini turns one decoded mini into this unit's own animated copy and moves the overhead UI over its head.
+function applyMini(rec, g) {
+  const obj = cloneSkeleton(g.scene);
+  obj.traverse((o) => { if (o.isMesh) o.frustumCulled = true; });
+  rec.mixer = new THREE.AnimationMixer(obj);
+  rec.actions = {};
+  for (const clip of g.animations || []) rec.actions[clip.name] = rec.mixer.clipAction(clip);
+  const death = Object.keys(rec.actions).find((n) => n.toLowerCase().startsWith("death"));
+  rec.mixer.addEventListener("finished", (e) => {
+    if (death && e.action === rec.actions[death]) {
+      rec.deadDone = true;
+      playClip(rec, "Dead");
+    }
+  });
+  // Measure the model before it joins the group (a world-space Box3 would include the group's map position).
+  const box = new THREE.Box3().setFromObject(obj);
+  const top = Math.max(1.6, box.max.y - Math.min(0, box.min.y));
+  rec.mini = obj;
+  rec.group.add(obj);
+  rec.face.visible = false;
+  rec.edge.visible = false;
+  rec.notch.visible = false;
+  rec.top = top;
+  rec.label.position.y = top + 1.6;
+  rec.vitals.sprite.position.y = top + 0.25;
+  rec.cast.sprite.position.y = top + 0.9;
+  playClip(rec, "Stand");
+}
+
+// playClip switches a mini's animation: the exporter's names first, then a case-insensitive prefix (a clip called
+// "Stand02" is a Stand), with a short crossfade. Death plays once and clamps; Dead loops.
+function playClip(rec, name) {
+  if (!rec.mixer || !name || rec.clip === name) return;
+  let action = rec.actions[name];
+  if (!action) {
+    const key = Object.keys(rec.actions).find((n) => n.toLowerCase().startsWith(name.toLowerCase()));
+    if (!key) return;
+    action = rec.actions[key];
+  }
+  const prev = rec.clip ? rec.actions[rec.clip] : null;
+  action.reset();
+  if (name === "Death") {
+    action.setLoop(THREE.LoopOnce, 1);
+    action.clampWhenFinished = true;
+  } else {
+    action.setLoop(THREE.LoopRepeat, Infinity);
+  }
+  action.play();
+  if (prev && prev !== action) prev.crossFadeTo(action, 0.2, false);
+  rec.clip = name;
+}
+
 function updateMarkers(units) {
+  const models = Core.markerModel(units);
+  state.unitsById = new Map(models.map((u) => [u.id, u]));
   const seen = new Set();
   let agent = null;
-  for (const m of Core.markerModel(units)) {
+  const now = performance.now();
+  for (const m of models) {
     seen.add(m.id);
     let rec = markers.get(m.id);
-    if (!rec || rec.name !== m.name || rec.kind !== m.kind) {
+    if (!rec || rec.name !== m.name || rec.kind !== m.kind || rec.class !== m.class) {
       if (rec) removeMarker(m.id);
       rec = makeMarker(m);
     }
     rec.group.position.set(m.x, m.y, m.z);
-    rec.group.rotation.y = Core.facingYaw(m.dirX, m.dirZ);
-    rec.body.material.opacity = m.dead ? 0.3 : 1;
-    rec.body.material.transparent = m.dead;
-    const frac = Core.fraction(m.hp, m.max_hp);
-    rec.bar.scale.x = 4.8 * Math.max(0.001, frac);
-    rec.bar.position.x = -2.4 + rec.bar.scale.x / 2;
-    rec.bar.material.color.set(m.color);
-    if (m.dead) rec.bar.material.color.set(0x555555);
+    const ringColor = m.dead ? "#5a5a5a" : m.token;
+    rec.ring.material.color.set(ringColor);
+    rec.notch.material.color.set(ringColor);
+    // The face never turns: the notch is its own pivot, so the class initial stays readable at any facing.
+    rec.notch.rotation.y = Core.facingYaw(m.dirX, m.dirZ);
+    const faceKey = m.token + "|" + m.class + "|" + m.dead;
+    if (rec.faceKey !== faceKey) {
+      rec.faceKey = faceKey;
+      rec.face.material.map = faceTexture(m.token, m.class, m.dead);
+      rec.face.material.needsUpdate = true;
+      rec.label.material = labelMaterial(m.name, ringColor);
+    }
+    drawVitals(rec, m);
+    const castFrac = m.cast ? Core.castProgress(m.cast, now) : 0;
+    rec.castArc.visible = !!m.cast;
+    if (m.cast && Math.abs(castFrac - rec.castFrac) > 0.02) {
+      rec.castArc.geometry.dispose();
+      rec.castArc.geometry = new THREE.RingGeometry(TOKEN.radius * 1.08, TOKEN.radius * 1.22, 48, 1,
+        Math.PI / 2, Math.max(0.001, castFrac * Math.PI * 2));
+      rec.castFrac = castFrac;
+    }
+    const speed = Core.speedOf(rec.prev, m, (now - rec.prevAt) / 1000);
+    rec.prev = { x: m.x, y: m.y, z: m.z };
+    rec.prevAt = now;
+    rec.castModel = m.cast;
+    attachMini(rec, m);
+    if (rec.mini) {
+      if (!m.dead) rec.deadDone = false;
+      let clip = Core.miniClip(m, speed);
+      if (clip === "Death" && rec.deadDone) clip = "Dead";
+      playClip(rec, clip);
+    }
     if (m.kind === "agent") agent = m;
   }
   for (const id of [...markers.keys()]) if (!seen.has(id)) removeMarker(id);
+  // The selection chain: the chosen unit gets a white halo, its target an orange one.
+  for (const rec of markers.values()) rec.halo.visible = false;
+  const sel = state.unitsById.get(state.selected);
+  if (sel) {
+    const r = markers.get(sel.id);
+    if (r) { r.halo.material.color.set(0xffffff); r.halo.visible = true; }
+    if (sel.target) {
+      const t = markers.get(sel.target);
+      if (t) { t.halo.material.color.set(0xff8a3d); t.halo.visible = true; }
+    }
+  }
+  if (state.selected && !state.unitsById.has(state.selected)) state.selected = "";
+  if (!state.selected && agent) state.selected = agent.id;
+  updateTargetLabel();
   return agent;
+}
+
+function selectedModel() {
+  return state.unitsById.get(state.selected) || state.agentUnit;
+}
+
+function updateTargetLabel() {
+  const u = state.unitsById.get(state.selected);
+  const el = $("target");
+  if (el) el.textContent = u ? u.name : "";
+}
+
+function selectUnit(id) {
+  state.selected = id || "";
+  cam.yawOffset = 0;
+  state.focusSet = false;
+  $("follow").checked = true;
+  updateTargetLabel();
 }
 
 function removeMarkers() {
   for (const id of [...markers.keys()]) removeMarker(id);
+  state.unitsById = new Map();
+  state.selected = "";
+  updateTargetLabel();
 }
 
 function removeMarker(id) {
   const rec = markers.get(id);
   if (!rec) return;
   markerGroup.remove(rec.group);
-  rec.body.material.dispose();
-  rec.wedge.material.dispose();
-  rec.bar.material.dispose();
-  rec.barBg.material.dispose();
+  rec.edge.material.dispose();
+  rec.face.material.dispose(); // its map is shared through faceTextures, not disposed here
+  rec.ring.material.dispose();
+  rec.halo.material.dispose();
+  rec.notch.material.dispose();
+  rec.castArc.material.dispose();
+  rec.castArc.geometry.dispose();
+  rec.shadow.material.dispose();
+  rec.vitals.sprite.material.map.dispose();
+  rec.vitals.sprite.material.dispose();
+  rec.cast.sprite.material.map.dispose();
+  rec.cast.sprite.material.dispose();
+  if (rec.mixer) rec.mixer.stopAllAction();
   markers.delete(id);
 }
 
@@ -283,23 +897,132 @@ function drawPath(path) {
 
 // ---------------------------------------------------------------- camera
 
-// agent is the marker model: its x, y and z are already the scene's (see Core.worldPos).
-function followAgent(agent) {
-  if (!agent || !$("follow").checked) return;
-  state.focus.lerp(new THREE.Vector3(agent.x, agent.y + 2.2, agent.z), 0.18);
-  state.focusSet = true;
+// Three cameras over the same scene: third person behind the selected unit, free fly (WASD, mouse look), and
+// top-down. The selected unit is the follow target; click one or press Tab to change it.
+const CAMERA_MODES = {
+  third: { radius: 9, phi: 0.95 },
+  top: { radius: 70, phi: TOP_PHI },
+  free: { speed: 40 },
+};
+let cameraMode = "third";
+state.camera = "third";
+state.selected = "";
+state.unitsById = new Map();
+state.flyPos = new THREE.Vector3();
+state.flySpeed = CAMERA_MODES.free.speed;
+state.freeYaw = 0;
+state.freePitch = 0;
+
+function setCameraMode(mode) {
+  const next = CAMERA_MODES[mode] ? mode : "third";
+  if (cameraMode === next) return;
+  const old = CAMERA_MODES[cameraMode];
+  if (cameraMode === "free") old.speed = state.flySpeed;
+  else { old.radius = cam.radius; old.phi = cam.phi; }
+  cameraMode = next;
+  state.camera = next;
+  const cfg = CAMERA_MODES[next];
+  if (next === "free") {
+    state.flySpeed = cfg.speed;
+    state.flyPos.copy(camera.position);
+    state.focus.copy(state.flyPos);
+    state.focusSet = true;
+    const d = new THREE.Vector3();
+    camera.getWorldDirection(d);
+    state.freePitch = Math.asin(Math.max(-1, Math.min(1, d.y)));
+    state.freeYaw = Math.atan2(-d.x, -d.z);
+  } else {
+    cam.radius = cfg.radius;
+    cam.phi = cfg.phi;
+  }
+  $("camera").value = next;
 }
 
-function placeCamera() {
-  if (cam.target.lengthSq() > 0) cam.target.lerp(state.focus, 0.12);
-  else cam.target.copy(state.focus);
+// updateCamera pulls the focus to the selected unit (third person and top-down) and smooths the orbit target. The
+// free camera owns its position; it streams the scene around itself instead.
+function updateCamera(dt) {
+  if (state.camera === "free") return;
+  const unit = selectedModel();
+  if (unit && $("follow").checked) {
+    state.focus.lerp(new THREE.Vector3(unit.x, unit.y + 1.6, unit.z), Math.min(1, dt * 10));
+    state.focusSet = true;
+  }
+  cam.target.lerp(state.focus, Math.min(1, dt * 12));
+}
+
+const cameraRay = new THREE.Raycaster();
+let cameraRayTick = 0;
+
+// clipThirdCamera pulls the camera in when the terrain or a wall is between the unit and where the orbit put it, so
+// a dungeon corner does not hide the party. It runs every few frames: the ray is cheap but not free.
+function clipThirdCamera(target, want) {
+  if ((cameraRayTick++ & 3) !== 0) return;
+  const dir = want.clone().sub(target);
+  const dist = dir.length();
+  if (dist < 0.5) return;
+  dir.normalize();
+  cameraRay.set(target, dir);
+  cameraRay.far = dist;
+  const hits = cameraRay.intersectObjects([terrainGroup, propGroup], true);
+  if (hits.length) want.copy(target).addScaledVector(dir, Math.max(0.8, hits[0].distance - 0.4));
+}
+
+function placeCamera(dt) {
+  if (state.camera === "free") {
+    placeFreeCamera(dt);
+    return;
+  }
+  const unit = selectedModel();
+  let theta = cam.theta;
+  if (state.camera === "third" && unit) theta = Core.thirdPersonYaw(unit.facing) + cam.yawOffset;
   const r = cam.radius, sp = Math.sin(cam.phi), cp = Math.cos(cam.phi);
-  camera.position.set(
-    cam.target.x + r * sp * Math.cos(cam.theta),
+  const want = new THREE.Vector3(
+    cam.target.x + r * sp * Math.cos(theta),
     cam.target.y + r * cp,
-    cam.target.z + r * sp * Math.sin(cam.theta),
+    cam.target.z + r * sp * Math.sin(theta),
   );
+  if (state.camera === "third") clipThirdCamera(cam.target, want);
+  camera.position.copy(want);
   camera.lookAt(cam.target);
+}
+
+function placeFreeCamera(dt) {
+  const cosP = Math.cos(state.freePitch);
+  const forward = new THREE.Vector3(-Math.sin(state.freeYaw) * cosP, Math.sin(state.freePitch), -Math.cos(state.freeYaw) * cosP);
+  const right = new THREE.Vector3(Math.cos(state.freeYaw), 0, -Math.sin(state.freeYaw));
+  const move = new THREE.Vector3();
+  const k = state.keys;
+  if (k.has("w")) move.add(forward);
+  if (k.has("s")) move.sub(forward);
+  if (k.has("d")) move.add(right);
+  if (k.has("a")) move.sub(right);
+  if (k.has("e")) move.y += 1;
+  if (k.has("q")) move.y -= 1;
+  if (move.lengthSq() > 0) {
+    state.flyPos.addScaledVector(move.normalize(), state.flySpeed * (k.has("shift") ? 4 : 1) * dt);
+    state.focus.copy(state.flyPos);
+    state.focusSet = true;
+  }
+  camera.position.copy(state.flyPos);
+  camera.rotation.set(state.freePitch, state.freeYaw, 0, "YXZ");
+}
+
+// pickUnit selects the unit nearest a click on screen: projecting every marker is cheaper and steadier than
+// raycasting sprites, and it works for a unit whose model is only a capsule.
+function pickUnit(e) {
+  const rect = canvas.getBoundingClientRect();
+  const x = e.clientX - rect.left, y = e.clientY - rect.top;
+  const v = new THREE.Vector3();
+  let best = null, bestD = 44;
+  camera.updateMatrixWorld();
+  for (const u of state.unitsById.values()) {
+    v.set(u.x, u.y + 1.6, u.z).project(camera);
+    if (v.z < -1 || v.z > 1) continue;
+    const sx = (v.x * 0.5 + 0.5) * rect.width, sy = (-v.y * 0.5 + 0.5) * rect.height;
+    const d = Math.hypot(sx - x, sy - y);
+    if (d < bestD) { bestD = d; best = u.id; }
+  }
+  if (best) selectUnit(best);
 }
 
 // ---------------------------------------------------------------- live and replay
@@ -308,7 +1031,11 @@ async function getJSON(url, signal) {
   const r = await fetch(url, { cache: "no-store", signal });
   let j = null;
   try { j = await r.json(); } catch (_) { /* not JSON */ }
-  if (!r.ok) throw new Error((j && (j.message || j.reason)) || ("HTTP " + r.status));
+  if (!r.ok) {
+    const err = new Error((j && (j.message || j.reason)) || ("HTTP " + r.status));
+    err.status = r.status;
+    throw err;
+  }
   return j;
 }
 
@@ -320,6 +1047,8 @@ function applyAnswer(raw) {
     state.map = map;
     state.sceneKey = "";
     removeMarkers();
+    clearNavTiles();
+    loadScene3D(map);
     loadScene(state.focus);
   }
   let units = [];
@@ -388,6 +1117,8 @@ async function loadReplay(name) {
     state.map = Core.answerMap(state.map, norm);
     state.focusSet = false;
     state.sceneKey = "";
+    clearNavTiles();
+    if (state.map != null) loadScene3D(state.map);
     // The first frame places the focus; its agents and the scene then load around them.
     const first = Core.interpolate(norm.frames, 0);
     const agent = first.units.find((u) => u.kind === "agent") || first.units[0];
@@ -512,6 +1243,9 @@ $("timeline").addEventListener("input", (e) => {
   applyAnswer(state.answer);
 });
 $("follow").addEventListener("change", () => { state.focusSet = false; });
+$("walk").addEventListener("change", applyTileVisibility);
+$("models").addEventListener("change", applyModelToggle);
+$("camera").addEventListener("change", (e) => setCameraMode(e.target.value));
 
 const params = new URLSearchParams(location.search);
 const wantLive = params.get("live"), wantReplay = params.get("replay");
@@ -542,13 +1276,18 @@ function tick() {
   } else if (state.answer) {
     $("clock").textContent = state.timeline.t.toFixed(1) + " / " + state.timeline.duration.toFixed(1) + " s";
   }
-  followAgent(state.agentUnit); // the follow mode holds in a replay too
-  // The tiles follow the agent: a reload only when the 49-tile set around it changed.
+  updateCamera(dt);
+  for (const rec of markers.values()) if (rec.mixer) rec.mixer.update(dt);
+  updateCastBars(performance.now());
+  // The tiles follow the selected unit (or the free camera): a reload only when the 49-tile set changed.
   if (performance.now() > nextScene) {
     nextScene = performance.now() + 1000;
-    if (state.focusSet) loadScene(state.focus);
+    if (state.focusSet) {
+      loadScene(state.focus);
+      if (state.index) refreshScene3D();
+    }
   }
-  placeCamera();
+  placeCamera(dt);
   renderer.render(scene, camera);
 }
 tick();

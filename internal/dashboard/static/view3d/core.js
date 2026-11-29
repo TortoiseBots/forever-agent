@@ -11,7 +11,41 @@
     hostile: "#ff5f5f", // creatures that fight the party
     neutral: "#9aa4ad", // anything else
   };
+  // The game's class colours, as the raid-replay look uses them on the token ring. A class name is the party row's
+  // own word; an unknown one falls back to the kind colour.
+  const CLASS_COLORS = {
+    warrior: "#c79c6e", paladin: "#f58cba", hunter: "#abd473", rogue: "#fff569", priest: "#ffffff",
+    shaman: "#0070de", mage: "#69ccf0", warlock: "#9482c9", druid: "#ff7d0a", "death knight": "#c41f3b",
+    deathknight: "#c41f3b", monk: "#00ff96", "demon hunter": "#a330c9", demonhunter: "#a330c9", evoker: "#33937f",
+  };
+  const POWER_COLORS = { mana: "#3187e8", rage: "#d94a4a", energy: "#e8c83a", focus: "#e88731", "runic power": "#32c8d9" };
+  const HP_STOPS = ["#ef4444", "#f59e0b", "#22c55e"];
   const RAD = Math.PI / 180;
+
+  function hexToRgb(h) {
+    const n = parseInt(String(h).replace("#", ""), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  function rgbToHex(r, g, b) {
+    return "#" + [r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("");
+  }
+  function mixHex(a, b, f) {
+    const A = hexToRgb(a), B = hexToRgb(b), k = Math.max(0, Math.min(1, f));
+    return rgbToHex(A[0] + (B[0] - A[0]) * k, A[1] + (B[1] - A[1]) * k, A[2] + (B[2] - A[2]) * k);
+  }
+
+  // The token ring colour: a player's class colour, an enemy rose, a neutral or guardian cyan.
+  function tokenColor(kind, klass) {
+    if (kind === "hostile") return "#fb7185";
+    if (kind === "neutral") return "#67e8f9";
+    return CLASS_COLORS[String(klass || "").toLowerCase()] || KINDS[kind] || KINDS.neutral;
+  }
+  // Health fill: red at 0 %, amber at 50 %, green at 100 %.
+  function hpColor(f) {
+    const v = Math.max(0, Math.min(1, f));
+    return v < 0.5 ? mixHex(HP_STOPS[0], HP_STOPS[1], v / 0.5) : mixHex(HP_STOPS[1], HP_STOPS[2], (v - 0.5) / 0.5);
+  }
+  function powerColor(type) { return POWER_COLORS[String(type || "").toLowerCase()] || POWER_COLORS.mana; }
 
   // Game coordinates (x north, y west, z up) to the scene's (x north, y up, z east): north is +x and west is -z,
   // so +z is east. One unit is one yard.
@@ -58,8 +92,11 @@
       const a = (u.facing || 0);
       return {
         id: String(u.id), name: u.name || "?", kind: KINDS[u.kind] ? u.kind : "neutral", color: KINDS[u.kind] || KINDS.neutral,
+        class: u.class || "", token: tokenColor(u.kind, u.class),
         x: p.x, y: p.y, z: p.z, hp: u.hp || 0, max_hp: u.max_hp || 0, power: u.power || 0, max_power: u.max_power || 0,
-        target: u.target || "", cast: u.cast || "", dead: !!u.dead,
+        power_type: u.power_type || "",
+        target: u.target || "", cast: castModel(u.cast_info, u.cast), action: u.action || "", dead: !!u.dead,
+        display_id: u.display_id || 0, race: u.race || 0, gender: u.gender || 0, facing: a,
         dirX: Math.cos(a), dirZ: -Math.sin(a),
       };
     });
@@ -113,7 +150,10 @@
         facing: ua && ub ? ua.facing + shortAngle(ua.facing || 0, ub.facing || 0) * f : u.facing,
         hp: ua && ub ? Math.round(ua.hp + (ub.hp - ua.hp) * f) : u.hp,
         max_hp: u.max_hp, power: ua && ub ? Math.round(ua.power + (ub.power - ua.power) * f) : u.power,
-        max_power: u.max_power, target: u.target, cast: u.cast, dead: !!u.dead,
+        max_power: u.max_power, target: u.target, cast: u.cast || o.cast,
+        cast_info: u.cast_info || o.cast_info, action: u.action || o.action,
+        display_id: u.display_id || o.display_id || 0, race: u.race || o.race || 0, gender: u.gender || o.gender || 0,
+        dead: !!u.dead,
       });
     }
     return { t, units, path: (frames[i].path || []) };
@@ -228,8 +268,153 @@
     }
   }
 
+  // The generated scene (`forever-agent scene3d-export`) is one folder per map under /api/view3d/assets, plus the
+  // shared wmo/, m2/ and minis/ folders at the export root (a model is the same on every map, so it is stored once).
+  // Every name is built from numbers the page itself holds: the route matches the same shape on the server.
+  function assetURL(map, path) { return "/api/view3d/assets/" + encodeURIComponent(String(map)) + "/" + path; }
+  function indexURL(map) { return assetURL(map, "index.json"); }
+  function terrainURL(map, t) { return assetURL(map, "terrain/" + t.x + "_" + t.y + ".glb"); }
+  function placementsURL(map, t) { return assetURL(map, "placements/" + t.x + "_" + t.y + ".json"); }
+  function globalPlacementsURL(map) { return assetURL(map, "placements/global.json"); }
+  function modelURL(map, kind, fdid) { return "/api/view3d/assets/" + (kind === "m2" ? "m2/" : "wmo/") + fdid + ".glb"; }
+  function tileKey(t) { return t.x + ":" + t.y; }
+  function tileOfKey(key) { const a = String(key).split(":"); return { x: Math.trunc(+a[0]) || 0, y: Math.trunc(+a[1]) || 0 }; }
+
+  // The index.json of an exported map: the tiles that exist, whether the map has a WDT-level WMO (a dungeon),
+  // and the file data ids of the WMOs and M2s written so far. Unknown or out-of-range entries are dropped, so
+  // the page only asks for names the server's own rule accepts.
+  function normalizeIndex(j) {
+    j = j || {};
+    const seen = new Set(), tiles = [];
+    for (const t of Array.isArray(j.tiles) ? j.tiles : []) {
+      if (!Array.isArray(t) || t.length < 2) continue;
+      const r = Math.trunc(+t[0]), c = Math.trunc(+t[1]);
+      const key = r + ":" + c;
+      if (!(r >= 0 && r < TILE_GRID && c >= 0 && c < TILE_GRID) || seen.has(key)) continue;
+      seen.add(key);
+      tiles.push({ x: r, y: c });
+    }
+    const ids = (v) => {
+      const out = [], have = new Set();
+      for (const n of Array.isArray(v) ? v : []) {
+        const id = Math.trunc(+n);
+        if (Number.isFinite(id) && id > 0 && !have.has(id)) { have.add(id); out.push(id); }
+      }
+      return out;
+    };
+    return { version: Math.trunc(+j.version) || 0, map: numberOrNull(j.map), global: !!j.global, tiles, wmo: ids(j.wmo), m2: ids(j.m2) };
+  }
+
+  // One placement file: [{kind, fdid, pos:[x,y,z], rot:[qx,qy,qz,qw], scale}], already in the scene's frame. A
+  // placement with no usable position, rotation or scale gets the identity, so a partly written file still draws.
+  function normalizePlacements(j) {
+    const out = [];
+    const vector = (v, n, fill) => {
+      if (!Array.isArray(v) || v.length < n) return fill;
+      const a = [];
+      for (let i = 0; i < n; i++) {
+        const x = +v[i];
+        if (!Number.isFinite(x)) return fill;
+        a.push(x);
+      }
+      return a;
+    };
+    for (const p of Array.isArray(j) ? j : []) {
+      if (!p || (p.kind !== "wmo" && p.kind !== "m2")) continue;
+      const fdid = Math.trunc(+p.fdid);
+      if (!(Number.isFinite(fdid) && fdid > 0)) continue;
+      const s = +p.scale;
+      out.push({
+        kind: p.kind, fdid, pos: vector(p.pos, 3, [0, 0, 0]), rot: vector(p.rot, 4, [0, 0, 0, 1]),
+        scale: Number.isFinite(s) && s > 0 ? s : 1,
+      });
+    }
+    return out;
+  }
+
+  // The selected tiles that index.json says were exported: only those have a terrain GLB to load.
+  function availableTiles(index, tiles) {
+    if (!index || !Array.isArray(index.tiles)) return [];
+    const have = new Set(index.tiles.map(tileKey));
+    return tiles.filter((t) => have.has(tileKey(t)));
+  }
+
+  // The mini models a unit can draw with, best first: a creature's display id, then a player's race and gender.
+  // The viewer tries them in order, so a player who has no <displayId> export still gets the race model.
+  function miniPaths(u) {
+    const out = [];
+    const d = Math.trunc(+(u && u.display_id));
+    if (Number.isFinite(d) && d > 0) out.push("minis/" + d + ".glb");
+    const r = Math.trunc(+(u && u.race)), g = Math.trunc(+(u && u.gender));
+    if (Number.isFinite(r) && r > 0 && Number.isFinite(g) && g >= 0) out.push("minis/race-" + r + "-" + g + ".glb");
+    return out;
+  }
+  function miniPath(u) {
+    const p = miniPaths(u);
+    return p.length ? p[0] : "";
+  }
+  function miniURL(map, u) {
+    const p = miniPath(u);
+    return p ? "/api/view3d/assets/" + p : "";
+  }
+
+  // The spell in hand, as the page draws it: id, readable name, and the timing when the frame carries it.
+  function castModel(c, text) {
+    if (!c && !text) return null;
+    c = c || {};
+    const id = Math.trunc(+c.id) || 0;
+    const name = c.name ? String(c.name) : (text ? String(text) : "");
+    const total = Math.max(0, Math.trunc(+c.total_ms) || 0);
+    const left = Math.max(0, Math.min(total || Infinity, Math.trunc(+c.left_ms) || 0));
+    return { id, name: name || "Casting", left, total, target: c.target ? String(c.target) : "" };
+  }
+
+  // Cast progress 0..1: the real fraction when the frame knows the timing, else a slow pulse so the bar reads as
+  // "casting" without inventing a duration.
+  function castProgress(c, nowMs) {
+    if (!c) return 0;
+    if (c.total > 0) return Math.max(0, Math.min(1, 1 - c.left / c.total));
+    return 0.5 + 0.5 * Math.sin((nowMs || 0) / 320);
+  }
+
+  // The horizontal speed a unit moved at between two samples, in yards a second.
+  function speedOf(prev, cur, dt) {
+    if (!prev || !cur || !(dt > 0)) return 0;
+    const dx = cur.x - prev.x, dy = cur.y - prev.y, dz = cur.z - prev.z;
+    return Math.sqrt(dx * dx + dy * dy + dz * dz) / dt;
+  }
+
+  // Which mini clip a unit plays: death, a spell, a melee swing, then walk or run by speed (Idle/Stand when still).
+  // The mini's clip names are the exporter's: Stand, Walk, Run, Attack, SpellCast, Death, Dead.
+  function miniClip(m, speed) {
+    if (m.dead) return "Death";
+    if (m.cast) return "SpellCast";
+    if (/attack|swing|melee|strike/i.test(m.action || "")) return "Attack";
+    if (speed > 4) return "Run";
+    if (speed > 0.25) return "Walk";
+    return "Stand";
+  }
+
+  // The orbit yaw that puts the camera behind a unit whose facing is a (game radians, 0 north, growing west). The
+  // scene offset of the camera is (cos yaw, sin yaw) in (x, z); behind means the opposite of (cos a, -sin a).
+  function thirdPersonYaw(facing) { return Math.atan2(Math.sin(facing || 0), -Math.cos(facing || 0)); }
+
+  // The unit after id in units, wrapping; id not in the list starts at the first (step 1) or the last (step -1).
+  function nextUnit(units, id, step) {
+    const list = units || [];
+    if (!list.length) return null;
+    const s = step < 0 ? -1 : 1;
+    let i = list.findIndex((u) => String(u.id) === String(id));
+    if (i < 0) i = s > 0 ? -1 : 0;
+    return list[(i + s + list.length) % list.length];
+  }
+
   const api = { TILE_YARDS, TILE_GRID, MAX_TILES, SPEEDS, KINDS, worldPos, tileOf, tileExtent, selectTiles, sceneURL, liveURL,
-    recordsURL, replayURL, markerModel, facingYaw, answerMap, fraction, interpolate, shortAngle, newTimeline, setRate, seek, playPause, advance,
+    recordsURL, replayURL, assetURL, indexURL, terrainURL, placementsURL, globalPlacementsURL, modelURL, tileKey, tileOfKey,
+    miniPath, miniPaths, miniURL, castModel, castProgress, speedOf, miniClip, thirdPersonYaw, nextUnit,
+    tokenColor, hpColor, powerColor, mixHex,
+    normalizeIndex, normalizePlacements, availableTiles,
+    markerModel, facingYaw, answerMap, fraction, interpolate, shortAngle, newTimeline, setRate, seek, playPause, advance,
     cleanText, setText, normalizeAnswer, normalizeScene, statusText, recordLabel, pollDue };
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.View3DCore = api;
 })(typeof self !== "undefined" ? self : this);

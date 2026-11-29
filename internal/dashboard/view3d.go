@@ -130,8 +130,25 @@ type view3DUnit struct {
 	MaxPower  int64   `json:"max_power,omitempty"`
 	PowerType string  `json:"power_type,omitempty"`
 	Target    string  `json:"target,omitempty"`
-	Cast      string  `json:"cast,omitempty"`
-	Dead      bool    `json:"dead,omitempty"`
+	Cast      string  `json:"cast,omitempty"` // readable text of the spell in hand ("Fireball", "spell 9613")
+	// The modelled unit: a creature's display id, or a player's race and gender, when the source knows them. The
+	// page draws minis/<display_id>.glb, else minis/race-<race>-<gender>.glb, else its token.
+	DisplayID uint32      `json:"display_id,omitempty"`
+	Race      uint8       `json:"race,omitempty"`
+	Gender    uint8       `json:"gender,omitempty"`
+	CastSpell *view3DCast `json:"cast_info,omitempty"`
+	Action    string      `json:"action,omitempty"` // what the unit is doing, as the run's own words ("attack", "walk")
+	Dead      bool        `json:"dead,omitempty"`
+}
+
+// view3DCast is the spell in hand as a view can draw it: the id and name, and the timing when the source knows it
+// (a frame built from the daemon's `units` answer does not: it carries the spell id but no cast time).
+type view3DCast struct {
+	ID      uint32 `json:"id"`
+	Name    string `json:"name,omitempty"`
+	LeftMS  int    `json:"left_ms,omitempty"`
+	TotalMS int    `json:"total_ms,omitempty"`
+	Target  string `json:"target,omitempty"`
 }
 
 // view3DFrame is one moment: where the units stood, and the planned path when the record carries one.
@@ -781,7 +798,8 @@ func liveUnits(f *liveFrameCache) []view3DUnit {
 		unit := view3DUnit{ID: string(u.GUID), Name: u.Name, Kind: kind, Level: int(u.Level),
 			X: float64(u.X), Y: float64(u.Y), Z: float64(u.Z), Facing: float64(u.O),
 			HP: int64(u.Health), MaxHP: int64(u.MaxHealth), Power: int64(u.Power), MaxPower: int64(u.MaxPower),
-			PowerType: powerTypeName(u.PowerType), Target: string(u.Target), Dead: u.Dead}
+			PowerType: powerTypeName(u.PowerType), Target: string(u.Target), Dead: u.Dead,
+			DisplayID: uint32(max(u.DisplayID, 0)), Race: u.Race, Gender: u.Gender}
 		if name := f.names[strings.ToUpper(string(u.GUID))]; name != "" {
 			unit.Name = name
 		}
@@ -789,7 +807,12 @@ func liveUnits(f *liveFrameCache) []view3DUnit {
 			unit.Class = class
 		}
 		if u.Casting {
-			unit.Cast = fmt.Sprintf("spell %d", u.SpellID)
+			id := uint32(0)
+			if u.SpellID > 0 {
+				id = uint32(u.SpellID)
+			}
+			unit.Cast = spellText(id)
+			unit.CastSpell = &view3DCast{ID: id, Name: spellText(id)}
 		}
 		out = append(out, unit)
 	}
@@ -1183,9 +1206,13 @@ func buildReplayAnswer(name string, tr *trace.File, plan *dungeon.Plan, planWhy 
 			unit := view3DUnit{ID: b.G, Name: names[key], Kind: kind, Class: roles[key],
 				X: float64(b.X), Y: float64(b.Y), Z: float64(b.Z), HP: int64(b.HP), MaxHP: int64(b.MaxHP),
 				Power: int64(b.Power), MaxPower: int64(b.MaxPow), Target: b.Target,
-				Dead: !b.Alive || b.State == "d"}
+				Dead: !b.Alive || b.State == "d", Action: b.Action}
 			if b.Orient != nil {
 				unit.Facing = float64(*b.Orient)
+			}
+			if b.Cast != 0 {
+				unit.Cast = spellText(b.Cast)
+				unit.CastSpell = &view3DCast{ID: b.Cast, Name: spellText(b.Cast)}
 			}
 			fr.Units = append(fr.Units, unit)
 		}
@@ -1197,7 +1224,8 @@ func buildReplayAnswer(name string, tr *trace.File, plan *dungeon.Plan, planWhy 
 			unit := view3DUnit{ID: m.G, Name: mobNames[key], Kind: "hostile", Level: mobLevels[key],
 				X: float64(m.X), Y: float64(m.Y), Z: float64(m.Z), HP: int64(m.HPPct), MaxHP: 100, Target: m.Target}
 			if m.Cast != 0 {
-				unit.Cast = fmt.Sprintf("spell %d", m.Cast)
+				unit.Cast = spellText(m.Cast)
+				unit.CastSpell = &view3DCast{ID: m.Cast, Name: spellText(m.Cast)}
 			}
 			fr.Units = append(fr.Units, unit)
 		}

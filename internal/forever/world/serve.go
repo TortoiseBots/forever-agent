@@ -1032,13 +1032,18 @@ type ServeUnit struct {
 	PowerType  uint8   `json:"power_type,omitempty"`
 	Level      int32   `json:"level"`
 	Class      uint8   `json:"class,omitempty"`
-	Target     GUID    `json:"target,omitempty"`
-	InCombat   bool    `json:"in_combat"`
-	Dead       bool    `json:"dead"`
-	Ghost      bool    `json:"ghost,omitempty"`
-	Moving     bool    `json:"moving"`
-	Casting    bool    `json:"casting,omitempty"`
-	SpellID    int32   `json:"spell_id,omitempty"`
+	// The unit's model: DisplayID is the creature/player display the client received (a player's own block carries
+	// the character display in NativeDisplayID), and Race/Gender name the player model when the unit is a player.
+	DisplayID int32 `json:"display_id,omitempty"`
+	Race      uint8 `json:"race,omitempty"`
+	Gender    uint8 `json:"gender,omitempty"`
+	Target    GUID  `json:"target,omitempty"`
+	InCombat  bool  `json:"in_combat"`
+	Dead      bool  `json:"dead"`
+	Ghost     bool  `json:"ghost,omitempty"`
+	Moving    bool  `json:"moving"`
+	Casting   bool  `json:"casting,omitempty"`
+	SpellID   int32 `json:"spell_id,omitempty"`
 	// Auras is every aura the model holds for the unit that is still up, in slot order. MountDisplayID is the
 	// unit's own UNIT_FIELD_MOUNTDISPLAYID: non-zero while it is mounted (this character's own row is what mount
 	// and dismount read).
@@ -1078,6 +1083,15 @@ type ServeDynamicObject struct {
 	Distance float32 `json:"distance"`
 }
 
+// unitDisplayID is the model display a unit is drawn with: its UnitData DisplayID, else the character display a
+// player's own create block carries (NativeDisplayID).
+func unitDisplayID(info objects.Info) int32 {
+	if info.DisplayID != 0 {
+		return info.DisplayID
+	}
+	return info.NativeDisplayID
+}
+
 func (s *session) serveUnit(o *objects.Object, now time.Time) ServeUnit {
 	x, y, z := o.Position(now)
 	sx, sy, sz := s.MoverX(), s.MoverY(), s.MoverZ()
@@ -1088,6 +1102,7 @@ func (s *session) serveUnit(o *objects.Object, now time.Time) ServeUnit {
 		Distance2D: objects.Distance(sx, sy, 0, x, y, 0),
 		Health:     o.Info.Health, MaxHealth: o.Info.MaxHealth,
 		PowerType: o.Info.DisplayPower, Level: o.Info.Level, Class: o.Info.Class,
+		DisplayID: unitDisplayID(o.Info), Race: o.Info.Race, Gender: o.Info.Gender,
 		Target: GUID(o.Info.Target), InCombat: o.InCombat, Dead: o.Dead, Ghost: o.Ghost,
 		MountDisplayID: o.Info.MountDisplayID,
 		Moving:         o.Spline != nil && !o.SplineAt.IsZero() && now.Sub(o.SplineAt) < time.Duration(o.Spline.MoveTime)*time.Millisecond,

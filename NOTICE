@@ -13,7 +13,11 @@ The JSON files are copied unchanged.
 
 three.js r170 (three.module.min.js 0.170.0), Copyright 2010-2024 three.js authors, is vendored
 unchanged at internal/dashboard/static/view3d/three.module.min.js (its licence beside it, and
-LICENSES/MIT-three.js.txt), used under the MIT License:
+LICENSES/MIT-three.js.txt). Its GLTFLoader r170, the BufferGeometryUtils it uses, and the
+SkeletonUtils its animated minis are cloned with are vendored beside it, each with only the
+module specifier `three` rewritten to `./three.module.min.js` so they load under the dashboard's
+Content-Security-Policy (no import map, no inline script). All four files are used under the MIT
+License:
 
   The MIT License
 

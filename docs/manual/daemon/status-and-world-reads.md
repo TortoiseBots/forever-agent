@@ -109,6 +109,7 @@ Order is distance, then GUID. A row is a `unit` row:
 | `x`, `y`, `z`, `o`, `distance`, `distance_2d` | Position, orientation, and distance from the character (3-D and flat). |
 | `health`, `max_health`, `power`, `max_power`, `power_type` | Vitals. |
 | `level`, `class`, `target` | Level, class (players), and the unit's own target. |
+| `display_id`, `race`, `gender` | The unit's model: the display id the client received (a player's character display), and a player's race and gender. `0`/absent when the client did not send them. |
 | `in_combat`, `dead`, `ghost`, `moving` | State: fighting, dead, dead as a ghost, on a move spline right now. |
 | `casting`, `spell_id` | The unit is casting, and what. |
 | `auras`, `cc` | Every aura still up (`spell_id`, `caster`, `stacks`, `remaining_ms`; `0` for no duration), and `cc` present and `true` while one crowd-controls the unit. |

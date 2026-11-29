@@ -170,6 +170,9 @@ func HandlerFull(p *Poller, testsDir string, allowHosts, embedFrom []string, ed 
 	mux.HandleFunc("/api/view3d/replay/", func(w http.ResponseWriter, r *http.Request) {
 		serveView3DReplay(w, r, p)
 	})
+	mux.HandleFunc("/api/view3d/assets/", func(w http.ResponseWriter, r *http.Request) {
+		serveScene3DAsset(w, r, p)
+	})
 	if ed != nil {
 		ed.routes(mux)
 	}
@@ -298,7 +301,7 @@ func guard(next http.Handler, ancestors string, allowed map[string]bool, ed *Edi
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
-		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors "+ancestors)
+		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; connect-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-ancestors "+ancestors)
 		if editPost {
 			var ok bool
 			if r, ok = ed.authorize(w, r); !ok {

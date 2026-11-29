@@ -18,7 +18,7 @@ import (
 	"github.com/pjerra/forever-agent/internal/rpc"
 )
 
-const dashboardUsage = "usage: forever-agent dashboard [--listen 127.0.0.1:8790] [--allow-host HOST[,HOST]] [--agents auto|<rpc,...>] [--tests-dir DIR] [--traces-dir DIR] [--plans-dir DIR[,DIR]] [--minimap-dir DIR] [--records-dir DIR] [--embed-from ORIGIN[,ORIGIN]] [--config-dir DIR] [--mmaps-dir DIR [--mmaps-format turtle|forever] [--parent MAP=PARENT[,MAP=PARENT]]]\n" +
+const dashboardUsage = "usage: forever-agent dashboard [--listen 127.0.0.1:8790] [--allow-host HOST[,HOST]] [--agents auto|<rpc,...>] [--tests-dir DIR] [--traces-dir DIR] [--plans-dir DIR[,DIR]] [--minimap-dir DIR] [--records-dir DIR] [--scene3d-dir DIR] [--embed-from ORIGIN[,ORIGIN]] [--config-dir DIR] [--mmaps-dir DIR [--mmaps-format turtle|forever] [--parent MAP=PARENT[,MAP=PARENT]]]\n" +
 	"                          [--edit [--edit-dir DIR] [--edit-source DIR] [--edit-tokens FILE] [--edit-allow-default-dir FILE[,FILE]] [--edit-trust-local [--edit-trust-label LABEL]]]\n" +
 	"                          [--control [--control-tokens FILE] [--control-trust-local [--control-trust-label LABEL]] [--control-log FILE]]\n" +
 	"  serves a read-only live page of the running agents (README \"Live dashboard\"); with --edit or --control the page can also write.\n" +
@@ -47,6 +47,7 @@ func dashboardCmd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	traces := fs.String("traces-dir", filepath.Join(home, "forever-agent", "traces"), "where the agents write run traces (read for orders and the binary SHA, never served)")
 	plans := fs.String("plans-dir", filepath.Join(home, "forever-agent", "dungeons"), "folder(s) with the dungeon plan files, comma separated")
 	records := fs.String("records-dir", filepath.Join(home, "forever-agent", "tests"), "folder of run record folders the 3D view replays (one folder per run, with its trace .jsonl); every read stays inside it")
+	scene3d := fs.String("scene3d-dir", filepath.Join(home, "forever-agent", "scene3d"), "folder `forever-agent scene3d-export` wrote (one folder per map with terrain, placements and WMO/M2 GLBs); the 3D view loads it under /api/view3d/assets/ and falls back to the walkable mesh")
 	minimaps := fs.String("minimap-dir", filepath.Join(home, "forever-agent-minimaps"), "folder with the map images `forever-agent minimap-extract` wrote (<map>.png, <map>.json); the run map draws over the image of its map id when there is one")
 	embed := fs.String("embed-from", "", "extra origins (http://host:port, comma separated) that may show this page in a frame; loopback pages always may")
 	edit := fs.Bool("edit", false, "turn on the route editor: POST /api/edit/<plan> with the editing token writes a navmesh-checked version of a plan's route into --edit-dir (off: the page is GET/HEAD only)")
@@ -134,7 +135,7 @@ func dashboardCmd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	}
 	// A Forever slot's live map (map_snapshot, drawn by the daemon) is polled by the poller itself: every 5 s, never
 	// under 2 s, under a 10 s bound (internal/dashboard/live_map.go), so no flag is needed here.
-	p := dashboard.NewPoller(dashboard.Options{ConfigDir: expandHome(*cfgDir), Agents: *agents, TestsDir: testsDir, TracesDir: expandHome(*traces), PlansDirs: planDirs, MinimapDir: minimapDir(expandHome(*minimaps), stderr), RecordsDir: expandHome(*records)})
+	p := dashboard.NewPoller(dashboard.Options{ConfigDir: expandHome(*cfgDir), Agents: *agents, TestsDir: testsDir, TracesDir: expandHome(*traces), PlansDirs: planDirs, MinimapDir: minimapDir(expandHome(*minimaps), stderr), RecordsDir: expandHome(*records), Scene3DDir: expandHome(*scene3d)})
 	var editor *dashboard.Editor
 	if *editMmaps != "" && !*edit { // the real route needs the navmesh, not the editor
 		mm := expandHome(*editMmaps)
