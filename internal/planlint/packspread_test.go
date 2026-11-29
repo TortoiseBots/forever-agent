@@ -77,13 +77,13 @@ func TestPackLinkOracle(t *testing.T) {
 	}
 }
 
-// packSpreadFlagged and packSpreadPlans pin the list below: 166 pull groups in 34 of the 47 plans whose map has a
+// packSpreadFlagged and packSpreadPlans pin the list below: 164 pull groups in 34 of the 47 plans whose map has a
 // world export in the tree. The plans are not changed (the issue's pull request carries the list); a rule, an export or
-// a plan that moves the list has to move the pin with its reason, so it cannot drift silently. The #301 plan round
-// moved wailing_caverns' two Druid of the Fang rows to their ForeverCore spawns (5 -> 7 flagged packs): the core places
-// the anacondra_a Druid 24.1 yd from its pack and the cobrahn_b leader 64.7 yd from the python pair.
+// a plan that moves the list has to move the pin with its reason, so it cannot drift silently. The #301 plan round moved
+// wailing_caverns' two Druid of the Fang rows to their ForeverCore spawns (5 -> 7 flagged packs), and the fix round
+// split each far member into a pull of its own at its spawn (7 -> 5).
 const (
-	packSpreadFlagged = 166
+	packSpreadFlagged = 164
 	packSpreadPlans   = 47
 )
 
@@ -120,7 +120,7 @@ var packSpreadEveryPlan = map[string]int{
 	"temple_of_ahnqiraj":    31,
 	"timbermaw_hold":        5,
 	"upper_karazhan_halls":  7,
-	"wailing_caverns":       7,
+	"wailing_caverns":       5,
 	"wailing_caverns-extra": 3,
 	"zul_gurub":             13,
 }

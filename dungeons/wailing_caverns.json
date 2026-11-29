@@ -3,7 +3,7 @@
   "name": "wailing_caverns",
   "kind": "dungeon",
   "status": "mapped (not live-checked)",
-  "forever_status": "exported (2026-11-29: all 203 exported unit rows match a ForeverCore map-43 spawn of their entry (plan-probe: 203 units, 0 missing) and plan-check --forever reports 222 points with 0 issues; plan-export --forever refuses no field; plan-scout --forever reports 62 of 182 steps failing on joiner and aggro lints, and the one bad probe segment is the plan's own check_skip hop)",
+  "forever_status": "exported (2026-11-29: all 203 exported unit rows take a ForeverCore map-43 spawn of their entry under the module's plan match (one spawn per row, 15 yd; 0 missing) and plan-check --forever reports 222 points with 0 issues; plan-export --forever refuses no field; the cobrahn_b python pair and its Druid leader are two pulls at their own spawns and the anacondra_a Druid is its own; plan-scout --forever reports 66 of 184 steps failing on joiner and aggro lints)",
   "map": 43,
   "entrance": {"x": -158.441, "y": 131.601, "z": -74.2552},
   "entrance_trigger": 228,
@@ -28,9 +28,9 @@
   "cc_priority": [3840],
   "kill_first": [3671],
   "notes": [
-    "Forever check (2026-11-29, issue #301, ForeverCore world DB, tools/dungeongen/export-forever.sh map 43: 320 normal spawns): plan-export --forever writes 13 legs, 126 steps (87 pull, 6 boss, 33 move), 184 pack units, 203 unit rows and 6 boss rows and refuses no field. plan-probe --forever on the Forever map-43 tiles: 203 units, 0 missing; 125 segments: 96 ok, 28 warn, 1 bad (leg 11's direct hop from the exact foot onto the ramp, which the plan exempts with check_skip and which was live-probed 2026-10-18). The three unit rows: the Kresh 3653 boss row moved from his third waypoint -3.6 229.3 -106.2 to his spawn -64.4082 319.084 -106.699 (guid 20027368, the first and last waypoint of his beat: 186.3 s is the longest he is out of the boss row's 30 yd radius, so wait_s 300 still covers a round); leg 4 (cobrahn_b) group 9's 3840 row moved from 52.5 406.5 to the core leader's spawn 51.2705 462.79 -65.6538 (guid 20033964, whose patrol passes the python pack at 65.4 411.5, 13.9 yd from the old row); leg 0 (anacondra_a) group 5's 3840 row moved from its old waypoint -35.4 166.3 to the core spawn -40.4414 150.653 -94.0708 (guid 20026225), because a wider radius that reached the spawn from the old point put an unlisted Evolving Ectoplasm inside radius+3; the cobrahn_b python group's radius is 11 (from 21.7) and the pythas_c group's 23.4 (from 24.2), because the re-placed rows put unlisted Turtle spawns inside their old radii+3. plan-check --forever: 222 points, 0 issues, 1 hop exempted by check_skip and 174 lint findings (49 fail: edge 65, joiners 70, short hop 21, ledge 8, patrol 5, climb_anchor 3, water 2); the off-tiles point was leg 8 (pythas_c) group 2's look -69.5 -144.7 -81.7, whose x,y has no walkable polygon at that z, so its z moved to the Forever floor -78.64411. plan-scout --forever: 182 steps: 34 ok, 86 warn, 62 fail, 0 skip; --apply-fixes writes a patch (two leg `to`s and three approach points) that was not applied: the plan's shared points stay as they are. The two re-placed rows spread their packs (plan-check flags 24.1 yd for anacondra_a group 5 and 64.7 yd for cobrahn_b group 9), so the live proof has to split each into the packs that really stand apart or find a stand that sees both. The plan keeps every spawn, leg and step: its content is shared with the Turtle stack.",
+    "Forever check (2026-11-29, issue #301, ForeverCore world DB, tools/dungeongen/export-forever.sh map 43: 320 normal spawns): plan-export --forever refuses no field and writes 13 legs, 128 steps without a navmesh (89 pull, 6 boss, 33 move; 184 steps with the ForeverCore v16 tiles) and 184 pack units, 203 unit rows and 6 boss rows. The plan test holds every unit row to the module's own plan match (one spawn per row, the nearest free first, 5 yd matched and 15 yd near): 203 rows, 0 missing. plan-check --forever: 222 points, 0 issues; 1 hop exempted by check_skip (the serpentis ramp hop, live-probed 2026-10-18); 5 pack-spread warnings; 178 lint findings, 53 fail the check (water 2, edge 65, ledge 8, short hop 21, patrol 5, climb_anchor 3, joiners 74). plan-scout --forever: 184 steps, 32 ok, 86 warn, 66 fail, 0 skip; --apply-fixes is not applied (the plan's shared points stay as they are). The rows: the Kresh 3653 boss row sits on his spawn -64.4082 319.084 -106.699 (guid 20027368, the first and last waypoint of his beat); the cobrahn_b 3840 leader (guid 20033964) is its own pull at 51.2705 462.79 -65.6538, radius 11, and its python pair (48.6 398.2, 53.5 398.2) is a pull of its own, radius 5, because the core places the leader 64.7 yd from the pair and one radius could not cover both without leaving members as patrollers; the anacondra_a 3840 Druid (guid 20026225) is its own pull at -40.4414 150.653 -94.0708, radius 11.1, because a radius wide enough to reach it from the pair put an unlisted Evolving Ectoplasm inside radius+3; the 5048 row stands on its core spawn 18.3882 471.101 -88.0586; the pythas_c 5761 rows stand on -172.206 -91.6923 -67.4046 and -163.207 -96.9781 -66.663 (the group's look's z is the Forever floor -78.64411); and the serpentis boss point is the Venomwing's spawn -111.045 -16.0654 -28.4545, 12.5 yd from Serpentis, so both first-add rows (the Druid 11.5 yd off, the Venomwing on it) match within the module's 15 yd while his 30 yd radius still finds him. The Turtle spawns of the two re-placed Druids (-35.4 166.3 and 52.5 406.5) stay 4 and 9 yd from their pair's pull point and aggro with it. The plan keeps every spawn, leg and step: its content is shared with the Turtle stack.",
     "Wailing Caverns (map 43), written offline from the world database export of tortoise-wow (tools/dungeongen/testdata/map43, read with export.sh; re-exported 2026-10-15 and identical; movement.tsv holds the patrol paths), the instance script src/scripts/dungeons/wailing_caverns (instance_wailing_caverns.cpp, wailing_caverns.cpp), the core's creature_spells, creature_ai_events and spawn pool tables and the navmesh tiles of map 43 (a local mmaps checkout on the build VM). MAPPING WALK (2026-10-15, a GM-invisible character, no bots, nothing attacked, tests/walk-wc in the audit folder): the whole route was walked, 401 walk_path calls, 12 legs, 0 replans, 0 stuck; every member of every pull group was found at its plan position (0 to 5 yd, 9 yd worst: one Python at Cobrahn), none missing except Lady Anacondra's three spots that were not up (she was up at spot 2, in the pack the plan has there); the patrol rounds were timed. The status is therefore 'mapped (not live-checked)': nobody has run it with a party and the hop below is still unsettled. Wowhead Classic (zone 718, the strategy guide 7843 and the npc pages with their comments, read from the raw page with tools/wowhead/wh.py) was read for the tips; it is data and the database and the script win: where they differ it is said below ('Wowhead differences').",
-    "ROUTE (about 6213 yd of navmesh path from the entrance to Verdan to every member position, 13 legs, 87 pull groups with 184 mobs, 8 patrols: the zandara and vangros legs are dropped for the second server): the cave mouth and Lady Anacondra's four possible spots (anacondra_a, anacondra_b), north to Lord Cobrahn (cobrahn_a to cobrahn_c; 861 yd from the last Anacondra spot, a dead end), back through the cave mouth and down the south road to Lord Pythas (pythas_a to pythas_c), Skum in the far south-west (skum, a 372 yd dead end), the west column up to the foot of the ramp (west_column) and the hop onto it (serpentis: Lord Serpentis, then verdan: Verdan the Everliving). The order is the shortest of the ones tried (the four Fanglords all lie on dead-end branches; the other orders came to 6900 yd and more). The Disciple of Naralex event is a segment of its own in dungeons/wailing_caverns-extra.json: the way back from Verdan to the Disciple is not walkable (the navmesh has two parts and the only join is the one-way hop), so the event's first leg walks to the ramp lip and takes the hop down to the foot (the Serpentis hop the other way, live-probed 3 of 3 on 2026-10-22: no GM needed), and this plan stays free of any GM move and of the event.",
+    "ROUTE (about 6213 yd of navmesh path from the entrance to Verdan to every member position, 13 legs, 89 pull groups with 184 mobs, 8 patrols: the zandara and vangros legs are dropped for the second server): the cave mouth and Lady Anacondra's four possible spots (anacondra_a, anacondra_b), north to Lord Cobrahn (cobrahn_a to cobrahn_c; 861 yd from the last Anacondra spot, a dead end), back through the cave mouth and down the south road to Lord Pythas (pythas_a to pythas_c), Skum in the far south-west (skum, a 372 yd dead end), the west column up to the foot of the ramp (west_column) and the hop onto it (serpentis: Lord Serpentis, then verdan: Verdan the Everliving). The order is the shortest of the ones tried (the four Fanglords all lie on dead-end branches; the other orders came to 6900 yd and more). The Disciple of Naralex event is a segment of its own in dungeons/wailing_caverns-extra.json: the way back from Verdan to the Disciple is not walkable (the navmesh has two parts and the only join is the one-way hop), so the event's first leg walks to the ramp lip and takes the hop down to the foot (the Serpentis hop the other way, live-probed 3 of 3 on 2026-10-22: no GM needed), and this plan stays free of any GM move and of the event.",
     "The four Fanglords (Lady Anacondra 3671, Lord Cobrahn 3669, Lord Pythas 3670, Lord Serpentis 3673) unlock the Disciple event: instance_wailing_caverns.cpp opens the Disciple's second gossip menu (202, 'Let the event begin!') only when all four are DONE. Skum (3674), Verdan (5775) and Kresh (3653) are not part of it. Mutanus the Devourer (3654) has no spawn row; the escort script summons him. Wowhead comments: the escort can be tried once per reset (if the Disciple dies or the party wipes, the instance has to be reset and the four killed again), and a run split over two lockouts cannot start it.",
     "Lady Anacondra has FOUR spawn rows (guids 27366, 1177978, 1177979, 1177980) in one spawn pool (pool_template 10004, max_limit 1): one of -67.8 122.6 -89.9, 46.5 184.0 -89.2, 15.3 297.2 -87.7 and -54.0 271.4 -92.8 is up per reset (Wowhead comments say 3 to 5 spots in the first big cave and that she is always somewhere; the database has four). A boss has one position and the plan has no way to say 'one of these', so each spot is a MEMBER of the pack that stands at it, last in that group's entries (group 9 of anacondra_a, group 4 of anacondra_b, group 9 of anacondra_b, group 2 of cobrahn_a): the member exists only while her pool spot is up, the group is the pack with her and the driver pulls it as one. Each of those packs stood 3 to 4 yd from her spawn (one Druid of the Fang stood on it) and would have been pulled with her anyway; a one-member group of her at each spot (the first version) pulled the trash with her without any boss handling. Her kill order is the plan's: kill_first has her (3671; the Druids of the Fang are cc_priority, and a kill_first entry is never crowd-controlled), the leg notes carry her interrupts. NOT tested live. The proper fix is a boss with alternative positions (see the pull request text).",
     "Pull radii: a pull group's radius is the distance from one of its positions within which a unit of its entries counts as a member (default 25 yd). The generator cut each radius to stay short of the nearest hostile spawn that is not a member of the group (radius = that gap - 3.5 yd, 6 yd at least, 25 at most), so a neighbouring pack is not dragged in by the radius; tools/dungeongen's TestNoMobStandsInAPullGroupsRangeUnlisted fails for any hand-written plan with a mob (another pack's, a boss, a forgotten spawn) within a group's radius + 3 yd that the group does not list. The adds that stand with a boss are the boss's first, not a pull group (Cobrahn's three Pythons, Pythas's Shambler and Druid), because the boss would otherwise be inside the group's radius.",
@@ -119,10 +119,16 @@
           }
         },
         {
-          "entries": [3636, 3637, 3840],
+          "entries": [3636, 3637],
           "positions": [
             {"x": -33.2, "y": 163.6, "z": -95.8},
-            {"x": -32.5, "y": 173.3, "z": -96.3},
+            {"x": -32.5, "y": 173.3, "z": -96.3}
+          ],
+          "radius": 11.1
+        },
+        {
+          "entries": [3840],
+          "positions": [
             {"x": -40.4414, "y": 150.653, "z": -94.0708}
           ],
           "radius": 11.1
@@ -355,7 +361,7 @@
         {
           "entries": [5048],
           "positions": [
-            {"x": 28.8, "y": 454.4, "z": -86.1}
+            {"x": 18.3882, "y": 471.101, "z": -88.0586}
           ],
           "radius": 17
         },
@@ -402,19 +408,25 @@
           "radius": 21.7
         },
         {
-          "entries": [8886, 8886, 3840],
+          "entries": [8886, 8886],
           "positions": [
             {"x": 48.6, "y": 398.2, "z": -62.1},
-            {"x": 53.5, "y": 398.2, "z": -63.1},
-            {"x": 51.2705, "y": 462.79, "z": -65.6538}
+            {"x": 53.5, "y": 398.2, "z": -63.1}
           ],
-          "radius": 11
+          "radius": 5
         },
         {
           "entries": [5048],
           "positions": [
             {"x": 65.1, "y": 436.9, "z": -64.3}
           ]
+        },
+        {
+          "entries": [3840],
+          "positions": [
+            {"x": 51.2705, "y": 462.79, "z": -65.6538}
+          ],
+          "radius": 11
         },
         {
           "entries": [8886, 8886, 3840],
@@ -427,7 +439,7 @@
       ],
       "skip": [2914, 3653, 3678, 3679, 3835, 5912],
       "notes": [
-        "The road north climbs in a loop from the river at z -106 to z -54 (the plan check walks it): Deviate Adders (5048), Vipers (5755) and Pythons (8886) with Druids of the Fang (3840: Slumber and Sleep, kill or Polymorph first). The leg now opens with the river groups moved here when the kresh leg was split off (the Crocolisk at -71.6 348.3, the Ectoplasm at -63.8 417.3, the three east-bank packs at -8.1 470.3, 28.8 454.4 and 16.9 438.6): its `to` is Kresh's spawn, the point the party walks to from the kresh leg's stand."
+        "The road north climbs in a loop from the river at z -106 to z -54 (the plan check walks it): Deviate Adders (5048), Vipers (5755) and Pythons (8886) with Druids of the Fang (3840: Slumber and Sleep, kill or Polymorph first). The core's 3840 leader at 51.3 462.8 stands 64.7 yd from its python pair at 48.6 398.2 and 53.5 398.2: the pair and the Druid are two pulls, each at its own spawn (the pair radius 5 to stay clear of the Turtle-only Druid spawn 9 yd off, the Druid radius 11), so no member is left outside its pull as a patroller. The leg now opens with the river groups moved here when the kresh leg was split off (the Crocolisk at -71.6 348.3, the Ectoplasm at -63.8 417.3, the three east-bank packs at -8.1 470.3, 28.8 454.4 and 16.9 438.6): its `to` is Kresh's spawn, the point the party walks to from the kresh leg's stand."
       ]
     },
     {
@@ -702,9 +714,9 @@
         {
           "entries": [5761, 3840, 5761],
           "positions": [
-            {"x": -172.9, "y": -82.3, "z": -67.7},
-            {"x": -174.4, "y": -87.5, "z": -67.8},
-            {"x": -172.2, "y": -91.7, "z": -67.4}
+            {"x": -172.206, "y": -91.6923, "z": -67.4046},
+            {"x": -174.366, "y": -87.5045, "z": -67.7942},
+            {"x": -163.207, "y": -96.9781, "z": -66.663}
           ],
           "approach": [
             {"x": -165.26, "y": -69.59, "z": -70.23}
@@ -1054,15 +1066,15 @@
       "skip": [2914, 3653, 3678, 3679, 3835, 5912],
       "boss": {
         "entry": 3673,
-        "position": {"x": -120.2, "y": -24.6, "z": -28.6},
+        "position": {"x": -111.045, "y": -16.0654, "z": -28.4545},
         "first": [3840, 5756],
         "tactics": {
           "interrupt": [700, 6778, 9532]
         }
       },
       "notes": [
-        "Starts with the hop from -293.3 0.5 -58.0 to -287.5 5.0 -63.6 (via 2, a plain `direct` step with its `check_skip`; via 1, the foot, is an `exact` waypoint, so a run holds the lead bot on it before the step; no GM move: taken live three times on 2026-10-18 with the lead bot on the exact foot, tests/wc-hop-probe-2), then up the ramp past Shamblers and Druids to Lord Serpentis (3673, -120.2 -24.6 -28.6, level 21, 4289 hp): Sleep (700), Healing Touch (6778), Lightning Bolt (9532); the guide says he needs no trash, the database has a Druid and a Venomwing 24 yd from him (group 5); he yells when the first of the other three Fanglords dies (SERPENTIS_YELL). Killing him completes the four that open the Disciple's menu.",
-        "The Druid and the Venomwing beside Serpentis (-102.1 -8.8 and -111.0 -16.1, 12.5 yd from him) are his first, not a pull group: as a pull they dragged him in and the boss row ended at once with 'pack cleared' (live 2026-10-20, #250)."
+        "Starts with the hop from -293.3 0.5 -58.0 to -287.5 5.0 -63.6 (via 2, a plain `direct` step with its `check_skip`; via 1, the foot, is an `exact` waypoint, so a run holds the lead bot on it before the step; no GM move: taken live three times on 2026-10-18 with the lead bot on the exact foot, tests/wc-hop-probe-2), then up the ramp past Shamblers and Druids to Lord Serpentis (3673, -120.2 -24.6 -28.6, level 21, 4289 hp): Sleep (700), Healing Touch (6778), Lightning Bolt (9532); the guide says he needs no trash, the database has a Druid 24.0 yd and a Venomwing 12.5 yd from him (group 5); he yells when the first of the other three Fanglords dies (SERPENTIS_YELL). Killing him completes the four that open the Disciple's menu.",
+        "The Druid and the Venomwing beside Serpentis (-102.1 -8.8 and -111.0 -16.1) are his first, not a pull group: as a pull they dragged him in and the boss row ended at once with 'pack cleared' (live 2026-10-20, #250). The boss point is the Venomwing's spawn (-111.0 -16.1), 12.5 yd from Serpentis: a first add's row stands at the boss point, and the module's plan match holds it to a spawn of its entry within 15 yd, so the Druid's 24.0 yd would miss; the boss's own 30 yd radius still finds Serpentis there."
       ]
     },
     {

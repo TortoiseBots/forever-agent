@@ -782,10 +782,10 @@ func TestForeverWailingCavernsUnchanged(t *testing.T) {
 }
 
 // TestForeverWailingCavernsRowsMatchTheCoreSpawns pins the #301 plan round's counts and its whole spawn match: the plan
-// exports 13 legs, 126 steps (87 pull, 6 boss, 33 move), 184 pack units, 203 unit rows and 6 boss rows, and every unit
-// row finds a ForeverCore map-43 spawn of its entry within the probe's radius (the step's pull radius plus 5 yd, 30 plus
-// 5 yd for a boss or first add). The rows are checked against the committed ForeverCore export so a later plan edit that
-// moves a row off its spawn fails here, not only on a server.
+// exports 13 legs, the steps below, 184 pack units, 203 unit rows and 6 boss rows, and every unit row takes a free
+// ForeverCore map-43 spawn of its entry within the module's plan match (5 yd matched, 15 yd near: one spawn per row,
+// nearest first). The rows are checked against the committed ForeverCore export so a later plan edit that moves a row
+// off its spawn fails here, not only on a server.
 func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
 	p, err := dungeon.Load("../../dungeons/wailing_caverns.json")
 	if err != nil {
@@ -809,9 +809,9 @@ func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
 			packs++
 		}
 	}
-	if len(rep.Rows.Legs) != 13 || len(rep.Rows.Steps) != 126 || pulls != 87 || moves != 33 ||
+	if len(rep.Rows.Legs) != 13 || len(rep.Rows.Steps) != 128 || pulls != 89 || moves != 33 ||
 		packs != 184 || len(rep.Units) != 203 || len(rep.Bosses) != 6 {
-		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d unit rows, %d boss rows; want 13, 126 (87, 33), 184, 203, 6",
+		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d unit rows, %d boss rows; want 13, 128 (89, 33), 184, 203, 6",
 			len(rep.Rows.Legs), len(rep.Rows.Steps), pulls, moves, packs, len(rep.Units), len(rep.Bosses))
 	}
 
@@ -819,36 +819,248 @@ func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	radius := make(map[[2]int]float32, len(rep.Rows.Steps))
-	for _, s := range rep.Rows.Steps {
-		radius[[2]int{s.Leg, s.Seq}] = s.Radius
-	}
-	missing := 0
-	for _, u := range rep.Units {
-		r0 := float32(DefaultPullYd + 5)
-		if u.Role == UnitBoss || u.Role == UnitFirst {
-			r0 = DefaultBossRad + 5
-		} else if r := radius[[2]int{u.Leg, u.Seq}]; r > 0 {
-			r0 = r + 5
-		}
-		best := math.Inf(1)
-		for _, s := range w.Spawns {
-			if s.Entry != u.Entry {
-				continue
-			}
-			d := math.Sqrt(math.Pow(float64(s.Pos.X-u.X), 2) + math.Pow(float64(s.Pos.Y-u.Y), 2) + math.Pow(float64(s.Pos.Z-u.Z), 2))
-			if d < best {
-				best = d
-			}
-		}
-		if best > float64(r0) {
+	matches := matchPlanUnitRows(rep.Units, w.Spawns)
+	missing, matched, near := 0, 0, 0
+	for _, m := range matches {
+		switch m.state {
+		case planMatched:
+			matched++
+		case planNear:
+			near++
+		case planMissing:
 			missing++
-			t.Errorf("unit leg %d seq %d idx %d (%s entry %d at %.3f %.3f %.3f): no spawn of the entry within %.1f yd (nearest %.2f)",
-				u.Leg, u.Seq, u.Idx, u.Role, u.Entry, u.X, u.Y, u.Z, r0, best)
+			best := math.Inf(1)
+			for _, s := range w.Spawns {
+				if s.Entry == m.unit.Entry {
+					best = math.Min(best, planUnitDist(m.unit, s))
+				}
+			}
+			t.Errorf("unit leg %d seq %d idx %d (%s entry %d at %.3f %.3f %.3f): no free spawn of the entry within %.0f yd (nearest %.2f)",
+				m.unit.Leg, m.unit.Seq, m.unit.Idx, m.unit.Role, m.unit.Entry, m.unit.X, m.unit.Y, m.unit.Z, planNearYd, best)
 		}
 	}
 	if missing != 0 {
-		t.Errorf("%d unit rows miss a ForeverCore map-43 spawn; want 0", missing)
+		t.Errorf("%d unit rows miss a ForeverCore map-43 spawn under the module's plan match; want 0 (%d matched, %d near)", missing, matched, near)
+	}
+}
+
+// The module's plan match holds a unit row to a spawn of its entry; a test that allowed the nearest spawn at any
+// distance, or the same spawn for two rows, would pass rows the server rejects. These are the rule's edges:
+// matched to 5 yd, near to 15, missing past it, a spawn never used twice, and the third pass that lets a patrol row
+// take the spawn of the pack row it duplicates in the same step.
+func TestMatchPlanUnitRowsIsTheModuleRule(t *testing.T) {
+	spawns := []worldspawn.Spawn{
+		{GUID: 1, Entry: 10, Pos: dungeon.Point{X: 0, Y: 0, Z: 0}},
+		{GUID: 2, Entry: 10, Pos: dungeon.Point{X: 100, Y: 0, Z: 0}},
+	}
+	at := func(leg int, seq int, idx int, role string, x float32) UnitRow {
+		return UnitRow{Leg: leg, Seq: seq, Idx: idx, Entry: 10, X: x, Role: role}
+	}
+	tests := []struct {
+		name  string
+		units []UnitRow
+		want  []int
+	}{
+		{"a spawn on the row is matched", []UnitRow{at(0, 0, 0, UnitPack, 0)}, []int{planMatched}},
+		{"ten yards off is near", []UnitRow{at(0, 0, 0, UnitPack, 10)}, []int{planNear}},
+		{"sixteen yards off is missing", []UnitRow{at(0, 0, 0, UnitPack, 16)}, []int{planMissing}},
+		{"one spawn serves one row: the nearer first", []UnitRow{at(0, 0, 1, UnitPack, 1), at(0, 0, 0, UnitPack, 0)}, []int{planMatched, planMissing}},
+		{"a patrol row takes the duplicated pack row's spawn", []UnitRow{at(0, 0, 0, UnitPack, 0), at(0, 0, 1, UnitPatrol, 10)}, []int{planMatched, planNear}},
+	}
+	for _, tc := range tests {
+		got := matchPlanUnitRows(tc.units, spawns)
+		for i, m := range got {
+			if m.state != tc.want[i] {
+				t.Errorf("%s: row %d (leg %d seq %d idx %d) state %d, want %d", tc.name, i, m.unit.Leg, m.unit.Seq, m.unit.Idx, m.state, tc.want[i])
+			}
+		}
+	}
+}
+
+// matchPlanUnitRows is the module's MatchPlanUnits rule, as the server applies it to ai_dungeon_step_unit rows:
+// every pair within planNearYd is taken nearest first (ties by the row's (leg, seq, idx) order, then spawn id), one
+// spawn per row and one row per spawn, in three passes: the pack, boss and first-add rows; the patrol rows; then a
+// patrol row still unmatched takes the spawn of the pack row it duplicates in the same step, when that spawn stands
+// within planNearYd. A row with no spawn of its entry is optional; any other unmatched row is missing.
+const (
+	planMatchedYd = 5.0
+	planNearYd    = 15.0
+)
+
+const (
+	planMatched = iota
+	planNear
+	planMissing
+	planOptional
+)
+
+type planUnitMatch struct {
+	unit  UnitRow
+	yd    float64
+	spawn uint64
+	state int
+}
+
+func planUnitDist(u UnitRow, s worldspawn.Spawn) float64 {
+	return planGap(u, s.Pos)
+}
+
+func planGap(u UnitRow, p dungeon.Point) float64 {
+	dx, dy, dz := float64(u.X-p.X), float64(u.Y-p.Y), float64(u.Z-p.Z)
+	return math.Sqrt(dx*dx + dy*dy + dz*dz)
+}
+
+func matchPlanUnitRows(units []UnitRow, spawns []worldspawn.Spawn) []planUnitMatch {
+	byEntry := make(map[uint32][]worldspawn.Spawn)
+	for _, s := range spawns {
+		byEntry[s.Entry] = append(byEntry[s.Entry], s)
+	}
+	rows := slices.Clone(units)
+	slices.SortFunc(rows, func(a, b UnitRow) int {
+		if a.Leg != b.Leg {
+			return a.Leg - b.Leg
+		}
+		if a.Seq != b.Seq {
+			return a.Seq - b.Seq
+		}
+		return a.Idx - b.Idx
+	})
+	out := make([]planUnitMatch, len(rows))
+	for i, u := range rows {
+		out[i] = planUnitMatch{unit: u, state: planMissing}
+		if len(byEntry[u.Entry]) == 0 {
+			out[i].state = planOptional
+		}
+	}
+	usedRow := make([]bool, len(rows))
+	usedSpawn := make(map[uint64]bool)
+	type pair struct {
+		yd    float64
+		row   int
+		spawn uint64
+	}
+	pass := func(patrol bool) {
+		var pairs []pair
+		for i, u := range rows {
+			if (u.Role == UnitPatrol) != patrol || usedRow[i] {
+				continue
+			}
+			for _, s := range byEntry[u.Entry] {
+				if yd := planUnitDist(u, s); yd <= planNearYd {
+					pairs = append(pairs, pair{yd: yd, row: i, spawn: s.GUID})
+				}
+			}
+		}
+		slices.SortFunc(pairs, func(a, b pair) int {
+			switch {
+			case a.yd < b.yd:
+				return -1
+			case a.yd > b.yd:
+				return 1
+			case a.row != b.row:
+				return a.row - b.row
+			case a.spawn < b.spawn:
+				return -1
+			case a.spawn > b.spawn:
+				return 1
+			}
+			return 0
+		})
+		for _, p := range pairs {
+			if usedRow[p.row] || usedSpawn[p.spawn] {
+				continue
+			}
+			usedRow[p.row], usedSpawn[p.spawn] = true, true
+			out[p.row].yd, out[p.row].spawn = p.yd, p.spawn
+			if p.yd <= planMatchedYd {
+				out[p.row].state = planMatched
+			} else {
+				out[p.row].state = planNear
+			}
+		}
+	}
+	pass(false)
+	pass(true)
+	for i, u := range rows {
+		if usedRow[i] || u.Role != UnitPatrol {
+			continue
+		}
+		link, linkYd := -1, 0.0
+		for j, o := range rows {
+			if j == i || o.Role == UnitPatrol || o.Leg != u.Leg || o.Seq != u.Seq || o.Entry != u.Entry {
+				continue
+			}
+			yd := planGap(u, dungeon.Point{X: o.X, Y: o.Y, Z: o.Z})
+			if link < 0 || yd < linkYd {
+				link, linkYd = j, yd
+			}
+		}
+		if link < 0 || out[link].state == planMissing || out[link].state == planOptional {
+			continue
+		}
+		for _, s := range byEntry[u.Entry] {
+			if s.GUID != out[link].spawn {
+				continue
+			}
+			if yd := planUnitDist(u, s); yd <= planNearYd {
+				out[i].yd, out[i].spawn = yd, s.GUID
+				if yd <= planMatchedYd {
+					out[i].state = planMatched
+				} else {
+					out[i].state = planNear
+				}
+			}
+			break
+		}
+	}
+	return out
+}
+
+// TestForeverWailingCavernsPullsCoverTheirMembers: the module selects a pull's units around the pull row's point, the
+// mean of the group's member positions, and a living member beyond the row's radius is read as a patroller and can be
+// left alive when the wait gives up. The #301 fix split the cobrahn_b python pair off its 3840 leader (64.7 yd apart)
+// and widened the anacondra_a pack's radius, so every pull step of those two legs must cover every pack row it carries.
+func TestForeverWailingCavernsPullsCoverTheirMembers(t *testing.T) {
+	p, err := dungeon.Load("../../dungeons/wailing_caverns.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := BuildForever(p, Options{Source: "test"})
+	if err != nil {
+		t.Fatalf("refused %v: %v", rep.Refused, err)
+	}
+	legName := make(map[int]string, len(rep.Rows.Legs))
+	for _, l := range rep.Rows.Legs {
+		legName[l.Leg] = l.Name
+	}
+	units := make(map[[2]int][]UnitRow)
+	for _, u := range rep.Units {
+		units[[2]int{u.Leg, u.Seq}] = append(units[[2]int{u.Leg, u.Seq}], u)
+	}
+	touched := map[string]bool{"anacondra_a": true, "cobrahn_b": true}
+	pulls := 0
+	for _, s := range rep.Rows.Steps {
+		if s.Kind != KindPull || !touched[legName[s.Leg]] {
+			continue
+		}
+		pulls++
+		radius := s.Radius
+		if radius == 0 {
+			radius = DefaultPullYd
+		}
+		center := worldspawn.Spawn{Pos: dungeon.Point{X: s.X, Y: s.Y, Z: s.Z}}
+		for _, u := range units[[2]int{s.Leg, s.Seq}] {
+			if u.Role != UnitPack {
+				continue
+			}
+			if d := planUnitDist(u, center); d > float64(radius) {
+				t.Errorf("pull leg %d seq %d (%s): member idx %d (entry %d at %.3f %.3f %.3f) stands %.1f yd from the pull point %.3f %.3f %.3f, radius %.1f",
+					s.Leg, s.Seq, legName[s.Leg], u.Idx, u.Entry, u.X, u.Y, u.Z, d, s.X, s.Y, s.Z, radius)
+			}
+		}
+	}
+	if pulls == 0 {
+		t.Fatal("no pull steps in the touched legs")
 	}
 }
 

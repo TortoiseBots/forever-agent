@@ -146,6 +146,39 @@ func wcNear(ss []wcSpawn, entry uint32, p Point, yd float64) bool {
 	return false
 }
 
+// wcBossPointAtFirstAdd says the boss's point is a first add's spawn and the boss's own spawn stands within his search
+// radius (the plan's Boss.Radius, or the module's 30 yd) of it. The Forever export writes a first add's unit row at the
+// boss's point, and the module's plan match holds that row to a spawn of its entry within 15 yd: an add farther from the
+// boss than that needs the point moved to a nearer add's spawn.
+func wcBossPointAtFirstAdd(ss []wcSpawn, b *Boss) bool {
+	radius := float64(b.Radius)
+	if radius == 0 {
+		radius = 30
+	}
+	for _, e := range b.First {
+		if wcNear(ss, e, b.Position, 1) && wcNear(ss, b.Entry, b.Position, radius) {
+			return true
+		}
+	}
+	return false
+}
+
+// wcReplacedDruid says s is the Turtle spawn of a Druid of the Fang row the #301 round re-placed on its ForeverCore spawn
+// (the anacondra_a row at -40.44 150.65, the cobrahn_b leader at 51.27 462.79). The two servers place those pack leaders
+// differently and the plan carries the Forever position; each Turtle spawn stays within a few yards of its pack's pull
+// point (4 and 9 yd) and aggroes with it, so a Turtle run still fights it.
+func wcReplacedDruid(s wcSpawn) bool {
+	if s.entry != 3840 {
+		return false
+	}
+	for _, p := range []Point{{X: -35.4, Y: 166.3, Z: -96.1}, {X: 52.5, Y: 406.5, Z: -63.5}} {
+		if math.Abs(float64(s.pos.X-p.X)) < 0.1 && math.Abs(float64(s.pos.Y-p.Y)) < 0.1 && math.Abs(float64(s.pos.Z-p.Z)) < 0.1 {
+			return true
+		}
+	}
+	return false
+}
+
 // distAt says whether point a stands within yd of b (3-D).
 func distAt(a, b Point, yd float64) bool {
 	return math.Sqrt((float64(a.X-b.X)*float64(a.X-b.X))+(float64(a.Y-b.Y)*float64(a.Y-b.Y))+(float64(a.Z-b.Z)*float64(a.Z-b.Z))) <= yd
@@ -175,10 +208,13 @@ func TestWailingCavernsPlanMatchesTheExport(t *testing.T) {
 		}
 		if l.Boss != nil {
 			bosses = append(bosses, l.Boss.Entry)
-			// The point is a spawn row, or a waypoint of the boss's own patrol: a patroller is fought where the step's
-			// wait meets him (Kresh), not where he spawns.
-			if !wcNear(ss, l.Boss.Entry, l.Boss.Position, 1) && !wcOnPatrol(ss, paths, l.Boss.Entry, l.Boss.Position) {
-				t.Errorf("legs[%d] (%s): boss %d is not at a spawn row or a waypoint of his own patrol: %v", i, l.Name, l.Boss.Entry, l.Boss.Position)
+			// The point is a spawn row, a waypoint of the boss's own patrol (a patroller is fought where the step's wait
+			// meets him, Kresh), or the spawn of one of his first adds while he stands inside his search radius: the
+			// Forever rows write a first add at the boss's point, so a first add farther from him than the module's
+			// 15 yd match (Serpentis's Druid at 24.0 yd) needs the point on a nearer add's spawn.
+			if !wcNear(ss, l.Boss.Entry, l.Boss.Position, 1) && !wcOnPatrol(ss, paths, l.Boss.Entry, l.Boss.Position) &&
+				!wcBossPointAtFirstAdd(ss, l.Boss) {
+				t.Errorf("legs[%d] (%s): boss %d is not at a spawn row, a waypoint of his own patrol, or a first add's spawn with him inside his radius: %v", i, l.Name, l.Boss.Entry, l.Boss.Position)
 			}
 		}
 		for gi, g := range l.PullGroups {
@@ -433,6 +469,13 @@ func TestWailingCavernsNoUnclaimedMobNearAWalkPoint(t *testing.T) {
 	}
 	for _, s := range ss {
 		if skip[s.entry] || s.entry == 3678 || claimed(s) {
+			continue
+		}
+		// The #301 round re-placed the two Druid of the Fang rows on their ForeverCore spawns (the anacondra_a Druid at
+		// -40.44 150.65, the cobrahn_b leader at 51.27 462.79): the servers place those pack leaders differently, and the
+		// plan carries the Forever positions. The Turtle spawns stay within a few yards of their pack's pull point (4 and
+		// 9 yd) and aggro with it, so they need no row of their own.
+		if wcReplacedDruid(s) {
 			continue
 		}
 		for _, q := range points {
