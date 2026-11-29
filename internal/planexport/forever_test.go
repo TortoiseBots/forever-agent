@@ -809,9 +809,9 @@ func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
 			packs++
 		}
 	}
-	if len(rep.Rows.Legs) != 13 || len(rep.Rows.Steps) != 128 || pulls != 89 || moves != 33 ||
+	if len(rep.Rows.Legs) != 13 || len(rep.Rows.Steps) != 131 || pulls != 89 || moves != 36 ||
 		packs != 184 || len(rep.Units) != 203 || len(rep.Bosses) != 6 {
-		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d unit rows, %d boss rows; want 13, 128 (89, 33), 184, 203, 6",
+		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d unit rows, %d boss rows; want 13, 131 (89, 36), 184, 203, 6",
 			len(rep.Rows.Legs), len(rep.Rows.Steps), pulls, moves, packs, len(rep.Units), len(rep.Bosses))
 	}
 

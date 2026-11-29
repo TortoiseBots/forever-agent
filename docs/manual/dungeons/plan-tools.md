@@ -4,10 +4,12 @@ title: Plan tools
 description: Check, lint, probe, stage, export, scout and compare a dungeon plan offline, before it costs a run.
 tags: [dungeons, tools, checks, export]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-26T16:00:00Z }
+generated: { by: forever-agent docs, at: 2026-11-29T12:00:00Z }
 sources:
   - id: plan-check
     resource: cmd/forever-agent/plan_check_cmd.go
+  - id: plan-export-walkpoints
+    resource: internal/planexport/walkpoints.go
   - id: plan-probe-cmd
     resource: cmd/forever-agent/plan_probe_cmd.go
   - id: trash-check-cmd
@@ -104,6 +106,16 @@ The lints are counted by name: `water`, `off-floor`, `edge`, `ledge`, `short hop
 outside the target pack (three or more is an error) and a body count over the row's ceiling (8 for a raid, 6 for a
 party, or the plan's `pull_ceiling`). `objects` needs a world export with game objects: a spawn list that holds none
 says so instead of approving a plan whose doors were never checked.
+
+With `--forever` the check also asks the server's own polygon lookup (`PathGenerator::GetPolyByLocation`: 3 yd round
+and 5 yd high, then 3 yd round and 50 yd high) for every walk point the player-led Forever run uses: the `via` and
+`to` points, every approach point, the steps' stand points, and the stand the run computes itself for a pull group
+or boss the plan gives no approach point (`DefaultLookPoint`: the 21 yd look standoff on the line from where the
+party stands). A point the lookup cannot place fails the check with `walk points are off the map's navmesh by the
+server's query box`; the run's own walk to it would answer `goal is not on the navmesh` and stop. A plan-given point
+must also stand on the floor it finds (the same 2.5 yd sideways and 3 yd up or down a walked point takes); a
+computed stand is judged by the lookup alone, because its height is interpolated along the party's line. Give such a
+pull group an `approach` point on the floor instead: the run then stands where the plan says.
 
 `--sql FILE` lints a deployed world migration instead: `plan-check --mmaps DIR --sql FILE [--plan NAME]` walks the
 rows the server actually runs and prints only the lints.

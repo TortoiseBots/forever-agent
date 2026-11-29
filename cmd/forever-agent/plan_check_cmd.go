@@ -104,8 +104,19 @@ func planCheckCmd(args []string, stdout, stderr io.Writer) int {
 			return exitUsage
 		}
 		rep := planCheckReport{PlanCheck: *res, Lints: lints, LintCounts: planlint.Counts(lints), LintNote: note}
+		// A Forever-exported plan is run by a player-led run that computes the stand for a pull group or boss the plan gives
+		// no approach point for; the plan cannot show that point, so its walk is checked here with the server's own
+		// polygon lookup (the first live Wailing Caverns run stopped on one, 2026-11-29).
+		var walkPoints []planexport.WalkPointIssue
+		if *forever {
+			if walkPoints, err = planexport.CheckWalkPoints(p, foreverSnapper{planner}); err != nil {
+				fmt.Fprintf(stderr, "plan-check: %s: %v\n", n, err)
+				return exitUsage
+			}
+		}
+		rep.WalkPoints = walkPoints
 		results = append(results, rep)
-		failed = failed || !res.OK() || *strict && len(lints) > 0 || lintErrors(lints) > 0
+		failed = failed || !res.OK() || *strict && len(lints) > 0 || lintErrors(lints) > 0 || len(walkPoints) > 0
 		if *asJSON {
 			continue
 		}
@@ -113,6 +124,12 @@ func planCheckCmd(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "%s: ok, %d points on the map %d navmesh\n", n, res.Points, res.Map)
 		} else {
 			fmt.Fprintf(stdout, "%s: %d of %d points fail (%d root, %d re-anchored after an earlier failure)\n%s\n", n, len(res.Issues), res.Points, res.RootIssues(), res.Reanchored, res.Summary())
+		}
+		if len(walkPoints) > 0 {
+			fmt.Fprintf(stdout, "%s: %d walk points are off the map's navmesh by the server's query box (3 x 5 x 3, then 3 x 50 x 3): the run's walk answers \"goal is not on the navmesh\" there; give the element an approach point on the floor\n", n, len(walkPoints))
+			for _, wp := range walkPoints {
+				fmt.Fprintf(stdout, "  %s %s\n", wp.Label(n), wp.String())
+			}
 		}
 		if len(res.Exempt) > 0 {
 			fmt.Fprintf(stdout, "%s: %d hops exempted by the plan (check_skip)\n%s\n", n, len(res.Exempt), res.ExemptSummary())
@@ -141,6 +158,8 @@ type planCheckReport struct {
 	Lints      []planlint.Finding `json:"lints,omitempty"`
 	LintCounts map[string]int     `json:"lint_counts,omitempty"`
 	LintNote   string             `json:"lint_note,omitempty"`
+	// WalkPoints are the plan's walk points the server's polygon lookup cannot place (a --forever check only).
+	WalkPoints []planexport.WalkPointIssue `json:"walk_points,omitempty"`
 }
 
 // planLintReport is the lints of a migration's rows (plan-check --sql).
@@ -217,6 +236,15 @@ func (n foreverNav) Nearest(mapID uint32, p navmesh.Vec3) (navmesh.Vec3, bool, e
 	return n.p.Nearest(mapID, p)
 }
 func (n foreverNav) SetAvoid(mapID uint32, boxes []navmesh.Box) { n.p.SetAvoid(mapID, boxes) }
+
+// foreverSnapper is the v16 planner's own polygon lookup for the walk-point check (the planexport.WalkSnapper form of
+// navmesh.Planner.Snap: the server's 3 x 5 x 3 box, then 3 x 50 x 3).
+type foreverSnapper struct{ p *navmesh.Planner }
+
+func (s foreverSnapper) Snap(mapID uint32, pt dungeon.Point) (dungeon.Point, bool, error) {
+	v, ok, err := s.p.Snap(mapID, navmesh.Vec3{pt.X, pt.Y, pt.Z})
+	return dungeon.Point{X: v[0], Y: v[1], Z: v[2]}, ok, err
+}
 
 // foreverServer is the alt_entries key of the second server: plan-check --forever reads its spawns and selects its object entries.
 const foreverServer = planexport.ServerForever
