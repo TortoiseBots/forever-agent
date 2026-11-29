@@ -10,7 +10,7 @@
 --
 -- Tables: ai_dungeon_plan, ai_dungeon_leg, ai_dungeon_step, ai_dungeon_step_unit, ai_dungeon_boss.
 
--- wailing_caverns: map 43, 13 legs, 156 steps, 89 pull groups, 205 unit rows
+-- wailing_caverns: map 43, 13 legs, 155 steps, 89 pull groups, 205 unit rows
 START TRANSACTION;
 DELETE FROM `ai_dungeon_step_unit` WHERE `plan` = 'wailing_caverns';
 DELETE FROM `ai_dungeon_step` WHERE `plan` = 'wailing_caverns';
@@ -62,11 +62,10 @@ INSERT INTO `ai_dungeon_step` (`plan`, `leg`, `seq`, `kind`, `entry`, `x`, `y`, 
 ('wailing_caverns', 1, 10, 'pull', 0, 2.700, 312.200, -88.900, 10.000, 0, 0, 0, 0, '3637', 'pull group 9'),
 ('wailing_caverns', 2, 0, 'move', 0, 12.300, 297.500, -87.300, 0.000, 0, 0, 0, 0, '', 'to'),
 ('wailing_caverns', 2, 1, 'pull', 0, -10.100, 307.800, -88.500, 10.000, 0, 0, 0, 0, '3637', 'pull group 0'),
-('wailing_caverns', 2, 2, 'pull', 0, -51.500, 264.750, -92.800, 20.700, 0, 0, 0, 0, '3636,3840', 'pull group 1'),
+('wailing_caverns', 2, 2, 'pull', 0, -52.330, 266.970, -92.800, 23.100, 0, 0, 0, 0, '3636,3840,3671', 'pull group 1'),
 ('wailing_caverns', 2, 3, 'move', 0, -25.340, 212.340, -97.360, 0.000, 0, 0, 0, 0, '', 'pull group 2 approach'),
 ('wailing_caverns', 2, 4, 'move', 0, -16.570, 219.970, -103.230, 0.000, 0, 0, 0, 0, '', 'pull group 2 approach'),
 ('wailing_caverns', 2, 5, 'pull', 0, -6.100, 214.900, -106.200, 10.000, 0, 0, 0, 0, '5053', 'pull group 2'),
-('wailing_caverns', 2, 6, 'boss', 3671, -54.000, 271.400, -92.800, 0.000, 0, 0, 4096, 5, '', 'boss; out of reach: Lady Anacondra is in a four-spawn pool with one spot up per reset; this is the last of the four spots on the route and the other three are pack members of the earlier legs, so her kill is recorded there. Here the row finds and kills he'),
 ('wailing_caverns', 3, 0, 'move', 0, -18.000, 234.000, -104.500, 0.000, 0, 0, 0, 0, '', 'to'),
 ('wailing_caverns', 3, 1, 'boss', 3653, -64.408, 319.084, -106.699, 0.000, 0, 0, 0, 300, '', 'boss'),
 ('wailing_caverns', 4, 0, 'move', 0, -61.367, 323.721, -106.561, 0.000, 0, 0, 0, 0, '', 'to'),
@@ -77,7 +76,7 @@ INSERT INTO `ai_dungeon_step` (`plan`, `leg`, `seq`, `kind`, `entry`, `x`, `y`, 
 ('wailing_caverns', 4, 5, 'pull', 0, -8.100, 470.300, -93.100, 22.700, 0, 0, 0, 0, '5048', 'pull group 2'),
 ('wailing_caverns', 4, 6, 'move', 0, 1.998, 482.395, -89.012, 0.000, 0, 0, 0, 0, '', 'pull group 3 approach'),
 ('wailing_caverns', 4, 7, 'pull', 0, 18.390, 471.100, -88.060, 17.000, 0, 0, 0, 0, '5048', 'pull group 3'),
-('wailing_caverns', 4, 8, 'move', 0, 5.520, 452.870, -77.100, 0.000, 0, 0, 0, 0, '', 'pull group 4 approach'),
+('wailing_caverns', 4, 8, 'move', 0, 32.000, 436.000, -83.230, 0.000, 0, 0, 0, 0, '', 'pull group 4 approach'),
 ('wailing_caverns', 4, 9, 'pull', 0, 16.900, 438.600, -80.900, 10.200, 0, 0, 0, 0, '5755', 'pull group 4'),
 ('wailing_caverns', 4, 10, 'pull', 0, 6.100, 447.600, -76.300, 10.200, 0, 0, 0, 0, '3840,5755', 'pull group 5'),
 ('wailing_caverns', 4, 11, 'move', 0, 3.560, 434.250, -70.820, 0.000, 0, 0, 0, 0, '', 'pull group 6 approach'),
@@ -231,10 +230,10 @@ INSERT INTO `ai_dungeon_step_unit` (`plan`, `leg`, `seq`, `idx`, `entry`, `x`, `
 ('wailing_caverns', 2, 1, 0, 3637, -10.100, 307.800, -88.500, 'pack', ''),
 ('wailing_caverns', 2, 2, 0, 3636, -47.700, 254.800, -92.800, 'pack', ''),
 ('wailing_caverns', 2, 2, 1, 3840, -55.300, 274.700, -92.800, 'pack', ''),
-('wailing_caverns', 2, 2, 2, 3840, -50.900, 263.800, -92.800, 'patrol', ''),
+('wailing_caverns', 2, 2, 2, 3671, -54.000, 271.400, -92.800, 'pack', ''),
+('wailing_caverns', 2, 2, 3, 3840, -50.900, 263.800, -92.800, 'patrol', ''),
 ('wailing_caverns', 2, 5, 0, 5053, -6.100, 214.900, -106.200, 'pack', ''),
 ('wailing_caverns', 2, 5, 1, 3640, -20.600, 172.000, -104.500, 'patrol', ''),
-('wailing_caverns', 2, 6, 0, 3671, -54.000, 271.400, -92.800, 'boss', ''),
 ('wailing_caverns', 3, 1, 0, 3653, -64.408, 319.084, -106.699, 'boss', ''),
 ('wailing_caverns', 4, 2, 0, 5053, -71.600, 348.300, -106.200, 'pack', ''),
 ('wailing_caverns', 4, 3, 0, 3640, -63.800, 417.300, -106.700, 'pack', ''),
@@ -396,7 +395,6 @@ INSERT INTO `ai_dungeon_step_unit` (`plan`, `leg`, `seq`, `idx`, `entry`, `x`, `
 ('wailing_caverns', 11, 11, 2, 5756, -111.045, -16.065, -28.455, 'first', ''),
 ('wailing_caverns', 12, 1, 0, 5775, -81.900, 32.300, -31.000, 'boss', '');
 INSERT INTO `ai_dungeon_boss` (`map`, `entry`, `name`) VALUES
-(43, 3671, ''),
 (43, 3653, ''),
 (43, 3669, ''),
 (43, 3670, ''),

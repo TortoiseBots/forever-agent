@@ -121,6 +121,10 @@ there with `walk:none` (no polygon in either box) or `walk:partial` (the point m
 client's `FAR_FROM_POLY` rule, or no corridor to it), and the line names the route's own reason. Give such a pull group
 an `approach` point on the floor instead: the run then stands where the plan says.
 
+When `--from-leg` (and with it `--from-pull-group`) starts the check inside the plan, the walk and the lints start there
+too: the party is placed at that leg's start (or at the pull group's gather spot), and the legs, or the groups and the
+leg's own walk before it, are neither walked nor linted, exactly as the driver starts a run there.
+
 The check does not path the hops the run does not path, and says so: an `exact`/plain hop the plan marks `check_skip`
 (the plan's reason is printed), a `direct` waypoint (the run walks a straight line), a `gm_cross` (a GM move, nothing is
 walked), and a point inside the run's 2 yd arrival radius (`walkToWithin` sends no path and the party stays). The first

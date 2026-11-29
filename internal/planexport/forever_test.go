@@ -783,7 +783,7 @@ func TestForeverWailingCavernsUnchanged(t *testing.T) {
 }
 
 // TestForeverWailingCavernsRowsMatchTheCoreSpawns pins the #301 plan round's counts and its whole spawn match: the plan
-// exports 13 legs, the steps below, 183 pack units, 205 unit rows and 7 boss rows, and every unit row takes a free
+// exports 13 legs, the steps below, 184 pack units, 205 unit rows and 6 boss rows, and every unit row takes a free
 // ForeverCore map-43 spawn of its entry within the module's plan match (5 yd matched, 15 yd near: one spawn per row,
 // nearest first). A row whose entry has no spawn is optional (the module's D4 rule) and counted, not skipped, and every
 // step must still be the module's ok: one member found, no non-optional member missing. The rows are checked against the
@@ -811,9 +811,9 @@ func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
 			packs++
 		}
 	}
-	if len(rep.Rows.Legs) != 13 || len(rep.Rows.Steps) != 156 || pulls != 89 || moves != 60 ||
-		packs != 183 || len(rep.Units) != 205 || len(rep.Bosses) != 7 {
-		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d unit rows, %d boss rows; want 13, 156 (89, 60), 183, 205, 7",
+	if len(rep.Rows.Legs) != 13 || len(rep.Rows.Steps) != 155 || pulls != 89 || moves != 60 ||
+		packs != 184 || len(rep.Units) != 205 || len(rep.Bosses) != 6 {
+		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d unit rows, %d boss rows; want 13, 155 (89, 60), 184, 205, 6",
 			len(rep.Rows.Legs), len(rep.Rows.Steps), pulls, moves, packs, len(rep.Units), len(rep.Bosses))
 	}
 
@@ -855,6 +855,83 @@ func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
 			short, steps, okSteps)
 	}
 	t.Logf("%d unit rows: %d matched, %d near, %d optional, %d missing; %d of %d steps ok", len(matches), matched, near, optional, missing, okSteps, steps)
+}
+
+// TestForeverWailingCavernsSingleViperStandClearOfTheNextPack: the cobrahn_b single-Viper pack's approach point stood
+// inside the aggro of the next pack's Druid of the Fang and Viper (12.9 and 2.9 yd away), so the party body-pulled that
+// pack before the single Viper (#307 round 2). The run's own aggro estimate (worldspawn.AggroRadius, shared with the two
+// tools) plus the tools' 8 yd margin and a random mover's wander must leave every member of the next pack out, at the
+// plan's band high end and at the level plan-check uses.
+func TestForeverWailingCavernsSingleViperStandClearOfTheNextPack(t *testing.T) {
+	p, err := dungeon.Load("../../dungeons/wailing_caverns.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	leg := -1
+	for i := range p.Legs {
+		if p.Legs[i].Name == "cobrahn_b" {
+			leg = i
+		}
+	}
+	if leg < 0 {
+		t.Fatal("no cobrahn_b leg")
+	}
+	gi := -1
+	for i, g := range p.Legs[leg].PullGroups {
+		if len(g.Entries) == 1 && g.Entries[0] == 5755 {
+			gi = i
+		}
+	}
+	if gi < 0 || gi+1 >= len(p.Legs[leg].PullGroups) {
+		t.Fatal("no single-Viper group before the next pack")
+	}
+	g, next := p.Legs[leg].PullGroups[gi], p.Legs[leg].PullGroups[gi+1]
+	if len(g.Approach) == 0 {
+		t.Fatal("the single-Viper group has no approach point")
+	}
+	stand := g.Approach[len(g.Approach)-1]
+	w, _, err := worldspawn.LoadForeverDB("../../tools/dungeongen/testdata/map43-forever", 43)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextEntries := map[uint32]bool{}
+	for _, e := range next.Entries {
+		nextEntries[e] = true
+	}
+	own := float64(g.Radius)
+	if own == 0 {
+		own = 25
+	}
+	checked := 0
+	for _, sp := range w.Spawns {
+		if !nextEntries[sp.Entry] || !sp.Hostile() {
+			continue
+		}
+		fromPack := math.Sqrt(float64((sp.Pos.X-g.Positions[0].X)*(sp.Pos.X-g.Positions[0].X) +
+			(sp.Pos.Y-g.Positions[0].Y)*(sp.Pos.Y-g.Positions[0].Y) + (sp.Pos.Z-g.Positions[0].Z)*(sp.Pos.Z-g.Positions[0].Z)))
+		if fromPack <= own {
+			continue // this group's own member
+		}
+		d := math.Sqrt(float64((sp.Pos.X-stand.X)*(sp.Pos.X-stand.X) +
+			(sp.Pos.Y-stand.Y)*(sp.Pos.Y-stand.Y) + (sp.Pos.Z-stand.Z)*(sp.Pos.Z-stand.Z)))
+		if d > 45 {
+			continue
+		}
+		checked++
+		for _, level := range []int{23, 60} {
+			reach := float64(worldspawn.AggroRadius(sp, level, 1)) + 8
+			if sp.MovementType == 1 && sp.Wander < worldspawn.WanderCapYd {
+				reach += float64(sp.Wander)
+			}
+			if d < reach {
+				t.Errorf("the stand %.1f %.1f %.1f is %.1f yd from %s %d spawn %d; its level-%d aggro plus 8 yd is %.1f: the party wakes the next pack before the single Viper",
+					stand.X, stand.Y, stand.Z, d, sp.Name, sp.Entry, sp.GUID, level, reach)
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no next-pack spawn within 45 yd of the stand: the test checks nothing")
+	}
 }
 
 // planStepTally is MatchPlanUnits' step summary over the matched rows: a step is ok when at least one member was found

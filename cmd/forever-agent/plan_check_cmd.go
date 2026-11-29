@@ -105,7 +105,7 @@ func planCheckCmd(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "plan-check: %s: %v\n", n, err)
 			return exitUsage
 		}
-		lints, note, err := planLints(p, planner, *dir, *spawns, *floorAware, *approachHops, *forever)
+		lints, note, err := planLints(p, planner, *dir, *spawns, *floorAware, *approachHops, *forever, *from, opt.FromPullGroup)
 		if err != nil {
 			fmt.Fprintf(stderr, "plan-check: %s: %v\n", n, err)
 			return exitUsage
@@ -114,10 +114,11 @@ func planCheckCmd(args []string, stdout, stderr io.Writer) int {
 		// A Forever-exported plan is run by a player-led run that computes the stand for a pull group the plan gives no
 		// approach point for; the plan cannot show that point, so its walk is checked here with the run's own route (the
 		// same planner.PathTo the live walker calls, one hop after another: the first live Wailing Caverns run stopped on
-		// such a stand, 2026-11-29).
+		// such a stand, 2026-11-29). A --from-leg/--from-pull-group run only places the party before that point, so the
+		// legs and groups behind it are not walked or judged either.
 		var walk planexport.WalkCheck
 		if *forever {
-			if walk, err = planexport.CheckWalkPoints(p, planner); err != nil {
+			if walk, err = planexport.CheckWalkPointsAt(p, planner, *from, opt.FromPullGroup); err != nil {
 				fmt.Fprintf(stderr, "plan-check: %s: %v\n", n, err)
 				return exitUsage
 			}
@@ -252,7 +253,7 @@ func lintCountsText(c map[string]int) string {
 
 // planLints builds the plan's rows as plan-export writes them and lints them. A plan the exporter refuses is not a check
 // failure: the note says why the lints did not run.
-func planLints(p *dungeon.Plan, planner *navmesh.Planner, dir, spawnDir string, floorAware, approachHops, forever bool) ([]planlint.Finding, string, error) {
+func planLints(p *dungeon.Plan, planner *navmesh.Planner, dir, spawnDir string, floorAware, approachHops, forever bool, fromLeg int, fromGroup *int) ([]planlint.Finding, string, error) {
 	planner.SetAvoid(p.Map, dungeon.NavBoxes(p.Avoid))
 	opt := planexport.Options{Source: "plan-check", Cut: cutWith(planner, floorAware), ApproachHops: approachHops}
 	if forever {
@@ -262,7 +263,46 @@ func planLints(p *dungeon.Plan, planner *navmesh.Planner, dir, spawnDir string, 
 	if err != nil {
 		return nil, fmt.Sprintf("lints skipped: the exporter refused the plan: %v", err), nil
 	}
-	return lintResult(res, planner, dir, spawnDir, p, forever)
+	fs, note, err := lintResult(res, planner, dir, spawnDir, p, forever)
+	if err != nil {
+		return nil, note, err
+	}
+	return fromStartFindings(fs, res, fromLeg, fromGroup), note, nil
+}
+
+// fromStartFindings drops the findings of the rows a run started with --from-leg/--from-pull-group does not walk: the
+// legs before fromLeg only place the party, and with a pull group the leg's own via points and `to` and the groups
+// before it do too (dungeon.CheckOptions says the same of the plan check). The other findings keep their row numbers.
+func fromStartFindings(fs []planlint.Finding, res planexport.Result, fromLeg int, fromGroup *int) []planlint.Finding {
+	first := 0
+	switch {
+	case fromGroup != nil:
+		first = len(res.Rows.Steps)
+		for i, o := range res.Origins {
+			if o.Leg == fromLeg && o.Group == *fromGroup && (o.Part == "approach" || o.Part == "pull" || o.Part == "hold") {
+				first = i
+				break
+			}
+		}
+	case fromLeg > 0:
+		first = len(res.Rows.Steps)
+		for i, o := range res.Origins {
+			if o.Leg >= fromLeg {
+				first = i
+				break
+			}
+		}
+	default:
+		return fs
+	}
+	out := make([]planlint.Finding, 0, len(fs))
+	for _, f := range fs {
+		if f.Step-1 < first {
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
 }
 
 // lintResult lints already built rows (an export's steps). p is the plan behind them (nil for a migration: the row's own

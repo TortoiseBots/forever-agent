@@ -243,3 +243,91 @@ func TestPlanCheckParentNeedsForever(t *testing.T) {
 		t.Fatalf("exit %d, err %q; want the --parent/--forever usage error", code, errOut.String())
 	}
 }
+
+// TestPlanCheckForeverFromLegSkipsTheEarlierWalk: --from-leg starts the run inside the plan, with the legs before it only
+// placing the party. The walk check and the lints must not report those legs: without the flag the leg-0 stand is off the
+// mesh and the check stops there; with --from-leg 1 only leg 1's hop is planned and the check passes.
+func TestPlanCheckForeverFromLegSkipsTheEarlierWalk(t *testing.T) {
+	dir := t.TempDir()
+	plan := `{"version": 1, "name": "fromleg", "map": 43,
+  "entrance": {"x": 70, "y": 50, "z": 0},
+  "legs": [
+    {"name": "one", "to": {"x": 70, "y": 50, "z": 0},
+      "pull_groups": [{"entries": [1], "positions": [{"x": 30, "y": 50, "z": 0}], "radius": 10}]},
+    {"name": "two", "to": {"x": 90, "y": 50, "z": 0},
+      "pull_groups": [{"entries": [2], "positions": [{"x": 88, "y": 50, "z": 0}], "radius": 5}]}]}`
+	if err := os.WriteFile(filepath.Join(dir, "fromleg.json"), []byte(plan), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Two floors with the canyon between them: the stand the run computes for the leg-0 pack from the entrance lands
+	// in the gap (the walkhole fixture), while leg 1 walks on the entrance's floor.
+	mmaps := navfixture.WriteForeverDir(t, 43, []navfixture.Poly{
+		navfixture.Square(0, 0, 40, 100, 0),
+		navfixture.Square(60, 0, 100, 100, 0),
+	}, nil)
+	var out, errOut bytes.Buffer
+	code := planCheckCmd([]string{"--dir", dir, "--mmaps", mmaps, "--forever", "fromleg"}, &out, &errOut)
+	if code != exitPlanCheck {
+		t.Fatalf("without --from-leg: exit %d, want %d\n%s%s", code, exitPlanCheck, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "leg 0 (fromleg) pull group 1 stand") {
+		t.Fatalf("without --from-leg the leg-0 walk failure is not reported:\n%s", out.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	code = planCheckCmd([]string{"--dir", dir, "--mmaps", mmaps, "--forever", "--from-leg", "1", "fromleg"}, &out, &errOut)
+	if code != exitOK {
+		t.Fatalf("with --from-leg 1: exit %d, want %d\n%s%s", code, exitOK, out.String(), errOut.String())
+	}
+	text := out.String()
+	if !strings.Contains(text, "1 walk hops planned with the run's route") {
+		t.Fatalf("with --from-leg 1 the leg-1 hop is not planned:\n%s", text)
+	}
+	if strings.Contains(text, "leg 0") {
+		t.Fatalf("with --from-leg 1 a leg-0 point is still reported:\n%s", text)
+	}
+}
+
+// TestPlanCheckForeverFromLegSkipsTheEarlierLints: the lints of the legs before --from-leg are dropped too. A spawn stands
+// in the aggro of a leg-0 stand, which fails the check; with --from-leg 1 it is not judged.
+func TestPlanCheckForeverFromLegSkipsTheEarlierLints(t *testing.T) {
+	dir := t.TempDir()
+	plan := `{"version": 1, "name": "fromleglint", "map": 43,
+  "entrance": {"x": 70, "y": 50, "z": 0},
+  "legs": [
+    {"name": "one", "to": {"x": 70, "y": 50, "z": 0},
+      "pull_groups": [{"entries": [9], "positions": [{"x": 30, "y": 50, "z": 0}], "radius": 5,
+        "approach": [{"x": 60, "y": 55, "z": 0}]}]},
+    {"name": "two", "to": {"x": 90, "y": 50, "z": 0},
+      "pull_groups": [{"entries": [2], "positions": [{"x": 88, "y": 50, "z": 0}], "radius": 5}]}]}`
+	if err := os.WriteFile(filepath.Join(dir, "fromleglint.json"), []byte(plan), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	spawns := filepath.Join(dir, "spawns.tsv")
+	if err := os.WriteFile(spawns, []byte("guid\tentry\tx\ty\tz\tmovetype\n1\t1\t55\t55\t0\t0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mmaps := navfixture.WriteForeverDir(t, 43, []navfixture.Poly{navfixture.Square(0, 0, 100, 100, 0)}, nil)
+	aggroLine := func(text string) bool {
+		for _, line := range strings.Split(text, "\n") {
+			if strings.HasPrefix(line, "step ") && strings.Contains(line, "aggro") {
+				return true
+			}
+		}
+		return false
+	}
+	var out, errOut bytes.Buffer
+	code := planCheckCmd([]string{"--dir", dir, "--mmaps", mmaps, "--forever", "--spawns", spawns, "fromleglint"}, &out, &errOut)
+	if code != exitPlanCheck || !aggroLine(out.String()) {
+		t.Fatalf("without --from-leg: exit %d, want the aggro failure\n%s%s", code, out.String(), errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	code = planCheckCmd([]string{"--dir", dir, "--mmaps", mmaps, "--forever", "--spawns", spawns, "--from-leg", "1", "fromleglint"}, &out, &errOut)
+	if code != exitOK {
+		t.Fatalf("with --from-leg 1: exit %d, want %d\n%s%s", code, exitOK, out.String(), errOut.String())
+	}
+	if aggroLine(out.String()) {
+		t.Fatalf("with --from-leg 1 the leg-0 aggro finding is still reported:\n%s", out.String())
+	}
+}

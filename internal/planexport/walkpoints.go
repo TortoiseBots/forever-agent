@@ -11,6 +11,7 @@ package planexport
 import (
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/pjerra/forever-agent/internal/dungeon"
 	"github.com/pjerra/forever-agent/internal/navmesh"
@@ -247,9 +248,44 @@ func exemptReason(w WalkPoint) string {
 // point was within FAR_FROM_POLY of a polygon, and no route between them was ever asked for. The route from the point
 // before is the one the live walk takes.
 func CheckWalkPoints(p *dungeon.Plan, nav WalkRouter) (WalkCheck, error) {
+	return CheckWalkPointsFrom(p, nav, 0)
+}
+
+// CheckWalkPointsFrom is CheckWalkPoints for a run that starts inside the plan: fromLeg 0 is the whole plan, and fromLeg
+// N (> 0) is a run the driver starts at Plan.LegStart(N), with the legs before it only placing the party and no walk
+// point of theirs reported (the same start the plan check uses: dungeon.CheckOptions.FromLeg).
+func CheckWalkPointsFrom(p *dungeon.Plan, nav WalkRouter, fromLeg int) (WalkCheck, error) {
+	return CheckWalkPointsAt(p, nav, fromLeg, nil)
+}
+
+// CheckWalkPointsAt is CheckWalkPointsFrom with a pull group: fromGroup (nil for the leg's own walk) starts the run at
+// Plan.GatherSpot(fromLeg, *fromGroup), where the commander's own move puts the party, and the leg's via points, `to` and
+// the groups before it are not walked (dungeon.CheckOptions.FromPullGroup).
+func CheckWalkPointsAt(p *dungeon.Plan, nav WalkRouter, fromLeg int, fromGroup *int) (WalkCheck, error) {
 	var out WalkCheck
 	cur := walkVec(p.Entrance)
+	prefix := ""
+	switch {
+	case fromGroup != nil:
+		spot, _ := p.GatherSpot(fromLeg, *fromGroup, nil)
+		cur = walkVec(spot)
+		prefix = fmt.Sprintf("pull group %d", *fromGroup+1)
+	case fromLeg > 0:
+		start, _ := p.LegStart(fromLeg)
+		cur = walkVec(start)
+	}
+	started := prefix == ""
 	for _, w := range ForeverWalkPoints(p) {
+		if w.Leg < fromLeg {
+			continue
+		}
+		if !started {
+			if w.Leg == fromLeg && (w.Part == prefix || strings.HasPrefix(w.Part, prefix+" ")) {
+				started = true
+			} else {
+				continue
+			}
+		}
 		at := walkVec(w.Point)
 		if w.Computed {
 			st, ok := dungeon.DefaultLookPoint(walkPointOf(cur), w.Pack)
