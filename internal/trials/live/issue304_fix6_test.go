@@ -4,9 +4,10 @@ package live
 // own rule (never remove, unequip or move anything it did not give): the
 // earlier run's removal is capped at the units its records prove, the count is
 // read again right before a removal, an unproved record fails closed, a worn
-// copy is taken off only by a GUID a record names, a revive or combat wait
-// runs only on a character the bench owns, and the readiness row/limits of the
-// player side are exact.
+// copy is taken off only by a GUID a record names, and the readiness
+// row/limits of the player side are exact. The ownership cases moved to
+// issue304_fix8_test.go when round 8 decided ownership once, before any
+// provisioning command.
 
 import (
 	"context"
@@ -182,108 +183,6 @@ func TestWornCopyNoRecordNamesIsNotTakenOff(t *testing.T) {
 	}
 	if len(pending) != 1 {
 		t.Fatalf("the unproved pending record must stay: %+v", pending)
-	}
-}
-
-// TestHireGearDoesNotTouchACharacterTheBenchDoesNotOwn: the gear step's revive
-// and combat wait are for the bench's own characters. A party character no
-// slots entry and no session record proves must not be revived or waited on.
-func TestHireGearDoesNotTouchACharacterTheBenchDoesNotOwn(t *testing.T) {
-	prov, s, _ := bagProv(t)
-	prov.CombatWait = 20 * time.Millisecond
-	prov.CombatPoll = time.Millisecond
-	prov.CharGUIDs = map[string]string{"bheal": gHire}
-	inner := s.tbFn
-	var mu sync.Mutex
-	var sent []string
-	s.tbFn = func(line string) []string {
-		mu.Lock()
-		sent = append(sent, line)
-		mu.Unlock()
-		switch {
-		case line == ".tb state Bheal":
-			return benchStateAnswer("Bheal", "dead", 0, 1500)
-		case strings.HasPrefix(line, ".tb revive"):
-			return []string{"TortoiseBots: .tb revive is refused."}
-		}
-		return inner(line)
-	}
-	units := 0
-	s.fake.unitsFn = func() []map[string]any {
-		mu.Lock()
-		units++
-		mu.Unlock()
-		return []map[string]any{{"guid": gHire, "name": "Bheal", "type": "player", "level": 40,
-			"health": 1500, "max_health": 1500, "power": 2000, "max_power": 2000,
-			"in_combat": true, "auras": []any{}, "casting": nil, "target": ""}}
-	}
-	row, gerr := prov.ensureBotGear(context.Background(),
-		BotSpec{Class: "priest", Items: []TrialItem{{Name: "Sweet Nectar", Count: 20}}}, "Bheal")
-	if gerr != nil {
-		t.Fatalf("the gear step must not stop for a character it does not own: %v", gerr)
-	}
-	if !rowOK(row) {
-		t.Fatalf("an unowned party character must not fail the gear step: %v", row)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	for _, line := range sent {
-		if line == ".tb state Bheal" || strings.HasPrefix(line, ".tb revive") {
-			t.Fatalf("a character the bench does not own must not be revived or read for death: %v", sent)
-		}
-	}
-	if units != 0 {
-		t.Fatalf("a character the bench does not own must not be waited on in combat, saw %d unit read(s)", units)
-	}
-}
-
-// TestReusedExtraTheBenchDoesNotOwnIsNotRevived: a party-reused extra is only
-// proved in the party (partyHas); when no slots entry or session record proves
-// it the bench's own, the revive must not run on it.
-func TestReusedExtraTheBenchDoesNotOwnIsNotRevived(t *testing.T) {
-	s, f := newSetupFake(t)
-	tok := "#T"
-	f.units = []map[string]any{{"guid": "0x0000000000000002", "name": "Dru", "type": "player",
-		"level": 40, "health": 1500, "max_health": 1500, "power": 2000, "max_power": 2000,
-		"in_combat": false, "auras": []any{}, "casting": nil, "target": ""}}
-	s.scriptTB(".tb engine", "TortoiseBots: engine on.")
-	s.scriptTB(".tb state", benchStateAnswer("Dru", "dead", 0, 1500)...)
-	s.scriptTB(".tb role", "role-begin "+tok,
-		"role bot=Dru role=healer seq=7 status=queued "+tok,
-		"role-end role=healer target=Dru count=1 records=1 queued=1 "+tok)
-	s.scriptTB(".tb party", hireRoster("Atank", "Dru")...)
-	partyN(s, 4, "Atank", "Dru")
-	var mu sync.Mutex
-	var sent []string
-	s.tbFn = func(line string) []string {
-		mu.Lock()
-		sent = append(sent, line)
-		mu.Unlock()
-		return nil
-	}
-	prov := &Provisioner{Client: s.runner.client, TB: tbcmd.NewClient(s.runner),
-		Guard:  NewGuard(s.runner.client, GuardOptions{PlayerGUID: gTester}),
-		Ledger: NewLedger(""), Player: "Atank", Pool: map[string][]string{"priest": {"Dru"}}}
-	trial := map[string]any{"extra_bots": []any{map[string]any{
-		"class": "priest", "role": "healer", "level": float64(40)}}}
-	_, rows, err := prov.ProvisionExtras(context.Background(), trial, map[string]any{"player": gTester}, []string{"Dru"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	present := map[string]map[string]any{}
-	for _, r := range rows {
-		present[strOf(r["id"])] = r
-	}
-	row := present["extra_bots_present"]
-	if row == nil || !rowOK(row) {
-		t.Fatalf("a reused extra the bench does not own must not fail presence on a revive: %v", rows)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	for _, line := range sent {
-		if strings.HasPrefix(line, ".tb revive") {
-			t.Fatalf("a party-reused extra the bench does not own must not be revived: %v", sent)
-		}
 	}
 }
 

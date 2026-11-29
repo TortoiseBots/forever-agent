@@ -383,6 +383,24 @@ func (p *Provisioner) Provision(ctx context.Context, trial map[string]any, guids
 			return out, rows, nil
 		}
 	}
+	// Ownership is decided once, here, before a single provisioning command.
+	// A party-reused character belongs to the bench only when this process
+	// started that session and can still prove it (ownsSession: its own
+	// record, the server's GUID and the module's live binding). The slots
+	// file and bot_pool name characters the bench may log in, not sessions it
+	// started, so a reused character with no such record is another login:
+	// nothing is hired, recorded, revived, healed or cleared on it, and the
+	// trial SKIPs.
+	if reuse {
+		if owned, why := p.benchOwned(ctx, name); !owned {
+			skip := reusedUnowned(spec.Role)
+			if p.Ledger != nil {
+				p.Ledger.Add(map[string]any{"kind": "reuse_unowned", "bot": name, "why": why})
+			}
+			rows = append(rows, rowOf("bot_present", false, nil, "SKIPPED needs=bot_present: "+skip+" ("+why+")"))
+			return out, rows, &skippedTrial{needs: "bot_present", why: skip}
+		}
+	}
 	// A character an earlier teardown left dirty is not logged in, revived,
 	// levelled or given anything: the trial that needs it SKIPs with the
 	// reason, before the first mutation on that character.
@@ -457,14 +475,6 @@ func (p *Provisioner) Provision(ctx context.Context, trial map[string]any, guids
 		p.Ledger.Add(map[string]any{"kind": "hire", "name": name, "class": spec.Class, "role": spec.Role, "level": spec.Level, "guid": pg})
 	}
 	out.HireName = name
-	// Ownership is decided before anything is recorded or changed on the
-	// character. A fresh login is this run's own; a reused hire (the previous
-	// repeat's, still in the party) must already be proved the bench's — a
-	// slots-file character, or this process's record and the module's live
-	// binding — or nothing is recorded, revived or healed on it. A record
-	// written for a reuse the bench cannot prove would make benchOwned and the
-	// teardown's ownsSession pass on a session it never started.
-	owned := !reuse || p.benchOwned(ctx, name)
 	guid := p.partyGUIDOf(ctx, name)
 	if guid == "" {
 		guid = p.unitGUIDOf(ctx, name)
@@ -472,23 +482,22 @@ func (p *Provisioner) Provision(ctx context.Context, trial map[string]any, guids
 	out.HireGUID = guid
 	guids["bot"] = guid
 	p.setCharGUID(name, guid)
-	// The server's identity for this login is known now: the record written
-	// at login carries the character GUID the roster named, so a later proof
-	// can require the server to show that same GUID (sessions.go, rule 1).
-	if owned {
+	// The server's identity for this login is known now: the record carries
+	// the character GUID the roster named, so a later proof can require the
+	// server to show that same GUID (sessions.go, rule 1). An unreadable guid
+	// keeps the identity the login wrote rather than overwriting it empty.
+	if guid != "" {
 		p.recordSession(name)
 	}
 
 	// The pool bot is reused across runs and may be left dead: revive it and
 	// refill it before anything is measured, proved by `.tb state`. Only a
-	// character the bench owns is revived: a party-reused hire it cannot prove
-	// (isBench or this process's session record) is left alone.
-	if owned {
-		if row := p.ensureAlive(ctx, name); row != nil {
-			rows = append(rows, row)
-			if !rowOK(row) {
-				return out, rows, nil
-			}
+	// bench-owned character reaches here: a reuse passed the gate above and a
+	// fresh login is the bench's own session.
+	if row := p.ensureAlive(ctx, name); row != nil {
+		rows = append(rows, row)
+		if !rowOK(row) {
+			return out, rows, nil
 		}
 	}
 
@@ -569,6 +578,24 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 			}
 			name = candidate
 		}
+		// Ownership is decided once, here, before a single provisioning
+		// command: a reused extra belongs to the bench only when this process
+		// started that session and can still prove it (ownsSession). A
+		// slots-file or bot_pool name proves nothing about the session online
+		// now, so an extra with no such record is another login: nothing is
+		// hired, recorded, revived, healed or cleared on it, and the trial
+		// SKIPs.
+		if reuse {
+			if owned, why := p.benchOwned(ctx, name); !owned {
+				skip := fmt.Sprintf("extra%d: %s", i+1, reusedUnowned(spec.Role))
+				if p.Ledger != nil {
+					p.Ledger.Add(map[string]any{"kind": "reuse_unowned", "bot": name, "extra": i + 1, "why": why})
+				}
+				rows = append(rows, rowOf("extra_bots_present", false, nil,
+					"SKIPPED needs=extra_bots_present: "+skip+" ("+why+")"))
+				return out, rows, &skippedTrial{needs: "extra_bots_present", why: skip}
+			}
+		}
 		// A character an earlier teardown left dirty does not fight, with or
 		// without a kit: the check is on the selection, before the login and
 		// before anything is given, and the trial that needs it SKIPs.
@@ -605,22 +632,13 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 			presentEv = append(presentEv, fmt.Sprintf("extra%d: .tb login %s", i+1, name))
 		}
 		p.hiredExtra(name)
-		// Ownership is decided before the record is refreshed or the extra is
-		// revived: a fresh login is this run's own; a reused extra (the
-		// previous repeat's, still in the party) must already be proved the
-		// bench's. A record written for a reuse it cannot prove would make
-		// benchOwned and the teardown's ownsSession pass on a session the
-		// bench never started.
-		owned := !reuse || p.benchOwned(ctx, name)
 		guid := p.partyGUIDOf(ctx, name)
 		if guid == "" {
 			// The session's server identity is readable from its unit row
 			// even when the party check fails: record it, so the teardown can
 			// prove this login (sessions.go, rule 1).
 			p.setCharGUID(name, p.unitGUIDOf(ctx, name))
-			if owned {
-				p.recordSession(name)
-			}
+			p.recordSession(name)
 		}
 		if name != "" && (guid == "" || guid == out.HireGUID || hasGUID(guidList, guid)) {
 			presentOK = false
@@ -632,18 +650,14 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 		names = append(names, name)
 		guidList = append(guidList, guid)
 		p.setCharGUID(name, guid)
-		if owned {
-			p.recordSession(name)
-		}
+		p.recordSession(name)
 		// An extra the previous trial left dead is revived before anything
 		// else: a corpse cannot fight (the AFTER-8 "caster dead" rows). Only a
-		// character the bench owns is revived: a party-reused extra it cannot
-		// prove (isBench or this process's session record) is left alone.
-		if owned {
-			if row := p.ensureAwake(ctx, name); row != nil && !rowOK(row) {
-				presentOK = false
-				presentEv = append(presentEv, fmt.Sprintf("extra%d state: %s", i+1, rowEvidence(row)))
-			}
+		// bench-owned extra reaches here: a reuse passed the gate above and a
+		// fresh login is the bench's own session.
+		if row := p.ensureAwake(ctx, name); row != nil && !rowOK(row) {
+			presentOK = false
+			presentEv = append(presentEv, fmt.Sprintf("extra%d state: %s", i+1, rowEvidence(row)))
 		}
 		p.engineOn(ctx, name)
 		if r := p.ensureLevel(ctx, spec, name); r != nil && !rowOK(r) {
@@ -840,17 +854,27 @@ func (p *Provisioner) ensureAlive(ctx context.Context, name string) map[string]a
 	return rowOf("bot_present", false, name, ".tb state lists no "+name)
 }
 
-// benchOwned reports whether character is proved the bench's own character: a
-// slots-file bench character, or a session this process wrote a record for and
-// the module's live roster still binds to that login (ownsSession). A character
-// neither proof names may be another party's login: nothing the bench does to
-// its own characters (a revive, a combat wait) is done to it.
-func (p *Provisioner) benchOwned(ctx context.Context, name string) bool {
-	if p.isBench(name) {
-		return true
+// benchOwned is the one ownership gate for a party-reused character: it
+// reports whether the session online under name now is one THIS bench process
+// started, proved by its own session record and the module's live binding to
+// that login (ownsSession). A slots-file or bot_pool name proves nothing about
+// the session online now: the bench logs those names in and records each login
+// it starts, so only that record (with the server's GUID and the module's
+// binding still shown) makes the session the bench's to provision, revive,
+// heal or clear. The caller decides once, before any provisioning command,
+// and touches nothing on a character the gate refuses.
+func (p *Provisioner) benchOwned(ctx context.Context, name string) (bool, string) {
+	return p.ownsSession(ctx, name, "")
+}
+
+// reusedUnowned is the SKIP reason of a reused party character the bench does
+// not own. role names the hire (the party role the trial needs); an empty
+// role reads as "the hire".
+func reusedUnowned(role string) string {
+	if strings.TrimSpace(role) == "" {
+		role = "the hire"
 	}
-	owned, _ := p.ownsSession(ctx, name, "")
-	return owned
+	return "needs a bench-owned bot: " + role + " is a reused character the bench does not own"
 }
 
 // ensureAwake revives a dead hire and proves it alive, without changing a
@@ -1205,16 +1229,15 @@ func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name stri
 	// anything: the core refuses an equip on a corpse (EQUIP_ERR_PLAYER_DEAD)
 	// and an armor or shield in a fight (EQUIP_ERR_NOT_IN_COMBAT). Revive it
 	// and wait the fight out before the first give, so the kit is not given
-	// into a body that cannot wear it (AFTER-8: 2 + 2 SKIPPED rows) — but only
-	// for a character the bench owns: another party's login is never revived
-	// or waited on.
-	if p.benchOwned(ctx, name) {
-		if row := p.ensureAwake(ctx, name); row != nil {
-			return rowOf("bot_items", false, nil, rowEvidence(row)), nil
-		}
-		if why := p.waitOutOfCombatFor(ctx, name); why != "" {
-			return rowOf("bot_items", false, nil, why), nil
-		}
+	// into a body that cannot wear it (AFTER-8: 2 + 2 SKIPPED rows). The
+	// ownership gate at the top of Provision/ProvisionExtras already refused
+	// another party's login before this step, so this character is the
+	// bench's own.
+	if row := p.ensureAwake(ctx, name); row != nil {
+		return rowOf("bot_items", false, nil, rowEvidence(row)), nil
+	}
+	if why := p.waitOutOfCombatFor(ctx, name); why != "" {
+		return rowOf("bot_items", false, nil, why), nil
 	}
 	// What an earlier trial (or a killed run) left behind is taken back
 	// before the new items go in, but only the item instances those trials'

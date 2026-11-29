@@ -1,13 +1,13 @@
 package live
 
-// issue304_fix7_test.go: round 7 of PR #304. Every case here guards the same
-// rule from the round-6 re-review: a party-reused character the bench cannot
-// prove it logged in is never recorded as a bench session, revived or healed,
-// because a record the bench writes itself would make the later ownership
-// proofs (benchOwned, the teardown's ownsSession) pass on a session the bench
-// never started. The readiness rule also matches the player's: a live bot at 1
-// health is alive, `.tb revive` cannot raise a live character, and a cancelled
-// context ends the alive wait instead of busy-polling it.
+// issue304_fix7_test.go: round 7 of PR #304. The ownership cases moved to
+// issue304_fix8_test.go when round 8 decided ownership once at the top of
+// Provision/ProvisionExtras (a reused character the bench does not own is not
+// provisioned at all). What stays here: a fresh login the bench itself made
+// is recorded with the roster's character GUID, and the readiness rule
+// matches the player's — a live bot at 1 health is alive, `.tb revive` cannot
+// raise a live character, and a cancelled context ends the alive wait instead
+// of busy-polling it.
 
 import (
 	"context"
@@ -19,31 +19,6 @@ import (
 
 	"github.com/pjerra/forever-agent/internal/forever/command/tbcmd"
 )
-
-// reusedHireProv is a provisioner over the fake with a slot account and a
-// session file, the two things that let recordSession write a proof. The
-// character is in the module's and the serve's party, and no slots entry and
-// no session record proves the bench started it.
-func reusedHireProv(t *testing.T) (*Provisioner, *setupFake, *fakeServe) {
-	t.Helper()
-	s, f := newSetupFake(t)
-	prov := levelProv(s)
-	prov.Server = "test2"
-	prov.Account = "slot-acct"
-	prov.SessionPath = filepath.Join(t.TempDir(), "bench-sessions.json")
-	prov.GrantPath = filepath.Join(t.TempDir(), "grants.json")
-	prov.Pool = map[string][]string{"priest": {"Bheal"}}
-	prov.Timeout = 2 * time.Second
-	prov.CombatWait = 20 * time.Millisecond
-	prov.CombatPoll = time.Millisecond
-	partyN(s, 6, "Atank", "Bheal")
-	s.scriptTB(".tb party", hireRoster("Atank", "Bheal")...)
-	s.scriptTB(".tb state", benchStateAnswer("Bheal", "dead", 0, 1500)...)
-	f.units = []map[string]any{{"guid": "0x0000000000000002", "name": "Bheal", "type": "player",
-		"level": 40, "health": 1500, "max_health": 1500, "power": 2000, "max_power": 2000,
-		"in_combat": false, "auras": []any{}, "casting": nil, "target": ""}}
-	return prov, s, f
-}
 
 // reuseHireLines wraps the fake's `.tb` answer to record every line the
 // provisioning sends.
@@ -64,103 +39,6 @@ func reuseHireLines(s *setupFake) func() []string {
 		mu.Lock()
 		defer mu.Unlock()
 		return append([]string(nil), sent...)
-	}
-}
-
-func sentPrefix(lines []string, prefix string) bool {
-	for _, line := range lines {
-		if strings.HasPrefix(line, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
-// TestReusedHireTheBenchDoesNotOwnIsNotRecorded: Provision's reuse path (the
-// previous repeat's hire is still in the party) must not write a session
-// record for a character neither the slots file nor this process's own record
-// proves. Such a record would make benchOwned and the teardown's ownsSession
-// pass on a session the bench did not start.
-func TestReusedHireTheBenchDoesNotOwnIsNotRecorded(t *testing.T) {
-	prov, s, _ := reusedHireProv(t)
-	sent := reuseHireLines(s)
-	trial := map[string]any{"bot": map[string]any{"class": "priest", "level": float64(40)}}
-	if _, _, err := prov.Provision(context.Background(), trial,
-		map[string]any{"player": gTester}, "Bheal"); err != nil {
-		t.Fatal(err)
-	}
-	if rec, ok, err := prov.sessions().forSession(prov.Server, prov.Account, "Bheal"); err != nil || ok {
-		t.Fatalf("a reused hire the bench does not own must not be recorded as a bench session: ok=%v rec=%+v err=%v",
-			ok, rec, err)
-	}
-	if sentPrefix(sent(), ".tb revive") {
-		t.Fatalf("a reused hire the bench does not own must not be revived: %v", sent())
-	}
-}
-
-// TestReusedHireTheBenchDoesNotOwnIsNotRevived: the main hire's ensureAlive
-// sends `.tb revive` and `.tb hurt`; a party-reused hire the bench cannot
-// prove it logged in must get neither.
-func TestReusedHireTheBenchDoesNotOwnIsNotRevived(t *testing.T) {
-	prov, s, _ := reusedHireProv(t)
-	sent := reuseHireLines(s)
-	trial := map[string]any{"bot": map[string]any{"class": "priest", "level": float64(40)}}
-	if _, _, err := prov.Provision(context.Background(), trial,
-		map[string]any{"player": gTester}, "Bheal"); err != nil {
-		t.Fatal(err)
-	}
-	lines := sent()
-	if sentPrefix(lines, ".tb revive") {
-		t.Fatalf("a reused hire the bench does not own must not be revived: %v", lines)
-	}
-	if sentPrefix(lines, ".tb hurt") {
-		t.Fatalf("a reused hire the bench does not own must not be healed: %v", lines)
-	}
-}
-
-// TestReusedExtraTheBenchDoesNotOwnIsNotRecorded: ProvisionExtras writes the
-// session record unconditionally too; a reused extra with no proof must not
-// become a bench session.
-func TestReusedExtraTheBenchDoesNotOwnIsNotRecorded(t *testing.T) {
-	s, f := newSetupFake(t)
-	tok := "#T"
-	f.units = []map[string]any{{"guid": "0x0000000000000002", "name": "Dru", "type": "player",
-		"level": 40, "health": 1500, "max_health": 1500, "power": 2000, "max_power": 2000,
-		"in_combat": false, "auras": []any{}, "casting": nil, "target": ""}}
-	s.scriptTB(".tb engine", "TortoiseBots: engine on.")
-	s.scriptTB(".tb state", benchStateAnswer("Dru", "dead", 0, 1500)...)
-	s.scriptTB(".tb role", "role-begin "+tok,
-		"role bot=Dru role=healer seq=7 status=queued "+tok,
-		"role-end role=healer target=Dru count=1 records=1 queued=1 "+tok)
-	s.scriptTB(".tb party", hireRoster("Atank", "Dru")...)
-	partyN(s, 4, "Atank", "Dru")
-	sent := reuseHireLines(s)
-	prov := &Provisioner{Client: s.runner.client, TB: tbcmd.NewClient(s.runner),
-		Guard:  NewGuard(s.runner.client, GuardOptions{PlayerGUID: gTester}),
-		Ledger: NewLedger(""), Player: "Atank", Pool: map[string][]string{"priest": {"Dru"}},
-		Server: "test2", Account: "slot-acct",
-		SessionPath: filepath.Join(t.TempDir(), "bench-sessions.json"),
-		GrantPath:   filepath.Join(t.TempDir(), "grants.json")}
-	trial := map[string]any{"extra_bots": []any{map[string]any{
-		"class": "priest", "role": "healer", "level": float64(40)}}}
-	_, rows, err := prov.ProvisionExtras(context.Background(), trial,
-		map[string]any{"player": gTester}, []string{"Dru"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	present := map[string]map[string]any{}
-	for _, r := range rows {
-		present[strOf(r["id"])] = r
-	}
-	if row := present["extra_bots_present"]; row == nil || !rowOK(row) {
-		t.Fatalf("the reused extra must stay present: %v", rows)
-	}
-	if rec, ok, serr := prov.sessions().forSession(prov.Server, prov.Account, "Dru"); serr != nil || ok {
-		t.Fatalf("a reused extra the bench does not own must not be recorded: ok=%v rec=%+v err=%v",
-			ok, rec, serr)
-	}
-	if sentPrefix(sent(), ".tb revive") {
-		t.Fatalf("a reused extra the bench does not own must not be revived: %v", sent())
 	}
 }
 
