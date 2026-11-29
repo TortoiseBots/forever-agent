@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -65,6 +66,38 @@ func LoadSlotsFile(path string) (*SlotsFile, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	_ = dec.Decode(&doc)
 	return &SlotsFile{Servers: cfg.Servers, Forever: doc.Forever}, nil
+}
+
+// BenchCharacters returns the lower-case names of the characters this
+// server's slots file names: each slot's character and its other characters,
+// plus the `forever` block's player. They are the bench-owned accounts of a
+// test server, so their carried items are bench property (see baseline.go).
+// A server the file does not name has no bench characters.
+func (sf *SlotsFile) BenchCharacters(server string) map[string]bool {
+	out := map[string]bool{}
+	if sf == nil {
+		return out
+	}
+	add := func(name string) {
+		if v := strings.ToLower(strings.TrimSpace(name)); v != "" {
+			out[v] = true
+		}
+	}
+	for _, srv := range sf.Servers {
+		if !strings.EqualFold(srv.Name, server) {
+			continue
+		}
+		for _, slot := range srv.Slots {
+			add(slot.Character)
+			for _, other := range slot.OtherCharacters {
+				add(other)
+			}
+		}
+	}
+	if ext, ok := sf.Forever[server]; ok {
+		add(ext.Player)
+	}
+	return out
 }
 
 // Hold is one leased slot: the acquired record, its store (for renew and

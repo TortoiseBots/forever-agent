@@ -156,6 +156,45 @@ func TestGuardRefusesRaw(t *testing.T) {
 	}
 }
 
+// TestAddItemSelectsSelfAfterAHireLine pins the round-8 review: the core's
+// `.additem` gives to getSelectedPlayerOrSelf(), so a hire left selected by
+// an earlier line would take the player kit's piece. The player give must
+// select the bench's own character before the line goes out.
+func TestAddItemSelectsSelfAfterAHireLine(t *testing.T) {
+	s, f := newSetupFake(t)
+	const self, hire = "0x0000000000000001", "0x0000000000000002"
+	g := NewGuard(s.runner.client, GuardOptions{PlayerGUID: self, HireGUID: hire})
+	ctx := context.Background()
+	if err := g.Send(ctx, "modify_hp", TargetHire, hire, "100", "100"); err != nil {
+		t.Fatalf("the hire-targeted line must go: %v", err)
+	}
+	f.mu.Lock()
+	selected := f.target
+	f.mu.Unlock()
+	if selected != hire {
+		t.Fatalf("the hire-targeted line must leave the hire selected, target %q", selected)
+	}
+	var atGive string
+	f.hook = func(method string, params map[string]any) {
+		if method != "gm" {
+			return
+		}
+		text, _ := params["text"].(string)
+		if !strings.HasPrefix(text, ".additem ") {
+			return
+		}
+		f.mu.Lock()
+		atGive = f.target
+		f.mu.Unlock()
+	}
+	if err := g.Send(ctx, "additem", TargetSelf, self, "7921", "1"); err != nil {
+		t.Fatalf("the player kit give must go: %v", err)
+	}
+	if normGUIDOf(atGive) != normGUIDOf(self) {
+		t.Fatalf("the give must select the bench's own character first, selected %q", atGive)
+	}
+}
+
 // TestGuardOneCallSite pins the brief's invariant: exactly one `gm` call
 // site in the package (the guard's Send).
 func TestGuardOneCallSite(t *testing.T) {

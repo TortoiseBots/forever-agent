@@ -286,11 +286,14 @@ func render(kind string, args []string) (string, error) {
 
 // selectionKinds are the raw lines the core reads off the selected unit, so
 // the guard selects the target first (the old daemon's rule: the core
-// applies a selection and a GM line on different threads).
+// applies a selection and a GM line on different threads). `.additem` is one
+// of them: the core gives the item to getSelectedPlayerOrSelf()
+// (cs_misc.cpp HandleAddItemCommand), so a hire left selected by an earlier
+// line would take the player kit's piece.
 var selectionKinds = map[string]bool{
 	"damage": true, "modify_hp": true, "modify_mana": true, "modify_rage": true,
 	"modify_energy": true, "aura": true, "unaura": true, "die": true,
-	"levelup": true, "learn": true, "cooldown": true,
+	"levelup": true, "learn": true, "cooldown": true, "additem": true,
 }
 
 // unitLineKinds are the raw lines the serve's GM-unit boundary classifies:

@@ -75,8 +75,17 @@ type Provisioner struct {
 	SessionPath string
 	// Trial names the trial whose gives this provisioner records, so a
 	// pending grant record can say which trial sent the give that never
-	// answered. It is evidence only, never part of a match.
-	Trial string
+	// answered. It is evidence only, never part of a match. Repeat is the
+	// repeat index of that trial, carried the same way.
+	Trial  string
+	Repeat int
+
+	// Baseline and OnBench are the run baseline of the slots file's
+	// characters (baseline.go): a give on such a character resets to the run
+	// baseline at the teardown, and only then is a nonzero or changed count
+	// safe.
+	Baseline *RunBaseline
+	OnBench  func(string) bool
 
 	// CharGUIDs maps a hire's lower-case name to the character GUID the
 	// setup read, so a grant records the character beyond its name.
@@ -1017,8 +1026,7 @@ func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name stri
 		if id == 0 {
 			return rowOf("bot_items", false, nil, "no item id for "+item.Name), nil
 		}
-		lines, err := p.giveItem(ctx, name, id, uint32(item.Count))
-		p.Ledger.Add(map[string]any{"kind": "additem", "bot": name, "item": item.Name, "item_id": id, "count": item.Count, "reply": firstLines(lines)})
+		lines, err := p.giveItem(ctx, name, item.Name, id, uint32(item.Count))
 		if err != nil {
 			return p.giveFailedRow(ctx, name, item.Name, nil, err, lines), grantFailure(err)
 		}
@@ -1069,8 +1077,7 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 		p.Ledger.Add(map[string]any{"kind": "kit_proficiency", "bot": name, "spells": spells, "reply": learnSummary(rep, err)})
 	}
 	for _, item := range kit {
-		lines, err := p.giveItem(ctx, name, item.Entry, 1)
-		p.Ledger.Add(map[string]any{"kind": "additem", "bot": name, "item": item.Name, "item_id": item.Entry, "count": 1, "reply": firstLines(lines)})
+		lines, err := p.giveItem(ctx, name, item.Name, item.Entry, 1)
 		if err != nil {
 			return p.giveFailedRow(ctx, name, item.Name, ids, err, lines), grantFailure(err)
 		}
@@ -1097,6 +1104,12 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 	}
 	equipped := 0
 	for _, item := range kit {
+		// A give whose slot was free is already equipped by the core's
+		// `.tb additem` (StoreNewItemInBestSlots equips when it can). The
+		// module's `.tb equip ... replace` does not detect the same item on
+		// the body: it stores and swaps in a second copy, so one kit piece
+		// can read 2. A bench character's teardown resets the item id by
+		// count for that reason (items.go).
 		tctx, cancel := p.ctxOf(ctx)
 		eq, err := p.TB.Equip(tctx, name, item.Entry, true)
 		cancel()

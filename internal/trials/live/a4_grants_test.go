@@ -69,7 +69,7 @@ func bagGUIDs(b *bagModel, item uint32) []string {
 func TestGiveRecordsTheServerNamedGuidAndTheCharacter(t *testing.T) {
 	prov, _, bags := bagProv(t)
 	prov.setCharGUID("Bheal", "0x0000000000000002")
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err != nil {
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 20); err != nil {
 		t.Fatal(err)
 	}
 	guids := bagGUIDs(bags, 1708)
@@ -105,7 +105,7 @@ func TestGiveRecordsTheServerNamedGuidAndTheCharacter(t *testing.T) {
 // the clear takes them back by id while the count proves they are the bench's.
 func TestGiveNeedsNoInstanceListTheModuleDoesNotName(t *testing.T) {
 	prov, _, bags := bagProv(t)
-	lines, err := prov.giveItem(context.Background(), "Bheal", 7720, 1)
+	lines, err := prov.giveItem(context.Background(), "Bheal", "Whitemane's Chapeau", 7720, 1)
 	if err != nil {
 		t.Fatalf("a module that names the carried count must still take a give: %v (%v)", err, lines)
 	}
@@ -137,7 +137,7 @@ func TestGiveNeedsNoInstanceListTheModuleDoesNotName(t *testing.T) {
 func TestGiveToAHireThatAlreadyCarriesTheItemGivesNothing(t *testing.T) {
 	prov, _, bags := bagProv(t)
 	bags.set(1708, 5)
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err == nil || !strings.Contains(err.Error(), "already carries 5") {
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 20); err == nil || !strings.Contains(err.Error(), "already carries 5") {
 		t.Fatalf("a give over the hire's own stack must be refused: %v", err)
 	}
 	if got := bags.seen(".tb additem"); len(got) != 0 {
@@ -157,7 +157,7 @@ func TestGiveToAHireThatAlreadyCarriesTheItemGivesNothing(t *testing.T) {
 // removal); the recorded instance ids are what the clear unequips by.
 func TestClearRemovesTheIdTheZeroBaselineProves(t *testing.T) {
 	prov, _, bags := bagProv(t)
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err != nil {
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 20); err != nil {
 		t.Fatal(err)
 	}
 	granted := readGrants(t, prov.GrantPath)
@@ -186,7 +186,7 @@ func TestClearRemovesTheIdTheZeroBaselineProves(t *testing.T) {
 // and deleted 18, the looted unit included).
 func TestClearLeavesAStackThatWasUsedAndLooted(t *testing.T) {
 	prov, _, bags := bagProv(t)
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err != nil {
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 20); err != nil {
 		t.Fatal(err)
 	}
 	bags.consume(1708, 3)
@@ -214,7 +214,7 @@ func TestClearLeavesAStackThatWasUsedAndLooted(t *testing.T) {
 // so the count (2) is neither the give's nor zero and nothing is removed.
 func TestClearLeavesALootAfterAStaleGrantFellToZero(t *testing.T) {
 	prov, _, bags := bagProv(t)
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err != nil {
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 20); err != nil {
 		t.Fatal(err)
 	}
 	bags.consume(1708, 20)
@@ -238,7 +238,7 @@ func TestClearLeavesALootAfterAStaleGrantFellToZero(t *testing.T) {
 // its record is retired without a removal (nothing is carried).
 func TestClearRetiresAGrantWhoseCountFellToZero(t *testing.T) {
 	prov, _, bags := bagProv(t)
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err != nil {
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 20); err != nil {
 		t.Fatal(err)
 	}
 	bags.consume(1708, 20)
@@ -274,7 +274,7 @@ func TestGiveReadsTheModulesOwnAddItemAnswer(t *testing.T) {
 		}
 		return out
 	}
-	lines, err := prov.giveItem(context.Background(), "Bheal", 7921, 1)
+	lines, err := prov.giveItem(context.Background(), "Bheal", "Heavy Mithril Pants", 7921, 1)
 	if err != nil {
 		t.Fatalf("the module's own answer must resolve the give: %v (%v)", err, lines)
 	}
@@ -314,7 +314,7 @@ func TestClearRetiresAPendingGrantWithNothingCarried(t *testing.T) {
 	if got := bags.seen(".tb removeitem"); len(got) != 0 {
 		t.Fatalf("nothing is carried, so nothing may be removed: %v", got)
 	}
-	if _, err := prov.giveItem(context.Background(), "Bheal", 7921, 1); err != nil {
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Heavy Mithril Pants", 7921, 1); err != nil {
 		t.Fatalf("the retired record must not block the next give: %v", err)
 	}
 }
@@ -362,7 +362,7 @@ func TestClearResolvesAPendingFromTheGivesOwnAnswerInTheLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 	prov.Ledger.Add(map[string]any{"kind": "additem", "bot": "Bheal", "item": "Heavy Mithril Pants",
-		"item_id": 7921, "count": 1,
+		"item_id": 7921, "count": 1, "grant": grantStamp(pg.Grant), "trial": "t", "repeat": 0,
 		"reply": "TortoiseBots: Bheal now has 1 of item 7921. created=3519 / TortoiseBots: Bheal now has 1 of item 7921. created=3519"})
 	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
 	if !ok || !strings.Contains(ev, "recorded 1 unresolved pending grant") || !strings.Contains(ev, "cleared") {
@@ -379,10 +379,113 @@ func TestClearResolvesAPendingFromTheGivesOwnAnswerInTheLedger(t *testing.T) {
 	}
 }
 
+// Two trials on one hire give the same consumable in the same shape: the
+// ledger keeps one additem row per give and no row's character, item and units
+// can tell the trials apart. The second give's pending record must be answered
+// only by the row carrying its own grant id, never by the first trial's row
+// and its dead instance.
+func TestLedgerFallbackRefusesAnotherTrialsSameShapeRow(t *testing.T) {
+	prov, s, bags := bagProv(t)
+	ctx := context.Background()
+	if _, err := prov.giveItem(ctx, "Bheal", "Sweet Nectar", 1708, 20); err != nil {
+		t.Fatal(err)
+	}
+	t1 := bagGUIDs(bags, 1708)
+	if ev, ok := prov.ClearGiven(ctx, "Bheal"); !ok {
+		t.Fatalf("the first trial's give must clear: %q", ev)
+	}
+	// The second trial's give is answered with its own instance, but the
+	// carried count cannot be read back after that answer: its pending
+	// record stays.
+	inner := s.tbFn
+	giveSent := false
+	countFailed := false
+	s.tbFn = func(line string) []string {
+		switch {
+		case strings.HasPrefix(line, ".tb additem"):
+			giveSent = true
+		case giveSent && !countFailed && strings.HasPrefix(line, ".tb itemscan"):
+			countFailed = true
+			return []string{"itemscan-begin #T",
+				"itemscan bot=Bheal item=1708 exists=yes name=Item%201708 class=0:5 req=0 quality=1 ilvl=5 canequip=no why= #T",
+				"itemscan-end bot=Bheal count=1 records=1 exist=1 canequip=0 #T"}
+		}
+		return inner(line)
+	}
+	if _, err := prov.giveItem(ctx, "Bheal", "Sweet Nectar", 1708, 20); err == nil {
+		t.Fatal("a give whose count cannot be read back must be reported")
+	}
+	t2 := bagGUIDs(bags, 1708)
+	if len(t1) != 1 || len(t2) != 1 || canonGUID(t1[0]) == canonGUID(t2[0]) {
+		t.Fatalf("the fixture must hold two distinct gives, first %v second %v", t1, t2)
+	}
+	pending, _ := prov.grants().pendingFor("test2", "Bheal")
+	if len(pending) != 1 {
+		t.Fatalf("the second give's pending record must stay: %+v", pending)
+	}
+	gs, ok := prov.pendingFromLedger(pending[0])
+	if !ok || len(gs) != 1 {
+		t.Fatalf("the pending record must be answered by its own row, got ok=%v %+v", ok, gs)
+	}
+	if canonGUID(gs[0].GUID) != canonGUID(t2[0]) {
+		t.Fatalf("the pending record was answered with instance %s, not this give's %s", gs[0].GUID, t2[0])
+	}
+	ev, ok := prov.ClearGiven(ctx, "Bheal")
+	if !ok || !strings.Contains(ev, "recorded 1 unresolved pending grant") || !strings.Contains(ev, "cleared") {
+		t.Fatalf("the second give's own row must let the clear take its units back: ok=%v %q", ok, ev)
+	}
+	if got := bags.count(1708); got != 0 {
+		t.Fatalf("the second give's units must be gone, bags=%d", got)
+	}
+}
+
+// The second trial's give answer is lost: its row carries no created= list.
+// Another trial's row for the same item and shape is in the same ledger, and
+// it must not answer the pending record: the clear may not remove units on the
+// strength of a give answer that was not this give's.
+func TestLedgerFallbackIgnoresAnEarlierTrialsRowOnALostAnswer(t *testing.T) {
+	prov, s, bags := bagProv(t)
+	ctx := context.Background()
+	if _, err := prov.giveItem(ctx, "Bheal", "Sweet Nectar", 1708, 20); err != nil {
+		t.Fatal(err)
+	}
+	t1 := bagGUIDs(bags, 1708)
+	if ev, ok := prov.ClearGiven(ctx, "Bheal"); !ok {
+		t.Fatalf("the first trial's give must clear: %q", ev)
+	}
+	inner := s.runner.bot
+	s.runner.bot = func(ctx context.Context, line string, waitMS, maxLines int) (BotResult, error) {
+		res, err := inner(ctx, line, waitMS, maxLines)
+		if strings.HasPrefix(line, ".tb additem") {
+			// The server applied the give; the answer is lost.
+			return BotResult{}, fmt.Errorf("timed out: the answer was lost")
+		}
+		return res, err
+	}
+	if _, err := prov.giveItem(ctx, "Bheal", "Sweet Nectar", 1708, 20); err == nil {
+		t.Fatal("a give whose answer is lost must fail")
+	}
+	s.runner.bot = inner
+	if got := bags.count(1708); got != 20 {
+		t.Fatalf("the fixture must model a give the server applied, bags=%d", got)
+	}
+	removals := len(bags.seen(".tb removeitem"))
+	ev, ok := prov.ClearGiven(ctx, "Bheal")
+	if ok || !strings.Contains(ev, "unresolved pending grant blocks the clear") {
+		t.Fatalf("a lost answer with only another trial's row must block, not clear: ok=%v %q", ok, ev)
+	}
+	if got := len(bags.seen(".tb removeitem")); got != removals {
+		t.Fatalf("no removal may rest on another trial's give answer: %v", bags.seen(".tb removeitem"))
+	}
+	if len(t1) != 1 || canonGUID(t1[0]) == "" {
+		t.Fatalf("the first trial's instance must be known: %v", t1)
+	}
+}
+
 // Rule 2: a grant is scoped to the character and the server it was made on.
 func TestClearTouchesNoOtherCharacterOrServer(t *testing.T) {
 	prov, s, bags := bagProv(t)
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err != nil {
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 20); err != nil {
 		t.Fatal(err)
 	}
 	if ev, ok := prov.ClearGiven(context.Background(), "Betty"); !ok || !strings.Contains(ev, "no items to clear") {
@@ -446,7 +549,7 @@ func TestCorruptGrantFileFailsClosed(t *testing.T) {
 // the clear does not retry it or take another copy in its place.
 func TestFailedDeletionIsReportedLeftAndNotRetried(t *testing.T) {
 	prov, _, bags := bagProv(t)
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err != nil {
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 20); err != nil {
 		t.Fatal(err)
 	}
 	bags.refuseRemoval = true
@@ -469,7 +572,7 @@ func TestFailedDeletionIsReportedLeftAndNotRetried(t *testing.T) {
 // instance list still holds the copy; the clear reports that and leaves it.
 func TestDeletionTheReadBackDoesNotProveIsReportedAndLeft(t *testing.T) {
 	prov, _, bags := bagProv(t)
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err != nil {
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 20); err != nil {
 		t.Fatal(err)
 	}
 	bags.ignoreRemoval = true
@@ -490,7 +593,7 @@ func TestDeletionTheReadBackDoesNotProveIsReportedAndLeft(t *testing.T) {
 // reads the carried count before deciding again.
 func TestUnreadableReadBackAfterDeletionIsReported(t *testing.T) {
 	prov, s, bags := bagProv(t)
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err != nil {
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 20); err != nil {
 		t.Fatal(err)
 	}
 	inner := s.tbFn
@@ -534,7 +637,7 @@ func TestWornGrantIsUnequippedAndRemovedWithTheItem(t *testing.T) {
 	prov, _, bags := bagProv(t)
 	bags.setWorn(14, 5555) // the hire's own cloak, no grant names it
 	bags.itemSlot[7720] = 0
-	if _, err := prov.giveItem(context.Background(), "Bheal", 7720, 1); err != nil {
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Whitemane's Chapeau", 7720, 1); err != nil {
 		t.Fatal(err)
 	}
 	if eq, err := prov.TB.Equip(context.Background(), "Bheal", 7720, true); err != nil || eq.Result != "equipped" {
@@ -589,7 +692,7 @@ func TestSetupClearsWornLeftoversBeforeItGivesNewGear(t *testing.T) {
 		bags.itemSlot[item.Entry] = i
 	}
 	first := kit[0].Entry
-	if _, err := prov.giveItem(context.Background(), "Bheal", first, 1); err != nil {
+	if _, err := prov.giveItem(context.Background(), "Bheal", "given item", first, 1); err != nil {
 		t.Fatal(err)
 	}
 	if eq, err := prov.TB.Equip(context.Background(), "Bheal", first, true); err != nil || eq.Result != "equipped" {
@@ -671,7 +774,7 @@ func TestKitLearnsItsArmorProficienciesBeforeItGives(t *testing.T) {
 func TestWornGrantWithoutInstanceUnequipIsLeftWorn(t *testing.T) {
 	prov, _, bags := bagProv(t)
 	bags.itemSlot[7720] = 0
-	if _, err := prov.giveItem(context.Background(), "Bheal", 7720, 1); err != nil {
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Whitemane's Chapeau", 7720, 1); err != nil {
 		t.Fatal(err)
 	}
 	if eq, err := prov.TB.Equip(context.Background(), "Bheal", 7720, true); err != nil || eq.Result != "equipped" {
@@ -704,7 +807,7 @@ func TestWornGrantWithoutInstanceUnequipIsLeftWorn(t *testing.T) {
 func TestReplacementInTheSlotIsNeverUnequipped(t *testing.T) {
 	prov, _, bags := bagProv(t)
 	bags.itemSlot[7720] = 0
-	if _, err := prov.giveItem(context.Background(), "Bheal", 7720, 1); err != nil {
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Whitemane's Chapeau", 7720, 1); err != nil {
 		t.Fatal(err)
 	}
 	if eq, err := prov.TB.Equip(context.Background(), "Bheal", 7720, true); err != nil || eq.Result != "equipped" {
@@ -755,7 +858,7 @@ func TestReplacementInTheSlotIsNeverUnequipped(t *testing.T) {
 func TestForeignSameEntryCopyDuringAGiveIsNeverDeleted(t *testing.T) {
 	prov, _, bags := bagProv(t)
 	bags.lootDuringAdd = true
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err == nil || !strings.Contains(err.Error(), "carried count reads") {
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 20); err == nil || !strings.Contains(err.Error(), "carried count reads") {
 		t.Fatalf("a give whose count the foreign copy changed must be reported: %v", err)
 	}
 	held := bagGUIDs(bags, 1708)
@@ -786,7 +889,7 @@ func TestRefusedGiveRecordsNothingEvenWhenACopyArrives(t *testing.T) {
 	prov, _, bags := bagProv(t)
 	bags.lootDuringAdd = true
 	bags.refuseAdd = true
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err == nil {
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 20); err == nil {
 		t.Fatal("a refused give must fail")
 	}
 	if got := readGrants(t, prov.GrantPath); len(got) != 0 {
@@ -810,7 +913,7 @@ func TestRefusedGiveRecordsNothingEvenWhenACopyArrives(t *testing.T) {
 func TestGiveWithoutACreatedRecordStopsTheTrial(t *testing.T) {
 	prov, _, bags := bagProv(t)
 	bags.noCreated = true
-	_, err := prov.giveItem(context.Background(), "Bheal", 1708, 20)
+	_, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 20)
 	if _, ok := asUnrecordedGrant(err); !ok {
 		t.Fatalf("a give with no created= record is an unrecorded grant, got %v", err)
 	}
@@ -837,7 +940,7 @@ func TestGiveWithoutACreatedRecordStopsTheTrial(t *testing.T) {
 // A killed run's grants (a file) are cleared by the next run.
 func TestNextRunClearsAKilledRunsGrants(t *testing.T) {
 	first, s, bags := bagProv(t)
-	if _, err := first.giveItem(context.Background(), "Bheal", 1708, 20); err != nil {
+	if _, err := first.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 20); err != nil {
 		t.Fatal(err)
 	}
 	next := levelProv(s)
@@ -978,7 +1081,7 @@ func TestGiveStopsBeforeTheServerWhenTheJournalCannotBeWritten(t *testing.T) {
 		}
 		return nil
 	}
-	_, err := prov.giveItem(context.Background(), "Bheal", 1708, 1)
+	_, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 1)
 	if err == nil || !strings.Contains(err.Error(), "grant journal cannot be written") {
 		t.Fatalf("a give with no writable journal must stop before the server: %v", err)
 	}
@@ -988,5 +1091,144 @@ func TestGiveStopsBeforeTheServerWhenTheJournalCannotBeWritten(t *testing.T) {
 		if strings.HasPrefix(line, ".tb additem") {
 			t.Fatalf("the server must not be asked for an item whose GUIDs cannot be recorded: %v", sent)
 		}
+	}
+}
+
+// benchGrants marks a provisioner's character as a bench character (a slots
+// file character) with a fresh run baseline.
+func benchGrants(prov *Provisioner, character string) {
+	prov.Baseline = NewRunBaseline()
+	prov.OnBench = func(name string) bool { return strings.EqualFold(name, character) }
+}
+
+// A bench character's used consumables return to the run baseline: 20 given on
+// 0, 11 used, 9 removed. The exact-count rule refused this stack and blocked
+// every later setup.
+func TestClearResetsAUsedConsumableToTheRunBaseline(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	benchGrants(prov, "Bheal")
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 20); err != nil {
+		t.Fatal(err)
+	}
+	bags.consume(1708, 11)
+	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+	if !ok {
+		t.Fatalf("a used consumable must reset to the run baseline: %q", ev)
+	}
+	if got := bags.count(1708); got != 0 {
+		t.Fatalf("the 9 units left above the baseline must be gone, bags=%d", got)
+	}
+	if !strings.Contains(ev, "removed 9 unit(s) above it") {
+		t.Fatalf("the evidence must name the 9 units above the baseline: %q", ev)
+	}
+}
+
+// A bench character that already carries the item keeps its run baseline: the
+// give goes on top of the count read before the run's first give, and the clear
+// removes only what is above it. The zero-baseline refusal was the live
+// "leftover trial items not cleared" block.
+func TestClearKeepsANonzeroRunBaseline(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	benchGrants(prov, "Bheal")
+	bags.set(1708, 5)
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 20); err != nil {
+		t.Fatalf("a give over the run baseline must go: %v", err)
+	}
+	if got := bags.count(1708); got != 25 {
+		t.Fatalf("the give must land on top of the baseline, bags=%d", got)
+	}
+	bags.consume(1708, 11)
+	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+	if !ok {
+		t.Fatalf("the clear must reset to the baseline: %q", ev)
+	}
+	if got := bags.count(1708); got != 5 {
+		t.Fatalf("the baseline must stay, bags=%d want 5", got)
+	}
+}
+
+// A kit piece the give created can read 2 after the equip: `.tb additem`
+// equips one copy, and the following `.tb equip ... replace` stores and swaps
+// in a second one. The bench-character clear resets the item id to the run
+// baseline (0), so both copies go.
+func TestClearResetsADoubleKitPieceToTheRunBaseline(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	benchGrants(prov, "Bheal")
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Adventurer's Pith Helmet", 9420, 1); err != nil {
+		t.Fatal(err)
+	}
+	bags.loot(9420, 1) // the `.tb equip replace` copy
+	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+	if !ok {
+		t.Fatalf("a kit piece read as 2 must reset to the run baseline: %q", ev)
+	}
+	if got := bags.count(9420); got != 0 {
+		t.Fatalf("both copies must be gone, bags=%d", got)
+	}
+}
+
+// The bench reset touches only the item ids the run gave: another item the
+// character carries is left alone.
+func TestClearResetsOnlyTheItemIDsThisRunGave(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	benchGrants(prov, "Bheal")
+	bags.set(9420, 1) // carried before, never given
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 20); err != nil {
+		t.Fatal(err)
+	}
+	bags.consume(1708, 11)
+	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+	if !ok {
+		t.Fatalf("the given item id must reset: %q", ev)
+	}
+	if got := bags.count(9420); got != 1 {
+		t.Fatalf("an item id the run did not give must be untouched, bags=%d", got)
+	}
+	if got := bags.count(1708); got != 0 {
+		t.Fatalf("the given item id must reset, bags=%d", got)
+	}
+	for _, line := range bags.seen(".tb removeitem") {
+		if strings.Contains(line, " 9420") {
+			t.Fatalf("no removal may name an item id the run did not give: %v", line)
+		}
+	}
+}
+
+// A character outside the slots file keeps the exact-count rule: a used stack
+// no longer proves every unit is the bench's, so it is left in place.
+func TestClearLeavesANonBenchCharacterToTheExactCountRule(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 20); err != nil {
+		t.Fatal(err)
+	}
+	bags.consume(1708, 11)
+	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+	if ok || !strings.Contains(ev, "the count no longer proves every unit is the bench's") {
+		t.Fatalf("a non-slot character must keep the exact-count rule: ok=%v %q", ok, ev)
+	}
+	if got := bags.count(1708); got != 9 {
+		t.Fatalf("the stack must be left in place, bags=%d", got)
+	}
+	if got := bags.seen(".tb removeitem"); len(got) != 0 {
+		t.Fatalf("no removal may go out for a non-slot character: %v", got)
+	}
+}
+
+// A kit piece whose recorded instance the module no longer holds (a replace
+// destroyed it) must not block the run-baseline reset: there is nothing to
+// unequip, and the count still goes back to the baseline.
+func TestClearResetsAnItemWhoseRecordedInstanceIsGone(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	benchGrants(prov, "Bheal")
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Adventurer's Pith Helmet", 9420, 1); err != nil {
+		t.Fatal(err)
+	}
+	bags.set(9420, 2) // the given instance is gone; two other copies are carried
+	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+	if !ok {
+		t.Fatalf("a gone recorded instance must not block the reset: %q", ev)
+	}
+	if got := bags.count(9420); got != 0 {
+		t.Fatalf("the item id must reset, bags=%d", got)
 	}
 }

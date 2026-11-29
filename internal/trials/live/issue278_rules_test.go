@@ -234,7 +234,7 @@ func TestClearDeletesOnlyTheUnitsTheGivePutThere(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			prov, _, bags := bagProv(t)
-			if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 5); err != nil {
+			if _, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 5); err != nil {
 				t.Fatal(err)
 			}
 			granted := readGrants(t, prov.GrantPath)
@@ -351,7 +351,7 @@ func TestGrantWhoseJournalWriteFailsStaysClearable(t *testing.T) {
 		}
 		return inner(line)
 	}
-	_, err := prov.giveItem(context.Background(), "Bheal", 1708, 5)
+	_, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 5)
 	if err == nil {
 		t.Fatalf("a give whose record cannot be written is an unrecorded grant")
 	}
@@ -406,7 +406,7 @@ func testMergedLootStackLeftAlone(t *testing.T) {
 	bags.mu.Lock()
 	bags.mergeAfterAdd = 5
 	bags.mu.Unlock()
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 5); err == nil || !strings.Contains(err.Error(), "carried count reads") {
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 5); err == nil || !strings.Contains(err.Error(), "carried count reads") {
 		t.Fatalf("a post-give count the bench did not leave must be reported: %v", err)
 	}
 	if got := bags.count(1708); got != 10 {
@@ -439,7 +439,7 @@ func testCrashAfterAddItemBlocksTheNextGrant(t *testing.T) {
 		}
 		return res, err
 	}
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 5); err == nil {
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 5); err == nil {
 		t.Fatal("a give whose answer is lost must fail")
 	}
 	if got := bags.count(1708); got != 5 {
@@ -463,7 +463,7 @@ func testCrashAfterAddItemBlocksTheNextGrant(t *testing.T) {
 		t.Fatalf("the pending record must name the item and the units about to be granted: %s", raw)
 	}
 	sends := len(bags.seen(".tb additem"))
-	_, err := prov.giveItem(context.Background(), "Bheal", 1708, 5)
+	_, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 5)
 	if err == nil {
 		t.Fatal("a give into bags with an unresolved pending grant must be refused")
 	}

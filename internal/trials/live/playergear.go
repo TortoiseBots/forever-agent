@@ -538,11 +538,16 @@ func (io *playerGearIO) give(ctx context.Context, guard *Guard, self string, ent
 }
 
 // removeUnits removes exactly the units a give sent, and only while the bags
-// hold exactly them. A count of 0 means the copy is gone (nothing to do); any
-// other count may hide units the bench did not create, so nothing is removed.
-func (io *playerGearIO) removeUnits(ctx context.Context, entry int64, units int) (int, error) {
+// hold exactly them AND the instance the give created. A count of 0 means the
+// copy is gone (nothing to do); any other count may hide units the bench did
+// not create, and a stack that no longer holds the give's own GUID may be a
+// different copy of the same item, so nothing is removed in either case.
+func (io *playerGearIO) removeUnits(ctx context.Context, entry int64, units int, guid string) (int, error) {
 	if units <= 0 {
 		return 0, fmt.Errorf("item %d: the give recorded no units", entry)
+	}
+	if strings.TrimSpace(guid) == "" {
+		return 0, fmt.Errorf("item %d: the record names no given instance, so no copy can be proved the give's", entry)
 	}
 	items, err := io.items(ctx)
 	if err != nil {
@@ -554,6 +559,9 @@ func (io *playerGearIO) removeUnits(ctx context.Context, entry int64, units int)
 	}
 	if have != units {
 		return 0, fmt.Errorf("the bags hold %d unit(s) of item %d where the give put %d; left in place", have, entry, units)
+	}
+	if !hasBagGUID(items, guid) {
+		return 0, fmt.Errorf("the bags hold %d unit(s) of item %d but not the instance %s the give created; left in place", have, entry, canonGUID(guid))
 	}
 	tctx, cancel := io.ctxOf(ctx)
 	res, _, rerr := io.TB.RemoveItemByID(tctx, io.Player, uint32(entry), uint32(units))
@@ -572,6 +580,9 @@ func (io *playerGearIO) removeUnits(ctx context.Context, entry int64, units int)
 	}
 	if left := bagUnits(items2, entry); left != 0 {
 		return res.Removed, fmt.Errorf("the removal of item %d is UNVERIFIED: the bags still hold %d unit(s)", entry, left)
+	}
+	if hasBagGUID(items2, guid) {
+		return res.Removed, fmt.Errorf("the removal of item %d is UNVERIFIED: the given instance %s is still in the bags", entry, canonGUID(guid))
 	}
 	return res.Removed, nil
 }
@@ -626,7 +637,7 @@ func (io *playerGearIO) undoMove(ctx context.Context, st *playerGearState, mv pl
 					mv.Entry, mv.GUID, slot)
 			}
 		}
-		if _, err := io.removeUnits(ctx, mv.Entry, mv.Units); err != nil {
+		if _, err := io.removeUnits(ctx, mv.Entry, mv.Units, mv.GUID); err != nil {
 			return fmt.Errorf("remove the given item %d: %w", mv.Entry, err)
 		}
 		return nil

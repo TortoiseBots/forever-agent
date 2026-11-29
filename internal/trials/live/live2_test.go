@@ -335,3 +335,27 @@ func TestVariantMergeReal(t *testing.T) {
 		t.Fatal("unknown variant accepted")
 	}
 }
+
+// The bench characters are the slots file's characters for this server: the
+// slot's character, its other characters and the `forever` block's player.
+// Another server's characters are not this run's bench.
+func TestBenchCharactersNamesTheSlotsCharacters(t *testing.T) {
+	sf := &SlotsFile{
+		Servers: []slots.Server{
+			{Name: "test2", Slots: []slots.Slot{
+				{ID: "1", Character: "Atank", OtherCharacters: []string{"Bheal", "Bnwar"}},
+			}},
+			{Name: "other", Slots: []slots.Slot{{ID: "1", Character: "Ztank"}}},
+		},
+		Forever: map[string]ServerExt{"test2": {Player: "Atank"}},
+	}
+	got := sf.BenchCharacters("test2")
+	for _, want := range []string{"atank", "bheal", "bnwar"} {
+		if !got[want] {
+			t.Fatalf("a slots-file character must be on the bench: %q not in %v", want, got)
+		}
+	}
+	if got["ztank"] {
+		t.Fatalf("another server's character must not be on this server's bench: %v", got)
+	}
+}

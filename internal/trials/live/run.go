@@ -86,6 +86,12 @@ type Repeat struct {
 	SessionPath    string
 	PlayerGearPath string
 
+	// RunBaseline is this run's per-character, per-item baseline, and OnBench
+	// says whether a character is named in the slots file (baseline.go): the
+	// teardown resets what the run gave such a character to that baseline.
+	RunBaseline *RunBaseline
+	OnBench     func(string) bool
+
 	// Server is the test server's name (item grants are per server).
 	Server string
 
@@ -140,6 +146,13 @@ type Runner struct {
 	// interrupt): runRepeat checks it before every repeat and the guard
 	// checks it before every GM line.
 	Abort func() string
+
+	// Bench names the slot characters of this server (the slots file), whose
+	// carried items are bench property: the teardown resets every item id the
+	// run gave them to the run baseline (baseline.go). Baseline is that
+	// baseline, one per run; nil is created on first use.
+	Bench    map[string]bool
+	Baseline *RunBaseline
 
 	started    string
 	repLog     []map[string]any
@@ -445,7 +458,8 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 	}
 	rep := &Repeat{Index: index, Dir: repDir, Trial: trial, TrialID: id,
 		Client: r.Client, Marks: marks, Ledger: r.Ledger,
-		TrialHires: &r.trialHires, Account: r.Account}
+		TrialHires: &r.trialHires, Account: r.Account,
+		RunBaseline: r.baselineOf(), OnBench: r.onBench}
 	collect := NewCollector(r.Client, repDir, marks, &rep.Guids, r.Ledger)
 	guard := NewGuard(r.Client, GuardOptions{Ledger: r.Ledger, Marks: marks,
 		PlayerGUID: playerGUID, DryRun: r.dry(), Abort: r.Abort,
@@ -693,6 +707,24 @@ func (r *Runner) logf(format string, args ...any) {
 }
 
 func (r *Runner) dry() bool { return r.Setup != nil && isDrySetup(r.Setup) }
+
+// onBench reports whether name is a character the slots file names for this
+// server: the bench-owned accounts whose carried items the teardown resets.
+func (r *Runner) onBench(name string) bool {
+	if len(r.Bench) == 0 {
+		return false
+	}
+	return r.Bench[strings.ToLower(strings.TrimSpace(name))]
+}
+
+// baselineOf returns the run's baseline, creating it on first use. One
+// Runner is one run, and every repeat of it shares the baseline.
+func (r *Runner) baselineOf() *RunBaseline {
+	if r.Baseline == nil {
+		r.Baseline = NewRunBaseline()
+	}
+	return r.Baseline
+}
 
 // writeRUN rewrites RUN.json with every trial finished so far, so the run
 // record names the whole card even when the next trial has not run yet.

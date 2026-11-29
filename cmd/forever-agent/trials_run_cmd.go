@@ -174,8 +174,10 @@ func newTrialsRunner(ctx context.Context, out, server string, sf *live.SlotsFile
 	log := func(line string) { fmt.Fprintln(stderr, line) }
 	return &live.Runner{
 		Out: live.AbsPath(out), Server: server, Label: filepath.Base(live.AbsPath(out)),
-		Account: hold.Acq.Slot.Account,
-		Client:  live.NewClient(rpcClient), Ledger: live.NewLedger(filepath.Join(live.AbsPath(out), "ledger.jsonl")),
+		Account:  hold.Acq.Slot.Account,
+		Bench:    sf.BenchCharacters(server),
+		Baseline: live.NewRunBaseline(),
+		Client:   live.NewClient(rpcClient), Ledger: live.NewLedger(filepath.Join(live.AbsPath(out), "ledger.jsonl")),
 		Hold: hold, Setup: liveSetupFor(dry, server, sf.Forever[server]),
 		Situation: liveSituationFor(dry, server, sf.Forever[server], log),
 		Log:       log,
