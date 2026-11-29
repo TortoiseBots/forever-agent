@@ -227,6 +227,9 @@ type Unit struct {
 	PowerType  uint8   `json:"power_type,omitempty"`
 	Level      int32   `json:"level"`
 	Class      uint8   `json:"class,omitempty"`
+	DisplayID  int32   `json:"display_id,omitempty"`
+	Race       uint8   `json:"race,omitempty"`
+	Gender     uint8   `json:"gender,omitempty"`
 	Target     GUID    `json:"target,omitempty"`
 	InCombat   bool    `json:"in_combat"`
 	Dead       bool    `json:"dead"`

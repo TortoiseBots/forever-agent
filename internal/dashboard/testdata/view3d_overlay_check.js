@@ -26,12 +26,11 @@ const answer = {
   ],
 };
 
-const m = O.overlayModel(answer);
-assert.strictEqual(m.agent.name, "<img src=x onerror=alert(1)>");
-assert.strictEqual(m.agent.kind, "agent");
+const m = O.overlayModel(answer, "0x01");
+assert.strictEqual(m.selected.name, "<img src=x onerror=alert(1)>");
+assert.strictEqual(m.selected.kind, "agent");
 assert.strictEqual(m.target.name, "<b>Mob</b>");
-assert.strictEqual(m.cast.who, "<b>Mob</b>");
-assert.strictEqual(m.cast.text, "shadow bolt");
+assert.strictEqual(m.cast, undefined);
 assert.strictEqual(m.chat.length, 2);
 assert.strictEqual(m.events.length, O.SHOWN, "the overlay keeps the last lines only");
 assert.strictEqual(m.events[0].text, "looted");
@@ -39,11 +38,17 @@ assert.strictEqual(m.events[0].text, "looted");
 // A target the frames do not carry is still listed by its guid, never invented: no frame, no bars.
 const partial = O.overlayModel({ units: [{ id: "0x01", kind: "agent", name: "Tank", target: "0xZZ" }] });
 assert.strictEqual(partial.target.name, "0xZZ");
-assert.strictEqual(partial.cast, null);
+// A selected hostile that is not the agent is the frame: the overlay follows the click, not the agent.
+const other = O.overlayModel({ units: [
+  { id: "0x01", kind: "agent", name: "Tank", hp: 50, max_hp: 100 },
+  { id: "0x02", kind: "hostile", name: "Mob", hp: 20, max_hp: 80, power: 5, max_power: 10, target: "0x01" },
+] }, "0x02");
+assert.strictEqual(other.selected.name, "Mob");
+assert.strictEqual(other.target.name, "Tank");
 
 const host = elem("div");
 const ov = O.createOverlay(doc, host);
-ov.update(answer);
+ov.update(answer, "0x01");
 // the agent and target blocks: their names are text nodes, and the bars are widths
 const names = [];
 (function walk(e) { if (e.textContent) names.push(e.textContent); for (const c of e.children || []) walk(c); })(host);
@@ -51,18 +56,16 @@ assert.ok(names.includes("<img src=x onerror=alert(1)>"), "agent name as text");
 assert.ok(names.includes("<b>Mob</b>"), "target name as text");
 assert.ok(names.includes("<script>alert(1)</script>"), "chat line as text");
 assert.ok(names.includes("looted"), "event line as text");
-assert.ok(names.includes("<b>Mob</b>: shadow bolt"), "cast line: " + names.join(" | "));
-assert.strictEqual(ov.agent.hp.style.width, "50%");
-assert.strictEqual(ov.agent.power.style.width, "25%");
+assert.ok(!names.some((n) => n.includes("shadow bolt")), "no separate cast panel: " + names.join(" | "));
+assert.strictEqual(ov.selected.hp.style.width, "50%");
+assert.strictEqual(ov.selected.power.style.width, "25%");
 assert.strictEqual(ov.target.hp.style.width, "25%");
-assert.strictEqual(ov.castBox.hidden, false);
 assert.strictEqual(ov.chat.children.length, 2);
 assert.strictEqual(ov.events.children.length, O.SHOWN);
 
 // No frame at all: the blocks are hidden, not left showing the last run's numbers.
 ov.update({ units: [], chat: [], events: [] });
-assert.strictEqual(ov.agent.box.hidden, true);
+assert.strictEqual(ov.selected.box.hidden, true);
 assert.strictEqual(ov.target.box.hidden, true);
-assert.strictEqual(ov.castBox.hidden, true);
 
 console.log("ok");

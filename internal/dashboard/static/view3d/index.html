@@ -30,8 +30,19 @@
     </select></label>
     <span id="clock" class="muted">0.0 / 0.0 s</span>
   </span>
+  <label>Camera
+    <select id="camera" aria-label="Overlook, third person, free fly or top-down">
+      <option value="overlook" selected>Overlook</option>
+      <option value="third">Third person</option>
+      <option value="free">Free fly</option>
+      <option value="top">Top-down</option>
+    </select>
+  </label>
+  <span id="targetbox" class="muted">Target <span id="target"></span></span>
   <span class="spacer"></span>
   <label class="check"><input id="follow" type="checkbox" checked> Follow</label>
+  <label class="check"><input id="walk" type="checkbox"> Walkable overlay</label>
+  <label class="check"><input id="models" type="checkbox" checked> Models</label>
   <span id="status" class="v3d-status"></span>
 </header>
 <main>
@@ -39,8 +50,11 @@
   <div id="overlay" class="v3d-overlay" aria-live="polite"></div>
 </main>
 <footer class="muted">
-  Drag to orbit, wheel to zoom, right-drag to pan. Stage 1 draws the walkable surface: no walls and no textures yet.
-  The controls, the limits and the data format are in the manual: <code>docs/manual/bots-and-raids/3d-view.md</code> and
+  Drag to orbit, wheel to zoom, right-drag to pan, click a unit or press <kbd>Tab</kbd> to follow another. Free fly:
+  <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move, <kbd>Q</kbd>/<kbd>E</kbd> down/up, <kbd>Shift</kbd> faster, wheel
+  changes speed, drag looks. The dungeon, its walls, the unit minis and the spell icons come from your own game client
+  (`forever-agent scene3d-export`); without them the page draws the walkable mesh, the unit rings and fallback bodies.
+  The manual: <code>docs/manual/bots-and-raids/3d-view.md</code> and
   <code>docs/manual/developers/view3d-data-format.md</code>.
 </footer>
 <script src="core.js"></script>

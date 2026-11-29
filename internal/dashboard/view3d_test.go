@@ -397,13 +397,13 @@ func TestView3DLiveFrame(t *testing.T) {
 	p := NewPoller(Options{TestsDir: t.TempDir(), ConfigDir: t.TempDir()})
 	const id = "127.0.0.1:8774"
 	f := newLiveFrameCache(time.Now(), 389, []serveclient.Unit{
-		{GUID: "0x01", Type: "player", Name: "Tank", X: -18, Y: -46, Z: -21, O: 1.5, Health: 5000, MaxHealth: 5000, Power: 10, MaxPower: 100},
+		{GUID: "0x01", Type: "player", Name: "Tank", X: -18, Y: -46, Z: -21, O: 1.5, Health: 5000, MaxHealth: 5000, Power: 10, MaxPower: 100, Race: 1, Gender: 0},
 		{GUID: "0x02", Type: "player", Name: "Healer", X: -17, Y: -45, Z: -21, Health: 4000, MaxHealth: 4000, Target: "0xAA"},
-		{GUID: "0xAA", Type: "creature", Name: "Scorpid", X: -16, Y: -44, Z: -21, Health: 800, MaxHealth: 1000, Casting: true, SpellID: 42},
+		{GUID: "0xAA", Type: "creature", Name: "Scorpid", X: -16, Y: -44, Z: -21, Health: 800, MaxHealth: 1000, Casting: true, SpellID: 42, DisplayID: 777},
 	}, serveclient.Party{Members: []serveclient.PartyMember{{Name: "Tank", GUID: "0x01"}, {Name: "Healer", GUID: "0x02"}}}, true,
 		serveclient.CommanderResult{Card: &serveclient.CommanderCard{Members: []serveclient.CommanderMember{
-			{Bot: "Tank", GUID: "0x01", Class: "warrior", Lead: true},
-			{Bot: "Healer", GUID: "0x02", Class: "priest"},
+			{Bot: "Tank", GUID: "0x01", Class: "warrior", Role: "tank", Lead: true},
+			{Bot: "Healer", GUID: "0x02", Class: "priest", Role: "heal"},
 		}}}, true)
 	p.setLiveFrame(id, f)
 	p.mu.Lock()
@@ -422,13 +422,13 @@ func TestView3DLiveFrame(t *testing.T) {
 	if ans.State != "live" || !mapIs(ans.Map, 389) || len(ans.Units) != 3 {
 		t.Fatalf("%+v", ans)
 	}
-	if ans.Units[0].Kind != "agent" || ans.Units[0].Class != "warrior" || ans.Units[0].MaxHP != 5000 {
+	if ans.Units[0].Kind != "agent" || ans.Units[0].Class != "warrior" || ans.Units[0].MaxHP != 5000 || ans.Units[0].Race != 1 || ans.Units[0].Role != "tank" {
 		t.Fatalf("agent: %+v", ans.Units[0])
 	}
 	if ans.Units[1].Kind != "party" || ans.Units[1].Target != "0xAA" {
 		t.Fatalf("party: %+v", ans.Units[1])
 	}
-	if ans.Units[2].Kind != "hostile" || ans.Units[2].Cast != "spell 42" {
+	if ans.Units[2].Kind != "hostile" || ans.Units[2].Cast == "" || ans.Units[2].CastSpell == nil || ans.Units[2].CastSpell.ID != 42 || ans.Units[2].DisplayID != 777 {
 		t.Fatalf("hostile: %+v", ans.Units[2])
 	}
 	if len(ans.Chat) != 1 || ans.Chat[0].Text != "hello" || len(ans.Events) != 1 {

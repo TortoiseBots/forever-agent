@@ -18,8 +18,9 @@ sources:
 
 The 3D view is one self-contained front-end component, `internal/dashboard/static/view3d/` (the page, `core.js` for
 the pure model, `overlay.js` for the HTML overlay and a vendored three.js). It reads four JSON routes of the
-dashboard. Another dashboard can embed the component by serving that folder and answering the same routes; nothing
-in the component depends on the agent's internals.
+dashboard, and the files of the generated scene under a fifth route when the map has an export. Another dashboard
+can embed the component by serving that folder and answering the same routes; nothing in the component depends on
+the agent's internals.
 
 Every route is `GET` (or `HEAD`) and sits behind the dashboard's normal guard: the `Host` header must be loopback or
 a name given with `--allow-host`, exactly like `/api/state`. None of them needs a token, and none calls an agent on
@@ -30,6 +31,78 @@ the page's behalf.
 Positions are the game's: x north, y west, z up, one unit a yard. A renderer with y up maps them
 `scene = (x, z, -y)`; north is `+x`, west is `-z` (so `+z` is east). A facing of 0 is north and grows to the west,
 so the direction in that frame is `(cos facing, 0, -sin facing)`.
+
+## Generated scene: `GET /api/view3d/assets/<map>/<file>`
+
+The art `forever-agent scene3d-export` writes from the user's own game client, read-only. `--scene3d-dir` names the
+folder (default `~/forever-agent/scene3d`). Each map has its own folder holding its terrain, placements and the
+models they name; the spell icons are shared at the root:
+
+```
+<out>/
+  icons/<spellId>.png
+  <map>/
+    index.json
+    terrain/<row>_<col>.glb
+    placements/<row>_<col>.json
+    placements/global.json
+    wmo/<fdid>.glb
+    m2/<fdid>.glb
+    minis/<displayId>.glb
+    minis/race-<race>-<gender>.glb
+```
+
+A shared root `wmo/`, `m2/` or `minis/` folder is accepted as well (the route serves both), for a hand-made export
+that deduplicates the same file data id across maps; `scene3d-export` writes the per-map layout.
+
+`icons/<spellId>.png` is a 64 px spell icon, written by `scene3d-export --icons`. The page draws it over a casting
+unit with a progress sweep; a spell whose icon is absent gets a neutral grey plate, so the route's 404 is a normal
+case and never a broken page.
+
+`minis/` is the unit models of that map: `<displayId>.glb` for a creature, and
+`race-<race>-<gender>.glb` for a player model. A player or bot is **always** its race/gender character model: a
+display id on a player frame is the client's character display, never a creature, and is ignored. A creature or NPC is
+always its display id; a race/gender on a creature is ignored. A player whose race file is missing draws the token,
+never a creature model. A mini is a skinned GLB whose clips
+are the exporter's names `Stand`, `Walk`, `Run`, `Attack`, `SpellCast`, `Death` and `Dead`; it is at real size
+(yards), faces `+x` in the scene frame and stands with its feet at the model origin. The viewer clones one per unit
+(a shared skeleton would move every clone together) and picks the clip from the frame: dead → Death then Dead,
+`cast_info` → SpellCast, an `action` naming an attack → Attack, movement faster than 4 yd/s → Run, slower → Walk,
+else Stand. When the file is missing the unit keeps its token.
+
+`index.json` lists what exists. It is written by the terrain exporter and appended to as the WMO/M2 parts finish, so
+a browser revalidates it (an ETag makes that a 304):
+
+```json
+{"version": 1, "map": 389, "build": "1.60.1.71139",
+ "tiles": [[30, 30], [30, 31]], "global": false, "wmo": [123], "m2": [456, 457]}
+```
+
+* `tiles` are the ADT grid cells with a `terrain/` GLB, `[row, col]`, 0-63.
+* `global` is true when the map has a WDT-level WMO (a dungeon); its placements are `placements/global.json`.
+* `wmo` and `m2` are the file data ids written so far. A placements file names them with `kind`, `pos`, `rot` and
+  `scale` already in the scene frame:
+
+```json
+[{"kind": "wmo", "fdid": 123, "pos": [10, 4, -20], "rot": [0, 0, 0, 1], "scale": 1}]
+```
+
+Every file is a glTF 2.0 binary (GLB) with its textures embedded as PNG, at most 512 px; the terrain is at absolute
+world positions and needs no transform, while a WMO or M2 file is model-local and takes its placement's transform.
+The viewer loads the terrain of the 49 tiles around the focus, the placements of those tiles, and the global
+placements of a dungeon; a tile with no GLB keeps the walkable mesh from `/api/view3d/scene`.
+
+The route validates the path against that exact shape before opening anything: the map is digits 0-9999, the only
+subfolders are `terrain`, `placements`, `wmo`, `m2`, `minis` and `icons`, rows and columns are 0-63, file data ids and
+spell ids fit a `uint32`, and the name must be `index.json`, `placements/global.json`, `<number>_<number>.<glb|json>`,
+`<number>.glb`, `minis/<number>.glb`, `minis/race-<number>-<number>.glb` or `icons/<number>.png` as above. A first
+segment of `wmo`, `m2`, `minis` or `icons` names the shared root folder instead of a map (the exporter writes
+`icons/` there and the models under the map); anything else must be a map id.
+The open goes through an `os.Root` on the map folder, so a symlink that leaves it is refused, and only a regular
+file of at most 64 MiB is served. GLBs get `Cache-Control: public, max-age=3600`; `index.json` and placements
+revalidate every time (`max-age=0, must-revalidate`), both with an ETag. A missing export is 404 ("map %d has no
+scene3d export"), a dashboard started without `--scene3d-dir` or with a folder that does not exist is 503. The page
+treats both as "no art": it keeps the walkable mesh.
 
 ## Scene: `GET /api/view3d/scene?map=<id>&tiles=<row>:<col>,...`
 
@@ -89,7 +162,11 @@ A frame is the same shape in both feeds:
       "hp": 800, "max_hp": 1000,
       "power": 0, "max_power": 0, "power_type": "",
       "target": "0x00000000000000010000000000000001",
-      "cast": "spell 9613", "dead": false
+      "display_id": 777, "race": 0, "gender": 0, "role": "dps",
+      "cast": "Fireball",
+      "cast_info": {"id": 133, "name": "Fireball", "left_ms": 500, "total_ms": 2000, "target": "0x00000000000000010000000000000001"},
+      "action": "attack",
+      "dead": false
     }
   ],
   "path": [[-18.0, -46.0, -21.85], [-16.0, -44.0, -21.0]]
@@ -102,6 +179,17 @@ A frame is the same shape in both feeds:
   maximum of 100.
 * `target` is the id of the unit it targets, `""` when none.
 * `cast` is the spell in hand as text, `""` when none; `dead` marks a corpse.
+* `display_id`, `race`, `gender` are optional: the model the page draws the unit with. The live feed carries them
+  from the daemon's `units` answer (`display_id` is a creature's display, or a player's character display; `race` and
+  `gender` name a player model). A frame that carries none draws the token.
+* `role` is optional: the party slot's role, `tank`, `heal` or `dps`; it selects the north pip on the ground ring.
+  A frame without it falls back to a class guess (a warrior is drawn as a tank, a priest as a healer, the rest as
+  damage). Creatures have no role pip.
+* `cast_info` is optional and repeats the cast with what a cast bar needs: the spell id and name, the time left and
+  the total when the source knows them (the live feed carries no cast time, so those are 0 and the bar pulses), and
+  the target. `cast` stays the readable text so a consumer that knows no `cast_info` still works.
+* `action` is optional: what the unit is doing in the run's own words ("attack", "walk", ...). The page plays the
+  mini's Attack clip when it names an attack, and Walk/Run from the movement speed otherwise.
 * `path` is optional: the planned path as `[x, y, z]` points, drawn on the ground when present.
 
 A line of the overlay is `{"t": 12.5, "kind": "chat", "text": "pull now"}`. `t` is on the run's clock for a replay,
@@ -190,15 +278,23 @@ checked to be a folder under the root, so neither `..` nor a symlink that points
 | Record folders listed | 400, the newest by start time |
 | Map id | 0-9999 |
 | Tile row and column | 0-63 |
+| Scene3D asset file | 64 MiB |
+| Spell icon size | 64 px (the export shrinks larger BLP icons) |
+| Scene3D file data id | 1 to 4294967295 |
 
 ## Embedding the component
 
 Serve `internal/dashboard/static/view3d/` under any path. The page needs `core.js`, `overlay.js`, `view3d.js`,
-`three.module.min.js` (r170, MIT, vendored unchanged) and `view3d.css`; there is no build step and no other
-dependency. The dashboard's Content-Security-Policy is
-`default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'`; the page uses no inline script and no
-inline event handler, so it works unchanged under that policy (a policy without `'unsafe-inline'` for styles still
-works: every style the page changes is a property, not a stylesheet).
+`three.module.min.js` (r170, MIT, vendored unchanged), `GLTFLoader.js`, `BufferGeometryUtils.js` and
+`SkeletonUtils.js` (all r170, MIT, vendored with only their `three` import rewritten to the file beside them), and
+`view3d.css`; there is no build step and no other dependency. The dashboard's Content-Security-Policy is
+`default-src 'self'; img-src 'self' data: blob:; connect-src 'self' blob:; style-src 'self' 'unsafe-inline'`; the page
+uses no inline script and no inline event handler, so it works unchanged under that policy (a policy without
+`'unsafe-inline'` for styles still works: every style the page changes is a property, not a stylesheet). The two
+`blob:` sources are for the textures embedded in a GLB: the loader hands them to the browser as blob URLs.
+
+A host embedding the component must answer `/api/view3d/assets/<map>/...` the same way if it serves an exported
+scene. Without the folder the four JSON routes alone still give the walkable view; the asset route may answer 404.
 
 The URL parameters select the feed: `?live=<agent id>` opens live on that slot, `?replay=<record>` opens the replay
 of that record.

@@ -21,6 +21,7 @@ type Options struct {
 	PlansDirs   []string      // folders with dungeon plan files
 	MinimapDir  string        // images from `forever-agent minimap-extract` (<map>.png + <map>.json), drawn under the plan; "" for none
 	RecordsDir  string        // run record folders the 3D view replays (--records-dir); every read stays inside it
+	Scene3DDir  string        // generated scene art (forever-agent scene3d-export) the 3D view loads, served under /api/view3d/assets/; "" for none
 	Interval    time.Duration // poll period
 	CallTimeout time.Duration // bound on one agent's polls
 	// LiveMapEvery is how often a Forever slot is asked for its map_snapshot drawing (default 5 s, never under

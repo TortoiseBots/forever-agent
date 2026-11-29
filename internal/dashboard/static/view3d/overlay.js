@@ -1,6 +1,6 @@
 "use strict";
-// The 3D view's HTML overlay: the agent and target frames with health and power, a cast bar, the last party
-// chat lines and the agent's last events. Every piece of text is set with textContent (Core.setText): names come
+// The 3D view's HTML overlay: the selected unit and its target frames with health and power, the last party chat
+// lines and the selected unit's last events. Every piece of text is set with textContent (Core.setText): names come
 // from a game server and are never markup. The model half (overlayModel) is pure and the node check runs it.
 (function (root) {
   const Core = root.View3DCore || (typeof require !== "undefined" ? require("./core.js") : null);
@@ -16,20 +16,20 @@
     return out;
   }
 
-  // What the overlay shows for one frame: the agent, its target, the cast in hand, chat and events. Nil when the
-  // frame has no such thing.
-  function overlayModel(answer, agentId) {
+  // What the overlay shows for one frame: the selected unit, its target, chat and events. The frames are the only
+  // place these two units' health and power are written; every other unit reads on its ground ring. A nil selection
+  // falls back to the agent so a fresh page still names someone.
+  function overlayModel(answer, selectedId) {
     const units = (answer && answer.units) || [];
-    let agent = null, target = null, cast = null;
-    for (const u of units) if (u.kind === "agent") { agent = u; break; }
-    if (!agent && agentId) for (const u of units) if (u.id === agentId) { agent = u; break; }
-    if (agent && agent.target) {
-      for (const u of units) if (u.id === agent.target) { target = u; break; }
-      if (!target) target = { id: agent.target, name: agent.target, kind: "neutral", hp: 0, max_hp: 0 };
+    let selected = null, target = null;
+    if (selectedId) for (const u of units) if (u.id === selectedId) { selected = u; break; }
+    if (!selected) for (const u of units) if (u.kind === "agent") { selected = u; break; }
+    if (selected && selected.target) {
+      for (const u of units) if (u.id === selected.target) { target = u; break; }
+      if (!target) target = { id: selected.target, name: selected.target, kind: "neutral", hp: 0, max_hp: 0 };
     }
-    for (const u of units) if (u.cast) { cast = { who: u.name, text: u.cast, hp: 1, max_hp: 1, x: 0 }; break; }
     return {
-      agent: agent && frameOf(agent), target: target && frameOf(target), cast: cast && { who: Core.cleanText(cast.who), text: Core.cleanText(cast.text) },
+      selected: selected && frameOf(selected), target: target && frameOf(target),
       chat: lastLines(answer && answer.chat, SHOWN), events: lastLines(answer && answer.events, SHOWN),
       notes: ((answer && answer.notes) || []).map((n) => Core.cleanText(n, 200)),
     };
@@ -61,16 +61,12 @@
     return { box, name, hp, power, powerWrap, text };
   }
 
-  // Build the overlay inside host and return {update(answer, agentId), setStatus(text), host}.
+  // Build the overlay inside host and return {update(answer, selectedId), host}.
   function createOverlay(doc, host) {
     host.replaceChildren();
     const frames = el(doc, "div", "v3d-frames", host);
-    const agent = frameBlock(doc, frames, "agent");
+    const selected = frameBlock(doc, frames, "selected");
     const target = frameBlock(doc, frames, "target");
-    const castBox = el(doc, "div", "v3d-cast", frames);
-    const castName = el(doc, "div", "v3d-small", castBox);
-    const castWrap = el(doc, "div", "v3d-bar v3d-castbar", castBox);
-    const castFill = el(doc, "i", "", castWrap);
     const chatBox = el(doc, "div", "v3d-lines", host);
     el(doc, "div", "v3d-lines-title", chatBox).textContent = "Party chat";
     const chat = el(doc, "ol", "v3d-chat", chatBox);
@@ -85,7 +81,7 @@
       b.hp.style.width = Math.round(f.hp * 100) + "%";
       b.power.style.width = Math.round(f.power * 100) + "%";
       b.powerWrap.hidden = b.powerWrap && !f.powerText;
-      b.text.textContent = f.hpText + (f.powerText && b === agent ? " · " + f.powerText : "") + (f.dead ? " · dead" : "");
+      b.text.textContent = f.hpText + (f.powerText && b === selected ? " · " + f.powerText : "") + (f.dead ? " · dead" : "");
       b.box.className = "v3d-frame v3d-" + f.kind;
     }
     function setLines(list, ol) {
@@ -95,16 +91,14 @@
         li.textContent = line.text; // textContent only: a name with markup stays text
       }
     }
-    function update(answer, agentId) {
-      const m = overlayModel(answer, agentId);
-      setFrame(agent, m.agent);
+    function update(answer, selectedId) {
+      const m = overlayModel(answer, selectedId);
+      setFrame(selected, m.selected);
       setFrame(target, m.target);
-      castBox.hidden = !m.cast;
-      if (m.cast) { castName.textContent = m.cast.who + ": " + m.cast.text; castFill.style.width = "100%"; }
       setLines(m.chat, chat);
       setLines(m.events, events);
     }
-    return { update, host, agent, target, castBox, chat, events };
+    return { update, host, selected, target, chat, events };
   }
 
   const api = { overlayModel, createOverlay, SHOWN };

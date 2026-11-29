@@ -37,7 +37,7 @@ by FileDataID, and a modern install carries no listfile to turn a map name into 
 
 ```
 forever-agent scene3d-export --install DIR --db2 DIR (--map ID (--tiles r:c,... | --around x,y [--radius N]) | --instances all|dungeons|raids|ID,...)
-    [--with terrain,wmo,m2] [--minis ID,...|all-on-map] [--race-minis] [--mini-max-tris N] [--all-tiles] [--world-dsn DSN] [--cdn-cache DIR] [--no-cdn] [--product P] [--out DIR]
+    [--with terrain,wmo,m2] [--minis ID,...|all-on-map] [--race-minis] [--mini-max-tris N] [--icons LIST] [--all-tiles] [--world-dsn DSN] [--cdn-cache DIR] [--no-cdn] [--product P] [--out DIR]
 ```
 
 | Flag | Meaning |
@@ -54,6 +54,7 @@ forever-agent scene3d-export --install DIR --db2 DIR (--map ID (--tiles r:c,... 
 | `--minis ID,...` | Miniatures by `CreatureDisplayInfo` id. `all-on-map` asks the world database for the creatures that spawn on the map. |
 | `--race-minis` | Also write the playable races' base models as `minis/race-<race>-<gender>.glb`. |
 | `--mini-max-tris N` | Refuse a miniature above N triangles (default 30000). |
+| `--icons LIST` | Spell icons into `<out>/icons/<spellId>.png`: comma separated spell ids, or `all-cast` for every `SpellMisc` row with a locally installed icon. May be given without `--map`/`--instances`. |
 | `--world-dsn DSN` | MySQL connection string of the ForeverCore world database, read only; default from `FOREVER_WORLD_DSN`. Without it `--minis all-on-map` writes nothing; a failed query is a warning and the scene still exports. |
 | `--cdn-cache DIR` | Where a streamed install's missing files (textures) are fetched and cached; default `~/forever-agent/cdn-cache`. |
 | `--no-cdn` | Read only the install's local files; a file the streamed install lacks then stays untextured. |
@@ -78,6 +79,7 @@ the files that did succeed stay), `2` a usage error before the client is opened.
   m2/<fdid>.glb              one static model (with --with m2)
   minis/<displayId>.glb      one animated creature (with --minis)
   minis/race-<race>-<gender>.glb
+<out>/icons/<spellId>.png     one 64 px spell icon (with --icons)
 ```
 
 `index.json` is the list the viewer trusts:
@@ -152,6 +154,13 @@ each clothing group) instead of drawing every robe and tabard at once.
 `--race-minis` adds the playable races' classic base models, with the default skin and hair texture. A race whose
 modern model is a `.skel` skeleton uses that classic model; it is the same one the character creation screen's oldest
 preset shows.
+
+# Spell icons
+
+`--icons` writes the small spell pictures the 3D view floats over a caster. The client keeps a spell's icon as a BLP
+named by `SpellMisc.SpellIconFileDataID`; the command decodes it from the user's own install and writes
+`icons/<spellId>.png` at 64 px. `all-cast` walks every `SpellMisc` row; an icon the install does not hold is skipped,
+never fetched from anywhere else, and the viewer draws its neutral fallback plate instead.
 
 # Limits and re-runs
 

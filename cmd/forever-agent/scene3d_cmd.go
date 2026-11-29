@@ -45,6 +45,7 @@ func scene3dCmd(args []string, stdout, stderr io.Writer) int {
 	worldDSN := fs.String("world-dsn", os.Getenv("FOREVER_WORLD_DSN"), "MySQL DSN of the ForeverCore world database (read only); --minis all-on-map needs it")
 	cache := fs.String("cdn-cache", casc.DefaultCDNCacheDir, "folder for the client files fetched from the build's CDN")
 	noCDN := fs.Bool("no-cdn", false, "read only the install's local files, never the build's CDN")
+	icons := fs.String("icons", "", "spell icons into <out>/icons/<spellId>.png: a comma list of spell ids, or all-cast")
 	out := fs.String("out", "~/forever-agent/scene3d", "base folder; the files go to <out>/<map>/")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
@@ -58,9 +59,15 @@ func scene3dCmd(args []string, stdout, stderr io.Writer) int {
 			instancesGiven = true
 		}
 	})
-	// Map 0 is a real map, so only a missing --map is unset.
-	if fs.NArg() != 0 || *install == "" || *db2Dir == "" || mapGiven == instancesGiven || *mapID > math.MaxUint32 {
+	iconIDs, allIcons, iconErr := parseIcons(*icons)
+	// Map 0 is a real map, so only a missing --map is unset; --icons alone is a valid run.
+	if fs.NArg() != 0 || *install == "" || *db2Dir == "" || (mapGiven && instancesGiven) ||
+		(!mapGiven && !instancesGiven && *icons == "") || *mapID > math.MaxUint32 {
 		fmt.Fprintln(stderr, scene3dUsage)
+		return exitUsage
+	}
+	if iconErr != nil {
+		fmt.Fprintf(stderr, "scene3d-export: --icons: %v\n", iconErr)
 		return exitUsage
 	}
 	if *tiles != "" && *around != "" {
@@ -90,62 +97,80 @@ func scene3dCmd(args []string, stdout, stderr io.Writer) int {
 		With: parts, OutDir: expandHome(*out), CDN: cdn, RaceMinis: *raceMinis, MiniMaxTris: *miniMax,
 	}
 	fail := 0
-	if instancesGiven {
-		rows, err := selectInstances(expandHome(*db2Dir), *instances)
-		if err != nil {
-			fmt.Fprintln(stderr, "scene3d-export: --instances:", err)
-			return exitUsage
-		}
-		for _, row := range rows {
-			sel := base
-			sel.Map, sel.AllTiles = row.ID, true
-			sel.Minis, err = resolveMinis(*minis, row.ID, *worldDSN)
+	if instancesGiven || mapGiven {
+		if instancesGiven {
+			rows, err := selectInstances(expandHome(*db2Dir), *instances)
 			if err != nil {
-				fmt.Fprintf(stderr, "scene3d-export: map %d %s: minis skipped: %v\n", row.ID, row.MapName, err)
-				sel.Minis = nil
+				fmt.Fprintln(stderr, "scene3d-export: --instances:", err)
+				return exitUsage
+			}
+			for _, row := range rows {
+				sel := base
+				sel.Map, sel.AllTiles = row.ID, true
+				sel.Minis, err = resolveMinis(*minis, row.ID, *worldDSN)
+				if err != nil {
+					fmt.Fprintf(stderr, "scene3d-export: map %d %s: minis skipped: %v\n", row.ID, row.MapName, err)
+					sel.Minis = nil
+				}
+				sum, err := scene3d.Run(sel)
+				if code := reportRun(sum, err, stdout, stderr, true); code != 0 {
+					fail = 1
+				}
+			}
+		} else {
+			sel := base
+			sel.Map = uint32(*mapID)
+			sel.AllTiles = *allTiles
+			switch {
+			case *around != "":
+				x, y, err := parseXY(*around)
+				if err != nil {
+					fmt.Fprintf(stderr, "scene3d-export: --around: %v\n", err)
+					return exitUsage
+				}
+				sel.Around = &scene3d.Around{X: x, Y: y, Radius: *radius}
+			case *tiles != "":
+				ts, err := parseTiles(*tiles)
+				if err != nil {
+					fmt.Fprintf(stderr, "scene3d-export: --tiles: %v\n", err)
+					return exitUsage
+				}
+				sel.Tiles = ts
+			}
+			var err error
+			sel.Minis, err = parseMinis(*minis)
+			if err != nil {
+				fmt.Fprintf(stderr, "scene3d-export: --minis: %v\n", err)
+				return exitUsage
+			}
+			if *minis == "all-on-map" {
+				var err error
+				sel.Minis, err = resolveMinis(*minis, sel.Map, *worldDSN)
+				if err != nil {
+					fmt.Fprintf(stderr, "scene3d-export: minis skipped: %v\n", err)
+					sel.Minis = nil
+				}
 			}
 			sum, err := scene3d.Run(sel)
-			if code := reportRun(sum, err, stdout, stderr, true); code != 0 {
+			if code := reportRun(sum, err, stdout, stderr, false); code != 0 {
 				fail = 1
 			}
 		}
-	} else {
-		sel := base
-		sel.Map = uint32(*mapID)
-		sel.AllTiles = *allTiles
-		switch {
-		case *around != "":
-			x, y, err := parseXY(*around)
-			if err != nil {
-				fmt.Fprintf(stderr, "scene3d-export: --around: %v\n", err)
-				return exitUsage
-			}
-			sel.Around = &scene3d.Around{X: x, Y: y, Radius: *radius}
-		case *tiles != "":
-			ts, err := parseTiles(*tiles)
-			if err != nil {
-				fmt.Fprintf(stderr, "scene3d-export: --tiles: %v\n", err)
-				return exitUsage
-			}
-			sel.Tiles = ts
-		}
-		var err error
-		sel.Minis, err = parseMinis(*minis)
+	}
+	if *icons != "" {
+		isum, err := scene3d.RunIcons(scene3d.IconsOptions{
+			Install: expandHome(*install), Product: *product, DB2Dir: expandHome(*db2Dir),
+			OutDir: expandHome(*out), SpellIDs: iconIDs, All: allIcons,
+		})
 		if err != nil {
-			fmt.Fprintf(stderr, "scene3d-export: --minis: %v\n", err)
-			return exitUsage
-		}
-		if *minis == "all-on-map" {
-			var err error
-			sel.Minis, err = resolveMinis(*minis, sel.Map, *worldDSN)
-			if err != nil {
-				fmt.Fprintf(stderr, "scene3d-export: minis skipped: %v\n", err)
-				sel.Minis = nil
-			}
-		}
-		sum, err := scene3d.Run(sel)
-		if code := reportRun(sum, err, stdout, stderr, false); code != 0 {
+			fmt.Fprintln(stderr, "scene3d-export: icons:", err)
 			fail = 1
+		} else {
+			fmt.Fprintf(stdout, "icons: %d written, %d kept, %d missing, %d failed in %s\n",
+				isum.Written, isum.Kept, isum.Missing, isum.Failed, isum.Directory)
+			for _, e := range isum.Errors {
+				fmt.Fprintln(stderr, "scene3d-export:", e)
+			}
 		}
 	}
 	return fail
@@ -295,6 +320,30 @@ func parseIDs(s string) ([]uint32, error) {
 		return nil, fmt.Errorf("%q names no id", s)
 	}
 	return out, nil
+}
+
+// parseIcons reads --icons: "all-cast" means every SpellMisc row, else a comma list of positive spell ids.
+func parseIcons(s string) (ids []uint32, all bool, err error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil, false, nil
+	}
+	if s == "all-cast" {
+		return nil, true, nil
+	}
+	seen := map[uint32]bool{}
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		id, err := strconv.ParseUint(part, 10, 32)
+		if err != nil || id == 0 {
+			return nil, false, fmt.Errorf("%q is not a positive spell id", part)
+		}
+		if !seen[uint32(id)] {
+			seen[uint32(id)] = true
+			ids = append(ids, uint32(id))
+		}
+	}
+	return ids, false, nil
 }
 
 // parseTiles reads "r:c,r:c".
