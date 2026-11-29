@@ -9,9 +9,9 @@ import (
 
 // TestWailingCavernsExportNeedsNoGMFlagAndNoCut: the mapped route (13 legs to Verdan: zandara and vangros dropped for the
 // second server) has no gm_cross and no step the run leader cannot
-// do, so the export needs neither --gm-cross-direct nor a cut. Without a navmesh it is 134 steps (148 rows with the plan row and the
-// 13 legs); with --mmaps and --approach-hops, as the applied mirror 20261018201557 was written, 226 steps (239 rows: checked by hand
-// against the mirror, see the commit). The Naralex event lives in dungeons/wailing_caverns-extra.json.
+// do, so the export needs neither --gm-cross-direct nor a cut. Without a navmesh it is 156 steps (170 rows with the plan row and the
+// 13 legs); with --mmaps and --approach-hops the step count grows with the cut hops. The Naralex event lives in
+// dungeons/wailing_caverns-extra.json.
 func TestWailingCavernsExportNeedsNoGMFlagAndNoCut(t *testing.T) {
 	p, err := dungeon.Load("../../dungeons/wailing_caverns.json")
 	if err != nil {
@@ -32,8 +32,8 @@ func TestWailingCavernsExportNeedsNoGMFlagAndNoCut(t *testing.T) {
 	if n := len(res.Rows.Legs); n != 13 || res.Rows.Legs[n-1].Name != "verdan" {
 		t.Fatalf("%d legs, want 13 with verdan last (zandara and vangros dropped)", n)
 	}
-	if len(res.Rows.Steps) != 135 || res.Rows.Count() != 149 {
-		t.Fatalf("%d steps and %d rows, want 135 and 149 (no navmesh: the mapped route only)", len(res.Rows.Steps), res.Rows.Count())
+	if len(res.Rows.Steps) != 156 || res.Rows.Count() != 170 {
+		t.Fatalf("%d steps and %d rows, want 156 and 170 (no navmesh: the mapped route only)", len(res.Rows.Steps), res.Rows.Count())
 	}
 }
 

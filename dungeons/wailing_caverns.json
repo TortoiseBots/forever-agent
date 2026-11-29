@@ -3,7 +3,7 @@
   "name": "wailing_caverns",
   "kind": "dungeon",
   "status": "mapped (not live-checked)",
-  "forever_status": "exported (2026-11-29: all 205 exported unit rows take a ForeverCore map-43 spawn of their entry under the module's plan match (one spawn per row, 15 yd; 0 missing) and plan-check --forever reports 229 points with 0 issues and 0 walk hops failing the client's own route (111 hops planned, 2 exempt); plan-export --forever refuses no field (135 steps without a navmesh, 195 with the v16 tiles); the cobrahn_b python pair and its Druid leader are two pulls at their own spawns and the anacondra_a Druid is its own; the anacondra_a 3636 group at -60.8 138.2, the moved cobrahn_b 5048 row, pythas_c's 5761 group, the anacondra_a 3636 group at -72.2 214.8, pythas_b's 5055 group and serpentis's 5756/3840 group carry approach points on the mesh, so no stand the run computes for them can land off it; the two Druids of the Fang that patrol on ForeverCore (spawns 20026225 and 20033964) carry their waypoint loops as the pull rows' patrol blocks; the cobrahn_b 5053 group at -71.6 348.3 carries an approach point at -74 339.5, because the stand the run computes 21 yd up the line from the leg's `to` lies beyond a mesh seam, and a patrol unit another pack claims by entry and position stays that pack's member, never the patrol's; plan-scout --forever reports 65 of 195 steps failing on joiner and aggro lints)",
+  "forever_status": "exported (2026-11-29, #301 full-run leg fixes: all 205 exported unit rows take a ForeverCore map-43 spawn of their entry under the module's plan match (one spawn per row, 15 yd; 0 missing) and plan-check --forever reports 249 points with 0 issues and 0 walk hops failing the client's own route (129 hops planned, 3 exempt); plan-export --forever refuses no field (13 legs, 156 steps without a navmesh, 169 with the v16 tiles: 89 pull, 7 boss, 60/73 move; 183 pack units, 205 unit rows, 7 boss rows); Lady Anacondra is a boss row at the last of her four pool spots (cobrahn_a) and a pack member at the other three; the cobrahn_b Viper pack and pythas_c's Shambler pack carry approach points; pythas_a carries the walk from the Cobrahn boss to its start as 18 via points, every hop under 60 yd, so the return chain the module reverses has no long jump; the Serpentis hop is marked as the only join (no walkable route either way).)",
   "map": 43,
   "entrance": {"x": -158.441, "y": 131.601, "z": -74.2552},
   "entrance_trigger": 228,
@@ -28,7 +28,7 @@
   "cc_priority": [3840],
   "kill_first": [3671],
   "notes": [
-    "Forever check (2026-11-29, issue #301, ForeverCore world DB, tools/dungeongen/export-forever.sh map 43: 320 normal spawns): plan-export --forever refuses no field and writes 13 legs, 135 steps without a navmesh (89 pull, 6 boss, 40 move; 195 steps with the ForeverCore v16 tiles) and 184 pack units, 205 unit rows and 6 boss rows. The plan test holds every unit row to the module's own plan match (one spawn per row, the nearest free first, 5 yd matched and 15 yd near): 205 rows, 0 missing. plan-check --forever: 229 points, 0 issues; 111 walk hops planned from the entrance, 2 exempt (the serpentis check_skip hop, live-probed 2026-10-18, and one inside the run's 2 yd arrival radius); 7 warnings (5 pack-spread, and the estimated period of each ForeverCore Druid patrol); 189 lint findings, 50 fail the check (water 2, edge 74, ledge 8, short hop 25, patrol 6, climb_anchor 3, joiners 71); 0 walk hops fail the client's own route. plan-scout --forever: 195 steps, 36 ok, 94 warn, 65 fail, 0 skip. The round-4 chained walk (one client route per hop from the entrance) found the cobrahn_b 5053 group's computed stand 21 yd up the line from the leg's `to` beyond a mesh seam (walk:partial, its end 0.1 yd from the mesh): the group now carries the approach point -74 339.5 -105.83, reachable from the `to` and 4.6 yd from the nearest mesh edge; --apply-fixes is not applied (the plan's shared points stay as they are). The stands: the first live proof (2026-11-29) stopped `walk:none` at the stand the run computes for the anacondra_a pull group whose 3636 row stands at -60.8 138.2: -54.5 158.2 -92.8, with no polygon in the server's 3 x 5 x 3 or 3 x 50 x 3 box. Six approach points are now written, each on the mesh and within 22 yd of its pack: the 3636 group at -60.8 138.2 stands at -50.572 156.462 -94.627; the moved 5048 row at 18.3882 471.101 -88.0586 stands at 1.9983 482.3948 -89.012 (its computed stand lay 5.8 yd below the floor and 2.9 yd inside a Deviate Viper's wander plus aggro); and pythas_c's 5761 group gets a second approach at -159.8592 -75.8466 -67.8901 so the last one is within 22 yd of every row (the moved row -163.207 -96.9781 -66.663 stood 27.5 yd from the old one). Three more stand the party on the mesh within 13 yd of their packs, where the computed stand the client's route cannot complete: the anacondra_a 3636 group at -72.2 214.8 -93.6 at -83.2 221.8 -93.34 (its computed stand -92.3 217.6 -89.0 was 8.1 yd above the floor); pythas_b's 5055 group at -157 69.7 -75.8 at -168 76.72 -75.67 (the computed stand -177.2 64.6 -78.0 was 34.8 yd from the mesh); and serpentis's 5756/3840 group at -196 39.0 -48.6 at -201 50.95 -48.68 (the computed stand -215.9 45.6 -49.7 was 32.3 yd from the mesh). A plan test now plans every walk point with the client's own route (PathTo: the polygon lookup, FAR_FROM_POLY and the partial verdict), the stands the run computes for a pull group without an approach point included, and replays the live position: the plan before these points fails it on -54.5 158.2 -92.8. The rows: the Kresh 3653 boss row sits on his spawn -64.4082 319.084 -106.699 (guid 20027368, the first and last waypoint of his beat); the cobrahn_b 3840 leader (guid 20033964) is its own pull at 51.2705 462.79 -65.6538, radius 11, and its python pair (48.6 398.2, 53.5 398.2) is a pull of its own, radius 5, because the core places the leader 64.7 yd from the pair and one radius could not cover both without leaving members as patrollers; the anacondra_a 3840 Druid (guid 20026225) is its own pull at -40.4414 150.653 -94.0708, radius 11.1, because a radius wide enough to reach it from the pair put an unlisted Evolving Ectoplasm inside radius+3; the 5048 row stands on its core spawn 18.3882 471.101 -88.0586; the pythas_c 5761 rows stand on -172.206 -91.6923 -67.4046 and -163.207 -96.9781 -66.663 (the group's look's z is the Forever floor -78.64411); and the serpentis boss point is the Venomwing's spawn -111.045 -16.0654 -28.4545, 12.5 yd from Serpentis, so both first-add rows (the Druid 11.5 yd off, the Venomwing on it) match within the module's 15 yd while his 30 yd radius still finds him. The Turtle spawns of the two re-placed Druids (-35.4 166.3 and 52.5 406.5) stay 4 and 9 yd from their pair's pull point and aggro with it. The plan keeps every spawn, leg and step: its content is shared with the Turtle stack.",
+    "Forever check (2026-11-29, issue #301, ForeverCore world DB, tools/dungeongen/export-forever.sh map 43: 320 normal spawns): plan-export --forever refuses no field and writes 13 legs, 156 steps without a navmesh (89 pull, 7 boss, 60 move; 169 steps with the ForeverCore v16 tiles) and 183 pack units, 205 unit rows and 7 boss rows. The plan test holds every unit row to the module's own plan match (one spawn per row, the nearest free first, 5 yd matched and 15 yd near): 205 rows, 0 missing. plan-check --forever: 249 points, 0 issues; 129 walk hops planned from the entrance, 3 exempt (the serpentis check_skip hop and two inside the run's 2 yd arrival radius); 7 warnings; 140 lint findings, 51 fail the check (the mapped route's joiner and aggro lints, 50 before this round). The Cobrahn to pythas_a walk is 18 via points from the Cobrahn boss, each hop under 60 yd and every point more than 15 yd from a hostile spawn no pull group claims; pythas_a's first via is the Cobrahn boss, so the return plan's back_pythas_a ends there and back_cobrahn_c begins there instead of on a 265-yd row. Lady Anacondra's fourth pool spot is a boss row in cobrahn_a (skip_unreachable, wait_s 5): the other three spots stay pack members, and the row records her kill from the instance search when she died in one of them. The cobrahn_b Viper pack and the pythas_c Shambler pack carry approach points on the floor (the two live walk:partial stands of 2026-11-29).",
     "Wailing Caverns (map 43), written offline from the world database export of tortoise-wow (tools/dungeongen/testdata/map43, read with export.sh; re-exported 2026-10-15 and identical; movement.tsv holds the patrol paths), the instance script src/scripts/dungeons/wailing_caverns (instance_wailing_caverns.cpp, wailing_caverns.cpp), the core's creature_spells, creature_ai_events and spawn pool tables and the navmesh tiles of map 43 (a local mmaps checkout on the build VM). MAPPING WALK (2026-10-15, a GM-invisible character, no bots, nothing attacked, tests/walk-wc in the audit folder): the whole route was walked, 401 walk_path calls, 12 legs, 0 replans, 0 stuck; every member of every pull group was found at its plan position (0 to 5 yd, 9 yd worst: one Python at Cobrahn), none missing except Lady Anacondra's three spots that were not up (she was up at spot 2, in the pack the plan has there); the patrol rounds were timed. The status is therefore 'mapped (not live-checked)': nobody has run it with a party and the hop below is still unsettled. Wowhead Classic (zone 718, the strategy guide 7843 and the npc pages with their comments, read from the raw page with tools/wowhead/wh.py) was read for the tips; it is data and the database and the script win: where they differ it is said below ('Wowhead differences').",
     "ROUTE (about 6213 yd of navmesh path from the entrance to Verdan to every member position, 13 legs, 89 pull groups with 184 mobs, 8 patrols: the zandara and vangros legs are dropped for the second server): the cave mouth and Lady Anacondra's four possible spots (anacondra_a, anacondra_b), north to Lord Cobrahn (cobrahn_a to cobrahn_c; 861 yd from the last Anacondra spot, a dead end), back through the cave mouth and down the south road to Lord Pythas (pythas_a to pythas_c), Skum in the far south-west (skum, a 372 yd dead end), the west column up to the foot of the ramp (west_column) and the hop onto it (serpentis: Lord Serpentis, then verdan: Verdan the Everliving). The order is the shortest of the ones tried (the four Fanglords all lie on dead-end branches; the other orders came to 6900 yd and more). The Disciple of Naralex event is a segment of its own in dungeons/wailing_caverns-extra.json: the way back from Verdan to the Disciple is not walkable (the navmesh has two parts and the only join is the one-way hop), so the event's first leg walks to the ramp lip and takes the hop down to the foot (the Serpentis hop the other way, live-probed 3 of 3 on 2026-10-22: no GM needed), and this plan stays free of any GM move and of the event.",
     "The four Fanglords (Lady Anacondra 3671, Lord Cobrahn 3669, Lord Pythas 3670, Lord Serpentis 3673) unlock the Disciple event: instance_wailing_caverns.cpp opens the Disciple's second gossip menu (202, 'Let the event begin!') only when all four are DONE. Skum (3674), Verdan (5775) and Kresh (3653) are not part of it. Mutanus the Devourer (3654) has no spawn row; the escort script summons him. Wowhead comments: the escort can be tried once per reset (if the Disciple dies or the party wipes, the instance has to be reset and the four killed again), and a run split over two lockouts cannot start it.",
@@ -293,11 +293,10 @@
           "radius": 10
         },
         {
-          "entries": [3636, 3840, 3671],
+          "entries": [3636, 3840],
           "positions": [
             {"x": -47.7, "y": 254.8, "z": -92.8},
-            {"x": -55.3, "y": 274.7, "z": -92.8},
-            {"x": -54, "y": 271.4, "z": -92.8}
+            {"x": -55.3, "y": 274.7, "z": -92.8}
           ],
           "patrol": {
             "entries": [3840],
@@ -338,8 +337,14 @@
         }
       ],
       "skip": [2914, 3678, 3679, 3835, 5912],
+      "boss": {
+        "entry": 3671,
+        "position": {"x": -54, "y": 271.4, "z": -92.8},
+        "wait_s": 5,
+        "skip_unreachable": "Lady Anacondra is in a four-spawn pool with one spot up per reset; this is the last of the four spots on the route and the other three are pack members of the earlier legs, so her kill is recorded there. Here the row finds and kills her when the pool put her on this spot; otherwise the instance search finds her corpse (the kill recorded) or her alive at another spot (skipped, not cleared)."
+      },
       "notes": [
-        "Group 2 is spot 4 of Lady Anacondra (-54.0 271.4 -92.8; with a Ravager and the patrolling Druid's pack); the escort of the later event does its Cleansing there (the Disciple stops at -54 276.2 -92.8 and three vipers are summoned). From the ledge the way to Cobrahn drops to the river (z -106). The river below is the next leg (kresh: Kresh the turtle is its boss there, see its note); this leg stops at the Crocolisk that stands on the road down."
+        "Group 2 is spot 4 of Lady Anacondra (-54.0 271.4 -92.8; with a Ravager and the patrolling Druid's pack); the escort of the later event does its Cleansing there (the Disciple stops at -54 276.2 -92.8 and three vipers are summoned). Lady Anacondra is not a member of group 2: she is the leg's boss row at that spot, because a boss row is the only row that can record her kill when her pool put her on one of the three earlier spots. From the ledge the way to Cobrahn drops to the river (z -106). The river below is the next leg (kresh: Kresh the turtle is its boss there, see its note); this leg stops at the Crocolisk that stands on the road down."
       ]
     },
     {
@@ -399,7 +404,10 @@
           "positions": [
             {"x": 16.9, "y": 438.6, "z": -80.9}
           ],
-          "radius": 10.2
+          "radius": 10.2,
+          "approach": [
+            {"x": 5.52, "y": 452.87, "z": -77.1}
+          ]
         },
         {
           "entries": [3840, 5755],
@@ -593,6 +601,26 @@
     {
       "name": "pythas_a",
       "to": {"x": -21.3, "y": 183.4, "z": -103.6},
+      "via": [
+        {"x": -151.1, "y": 414.4, "z": -72.6},
+        {"x": -117.718, "y": 438.128, "z": -72.483},
+        {"x": -82.597, "y": 462.305, "z": -68.37},
+        {"x": -49.575, "y": 483.007, "z": -56.169},
+        {"x": -10.697, "y": 492.057, "z": -55.584},
+        {"x": 27.733, "y": 486.667, "z": -63.694},
+        {"x": 48.316, "y": 451.623, "z": -65.256},
+        {"x": 36.8, "y": 406.4, "z": -60.761},
+        {"x": -0.265, "y": 411.919, "z": -65.202},
+        {"x": 13.416, "y": 446.51, "z": -79.504},
+        {"x": 4.342, "y": 467.436, "z": -87.33},
+        {"x": -27.733, "y": 448, "z": -101.294},
+        {"x": -51.879, "y": 414.15, "z": -105.36},
+        {"x": -65.754, "y": 376.088, "z": -105.139},
+        {"x": -74.879, "y": 336.326, "z": -105.771},
+        {"x": -39.372, "y": 295.18, "z": -105.317},
+        {"x": -25.208, "y": 253.691, "z": -103.73},
+        {"x": -21.839, "y": 213.606, "z": -100.33}
+      ],
       "pull_groups": [
         {
           "entries": [5053],
@@ -792,6 +820,9 @@
           "entries": [5761],
           "positions": [
             {"x": -120.5, "y": -101, "z": -72.8}
+          ],
+          "approach": [
+            {"x": -140.27, "y": -95.2, "z": -67.16}
           ]
         },
         {
@@ -1143,7 +1174,8 @@
       },
       "notes": [
         "Starts with the hop from -293.3 0.5 -58.0 to -287.5 5.0 -63.6 (via 2, a plain `direct` step with its `check_skip`; via 1, the foot, is an `exact` waypoint, so a run holds the lead bot on it before the step; no GM move: taken live three times on 2026-10-18 with the lead bot on the exact foot, tests/wc-hop-probe-2), then up the ramp past Shamblers and Druids to Lord Serpentis (3673, -120.2 -24.6 -28.6, level 21, 4289 hp): Sleep (700), Healing Touch (6778), Lightning Bolt (9532); the guide says he needs no trash, the database has a Druid 24.0 yd and a Venomwing 12.5 yd from him (group 5); he yells when the first of the other three Fanglords dies (SERPENTIS_YELL). Killing him completes the four that open the Disciple's menu.",
-        "The Druid and the Venomwing beside Serpentis (-102.1 -8.8 and -111.0 -16.1) are his first, not a pull group: as a pull they dragged him in and the boss row ended at once with 'pack cleared' (live 2026-10-20, #250). The boss point is the Venomwing's spawn (-111.0 -16.1), 12.5 yd from Serpentis: a first add's row stands at the boss point, and the module's plan match holds it to a spawn of its entry within 15 yd, so the Druid's 24.0 yd would miss; the boss's own 30 yd radius still finds Serpentis there."
+        "The Druid and the Venomwing beside Serpentis (-102.1 -8.8 and -111.0 -16.1) are his first, not a pull group: as a pull they dragged him in and the boss row ended at once with 'pack cleared' (live 2026-10-20, #250). The boss point is the Venomwing's spawn (-111.0 -16.1), 12.5 yd from Serpentis: a first add's row stands at the boss point, and the module's plan match holds it to a spawn of its entry within 15 yd, so the Druid's 24.0 yd would miss; the boss's own 30 yd radius still finds Serpentis there.",
+        "THE HOP IS THE ONLY JOIN (2026-11-29, #301): `forever path-check` is partial in both directions between the foot and the lip (each route ends 0.1-2.4 yd from where it started), and the ramp part of the map is reachable from the entrance only through this hop (the walk from the west column's end and from the entrance both stop at the lower ramp). No teleport-free waypoint chain exists. A bot-led run sends the hop as a direct step, and a direct step is refused unless every follower has a complete path to the landing, so the run stops here: start such a run with the party placed on the ramp side, or let a GM move it. The rows are still exported (the plan check exempts the hop); the plan is not runnable from the lower cave by followers."
       ]
     },
     {

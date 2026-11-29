@@ -783,7 +783,7 @@ func TestForeverWailingCavernsUnchanged(t *testing.T) {
 }
 
 // TestForeverWailingCavernsRowsMatchTheCoreSpawns pins the #301 plan round's counts and its whole spawn match: the plan
-// exports 13 legs, the steps below, 184 pack units, 205 unit rows and 6 boss rows, and every unit row takes a free
+// exports 13 legs, the steps below, 183 pack units, 205 unit rows and 7 boss rows, and every unit row takes a free
 // ForeverCore map-43 spawn of its entry within the module's plan match (5 yd matched, 15 yd near: one spawn per row,
 // nearest first). A row whose entry has no spawn is optional (the module's D4 rule) and counted, not skipped, and every
 // step must still be the module's ok: one member found, no non-optional member missing. The rows are checked against the
@@ -811,9 +811,9 @@ func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
 			packs++
 		}
 	}
-	if len(rep.Rows.Legs) != 13 || len(rep.Rows.Steps) != 135 || pulls != 89 || moves != 40 ||
-		packs != 184 || len(rep.Units) != 205 || len(rep.Bosses) != 6 {
-		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d unit rows, %d boss rows; want 13, 135 (89, 40), 184, 205, 6",
+	if len(rep.Rows.Legs) != 13 || len(rep.Rows.Steps) != 156 || pulls != 89 || moves != 60 ||
+		packs != 183 || len(rep.Units) != 205 || len(rep.Bosses) != 7 {
+		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d unit rows, %d boss rows; want 13, 156 (89, 60), 183, 205, 7",
 			len(rep.Rows.Legs), len(rep.Rows.Steps), pulls, moves, packs, len(rep.Units), len(rep.Bosses))
 	}
 

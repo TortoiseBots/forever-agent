@@ -374,10 +374,10 @@ func TestWailingCavernsPlanMatchesTheExport(t *testing.T) {
 	if !via[1].Direct || via[1].GMCross {
 		t.Errorf("legs[%d] (serpentis) via[1] %v: want the plain direct landing after the exact foot", serp, via[1].Point)
 	}
-	// The four Fanglords open the Disciple's second menu (instance_wailing_caverns.cpp): Cobrahn, Pythas and Serpentis are bosses of the
-	// plan; Skum and Verdan follow the script. Vangros (west wing) and Zandara (east spur) exist only on the server the plan was
+	// The four Fanglords open the Disciple's second menu (instance_wailing_caverns.cpp): Anacondra, Cobrahn, Pythas and Serpentis are
+	// bosses of the plan; Skum and Verdan follow the script. Vangros (west wing) and Zandara (east spur) exist only on the server the plan was
 	// written from and are dropped here (added 2026-10-26, dropped for the second server).
-	want := []uint32{3653, 3669, 3670, 3674, 3673, 5775}
+	want := []uint32{3671, 3653, 3669, 3670, 3674, 3673, 5775}
 	if len(bosses) != len(want) {
 		t.Fatalf("bosses %v, want %v", bosses, want)
 	}
@@ -413,8 +413,23 @@ func TestWailingCavernsPlanMatchesTheExport(t *testing.T) {
 	if gap := wcPatrolGapS(paths["27368"], p.Legs[kl].Boss.Position, 30); float64(p.Legs[kl].Boss.WaitS) < math.Ceil(gap)+30 {
 		t.Errorf("wait_s %d does not cover the %.0f s Kresh is out of the boss row's 30 yd radius", p.Legs[kl].Boss.WaitS, gap)
 	}
-	if ana != 4 {
-		t.Errorf("%d groups with Lady Anacondra as a member, want one per spawn spot (four)", ana)
+	// Lady Anacondra has four spawn spots: three are pack members (the pack she joins when the pool puts her there) and the
+	// fourth is the cobrahn_a boss row. A boss row is what records her kill when the pool put her on one of the other three
+	// earlier in the run: the row searches the instance for her corpse.
+	anaLeg := -1
+	for i, l := range p.Legs {
+		if l.Name == "cobrahn_a" {
+			anaLeg = i
+		}
+	}
+	if anaLeg < 0 {
+		t.Fatalf("no cobrahn_a leg")
+	}
+	if b := p.Legs[anaLeg].Boss; b == nil || b.Entry != 3671 || !wcNear(ss, 3671, b.Position, 1) {
+		t.Errorf("legs[%d] (%s): want Lady Anacondra's boss row on one of her spawn rows: %+v", anaLeg, p.Legs[anaLeg].Name, p.Legs[anaLeg].Boss)
+	}
+	if ana != 3 {
+		t.Errorf("%d groups with Lady Anacondra as a member, want three (the fourth spawn spot is her boss row)", ana)
 	}
 	spots := 0
 	for _, s := range ss {
@@ -585,6 +600,64 @@ func TestWailingCavernsBossesAreEncounters(t *testing.T) {
 	}
 	if d := dist3(verdan.To, verdan.Boss.Position); d < 25 {
 		t.Errorf("verdan.to %v is %.1f yd from Verdan %v: want at least 25 yd (the walk to it pulled him at 11.6 yd)", verdan.To, d, verdan.Boss.Position)
+	}
+}
+
+// The module's plan builder walks each base leg as written and reverses it into a back_<leg> leg, so a return run consumes
+// the forward rows in reverse. The cobrahn_c -> pythas_a link used to be one row: the forward plan walked from the Cobrahn
+// boss area to pythas_a's start with no via points, and the reversed chain ended one leg at pythas_a's start and began the
+// next at the Cobrahn boss, 265 yd away. The run leader's approach hops pause after eight hops without progress (live
+// 2026-11-29: back_cobrahn_c's first row, nearest 102.9 yd). pythas_a now carries the whole walk from the boss to its own
+// start, so both orders hand the run short rows.
+func TestWailingCavernsReturnChainFromCobrahnHasShortRows(t *testing.T) {
+	p := loadPlan(t, wailingPlan)
+	cob := zfLeg(t, p, "cobrahn_c")
+	py := zfLeg(t, p, "pythas_a")
+	if cob.Boss == nil {
+		t.Fatalf("cobrahn_c has no boss")
+	}
+	if len(py.Via) == 0 || dist3(py.Via[0].Point, cob.Boss.Position) > 0.5 {
+		t.Fatalf("pythas_a via[0] %v is not the cobrahn_c boss %v: the return chain keeps a long jump", py.Via, cob.Boss.Position)
+	}
+	prev := cob.Boss.Position
+	for i, w := range py.Via {
+		if d := dist3(prev, w.Point); d > 60 {
+			t.Errorf("pythas_a via[%d] %v is %.1f yd from the point before it: the run leader's approach hops pause over 8 hops without progress", i, w.Point, d)
+		}
+		prev = w.Point
+	}
+	if d := dist3(prev, py.To); d > 60 {
+		t.Errorf("pythas_a to %v is %.1f yd from its last via point %v", py.To, d, prev)
+	}
+}
+
+// The two live walk:partial stops of 2026-11-29 were a pack's computed stand off the mesh (cobrahn_b's Viper pack, 10.3 yd;
+// pythas_c's Shambler pack, 8.2 yd). Both groups now carry an approach point on the floor, so the run walks to a fixed
+// point instead of computing one between itself and the pack.
+func TestWailingCavernsOffMeshStandsHaveApproachPoints(t *testing.T) {
+	p := loadPlan(t, wailingPlan)
+	for _, c := range []struct {
+		leg   string
+		entry uint32
+		at    Point
+	}{
+		{"cobrahn_b", 5755, Point{X: 16.9, Y: 438.6, Z: -80.9}},
+		{"pythas_c", 5761, Point{X: -120.5, Y: -101, Z: -72.8}},
+	} {
+		l := zfLeg(t, p, c.leg)
+		found := false
+		for _, g := range l.PullGroups {
+			if !slices.Contains(g.Entries, c.entry) || len(g.Positions) == 0 || dist3(g.Positions[0], c.at) > 0.5 {
+				continue
+			}
+			found = true
+			if len(g.Approach) == 0 {
+				t.Errorf("leg %s, entry %d at %v: no approach point (the run's computed stand was off the mesh)", c.leg, c.entry, c.at)
+			}
+		}
+		if !found {
+			t.Errorf("leg %s: no pull group of entry %d at %v", c.leg, c.entry, c.at)
+		}
 	}
 }
 
