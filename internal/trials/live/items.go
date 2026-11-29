@@ -1482,6 +1482,18 @@ func (p *Provisioner) clearEarlierItem(ctx context.Context, character string, it
 	// never deleted.
 	removed, leftover, note, rok := p.removeAboveCapped(ctx, character, item, baseline, proven, "the earlier run's give sent")
 	if !rok {
+		// A removal that took some units proves the record's own units are
+		// being consumed, but a record kept with its full `proven` count would
+		// let a later run remove units this give never created (it would cap
+		// at `proven` again and not subtract what already went). Retire the
+		// records: the units above the baseline that stay become the next
+		// baseline and are never claimed again.
+		if removed > 0 {
+			if rnote, _ := retire(note); rnote != "" {
+				return rnote + "; the units above the baseline that stay are not proved this run's", false
+			}
+			return note + "; the earlier run's records are retired: the units above the baseline that stay are not proved this run's", false
+		}
 		return note, false
 	}
 	switch {

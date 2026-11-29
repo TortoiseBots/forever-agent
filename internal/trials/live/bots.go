@@ -457,6 +457,14 @@ func (p *Provisioner) Provision(ctx context.Context, trial map[string]any, guids
 		p.Ledger.Add(map[string]any{"kind": "hire", "name": name, "class": spec.Class, "role": spec.Role, "level": spec.Level, "guid": pg})
 	}
 	out.HireName = name
+	// Ownership is decided before anything is recorded or changed on the
+	// character. A fresh login is this run's own; a reused hire (the previous
+	// repeat's, still in the party) must already be proved the bench's — a
+	// slots-file character, or this process's record and the module's live
+	// binding — or nothing is recorded, revived or healed on it. A record
+	// written for a reuse the bench cannot prove would make benchOwned and the
+	// teardown's ownsSession pass on a session it never started.
+	owned := !reuse || p.benchOwned(ctx, name)
 	guid := p.partyGUIDOf(ctx, name)
 	if guid == "" {
 		guid = p.unitGUIDOf(ctx, name)
@@ -467,14 +475,20 @@ func (p *Provisioner) Provision(ctx context.Context, trial map[string]any, guids
 	// The server's identity for this login is known now: the record written
 	// at login carries the character GUID the roster named, so a later proof
 	// can require the server to show that same GUID (sessions.go, rule 1).
-	p.recordSession(name)
+	if owned {
+		p.recordSession(name)
+	}
 
 	// The pool bot is reused across runs and may be left dead: revive it and
-	// refill it before anything is measured, proved by `.tb state`.
-	if row := p.ensureAlive(ctx, name); row != nil {
-		rows = append(rows, row)
-		if !rowOK(row) {
-			return out, rows, nil
+	// refill it before anything is measured, proved by `.tb state`. Only a
+	// character the bench owns is revived: a party-reused hire it cannot prove
+	// (isBench or this process's session record) is left alone.
+	if owned {
+		if row := p.ensureAlive(ctx, name); row != nil {
+			rows = append(rows, row)
+			if !rowOK(row) {
+				return out, rows, nil
+			}
 		}
 	}
 
@@ -591,13 +605,22 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 			presentEv = append(presentEv, fmt.Sprintf("extra%d: .tb login %s", i+1, name))
 		}
 		p.hiredExtra(name)
+		// Ownership is decided before the record is refreshed or the extra is
+		// revived: a fresh login is this run's own; a reused extra (the
+		// previous repeat's, still in the party) must already be proved the
+		// bench's. A record written for a reuse it cannot prove would make
+		// benchOwned and the teardown's ownsSession pass on a session the
+		// bench never started.
+		owned := !reuse || p.benchOwned(ctx, name)
 		guid := p.partyGUIDOf(ctx, name)
 		if guid == "" {
 			// The session's server identity is readable from its unit row
 			// even when the party check fails: record it, so the teardown can
 			// prove this login (sessions.go, rule 1).
 			p.setCharGUID(name, p.unitGUIDOf(ctx, name))
-			p.recordSession(name)
+			if owned {
+				p.recordSession(name)
+			}
 		}
 		if name != "" && (guid == "" || guid == out.HireGUID || hasGUID(guidList, guid)) {
 			presentOK = false
@@ -609,12 +632,14 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 		names = append(names, name)
 		guidList = append(guidList, guid)
 		p.setCharGUID(name, guid)
-		p.recordSession(name)
+		if owned {
+			p.recordSession(name)
+		}
 		// An extra the previous trial left dead is revived before anything
 		// else: a corpse cannot fight (the AFTER-8 "caster dead" rows). Only a
 		// character the bench owns is revived: a party-reused extra it cannot
 		// prove (isBench or this process's session record) is left alone.
-		if p.benchOwned(ctx, name) {
+		if owned {
 			if row := p.ensureAwake(ctx, name); row != nil && !rowOK(row) {
 				presentOK = false
 				presentEv = append(presentEv, fmt.Sprintf("extra%d state: %s", i+1, rowEvidence(row)))
@@ -768,13 +793,16 @@ func (p *Provisioner) unitGUIDOf(ctx context.Context, name string) string {
 
 // ensureAlive revives a dead hire and refills it to full health, proved by
 // `.tb state` (life alive, hp full). A hire that cannot be revived fails the
-// repeat: nothing heals from a corpse. A nil row means it was alive.
+// repeat: nothing heals from a corpse. A nil row means it was alive. Only the
+// state's dead flag is death: a live character at 1 health is alive, and
+// `.tb revive` does not raise a live character (the player's side reads the
+// same rule, setup.go's ensurePlayerReady).
 func (p *Provisioner) ensureAlive(ctx context.Context, name string) map[string]any {
 	dead := false
 	if bots, err := p.TB.State(ctx, name); err == nil {
 		for _, b := range bots {
 			if strings.EqualFold(b.Name, name) {
-				dead = b.State == "dead" || b.HP <= 1
+				dead = b.State == "dead"
 			}
 		}
 	}
@@ -803,7 +831,7 @@ func (p *Provisioner) ensureAlive(ctx context.Context, name string) map[string]a
 	}
 	for _, b := range bots {
 		if strings.EqualFold(b.Name, name) {
-			if b.State == "dead" || b.HP <= 1 {
+			if b.State == "dead" {
 				return rowOf("bot_present", false, name, name+" is still dead after .tb revive")
 			}
 			return nil
@@ -830,7 +858,10 @@ func (p *Provisioner) benchOwned(ctx context.Context, name string) bool {
 // EQUIP_ERR_PLAYER_DEAD, 2 of the AFTER-8 rows) and runs where the previous
 // trial's fight can have left the character. An unreadable state is no proof
 // of death: nothing is changed then, and the equip itself answers the core's
-// refusal. A character that stays dead after `.tb revive` fails the row.
+// refusal. Only the state's dead flag is death (a live character at 1 health
+// is alive and `.tb revive` does not raise it). A character that stays dead
+// after `.tb revive` fails the row, and a cancelled context ends the wait
+// instead of polling `.tb state` until the deadline.
 func (p *Provisioner) ensureAwake(ctx context.Context, name string) map[string]any {
 	readState := func() ([]tbcmd.BotState, error) {
 		sctx, cancel := p.ctxOf(ctx)
@@ -846,7 +877,7 @@ func (p *Provisioner) ensureAwake(ctx context.Context, name string) map[string]a
 	}
 	dead := false
 	for _, b := range bots {
-		if strings.EqualFold(b.Name, name) && (b.State == "dead" || b.HP <= 1) {
+		if strings.EqualFold(b.Name, name) && b.State == "dead" {
 			dead = true
 		}
 	}
@@ -864,12 +895,15 @@ func (p *Provisioner) ensureAwake(ctx context.Context, name string) map[string]a
 	}
 	deadline := time.Now().Add(p.combatWaitOf())
 	for {
+		if cerr := ctx.Err(); cerr != nil {
+			return rowOf("bot_present", false, name, "the revive of "+name+" cannot be proved alive: "+cerr.Error())
+		}
 		alive, read := false, false
 		if bots, err := readState(); err == nil {
 			for _, b := range bots {
 				if strings.EqualFold(b.Name, name) {
 					read = true
-					alive = b.State != "dead" && b.HP > 1
+					alive = b.State != "dead"
 					break
 				}
 			}
