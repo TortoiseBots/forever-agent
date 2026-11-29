@@ -2,6 +2,7 @@
 
 ## 2026-11-29
 
+* **Update**: `status` carries `unknown_opcodes` (the server wire numbers the opcode table does not name, bounded by the report's cap) and `last_seq` (the newest session-event seq), so protocol drift and a tail's start are visible while the session runs, in [status and world reads](daemon/status-and-world-reads.md).
 * **Update**: `corpse_query` answers `corpse_map` (the map the corpse is really on) beside `map`/`x`/`y`/`z` (the map and position the ghost walks to, a dungeon corpse's entrance), and the query window is 5 s.
 * **Update**: `death_status` carries the open resurrection offer (`resurrect_offer`: caster, name, sickness, timer, `expires_in_ms`; an expired offer is no offer) in [death and the corpse run](daemon/death-and-corpse-run.md) and [status and world reads](daemon/status-and-world-reads.md).
 * **Update**: [plan-check](dungeons/plan-tools.md#plan-check) with `--forever` now walks a plan the way the live player-led run does: from the plan's `entrance`, one client route per hop, each starting where the one before ended, with a computed pull stand recomputed from that end. The hops the run does not path are listed instead (`check_skip`, a `direct` waypoint, a `gm_cross`, and a point inside the run's 2 yd arrival radius), and each re-anchors the chain. `--parent MAP=PARENT` gives the check the parent-map rule the live run plans with, and is refused without `--forever`.

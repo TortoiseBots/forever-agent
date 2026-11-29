@@ -4,12 +4,14 @@ title: Status and world reads
 description: Read the character's own state and the units, game objects, ground spells, item data and map picture around it.
 tags: [daemon, status, units, world, reads]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-24T20:35:07Z }
+generated: { by: forever-agent docs, at: 2026-11-29T21:30:00Z }
 sources:
   - id: serve-status
     resource: internal/forever/world/serve.go
   - id: serve-session-methods
     resource: internal/forever/world/serve_session_methods.go
+  - id: event-log
+    resource: internal/forever/world/eventlog.go
   - id: serve-unit-lookup
     resource: internal/forever/world/serve_session.go
   - id: serve-loot-methods
@@ -60,6 +62,8 @@ Call shape and errors are on [RPC basics](rpc-basics.md). Units are also what
 | `teleport_seq` | uint | How many server teleports this session has seen; a change means the server moved the character. |
 | `dead`, `ghost`, `on_taxi` | bool | Dead; dead as a ghost; on a taxi flight (the unit flag is set, or a flight has not landed). |
 | `latency_ms`, `server_packets`, `parse_errors` | uint, int, int | Last round trip, packets received, packets the decoder could not parse. |
+| `unknown_opcodes` | object | The server packets whose wire number the opcode table does not name, by the report's own key: `{"wire 0xNNNNNN": count}`, `{}` when none. Past the report's cap of distinct numbers the rest count under `other unknown wire opcodes`. |
+| `last_seq` | uint | The newest event sequence in the session log (`0` before the first): the cursor to start an [`event_log`](events-and-logs.md#event_log) tail at "now". |
 | `mono_ms`, `base_time`, `wall_offset_ms` | int, time, int | The steady clock at this answer, the wall instant it counts from, and how far the host clock has been stepped. Combat and event rows use the same axis. |
 | `combo_points`, `combo_target` | uint, GUID | Combo points and the unit they are on (omitted while zero). |
 | `gcd_ms` | int | Milliseconds left on the global cooldown. |
