@@ -4,7 +4,7 @@ title: Traces and records
 description: What a run writes (trace, summary, combat log, run record, trials and scenario folders) and how trace-score re-reads a trace.
 tags: [testing, traces, records, formatting]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-24T20:35:15Z }
+generated: { by: forever-agent docs, at: 2026-11-29T21:30:00Z }
 sources:
   - id: trace-pkg
     resource: internal/trace/trace.go
@@ -243,15 +243,18 @@ server's, so they carry whatever the run carried.
 ## `forever capture-events`
 
 ```text
-forever-agent forever capture-events [--kinds a,b] [--out FILE [--force]] <dir>
+forever-agent forever capture-events [--from RFC3339] [--to RFC3339] [--kinds a,b] [--out FILE [--force]] <dir>
 ```
 
 It replays one capture directory (one run, or a parent holding several runs) through the world session and prints one
 JSON event per line: the same keys the serve `event_log` method answers (`seq`, `time`, `kind`, ...). The times are
-synthetic - the run directory's clock plus 100 ms per record - and the summary on stderr says so.
+synthetic - the run directory's clock plus 100 ms per record - and the summary on stderr says so, which also makes
+`--from`/`--to` windows synthetic: they slice a long capture to one fight or pull, they do not compare with wall time.
 
 | Flag | Default | Meaning |
 |---|---|---|
+| `--from RFC3339` | the capture's first event | keep only events at or after this time (inclusive); the time is on the synthetic clock the rows carry |
+| `--to RFC3339` | the capture's last event | keep only events at or before this time (inclusive) |
 | `--kinds a,b` | every kind | keep only the named event kinds |
 | `--out FILE` | stdout | write the events to a file (mode `0600`) instead of stdout |
 | `--force` | off | let `--out` replace an existing file; never a capture file, and `--out` may not be the capture itself |

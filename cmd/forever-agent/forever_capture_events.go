@@ -21,12 +21,14 @@ import (
 	"github.com/pjerra/forever-agent/internal/forever/world"
 )
 
-const foreverCaptureEventsUsage = "usage: forever-agent forever capture-events [--kinds a,b] [--out FILE [--force]] <dir>"
+const foreverCaptureEventsUsage = "usage: forever-agent forever capture-events [--from RFC3339] [--to RFC3339] [--kinds a,b] [--out FILE [--force]] <dir>"
 
 // foreverCaptureEventsCmd replays one capture directory (a run or a parent of runs) and prints its events.
 func foreverCaptureEventsCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("forever capture-events", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	from := fs.String("from", "", "only events at or after this time (RFC 3339; the times are synthetic)")
+	to := fs.String("to", "", "only events at or before this time (RFC 3339; the times are synthetic)")
 	kinds := fs.String("kinds", "", "only these event kinds, comma separated")
 	out := fs.String("out", "", "write the events to this file (mode 0600, never overwrites unless --force) instead of stdout")
 	force := fs.Bool("force", false, "let --out replace an existing file (never a capture)")
@@ -36,6 +38,20 @@ func foreverCaptureEventsCmd(args []string, stdout, stderr io.Writer) int {
 	if fs.NArg() != 1 {
 		fmt.Fprintln(stderr, foreverCaptureEventsUsage)
 		return exitUsage
+	}
+	var tFrom, tTo time.Time
+	var err error
+	if *from != "" {
+		if tFrom, err = time.Parse(time.RFC3339, *from); err != nil {
+			fmt.Fprintln(stderr, "forever capture-events: --from:", err)
+			return exitUsage
+		}
+	}
+	if *to != "" {
+		if tTo, err = time.Parse(time.RFC3339, *to); err != nil {
+			fmt.Fprintln(stderr, "forever capture-events: --to:", err)
+			return exitUsage
+		}
 	}
 	dir := fs.Arg(0)
 	recs, err := capturedir.ReadDir(dir)
@@ -77,6 +93,12 @@ func foreverCaptureEventsCmd(args []string, stdout, stderr io.Writer) int {
 	written, byKind := 0, map[string]int{}
 	for _, e := range events {
 		if len(want) > 0 && !want[e.Kind] {
+			continue
+		}
+		if !tFrom.IsZero() && e.Time.Before(tFrom) {
+			continue
+		}
+		if !tTo.IsZero() && e.Time.After(tTo) {
 			continue
 		}
 		if err := enc.Encode(e); err != nil {

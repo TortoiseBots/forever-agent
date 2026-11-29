@@ -144,6 +144,23 @@ func TestCaptureEventsCommandWritesJSONL(t *testing.T) {
 		t.Fatalf("kinds=chat: exit %d stdout %q", code, out)
 	}
 
+	// --from/--to slice on the synthetic clock, inclusive, in RFC 3339; a bad time is a usage error named after
+	// its flag.
+	code, out, _ = runCLI("forever", "capture-events", "--from", start.Add(100*time.Millisecond).Format(time.RFC3339Nano), dir)
+	if code != exitOK || strings.Count(out, "\n") != 1 || !strings.Contains(out, "SENTINEL-REPLAY-CHAT") {
+		t.Fatalf("--from the chat row: exit %d stdout %q", code, out)
+	}
+	code, out, _ = runCLI("forever", "capture-events", "--to", start.Format(time.RFC3339), dir)
+	if code != exitOK || strings.Count(out, "\n") != 1 || strings.Contains(out, "SENTINEL-REPLAY-CHAT") {
+		t.Fatalf("--to the first row: exit %d stdout %q", code, out)
+	}
+	if code, out, _ := runCLI("forever", "capture-events", "--from", start.Format(time.RFC3339), "--to", start.Add(100*time.Millisecond).Format(time.RFC3339Nano), dir); code != exitOK || strings.Count(out, "\n") != 2 {
+		t.Fatalf("--from and --to inclusive: exit %d stdout %q", code, out)
+	}
+	if code, _, errOut := runCLI("forever", "capture-events", "--from", "yesterday", dir); code != exitUsage || !strings.Contains(errOut, "--from") {
+		t.Fatalf("a bad --from: exit %d stderr %q", code, errOut)
+	}
+
 	// --out writes the same lines, mode 0600, and never replaces a file without --force.
 	outFile := filepath.Join(t.TempDir(), "events.jsonl")
 	code, stdout, errOut := runCLI("forever", "capture-events", "--out", outFile, dir)
