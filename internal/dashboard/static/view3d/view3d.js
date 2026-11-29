@@ -539,22 +539,43 @@ const miniMissing = new Set(); // a URL the folder does not hold: not asked agai
 // Token geometry, in yards: a flat coin on the floor (radius is a character's footprint, not its height), a soft
 // shadow under it, a ring in the class/enemy colour, and a facing notch that turns while the face stays north-up.
 const TOKEN = { radius: 0.85, edge: 0.16, top: 2.2 };
+const RING_SCALE = 1.3;
 const discGeo = new THREE.CircleGeometry(TOKEN.radius, 40);
 const edgeGeo = new THREE.CylinderGeometry(TOKEN.radius, TOKEN.radius, TOKEN.edge, 40, 1, true);
-const ringGeo = new THREE.RingGeometry(TOKEN.radius * 1.02, TOKEN.radius * 1.16, 40);
-const outlineGeo = new THREE.RingGeometry(TOKEN.radius * 0.98, TOKEN.radius * 1.21, 40);
-const haloGeo = new THREE.RingGeometry(TOKEN.radius * 1.34, TOKEN.radius * 1.48, 40);
-const castArcGeo = new THREE.RingGeometry(TOKEN.radius * 1.08, TOKEN.radius * 1.22, 48, 1, 0, 0.001);
-const shadowGeo = new THREE.PlaneGeometry(TOKEN.radius * 3.4, TOKEN.radius * 3.4);
+const ringGeo = new THREE.RingGeometry(TOKEN.radius * 1.02 * RING_SCALE, TOKEN.radius * 1.16 * RING_SCALE, 40);
+const outlineGeo = new THREE.RingGeometry(TOKEN.radius * 0.98 * RING_SCALE, TOKEN.radius * 1.21 * RING_SCALE, 40);
+const haloGeo = new THREE.RingGeometry(TOKEN.radius * 1.34 * RING_SCALE, TOKEN.radius * 1.48 * RING_SCALE, 40);
+const castArcGeo = new THREE.RingGeometry(TOKEN.radius * 1.08 * RING_SCALE, TOKEN.radius * 1.22 * RING_SCALE, 48, 1, 0, 0.001);
+const shadowGeo = new THREE.PlaneGeometry(TOKEN.radius * 4.2, TOKEN.radius * 4.2);
+const glowGeo = new THREE.PlaneGeometry(TOKEN.radius * 4.0, TOKEN.radius * 4.0);
+// The body every token gets when its unit has no mini: a neutral capsule at a small creature's height. It is
+// depth-tested like a unit, so a wall hides the body while the ring and plate stay readable.
+const bodyGeo = new THREE.CapsuleGeometry(0.48, 1.35, 4, 12);
 const notchGeo = new THREE.BufferGeometry();
 notchGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array([
-  TOKEN.radius * 1.02, 0, -TOKEN.radius * 0.34,
-  TOKEN.radius * 1.02, 0, TOKEN.radius * 0.34,
-  TOKEN.radius * 1.58, 0, 0,
+  TOKEN.radius * 1.02 * RING_SCALE, 0, -TOKEN.radius * 0.34 * RING_SCALE,
+  TOKEN.radius * 1.02 * RING_SCALE, 0, TOKEN.radius * 0.34 * RING_SCALE,
+  TOKEN.radius * 1.58 * RING_SCALE, 0, 0,
 ]), 3));
 
 const faceTextures = new Map(); // "<ring>|<glyph>|<dead>" -> CanvasTexture
 let shadowTexture = null;
+let glowTexture = null;
+
+function glowMap() {
+  if (glowTexture) return glowTexture;
+  const c = document.createElement("canvas");
+  c.width = c.height = 128;
+  const g = c.getContext("2d");
+  const grad = g.createRadialGradient(64, 64, 4, 64, 64, 62);
+  grad.addColorStop(0, "rgba(255,255,255,0.55)");
+  grad.addColorStop(0.55, "rgba(255,255,255,0.22)");
+  grad.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 128, 128);
+  glowTexture = new THREE.CanvasTexture(c);
+  return glowTexture;
+}
 
 function shadowMap() {
   if (shadowTexture) return shadowTexture;
@@ -789,26 +810,35 @@ function makeMarker(m) {
   const face = new THREE.Mesh(discGeo, new THREE.MeshBasicMaterial({ map: faceTexture(m.token, m.class, m.dead), transparent: true }));
   face.rotation.x = -Math.PI / 2;
   face.position.y = TOKEN.edge + 0.01;
-  const shadow = new THREE.Mesh(shadowGeo, new THREE.MeshBasicMaterial({ map: shadowMap(), transparent: true, opacity: 0.55, depthTest: false, depthWrite: false }));
+  const shadow = new THREE.Mesh(shadowGeo, new THREE.MeshBasicMaterial({ map: shadowMap(), transparent: true, opacity: 0.6, depthTest: false, depthWrite: false }));
   shadow.rotation.x = -Math.PI / 2;
   shadow.position.y = 0.02;
-  shadow.renderOrder = 0;
+  shadow.renderOrder = 1;
+  const glow = new THREE.Mesh(glowGeo, new THREE.MeshBasicMaterial({ map: glowMap(), color, transparent: true, opacity: 0.28, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending }));
+  glow.rotation.x = -Math.PI / 2;
+  glow.position.y = 0.012;
+  glow.renderOrder = 0;
   const outline = new THREE.Mesh(outlineGeo, new THREE.MeshBasicMaterial({ color: 0x0c0a09, transparent: true, opacity: 0.85, depthTest: false, side: THREE.DoubleSide }));
   outline.rotation.x = -Math.PI / 2;
   outline.position.y = 0.025;
-  outline.renderOrder = 1;
+  outline.renderOrder = 2;
   const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, depthTest: false, side: THREE.DoubleSide }));
   ring.rotation.x = -Math.PI / 2;
   ring.position.y = 0.03;
-  ring.renderOrder = 2;
+  ring.renderOrder = 3;
   const halo = new THREE.Mesh(haloGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, depthTest: false, side: THREE.DoubleSide }));
   halo.rotation.x = -Math.PI / 2;
   halo.position.y = 0.07;
-  halo.renderOrder = 3;
+  halo.renderOrder = 4;
   halo.visible = false;
   const notch = new THREE.Mesh(notchGeo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, depthTest: false, side: THREE.DoubleSide }));
   notch.position.y = 0.04;
-  notch.renderOrder = 2;
+  notch.renderOrder = 3;
+  // A token's body: the mini replaces it when one loads; every other unit still reads as a figure, not a bare ring.
+  const body = new THREE.Mesh(bodyGeo, new THREE.MeshStandardMaterial({ color: Core.mixHex(m.token, "#6b7280", 0.45), roughness: 0.85, metalness: 0 }));
+  body.position.y = TOKEN.edge + 1.155;
+  body.castShadow = true;
+  body.receiveShadow = true;
   const castArc = new THREE.Mesh(castArcGeo.clone(), new THREE.MeshBasicMaterial({ color: 0xffd257, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }));
   castArc.rotation.x = -Math.PI / 2;
   castArc.position.y = 0.06;
@@ -816,7 +846,7 @@ function makeMarker(m) {
   const label = new THREE.Sprite(labelMaterial(m.name, m.token));
   label.scale.set(4.2, 0.63, 1);
   label.position.y = TOKEN.top + 1.55;
-  label.renderOrder = 3;
+  label.renderOrder = 5;
   label.visible = false; // names only for the selected unit, its target and the hovered one
   const vitals = makeVitals();
   vitals.sprite.position.y = TOKEN.top + 0.3;
@@ -827,10 +857,11 @@ function makeMarker(m) {
   icon.visible = false;
   const iconRing = makeIconRing();
   iconRing.sprite.position.y = TOKEN.top + 0.86;
-  group.add(shadow, outline, edge, face, ring, halo, notch, castArc, vitals.sprite, icon, iconRing.sprite, label);
+  group.add(glow, shadow, outline, edge, face, ring, halo, notch, body, castArc, vitals.sprite, icon, iconRing.sprite, label);
   markerGroup.add(group);
   const rec = {
-    group, outline, edge, face, ring, halo, notch, castArc, shadow, label, vitals, icon, iconRing,
+    group, glow, outline, edge, face, ring, halo, notch, body, castArc, shadow, label, vitals, icon, iconRing,
+    bodyBase: Core.mixHex(m.token, "#6b7280", 0.45),
     name: m.name, kind: m.kind, class: m.class, faceKey: "", castFrac: -1, iconId: 0, top: TOKEN.top,
     mini: null, mixer: null, actions: {}, clip: "", deadDone: false, prev: null, prevAt: 0,
   };
@@ -892,11 +923,13 @@ function applyMini(rec, g) {
   rec.face.visible = false;
   rec.edge.visible = false;
   rec.notch.visible = false;
+  rec.body.visible = false;
   // The chip ring follows the model's footprint: a horse has a wider ring than a gnome, a boss a wider one still.
   const k = Math.max(0.55, Math.min(1.8, (Math.max(size.x, size.z) * 0.35) / TOKEN.radius));
   rec.ring.scale.setScalar(k);
   rec.outline.scale.setScalar(k);
   rec.shadow.scale.setScalar(k);
+  rec.glow.scale.setScalar(k);
   rec.halo.scale.setScalar(k);
   rec.notch.scale.setScalar(k);
   rec.castArc.scale.setScalar(k);
@@ -948,6 +981,9 @@ function updateMarkers(units) {
     const ringColor = m.dead ? "#5a5a5a" : m.token;
     rec.ring.material.color.set(ringColor);
     rec.notch.material.color.set(ringColor);
+    rec.glow.material.color.set(ringColor);
+    rec.glow.material.opacity = m.dead ? 0.12 : 0.28;
+    rec.body.material.color.set(m.dead ? "#57534e" : rec.bodyBase);
     // The face never turns: the notch is its own pivot, so the class initial stays readable at any facing.
     rec.notch.rotation.y = Core.facingYaw(m.dirX, m.dirZ);
     const faceKey = m.token + "|" + m.class + "|" + m.dead;
@@ -963,7 +999,7 @@ function updateMarkers(units) {
     rec.castArc.visible = !!cast;
     if (cast && Math.abs(castFrac - rec.castFrac) > 0.02) {
       rec.castArc.geometry.dispose();
-      rec.castArc.geometry = new THREE.RingGeometry(TOKEN.radius * 1.08, TOKEN.radius * 1.22, 48, 1,
+      rec.castArc.geometry = new THREE.RingGeometry(TOKEN.radius * 1.08 * RING_SCALE, TOKEN.radius * 1.22 * RING_SCALE, 48, 1,
         Math.PI / 2, Math.max(0.001, castFrac * Math.PI * 2));
       rec.castFrac = castFrac;
     }
@@ -1023,6 +1059,38 @@ function updateLabels() {
   }
 }
 
+// sizeOverheads keeps the icon, plate and name readable at any zoom: they stay world-sized up to a pixel bound, then
+// clamp on screen (icon 24-40 px, bar 40-70 px wide, name 60-130 px). Called after the camera has moved.
+const OVERHEAD_PX = { icon: [24, 40], bar: [40, 70], name: [60, 130] };
+function sizeOverheads() {
+  const h = canvas.clientHeight || 700;
+  const perYard = h / (2 * Math.tan((camera.fov * Math.PI) / 360));
+  for (const rec of markers.values()) {
+    const d = Math.max(1, camera.position.distanceTo(rec.group.position));
+    const ppy = perYard / d;
+    const iconPx = Math.max(OVERHEAD_PX.icon[0], Math.min(OVERHEAD_PX.icon[1], 0.8 * ppy));
+    const iconW = iconPx / ppy;
+    rec.icon.scale.set(iconW, iconW, 1);
+    const ringW = (iconPx * 0.9 / 0.8) / ppy;
+    rec.iconRing.sprite.scale.set(ringW, ringW, 1);
+    const barPx = Math.max(OVERHEAD_PX.bar[0], Math.min(OVERHEAD_PX.bar[1], 1.25 * ppy));
+    const barW = barPx / ppy;
+    const barH = barW * 0.31 / 1.25;
+    rec.vitals.sprite.scale.set(barW, barH, 1);
+    const barY = rec.top + 0.3;
+    rec.vitals.sprite.position.y = barY;
+    const iconY = barY + barH / 2 + 0.1 + iconW / 2;
+    rec.icon.position.y = iconY;
+    rec.iconRing.sprite.position.y = iconY;
+    const namePx = Math.max(OVERHEAD_PX.name[0], Math.min(OVERHEAD_PX.name[1], 4.2 * ppy));
+    const nameW = namePx / ppy;
+    const nameH = nameW * 0.63 / 4.2;
+    rec.label.scale.set(nameW, nameH, 1);
+    const stackTop = rec.icon.visible ? iconY + iconW / 2 : barY + barH / 2;
+    rec.label.position.y = stackTop + 0.12 + nameH / 2;
+  }
+}
+
 function selectedModel() {
   return state.unitsById.get(state.selected) || state.agentUnit;
 }
@@ -1061,6 +1129,8 @@ function removeMarker(id) {
   rec.castArc.material.dispose();
   rec.castArc.geometry.dispose();
   rec.shadow.material.dispose();
+  rec.body.material.dispose();
+  rec.glow.material.dispose();
   rec.vitals.sprite.material.map.dispose();
   rec.vitals.sprite.material.dispose();
   rec.icon.material.dispose();
@@ -1559,6 +1629,7 @@ function tick() {
     }
   }
   placeCamera(dt);
+  sizeOverheads();
   fadeOccluders(performance.now());
   renderer.render(scene, camera);
 }

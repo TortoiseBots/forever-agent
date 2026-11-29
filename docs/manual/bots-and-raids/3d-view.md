@@ -120,6 +120,7 @@ status line instead of showing an empty scene.
 | Rose-red ring, dark face | Hostile creatures (the creatures the serve's `units` answer holds within 100 yards, whose faction is hostile to the character; a creature whose faction the server could not name is drawn hostile) |
 | Cyan ring | Anything else: a friendly creature, a critter, a player outside the party |
 | Unit model instead of the coin face | A unit whose mini (display id or race/gender) is in the folder; the ring and shadow stay as its chip |
+| Neutral capsule inside the ring | A unit with no mini model at all: a simple body at a small creature's height, so it still reads as a figure |
 | White halo | The chosen unit (click one or press <kbd>Tab</kbd>) |
 | Orange halo | The chosen unit's current target |
 | Square spell icon with a white sweep, just over the health bar | The unit is casting; the sweep fills with the cast when the frame carries the time, otherwise it pulses |
@@ -128,11 +129,15 @@ status line instead of showing an empty scene.
 | Line from the agent | The agent's current target |
 | Green line on the ground | The planned path of the leg the run is on, in a replay of a record whose header names a plan the dashboard can read (the plan's own points: the leg's approach point, its waypoints, its target) |
 
-The health plate is a thin bar, about a yard wide, red at 0 %, amber at half and green at full, with a strip under it
-in the power's colour (mana blue, rage red, energy yellow, focus orange, runic power cyan). The token ring, its dark
+The health plate is a thin bar, red at 0 %, amber at half and green at full, with a strip under it in the power's
+colour (mana blue, rage red, energy yellow, focus orange, runic power cyan). The ring is drawn 1.3× its token radius
+with a dark outline plus a soft coloured glow and a drop shadow, so units read from the Overlook. The plate, the
+cast icon and a shown name keep a bounded on-screen size whatever the zoom: roughly 40-70 px for the plate,
+24-40 px for the icon and 60-130 px for a name, while the ring and the unit stay world-sized. The token ring, its
 outline, the facing notch, the halo and the plate draw over the geometry, so a unit behind a wall still shows where
-it stands and what its numbers are; the mini itself is depth-tested and is hidden by a wall. A name is shown only
-over the chosen unit, its target and the unit under the pointer; the rest of the raid stays uncluttered.
+it stands and what its numbers are; the mini (or the fallback capsule) is depth-tested and is hidden by a wall. A
+name is shown only over the chosen unit, its target and the unit under the pointer; the rest of the raid stays
+uncluttered.
 
 A replay frame also carries each bot's facing as the record sampled it, so the notches turn with the characters; a
 record written before the orientation was sampled shows no facing, and neither does a unit whose facing was not in
