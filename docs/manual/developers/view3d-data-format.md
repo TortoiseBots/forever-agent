@@ -44,6 +44,7 @@ map has its own folder:
   m2/<fdid>.glb
   minis/<displayId>.glb
   minis/race-<race>-<gender>.glb
+  icons/<spellId>.png
   <map>/
     index.json
     terrain/<row>_<col>.glb
@@ -53,6 +54,10 @@ map has its own folder:
 
 A per-map `wmo/`, `m2/` or `minis/` copy is accepted as well (the route serves both), but the exporter deduplicates
 them at the root because the same file data id is the same model on every map.
+
+`icons/<spellId>.png` is a 64 px spell icon, written by `scene3d-export --icons`. The page draws it over a casting
+unit with a progress sweep; a spell whose icon is absent gets a neutral grey plate, so the route's 404 is a normal
+case and never a broken page.
 
 `minis/` is the unit models, exported once per model rather than per map: `<displayId>.glb` for a creature (or a
 player's character display), and `race-<race>-<gender>.glb` for a player model. A unit tries its display id first and
@@ -87,10 +92,11 @@ The viewer loads the terrain of the 49 tiles around the focus, the placements of
 placements of a dungeon; a tile with no GLB keeps the walkable mesh from `/api/view3d/scene`.
 
 The route validates the path against that exact shape before opening anything: the map is digits 0-9999, the only
-subfolders are `terrain`, `placements`, `wmo`, `m2` and `minis`, rows and columns are 0-63, file data ids fit a
-`uint32`, and the name must be `index.json`, `placements/global.json`, `<number>_<number>.<glb|json>`,
-`<number>.glb`, `minis/<number>.glb` or `minis/race-<number>-<number>.glb` as above. A first segment of `wmo`,
-`m2` or `minis` names the shared root folder instead of a map; anything else must be a map id.
+subfolders are `terrain`, `placements`, `wmo`, `m2`, `minis` and `icons`, rows and columns are 0-63, file data ids and
+spell ids fit a `uint32`, and the name must be `index.json`, `placements/global.json`, `<number>_<number>.<glb|json>`,
+`<number>.glb`, `minis/<number>.glb`, `minis/race-<number>-<number>.glb` or `icons/<number>.png` as above. A first
+segment of `wmo`, `m2`, `minis` or `icons` names the shared root folder instead of a map; anything else must be a
+map id.
 The open goes through an `os.Root` on the map folder, so a symlink that leaves it is refused, and only a regular
 file of at most 64 MiB is served. GLBs get `Cache-Control: public, max-age=3600`; `index.json` and placements
 revalidate every time (`max-age=0, must-revalidate`), both with an ETag. A missing export is 404 ("map %d has no
@@ -269,6 +275,7 @@ checked to be a folder under the root, so neither `..` nor a symlink that points
 | Map id | 0-9999 |
 | Tile row and column | 0-63 |
 | Scene3D asset file | 64 MiB |
+| Spell icon size | 64 px (the export shrinks larger BLP icons) |
 | Scene3D file data id | 1 to 4294967295 |
 
 ## Embedding the component

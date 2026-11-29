@@ -44,8 +44,22 @@ func TestScene3DMissingInstall(t *testing.T) {
 	}
 }
 
-// The tile and position readers accept the documented forms and nothing else.
+// The tile, position and icon readers accept the documented forms and nothing else.
 func TestScene3DParsers(t *testing.T) {
+	if ids, all, err := parseIcons("26093, 26094,26093"); err != nil || all || len(ids) != 2 || ids[0] != 26093 || ids[1] != 26094 {
+		t.Fatalf("parseIcons = %v, %v, %v", ids, all, err)
+	}
+	if ids, all, err := parseIcons("all-cast"); err != nil || !all || ids != nil {
+		t.Fatalf("parseIcons(all-cast) = %v, %v, %v", ids, all, err)
+	}
+	if ids, all, err := parseIcons(""); err != nil || all || len(ids) != 0 {
+		t.Fatalf("parseIcons(empty) = %v, %v, %v", ids, all, err)
+	}
+	for _, bad := range []string{"0", "x", ",", "-1", "all"} {
+		if _, _, err := parseIcons(bad); err == nil {
+			t.Fatalf("parseIcons(%q) accepted", bad)
+		}
+	}
 	ts, err := parseTiles("29:40, 30:41")
 	if err != nil || len(ts) != 2 || ts[0].Row != 29 || ts[0].Col != 40 || ts[1].Row != 30 || ts[1].Col != 41 {
 		t.Fatalf("parseTiles = %v, %v", ts, err)

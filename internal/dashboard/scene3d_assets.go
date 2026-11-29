@@ -47,7 +47,7 @@ func serveScene3DAsset(w http.ResponseWriter, r *http.Request, p *Poller) {
 	first, rel := rest[:slash], rest[slash+1:]
 	// wmo/, m2/ and minis/ are shared by every map at the export root (a model is stored once); every other first
 	// segment is a map id. A per-map copy of a shared folder is accepted too, for an export that writes one.
-	shared := first == "wmo" || first == "m2" || first == "minis"
+	shared := first == "wmo" || first == "m2" || first == "minis" || first == "icons"
 	dir, name := base, rest
 	mapID := uint64(0)
 	if !shared {
@@ -98,6 +98,8 @@ func serveScene3DAsset(w http.ResponseWriter, r *http.Request, p *Poller) {
 	switch strings.ToLower(path.Ext(rel)) {
 	case ".glb":
 		ctype = "model/gltf-binary"
+	case ".png":
+		ctype = "image/png"
 	case ".json":
 		// index.json is appended to as the WMO/M2 parts finish, and placements appear with them: a browser must
 		// revalidate, and the ETag below makes that one cheap 304.
@@ -130,8 +132,18 @@ func validScene3DAsset(rel string) bool {
 		return scene3DFileID(rel[len("m2/"):])
 	case strings.HasPrefix(rel, "minis/"):
 		return scene3DMiniFile(rel[len("minis/"):])
+	case strings.HasPrefix(rel, "icons/"):
+		return scene3DIconFile(rel[len("icons/"):])
 	}
 	return false
+}
+
+// scene3DIconFile checks `<spellId>.png`, the small spell icon the export writes.
+func scene3DIconFile(name string) bool {
+	if !strings.HasSuffix(name, ".png") {
+		return false
+	}
+	return scene3DFileNameID(strings.TrimSuffix(name, ".png"))
 }
 
 // scene3DMiniFile checks a unit model name: `<displayId>.glb` or `race-<race>-<gender>.glb`.

@@ -30,38 +30,59 @@ by FileDataID, and a modern install carries no listfile to turn a map name into 
 # Usage
 
 ```
-forever-agent scene3d-export --install DIR --db2 DIR --map ID (--tiles r:c,... | --around x,y [--radius N]) [--with terrain,wmo,m2] [--product P] [--out DIR]
+forever-agent scene3d-export --install DIR --db2 DIR [--map ID (--tiles r:c,... | --around x,y [--radius N])] [--with terrain,wmo,m2] [--icons <spellId,...|all-cast>] [--product P] [--out DIR]
 ```
 
 | Flag | Meaning |
 |---|---|
 | `--install DIR` | The CASC install folder, holding `.build.info`; read only. |
-| `--db2 DIR` | The server's `dbc/<locale>` folder holding `Map.db2`. |
-| `--map ID` | The map id. `0` is a real map (Eastern Kingdoms), so the flag is always given. |
+| `--db2 DIR` | The server's `dbc/<locale>` folder holding `Map.db2` and `SpellMisc.db2`. |
+| `--map ID` | The map id. `0` is a real map (Eastern Kingdoms), so the flag is always given when a map is exported. Map 0 is not "unset": only a missing flag is. |
 | `--tiles r:c,...` | Tiles by grid row and column, the server's `MMMM_<row>_<col>.mmtile` numbers (0-63). |
 | `--around x,y` | Instead of a tile list: the tiles around the world position, in game yards (x north, y west). |
 | `--radius N` | With `--around`: whole tiles on each side of the position's tile (default 1; `0` is that tile). |
 | `--with PARTS` | What to write, comma separated: `terrain`, `wmo`, `m2` (default all three). |
+| `--icons LIST` | Spell icons into `<out>/icons/<spellId>.png`: a comma list of spell ids, or `all-cast` for every `SpellMisc` row with a locally installed icon. May be given without `--map`. |
 | `--product P` | The `.build.info` row when several products are installed. |
-| `--out DIR` | Base folder; the files go to `<out>/<map>/`. Default `~/forever-agent/scene3d`. |
+| `--out DIR` | Base folder; map files go to `<out>/<map>/`, shared models and icons to `<out>/`. Default `~/forever-agent/scene3d`. |
 
 A map with a WDT-level WMO (a dungeon such as Ragefire Chasm) needs no tile selection: with neither `--tiles` nor
 `--around` the command exports that one placement list. Any other map without a selection is a usage error.
 
-Exit codes: `0` everything asked for was written or already there, `1` a tile or model failed (each line names it, and
-the files that did succeed stay), `2` a usage error before the client is opened.
+Exit codes: `0` everything asked for was written or already there, `1` a tile, model or icon failed (each line names
+it, and the files that did succeed stay), `2` a usage error before the client is opened.
+
+# Spell icons
+
+`--icons` writes the small spell pictures the 3D view floats over a caster. The client keeps a spell's icon as a BLP
+named by `SpellMisc.db2`'s `SpellIconFileDataID`; the command reads the table from `--db2`, decodes the BLP from the
+install and writes `icons/<spellId>.png` at 64 px. `all-cast` walks every `SpellMisc` row (the server's table can
+hold tens of thousands; only rows whose icon the client holds are written, the rest are counted missing). The export
+is idempotent: an existing non-empty PNG is kept. A spell whose icon the partial local install does not hold is
+skipped, never fetched from anywhere else, and the viewer draws its neutral fallback plate instead.
+
+The icon table is the same one the daemon queries (`SpellMisc`), and the column is pinned by the client file it
+names: on this build field 10 of a row is the icon's FileDataID. A `--db2` folder without `SpellMisc.db2` stops an
+icon run with that file name in the error.
 
 # The folder
 
 ```
-<out>/<map>/
-  index.json                 what the folder holds
-  terrain/<row>_<col>.glb    one grid tile
-  placements/<row>_<col>.json
-  placements/global.json     only for a map with a WDT-level WMO
-  wmo/<fdid>.glb             one WMO root (with --with wmo)
-  m2/<fdid>.glb              one static model (with --with m2)
+<out>/
+  wmo/<fdid>.glb             one WMO root (with --with wmo), shared by every map
+  m2/<fdid>.glb              one static model (with --with m2), shared by every map
+  minis/<id>.glb             one unit model, shared by every map
+  minis/race-<race>-<gender>.glb
+  icons/<spellId>.png        one 64 px spell icon (--icons)
+  <map>/
+    index.json               what the map folder holds
+    terrain/<row>_<col>.glb  one grid tile
+    placements/<row>_<col>.json
+    placements/global.json   only for a map with a WDT-level WMO
 ```
+
+Models are stored once at the export root because the same file data id is the same model on every map; a viewer
+accepts a per-map `wmo/`, `m2/` or `minis/` copy too.
 
 `index.json` is the list the viewer trusts:
 

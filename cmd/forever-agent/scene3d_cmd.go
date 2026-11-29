@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -13,10 +14,12 @@ import (
 	"github.com/pjerra/forever-agent/internal/scene3d"
 )
 
-const scene3dUsage = "usage: forever-agent scene3d-export --install DIR --db2 DIR --map ID (--tiles r:c,... | --around x,y [--radius N]) [--with terrain,wmo,m2] [--product P] [--out DIR]\n" +
+const scene3dUsage = "usage: forever-agent scene3d-export --install DIR --db2 DIR [--map ID (--tiles r:c,... | --around x,y [--radius N])] [--with terrain,wmo,m2] [--icons <spellId,...|all-cast>] [--product P] [--out DIR]\n" +
 	"  writes the 3D view's scene files for one map into <out>/<map>/ (default ~/forever-agent/scene3d):\n" +
 	"  terrain/<row>_<col>.glb per ADT tile (heights, holes, normals, the tile's minimap texture), placements/*.json,\n" +
 	"  and index.json; --with wmo,m2 also writes wmo/<fdid>.glb and m2/<fdid>.glb. An existing file is kept.\n" +
+	"  --icons writes <out>/icons/<spellId>.png (64 px) for the named spells, or for every SpellMisc row with\n" +
+	"  'all-cast'; it can be given without --map.\n" +
 	"  --install is the CASC install holding .build.info; --db2 is the server's dbc/<locale> folder with Map.db2, which\n" +
 	"  names each map's WDT. A map with a WDT-level WMO (a dungeon) needs no tile selection and exports that alone."
 
@@ -33,6 +36,7 @@ func scene3dCmd(args []string, stdout, stderr io.Writer) int {
 	radius := fs.Int("radius", 1, "with --around: how many tiles on each side of the position's tile")
 	with := fs.String("with", "terrain,wmo,m2", "parts to write: terrain, wmo, m2")
 	out := fs.String("out", "~/forever-agent/scene3d", "base folder; the files go to <out>/<map>/")
+	icons := fs.String("icons", "", "spell icons to write into <out>/icons/<spellId>.png: a comma list of spell ids, or all-cast for every SpellMisc row")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -43,8 +47,13 @@ func scene3dCmd(args []string, stdout, stderr io.Writer) int {
 		}
 	})
 	// Map 0 is a real map, so only a missing --map is unset.
-	if fs.NArg() != 0 || *install == "" || *db2Dir == "" || !mapGiven || *mapID > math.MaxUint32 {
+	if fs.NArg() != 0 || *install == "" || *db2Dir == "" || (!mapGiven && *icons == "") || *mapID > math.MaxUint32 {
 		fmt.Fprintln(stderr, scene3dUsage)
+		return exitUsage
+	}
+	iconIDs, allIcons, err := parseIcons(*icons)
+	if err != nil {
+		fmt.Fprintf(stderr, "scene3d-export: --icons: %v\n", err)
 		return exitUsage
 	}
 	if *tiles != "" && *around != "" {
@@ -62,44 +71,91 @@ func scene3dCmd(args []string, stdout, stderr io.Writer) int {
 			return exitUsage
 		}
 	}
-	sel := scene3d.Options{Install: expandHome(*install), Product: *product, DB2Dir: expandHome(*db2Dir),
-		Map: uint32(*mapID), With: parts, OutDir: expandHome(*out)}
-	switch {
-	case *around != "":
-		x, y, err := parseXY(*around)
-		if err != nil {
-			fmt.Fprintf(stderr, "scene3d-export: --around: %v\n", err)
-			return exitUsage
+	if mapGiven {
+		sel := scene3d.Options{Install: expandHome(*install), Product: *product, DB2Dir: expandHome(*db2Dir),
+			Map: uint32(*mapID), With: parts, OutDir: expandHome(*out)}
+		switch {
+		case *around != "":
+			x, y, err := parseXY(*around)
+			if err != nil {
+				fmt.Fprintf(stderr, "scene3d-export: --around: %v\n", err)
+				return exitUsage
+			}
+			sel.Around = &scene3d.Around{X: x, Y: y, Radius: *radius}
+		case *tiles != "":
+			ts, err := parseTiles(*tiles)
+			if err != nil {
+				fmt.Fprintf(stderr, "scene3d-export: --tiles: %v\n", err)
+				return exitUsage
+			}
+			sel.Tiles = ts
 		}
-		sel.Around = &scene3d.Around{X: x, Y: y, Radius: *radius}
-	case *tiles != "":
-		ts, err := parseTiles(*tiles)
+		sum, err := scene3d.Run(sel)
 		if err != nil {
-			fmt.Fprintf(stderr, "scene3d-export: --tiles: %v\n", err)
-			return exitUsage
+			fmt.Fprintln(stderr, "scene3d-export:", err)
+			return 1
 		}
-		sel.Tiles = ts
+		fmt.Fprintf(stdout, "map %d %s [%s]: build %s, %d tile(s), global %t\n",
+			sum.Map, sum.Name, sum.Directory, sum.Build, len(sum.Tiles), sum.Global)
+		fmt.Fprintf(stdout, "terrain: %d written, %d kept, %d without ADT; placements: %d file(s), %d wmo, %d m2\n",
+			sum.TerrainNew, sum.TerrainKept, sum.TerrainGone, sum.Placements, sum.WMOPieces, sum.M2Pieces)
+		fmt.Fprintf(stdout, "models: %d wmo, %d m2 exported; index: %d wmo, %d m2; %d placement(s) without a FileDataID\n",
+			sum.WMOExported, sum.M2Exported, sum.ListedWMO, sum.ListedM2, sum.Legacy)
+		for _, e := range sum.Errors {
+			fmt.Fprintln(stderr, "scene3d-export:", e)
+		}
+		fmt.Fprintf(stdout, "%d bytes in %s\n", sum.Bytes, filepath.Join(expandHome(*out), strconv.FormatUint(uint64(sum.Map), 10)))
+		if len(sum.Errors) > 0 {
+			return 1
+		}
 	}
-
-	sum, err := scene3d.Run(sel)
-	if err != nil {
-		fmt.Fprintln(stderr, "scene3d-export:", err)
-		return 1
-	}
-	fmt.Fprintf(stdout, "map %d %s [%s]: build %s, %d tile(s), global %t\n",
-		sum.Map, sum.Name, sum.Directory, sum.Build, len(sum.Tiles), sum.Global)
-	fmt.Fprintf(stdout, "terrain: %d written, %d kept, %d without ADT; placements: %d file(s), %d wmo, %d m2\n",
-		sum.TerrainNew, sum.TerrainKept, sum.TerrainGone, sum.Placements, sum.WMOPieces, sum.M2Pieces)
-	fmt.Fprintf(stdout, "models: %d wmo, %d m2 exported; index: %d wmo, %d m2; %d placement(s) without a FileDataID\n",
-		sum.WMOExported, sum.M2Exported, sum.ListedWMO, sum.ListedM2, sum.Legacy)
-	for _, e := range sum.Errors {
-		fmt.Fprintln(stderr, "scene3d-export:", e)
-	}
-	fmt.Fprintf(stdout, "%d bytes in %s\n", sum.Bytes, filepath.Join(expandHome(*out), strconv.FormatUint(uint64(sum.Map), 10)))
-	if len(sum.Errors) > 0 {
-		return 1
+	if *icons != "" {
+		isum, err := scene3d.RunIcons(scene3d.IconsOptions{Install: expandHome(*install), Product: *product,
+			DB2Dir: expandHome(*db2Dir), OutDir: expandHome(*out), SpellIDs: iconIDs, All: allIcons})
+		if err != nil {
+			fmt.Fprintln(stderr, "scene3d-export:", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "icons: %d written, %d kept, %d missing, %d failed in %s\n",
+			isum.Written, isum.Kept, isum.Missing, isum.Failed, isum.Directory)
+		for _, e := range isum.Errors {
+			fmt.Fprintln(stderr, "scene3d-export:", e)
+		}
+		if isum.Failed > 0 {
+			return 1
+		}
 	}
 	return exitOK
+}
+
+// parseIcons reads --icons: "all-cast" means every SpellMisc row, else a comma list of positive spell ids.
+func parseIcons(s string) (ids []uint32, all bool, err error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil, false, nil
+	}
+	if s == "all-cast" {
+		return nil, true, nil
+	}
+	seen := map[uint32]bool{}
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		id, err := strconv.ParseUint(part, 10, 32)
+		if err != nil || id == 0 {
+			return nil, false, fmt.Errorf("%q is not a spell id", part)
+		}
+		if !seen[uint32(id)] {
+			seen[uint32(id)] = true
+			ids = append(ids, uint32(id))
+		}
+	}
+	if len(ids) == 0 {
+		return nil, false, errors.New("no spell id given")
+	}
+	return ids, false, nil
 }
 
 // parseTiles reads "r:c,r:c".

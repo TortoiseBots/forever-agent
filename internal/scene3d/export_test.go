@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/pjerra/forever-agent/internal/db2"
@@ -141,9 +140,9 @@ func TestRunGlobalOnly(t *testing.T) {
 	}
 }
 
-// The WMO and M2 hooks are stubs in this branch; a run that needs one fails visibly instead of writing a folder
-// that pretends the models are there.
-func TestRunRefusesUnbuiltHooks(t *testing.T) {
+// A run whose WMO cannot be read from the client reports it and writes no placement file that pretends the model
+// is there.
+func TestRunReportsFailedModels(t *testing.T) {
 	src, wdt := testMap()
 	dir := t.TempDir()
 	row := db2.Map{ID: 42, WdtFileDataID: 1}
@@ -152,7 +151,7 @@ func TestRunRefusesUnbuiltHooks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sum.Errors) != 1 || !strings.Contains(sum.Errors[0], ErrNotBuilt.Error()) {
+	if len(sum.Errors) != 1 || sum.Errors[0] == "" {
 		t.Fatalf("summary errors %v", sum.Errors)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "42", "placements", "0_0.json")); err == nil {

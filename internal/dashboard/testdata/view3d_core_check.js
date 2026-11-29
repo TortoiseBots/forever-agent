@@ -174,6 +174,8 @@ assert.strictEqual(C.miniPath({ display_id: 0, race: 2, gender: 1 }), "minis/rac
 assert.strictEqual(C.miniPath({}), "");
 assert.strictEqual(C.miniURL(389, { display_id: 777 }), "/api/view3d/assets/minis/777.glb");
 assert.strictEqual(C.miniURL(389, {}), "");
+assert.strictEqual(C.iconURL(1, 324449), "/api/view3d/assets/icons/324449.png");
+assert.strictEqual(C.iconURL(1, 0), "");
 assert.deepStrictEqual(C.miniPaths({ display_id: 7, race: 2, gender: 1 }), ["minis/7.glb", "minis/race-2-1.glb"]);
 assert.deepStrictEqual(C.miniPaths({ display_id: 0, race: 2, gender: 1 }), ["minis/race-2-1.glb"]);
 

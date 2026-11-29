@@ -64,12 +64,17 @@ unit models under `minis/`. The 3D view loads the tiles around the focus, the wa
   frame: dead → Death (then Dead), casting → SpellCast, an action naming an attack → Attack, movement over 4 yd/s →
   Run, slower → Walk, still → Stand. The model is cloned per unit (a shared skeleton would move the whole raid
   together) and the file is cached by name. A unit with no model keeps its token.
+* **Spell icons**: `scene3d-export --icons` writes `icons/<spellId>.png` from the client's own BLP, and a casting
+  unit floats that picture over its health bar with a white progress sweep. A spell whose icon is not installed gets
+  a neutral grey plate, never a letter.
+* **Dungeon cut-away**: the WMO exporter tags each group and ceiling triangle; the page hides the ceilings and the
+  floors above the focus, so the elevated camera looks into the rooms instead of at a roof.
 
-The lighting is the raid-replay look: warm ambient and one angled sun, no shadows and no fog; the background is
-`#11100d`. Every unit stands on a flat coin token whose ring is its class colour (players), rose red (creatures that
-fight the party) or cyan (anything else), the class initial on the face, a soft shadow and a facing notch. The face
-never turns, so the initial stays readable at any heading. A dead unit greys and shows a skull. The chosen unit gets
-a white halo, its target an orange one.
+The lighting is the raid-replay look: warm ambient, a directional sun with soft shadows on the dungeon geometry, a
+warm hemisphere bounce and a slight distance fog; the background is `#11100d`. Every unit stands on a flat coin
+token whose ring is its class colour (players), rose red (creatures that fight the party) or cyan (anything else), the
+class initial on the face, a soft shadow and a facing notch. The face never turns, so the initial stays readable at
+any heading. A dead unit greys and shows a skull. The chosen unit gets a white halo, its target an orange one.
 
 The header toggles follow the art:
 
@@ -90,9 +95,9 @@ marker carries the unit's position, facing, health and current target; the agent
 line.
 
 The status line says **Live** while answers arrive. When the serve stops answering, the markers go and the line says
-**No serve: <reason>**; it never shows a scene pinned under a stopped run. The camera follows the chosen unit (the
-agent at first) across tile borders without a reload, and a map change (an instance portal, a teleport) reloads the
-scene for the new map in the same page.
+**No serve: <reason>**; it never shows a scene pinned under a stopped run. The default Overlook camera frames the
+party (the chosen unit in third person) across tile borders without a reload, and a map change (an instance portal, a
+teleport) reloads the scene for the new map in the same page.
 
 ## 4. Replay: watch a recorded run
 
@@ -116,14 +121,18 @@ status line instead of showing an empty scene.
 | Unit model instead of the coin face | A unit whose mini (display id or race/gender) is in the folder; the ring and shadow stay as its chip |
 | White halo | The chosen unit (click one or press <kbd>Tab</kbd>) |
 | Orange halo | The chosen unit's current target |
-| Square icon, spell name and a bar over the unit | It is casting; the bar fills with the cast when the frame carries the time, otherwise it pulses |
+| Square spell icon with a white sweep, just over the health bar | The unit is casting; the sweep fills with the cast when the frame carries the time, otherwise it pulses |
+| Grey square icon | It is casting a spell whose icon was not exported |
 | Grey coin with a skull | A corpse |
 | Line from the agent | The agent's current target |
 | Green line on the ground | The planned path of the leg the run is on, in a replay of a record whose header names a plan the dashboard can read (the plan's own points: the leg's approach point, its waypoints, its target) |
 
-The health plate is red at 0 %, amber at half and green at full, with a thin strip under it in the power's colour
-(mana blue, rage red, energy yellow, focus orange, runic power cyan). It always draws over geometry, so a unit behind
-a wall still shows its numbers; the coin and the model are depth-tested, so the body itself is hidden by a wall.
+The health plate is a thin bar, about a yard wide, red at 0 %, amber at half and green at full, with a strip under it
+in the power's colour (mana blue, rage red, energy yellow, focus orange, runic power cyan). It always draws over
+geometry, so a unit behind a wall still shows its numbers; the coin and the model are depth-tested, so the body
+itself is hidden by a wall. A name is shown only over the chosen unit, its target and the unit under the pointer;
+the rest of the raid stays uncluttered.
+
 A replay frame also carries each bot's facing as the record sampled it, so the notches turn with the characters; a
 record written before the orientation was sampled shows no facing, and neither does a unit whose facing was not in
 view. The record list names each record's map, map 0 included.
@@ -134,12 +143,15 @@ markup is displayed exactly as it came.
 
 ## 6. Controls
 
-The **Camera** list picks one of three cameras over the same scene:
+The **Camera** list picks one of four cameras over the same scene:
 
-* **Third person** (default): the camera sits behind the chosen unit, slightly above it, and turns with its facing.
-  Drag left to orbit around it, wheel to zoom (3-120 yd), drag right to pan the focus away; **Follow** pulls the
-  focus back to the unit. Click a unit, or press <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd>, to choose another;
-  a wall between the unit and the camera pulls the camera in.
+* **Overlook** (default): an elevated oblique view (about 50° above the horizon, 45 yards out) framed on the party
+  and the creatures fighting it. Drag to orbit, wheel to zoom (15-250 yd); **Follow** keeps the frame on the group
+  as it moves.
+* **Third person**: the camera sits behind the chosen unit, slightly above it, and turns with its facing. Drag left
+  to orbit around it, wheel to zoom (3-120 yd), drag right to pan the focus away; **Follow** pulls the focus back to
+  the unit. Click a unit, or press <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd>, to choose another; a wall between
+  the unit and the camera pulls the camera in.
 * **Free fly**: drag to look, <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to move, <kbd>Q</kbd>/<kbd>E</kbd>
   down/up, <kbd>Shift</kbd> four times faster, wheel for speed. The scene streams around the camera.
 * **Top-down**: looks straight down on the chosen unit; drag to turn, wheel to zoom (12-1500 yd).
@@ -161,8 +173,12 @@ The header also has:
   The live feed carries them from the daemon's `units` answer. A replay shows minis only when the trace carries the
   same fields; a frame without them draws the token. A model clip plays from the frame, so a still unit stands and a
   moving one walks or runs; there is no attack timing beyond the `action` word.
-* There is no combat log: no spell bolts, slashes, combat text or spell-school colours. The cast panel uses the gold
-  accent, not a school colour.
+* There is no combat log: no spell bolts, slashes, combat text or spell-school colours. A cast's icon is the
+  client's own picture when `scene3d-export --icons` wrote it, else a neutral plate; the progress sweep is real only
+  when the frame carries the cast time (the live feed does not, so it pulses).
+* Dungeon textures and unit skins appear once the client files are installed and exported. A partial install falls
+  back to the model's own vertex colours or flat colour, as the WMO and mini exporters wrote them; nothing is
+  fetched from the network.
 * Terrain is loaded around the focus, 49 tiles at a time (about 3.4 km a side), and dropped as the agent moves; the
   open world is far too big to load whole. The WMO, M2 and mini GLBs are loaded once per file data id and reused by
   every placement of that model.

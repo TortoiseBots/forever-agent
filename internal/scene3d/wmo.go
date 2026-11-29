@@ -23,16 +23,7 @@ import (
 
 // Placement is one model to draw in the scene: a WMO or an M2 at a position, rotation (x, y, z, w quaternion) and
 // scale, in the scene frame the viewer uses: x north, y up, z east, one unit a yard. The JSON field names are the
-// placements-file contract.
-type Placement struct {
-	Kind  string     `json:"kind"`
-	Fdid  uint32     `json:"fdid"`
-	Pos   [3]float64 `json:"pos"`
-	Rot   [4]float64 `json:"rot"`
-	Scale float64    `json:"scale"`
-}
-
-// wmoSource is the part of the client storage the export reads: a CASC install, or a test double with synthetic files.
+// placements-file contract, and the type is declared once in api.go.
 type wmoSource interface {
 	ReadFileDataID(id uint32) ([]byte, error)
 }
@@ -222,10 +213,10 @@ func (r *wmoRoot) doodadPlacements() []Placement {
 		}
 		out = append(out, Placement{
 			Kind:  "m2",
-			Fdid:  fdid,
-			Pos:   [3]float64{sceneNeg(d.pos[0]), d.pos[2], d.pos[1]},
-			Rot:   [4]float64{sceneNeg(d.rot[0]), d.rot[2], d.rot[1], d.rot[3]},
-			Scale: d.scale,
+			FDID:  fdid,
+			Pos:   [3]float32{float32(sceneNeg(d.pos[0])), float32(d.pos[2]), float32(d.pos[1])},
+			Rot:   [4]float32{float32(sceneNeg(d.rot[0])), float32(d.rot[2]), float32(d.rot[1]), float32(d.rot[3])},
+			Scale: float32(d.scale),
 		})
 	}
 	return out

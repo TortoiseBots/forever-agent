@@ -37,7 +37,7 @@ func wmoChunk(id string, payload []byte) []byte {
 func wmoChunks(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
 
 func putU32(b []byte, o int, v uint32) { binary.LittleEndian.PutUint32(b[o:], v) }
-func putF32(b []byte, o int, v float32) {
+func putWmoF32(b []byte, o int, v float32) {
 	binary.LittleEndian.PutUint32(b[o:], math.Float32bits(v))
 }
 
@@ -70,14 +70,14 @@ func wmoTestRoot() []byte {
 	putU32(mods, 24, 1) // count
 	modd := make([]byte, 40)
 	putU32(modd, 0, 0) // name 0
-	putF32(modd, 4, 1)
-	putF32(modd, 8, 2)
-	putF32(modd, 12, 3)
-	putF32(modd, 16, 0)
-	putF32(modd, 20, 0.6)
-	putF32(modd, 24, 0.8)
-	putF32(modd, 28, 0)
-	putF32(modd, 32, 2)
+	putWmoF32(modd, 4, 1)
+	putWmoF32(modd, 8, 2)
+	putWmoF32(modd, 12, 3)
+	putWmoF32(modd, 16, 0)
+	putWmoF32(modd, 20, 0.6)
+	putWmoF32(modd, 24, 0.8)
+	putWmoF32(modd, 28, 0)
+	putWmoF32(modd, 32, 2)
 	modi := make([]byte, 4)
 	putU32(modi, 0, testWMODoodad)
 	ver := make([]byte, 4)
@@ -100,18 +100,18 @@ func wmoTestGroup() []byte {
 	putU32(hdr, 8, 0x2000) // SMOGroup::INTERIOR
 	movt := make([]byte, 36)
 	for i, v := range [][3]float32{{1, 2, 3}, {4, 5, 6}, {7, 9, 9}} {
-		putF32(movt, i*12, v[0])
-		putF32(movt, i*12+4, v[1])
-		putF32(movt, i*12+8, v[2])
+		putWmoF32(movt, i*12, v[0])
+		putWmoF32(movt, i*12+4, v[1])
+		putWmoF32(movt, i*12+8, v[2])
 	}
 	monr := make([]byte, 36)
 	for i := range 3 {
-		putF32(monr, i*12+8, 1)
+		putWmoF32(monr, i*12+8, 1)
 	}
 	motv := make([]byte, 24)
 	for i, uv := range [][2]float32{{0.1, 0.2}, {0.3, 0.4}, {0.5, 0.6}} {
-		putF32(motv, i*8, uv[0])
-		putF32(motv, i*8+4, uv[1])
+		putWmoF32(motv, i*8, uv[0])
+		putWmoF32(motv, i*8+4, uv[1])
 	}
 	mocv := []byte{
 		10, 20, 30, 200,
@@ -156,13 +156,13 @@ func wmoTestCeilingGroup() []byte {
 	}
 	movt := make([]byte, len(verts)*12)
 	for i, v := range verts {
-		putF32(movt, i*12, v[0])
-		putF32(movt, i*12+4, v[1])
-		putF32(movt, i*12+8, v[2])
+		putWmoF32(movt, i*12, v[0])
+		putWmoF32(movt, i*12+4, v[1])
+		putWmoF32(movt, i*12+8, v[2])
 	}
 	monr := make([]byte, len(verts)*12)
 	for i := range verts {
-		putF32(monr, i*12+8, 1)
+		putWmoF32(monr, i*12+8, 1)
 	}
 	motv := make([]byte, len(verts)*8)
 	mocv := make([]byte, len(verts)*4)
@@ -290,14 +290,14 @@ func TestExportWMO(t *testing.T) {
 		t.Fatalf("%d doodad placements, want 1", len(placements))
 	}
 	p := placements[0]
-	if p.Kind != "m2" || p.Fdid != testWMODoodad {
+	if p.Kind != "m2" || p.FDID != testWMODoodad {
 		t.Errorf("placement %+v, want m2/%d", p, testWMODoodad)
 	}
-	if p.Pos != [3]float64{-1, 3, 2} {
+	if p.Pos != [3]float32{-1, 3, 2} {
 		t.Errorf("doodad pos %v, want (-1, 3, 2) from local (1, 2, 3)", p.Pos)
 	}
-	for i, want := range []float64{0, 0.8, 0.6, 0} {
-		if math.Abs(p.Rot[i]-want) > 1e-6 {
+	for i, want := range []float32{0, 0.8, 0.6, 0} {
+		if math.Abs(float64(p.Rot[i]-want)) > 1e-6 {
 			t.Errorf("doodad rot %v, want (0, 0.8, 0.6, 0) from local (0, 0.6, 0.8, 0)", p.Rot)
 			break
 		}

@@ -62,9 +62,10 @@ func scene3DFixture(t *testing.T) string {
 	}
 	// The export also keeps models once at its root, shared by every map.
 	shared := map[string][]byte{
-		"wmo/123.glb":   tinyGLB(t),
-		"m2/456.glb":    tinyGLB(t),
-		"minis/777.glb": tinyGLB(t),
+		"wmo/123.glb":      tinyGLB(t),
+		"m2/456.glb":       tinyGLB(t),
+		"minis/777.glb":    tinyGLB(t),
+		"icons/324449.png": []byte("\x89PNG\r\n\x1a\n"),
 	}
 	for name, b := range shared {
 		p := filepath.Join(root, name)
@@ -122,7 +123,7 @@ func TestScene3DAssets(t *testing.T) {
 		}
 	}
 	// The shared root folders hold one copy of each model for every map.
-	for _, name := range []string{"wmo/123.glb", "m2/456.glb", "minis/777.glb"} {
+	for _, name := range []string{"wmo/123.glb", "m2/456.glb", "minis/777.glb", "icons/324449.png"} {
 		if code, body := getJSON(t, h, "/api/view3d/assets/"+name); code != http.StatusOK || len(body) == 0 {
 			t.Errorf("shared %s: %d %s", name, code, body)
 		}
@@ -179,6 +180,9 @@ func TestScene3DAssetRefusals(t *testing.T) {
 		{"/api/view3d/assets/389/minis/race-2-1-3.glb", http.StatusNotFound},
 		{"/api/view3d/assets/389/minis/race-x-1.glb", http.StatusNotFound},
 		{"/api/view3d/assets/389/minis/../index.json", http.StatusNotFound},
+		{"/api/view3d/assets/icons/0.png", http.StatusNotFound},
+		{"/api/view3d/assets/icons/x.png", http.StatusNotFound},
+		{"/api/view3d/assets/icons/324449.glb", http.StatusNotFound},
 		{"/api/view3d/assets/389/other/456.glb", http.StatusNotFound},
 		{"/api/view3d/assets/389x/index.json", http.StatusNotFound},
 		{"/api/view3d/assets/389", http.StatusNotFound},

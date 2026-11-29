@@ -12,7 +12,7 @@ const Core = window.View3DCore;
 const Overlay = window.View3DOverlay;
 const $ = (id) => document.getElementById(id);
 const POLL_MS = 2000; // the live poll: the dashboard answers from its own cache, this is its read rate
-const FOLLOW_RADIUS = 9, FOLLOW_PHI = 0.95, TOP_PHI = 0.06;
+const FOLLOW_RADIUS = 9, FOLLOW_PHI = 0.95, OVERLOOK_RADIUS = 45, OVERLOOK_PHI = 0.7, TOP_PHI = 0.06;
 
 const state = {
   mode: "live", agent: "", record: "", answer: null, scene: null, map: null, sceneKey: "",
@@ -20,7 +20,8 @@ const state = {
   agentUnit: null, polling: false, ctrl: null,
   index: null, indexMap: null, navTiles: new Map(), terrain: new Map(), terrainLoading: new Set(), terrainMissing: new Set(),
   placements: new Map(), placementLoading: new Set(), placementMissing: new Set(), placed: new Map(), models: new Map(),
-  keys: new Set(),
+  cutGroups: [],
+  keys: new Set(), hover: "", navmeshGone: false,
 };
 
 // ---------------------------------------------------------------- renderer, camera, lights
@@ -30,19 +31,32 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.NoToneMapping;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x11100d);
-// No fog: the raid-replay look keeps the far end of a cave fully coloured.
+// A slight distance fade only: the cave stays readable, but its far walls sit back.
+scene.fog = new THREE.Fog(0x11100d, 260, 1000);
 
 const camera = new THREE.PerspectiveCamera(45, 1, 0.5, 4000);
-const cam = { radius: FOLLOW_RADIUS, theta: Math.PI * 0.25, phi: FOLLOW_PHI, yawOffset: 0, target: new THREE.Vector3() };
+const cam = { radius: OVERLOOK_RADIUS, theta: Math.PI * 0.25, phi: OVERLOOK_PHI, yawOffset: 0, target: new THREE.Vector3() };
 
-// Warm, flat light: ambient, one angled sun, and a cream/brown hemisphere for the cave albedo. No shadows.
+// Warm, flat light: ambient, one angled sun with soft shadows, and a cream/brown hemisphere for the cave albedo.
 scene.add(new THREE.AmbientLight(0xffffff, 1.6));
 const sun = new THREE.DirectionalLight(0xffffff, 1.4);
 sun.position.set(-30, 80, 40);
-scene.add(sun);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -70;
+sun.shadow.camera.right = 70;
+sun.shadow.camera.top = 70;
+sun.shadow.camera.bottom = -70;
+sun.shadow.camera.near = 1;
+sun.shadow.camera.far = 300;
+sun.shadow.bias = -0.0006;
+sun.shadow.normalBias = 0.04;
+scene.add(sun, sun.target);
 scene.add(new THREE.HemisphereLight(0xfff4e0, 0x6b5a48, 1.2));
 
 const tileGroup = new THREE.Group();    // the navmesh fallback (stage 1) and the walkable overlay
@@ -87,7 +101,10 @@ canvas.addEventListener("pointerup", (e) => {
   if (click) pickUnit(e);
 });
 canvas.addEventListener("pointermove", (e) => {
-  if (!drag) return;
+  if (!drag) {
+    hoverUnit(e);
+    return;
+  }
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
   drag.x = e.clientX;
   drag.y = e.clientY;
@@ -118,7 +135,8 @@ canvas.addEventListener("wheel", (e) => {
   if (state.camera === "free") {
     state.flySpeed = Math.max(6, Math.min(320, state.flySpeed * (1 + step * 0.15)));
   } else {
-    const lo = state.camera === "third" ? 3 : 12, hi = state.camera === "third" ? 120 : 1500;
+    const lo = state.camera === "overlook" ? 15 : state.camera === "third" ? 3 : 12;
+    const hi = state.camera === "overlook" ? 250 : state.camera === "third" ? 120 : 1500;
     cam.radius = Math.max(lo, Math.min(hi, cam.radius * (1 + step * 0.12)));
   }
 }, { passive: false });
@@ -206,7 +224,7 @@ function applyTileVisibility() {
 }
 
 async function loadScene(focus) {
-  if (state.map == null) return;
+  if (state.map == null || state.navmeshGone) return;
   const tiles = Core.selectTiles(focus.x, -focus.z, Core.MAX_TILES);
   const url = Core.sceneURL(state.map, tiles);
   if (url === state.sceneKey) return;
@@ -214,11 +232,13 @@ async function loadScene(focus) {
   try {
     const json = await getJSON(url);
     if (state.sceneKey !== url) return; // a newer scene was asked for while this one was in flight
+    state.navmeshGone = false;
     buildTiles(json, url);
   } catch (err) {
     if (state.sceneKey !== url) return; // a newer scene was asked for while this one was in flight
     state.sceneKey = "";
-    setStatus(String(err.message || err), true);
+    state.navmeshGone = true; // no walkable mesh here: the generated art is the ground
+    if (!state.index) setStatus(String(err.message || err), true);
   }
 }
 
@@ -260,6 +280,8 @@ function clearScene3D() {
   state.placementMissing.clear();
   state.terrainLoading.clear();
   state.terrainMissing.clear();
+  state.cutGroups = [];
+  state.navmeshGone = false;
   state.index = null;
   state.indexMap = null;
 }
@@ -312,7 +334,8 @@ function loadTerrain(t) {
     obj.traverse((o) => {
       if (!o.isMesh) return;
       o.frustumCulled = true;
-      o.receiveShadow = false;
+      o.receiveShadow = true;
+      o.castShadow = false;
       // A terrain tile is a ground sheet: drawn from both sides so an exporter's winding can never hide the ground
       // the page is standing on.
       for (const m of Array.isArray(o.material) ? o.material : [o.material]) if (m) m.side = THREE.DoubleSide;
@@ -382,9 +405,34 @@ async function placeAll(key) {
     obj.quaternion.set(p.rot[0], p.rot[1], p.rot[2], p.rot[3]);
     obj.scale.setScalar(p.scale);
     obj.userData.kind = p.kind;
+    if (p.kind === "wmo") {
+      // The exporter tags each group node with its bounds and each primitive with whether it is a ceiling. Hide the
+      // ceilings always, and an upper floor while the focus is below it, so the top-down camera sees into the room.
+      obj.traverse((o) => {
+        if (o.isMesh) {
+          o.castShadow = true;
+          o.receiveShadow = true;
+          if (o.geometry && o.geometry.userData && o.geometry.userData.ceiling) o.visible = false;
+        }
+        if (Array.isArray(o.userData.min) && Array.isArray(o.userData.max)) {
+          state.cutGroups.push({ obj: o, baseY: p.pos[1], minY: Number(o.userData.min[1]) || 0, interior: !!o.userData.interior });
+        }
+      });
+    } else {
+      obj.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    }
     group.add(obj);
   }
   applyModelToggle();
+  applyCutaway();
+}
+
+// applyCutaway hides the dungeon groups whose lowest point is above the focus plus a margin: the party's floor and
+// everything below stay, an upper floor or a roof slab goes, so the elevated camera looks into the room.
+function applyCutaway() {
+  if (!state.cutGroups.length) return;
+  const y = state.focus.y + 3;
+  for (const g of state.cutGroups) g.obj.visible = g.baseY + g.minY <= y;
 }
 
 function removePlaced(key) {
@@ -529,18 +577,18 @@ function labelMaterial(name, color) {
   return m;
 }
 
-// The health/power plate over a unit: a near-black backing, red→amber→green health, and a thin power strip in the
-// power's own colour. One canvas per unit, redrawn when a displayed fraction moves by 1 %.
+// The health plate over a unit: a thin horizontal bar, red→amber→green, with a power strip under it. It is kept
+// small enough to read at 40 yards without covering the dungeon.
 function makeVitals() {
   const canvas = document.createElement("canvas");
-  canvas.width = 320;
-  canvas.height = 92;
+  canvas.width = 256;
+  canvas.height = 64;
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
-  sprite.scale.set(2.2, 0.63, 1);
+  sprite.scale.set(1.25, 0.31, 1);
   sprite.renderOrder = 4;
-  return { sprite, canvas, ctx: canvas.getContext("2d"), tex, hp: -1, pw: -1, dead: false };
+  return { sprite, canvas, ctx: canvas.getContext("2d"), tex, hp: -1, pw: -1, dead: false, powered: false };
 }
 
 function drawVitals(rec, m) {
@@ -548,24 +596,108 @@ function drawVitals(rec, m) {
   const hp = Core.fraction(m.hp, m.max_hp);
   const pw = Core.fraction(m.power, m.max_power);
   const dead = !!m.dead;
-  if (v.hp >= 0 && Math.abs(v.hp - hp) < 0.01 && Math.abs(v.pw - pw) < 0.02 && v.dead === dead) return;
-  v.hp = hp; v.pw = pw; v.dead = dead;
+  const powered = m.max_power > 0;
+  if (v.hp >= 0 && Math.abs(v.hp - hp) < 0.01 && Math.abs(v.pw - pw) < 0.02 && v.dead === dead && v.powered === powered) return;
+  v.hp = hp; v.pw = pw; v.dead = dead; v.powered = powered;
   const g = v.ctx, W = v.canvas.width;
   g.clearRect(0, 0, W, v.canvas.height);
-  g.fillStyle = "rgba(12,10,9,0.9)";
-  g.fillRect(8, 10, W - 16, 46);
-  g.strokeStyle = "rgba(0,0,0,0.9)";
-  g.lineWidth = 3;
-  g.strokeRect(8, 10, W - 16, 46);
+  g.fillStyle = "rgba(12,10,9,0.88)";
+  g.fillRect(4, 6, W - 8, 26);
+  g.strokeStyle = "rgba(0,0,0,0.92)";
+  g.lineWidth = 2;
+  g.strokeRect(4, 6, W - 8, 26);
   g.fillStyle = dead ? "#57534e" : Core.hpColor(hp);
-  g.fillRect(12, 14, (W - 24) * Math.max(0.002, hp), 38);
-  if (m.max_power > 0) {
-    g.fillStyle = "rgba(12,10,9,0.9)";
-    g.fillRect(8, 62, W - 16, 18);
+  g.fillRect(6, 8, (W - 12) * Math.max(0.002, hp), 22);
+  if (powered) {
+    g.fillStyle = "rgba(12,10,9,0.88)";
+    g.fillRect(4, 36, W - 8, 12);
     g.fillStyle = Core.powerColor(m.power_type);
-    g.fillRect(12, 65, (W - 24) * Math.max(0.002, pw), 12);
+    g.fillRect(6, 38, (W - 12) * Math.max(0.002, pw), 8);
   }
   v.tex.needsUpdate = true;
+}
+
+// ---------------------------------------------------------------- cast icon
+
+const iconCache = new Map(); // spell id -> THREE.Texture (the client's PNG), or the fallback after a failure
+const iconPending = new Set();
+const textureLoader = new THREE.TextureLoader();
+let fallbackIcon = null;
+const iconRingGeoCanvas = () => {
+  const c = document.createElement("canvas");
+  c.width = c.height = 128;
+  return c;
+};
+
+// fallbackIconTexture is the neutral square the page shows until (or instead of) a client icon: no letters, just a
+// flat school-neutral plate with the same keyline as a real spell icon.
+function fallbackIconTexture() {
+  if (fallbackIcon) return fallbackIcon;
+  const c = document.createElement("canvas");
+  c.width = c.height = 64;
+  const g = c.getContext("2d");
+  g.fillStyle = "#9ca3af";
+  g.fillRect(0, 0, 64, 64);
+  g.fillStyle = "rgba(0,0,0,0.35)";
+  g.fillRect(6, 6, 52, 52);
+  g.fillStyle = "#cbd5e1";
+  g.fillRect(12, 12, 40, 40);
+  g.strokeStyle = "rgba(0,0,0,0.9)";
+  g.lineWidth = 4;
+  g.strokeRect(2, 2, 60, 60);
+  fallbackIcon = new THREE.CanvasTexture(c);
+  fallbackIcon.colorSpace = THREE.SRGBColorSpace;
+  return fallbackIcon;
+}
+
+// iconTexture returns a spell's client icon; the fallback plate is visible until the PNG lands (and stays if it
+// never does).
+function iconTexture(id, onLoad) {
+  if (!(id > 0)) return fallbackIconTexture();
+  const have = iconCache.get(id);
+  if (have) return have;
+  if (iconPending.has(id)) return fallbackIconTexture();
+  iconPending.add(id);
+  textureLoader.load(Core.iconURL(state.map, id), (t) => {
+    t.colorSpace = THREE.SRGBColorSpace;
+    iconCache.set(id, t);
+    iconPending.delete(id);
+    if (onLoad) onLoad(t);
+  }, undefined, () => {
+    iconCache.set(id, fallbackIconTexture());
+    iconPending.delete(id);
+  });
+  return fallbackIconTexture();
+}
+
+function makeIconRing() {
+  const canvas = iconRingGeoCanvas();
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
+  sprite.scale.set(0.9, 0.9, 1);
+  sprite.renderOrder = 7;
+  sprite.visible = false;
+  return { sprite, canvas, ctx: canvas.getContext("2d"), tex, frac: -1 };
+}
+
+// drawIconRing draws the cast progress as a white sweep around the icon; an unknown cast time pulses instead.
+function drawIconRing(rec, frac) {
+  const r = rec.iconRing;
+  r.frac = frac;
+  const g = r.ctx, S = r.canvas.width;
+  g.clearRect(0, 0, S, S);
+  g.strokeStyle = "rgba(0,0,0,0.85)";
+  g.lineWidth = 7;
+  g.beginPath();
+  g.arc(S / 2, S / 2, 55, 0, Math.PI * 2);
+  g.stroke();
+  g.strokeStyle = "#f5f5f4";
+  g.lineWidth = 4;
+  g.beginPath();
+  g.arc(S / 2, S / 2, 55, -Math.PI / 2, -Math.PI / 2 + frac * Math.PI * 2);
+  g.stroke();
+  r.tex.needsUpdate = true;
 }
 
 function makeMarker(m) {
@@ -596,85 +728,28 @@ function makeMarker(m) {
   castArc.position.y = 0.06;
   castArc.visible = false;
   const label = new THREE.Sprite(labelMaterial(m.name, m.token));
-  label.scale.set(3.6, 0.54, 1);
-  label.position.y = TOKEN.top + 1.6;
+  label.scale.set(3.0, 0.45, 1);
+  label.position.y = TOKEN.top + 1.55;
   label.renderOrder = 3;
+  label.visible = false; // names only for the selected unit, its target and the hovered one
   const vitals = makeVitals();
-  vitals.sprite.position.y = TOKEN.top + 0.25;
-  const cast = makeCastPanel();
-  cast.sprite.position.y = TOKEN.top + 0.9;
-  group.add(shadow, edge, face, ring, halo, notch, castArc, vitals.sprite, cast.sprite, label);
+  vitals.sprite.position.y = TOKEN.top + 0.3;
+  const icon = new THREE.Sprite(new THREE.SpriteMaterial({ map: fallbackIconTexture(), depthTest: false, transparent: true }));
+  icon.scale.set(0.8, 0.8, 1);
+  icon.position.y = TOKEN.top + 0.86;
+  icon.renderOrder = 6;
+  icon.visible = false;
+  const iconRing = makeIconRing();
+  iconRing.sprite.position.y = TOKEN.top + 0.86;
+  group.add(shadow, edge, face, ring, halo, notch, castArc, vitals.sprite, icon, iconRing.sprite, label);
   markerGroup.add(group);
   const rec = {
-    group, edge, face, ring, halo, notch, castArc, shadow, label, vitals, cast,
-    name: m.name, kind: m.kind, class: m.class, faceKey: "", castFrac: -1, top: TOKEN.top,
-    mini: null, mixer: null, actions: {}, clip: "", deadDone: false, prev: null, prevAt: 0, castModel: null,
+    group, edge, face, ring, halo, notch, castArc, shadow, label, vitals, icon, iconRing,
+    name: m.name, kind: m.kind, class: m.class, faceKey: "", castFrac: -1, iconId: 0, top: TOKEN.top,
+    mini: null, mixer: null, actions: {}, clip: "", deadDone: false, prev: null, prevAt: 0,
   };
   markers.set(m.id, rec);
   return rec;
-}
-
-// The cast panel over a unit: an icon square with the spell's initial (the client's own icon art is not exported
-// yet), the spell name, and its progress bar. One canvas per unit, redrawn only when the cast or its progress moves.
-function makeCastPanel() {
-  const canvas = document.createElement("canvas");
-  canvas.width = 512;
-  canvas.height = 120;
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
-  sprite.scale.set(3.6, 0.84, 1);
-  sprite.position.y = 2.55;
-  sprite.renderOrder = 5;
-  sprite.visible = false;
-  return { sprite, canvas, ctx: canvas.getContext("2d"), tex, name: "", frac: -1, at: 0 };
-}
-
-function drawCast(rec, cast, now) {
-  const panel = rec.cast;
-  if (!cast) {
-    panel.sprite.visible = false;
-    panel.name = "";
-    return;
-  }
-  const frac = Core.castProgress(cast, now);
-  if (panel.name === cast.name && Math.abs(panel.frac - frac) < 0.02 && now - panel.at < 200) {
-    panel.sprite.visible = true;
-    return;
-  }
-  panel.name = cast.name;
-  panel.frac = frac;
-  panel.at = now;
-  const g = panel.ctx, W = panel.canvas.width, H = panel.canvas.height, font = getComputedStyle(document.body).fontFamily;
-  g.clearRect(0, 0, W, H);
-  g.fillStyle = "#16202a";
-  g.fillRect(8, 8, 76, 76);
-  g.strokeStyle = "#f0a85e";
-  g.lineWidth = 3;
-  g.strokeRect(8, 8, 76, 76);
-  g.fillStyle = "#ffd257";
-  g.font = "700 44px " + font;
-  g.textAlign = "center";
-  g.textBaseline = "middle";
-  g.fillText((cast.name[0] || "?").toUpperCase(), 46, 48);
-  g.textAlign = "left";
-  g.fillStyle = "#e6edf3";
-  g.font = "600 30px " + font;
-  g.fillText(cast.name.slice(0, 28), 96, 34);
-  g.fillStyle = "#1b2733";
-  g.fillRect(96, 54, W - 112, 16);
-  g.fillStyle = "#f0a85e";
-  g.fillRect(96, 54, (W - 112) * frac, 16);
-  panel.tex.needsUpdate = true;
-  panel.sprite.visible = true;
-}
-
-// The cast bars move with the clock (a paused replay still shows its progress): redrawn at 10 Hz, not per frame.
-let nextCastDraw = 0;
-function updateCastBars(now) {
-  if (now < nextCastDraw) return;
-  nextCastDraw = now + 100;
-  for (const rec of markers.values()) drawCast(rec, rec.castModel, now);
 }
 
 // A miniature from the scene folder: minis/<displayId>.glb, else minis/race-<race>-<gender>.glb. A skinned model is
@@ -722,16 +797,27 @@ function applyMini(rec, g) {
   });
   // Measure the model before it joins the group (a world-space Box3 would include the group's map position).
   const box = new THREE.Box3().setFromObject(obj);
+  const size = new THREE.Vector3();
+  box.getSize(size);
   const top = Math.max(1.6, box.max.y - Math.min(0, box.min.y));
   rec.mini = obj;
   rec.group.add(obj);
+  obj.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
   rec.face.visible = false;
   rec.edge.visible = false;
   rec.notch.visible = false;
+  // The chip ring follows the model's footprint: a horse has a wider ring than a gnome, a boss a wider one still.
+  const k = Math.max(0.55, Math.min(1.8, (Math.max(size.x, size.z) * 0.35) / TOKEN.radius));
+  rec.ring.scale.setScalar(k);
+  rec.shadow.scale.setScalar(k);
+  rec.halo.scale.setScalar(k);
+  rec.notch.scale.setScalar(k);
+  rec.castArc.scale.setScalar(k);
   rec.top = top;
-  rec.label.position.y = top + 1.6;
-  rec.vitals.sprite.position.y = top + 0.25;
-  rec.cast.sprite.position.y = top + 0.9;
+  rec.label.position.y = top + 1.55;
+  rec.vitals.sprite.position.y = top + 0.3;
+  rec.icon.position.y = top + 0.86;
+  rec.iconRing.sprite.position.y = top + 0.86;
   playClip(rec, "Stand");
 }
 
@@ -785,18 +871,34 @@ function updateMarkers(units) {
       rec.label.material = labelMaterial(m.name, ringColor);
     }
     drawVitals(rec, m);
-    const castFrac = m.cast ? Core.castProgress(m.cast, now) : 0;
-    rec.castArc.visible = !!m.cast;
-    if (m.cast && Math.abs(castFrac - rec.castFrac) > 0.02) {
+    const cast = m.cast;
+    const castFrac = cast ? Core.castProgress(cast, now) : 0;
+    rec.castArc.visible = !!cast;
+    if (cast && Math.abs(castFrac - rec.castFrac) > 0.02) {
       rec.castArc.geometry.dispose();
       rec.castArc.geometry = new THREE.RingGeometry(TOKEN.radius * 1.08, TOKEN.radius * 1.22, 48, 1,
         Math.PI / 2, Math.max(0.001, castFrac * Math.PI * 2));
       rec.castFrac = castFrac;
     }
+    rec.icon.visible = !!cast;
+    rec.iconRing.sprite.visible = !!cast;
+    if (cast) {
+      if (rec.iconId !== cast.id) {
+        rec.iconId = cast.id;
+        rec.iconRing.frac = -1;
+        rec.icon.material.map = iconTexture(cast.id, (t) => {
+          if (rec.iconId === cast.id) {
+            rec.icon.material.map = t;
+            rec.icon.material.needsUpdate = true;
+          }
+        });
+        rec.icon.material.needsUpdate = true;
+      }
+      if (Math.abs(castFrac - rec.iconRing.frac) > 0.02) drawIconRing(rec, castFrac);
+    }
     const speed = Core.speedOf(rec.prev, m, (now - rec.prevAt) / 1000);
     rec.prev = { x: m.x, y: m.y, z: m.z };
     rec.prevAt = now;
-    rec.castModel = m.cast;
     attachMini(rec, m);
     if (rec.mini) {
       if (!m.dead) rec.deadDone = false;
@@ -820,8 +922,18 @@ function updateMarkers(units) {
   }
   if (state.selected && !state.unitsById.has(state.selected)) state.selected = "";
   if (!state.selected && agent) state.selected = agent.id;
+  updateLabels();
   updateTargetLabel();
   return agent;
+}
+
+// updateLabels shows a name only for the chosen unit, its target and the unit under the pointer, the way a game's
+// nameplates work; the rest of the raid stays uncluttered.
+function updateLabels() {
+  const sel = state.unitsById.get(state.selected);
+  for (const [id, rec] of markers) {
+    rec.label.visible = id === state.selected || (sel && id === sel.target) || id === state.hover;
+  }
 }
 
 function selectedModel() {
@@ -863,8 +975,9 @@ function removeMarker(id) {
   rec.shadow.material.dispose();
   rec.vitals.sprite.material.map.dispose();
   rec.vitals.sprite.material.dispose();
-  rec.cast.sprite.material.map.dispose();
-  rec.cast.sprite.material.dispose();
+  rec.icon.material.dispose();
+  rec.iconRing.sprite.material.map.dispose();
+  rec.iconRing.sprite.material.dispose();
   if (rec.mixer) rec.mixer.stopAllAction();
   markers.delete(id);
 }
@@ -872,10 +985,10 @@ function removeMarker(id) {
 function drawTargetLine(units, agent) {
   const target = agent && units.find((u) => u.id === agent.target);
   if (!agent || !target) { targetLine.visible = false; return; }
-  const a = Core.worldPos(agent.x, agent.y, agent.z), b = Core.worldPos(target.x, target.y, target.z);
+  // Marker models already carry scene coordinates.
   const p = targetLine.geometry.attributes.position;
-  p.setXYZ(0, a.x, a.y + 1.4, a.z);
-  p.setXYZ(1, b.x, b.y + 1.4, b.z);
+  p.setXYZ(0, agent.x, agent.y + 1.2, agent.z);
+  p.setXYZ(1, target.x, target.y + 1.2, target.z);
   p.needsUpdate = true;
   targetLine.geometry.computeBoundingSphere();
   targetLine.visible = true;
@@ -900,12 +1013,13 @@ function drawPath(path) {
 // Three cameras over the same scene: third person behind the selected unit, free fly (WASD, mouse look), and
 // top-down. The selected unit is the follow target; click one or press Tab to change it.
 const CAMERA_MODES = {
+  overlook: { radius: OVERLOOK_RADIUS, phi: OVERLOOK_PHI },
   third: { radius: 9, phi: 0.95 },
   top: { radius: 70, phi: TOP_PHI },
   free: { speed: 40 },
 };
-let cameraMode = "third";
-state.camera = "third";
+let cameraMode = "overlook";
+state.camera = "overlook";
 state.selected = "";
 state.unitsById = new Map();
 state.flyPos = new THREE.Vector3();
@@ -938,10 +1052,36 @@ function setCameraMode(mode) {
   $("camera").value = next;
 }
 
-// updateCamera pulls the focus to the selected unit (third person and top-down) and smooths the orbit target. The
-// free camera owns its position; it streams the scene around itself instead.
+// groupFocus is the middle of the party, pulled toward the hostiles near it, so the default camera frames a whole
+// pull instead of one unit. A raid boss 30 yards off is part of the shot; a mob across the map is not.
+function groupFocus() {
+  const members = [...state.unitsById.values()].filter((u) => u.kind === "agent" || u.kind === "party");
+  if (!members.length) return null;
+  let sx = 0, sy = 0, sz = 0;
+  for (const u of members) { sx += u.x; sy += u.y; sz += u.z; }
+  let n = members.length;
+  const mx = sx / n, mz = sz / n;
+  for (const u of state.unitsById.values()) {
+    if (u.kind !== "hostile") continue;
+    if (Math.hypot(u.x - mx, u.z - mz) > 30) continue;
+    sx += u.x; sy += u.y; sz += u.z; n++;
+  }
+  return new THREE.Vector3(sx / n, sy / n + 1.5, sz / n);
+}
+
+// updateCamera pulls the focus to the selected unit (third person and top-down) or to the party (overlook) and
+// smooths the orbit target. The free camera owns its position; it streams the scene around itself instead.
 function updateCamera(dt) {
   if (state.camera === "free") return;
+  if (state.camera === "overlook") {
+    const g = groupFocus();
+    if (g && $("follow").checked) {
+      state.focus.lerp(g, Math.min(1, dt * 3));
+      state.focusSet = true;
+    }
+    cam.target.lerp(state.focus, Math.min(1, dt * 6));
+    return;
+  }
   const unit = selectedModel();
   if (unit && $("follow").checked) {
     state.focus.lerp(new THREE.Vector3(unit.x, unit.y + 1.6, unit.z), Math.min(1, dt * 10));
@@ -965,6 +1105,14 @@ function clipThirdCamera(target, want) {
   cameraRay.far = dist;
   const hits = cameraRay.intersectObjects([terrainGroup, propGroup], true);
   if (hits.length) want.copy(target).addScaledVector(dir, Math.max(0.8, hits[0].distance - 0.4));
+}
+
+// updateSun keeps the shadow frustum around the focus: a 140-yard ortho box follows the party, so the soft shadows
+// stay sharp where the camera looks instead of stretching over the whole map.
+function updateSun() {
+  sun.target.position.copy(state.focus);
+  sun.position.copy(state.focus).add(new THREE.Vector3(-30, 80, 40));
+  sun.target.updateMatrixWorld();
 }
 
 function placeCamera(dt) {
@@ -1009,7 +1157,7 @@ function placeFreeCamera(dt) {
 
 // pickUnit selects the unit nearest a click on screen: projecting every marker is cheaper and steadier than
 // raycasting sprites, and it works for a unit whose model is only a capsule.
-function pickUnit(e) {
+function unitAt(e) {
   const rect = canvas.getBoundingClientRect();
   const x = e.clientX - rect.left, y = e.clientY - rect.top;
   const v = new THREE.Vector3();
@@ -1022,8 +1170,31 @@ function pickUnit(e) {
     const d = Math.hypot(sx - x, sy - y);
     if (d < bestD) { bestD = d; best = u.id; }
   }
-  if (best) selectUnit(best);
+  return best;
 }
+
+function pickUnit(e) {
+  const id = unitAt(e);
+  if (id) selectUnit(id);
+}
+
+// hoverUnit names the unit under the pointer, throttled: a 12 Hz pick is plenty and keeps the label logic off the
+// mouse-move path.
+let hoverAt = 0;
+function hoverUnit(e) {
+  const now = performance.now();
+  if (now < hoverAt) return;
+  hoverAt = now + 80;
+  const id = unitAt(e) || "";
+  if (id !== state.hover) {
+    state.hover = id;
+    updateLabels();
+  }
+}
+canvas.addEventListener("pointerleave", () => {
+  state.hover = "";
+  updateLabels();
+});
 
 // ---------------------------------------------------------------- live and replay
 
@@ -1278,13 +1449,14 @@ function tick() {
   }
   updateCamera(dt);
   for (const rec of markers.values()) if (rec.mixer) rec.mixer.update(dt);
-  updateCastBars(performance.now());
   // The tiles follow the selected unit (or the free camera): a reload only when the 49-tile set changed.
   if (performance.now() > nextScene) {
     nextScene = performance.now() + 1000;
     if (state.focusSet) {
       loadScene(state.focus);
       if (state.index) refreshScene3D();
+      applyCutaway();
+      updateSun();
     }
   }
   placeCamera(dt);

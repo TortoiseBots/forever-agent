@@ -31,8 +31,9 @@
     <span id="clock" class="muted">0.0 / 0.0 s</span>
   </span>
   <label>Camera
-    <select id="camera" aria-label="Third person, free fly or top-down">
-      <option value="third" selected>Third person</option>
+    <select id="camera" aria-label="Overlook, third person, free fly or top-down">
+      <option value="overlook" selected>Overlook</option>
+      <option value="third">Third person</option>
       <option value="free">Free fly</option>
       <option value="top">Top-down</option>
     </select>
@@ -51,9 +52,10 @@
 <footer class="muted">
   Drag to orbit, wheel to zoom, right-drag to pan, click a unit or press <kbd>Tab</kbd> to follow another. Free fly:
   <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move, <kbd>Q</kbd>/<kbd>E</kbd> down/up, <kbd>Shift</kbd> faster, wheel
-  changes speed, drag looks. The terrain, buildings, dungeon walls and unit minis come from your own game client
-  (`forever-agent scene3d-export`); without them the page draws the walkable mesh and tokens. The manual:
-  <code>docs/manual/bots-and-raids/3d-view.md</code> and <code>docs/manual/developers/view3d-data-format.md</code>.
+  changes speed, drag looks. The dungeon, its walls, the unit minis and the spell icons come from your own game client
+  (`forever-agent scene3d-export`); without them the page draws the walkable mesh, flat tokens and neutral icon plates.
+  The manual: <code>docs/manual/bots-and-raids/3d-view.md</code> and
+  <code>docs/manual/developers/view3d-data-format.md</code>.
 </footer>
 <script src="core.js"></script>
 <script src="overlay.js"></script>

@@ -277,6 +277,11 @@
   function placementsURL(map, t) { return assetURL(map, "placements/" + t.x + "_" + t.y + ".json"); }
   function globalPlacementsURL(map) { return assetURL(map, "placements/global.json"); }
   function modelURL(map, kind, fdid) { return "/api/view3d/assets/" + (kind === "m2" ? "m2/" : "wmo/") + fdid + ".glb"; }
+  // A spell's icon, exported once from the client (scene3d-export --icons); "" when the frame names no spell.
+  function iconURL(map, spellId) {
+    const id = Math.trunc(+spellId);
+    return id > 0 ? "/api/view3d/assets/icons/" + id + ".png" : "";
+  }
   function tileKey(t) { return t.x + ":" + t.y; }
   function tileOfKey(key) { const a = String(key).split(":"); return { x: Math.trunc(+a[0]) || 0, y: Math.trunc(+a[1]) || 0 }; }
 
@@ -410,7 +415,7 @@
   }
 
   const api = { TILE_YARDS, TILE_GRID, MAX_TILES, SPEEDS, KINDS, worldPos, tileOf, tileExtent, selectTiles, sceneURL, liveURL,
-    recordsURL, replayURL, assetURL, indexURL, terrainURL, placementsURL, globalPlacementsURL, modelURL, tileKey, tileOfKey,
+    recordsURL, replayURL, assetURL, indexURL, terrainURL, placementsURL, globalPlacementsURL, modelURL, iconURL, tileKey, tileOfKey,
     miniPath, miniPaths, miniURL, castModel, castProgress, speedOf, miniClip, thirdPersonYaw, nextUnit,
     tokenColor, hpColor, powerColor, mixHex,
     normalizeIndex, normalizePlacements, availableTiles,
