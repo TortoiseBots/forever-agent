@@ -191,6 +191,7 @@ func benchStateAnswer(name, life string, hp, hpmax int) []string {
 // AFTER-8 rows).
 func TestHireGearRevivesADeadCharacterBeforeItGives(t *testing.T) {
 	prov, s, _ := bagProv(t)
+	benchGrants(prov, "Bheal")
 	var mu sync.Mutex
 	dead, revives := true, 0
 	inner := s.tbFn
@@ -232,6 +233,7 @@ func TestHireGearRevivesADeadCharacterBeforeItGives(t *testing.T) {
 // refuses an equip then (EQUIP_ERR_NOT_IN_COMBAT, 2 of the AFTER-8 rows).
 func TestHireGearWaitsOutOfCombatBeforeItGives(t *testing.T) {
 	prov, s, _ := bagProv(t)
+	benchGrants(prov, "Bheal")
 	prov.CharGUIDs = map[string]string{"bheal": gHire}
 	prov.CombatWait = 500 * time.Millisecond
 	prov.CombatPoll = time.Millisecond

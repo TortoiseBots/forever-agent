@@ -611,10 +611,14 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 		p.setCharGUID(name, guid)
 		p.recordSession(name)
 		// An extra the previous trial left dead is revived before anything
-		// else: a corpse cannot fight (the AFTER-8 "caster dead" rows).
-		if row := p.ensureAwake(ctx, name); row != nil && !rowOK(row) {
-			presentOK = false
-			presentEv = append(presentEv, fmt.Sprintf("extra%d state: %s", i+1, rowEvidence(row)))
+		// else: a corpse cannot fight (the AFTER-8 "caster dead" rows). Only a
+		// character the bench owns is revived: a party-reused extra it cannot
+		// prove (isBench or this process's session record) is left alone.
+		if p.benchOwned(ctx, name) {
+			if row := p.ensureAwake(ctx, name); row != nil && !rowOK(row) {
+				presentOK = false
+				presentEv = append(presentEv, fmt.Sprintf("extra%d state: %s", i+1, rowEvidence(row)))
+			}
 		}
 		p.engineOn(ctx, name)
 		if r := p.ensureLevel(ctx, spec, name); r != nil && !rowOK(r) {
@@ -808,6 +812,19 @@ func (p *Provisioner) ensureAlive(ctx context.Context, name string) map[string]a
 	return rowOf("bot_present", false, name, ".tb state lists no "+name)
 }
 
+// benchOwned reports whether character is proved the bench's own character: a
+// slots-file bench character, or a session this process wrote a record for and
+// the module's live roster still binds to that login (ownsSession). A character
+// neither proof names may be another party's login: nothing the bench does to
+// its own characters (a revive, a combat wait) is done to it.
+func (p *Provisioner) benchOwned(ctx context.Context, name string) bool {
+	if p.isBench(name) {
+		return true
+	}
+	owned, _ := p.ownsSession(ctx, name, "")
+	return owned
+}
+
 // ensureAwake revives a dead hire and proves it alive, without changing a
 // live one. It is the kit's own precondition (a corpse refuses every equip:
 // EQUIP_ERR_PLAYER_DEAD, 2 of the AFTER-8 rows) and runs where the previous
@@ -815,7 +832,12 @@ func (p *Provisioner) ensureAlive(ctx context.Context, name string) map[string]a
 // of death: nothing is changed then, and the equip itself answers the core's
 // refusal. A character that stays dead after `.tb revive` fails the row.
 func (p *Provisioner) ensureAwake(ctx context.Context, name string) map[string]any {
-	bots, err := p.TB.State(ctx, name)
+	readState := func() ([]tbcmd.BotState, error) {
+		sctx, cancel := p.ctxOf(ctx)
+		defer cancel()
+		return p.TB.State(sctx, name)
+	}
+	bots, err := readState()
 	if err != nil {
 		if p.Ledger != nil {
 			p.Ledger.Add(map[string]any{"kind": "revive_check", "bot": name, "error": errText(err)})
@@ -843,7 +865,7 @@ func (p *Provisioner) ensureAwake(ctx context.Context, name string) map[string]a
 	deadline := time.Now().Add(p.combatWaitOf())
 	for {
 		alive, read := false, false
-		if bots, err := p.TB.State(ctx, name); err == nil {
+		if bots, err := readState(); err == nil {
 			for _, b := range bots {
 				if strings.EqualFold(b.Name, name) {
 					read = true
@@ -1149,12 +1171,16 @@ func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name stri
 	// anything: the core refuses an equip on a corpse (EQUIP_ERR_PLAYER_DEAD)
 	// and an armor or shield in a fight (EQUIP_ERR_NOT_IN_COMBAT). Revive it
 	// and wait the fight out before the first give, so the kit is not given
-	// into a body that cannot wear it (AFTER-8: 2 + 2 SKIPPED rows).
-	if row := p.ensureAwake(ctx, name); row != nil {
-		return rowOf("bot_items", false, nil, rowEvidence(row)), nil
-	}
-	if why := p.waitOutOfCombatFor(ctx, name); why != "" {
-		return rowOf("bot_items", false, nil, why), nil
+	// into a body that cannot wear it (AFTER-8: 2 + 2 SKIPPED rows) — but only
+	// for a character the bench owns: another party's login is never revived
+	// or waited on.
+	if p.benchOwned(ctx, name) {
+		if row := p.ensureAwake(ctx, name); row != nil {
+			return rowOf("bot_items", false, nil, rowEvidence(row)), nil
+		}
+		if why := p.waitOutOfCombatFor(ctx, name); why != "" {
+			return rowOf("bot_items", false, nil, why), nil
+		}
 	}
 	// What an earlier trial (or a killed run) left behind is taken back
 	// before the new items go in, but only the item instances those trials'

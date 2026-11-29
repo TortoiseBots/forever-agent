@@ -231,6 +231,12 @@ func (g *grantFile) load() ([]ItemGrant, error) {
 		if rec.Item == 0 || strings.TrimSpace(rec.Server) == "" || strings.TrimSpace(rec.Character) == "" {
 			return nil, fmt.Errorf("%s: record %d names no server, character or item", g.path, i+1)
 		}
+		if rec.Baseline < 0 {
+			// A baseline is the carried count read before a give; a negative
+			// count names no state a character can have, so no unit above it
+			// can be proved the bench's.
+			return nil, fmt.Errorf("%s: record %d names a negative baseline", g.path, i+1)
+		}
 		if rec.Pending {
 			if rec.Grant == 0 || strings.TrimSpace(rec.GUID) != "" {
 				return nil, fmt.Errorf("%s: record %d is a pending grant without its grant id or with an item guid", g.path, i+1)
@@ -1339,43 +1345,99 @@ func (p *Provisioner) unequipInstances(ctx context.Context, character string, it
 	return ok
 }
 
-// earlierBaseline is the lowest carried count an earlier run's records name
-// before their own gives: the state the character had before the bench
-// touched the item. ok is false when no record names a unit count (a legacy
-// record), so nothing about the item can be proved.
+// earlierBaseline is the carried count the earlier run's records name before
+// their own gives: the state the character had before the bench touched the
+// item. ok is false when any record names no unit count or a negative one (a
+// legacy record proves nothing, and it is never retired on another record's
+// word), when one record names a negative baseline, or when the records of one
+// item do not agree on one baseline: one run reads the baseline once, so
+// records that disagree cannot be told what is the bench's.
 func earlierBaseline(grants, pending []ItemGrant) (int, bool) {
 	low, ok := 0, false
-	take := func(g ItemGrant) {
-		if g.Units <= 0 {
-			return
+	take := func(g ItemGrant) bool {
+		if g.Units <= 0 || g.Baseline < 0 {
+			return false
 		}
-		if !ok || g.Baseline < low {
+		if !ok {
 			low, ok = g.Baseline, true
+			return true
 		}
+		return g.Baseline == low
 	}
 	for _, g := range grants {
-		take(g)
+		if !take(g) {
+			return 0, false
+		}
 	}
 	for _, g := range pending {
-		take(g)
+		if !take(g) {
+			return 0, false
+		}
 	}
 	return low, ok
 }
 
+// earlierUnits is the most units the earlier run's records prove it gave of one
+// item: each pending record is one give of its Units, the grant records of one
+// give (PendingRef) share one Units and count once, and a legacy grant record
+// with no give id is counted once per distinct Units and Baseline pair (an
+// under-count is safe: it leaves units rather than deleting a copy the bench
+// cannot prove). ok is false when a record names no units, so nothing about how
+// many the bench gave can be proved.
+func earlierUnits(grants, pending []ItemGrant) (int, bool) {
+	total := 0
+	byGive := map[uint64]int{}
+	legacy := map[[2]int]bool{}
+	for _, pg := range pending {
+		if pg.Units <= 0 {
+			return 0, false
+		}
+		total += pg.Units
+	}
+	for _, g := range grants {
+		if g.Units <= 0 {
+			return 0, false
+		}
+		if g.PendingRef != 0 {
+			if units, ok := byGive[g.PendingRef]; ok {
+				if units != g.Units {
+					return 0, false
+				}
+				continue
+			}
+			byGive[g.PendingRef] = g.Units
+			total += g.Units
+			continue
+		}
+		key := [2]int{g.Units, g.Baseline}
+		if legacy[key] {
+			continue
+		}
+		legacy[key] = true
+		total += g.Units
+	}
+	return total, total > 0
+}
+
 // clearEarlierItem resets one item id an earlier run gave on a bench
 // character to the baseline its records carry and retires those records. The
-// character is bench property: a record names the item, so every unit of that
-// id above the recorded baseline is the bench's (a used stack or a merged
-// give cannot hide a unit the bench did not create), and `.tb removeitem` by
-// id takes exactly them. Worn copies are moved to the bags first — the
-// records' own instances by their GUID, and, for a give whose answer was
-// lost, the item's worn instances by the gear read — because the module
-// removes from the bags only. A read or removal that cannot be proved leaves
+// character is bench property, but the deletion is only as large as the records
+// prove: every record must name its units and one baseline, the removal is
+// capped at the units those records gave (never "everything above the
+// baseline"), and the count is re-read right before it. A stale record or a
+// copy looted after the give is left in place and reported. Worn copies are
+// moved to the bags first — the records' own instances by their GUID, because
+// the module removes from the bags only; a worn copy no record names is not
+// proved the bench's and stays. A read or removal that cannot be proved leaves
 // the records and reports the item (unproven).
 func (p *Provisioner) clearEarlierItem(ctx context.Context, character string, item uint32, grants, pending []ItemGrant) (string, bool) {
 	baseline, ok := earlierBaseline(grants, pending)
 	if !ok {
-		return fmt.Sprintf("item %d: its records name no units, so no unit above a baseline can be proved the bench's", item), false
+		return fmt.Sprintf("item %d: its records name no units, a negative baseline or more than one baseline, so no unit above one baseline can be proved the bench's", item), false
+	}
+	proven, pok := earlierUnits(grants, pending)
+	if !pok {
+		return fmt.Sprintf("item %d: its records do not prove how many units the earlier run gave", item), false
 	}
 	now, note, ok := p.itemCount(ctx, character, item)
 	if !ok {
@@ -1387,7 +1449,7 @@ func (p *Provisioner) clearEarlierItem(ctx context.Context, character string, it
 		}
 		if p.Ledger != nil {
 			p.Ledger.Add(map[string]any{"kind": "bench_start_item", "bot": character, "item_id": item,
-				"baseline": baseline, "reply": reply})
+				"baseline": baseline, "proven": proven, "reply": reply})
 		}
 		return "", true
 	}
@@ -1398,6 +1460,9 @@ func (p *Provisioner) clearEarlierItem(ctx context.Context, character string, it
 		return retire("nothing above the recorded baseline is carried; the earlier run's records are retired")
 	}
 	want := now - baseline
+	if want > proven {
+		want = proven
+	}
 	if !p.unequipInstances(ctx, character, item, grants) {
 		return fmt.Sprintf("item %d: a recorded instance of the earlier give cannot be moved to the bags", item), false
 	}
@@ -1406,25 +1471,27 @@ func (p *Provisioner) clearEarlierItem(ctx context.Context, character string, it
 		return fmt.Sprintf("item %d: %s", item, berr), false
 	}
 	if bags < want {
-		if note, ok := p.unequipWornOf(ctx, character, item, want-bags); !ok {
+		if note, ok := p.unequipWornOf(ctx, character, item, want-bags, grants); !ok {
 			return fmt.Sprintf("item %d: %s", item, note), false
 		}
 	}
-	// The removal count comes from the freshest read: an unequip does not
-	// change the carried count, but a unit used or looted since the first read
-	// must not be removed (a used unit would take the count below the
-	// baseline, and removeAbove's own read-back would then find it there).
-	if fresh, note, ok := p.itemCount(ctx, character, item); !ok {
+	// The removal count comes from a read taken right before it: an unequip
+	// does not change the carried count, but a unit the hire uses or loots in
+	// the meantime must not be removed. The removal is capped at the units the
+	// records prove, so a stale record or a copy that arrived after the give is
+	// never deleted.
+	removed, leftover, note, rok := p.removeAboveCapped(ctx, character, item, baseline, proven, "the earlier run's give sent")
+	if !rok {
 		return note, false
-	} else if fresh <= baseline {
+	}
+	switch {
+	case removed == 0:
 		return retire("nothing above the recorded baseline is carried; the earlier run's records are retired")
-	} else {
-		want = fresh - baseline
+	case leftover > 0:
+		return retire(fmt.Sprintf("%d unit(s) the earlier run's records prove are removed; %d unit(s) above the baseline are not proved the bench's and stay; the earlier run's records are retired", removed, leftover))
+	default:
+		return retire("the earlier run's units are removed down to its baseline and its records retired")
 	}
-	if note, ok := p.removeAbove(ctx, character, item, baseline, want, "the earlier run's give sent"); !ok {
-		return note, false
-	}
-	return retire("the earlier run's units are removed down to its baseline and its records retired")
 }
 
 // bagUnits is how many units of item the character's bags hold right now: the
@@ -1449,14 +1516,22 @@ func (p *Provisioner) bagUnits(ctx context.Context, character string, item uint3
 }
 
 // unequipWornOf moves worn copies of item to the bags until the bags hold
-// need of them: a give whose answer was lost names no instance, and the
-// module removes from the bags only. The item id is the earlier record's
+// need of them, and only copies a record names: the record's own instance GUID
+// is the proof that the worn copy is the bench's. A worn copy no record names
+// (a give whose answer was lost names no instance) is never taken off by slot,
+// because it may be the character's own. The item id is the earlier record's
 // (bench property on this character), so every copy is taken off by its own
-// gear-read GUID, never by slot. It is false with the reason when the worn
-// copies cannot cover need.
-func (p *Provisioner) unequipWornOf(ctx context.Context, character string, item uint32, need int) (string, bool) {
+// gear-read GUID. It is false with the reason when the recorded worn copies
+// cannot cover need.
+func (p *Provisioner) unequipWornOf(ctx context.Context, character string, item uint32, need int, grants []ItemGrant) (string, bool) {
 	if need <= 0 {
 		return "", true
+	}
+	recorded := map[string]bool{}
+	for _, g := range grants {
+		if guid := strings.ToLower(strings.TrimSpace(g.GUID)); guid != "" {
+			recorded[guid] = true
+		}
 	}
 	slots, err := p.gearSlots(ctx, character)
 	if err != nil {
@@ -1464,7 +1539,8 @@ func (p *Provisioner) unequipWornOf(ctx context.Context, character string, item 
 	}
 	var at []int
 	for slot, s := range slots {
-		if int64(s.Item) == int64(item) && strings.TrimSpace(s.GUID) != "" {
+		guid := strings.ToLower(strings.TrimSpace(s.GUID))
+		if int64(s.Item) == int64(item) && guid != "" && recorded[guid] {
 			at = append(at, slot)
 		}
 	}
@@ -1495,7 +1571,7 @@ func (p *Provisioner) unequipWornOf(ctx context.Context, character string, item 
 		moved++
 	}
 	if moved < need {
-		return fmt.Sprintf("the character wears only %d copy/copies of item %d, and the bags cannot give the %d unit(s) above its baseline", moved, item, need), false
+		return fmt.Sprintf("the character wears %d recorded copy/copies of item %d, and the bags cannot give the %d unit(s) above its baseline; a worn copy no record names may be the character's own and is not taken off", moved, item, need), false
 	}
 	return "", true
 }
@@ -1516,10 +1592,26 @@ func (p *Provisioner) retireEarlier(character string, grants, pending []ItemGran
 }
 
 // removeAbove removes exactly want units of item above baseline and proves the
-// carried count is back at baseline. The note never calls the item "left in
-// place" once any unit was removed: it names what the module removed and what
-// stayed. ok is false when the removal or its read-back does not prove it.
+// carried count is back at baseline. The count is re-read right before the
+// removal: the caller proved the removal against a count, and a unit used or
+// looted since then must not be removed, so a changed count removes nothing.
+// The note never calls the item "left in place" once any unit was removed: it
+// names what the module removed and what stayed. ok is false when the removal
+// or its read-back does not prove it.
 func (p *Provisioner) removeAbove(ctx context.Context, character string, item uint32, baseline, want int, where string) (string, bool) {
+	if want <= 0 {
+		return "", true
+	}
+	fresh, fnote, fok := p.itemCount(ctx, character, item)
+	if !fok {
+		return fnote, false
+	}
+	if fresh <= baseline {
+		return fmt.Sprintf("item %d: nothing above the baseline %d is carried (%d); nothing was removed", item, baseline, fresh), false
+	}
+	if fresh != baseline+want {
+		return fmt.Sprintf("item %d: the character carries %d unit(s) where the removal was proved against %d (baseline %d + %d); nothing was removed", item, fresh, baseline+want, baseline, want), false
+	}
 	res, _, rerr := p.TB.RemoveItemByID(ctx, character, item, uint32(want))
 	if rerr != nil {
 		return fmt.Sprintf("item %d: remove refused: %s; nothing was removed", item, tbErrText(rerr, nil)), false
@@ -1538,6 +1630,50 @@ func (p *Provisioner) removeAbove(ctx context.Context, character string, item ui
 		return fmt.Sprintf("item %d: UNVERIFIED (the module removed %d unit(s) but the character carries %d, not the baseline %d)", item, res.Removed, after, baseline), false
 	}
 	return "", true
+}
+
+// removeAboveCapped removes at most proven units of item while the character
+// carries more than baseline, and proves the count fell by exactly what the
+// module removed. The count is re-read right before the removal, and nothing is
+// removed once it is at or below the baseline. It returns how many units went
+// and how many stay above the baseline (units no record proves the bench's); ok
+// is false when nothing could be proved removed.
+func (p *Provisioner) removeAboveCapped(ctx context.Context, character string, item uint32, baseline, proven int, where string) (removed, leftover int, note string, ok bool) {
+	if proven <= 0 {
+		return 0, 0, "", true
+	}
+	fresh, note, ok := p.itemCount(ctx, character, item)
+	if !ok {
+		return 0, 0, note, false
+	}
+	if fresh <= baseline {
+		return 0, 0, "", true
+	}
+	want := fresh - baseline
+	if want > proven {
+		want = proven
+	}
+	res, _, rerr := p.TB.RemoveItemByID(ctx, character, item, uint32(want))
+	if rerr != nil {
+		return 0, 0, fmt.Sprintf("item %d: remove refused: %s; nothing was removed", item, tbErrText(rerr, nil)), false
+	}
+	if res.Removed != want {
+		if res.Removed <= 0 {
+			return 0, 0, fmt.Sprintf("item %d: the module removed no unit of the %d %s; nothing was removed", item, want, where), false
+		}
+		return res.Removed, 0, fmt.Sprintf("item %d: the module removed %d of the %d unit(s) %s; %d stayed", item, res.Removed, want, where, want-res.Removed), false
+	}
+	after, anote, aok := p.itemCount(ctx, character, item)
+	if !aok {
+		return res.Removed, 0, anote + fmt.Sprintf("; item %d: the removal of %d unit(s) is UNVERIFIED", item, res.Removed), false
+	}
+	if after != fresh-res.Removed {
+		return res.Removed, 0, fmt.Sprintf("item %d: UNVERIFIED (the module removed %d unit(s) from a count of %d but the character carries %d)", item, res.Removed, fresh, after), false
+	}
+	if after < baseline {
+		return res.Removed, 0, fmt.Sprintf("item %d: UNVERIFIED (the removal left %d unit(s), below the baseline %d)", item, after, baseline), false
+	}
+	return res.Removed, after - baseline, "", true
 }
 
 // carriedCounts reads the carried counts of the run's item ids once, at the

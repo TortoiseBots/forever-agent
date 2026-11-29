@@ -524,7 +524,9 @@ func (s *LiveSetup) combatPollVal() time.Duration {
 // HandleReviveCommand) and waits until it is out of combat. A nil row means
 // it was already alive and free; a failed row is the trial's INVALID reason
 // and nothing behind it may be provisioned. A dead player is proven alive by
-// a fresh status read, never by the command's answer alone.
+// a fresh status read, never by the command's answer alone. Only the status'
+// dead flag is death: a live character at 1 health is alive, and `.revive`
+// does not raise a live character's health.
 func (s *LiveSetup) ensurePlayerReady(ctx context.Context, r *Repeat) map[string]any {
 	cl := s.clientOr(r)
 	st, err := cl.StatusOf(ctx)
@@ -535,7 +537,7 @@ func (s *LiveSetup) ensurePlayerReady(ctx context.Context, r *Repeat) map[string
 	if name == "" {
 		name = s.playerOr(r)
 	}
-	if st.Dead || (st.MaxHealth > 0 && st.Health <= 1) {
+	if st.Dead {
 		g := s.guardOr(r)
 		if g == nil {
 			return rowOf("player_state", false, "dead", "the player "+name+" is dead and no GM guard can revive it")
@@ -558,7 +560,7 @@ func (s *LiveSetup) waitPlayerAlive(ctx context.Context, cl *Client) string {
 	deadline := time.Now().Add(s.combatWaitVal())
 	for {
 		st, err := cl.StatusOf(ctx)
-		if err == nil && !st.Dead && !(st.MaxHealth > 0 && st.Health <= 1) {
+		if err == nil && !st.Dead {
 			return ""
 		}
 		if !time.Now().Before(deadline) {
@@ -610,8 +612,16 @@ func (s *LiveSetup) playerGearRows(ctx context.Context, r *Repeat, trial map[str
 	// The player may enter a fight while the hire is provisioned (a leftover
 	// mob, a pet): the core refuses an armor or shield change then
 	// (EQUIP_ERR_NOT_IN_COMBAT), so the gear rows wait the fight out first.
+	// The failed wait is the gear rows' own failure: the readiness row
+	// (`player_state`) is the pre-setup check's and is never appended twice.
 	if why := s.waitOwnCombat(ctx, s.clientOr(r)); why != "" {
-		return append(out, rowOf("player_state", false, nil, why))
+		if wanted["player_gear"] {
+			out = append(out, rowOf("player_gear", false, nil, why))
+		}
+		if wanted["player_no_shield"] {
+			out = append(out, rowOf("player_no_shield", false, nil, why))
+		}
+		return out
 	}
 	if wanted["player_gear"] {
 		out = append(out, retryOnce(func() map[string]any { return s.ensurePlayerGearFor(ctx, r, trial, wanted["player_no_shield"]) }))
