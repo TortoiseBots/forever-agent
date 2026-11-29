@@ -231,3 +231,29 @@ func TestTerrainRejectsAChunkOutsideItsTile(t *testing.T) {
 		t.Fatal("an empty tile was accepted")
 	}
 }
+
+// An instance WDT can name ADT tiles whose height field is entirely the empty one; those are placeholders left over
+// from the world terrain, not ground to draw under the dungeon.
+func TestFlatZeroTile(t *testing.T) {
+	empty := []adtChunk{{}, {}}
+	if !flatZeroTile(empty) {
+		t.Fatal("an all-zero tile is not a placeholder")
+	}
+	raised := []adtChunk{{baseZ: 0.5}}
+	if flatZeroTile(raised) {
+		t.Fatal("a tile with a base height is a placeholder")
+	}
+	edge := []adtChunk{{}}
+	edge[0].heights[80] = 0.01
+	if flatZeroTile(edge) {
+		t.Fatal("a tile with one raised vertex is a placeholder")
+	}
+	centre := []adtChunk{{}}
+	centre[0].centres[63] = -0.01
+	if flatZeroTile(centre) {
+		t.Fatal("a tile with one raised centre is a placeholder")
+	}
+	if flatZeroTile(nil) {
+		t.Fatal("no chunks is not a placeholder")
+	}
+}

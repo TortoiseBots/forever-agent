@@ -82,6 +82,31 @@ func (w wdtFile) allTiles() []minimap.Tile {
 	return tiles
 }
 
+// flatZeroTile reports a placeholder ADT: the instance WDTs of this build carry tiles whose every chunk is the
+// empty height field (base height 0, no MCNR heights), left behind by the instance's world terrain. Drawing them
+// would put a sea-level plane under a dungeon that stands hundreds of yards above it.
+func flatZeroTile(chunks []adtChunk) bool {
+	if len(chunks) == 0 {
+		return false
+	}
+	for _, c := range chunks {
+		if c.baseZ != 0 {
+			return false
+		}
+		for _, h := range c.heights {
+			if h != 0 {
+				return false
+			}
+		}
+		for _, h := range c.centres {
+			if h != 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // adtChunk is one MCNK of a root ADT: its 9 x 9 outer height grid, its 8 x 8 cell-centre heights, the cells the
 // client draws as holes, and where it sits in the world.
 type adtChunk struct {

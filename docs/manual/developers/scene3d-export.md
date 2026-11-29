@@ -14,6 +14,12 @@ sources:
     resource: internal/scene3d/terrain.go
   - id: api
     resource: internal/scene3d/api.go
+  - id: minis
+    resource: internal/scene3d/mini.go
+  - id: worlddb
+    resource: internal/worlddb/display.go
+  - id: cdn
+    resource: internal/casc/cdn.go
 ---
 
 # What it is
@@ -119,6 +125,11 @@ minimap is not installed is written untextured with a flat colour instead of fai
 The reader is defensive about the tile it was handed: every chunk's own header position must fall inside the
 requested tile, and duplicate chunk indices are refused. Both mistakes would otherwise draw a neighbour's ground or
 double geometry, and both are silent in a rendered scene.
+
+An instance map's WDT can name placeholder ADT tiles whose whole height field is empty (base height 0, no terrain
+heights): the world terrain left behind when the instance was cut out. Those tiles are not written; drawing them
+would put a sea-level plane under a dungeon that stands hundreds of yards above it. A terrain GLB from an older run
+is removed when the tile turns out to be a placeholder.
 
 # The models
 

@@ -153,14 +153,14 @@ func reportRun(sum scene3d.Summary, err error, stdout, stderr io.Writer, oneLine
 		return 1
 	}
 	if oneLine {
-		fmt.Fprintf(stdout, "map %d %s [%s]: %d tile(s), global %t, wmo %d/%d, m2 %d, minis %d (refused %d), %d bytes\n",
-			sum.Map, sum.Name, sum.Directory, len(sum.Tiles), sum.Global, sum.WMOExported, sum.ListedWMO,
-			sum.M2Exported, sum.MinisOK, len(sum.MinisRefused), sum.Bytes)
+		fmt.Fprintf(stdout, "map %d %s [%s] %s: %d tile(s), global %t, wmo %d/%d, m2 %d, minis %d (refused %d), %d bytes\n",
+			sum.Map, sum.Name, sum.Directory, instanceKind(sum.InstanceType), len(sum.Tiles), sum.Global,
+			sum.WMOExported, sum.ListedWMO, sum.M2Exported, sum.MinisOK, len(sum.MinisRefused), sum.Bytes)
 	} else {
 		fmt.Fprintf(stdout, "map %d %s [%s]: build %s, %d tile(s), global %t\n",
 			sum.Map, sum.Name, sum.Directory, sum.Build, len(sum.Tiles), sum.Global)
-		fmt.Fprintf(stdout, "terrain: %d written, %d kept, %d without ADT; placements: %d file(s), %d wmo, %d m2\n",
-			sum.TerrainNew, sum.TerrainKept, sum.TerrainGone, sum.Placements, sum.WMOPieces, sum.M2Pieces)
+		fmt.Fprintf(stdout, "terrain: %d written, %d kept, %d without ADT, %d placeholder; placements: %d file(s), %d wmo, %d m2\n",
+			sum.TerrainNew, sum.TerrainKept, sum.TerrainGone, sum.Placeholder, sum.Placements, sum.WMOPieces, sum.M2Pieces)
 		fmt.Fprintf(stdout, "models: %d wmo, %d m2 exported; minis: %d written; index: %d wmo, %d m2, %d minis; %d placement(s) without a FileDataID\n",
 			sum.WMOExported, sum.M2Exported, sum.MinisOK, sum.ListedWMO, sum.ListedM2, sum.ListedMinis, sum.Legacy)
 		if len(sum.MinisRefused) > 0 {
@@ -177,6 +177,21 @@ func reportRun(sum scene3d.Summary, err error, stdout, stderr io.Writer, oneLine
 		return 1
 	}
 	return 0
+}
+
+// instanceKind names a Map.db2 instance type in the summary line (1 party, 2 raid).
+func instanceKind(t uint32) string {
+	switch t {
+	case 1:
+		return "party"
+	case 2:
+		return "raid"
+	case 3:
+		return "pvp"
+	case 4:
+		return "arena"
+	}
+	return "map"
 }
 
 // selectInstances resolves --instances to Map rows: every party map, every raid map, every instance, or the named ids.

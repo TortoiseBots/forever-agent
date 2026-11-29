@@ -81,12 +81,14 @@ type Summary struct {
 	Map          uint32
 	Name         string
 	Directory    string
+	InstanceType uint32
 	Build        string
 	Tiles        []minimap.Tile
 	Global       bool
 	TerrainNew   int
 	TerrainKept  int
 	TerrainGone  int
+	Placeholder  int
 	Placements   int
 	WMOPieces    int
 	M2Pieces     int
@@ -192,7 +194,8 @@ func run(o Options, with map[string]bool, st *casc.Storage, src fileSource, row 
 	}
 
 	e := &exporter{st: st, src: src, o: o, with: with, log: logf, mapDir: mapDir,
-		sum: Summary{Map: o.Map, Name: row.MapName, Directory: row.Directory, Build: build, Tiles: tiles, Global: len(globalRaw) > 0}}
+		instance: row.InstanceType == 1 || row.InstanceType == 2,
+		sum:      Summary{Map: o.Map, Name: row.MapName, Directory: row.Directory, InstanceType: row.InstanceType, Build: build, Tiles: tiles, Global: len(globalRaw) > 0}}
 	for _, t := range tiles {
 		e.tile(t, wdt)
 	}
@@ -296,13 +299,14 @@ func selectTiles(o Options, global bool) ([]minimap.Tile, error) {
 
 // exporter is one run's state.
 type exporter struct {
-	st     *casc.Storage
-	src    fileSource
-	o      Options
-	with   map[string]bool
-	log    func(string, ...any)
-	mapDir string
-	sum    Summary
+	st       *casc.Storage
+	src      fileSource
+	o        Options
+	with     map[string]bool
+	log      func(string, ...any)
+	mapDir   string
+	instance bool // a party or raid map: its flat-zero ADT tiles are placeholders
+	sum      Summary
 	// WMO, M2 and mini FileDataIDs met during the run, merged into the index.
 	wmo, m2, minis []uint32
 }
@@ -319,10 +323,17 @@ func (e *exporter) tile(t minimap.Tile, wdt wdtFile) {
 	}
 	glb := filepath.Join(e.mapDir, "terrain", name+".glb")
 	if e.with[WithTerrain] {
-		if _, err := os.Stat(glb); err == nil {
+		_, statErr := os.Stat(glb)
+		exists := statErr == nil
+		if exists && !e.instance {
 			e.sum.TerrainKept++
-		} else if err := e.terrain(t, root, wdt.tileFDID(t, maidMinimap), glb); err != nil {
+		} else if placeholder, err := e.terrain(t, root, wdt.tileFDID(t, maidMinimap), glb); err != nil {
 			e.sum.Errors = append(e.sum.Errors, fmt.Sprintf("tile %s: %v", name, err))
+		} else if placeholder {
+			e.sum.Placeholder++
+			e.log("tile %s: placeholder ADT (flat at height 0); no terrain written", name)
+		} else if exists {
+			e.sum.TerrainKept++
 		} else {
 			e.sum.TerrainNew++
 		}
@@ -424,14 +435,22 @@ func (e *exporter) exportMinis() {
 }
 
 // terrain writes one tile's GLB: its root ADT's heights, holes and normals, textured by its minimap picture.
-func (e *exporter) terrain(t minimap.Tile, root, tex uint32, out string) error {
+func (e *exporter) terrain(t minimap.Tile, root, tex uint32, out string) (bool, error) {
 	b, err := e.src.ReadFileDataID(root)
 	if err != nil {
-		return fmt.Errorf("root ADT FileDataID %d: %w", root, err)
+		return false, fmt.Errorf("root ADT FileDataID %d: %w", root, err)
 	}
 	chunks, err := parseADT(b)
 	if err != nil {
-		return fmt.Errorf("root ADT FileDataID %d: %w", root, err)
+		return false, fmt.Errorf("root ADT FileDataID %d: %w", root, err)
+	}
+	if e.instance && flatZeroTile(chunks) {
+		// A rerun after this rule existed would otherwise keep the flat tile the earlier run wrote.
+		_ = os.Remove(out)
+		return true, nil
+	}
+	if _, err := os.Stat(out); err == nil {
+		return false, nil
 	}
 	var png []byte
 	if tex != 0 {
@@ -440,19 +459,19 @@ func (e *exporter) terrain(t minimap.Tile, root, tex uint32, out string) error {
 		case err == nil:
 			png, err = texturePNG(tb)
 			if err != nil {
-				return fmt.Errorf("minimap texture FileDataID %d: %w", tex, err)
+				return false, fmt.Errorf("minimap texture FileDataID %d: %w", tex, err)
 			}
 		case errors.Is(err, casc.ErrNotFound):
 			e.log("tile %d_%d: minimap texture FileDataID %d is not installed; writing it untextured", t.Row, t.Col, tex)
 		default:
-			return fmt.Errorf("minimap texture FileDataID %d: %w", tex, err)
+			return false, fmt.Errorf("minimap texture FileDataID %d: %w", tex, err)
 		}
 	}
 	model, err := terrainModel(t, chunks, png)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return writeGLB(out, model)
+	return false, writeGLB(out, model)
 }
 
 // placements converts raw records to the scene frame and, when the WMO part is selected, adds each placed WMO's
