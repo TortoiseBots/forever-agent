@@ -9,13 +9,106 @@ import (
 	"github.com/pjerra/forever-agent/internal/forever/command/tbcmd"
 )
 
-// hireTarget is one of the repeat's own hires: its name, and its guid when the hire reply gave one.
+// hireTarget is one of the repeat's own hires: its name, its guid when the hire reply gave one, and the
+// master this run logged it in with (the session's own binding, see sessions.go).
 type hireTarget struct {
-	name, guid string
+	name, guid, master string
 }
 
-// hireTargets lists the hire and the extras of a repeat, each with the guid the setup read from the hire reply (the
-// extras' guids are in the setup's order).
+// noteHire records a character the repeat acquired, keyed by name, the moment
+// its login succeeded; a later call fills its character GUID. It writes the
+// trial-scoped registry too (TrialHires), because a hire outlives its repeat:
+// a later repeat that never provisions still has to release it. It never
+// removes an entry: a hire whose party identity check failed is still in the
+// teardown list.
+func (rep *Repeat) noteHire(name, guid string) {
+	rep.noteHireBy(name, guid, "")
+}
+
+// noteHireBy is noteHire with the master the login named: the teardown proves the live session's binding
+// against it, so a hire this run logged in can still be ended when its session record is not on disk.
+func (rep *Repeat) noteHireBy(name, guid, master string) {
+	if strings.TrimSpace(name) == "" {
+		return
+	}
+	g := canonGUID(guid)
+	noteHireIn(&rep.Hires, hireTarget{name: name, guid: g, master: master})
+	if rep.TrialHires != nil {
+		noteHireIn(rep.TrialHires, hireTarget{name: name, guid: g, master: master})
+	}
+}
+
+// noteHireIn adds or updates one name in a hire registry; a field the new record leaves empty keeps the
+// stored one.
+func noteHireIn(list *[]hireTarget, rec hireTarget) {
+	for i := range *list {
+		if strings.EqualFold((*list)[i].name, rec.name) {
+			if rec.guid != "" {
+				(*list)[i].guid = rec.guid
+			}
+			if rec.master != "" {
+				(*list)[i].master = rec.master
+			}
+			return
+		}
+	}
+	*list = append(*list, rec)
+}
+
+// acquiredHires is the teardown list: every character the trial acquired, in
+// acquisition order, from every repeat (the trial registry first, the
+// repeat's own names after it). A repeat that fails before provisioning has
+// an empty Hires, and the hires of the earlier repeats are still released.
+// The setup document's filtered names are never used for it.
+func acquiredHires(rep *Repeat) []hireTarget {
+	var out []hireTarget
+	if rep.TrialHires != nil {
+		out = append(out, (*rep.TrialHires)...)
+	}
+	for _, h := range rep.Hires {
+		noteHireIn(&out, h)
+	}
+	if len(out) > 0 {
+		return out
+	}
+	// A repeat whose provisioner had no callbacks (older tests, a dry run)
+	// still releases the hires the setup named.
+	if rep.BotName != "" {
+		out = append(out, hireTarget{name: rep.BotName, guid: canonGUID(rep.Guids.Bot)})
+	}
+	for _, name := range rep.ExtraNames {
+		out = append(out, hireTarget{name: name})
+	}
+	return out
+}
+
+// resolveHireGUID finds a hire's guid at teardown: the registry's own record
+// first, then the party roster (a hire that failed the setup's identity
+// check is usually still in it), by name. It returns "" when neither read
+// proves one.
+func (r *Runner) resolveHireGUID(ctx context.Context, rep *Repeat, h hireTarget) string {
+	if h.guid != "" {
+		return h.guid
+	}
+	if strings.EqualFold(h.name, rep.BotName) && canonGUID(rep.Guids.Bot) != "" {
+		return canonGUID(rep.Guids.Bot)
+	}
+	tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	info, err := rep.Client.Party(tctx)
+	if err != nil {
+		return ""
+	}
+	for _, m := range info.Members {
+		if strings.EqualFold(m.Name, h.name) {
+			return normGUIDOf(m.GUID)
+		}
+	}
+	return ""
+}
+
+// hireTargets lists the hire and the extras of a repeat, each with the guid the setup read from the setup's guid
+// table (the extras' guids are in the setup's order): the situation's list, not the teardown's registry.
 func hireTargets(r *Repeat) []hireTarget {
 	var out []hireTarget
 	if strings.TrimSpace(r.BotName) != "" {
@@ -34,6 +127,8 @@ func hireTargets(r *Repeat) []hireTarget {
 	return out
 }
 
+const hireRetriedAfter = 15 * time.Second
+
 // bringHires puts every hire of the repeat in the arena and proves each within 10 yards. Each hire is teleported by
 // name: `.tb tele party` with no leader is refused ambiguous-party as soon as the sender's character leads or
 // commands more than one party (live dummy bench), and a name-less party teleport would also move bots that are not
@@ -44,6 +139,7 @@ func hireTargets(r *Repeat) []hireTarget {
 func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSituation, a *Arena) string {
 	targets := hireTargets(r)
 	refused := map[string]error{}
+	retried := map[string]bool{}
 	if a != nil {
 		for _, h := range targets {
 			if _, err := tb.Tele(ctx, h.name, uint32(a.Map), a.X, a.Y, a.Z); err != nil {
@@ -54,22 +150,30 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 		}
 	}
 	arrived := map[string]bool{}
-	deadline := sit.now().Add(45 * time.Second)
+	lastDist := map[string]float64{}
+	seenDist := map[string]bool{}
+	start := sit.now()
+	deadline := start.Add(45 * time.Second)
 	for {
 		units, err := r.Client.Units(ctx, 100)
 		for _, h := range targets {
 			if arrived[h.name] || err != nil {
 				continue
 			}
-			if u, ok := findHire(units, h); ok && u.Distance <= 10 {
-				arrived[h.name] = true
-				r.Marks.Add(map[string]any{"kind": "hire_brought", "bot": h.name, "distance": u.Distance})
+			if u, ok := findHire(units, h); ok {
+				lastDist[h.name] = u.Distance
+				seenDist[h.name] = true
+				if u.Distance <= 10 {
+					arrived[h.name] = true
+					r.Marks.Add(map[string]any{"kind": "hire_brought", "bot": h.name, "distance": u.Distance})
+				}
 			}
 		}
 		if len(arrived) == len(targets) {
 			return ""
 		}
-		if sit.now().After(deadline) || ctx.Err() != nil {
+		now := sit.now()
+		if now.After(deadline) || ctx.Err() != nil {
 			for _, h := range targets {
 				if arrived[h.name] {
 					continue
@@ -77,9 +181,28 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 				why := fmt.Sprintf("hire %s is not within 10 yd of the arena", h.name)
 				if e := refused[h.name]; e != nil {
 					why += fmt.Sprintf(" (the teleport was refused: %v)", e)
+				} else if seenDist[h.name] {
+					why += fmt.Sprintf(" (seen at %.1f yd)", lastDist[h.name])
+				} else {
+					why += " (not in view within 100 yd)"
 				}
 				sit.logf("%s", why)
 				return why
+			}
+		}
+		// If `.tb tele` returned no refusal yet the hire is still missing after
+		// hireRetriedAfter, retry `.tb tele` once (falling back to `.tb come` on refusal).
+		if a != nil && now.Sub(start) >= hireRetriedAfter {
+			for _, h := range targets {
+				if arrived[h.name] || retried[h.name] || refused[h.name] != nil {
+					continue
+				}
+				retried[h.name] = true
+				sit.logf("hire %s not within 10 yd after %s; retrying teleport", h.name, hireRetriedAfter)
+				if _, terr := tb.Tele(ctx, h.name, uint32(a.Map), a.X, a.Y, a.Z); terr != nil {
+					refused[h.name] = terr
+					_, _ = tb.Come(ctx, h.name)
+				}
 			}
 		}
 		sleepCtx(ctx, time.Second)

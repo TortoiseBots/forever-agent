@@ -3,6 +3,8 @@ package live
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -30,6 +32,9 @@ type setupFake struct {
 	// tbFn, when set, answers a `.tb` line first (nil falls through to the
 	// prefix script).
 	tbFn func(line string) []string
+
+	// itemSeq numbers the item instances fakeAddItem names.
+	itemSeq int
 }
 
 type chatLinePage struct {
@@ -57,7 +62,7 @@ func (s *setupFake) chatLog(ctx context.Context, since uint64, waitMS int) (Chat
 	return ChatPage{Next: since}, nil
 }
 
-func (s *setupFake) bot(ctx context.Context, line string, waitMS int) (BotResult, error) {
+func (s *setupFake) bot(ctx context.Context, line string, waitMS, maxLines int) (BotResult, error) {
 	// The runner sends the line with the run token appended ("line #token"):
 	// match the scripted prefix against the un-tokened line, and stamp the
 	// scripted records with this call's token.
@@ -93,6 +98,14 @@ func (s *setupFake) bot(ctx context.Context, line string, waitMS int) (BotResult
 			return BotResult{Sent: line, Lines: stamped, Complete: true}, nil
 		}
 	}
+	// A give nobody scripted is answered the way the module does: the human
+	// line and the additem record naming the instance it created. Without
+	// that record the give would be an unrecorded grant, which stops the
+	// trial, and a fixture that means to test something else must not model a
+	// module that cannot name its own copies.
+	if lines := fakeAddItem(s, line); lines != nil {
+		return BotResult{Sent: line, Lines: lines, Complete: true}, nil
+	}
 	// A typed line nobody scripted answers the module's error record at once;
 	// left empty it would spin for the runner's whole 15 s deadline.
 	if lines := fastTypedError(line); lines != nil {
@@ -102,6 +115,24 @@ func (s *setupFake) bot(ctx context.Context, line string, waitMS int) (BotResult
 		return BotResult{Sent: line, Lines: lines, Complete: true}, nil
 	}
 	return BotResult{Sent: line, Lines: []string{}, Complete: true}, nil
+}
+
+// fakeAddItem answers one free-text `.tb additem <bot> <id> [count]` with a
+// created= record naming a fresh 32-hex instance, so the give is recorded (no
+// line for any other command).
+func fakeAddItem(s *setupFake, line string) []string {
+	f := strings.Fields(line)
+	if len(f) < 4 || f[0] != ".tb" || f[1] != "additem" {
+		return nil
+	}
+	s.fake.mu.Lock()
+	s.itemSeq++
+	seq := s.itemSeq
+	s.fake.mu.Unlock()
+	return []string{
+		"TortoiseBots: " + f[2] + " now carries item " + f[3] + ".",
+		fmt.Sprintf("additem bot=%s item=%s created=%032x", f[2], f[3], 0x4000000000000000+uint64(seq)),
+	}
 }
 
 // scriptTB queues the visible lines for a `.tb` prefix.
@@ -153,38 +184,14 @@ func testkitToken(t *testing.T, lines ...string) []string {
 	return out
 }
 
-// TestSetupPriestHealLatencyRows wires the whole A3 setup against the fake:
-// the doc's real v2 records drive the fake, and the bench rule holds end to
-// end (FIX-TRIALS-A3): a setup row is ok ONLY on a server read-back. The
-// `blue` bot kit has no Forever item source, so the trial cannot provision
-// gear and ends SKIPPED with needs=bot_items (never PASS) — the false
-// positive the review flagged. Consumables prove through `ItemScan`
-// (exists=yes) and visibility finalizes against the hire's State dm.
-func TestSetupPriestHealLatencyRows(t *testing.T) {
-	s, f := newSetupFake(t)
-	trial := healLatencyTrial(t)
-
-	// status: the player at trial level, hp full.
-	f.status = map[string]any{"state": "in_world", "guid": "0x0000000000000001",
-		"character": "Acmd", "level": 40, "health": 2000, "max_health": 2000,
-		"power": 100, "max_power": 100, "mono_ms": 1000, "target": "",
-		"x": 0, "y": 0, "z": 0}
-	// units: the hire in view at trial level with full hp.
-	f.units = []map[string]any{
-		{"guid": "0x0000000000000002", "name": "Bheal", "level": 40, "health": 1500, "max_health": 1500,
-			"power": 2000, "max_power": 2000, "in_combat": false, "auras": []any{}, "casting": nil, "target": ""},
-	}
-	f.script["unit"] = []any{map[string]any{"guid": "0x0000000000000001", "name": "Acmd",
-		"health": 2000, "max_health": 2000, "power": 100, "max_power": 100,
-		"auras": []any{map[string]any{"spell_id": 71}}, "casting": nil, "target": ""}}
-
-	// Typed `.tb` answers (the doc's real records, token ends every line).
+// scriptPriestSetup queues the typed `.tb` records and the free-text
+// acceptances of a healthy priest setup on the fake.
+func scriptPriestSetup(s *setupFake) {
 	tok := "#T"
 	s.scriptTB(".tb login", "TortoiseBots: Bheal is logging in.")
 	s.scriptTB(".tb engine", "TortoiseBots: engine on.")
 	s.scriptTB(".tb level", "TortoiseBots: Bheal is level 40: health 1500/1500, mana 2000/2000.")
 	s.scriptTB(".tb train", "TortoiseBots: Bheal learned 10 spell(s).")
-	s.scriptTB(".tb additem", "TortoiseBots: Bheal now has 20 of item 17083.")
 	s.scriptTB(".tb learn Bheal 52943", "learn-begin "+tok,
 		"learn bot=Bheal spell=52943 result=learned name=Book%20of%20Prayer "+tok,
 		"learn-end bot=Bheal count=1 records=1 learned=1 "+tok)
@@ -217,13 +224,41 @@ func TestSetupPriestHealLatencyRows(t *testing.T) {
 		"party member=Acmd leader=yes online=yes bot=no class=warrior level=40 role=tank engine=no master= commanded=no "+tok,
 		"party member=Bheal leader=no online=yes bot=yes class=priest level=40 role=healer engine=yes master=Acmd commanded=no "+tok,
 		"party-end leader=Acmd count=2 records=2 bots=1 raid=no commander= "+tok)
-
 	// chat_log: free-text acceptances arrive as system lines.
 	s.scriptLog("TortoiseBots: Bheal is logging in.",
 		"TortoiseBots: engine on.",
 		"TortoiseBots: Bheal is level 40: health 1500/1500, mana 2000/2000.",
 		"TortoiseBots: Bheal learned 10 spell(s).",
 		"TortoiseBots: Bheal now has 20 of item 17083.")
+}
+
+// TestSetupPriestHealLatencyRows wires the whole A3 setup against the fake:
+// the doc's real v2 records drive the fake, and the bench rule holds end to
+// end (FIX-TRIALS-A3): a setup row is ok ONLY on a server read-back. The
+// `blue` bot kit has no Forever item source, so the trial cannot provision
+// gear and ends SKIPPED with needs=bot_items (never PASS) — the false
+// positive the review flagged. Consumables prove through `ItemScan`
+// (exists=yes) and visibility finalizes against the hire's State dm.
+func TestSetupPriestHealLatencyRows(t *testing.T) {
+	s, f := newSetupFake(t)
+	trial := healLatencyTrial(t)
+
+	// status: the player at trial level, hp full.
+	f.status = map[string]any{"state": "in_world", "guid": "0x0000000000000001",
+		"character": "Acmd", "level": 40, "health": 2000, "max_health": 2000,
+		"power": 100, "max_power": 100, "mono_ms": 1000, "target": "",
+		"x": 0, "y": 0, "z": 0}
+	// units: the hire in view at trial level with full hp.
+	f.units = []map[string]any{
+		{"guid": "0x0000000000000002", "name": "Bheal", "level": 40, "health": 1500, "max_health": 1500,
+			"power": 2000, "max_power": 2000, "in_combat": false, "auras": []any{}, "casting": nil, "target": ""},
+	}
+	f.script["unit"] = []any{map[string]any{"guid": "0x0000000000000001", "name": "Acmd",
+		"health": 2000, "max_health": 2000, "power": 100, "max_power": 100,
+		"auras": []any{map[string]any{"spell_id": 71}}, "casting": nil, "target": ""}}
+
+	// Typed `.tb` answers (the doc's real records, token ends every line).
+	scriptPriestSetup(s)
 
 	_ = testkitToken
 	_ = json.Marshal
@@ -233,7 +268,9 @@ func TestSetupPriestHealLatencyRows(t *testing.T) {
 		Client: s.runner.client, Ledger: NewLedger(""),
 		Marks: NewMarks(t.TempDir() + "/marks.jsonl")}
 	rep.Guard = NewGuard(s.runner.client, GuardOptions{PlayerGUID: "0x0000000000000001"})
-	setup := &LiveSetup{Player: "Acmd", Pool: map[string][]string{"priest": {"Bheal"}}, Timeout: 0, TBRunner: s.runner}
+	setup := &LiveSetup{Player: "Acmd", Pool: map[string][]string{"priest": {"Bheal"}}, Timeout: 0, TBRunner: s.runner,
+		Server: "test2", GrantPath: filepath.Join(t.TempDir(), "grants.json"),
+		Account: "slot-acct", SessionPath: filepath.Join(t.TempDir(), "bench-sessions.json")}
 	// The priest kit exists in the Forever overlay, but this fake never
 	// answers the kit's additem/scan/equip reads: the row is a failed
 	// read-back (the trial INVALID), never a pass and never a SKIP.

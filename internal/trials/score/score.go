@@ -476,6 +476,20 @@ func ScoreRepE(repDir string, trial Trial, priorEvents []rules.PriorEvent) (map[
 				})
 			}
 		}
+		if pyjson.Truthy(setup["log_incomplete"]) && ruleNeedsWatch(rule) {
+			// The core's own combat-log watch is what delivers a unit's casts,
+			// auras and hits from any distance. Without it the recording holds
+			// only rows in the session's range, so a rule that reads another
+			// unit's event cannot be judged: scoring it would call a working
+			// hire idle. (Python's rule engine has no such gate; this is the
+			// bench refusing to score what it could not observe.)
+			ruleEntries = append(ruleEntries, map[string]any{"id": rule["id"], "verdict": "INVALID",
+				"invalid_reason": "the core's GM combat-log watch did not start (" + pyjson.Str(setup["log_incomplete"]) + "): the recording holds only rows in the session's range, so this rule's events are not observed",
+				"value":          nil,
+				"evidence":       []any{},
+				"guard":          ""})
+			continue
+		}
 		res := rules.Evaluate(rule, ruleRows, samples, marks, ctx)
 		if res.Err != nil {
 			return nil, fmt.Errorf("rule %s in %s: %w", pyjson.Str(rule["id"]), repDir, res.Err)
@@ -548,6 +562,62 @@ func ScoreRepE(repDir string, trial Trial, priorEvents []rules.PriorEvent) (map[
 		return nil, err
 	}
 	return out, nil
+}
+
+// logKinds are the event kinds only a combat-log row can answer.
+var logKinds = map[string]bool{
+	"cast": true, "cast_start": true, "cast_fail": true, "aura_on": true, "aura_off": true,
+	"damage": true, "heal": true, "death": true, "miss": true, "resist": true, "immune": true,
+	"interrupt": true, "dispel": true, "absorb": true, "knockback": true, "knockback_land": true,
+	"instakill": true,
+}
+
+// ruleRoles are the filter keys that name the unit a rule reads events from.
+var ruleRoles = []string{"src", "dst", "unit", "victim"}
+
+// ruleNeedsWatch reports whether a rule reads a unit other than the session's
+// own player through a combat-log event. Such a rule cannot be judged from a
+// recording made with the core's GM combat-log watch off: only the player's own
+// rows (and units in range) are there.
+//
+// A count or pair rule keeps its filter in `where` (with `where_fallback`); a
+// latency or reaction rule keeps one in `trigger` and another in `response`,
+// and often has no `where` at all (the healer standing off is the case this
+// gate exists for). `response_dst` is not a unit name in a filter: it is a
+// mode (e.g. `$trigger.src`) at the check's top level, and matching the
+// response against a unit the trigger named needs the same watch.
+func ruleNeedsWatch(rule rules.Row) bool {
+	check, _ := pyjson.Object(rule["check"])
+	for _, key := range []string{"where", "where_fallback", "trigger", "response", "num", "den"} {
+		filter, ok := pyjson.Object(check[key])
+		if !ok {
+			continue
+		}
+		if !logKinds[pyjson.Str(filter["kind"])] {
+			continue
+		}
+		for _, role := range ruleRoles {
+			name, _ := filter[role].(string)
+			if name != "" && name != "$player" {
+				return true
+			}
+		}
+	}
+	// The latency evaluator reads response_dst from the check, and from the
+	// where map as its fallback.
+	mode := ""
+	if v, ok := check["response_dst"].(string); ok {
+		mode = v
+	} else if where, ok := pyjson.Object(check["where"]); ok {
+		if v, ok := where["response_dst"].(string); ok {
+			mode = v
+		}
+	}
+	if mode == "" || mode == "$player" {
+		return false
+	}
+	resp, ok := pyjson.Object(check["response"])
+	return ok && logKinds[pyjson.Str(resp["kind"])]
 }
 
 func invalidRules(trial Trial, reason string) []any {

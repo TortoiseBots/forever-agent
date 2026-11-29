@@ -400,10 +400,14 @@ func (r *Runner) waitFull(ctx context.Context, client *Client, guid string) (hp,
 }
 
 // trialTeardown releases the trial's hires at trial end: stay, free, logout
-// for each, with the module's own answers ledgered. It returns what it could
-// not prove (items not cleared, a logout the module refused, the forced role
+// for every character the trial acquired, with the module's own answers
+// ledgered. It returns what it could not prove (items not cleared, a logout
+// the module refused, a session it could not tie to this run, the forced role
 // not cleared): the runner records it and a sweep stops on it. It never
-// changes a verdict.
+// changes a verdict. A hire's session is logged out only when the bench's
+// record and the module's live binding still agree it is the session this run
+// logged in (sessions.go): between acquisition and teardown it may have ended
+// and the character logged in again, and that session is not the bench's.
 func (r *Runner) trialTeardown(ctx context.Context, rep *Repeat, trialID string) []string {
 	if r.dry() {
 		return nil
@@ -413,70 +417,140 @@ func (r *Runner) trialTeardown(ctx context.Context, rep *Repeat, trialID string)
 	}
 	var problems []string
 	tb := r.tbOf(rep)
-	names := []string{}
-	if rep.BotName != "" {
-		names = append(names, rep.BotName)
+	// The list is the acquired-character registry (filled at login), never a
+	// filtered setup document: a hire that logged in and then failed its
+	// party identity check is still logged out and cleared here.
+	hires := acquiredHires(rep)
+	prov := &Provisioner{Client: rep.Client, TB: tb, Ledger: rep.Ledger, Server: r.Server,
+		GrantPath: rep.GrantPath, Account: rep.Account, SessionPath: rep.SessionPath, Trial: rep.TrialID,
+		Repeat: rep.Index, Baseline: rep.RunBaseline, OnBench: rep.OnBench, Run: rep.Run}
+	if prov.Server == "" {
+		prov.Server = rep.Server
 	}
-	names = append(names, rep.ExtraNames...)
-	prov := &Provisioner{Client: rep.Client, TB: tb, Ledger: rep.Ledger, Server: r.Server, RecoveryPath: rep.RecoveryPath}
-	for _, name := range names {
-		if name == "" {
+	if prov.Account == "" {
+		prov.Account = r.Account
+	}
+	// Items first, on the teardown context. Only the item instances a grant
+	// recorded are deleted, each by its own GUID on the exact character the
+	// grant names; a copy no record names (the hire's own, a merged stack) is
+	// never touched. A clear that cannot be proved is ledgered, its grants
+	// stay for the next run, and the teardown reports it. No count is read or
+	// used: the server's instance list is the only evidence.
+	for _, h := range hires {
+		clearEv, cleared := prov.ClearGiven(ctx, h.name)
+		rep.Ledger.Add(map[string]any{"kind": "items_cleared", "bot": h.name, "ok": cleared, "evidence": clearEv})
+		if !cleared {
+			r.logf("%s: items of %s not cleared: %s", trialID, h.name, clearEv)
+			problems = append(problems, "items of "+h.name+" not cleared: "+trimReason(clearEv))
+		}
+	}
+	// The player's own gear goes back, and the kit copies the bench gave are
+	// removed, at the end of every trial: the moves are the trial's own record
+	// (playergear.go) and the module's gear read proves each one. A copy the
+	// bench did not create is never removed; a move that cannot be undone
+	// stays in the record for the next run. The restore gets its own budget:
+	// the hire clear above may have used the whole teardown window.
+	player := ""
+	restoreCtx, cancelRestore := r.teardownCtx(ctx)
+	if st, serr := rep.Client.StatusOf(restoreCtx); serr == nil {
+		player = st.Character
+	}
+	if player != "" {
+		path := rep.PlayerGearPath
+		if strings.TrimSpace(path) == "" {
+			path = playerGearPath(prov.Server, player)
+		}
+		ev, ok := restorePlayerGear(restoreCtx, rep, tb, path, player)
+		rep.Ledger.Add(map[string]any{"kind": "player_gear_restored", "player": player, "ok": ok, "evidence": ev})
+		if !ok {
+			r.logf("%s: player gear not restored: %s", trialID, ev)
+			problems = append(problems, "player gear not restored: "+trimReason(ev))
+		}
+	} else if rep.Guids.Player != "" {
+		problems = append(problems, "player gear not restored: the session's own character cannot be read")
+	}
+	cancelRestore()
+	// The release steps then run on a fresh teardown context of their own,
+	// one per hire: the clear may use its whole window, and one hire whose
+	// logout waits its window out must not spend the next hire's. Starting
+	// the release budget beside the clear left stay, free and logout on an
+	// expired context, so the pool hire stayed online.
+	for _, h := range hires {
+		releaseCtx, cancelRelease := r.teardownCtx(ctx)
+		// The session may have ended and the same character logged in again
+		// since this run acquired it. `.tb logout` acts on whatever session
+		// holds the character now, so the bench ends only the session its own
+		// record and the module's live binding still name (sessions.go): a
+		// replacement session is left alone and reported, never logged out.
+		if owned, why := prov.ownsSession(releaseCtx, h.name, h.master); !owned {
+			cancelRelease()
+			ev := "left alone: " + why
+			r.logf("%s: .tb logout %s: %s", trialID, h.name, ev)
+			problems = append(problems, "logout of "+h.name+" not sent: "+ev)
+			rep.Ledger.Add(map[string]any{"kind": "logged_out", "bot": h.name, "guid": "", "reply": []any{},
+				"error": ev})
 			continue
 		}
-		// What the trial gave goes back out of the bags while the hire is
-		// still online; a clear that cannot be proved is ledgered and the
-		// recovery mark stays for the next run to clean first.
-		clearEv, cleared := prov.ClearGiven(ctx, name)
-		rep.Ledger.Add(map[string]any{"kind": "items_cleared", "bot": name, "ok": cleared, "evidence": clearEv})
-		if !cleared {
-			r.logf("%s: items of %s not cleared: %s", trialID, name, clearEv)
-			problems = append(problems, "items of "+name+" not cleared: "+trimReason(clearEv))
+		if _, err := tb.Stay(releaseCtx, h.name); err != nil {
+			r.logf("%s: .tb order %s stay: %v", trialID, h.name, err)
 		}
-		if _, err := tb.Stay(ctx, name); err != nil {
-			r.logf("%s: .tb order %s stay: %v", trialID, name, err)
-		}
-		if _, err := tb.Free(ctx, name); err != nil {
-			r.logf("%s: .tb order %s free: %v", trialID, name, err)
+		if _, err := tb.Free(releaseCtx, h.name); err != nil {
+			r.logf("%s: .tb order %s free: %v", trialID, h.name, err)
 		}
 		// The module answers `.tb logout` before the character is gone: a
 		// teardown that returned on the answer left the hire online and the
 		// next trial's login found it "already logged in" (2026-11-25). A
 		// roster drop alone is no proof (a kick or a disband drops it too), so
-		// the hire's own unit row must stop answering as well.
-		lines, ev, proved := r.logoutProved(ctx, rep.Client, tb, name, hireGUID(rep, name))
-		if !proved {
-			r.logf("%s: .tb logout %s: %s", trialID, name, ev)
-			problems = append(problems, "logout of "+name+" not confirmed: "+ev)
+		// the hire's own unit row must stop answering as well. The guid is
+		// resolved now, from the registry or the party roster.
+		guid := r.resolveHireGUID(releaseCtx, rep, h)
+		// Every send re-reads the proof immediately before it: the session
+		// may have been replaced between the check above and the send (or
+		// between the first send and its retry), and `.tb logout` acts on
+		// whatever session holds the character at that moment.
+		verify := func(vctx context.Context) (bool, string) {
+			return prov.ownsSession(vctx, h.name, h.master)
 		}
-		rep.Ledger.Add(map[string]any{"kind": "logged_out", "bot": name, "reply": firstLines(lines),
+		out := r.logoutProved(releaseCtx, rep.Client, tb, h.name, guid, verify)
+		cancelRelease()
+		lines, ev, proved := out.lines, out.evidence, out.proved
+		if !out.sent {
+			r.logf("%s: .tb logout %s: %s", trialID, h.name, ev)
+			problems = append(problems, "logout of "+h.name+" not sent: "+ev)
+			rep.Ledger.Add(map[string]any{"kind": "logged_out", "bot": h.name, "guid": guid, "reply": firstLines(lines),
+				"error": ev})
+			continue
+		}
+		if !proved {
+			r.logf("%s: .tb logout %s: %s", trialID, h.name, ev)
+			problems = append(problems, "logout of "+h.name+" not confirmed: "+ev)
+		} else {
+			// The session is gone: its bench record is settled. A logout that
+			// could not be proved keeps the record, so the next run may end
+			// the leftover it names.
+			prov.forgetSession(h.name)
+		}
+		rep.Ledger.Add(map[string]any{"kind": "logged_out", "bot": h.name, "guid": guid, "reply": firstLines(lines),
 			"error": ev})
 	}
-	if _, err := tb.RoleSelf(ctx, "clear"); err != nil {
-		r.logf("%s: role self clear: %v", trialID, err)
-		problems = append(problems, "forced role not cleared: "+trimReason(err.Error()))
+	roleCtx, cancelRole := r.teardownCtx(ctx)
+	_, roleErr := tb.RoleSelf(roleCtx, "clear")
+	cancelRole()
+	if roleErr != nil {
+		r.logf("%s: role self clear: %v", trialID, roleErr)
+		problems = append(problems, "forced role not cleared: "+trimReason(roleErr.Error()))
 	}
 	return problems
 }
 
-// hireGUID is the guid setup recorded for the named hire (the main hire or an
-// extra, aligned by name with rep.Guids.Extras): the logout proof's unit read
-// keys on it.
-func hireGUID(rep *Repeat, name string) string {
-	if strings.EqualFold(name, rep.BotName) {
-		return canonGUID(rep.Guids.Bot)
-	}
-	// The extras' names and guids are separate lists: only equal lengths
-	// prove the same order (a slot without a guid drops out of the guid
-	// list), so a mismatch is no guid at all rather than a neighbour's.
-	if len(rep.Guids.Extras) != len(rep.ExtraNames) {
-		return ""
-	}
-	for i, extra := range rep.ExtraNames {
-		if strings.EqualFold(name, extra) {
-			return canonGUID(rep.Guids.Extras[i])
-		}
-	}
-	return ""
+// logoutResult is one attempt series of `.tb logout`: the last send's lines,
+// the evidence line, whether the logout was proved, and whether any send went
+// out at all.
+type logoutResult struct {
+	lines    []string
+	evidence string
+	proved   bool
+	sent     bool
 }
 
 // logoutProved sends `.tb logout` and waits for the hire to leave both the
@@ -485,57 +559,99 @@ func hireGUID(rep *Repeat, name string) string {
 // or a party disband drops the name while the bot stays online), so the unit
 // row of the setup's recorded guid must stop answering too. A refusal is
 // returned at once; a hire still online after the wait gets one more send,
-// then the caller records the problem. It returns the last send's lines, the
-// evidence, and whether the logout was proved.
-func (r *Runner) logoutProved(ctx context.Context, client *Client, tb *tbcmd.Client, name, guid string) ([]string, string, bool) {
-	var lines []string
+// then the caller records the problem.
+//
+// verify re-reads the bench's proof of the login IMMEDIATELY before every
+// send, the retry included: the session can be replaced between the caller's
+// own check and the send, and `.tb logout` ends whatever session holds the
+// character at that moment. When the proof cannot be shown again, no send
+// goes out (sent is false) and the evidence names the reason.
+func (r *Runner) logoutProved(ctx context.Context, client *Client, tb *tbcmd.Client, name, guid string, verify func(context.Context) (bool, string)) logoutResult {
+	var out logoutResult
 	last := ""
+	var lastErr error
 	for send := 1; send <= 2; send++ {
-		l, err := tb.FreeTextLogout(ctx, name)
-		lines = l
-		if err != nil {
-			// A second send can race the character's own logout: a refusal
-			// is no problem when the roster and the unit row prove it left.
-			if send > 1 {
-				if ok, why := r.logoutSettled(ctx, client, name, guid); ok {
-					return lines, why, true
+		if verify != nil {
+			if owned, why := verify(ctx); !owned {
+				if out.sent {
+					out.evidence = "left alone: the bench's proof of the login cannot be shown again immediately before the retry (" +
+						why + "); no further logout sent"
+				} else {
+					out.evidence = "left alone: the bench's proof of the login cannot be shown again immediately before the logout (" +
+						why + "); no logout sent"
 				}
+				return out
 			}
-			return lines, trimReason(tbErrText(err, l)), false
 		}
+		l, err := tb.FreeTextLogout(ctx, name)
+		out.sent = true
+		out.lines = l
+		if err != nil {
+			lastErr = err
+			// A module refusal is its answer and is reported; a transport
+			// failure (an aborted call, a closed connection) is no answer at
+			// all, so the first one gets a second send on a fresh call. A
+			// second send can also race the character's own logout, so the
+			// roster and the unit row still decide.
+			if send == 1 && !tbcmd.IsRefusal(err) && ctx.Err() == nil {
+				continue
+			}
+			if ok, why := logoutSettledNow(ctx, client, name, guid); ok {
+				out.evidence = "logout sent; " + why
+				out.proved = true
+				return out
+			}
+			out.evidence = trimReason(tbErrText(err, l))
+			out.proved = false
+			return out
+		}
+		lastErr = nil
 		if guid == "" {
 			// Without the hire's guid there is no second read to prove the
 			// logout; one send and the problem, never a long wait.
-			return lines, "logout sent; the hire has no recorded guid, so a roster drop alone cannot prove it", false
+			out.evidence = "logout sent; the hire has no recorded guid, so a roster drop alone cannot prove it"
+			out.proved = false
+			return out
 		}
 		deadline := time.Now().Add(r.logoutWait())
 		for {
-			ok, why := r.logoutSettled(ctx, client, name, guid)
+			ok, why := logoutSettledNow(ctx, client, name, guid)
 			last = why
 			if ok {
-				return lines, "logout sent; " + why, true
+				out.evidence = "logout sent; " + why
+				out.proved = true
+				return out
 			}
 			if !time.Now().Before(deadline) {
 				break
 			}
 			select {
 			case <-ctx.Done():
-				return lines, "logout sent; the wait ended with " + last, false
+				out.evidence = "logout sent; the wait ended with " + last
+				out.proved = false
+				return out
 			case <-time.After(r.logoutPoll()):
 			}
 		}
 	}
-	return lines, "still online after two logout sends: " + last, false
+	if lastErr != nil {
+		out.evidence = trimReason(tbErrText(lastErr, out.lines))
+		out.proved = false
+		return out
+	}
+	out.evidence = "still online after two logout sends: " + last
+	out.proved = false
+	return out
 }
 
-// logoutSettled reports whether the hire is proved gone: off the party roster
-// AND the server no longer answers its unit row. A missing guid, an
+// logoutSettledNow reports whether the hire is proved gone: off the party
+// roster AND the server no longer answers its unit row. A missing guid, an
 // unreadable roster or a unit row that still answers keep it unproved.
-func (r *Runner) logoutSettled(ctx context.Context, client *Client, name, guid string) (bool, string) {
+func logoutSettledNow(ctx context.Context, client *Client, name, guid string) (bool, string) {
 	if guid == "" {
 		return false, "the hire has no recorded guid"
 	}
-	online, err := r.rosterHas(ctx, client, name)
+	online, err := rosterHasNow(ctx, client, name)
 	if err != nil {
 		return false, "the party roster is unreadable: " + trimReason(err.Error())
 	}
@@ -566,8 +682,9 @@ func isNotInView(err error) bool {
 	return false
 }
 
-// rosterHas reads the party roster and reports whether name is still on it.
-func (r *Runner) rosterHas(ctx context.Context, client *Client, name string) (bool, error) {
+// rosterHasNow reads the party roster and reports whether name is still on
+// it; the read is bounded here so a caller without a Runner can use it.
+func rosterHasNow(ctx context.Context, client *Client, name string) (bool, error) {
 	tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	info, err := client.Party(tctx)

@@ -1,0 +1,885 @@
+package live
+
+// playergear_test.go: the player's kit is worn from bag instances the bench
+// gives at a zero baseline (or the character's own copies, which are never
+// deleted), and every slot is known from the test kit's read-only
+// `.tb gear <character> show` — the server's own equipment — never the
+// client's `equipment` snapshot, which cannot see the bench's moves. The trial
+// teardown puts the player's own gear back and removes only the copies the
+// bench gave.
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/pjerra/forever-agent/internal/forever/command/tbcmd"
+	"github.com/pjerra/forever-agent/internal/trials/gear"
+)
+
+type gearPiece struct {
+	entry int32
+	guid  string
+	count int
+}
+
+// playerGearWorld models the two reads a bench must keep apart: the server's
+// own equipment (`server`, what `.tb gear ... show` reads) and the client's
+// `equipment` snapshot (`snapshot`), which never sees a move the bench makes
+// server-side. `.tb` moves change only the server; the client's own equip
+// changes both (and marks the slot pending). The inventory read shows the
+// server's bags and worn pieces, because item placements are decoded.
+type playerGearWorld struct {
+	mu              sync.Mutex
+	f               *fakeServe
+	sf              *setupFake
+	server          map[int]gearPiece
+	bags            []gearPiece
+	snapshot        map[int]gearPiece
+	snapshotUnconf  map[int]bool
+	snapshotPending []int
+	slotOf          map[int32]int
+	twoHand         map[int32]bool
+	nextGUID        int
+	learned         []int
+	gmLines         []string
+	tbLines         []string
+	noGearShow      bool
+	refuseUnequip   bool
+	target          string
+	t               *testing.T
+}
+
+func newPlayerGearWorld(t *testing.T) *playerGearWorld {
+	t.Helper()
+	sf, f := newSetupFake(t)
+	gw := &playerGearWorld{
+		f:              f,
+		sf:             sf,
+		server:         map[int]gearPiece{},
+		snapshot:       map[int]gearPiece{},
+		snapshotUnconf: map[int]bool{},
+		slotOf:         map[int32]int{},
+		twoHand:        map[int32]bool{},
+		t:              t,
+	}
+	for _, roles := range gear.LoadKits() {
+		for _, levels := range roles {
+			for _, items := range levels {
+				for _, it := range items {
+					gw.slotOf[int32(it.Entry)] = kitSlotIndex(it.Slot)
+					if strings.EqualFold(it.Slot, "twohand") || strings.EqualFold(it.Slot, "two_hand") {
+						gw.twoHand[int32(it.Entry)] = true
+					}
+				}
+			}
+		}
+	}
+	sf.tbFn = gw.tbAnswer
+	// The tokenless `.tb` replies (unequip, removeitem) end on a quiet
+	// window; a clock that moves a second per read ends it at once.
+	sf.runner.now = jumpClock(time.Second)
+	f.statusFn = func() map[string]any {
+		gw.mu.Lock()
+		target := gw.target
+		gw.mu.Unlock()
+		return map[string]any{"state": "in_world", "guid": gTester, "character": "Atank", "level": 40, "mono_ms": 1000, "target": target}
+	}
+	f.hook = gw.hook
+	return gw
+}
+
+// newGUID mints one item instance in the serve's own text form.
+func (gw *playerGearWorld) newGUIDLocked() string {
+	gw.nextGUID++
+	return fmt.Sprintf("0x%016x", uint64(0x7000000000000000)+uint64(gw.nextGUID))
+}
+
+// wear puts an item on the server AND in the login snapshot (a fresh login).
+func (gw *playerGearWorld) wear(slot int, entry int32) string {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	guid := gw.newGUIDLocked()
+	gw.server[slot] = gearPiece{entry: entry, guid: guid, count: 1}
+	gw.snapshot[slot] = gearPiece{entry: entry, guid: guid, count: 1}
+	return guid
+}
+
+// putBag adds one copy to the bags (the character's own piece).
+func (gw *playerGearWorld) putBag(entry int32, count int) string {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	guid := gw.newGUIDLocked()
+	gw.bags = append(gw.bags, gearPiece{entry: entry, guid: guid, count: count})
+	return guid
+}
+
+func (gw *playerGearWorld) wornEntry(slot int) int32 {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	return gw.server[slot].entry
+}
+
+func (gw *playerGearWorld) wornGUID(slot int) string {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	return gw.server[slot].guid
+}
+
+func (gw *playerGearWorld) bagUnits(entry int32) int {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	n := 0
+	for _, it := range gw.bags {
+		if it.entry == entry {
+			n += it.count
+		}
+	}
+	return n
+}
+
+func (gw *playerGearWorld) bagHasGUID(guid string) bool {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	for _, it := range gw.bags {
+		if canonGUID(it.guid) == canonGUID(guid) {
+			return true
+		}
+	}
+	return false
+}
+
+// wearOwnGear wears a distinct "own" piece in every equipment slot except the
+// slots named: the core's own additem stores into the bags only while the
+// piece's slot is taken.
+func (gw *playerGearWorld) wearOwnGear(except ...int) {
+	skip := map[int]bool{}
+	for _, slot := range except {
+		skip[slot] = true
+	}
+	for slot := 0; slot <= 18; slot++ {
+		if skip[slot] {
+			continue
+		}
+		gw.wear(slot, int32(1000+slot))
+	}
+}
+
+// ownEntry is the "own" piece wearOwnGear puts in a slot.
+func ownEntry(slot int) int32 { return int32(1000 + slot) }
+
+// staleSnapshot models the client after the bench moved a slot: its rows still
+// show the pre-move state, confirmed and not pending.
+func (gw *playerGearWorld) staleSnapshot(state map[int]gearPiece) {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	gw.snapshot = map[int]gearPiece{}
+	for slot, p := range state {
+		gw.snapshot[slot] = p
+	}
+	gw.snapshotPending = nil
+	gw.snapshotUnconf = map[int]bool{}
+}
+
+func (gw *playerGearWorld) gmAdds(entry int32) []string {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	var out []string
+	for _, l := range gw.gmLines {
+		if strings.HasPrefix(l, fmt.Sprintf(".additem %d ", entry)) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// gmAddsAll lists the GM's additem lines (the gives), not every GM line.
+func (gw *playerGearWorld) gmAddsAll() []string {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	var out []string
+	for _, l := range gw.gmLines {
+		if strings.HasPrefix(l, ".additem ") {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func (gw *playerGearWorld) hook(method string, params map[string]any) {
+	switch method {
+	case "target":
+		gw.mu.Lock()
+		gw.target, _ = params["guid"].(string)
+		gw.mu.Unlock()
+	case "gm":
+		text, _ := params["text"].(string)
+		gw.mu.Lock()
+		defer gw.mu.Unlock()
+		gw.gmLines = append(gw.gmLines, text)
+		switch {
+		case strings.HasPrefix(text, ".learn "):
+			var sp int
+			if _, err := fmt.Sscanf(text, ".learn %d", &sp); err == nil {
+				gw.learned = append(gw.learned, sp)
+			}
+		case strings.HasPrefix(text, ".additem "):
+			var entry, count int
+			if _, err := fmt.Sscanf(text, ".additem %d %d", &entry, &count); err == nil && count > 0 {
+				guid := gw.newGUIDLocked()
+				// The core's StoreNewItemInBestSlots equips a piece whose slot
+				// is free and stores the rest in the bags; a piece given while
+				// its slot is taken lands in the bags.
+				if slot, ok := gw.slotOf[int32(entry)]; ok && gw.server[slot].entry == 0 {
+					gw.server[slot] = gearPiece{entry: int32(entry), guid: guid, count: 1}
+				} else {
+					gw.bags = append(gw.bags, gearPiece{entry: int32(entry), guid: guid, count: count})
+				}
+			}
+		}
+	case "inv":
+		gw.mu.Lock()
+		items := []any{}
+		slots := make([]int, 0, len(gw.server))
+		for slot := range gw.server {
+			slots = append(slots, slot)
+		}
+		sort.Ints(slots)
+		for _, slot := range slots {
+			it := gw.server[slot]
+			items = append(items, map[string]any{
+				"guid": it.guid, "container": 255, "slot": slot, "entry": it.entry,
+				"count": it.count, "placed": true, "unconfirmed": false,
+			})
+		}
+		for i, it := range gw.bags {
+			items = append(items, map[string]any{
+				"guid": it.guid, "container": 255, "slot": 35 + i, "entry": it.entry,
+				"count": it.count, "placed": true, "unconfirmed": false,
+			})
+		}
+		ans := map[string]any{"known": true, "stale": false, "stale_reason": "", "items": items}
+		gw.f.mu.Lock()
+		gw.f.script["inv"] = append(gw.f.script["inv"], ans)
+		gw.f.mu.Unlock()
+		gw.mu.Unlock()
+	case "equipment":
+		gw.mu.Lock()
+		rows := []any{}
+		slots := make([]int, 0, len(gw.snapshot))
+		for slot := range gw.snapshot {
+			slots = append(slots, slot)
+		}
+		sort.Ints(slots)
+		for _, slot := range slots {
+			it := gw.snapshot[slot]
+			rows = append(rows, map[string]any{
+				"slot": slot, "slot_name": gearSlotName(slot), "guid": it.guid,
+				"item_entry": it.entry, "unconfirmed": gw.snapshotUnconf[slot],
+			})
+		}
+		ans := map[string]any{"slots": rows, "equip_moves_confirmed": false}
+		if len(gw.snapshotPending) > 0 {
+			ans["pending"] = append([]int(nil), gw.snapshotPending...)
+		}
+		gw.f.mu.Lock()
+		gw.f.script["equipment"] = append(gw.f.script["equipment"], ans)
+		gw.f.mu.Unlock()
+		gw.mu.Unlock()
+	case "equip":
+		gw.mu.Lock()
+		entry := int32(numOrZero(params["item_entry"]))
+		dst := -1
+		if _, ok := params["dst"]; ok {
+			dst = int(numOrZero(params["dst"]))
+		}
+		if dst < 0 {
+			dst = gw.slotOf[entry]
+		}
+		idx := -1
+		for i, it := range gw.bags {
+			if it.entry == entry {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 || dst < 0 {
+			gw.f.mu.Lock()
+			gw.f.errCodes["equip"] = append(gw.f.errCodes["equip"], -32003)
+			gw.f.errMsg["equip"] = "no bag copy of that item"
+			gw.f.mu.Unlock()
+			gw.mu.Unlock()
+			return
+		}
+		moved := gw.bags[idx]
+		gw.bags = append(gw.bags[:idx], gw.bags[idx+1:]...)
+		if prev, ok := gw.server[dst]; ok {
+			gw.bags = append(gw.bags, prev)
+		}
+		gw.server[dst] = moved
+		if gw.twoHand[entry] {
+			if off, ok := gw.server[16]; ok && dst != 16 {
+				gw.bags = append(gw.bags, off)
+				delete(gw.server, 16)
+			}
+		}
+		// The client's own move: the snapshot shows the new item, unconfirmed,
+		// and the slot pending for the session.
+		gw.snapshot[dst] = moved
+		gw.snapshotUnconf[dst] = true
+		gw.snapshotPending = append(gw.snapshotPending, dst)
+		ans := map[string]any{"bag": 255, "slot": dst, "guid": moved.guid, "item_entry": entry,
+			"placed": true, "unconfirmed": false}
+		gw.f.mu.Lock()
+		gw.f.script["equip"] = append(gw.f.script["equip"], ans)
+		gw.f.mu.Unlock()
+		gw.mu.Unlock()
+	}
+}
+
+// tbAnswer answers the test kit's lines from the server's own state.
+func (gw *playerGearWorld) tbAnswer(line string) []string {
+	f := strings.Fields(line)
+	if len(f) < 2 || f[0] != ".tb" {
+		return fastTypedError(line)
+	}
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	gw.tbLines = append(gw.tbLines, line)
+	num := func(i int) (int, bool) {
+		if i >= len(f) {
+			return 0, false
+		}
+		n, err := strconv.Atoi(f[i])
+		return n, err == nil
+	}
+	switch f[1] {
+	case "gear":
+		if gw.noGearShow {
+			return []string{"error code=unsupported-core cmd=gear msg=the%20core%20has%20no%20gear%20read #T"}
+		}
+		if len(f) != 4 || f[3] != "show" {
+			return []string{"TortoiseBots: usage: .tb gear <character> show"}
+		}
+		slots := make([]int, 0, len(gw.server))
+		for slot := range gw.server {
+			slots = append(slots, slot)
+		}
+		sort.Ints(slots)
+		out := []string{"gear-begin #T"}
+		for _, slot := range slots {
+			out = append(out, fmt.Sprintf("gear bot=%s slot=%d item=%d ilvl=40 score=1 res=0,0,0,0,0,0 #T", f[2], slot, gw.server[slot].entry))
+		}
+		return append(out, fmt.Sprintf("gear-end count=%d records=%d target=%s bots=1 #T", len(slots), len(slots), f[2]))
+	case "unequip":
+		if gw.refuseUnequip {
+			return []string{fmt.Sprintf("unequip bot=%s guid=%s result=refused why=not-worn", f[2], f[len(f)-1])}
+		}
+		if len(f) != 5 || f[3] != "guid" {
+			return []string{"TortoiseBots: usage: .tb unequip <character> guid <guid>"}
+		}
+		want := itemCounter(f[4])
+		for slot, it := range gw.server {
+			if itemCounter(it.guid) == want {
+				delete(gw.server, slot)
+				gw.bags = append(gw.bags, it)
+				return []string{fmt.Sprintf("unequip bot=%s guid=%s item=%d result=unequipped bag=255 slot=%d", f[2], want, it.entry, 30+len(gw.bags))}
+			}
+		}
+		for _, it := range gw.bags {
+			if itemCounter(it.guid) == want {
+				return []string{fmt.Sprintf("unequip bot=%s guid=%s item=%d result=refused why=not-worn", f[2], want, it.entry)}
+			}
+		}
+		return []string{fmt.Sprintf("unequip bot=%s guid=%s result=refused why=no-such-item", f[2], want)}
+	case "removeitem":
+		if len(f) < 4 {
+			return []string{"TortoiseBots: usage: .tb removeitem <character> <item id> [count]"}
+		}
+		id, ok := num(3)
+		if !ok {
+			return []string{"TortoiseBots: usage: .tb removeitem <character> <item id> [count]"}
+		}
+		entry := int32(id)
+		left := 0
+		for _, it := range gw.bags {
+			if it.entry == entry {
+				left += it.count
+			}
+		}
+		take := left
+		if n, has := num(4); has && n < take {
+			take = n
+		}
+		removed, want := 0, take
+		keep := gw.bags[:0]
+		for _, it := range gw.bags {
+			if it.entry != entry || removed >= want {
+				keep = append(keep, it)
+				continue
+			}
+			t := want - removed
+			if t > it.count {
+				t = it.count
+			}
+			removed += t
+			if t < it.count {
+				it.count -= t
+				keep = append(keep, it)
+			}
+		}
+		gw.bags = keep
+		return []string{fmt.Sprintf("removeitem bot=%s item=%d removed=%d left=%d", f[2], entry, removed, left-removed)}
+	case "equip":
+		// The old path's `.tb equip <character> <item id> [replace]`: the
+		// module creates the item in the slot (or swaps a taken slot) on the
+		// server, and this client never sees the move.
+		if len(f) < 4 {
+			return []string{"TortoiseBots: usage: .tb equip <character> <item id>"}
+		}
+		id, ok := num(3)
+		if !ok {
+			return []string{"equip-begin #T", "equip bot=X item=0 result=refused why=bad-id #T", "equip-end bot=X count=1 records=1 #T"}
+		}
+		entry := int32(id)
+		slot, ok := gw.slotOf[entry]
+		if !ok {
+			return []string{"equip-begin #T", fmt.Sprintf("equip bot=%s item=%d result=refused why=unknown-item #T", f[2], entry), "equip-end bot=" + f[2] + " count=1 records=1 #T"}
+		}
+		// The module creates a fresh instance; a taken slot's piece goes to
+		// the bags.
+		if prev, ok := gw.server[slot]; ok {
+			gw.bags = append(gw.bags, prev)
+		}
+		gw.server[slot] = gearPiece{entry: entry, guid: gw.newGUIDLocked(), count: 1}
+		if gw.twoHand[entry] {
+			if off, ok := gw.server[16]; ok {
+				gw.bags = append(gw.bags, off)
+				delete(gw.server, 16)
+			}
+		}
+		return []string{"equip-begin #T", fmt.Sprintf("equip bot=%s item=%d result=equipped slot=%d why= #T", f[2], entry, slot), "equip-end bot=" + f[2] + " count=1 records=1 #T"}
+	case "role":
+		return []string{"role-begin #T",
+			fmt.Sprintf("role bot=%s role= seq=1 status=queued #T", gw.sfPlayer()),
+			"role-end role= target=" + gw.sfPlayer() + " count=1 records=1 queued=1 #T"}
+	}
+	return fastTypedError(line)
+}
+
+// sfPlayer is the session character's name in the fake world.
+func (gw *playerGearWorld) sfPlayer() string { return "Atank" }
+
+// itemCounter is the item instance as the module names it (the GUID low
+// part), so a 0x... serve GUID and the decimal command form compare equal.
+func itemCounter(guid string) string {
+	c, err := tbcmd.ItemInstanceGUID(guid)
+	if err != nil {
+		return canonGUID(guid)
+	}
+	return c
+}
+
+// gearSlotName mirrors the serve's slot names for the snapshot rows.
+func gearSlotName(slot int) string {
+	names := []string{
+		"head", "neck", "shoulders", "body", "chest", "waist", "legs", "feet", "wrists", "hands",
+		"finger1", "finger2", "trinket1", "trinket2", "back", "main_hand", "off_hand", "ranged", "tabard",
+	}
+	if slot >= 0 && slot < len(names) {
+		return names[slot]
+	}
+	return fmt.Sprintf("slot_%d", slot)
+}
+
+// gearSetup builds the setup over one world.
+func gearSetup(gw *playerGearWorld) (*LiveSetup, *Repeat) {
+	cl := NewClient(gw.f.rpc())
+	led := NewLedger("")
+	rep := &Repeat{
+		Client:  cl,
+		Ledger:  led,
+		Marks:   NewMarks(""),
+		Guard:   NewGuard(cl, GuardOptions{Ledger: led, Marks: NewMarks(""), PlayerGUID: gTester}),
+		TrialID: "t",
+	}
+	s := &LiveSetup{
+		Client:         cl,
+		Guard:          rep.Guard,
+		Ledger:         led,
+		Player:         "Atank",
+		Server:         "test2",
+		EquipWait:      40 * time.Millisecond,
+		EquipPoll:      5 * time.Millisecond,
+		TBRunner:       gw.sf.runner,
+		PlayerGearPath: filepath.Join(gw.t.TempDir(), "player-gear.json"),
+	}
+	return s, rep
+}
+
+// teardown runs the trial teardown over the world (the player gear restore is
+// part of it).
+func (gw *playerGearWorld) teardown(t *testing.T, rep *Repeat) []string {
+	t.Helper()
+	r := &Runner{Client: rep.Client, Ledger: rep.Ledger, Server: "test2", TeardownPoll: time.Millisecond}
+	r.tbRunner = gw.sf.runner
+	rep.Guids.Player = gTester
+	return r.trialTeardown(context.Background(), rep, "t")
+}
+
+// kitTrial is a tier-kit trial of the class, role and level.
+func kitTrial(class, role string, level int, checks ...string) map[string]any {
+	list := make([]any, 0, len(checks))
+	for _, c := range checks {
+		list = append(list, c)
+	}
+	return map[string]any{
+		"player": map[string]any{
+			"class": class, "level": float64(level), "forced_role": role, "gear": "tier",
+		},
+		"setup_checks": list,
+	}
+}
+
+// TestPlayerGearGivesAtAZeroBaselineAndTeardownTakesTheCopiesBack: every kit
+// piece is given through the GM's own additem (the character carried none),
+// worn, and the teardown removes exactly those given instances and leaves the
+// character as it found it.
+func TestPlayerGearGivesAtAZeroBaselineAndTeardownTakesTheCopiesBack(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	gw.wearOwnGear()
+	trial := kitTrial("warrior", "dps", 40, "player_gear")
+	if row := s.ensurePlayerGear(context.Background(), rep, trial); !rowOK(row) {
+		t.Fatalf("the kit must provision: %v", row)
+	}
+	player, _ := trial["player"].(map[string]any)
+	kit, _, _ := gear.PickKit(player)
+	for _, item := range kit {
+		slot := kitSlotIndex(item.Slot)
+		if got := gw.wornEntry(slot); got != int32(item.Entry) {
+			t.Fatalf("slot %d (%s) holds %d, want %d", slot, item.Slot, got, item.Entry)
+		}
+		if adds := gw.gmAdds(int32(item.Entry)); len(adds) != 1 {
+			t.Fatalf("item %d must be given once at a zero baseline, saw %v", item.Entry, adds)
+		}
+	}
+	if problems := gw.teardown(t, rep); len(problems) > 0 {
+		t.Fatalf("the teardown must restore the player's gear: %v", problems)
+	}
+	for slot := 0; slot <= 18; slot++ {
+		if got := gw.wornEntry(slot); got != ownEntry(slot) {
+			t.Fatalf("slot %d must hold the player's own %d after the teardown, holds %d", slot, ownEntry(slot), got)
+		}
+	}
+	for _, item := range kit {
+		if got := gw.bagUnits(int32(item.Entry)); got != 0 {
+			t.Fatalf("the given copy of item %d must be gone, bags hold %d", item.Entry, got)
+		}
+	}
+}
+
+// TestPlayerGearWearsAnExistingCopyAndNeverDeletesIt: the character carries a
+// kit piece in its bags (its own, no grant names it). The bench wears it as it
+// is (the old code deleted the bag copy and made a fresh one) and the teardown
+// puts it back, never removing it.
+func TestPlayerGearWearsAnExistingCopyAndNeverDeletesIt(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	const head = 7922
+	gw.wearOwnGear(0)
+	own := gw.putBag(head, 1)
+	trial := kitTrial("warrior", "dps", 40, "player_gear")
+	if row := s.ensurePlayerGear(context.Background(), rep, trial); !rowOK(row) {
+		t.Fatalf("the kit must provision: %v", row)
+	}
+	if gw.wornEntry(0) != head || canonGUID(gw.wornGUID(0)) != canonGUID(own) {
+		t.Fatalf("the character's own copy must be worn as it is: slot0=%d guid %s (own %s)", gw.wornEntry(0), gw.wornGUID(0), own)
+	}
+	if adds := gw.gmAdds(head); len(adds) != 0 {
+		t.Fatalf("a copy the character already carries is never given again: %v", adds)
+	}
+	if problems := gw.teardown(t, rep); len(problems) > 0 {
+		t.Fatalf("the teardown must restore the player's gear: %v", problems)
+	}
+	if gw.bagUnits(head) != 1 || !gw.bagHasGUID(own) {
+		t.Fatalf("the character's own copy must be back in the bags, untouched: %v", gw.bagUnits(head))
+	}
+	if gw.wornEntry(0) != 0 {
+		t.Fatalf("slot 0 must be empty after the teardown, holds %d", gw.wornEntry(0))
+	}
+}
+
+// TestPlayerGearRestoresTheOriginalWornPiece: the character's own head piece
+// is worn at the trial start; the teardown puts that very instance back and
+// removes the kit's copy.
+func TestPlayerGearRestoresTheOriginalWornPiece(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	gw.wearOwnGear(0)
+	own := gw.wear(0, 1111)
+	if row := s.ensurePlayerGear(context.Background(), rep, kitTrial("warrior", "dps", 40, "player_gear")); !rowOK(row) {
+		t.Fatalf("the kit must provision: %v", row)
+	}
+	if gw.wornEntry(0) != 7922 {
+		t.Fatalf("the kit's head piece must be worn, slot0=%d", gw.wornEntry(0))
+	}
+	if problems := gw.teardown(t, rep); len(problems) > 0 {
+		t.Fatalf("the teardown must restore the player's gear: %v", problems)
+	}
+	if gw.wornEntry(0) != 1111 || canonGUID(gw.wornGUID(0)) != canonGUID(own) {
+		t.Fatalf("the original instance must be worn again: slot0=%d guid %s (own %s)", gw.wornEntry(0), gw.wornGUID(0), own)
+	}
+	if gw.bagUnits(7922) != 0 {
+		t.Fatalf("the kit's head piece must be gone, bags hold %d", gw.bagUnits(7922))
+	}
+	if gw.bagUnits(1111) != 0 {
+		t.Fatalf("the original piece must not be duplicated in the bags, holds %d", gw.bagUnits(1111))
+	}
+}
+
+// TestPlayerNoShieldTakesOffTheKitShieldTheStaleSnapshotCannotSee: a shield
+// kit trial puts the module's shield on, and the client's snapshot still shows
+// the slot empty (it never decodes the move). `player_no_shield` must read the
+// server's own equipment and take the shield off; the stale snapshot is no
+// proof of an empty slot.
+func TestPlayerNoShieldTakesOffTheKitShieldTheStaleSnapshotCannotSee(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	gw.wearOwnGear()
+	if row := s.ensurePlayerGear(context.Background(), rep, kitTrial("warrior", "tank", 40, "player_gear")); !rowOK(row) {
+		t.Fatalf("the shield kit must provision: %v", row)
+	}
+	shield := int32(9404)
+	if gw.wornEntry(16) != shield {
+		t.Fatalf("the shield kit must put item %d on, slot16=%d", shield, gw.wornEntry(16))
+	}
+	shieldGUID := gw.wornGUID(16)
+	// The client never saw the move: its snapshot still holds the pre-move
+	// state (an empty off-hand), confirmed and not pending.
+	gw.staleSnapshot(map[int]gearPiece{})
+	row := s.playerNoShield(context.Background(), rep)
+	if !rowOK(row) {
+		t.Fatalf("player_no_shield must take the shield off: %v", row)
+	}
+	if gw.wornEntry(16) != 0 {
+		t.Fatalf("slot 16 must be empty on the server, still holds %d", gw.wornEntry(16))
+	}
+	if !gw.bagHasGUID(shieldGUID) {
+		t.Fatalf("the shield instance %s must be in the bags", shieldGUID)
+	}
+}
+
+// TestPlayerNoShieldThenShieldWearsTheShieldAgain: the character's own shield
+// is the kit's shield. A no-shield trial takes it off; the next shield trial
+// must see the server's empty slot (the stale snapshot still shows it worn) and
+// put the same instance back, giving nothing.
+func TestPlayerNoShieldThenShieldWearsTheShieldAgain(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	const shield = int32(9404)
+	gw.wearOwnGear(16)
+	own := gw.wear(16, shield)
+	if row := s.playerNoShield(context.Background(), rep); !rowOK(row) {
+		t.Fatalf("the off-hand must come off: %v", row)
+	}
+	if gw.wornEntry(16) != 0 || !gw.bagHasGUID(own) {
+		t.Fatalf("the own shield must be in the bags: slot16=%d own=%v", gw.wornEntry(16), gw.bagHasGUID(own))
+	}
+	// The snapshot is stale: it still shows the own shield worn.
+	gw.staleSnapshot(map[int]gearPiece{16: {entry: shield, guid: own, count: 1}})
+	if row := s.ensurePlayerGear(context.Background(), rep, kitTrial("warrior", "tank", 40, "player_gear")); !rowOK(row) {
+		t.Fatalf("the shield kit must provision: %v", row)
+	}
+	if gw.wornEntry(16) != shield || canonGUID(gw.wornGUID(16)) != canonGUID(own) {
+		t.Fatalf("the own shield must be worn again: slot16=%d guid %s (own %s)", gw.wornEntry(16), gw.wornGUID(16), own)
+	}
+	if adds := gw.gmAdds(shield); len(adds) != 0 {
+		t.Fatalf("the character's own shield must not be given again: %v", adds)
+	}
+}
+
+// TestTwoHanderDisplacesTheOffHandAndTeardownPutsItBack: a two-hander takes
+// the main hand and releases the off-hand into the bags. The teardown takes the
+// two-hander off first and then puts the off-hand back, the whole way to the
+// original instances.
+func TestTwoHanderDisplacesTheOffHandAndTeardownPutsItBack(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	gw.wearOwnGear()
+	mainGUID := gw.wear(15, 1111)
+	offGUID := gw.wear(16, 9403)
+	if row := s.ensurePlayerGear(context.Background(), rep, kitTrial("warrior", "dps", 40, "player_gear")); !rowOK(row) {
+		t.Fatalf("the two-hander kit must provision: %v", row)
+	}
+	if gw.wornEntry(15) != 10758 {
+		t.Fatalf("the two-hander must be worn, slot15=%d", gw.wornEntry(15))
+	}
+	if gw.wornEntry(16) != 0 || !gw.bagHasGUID(offGUID) {
+		t.Fatalf("the two-hander must release the off-hand: slot16=%d off in bags=%v", gw.wornEntry(16), gw.bagHasGUID(offGUID))
+	}
+	if problems := gw.teardown(t, rep); len(problems) > 0 {
+		t.Fatalf("the teardown must restore the player's gear: %v", problems)
+	}
+	if gw.wornEntry(15) != 1111 || canonGUID(gw.wornGUID(15)) != canonGUID(mainGUID) {
+		t.Fatalf("the original main hand must be worn again: slot15=%d guid %s", gw.wornEntry(15), gw.wornGUID(15))
+	}
+	if gw.wornEntry(16) != 9403 || canonGUID(gw.wornGUID(16)) != canonGUID(offGUID) {
+		t.Fatalf("the original off-hand must be worn again: slot16=%d guid %s", gw.wornEntry(16), gw.wornGUID(16))
+	}
+	if gw.bagUnits(10758) != 0 {
+		t.Fatalf("the given two-hander must be gone, bags hold %d", gw.bagUnits(10758))
+	}
+}
+
+// TestPlayerGearRefusesAPieceItCannotMove: the character wears the kit's head
+// piece in another slot (a copy the bench cannot move). The kit gives only at
+// a zero baseline, so nothing is given, nothing is deleted, and the row fails.
+func TestPlayerGearRefusesAPieceItCannotMove(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	gw.wearOwnGear(0, 1)
+	gw.wear(1, 7922) // the head kit piece, worn as a neck piece: not moveable
+	row := s.ensurePlayerGear(context.Background(), rep, kitTrial("warrior", "dps", 40, "player_gear"))
+	if rowOK(row) || !strings.Contains(rowEvidence(row), "gives only at a zero baseline") {
+		t.Fatalf("a carried copy the bench cannot move must fail the row with the rule: %v", row)
+	}
+	if got := gw.wornEntry(1); got != 7922 {
+		t.Fatalf("the character's piece must not be touched, slot1=%d", got)
+	}
+	if adds := gw.gmAdds(7922); len(adds) != 0 {
+		t.Fatalf("nothing may be given while the character carries the item: %v", adds)
+	}
+	if got := gw.bagUnits(7922); got != 0 {
+		t.Fatalf("no copy may be created or deleted, bags hold %d", got)
+	}
+}
+
+// The core's own additem equips a piece whose slot is free, and an item on
+// the body has no instance the bench can name (the module's answer names bag
+// instances only). An empty slot with no copy the character carries therefore
+// fails closed before anything is given.
+func TestPlayerGearFailsClosedOnAnEmptySlotWithoutACopy(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	gw.wearOwnGear(0) // the head slot is empty; the other kit slots are taken
+	row := s.ensurePlayerGear(context.Background(), rep, kitTrial("warrior", "dps", 40, "player_gear"))
+	if rowOK(row) || !strings.Contains(rowEvidence(row), "would put the piece on the body") {
+		t.Fatalf("an empty slot with no carried copy must fail closed: %v", row)
+	}
+	if adds := gw.gmAdds(7922); len(adds) != 0 {
+		t.Fatalf("nothing may be given into an empty slot: %v", adds)
+	}
+	if gw.wornEntry(0) != 0 || gw.bagUnits(7922) != 0 {
+		t.Fatalf("nothing may move, slot0=%d bags=%d", gw.wornEntry(0), gw.bagUnits(7922))
+	}
+}
+
+// TestPlayerNoShieldFailsClosedWithoutAGearRead: a module without the gear
+// read leaves the slot unproven; the row fails closed rather than trusting the
+// snapshot.
+func TestPlayerNoShieldFailsClosedWithoutAGearRead(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	gw.wear(16, 9404)
+	gw.mu.Lock()
+	gw.noGearShow = true
+	gw.mu.Unlock()
+	row := s.playerNoShield(context.Background(), rep)
+	if rowOK(row) || !strings.Contains(rowEvidence(row), "UNVERIFIED") {
+		t.Fatalf("a missing gear read must fail the row closed: %v", row)
+	}
+	if gw.wornEntry(16) != 9404 {
+		t.Fatalf("nothing may move without a server read, slot16=%d", gw.wornEntry(16))
+	}
+}
+
+// Item 5 of the review: only a core with no combat-log command makes the
+// recording in-range only; a transient failure is no evidence about the core.
+func TestLogIncompleteOnlyForACoreWithoutTheWatch(t *testing.T) {
+	if _, ok := logIncompleteReason(&tbcmd.CommandError{Code: "unsupported-core", Cmd: "gm combatlog"}); !ok {
+		t.Fatal("unsupported-core must mark the log incomplete")
+	}
+	if _, ok := logIncompleteReason(fmt.Errorf("gm_combatlog: timeout")); ok {
+		t.Fatal("a transient failure must not mark the log incomplete")
+	}
+	if _, ok := logIncompleteReason(&tbcmd.CommandError{Code: "no-character", Cmd: "gm combatlog"}); ok {
+		t.Fatal("another refusal must not mark the log incomplete")
+	}
+	wrapped := fmt.Errorf("watch: %w", &tbcmd.CommandError{Code: "unsupported-core", Cmd: "gm combatlog"})
+	if reason, ok := logIncompleteReason(wrapped); !ok || !strings.Contains(reason, "unsupported-core") {
+		t.Fatalf("a wrapped unsupported-core must be found: %q %v", reason, ok)
+	}
+}
+
+// TestPlayerGearSecondTrialInOneSessionDoesNotRepeatTheMoves: the kit is
+// already worn (the server's own read says so), so a later trial in the same
+// session gives and equips nothing, and the first trial's teardown still
+// restores everything.
+func TestPlayerGearSecondTrialInOneSessionDoesNotRepeatTheMoves(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	gw.wearOwnGear()
+	trial := kitTrial("warrior", "dps", 40, "player_gear")
+	if row := s.ensurePlayerGear(context.Background(), rep, trial); !rowOK(row) {
+		t.Fatalf("first trial: %v", row)
+	}
+	first := len(gw.gmAddsAll())
+	// The client's view is stale: nothing it shows may make the bench repeat a
+	// move (the server's gear read is the only proof).
+	gw.staleSnapshot(map[int]gearPiece{})
+	if row := s.ensurePlayerGear(context.Background(), rep, trial); !rowOK(row) {
+		t.Fatalf("second trial: %v", row)
+	}
+	if got := len(gw.gmAddsAll()); got != first {
+		t.Fatalf("the server's gear read must stop a second give/equip, saw %d -> %d", first, got)
+	}
+	if problems := gw.teardown(t, rep); len(problems) > 0 {
+		t.Fatalf("the teardown must restore the player's gear: %v", problems)
+	}
+	for slot := 0; slot <= 18; slot++ {
+		if got := gw.wornEntry(slot); got != ownEntry(slot) {
+			t.Fatalf("slot %d must hold the player's own %d after the teardown, holds %d", slot, ownEntry(slot), got)
+		}
+	}
+}
+
+// The round-8 review's nit: a "given" move names the instance the give
+// created, so the teardown may remove units of that item only while the bags
+// still hold that instance. A stack of the same item that no longer holds it
+// may be another copy (consumed and replaced, swapped in a bag), so it is left
+// in place and reported.
+func TestRemoveUnitsNeedsTheGivesInstanceInTheBags(t *testing.T) {
+	newIO := func(gw *playerGearWorld) *playerGearIO {
+		return &playerGearIO{Client: NewClient(gw.f.rpc()), TB: tbcmd.NewClient(gw.sf.runner),
+			Player: "Atank", Ledger: NewLedger("")}
+	}
+	gw := newPlayerGearWorld(t)
+	gw.putBag(1708, 1)
+	if n, err := newIO(gw).removeUnits(context.Background(), 1708, 1, "0x0000000000000000000000000000dead"); err == nil || n != 0 {
+		t.Fatalf("a stack without the give's instance must be left in place, got n=%d err=%v", n, err)
+	}
+	if got := gw.bagUnits(1708); got != 1 {
+		t.Fatalf("nothing may be removed on a foreign instance, bags=%d", got)
+	}
+	for _, line := range gw.tbLines {
+		if strings.HasPrefix(line, ".tb removeitem") {
+			t.Fatalf("no removal may go out for a foreign instance: %v", gw.tbLines)
+		}
+	}
+
+	ok := newPlayerGearWorld(t)
+	given := ok.putBag(1708, 1)
+	if n, err := newIO(ok).removeUnits(context.Background(), 1708, 1, given); err != nil || n != 1 {
+		t.Fatalf("the give's own instance must be removed: n=%d err=%v", n, err)
+	}
+	if got := ok.bagUnits(1708); got != 0 {
+		t.Fatalf("the given copy must be gone, bags=%d", got)
+	}
+}

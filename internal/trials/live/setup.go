@@ -3,6 +3,7 @@ package live
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -81,11 +82,19 @@ type LiveSetup struct {
 	EquipWait time.Duration
 	EquipPoll time.Duration
 
-	// Server is the test server's name (the recovery marks' word);
-	// RecoveryPath is the recovery mark file of the items the trial gives;
-	// empty means RecoveryPathFor(server, player) under the state dir.
-	Server       string
-	RecoveryPath string
+	// Server is the test server's name (the item grants' word);
+	// GrantPath is the item grant file of the items the trial gives; empty
+	// means GrantPathFor(server, player) under the state dir. Account is the
+	// slot's game account and SessionPath the file of the sessions the bench
+	// started: empty means the repeat's account and
+	// SessionPathFor(server, player).
+	Server      string
+	GrantPath   string
+	Account     string
+	SessionPath string
+	// PlayerGearPath is the bench's record of its own moves on the player's
+	// equipment (playergear.go); empty means playerGearPath(server, player).
+	PlayerGearPath string
 
 	// TBRunner overrides the `.tb` transport (tests inject the scripted
 	// fake); nil means the serve-backed runner over Client.
@@ -153,16 +162,24 @@ func (s *LiveSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) 
 	}
 	wanted := wantedChecks(trial)
 	tb := tbcmd.NewClient(s.runnerOr(r))
-	recovery := s.RecoveryPath
-	if recovery == "" {
-		recovery = RecoveryPathFor(s.Server, s.playerOr(r))
+	grants := s.GrantPath
+	if grants == "" {
+		grants = GrantPathFor(s.Server, s.playerOr(r))
 	}
-	r.RecoveryPath = recovery
+	r.GrantPath = grants
+	r.SessionPath = s.sessionPathOf(r)
+	player := s.playerOr(r)
 	prov := &Provisioner{Client: s.clientOr(r), TB: tb, Guard: r.Guard, Ledger: s.ledgerOr(r),
-		Player: s.playerOr(r), Pool: s.Pool, Timeout: s.Timeout, Server: s.Server, RecoveryPath: recovery}
+		Player: player, Pool: s.Pool, Timeout: s.Timeout, Server: s.Server, GrantPath: grants,
+		Account: s.accountOf(r), SessionPath: r.SessionPath, CharGUIDs: map[string]string{}, Trial: r.TrialID, Repeat: r.Index,
+		Baseline: r.RunBaseline, OnBench: r.OnBench, Run: r.Run}
 	// The hires are known to the repeat the moment they log in: a setup that
-	// fails or is SKIPPED later still gets them logged out and cleared.
-	prov.OnHire = func(name string) { r.BotName = name }
+	// fails or is SKIPPED later still gets them logged out and cleared, and
+	// the guid joins the registry as soon as the party roster proves it. The
+	// master this login named is recorded with each one, so the teardown can
+	// tell the session it started from a later login of the same character
+	// even when the session record file is not at hand.
+	prov.OnHire = func(name string) { r.BotName = name; r.noteHireBy(name, "", player) }
 	prov.OnExtra = func(name string) {
 		for _, have := range r.ExtraNames {
 			if have == name {
@@ -170,7 +187,9 @@ func (s *LiveSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) 
 			}
 		}
 		r.ExtraNames = append(r.ExtraNames, name)
+		r.noteHireBy(name, "", player)
 	}
+	prov.OnHireGUID = func(name, guid string) { r.noteHire(name, guid) }
 	ps := &PlayerSetup{Client: s.clientOr(r), TB: tb, Guard: r.Guard, Ledger: s.ledgerOr(r),
 		Player: s.playerOr(r), Timeout: s.Timeout}
 
@@ -301,6 +320,27 @@ func (s *LiveSetup) clientOr(r *Repeat) *Client {
 		return s.Client
 	}
 	return r.Client
+}
+
+// accountOf is the slot's game account: the setup's own when set (tests),
+// else the repeat's, which the run fills from the leased slot record.
+func (s *LiveSetup) accountOf(r *Repeat) string {
+	if s.Account != "" {
+		return s.Account
+	}
+	if r != nil {
+		return r.Account
+	}
+	return ""
+}
+
+// sessionPathOf is the bench-session file of this server and slot character,
+// beside the item grants; the setup's own when set.
+func (s *LiveSetup) sessionPathOf(r *Repeat) string {
+	if s.SessionPath != "" {
+		return s.SessionPath
+	}
+	return SessionPathFor(s.Server, s.playerOr(r))
 }
 
 func (s *LiveSetup) ledgerOr(r *Repeat) *Ledger {
@@ -452,12 +492,26 @@ func (s *LiveSetup) playerGearRows(ctx context.Context, r *Repeat, trial map[str
 	return out
 }
 
-// ensurePlayerGear provisions the player's tier gear kit using the same flow
-// as wearKit (learn proficiencies, grant missing items via GM .additem
-// verified by inv read-back, equip through the daemon's equip method) and
-// passes only when inv and equipment confirm every kit piece is worn.
+// ensurePlayerGear provisions the player's tier gear kit: the kit's
+// proficiencies are learned, then every piece the module's own gear read does
+// not show in its slot is put on from a bag instance through the serve's
+// equip, and the module's read-only `.tb gear <character> show` proves the
+// slot afterwards (see playergear.go). The client's equipment snapshot is
+// never the proof: this client does not decode the core's equipment update, so
+// after any move the snapshot keeps its old rows and marks only its own move
+// pending. Every move is recorded with what it takes to undo it, and the
+// trial teardown puts the player's own gear back and removes only the copies
+// this bench gave. A piece the character already carries is worn as it is and
+// never deleted; a give happens only at a zero baseline.
 func (s *LiveSetup) ensurePlayerGear(ctx context.Context, r *Repeat, trial map[string]any) map[string]any {
 	return s.ensurePlayerGearFor(ctx, r, trial, wantedChecks(trial)["player_no_shield"])
+}
+
+func (s *LiveSetup) playerGearPathOf(r *Repeat) string {
+	if strings.TrimSpace(s.PlayerGearPath) != "" {
+		return s.PlayerGearPath
+	}
+	return playerGearPath(s.Server, s.playerOr(r))
 }
 
 func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial map[string]any, noShield bool) map[string]any {
@@ -484,26 +538,41 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 	for _, item := range kit {
 		entries = append(entries, uint32(item.Entry))
 	}
-	cl := s.clientOr(r)
-	tctx, cancel := context.WithTimeout(ctx, s.timeoutVal())
-	inv, eq, readWhy := readConfirmedEquipment(tctx, cl)
-	cancel()
+	path := s.playerGearPathOf(r)
+	if r != nil {
+		r.PlayerGearPath = path
+	}
+	st, serr := loadPlayerGear(path)
+	if serr != nil {
+		return rowOf("player_gear", false, entries, "UNVERIFIED: the bench's player-gear record cannot be read ("+serr.Error()+"); a move it already landed would be repeated")
+	}
+	_, eq, readWhy := s.awaitConfirmedRead(ctx, s.clientOr(r))
 	if readWhy != "" {
 		return rowOf("player_gear", false, entries, readWhy)
 	}
-	if missing := missingKitEntries(kit, eq); len(missing) == 0 {
-		return rowOf("player_gear", true, entries,
-			fmt.Sprintf("tier kit (level %d): %d piece(s) confirmed by equipment read", kitLevel, len(kit)))
+	playerName := s.playerOr(r)
+	st.Server, st.Player, st.Level = s.Server, playerName, kitLevel
+	// The login snapshot names the worn instances until the bench's own first
+	// move; it is kept for the slots the record does not already know.
+	st.seedKnown(eq)
+	if err := st.save(path); err != nil {
+		return rowOf("player_gear", false, entries, "UNVERIFIED: the bench's player-gear record cannot be written ("+err.Error()+")")
 	}
+	io := s.playerGearIOOf(r, playerName)
+	worn, gerr := io.gear(ctx)
+	if gerr != nil {
+		return rowOf("player_gear", false, entries, "UNVERIFIED: "+gerr.Error())
+	}
+	placements := kitPlacements(kit)
 	guard := s.guardOr(r)
 	self := playerGUIDOf(r, s)
 	if self == "" && guard != nil {
 		self = guard.PlayerGUID()
 	}
-	if guard == nil || self == "" {
-		return rowOf("player_gear", false, entries, "UNVERIFIED: no GM guard or player guid for gear setup")
-	}
 	for _, sp := range gear.ProficiencySpells(kit) {
+		if guard == nil || self == "" {
+			return rowOf("player_gear", false, entries, "UNVERIFIED: no GM guard or player guid for the kit's proficiencies")
+		}
 		gctx, gcancel := context.WithTimeout(ctx, s.timeoutVal())
 		err := guard.Send(gctx, "learn", TargetSelf, self, fmt.Sprint(sp))
 		gcancel()
@@ -511,171 +580,436 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 			return rowOf("player_gear", false, entries, fmt.Sprintf(".learn proficiency %d: %s", sp, err.Error()))
 		}
 	}
-	equipped := equippedEntrySet(eq)
-	for _, item := range kit {
-		entry := int32(item.Entry)
-		if equipped[entry] {
+	proved, equipped, given := 0, 0, 0
+	for i := range placements {
+		pl := &placements[i]
+		if pl.slot < 0 {
+			return rowOf("player_gear", false, entries,
+				fmt.Sprintf("the kit piece %d names slot %q, which maps to no equipment slot", pl.item.Entry, pl.item.Slot))
+		}
+		entry := pl.item.Entry
+		if worn[pl.slot] == entry {
+			// The server's own read has the kit piece in its slot.
+			proved++
 			continue
 		}
-		if err := s.ensurePlayerItemInBags(ctx, r, guard, cl, self, inv, item); err != nil {
-			return rowOf("player_gear", false, entries, err.Error())
+		// Whatever the slot holds now is not this kit piece: it is the
+		// player's own piece, or an older trial's leftover. It must go to the
+		// bags by its own instance (so the teardown can put it back), never by
+		// entry and never destroyed.
+		var orig playerGearPiece
+		if cur := worn[pl.slot]; cur != 0 {
+			o, ok := s.pieceForSlot(st, pl.slot, cur, eq)
+			if !ok {
+				return rowOf("player_gear", false, entries, fmt.Sprintf(
+					"UNVERIFIED: the module reads item %d in slot %d (%s), but no read names its instance, so the bench cannot take it off and put it back",
+					cur, pl.slot, pl.item.Slot))
+			}
+			orig = o
 		}
-		ectx, ecancel := context.WithTimeout(ctx, s.timeoutVal())
-		res, err := cl.Equip(ectx, entry)
-		ecancel()
-		s.ledgerOr(r).Add(map[string]any{"kind": "equip", "player": s.playerOr(r),
-			"item": entry, "slot": res.Slot, "placed": res.Placed, "unconfirmed": res.Unconfirmed})
-		if err != nil {
-			return rowOf("player_gear", false, entries, fmt.Sprintf("equip %d (%s): %s", entry, item.Name, err.Error()))
+		// The kit piece has to be in the bags before the slot is emptied: the
+		// core's own additem equips a piece when its slot is free, and an item
+		// on the body has no instance the bench can name (the module's answer
+		// names bag instances only). So the piece is given while the slot is
+		// still occupied; an empty slot with no copy the character carries
+		// cannot be provisioned safely and fails closed here.
+		piece, needGive, why := s.bagPieceForKit(ctx, io, st, entry, pl.slot)
+		if why != "" {
+			return rowOf("player_gear", false, entries, why)
+		}
+		if needGive {
+			if orig.Entry == 0 {
+				return rowOf("player_gear", false, entries, fmt.Sprintf(
+					"slot %d (%s) is empty and the character carries no copy of item %d: the core's own additem would put the piece on the body, where no read names its instance, so nothing was given",
+					pl.slot, pl.item.Slot, entry))
+			}
+			// A one-handed weapon can go in either hand: with the main hand
+			// taken and the off hand free, the core would put it in the off
+			// hand, where the bench cannot name it.
+			if pl.slot == 15 && !isTwoHandSlot(pl.item.Slot) && worn[16] == 0 {
+				return rowOf("player_gear", false, entries, fmt.Sprintf(
+					"slot 16 (off_hand) is empty, so the core's own additem could put the one-handed item %d there; nothing was given", entry))
+			}
+			// The give's record goes down BEFORE the send: if this run dies
+			// after the item is in the bags, its units can still be removed.
+			st.addMove(playerGearMove{Slot: pl.slot, Entry: entry, Kind: "given", Units: 1, Baseline: 0})
+			idx := len(st.Moves) - 1
+			if err := st.save(path); err != nil {
+				return rowOf("player_gear", false, entries,
+					"the give's record cannot be written ("+err.Error()+"); nothing was given")
+			}
+			guid, gerr := io.give(ctx, guard, self, entry)
+			if gerr != nil {
+				return rowOf("player_gear", false, entries, fmt.Sprintf("give item %d (%s): %s", entry, pl.item.Name, gerr.Error()))
+			}
+			st.Moves[idx].GUID = guid
+			if err := st.save(path); err != nil {
+				return rowOf("player_gear", false, entries,
+					"item "+fmt.Sprint(entry)+" is in the bags but the bench record cannot be written ("+err.Error()+")")
+			}
+			piece = playerGearPiece{Slot: pl.slot, Entry: entry, GUID: guid}
+			given++
+		}
+		// Empty the slot by its own instance.
+		if orig.Entry != 0 {
+			moved, uwhy, uerr := io.unequip(ctx, orig)
+			if uerr != nil {
+				return rowOf("player_gear", false, entries, fmt.Sprintf("take item %d off slot %d: %s", orig.Entry, pl.slot, uerr.Error()))
+			}
+			if !moved {
+				return rowOf("player_gear", false, entries, fmt.Sprintf(
+					"the module reads item %d in slot %d but did not take the recorded instance %s off (%s)",
+					orig.Entry, pl.slot, orig.GUID, uwhy))
+			}
+			st.addMove(playerGearMove{Slot: pl.slot, Entry: orig.Entry, GUID: orig.GUID, Kind: "unequipped"})
+			st.clearKnown(pl.slot)
+			if err := st.save(path); err != nil {
+				return rowOf("player_gear", false, entries,
+					"the slot was emptied but the bench record cannot be written ("+err.Error()+"); a later run could not put the piece back")
+			}
+			if worn, gerr = io.gear(ctx); gerr != nil {
+				return rowOf("player_gear", false, entries, "UNVERIFIED: "+gerr.Error())
+			}
+			if worn[pl.slot] != 0 {
+				return rowOf("player_gear", false, entries, fmt.Sprintf(
+					"the module's gear read still shows item %d in slot %d after the unequip", worn[pl.slot], pl.slot))
+			}
+		}
+		// The equip is on the record before the server is asked to put the
+		// piece on: a crash after the move still leaves an undo.
+		st.addMove(playerGearMove{Slot: pl.slot, Entry: entry, GUID: piece.GUID, Kind: "equipped"})
+		idx := len(st.Moves) - 1
+		if err := st.save(path); err != nil {
+			return rowOf("player_gear", false, entries,
+				"the piece for slot "+fmt.Sprint(pl.slot)+" is known but the bench record cannot be written ("+err.Error()+")")
+		}
+		beforeOff := worn[16]
+		moved, eerr := io.equip(ctx, piece)
+		if moved != "" {
+			st.Moves[idx].GUID = moved
+			_ = st.save(path)
+		}
+		if eerr != nil {
+			return rowOf("player_gear", false, entries, fmt.Sprintf("put item %d (%s) in slot %d: %s", entry, pl.item.Name, pl.slot, eerr.Error()))
+		}
+		equipped++
+		if pl.slot == 15 {
+			// A two-hander releases the off hand into the bags as part of its
+			// own swap. The module's gear read is what says it happened (the
+			// piece stayed, or it did not); the displaced piece is recorded
+			// BEFORE the equip so the teardown takes the two-hander off first.
+			after, aerr := io.gear(ctx)
+			if aerr != nil {
+				return rowOf("player_gear", false, entries, "UNVERIFIED: "+aerr.Error())
+			}
+			if beforeOff != 0 && after[16] == 0 {
+				off, ok := s.pieceForSlot(st, 16, beforeOff, eq)
+				if !ok {
+					return rowOf("player_gear", false, entries, fmt.Sprintf(
+						"UNVERIFIED: item %d was in slot 16 before the two-hander and no read names its instance, so it cannot be put back", beforeOff))
+				}
+				st.insertMoveAt(idx, playerGearMove{Slot: 16, Entry: beforeOff, GUID: off.GUID, Kind: "unequipped"})
+				st.clearKnown(16)
+				if err := st.save(path); err != nil {
+					return rowOf("player_gear", false, entries,
+						"the off-hand moved to the bags but the bench record cannot be written ("+err.Error()+")")
+				}
+				idx++
+			}
+			worn = after
+		}
+		if worn[pl.slot] != entry {
+			if fresh, ferr := io.gear(ctx); ferr == nil {
+				worn = fresh
+			}
+			if worn[pl.slot] != entry {
+				return rowOf("player_gear", false, entries, fmt.Sprintf(
+					"the module's gear read does not show item %d in slot %d after the equip", entry, pl.slot))
+			}
+		}
+		guid := ""
+		if idx >= 0 && idx < len(st.Moves) {
+			guid = st.Moves[idx].GUID
+		}
+		st.setKnown(playerGearPiece{Slot: pl.slot, Entry: entry, GUID: guid})
+		if err := st.save(path); err != nil {
+			return rowOf("player_gear", false, entries,
+				"the equip landed but the bench record cannot be written ("+err.Error()+")")
 		}
 	}
-	eqAfter, confirmWhy := s.awaitConfirmedKit(ctx, cl, kit)
-	if confirmWhy != "" {
-		return rowOf("player_gear", false, entries, confirmWhy)
-	}
-	if missing := missingKitEntries(kit, eqAfter); len(missing) > 0 {
-		return rowOf("player_gear", false, entries,
-			fmt.Sprintf("UNVERIFIED: equipment read-back missing %d piece(s): %v", len(missing), missing))
-	}
-	return rowOf("player_gear", true, entries,
-		fmt.Sprintf("tier kit (level %d): %d piece(s) equipped and confirmed by equipment read", kitLevel, len(kit)))
+	return rowOf("player_gear", true, entries, fmt.Sprintf(
+		"tier kit (level %d): %d piece(s) already worn on the server's own gear read, %d equipped now and proved by it, %d of them given at a zero baseline",
+		kitLevel, proved, equipped, given))
 }
 
-// ensurePlayerItemInBags gives item through GM .additem if it is not already
-// in the player's inventory and waits for inv to confirm it placed.
-func (s *LiveSetup) ensurePlayerItemInBags(ctx context.Context, r *Repeat, guard *Guard, cl *Client, self string, inv InvSnapshot, item gear.Kit) error {
-	entry := int32(item.Entry)
-	if hasPlacedConfirmedItem(inv, entry) {
-		return nil
-	}
-	if countInvEntry(inv, entry) == 0 {
-		gctx, gcancel := context.WithTimeout(ctx, s.timeoutVal())
-		err := guard.Send(gctx, "additem", TargetSelf, self, fmt.Sprint(entry), "1")
-		gcancel()
-		s.ledgerOr(r).Add(map[string]any{"kind": "additem", "player": s.playerOr(r),
-			"item": item.Name, "item_id": entry, "count": 1})
-		if err != nil {
-			return fmt.Errorf(".additem %d (%s): %w", entry, item.Name, err)
+// bagPieceForKit finds the instance a kit placement will wear: this bench's
+// own recorded copy if it is back in the bags (a killed run's leftover), or a
+// placed bag copy the character carries. needGive is true only when the
+// character carries none of the item, so the caller may give one at a zero
+// baseline; it is the caller that records and sends the give, because the
+// slot must still be occupied at that moment (see ensurePlayerGearFor). why is
+// set when the carried copy cannot be moved: the kit never removes or
+// replaces a copy it did not create.
+func (s *LiveSetup) bagPieceForKit(ctx context.Context, io *playerGearIO, st playerGearState, entry int64, slot int) (piece playerGearPiece, needGive bool, why string) {
+	if mv, ok := st.newestMove(slot); ok && mv.Entry == entry && strings.TrimSpace(mv.GUID) != "" {
+		if _, err := io.placedBagRow(ctx, entry, mv.GUID); err == nil {
+			return playerGearPiece{Slot: slot, Entry: entry, GUID: mv.GUID}, false, ""
 		}
 	}
-	deadline := time.Now().Add(s.equipWaitVal())
-	for {
-		ictx, icancel := context.WithTimeout(ctx, s.timeoutVal())
-		cur, err := cl.Inv(ictx)
-		icancel()
-		if err == nil && cur.Known && !cur.Stale && hasPlacedConfirmedItem(cur, entry) {
-			return nil
-		}
-		if !time.Now().Before(deadline) {
-			return fmt.Errorf("UNVERIFIED: .additem %d (%s) not confirmed placed in inventory read-back", entry, item.Name)
-		}
-		sleepCtx(ctx, s.equipPollVal())
+	items, err := io.items(ctx)
+	if err != nil {
+		return playerGearPiece{}, false, "UNVERIFIED: " + err.Error()
 	}
+	var placed []InvItem
+	carried := 0
+	for _, it := range items {
+		if it.Entry != int32(entry) {
+			continue
+		}
+		carried += int(it.Count)
+		if _, worn := wornSlot(it); worn {
+			continue
+		}
+		if it.Placed && !it.Unconfirmed && strings.TrimSpace(it.GUID) != "" {
+			placed = append(placed, it)
+		}
+	}
+	if len(placed) == 1 {
+		return playerGearPiece{Slot: slot, Entry: entry, GUID: placed[0].GUID}, false, ""
+	}
+	if carried != 0 {
+		return playerGearPiece{}, false, fmt.Sprintf(
+			"the character carries %d unit(s) of item %d that this bench did not give and cannot move (%d placed bag copy/copies); the kit gives only at a zero baseline, so nothing was given",
+			carried, entry, len(placed))
+	}
+	return playerGearPiece{Slot: slot, Entry: entry}, true, ""
 }
 
-func (s *LiveSetup) awaitConfirmedKit(ctx context.Context, cl *Client, kit []gear.Kit) ([]EquipmentItem, string) {
-	deadline := time.Now().Add(s.equipWaitVal())
-	var lastEq []EquipmentItem
-	var lastWhy string
-	for {
-		tctx, cancel := context.WithTimeout(ctx, s.timeoutVal())
-		_, eq, why := readConfirmedEquipment(tctx, cl)
-		cancel()
-		lastEq, lastWhy = eq, why
-		if why == "" && len(missingKitEntries(kit, eq)) == 0 {
-			return eq, ""
-		}
-		if !time.Now().Before(deadline) {
-			return lastEq, lastWhy
-		}
-		sleepCtx(ctx, s.equipPollVal())
-	}
+// playerGearIOOf builds the gear handles over this repeat's session.
+func (s *LiveSetup) playerGearIOOf(r *Repeat, player string) *playerGearIO {
+	return &playerGearIO{Client: s.clientOr(r), TB: tbcmd.NewClient(s.runnerOr(r)), Player: player,
+		Ledger: s.ledgerOr(r), Wait: s.equipWaitVal(), Poll: s.equipPollVal(), Timeout: s.timeoutVal()}
 }
 
-// playerNoShield checks the player's off-hand slot (slot 16 / off_hand)
-// through inv and equipment, failing closed whenever the state cannot be
-// confirmed (unknown, stale, unconfirmed move, or RPC error).
+// pieceForSlot names the instance in a slot: this bench's own record first
+// (never a stale snapshot row), then the login snapshot row when it names the
+// same entry.
+func (s *LiveSetup) pieceForSlot(st playerGearState, slot int, entry int64, eq EquipmentSnapshot) (playerGearPiece, bool) {
+	if p, ok := st.knownPiece(slot); ok && p.Entry == entry && strings.TrimSpace(p.GUID) != "" {
+		return p, true
+	}
+	if mv, ok := st.newestMove(slot); ok && mv.Entry == entry && strings.TrimSpace(mv.GUID) != "" {
+		return playerGearPiece{Slot: slot, Entry: entry, GUID: mv.GUID}, true
+	}
+	for _, row := range eq.Slots {
+		if row.Slot == slot && !row.Unconfirmed && !eq.pending(slot) &&
+			int64(row.ItemEntry) == entry && strings.TrimSpace(row.GUID) != "" {
+			return playerGearPiece{Slot: slot, Entry: entry, GUID: row.GUID}, true
+		}
+	}
+	return playerGearPiece{}, false
+}
+
+// playerNoShield makes sure the player's off-hand slot (16 / off_hand) is
+// empty, and proves it from the server's own read. The test kit's read-only
+// `.tb gear <character> show` reports the item in every occupied slot from the
+// server's Player, so it sees the bench's own moves (a `.tb equip`, a swap)
+// that the client's `equipment` snapshot cannot: the snapshot keeps its old
+// rows after such a move and marks only the client's own move pending. A piece
+// the gear read shows is taken off by its own instance GUID (`.tb unequip
+// <character> guid <instance>`, which the module checks against the slot at the
+// moment of the move) and must then appear in the bags; the instance comes from
+// the bench's own record or the login snapshot, never from a stale row. An
+// empty slot on the gear read is the server's word: no record is needed.
 func (s *LiveSetup) playerNoShield(ctx context.Context, r *Repeat) map[string]any {
-	tctx, cancel := context.WithTimeout(ctx, s.timeoutVal())
-	defer cancel()
-	_, eq, why := readConfirmedEquipment(tctx, s.clientOr(r))
+	path := s.playerGearPathOf(r)
+	if r != nil {
+		r.PlayerGearPath = path
+	}
+	st, serr := loadPlayerGear(path)
+	if serr != nil {
+		return rowOf("player_no_shield", false, "unreadable",
+			"UNVERIFIED: the bench's player-gear record cannot be read ("+serr.Error()+")")
+	}
+	_, eq, why := s.awaitConfirmedRead(ctx, s.clientOr(r))
 	if why != "" {
 		return rowOf("player_no_shield", false, "unreadable", why)
 	}
-	for _, row := range eq {
-		if row.Slot == 16 || row.SlotName == "off_hand" {
-			desc := fmt.Sprintf("slot 16 (%s) holds item %d", row.SlotName, row.ItemEntry)
-			if row.Name != "" {
-				desc += " (" + row.Name + ")"
-			}
-			return rowOf("player_no_shield", false, row.ItemEntry, desc)
-		}
+	playerName := s.playerOr(r)
+	st.Server, st.Player = s.Server, playerName
+	st.seedKnown(eq)
+	io := s.playerGearIOOf(r, playerName)
+	worn, gerr := io.gear(ctx)
+	if gerr != nil {
+		return rowOf("player_no_shield", false, "unreadable", "UNVERIFIED: "+gerr.Error())
 	}
-	return rowOf("player_no_shield", true, "none", "equipment read confirms off-hand slot 16 is empty")
+	entry := worn[16]
+	if entry == 0 {
+		if serr := st.save(path); serr != nil {
+			return rowOf("player_no_shield", false, "unreadable",
+				"the slot is empty but the bench record cannot be written ("+serr.Error()+")")
+		}
+		return rowOf("player_no_shield", true, "none",
+			"the module's own gear read reports off-hand slot 16 empty")
+	}
+	desc := fmt.Sprintf("slot 16 (off_hand) holds item %d", entry)
+	piece, ok := s.pieceForSlot(st, 16, entry, eq)
+	if !ok {
+		return rowOf("player_no_shield", false, entry,
+			"UNVERIFIED: the module reads item "+fmt.Sprint(entry)+" in slot 16, but no read names its instance, so it cannot be taken off by instance")
+	}
+	moved, uwhy, uerr := io.unequip(ctx, piece)
+	if uerr != nil {
+		return rowOf("player_no_shield", false, entry, fmt.Sprintf("%s; %s", desc, uerr.Error()))
+	}
+	if !moved {
+		return rowOf("player_no_shield", false, entry,
+			fmt.Sprintf("%s; the module did not take the recorded instance %s off (%s)", desc, piece.GUID, uwhy))
+	}
+	if werr := io.waitGear(ctx, nil, map[int]bool{16: true}); werr != nil {
+		return rowOf("player_no_shield", false, entry, "UNVERIFIED: "+werr.Error())
+	}
+	st.addMove(playerGearMove{Slot: 16, Entry: entry, GUID: piece.GUID, Kind: "unequipped"})
+	st.clearKnown(16)
+	if serr := st.save(path); serr != nil {
+		return rowOf("player_no_shield", false, "unreadable",
+			"the slot was emptied but the bench record cannot be written ("+serr.Error()+")")
+	}
+	return rowOf("player_no_shield", true, "none",
+		fmt.Sprintf("%s; it was taken off by its own instance and is in the bags, and the module's gear read now reports the slot empty", desc))
 }
 
-func readConfirmedEquipment(ctx context.Context, cl *Client) (InvSnapshot, []EquipmentItem, string) {
+// awaitConfirmedRead waits/polls for a transient inventory read gap (a
+// snapshot the session does not have yet, one the server called stale) and
+// retries once at the deadline, failing closed if the gap remains.
+func (s *LiveSetup) awaitConfirmedRead(ctx context.Context, cl *Client) (InvSnapshot, EquipmentSnapshot, string) {
+	deadline := time.Now().Add(s.equipWaitVal())
+	for {
+		tctx, cancel := context.WithTimeout(ctx, s.timeoutVal())
+		inv, eq, why := readConfirmedEquipment(tctx, cl)
+		cancel()
+		if why == "" {
+			return inv, eq, ""
+		}
+		if !time.Now().Before(deadline) {
+			sleepCtx(ctx, s.equipPollVal())
+			tctx, cancel := context.WithTimeout(ctx, s.timeoutVal())
+			inv2, eq2, why2 := readConfirmedEquipment(tctx, cl)
+			cancel()
+			return inv2, eq2, why2
+		}
+		sleepCtx(ctx, s.equipPollVal())
+	}
+}
+
+// isTwoHandSlot reports whether a kit piece's slot name is a two-handed
+// weapon's (the main-hand slot holds both; only a two-hander also displaces
+// the off hand and cannot go there).
+func isTwoHandSlot(slot string) bool {
+	s := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(slot), "-", ""))
+	return strings.Contains(s, "two") || strings.Contains(s, "2h")
+}
+
+func kitSlotIndex(slot string) int {
+	switch strings.ToLower(strings.TrimSpace(slot)) {
+	case "head":
+		return 0
+	case "neck":
+		return 1
+	case "shoulder", "shoulders":
+		return 2
+	case "shirt", "body":
+		return 3
+	case "chest":
+		return 4
+	case "waist":
+		return 5
+	case "legs":
+		return 6
+	case "feet":
+		return 7
+	case "wrist", "wrists":
+		return 8
+	case "hands":
+		return 9
+	case "back":
+		return 14
+	case "main_hand", "mainhand", "twohand", "two_hand", "two-handed":
+		return 15
+	case "off_hand", "offhand", "shield":
+		return 16
+	case "ranged":
+		return 17
+	case "tabard":
+		return 18
+	default:
+		return -1
+	}
+}
+
+// readConfirmedEquipment reads the inventory and the equipment snapshot. The
+// snapshot is read of its own (the server's update fields), and it says which
+// of its rows are the client's guess (an own move the server has not
+// confirmed) and which slots such a move touched: a reader that needs the
+// server's word must refuse both (an unconfirmed row is a guess, and an empty
+// pending slot may still hold an item). The player gear path uses it only to
+// seed the instances a fresh login proves worn; every check of a slot the
+// bench moved comes from the module's own gear read (playergear.go). An
+// unknown inventory, or one the server called stale, is the failure.
+func readConfirmedEquipment(ctx context.Context, cl *Client) (InvSnapshot, EquipmentSnapshot, string) {
 	inv, err := cl.Inv(ctx)
 	if err != nil {
-		return InvSnapshot{}, nil, "UNVERIFIED: no inv read: " + err.Error()
+		return InvSnapshot{}, EquipmentSnapshot{}, "UNVERIFIED: no inv read: " + err.Error()
 	}
 	if !inv.Known {
-		return inv, nil, "UNVERIFIED: inventory not known yet (own create not arrived)"
+		return inv, EquipmentSnapshot{}, "UNVERIFIED: inventory not known yet (own create not arrived)"
 	}
 	if inv.Stale {
-		return inv, nil, "UNVERIFIED: inventory is stale (" + inv.StaleReason + ")"
-	}
-	for _, it := range inv.Items {
-		if it.Unconfirmed {
-			return inv, nil, fmt.Sprintf("UNVERIFIED: inventory has unconfirmed item move (entry %d)", it.Entry)
-		}
+		return inv, EquipmentSnapshot{}, "UNVERIFIED: inventory is stale (" + inv.StaleReason + ")"
 	}
 	eq, err := cl.Equipment(ctx)
 	if err != nil {
-		return inv, nil, "UNVERIFIED: no equipment read: " + err.Error()
+		return inv, EquipmentSnapshot{}, "UNVERIFIED: no equipment read: " + err.Error()
 	}
 	return inv, eq, ""
 }
 
-func countInvEntry(inv InvSnapshot, entry int32) int {
-	n := 0
-	for _, it := range inv.Items {
-		if it.Entry == entry {
-			n++
-		}
-	}
-	return n
+// kitPlacement is one kit piece and the equipment slot it belongs in.
+type kitPlacement struct {
+	item gear.Kit
+	slot int
 }
 
-func hasPlacedConfirmedItem(inv InvSnapshot, entry int32) bool {
-	for _, it := range inv.Items {
-		if it.Entry == entry && it.Placed && !it.Unconfirmed {
+// kitPlacements maps every kit piece to its equipment slot. A slot name the
+// client has no index for is -1. The off-hand piece comes first, so a
+// one-handed main-hand is never given while its off hand is empty (the core's
+// additem could put it there, where no read names it).
+func kitPlacements(kit []gear.Kit) []kitPlacement {
+	out := make([]kitPlacement, 0, len(kit))
+	for _, item := range kit {
+		out = append(out, kitPlacement{item: item, slot: kitSlotIndex(item.Slot)})
+	}
+	rank := func(slot int) int {
+		switch slot {
+		case 16:
+			return 0
+		case 15:
+			return 1
+		}
+		return 2
+	}
+	sort.SliceStable(out, func(i, j int) bool { return rank(out[i].slot) < rank(out[j].slot) })
+	return out
+}
+
+// pending reports whether an unconfirmed own move touched one slot.
+func (e EquipmentSnapshot) pending(slot int) bool {
+	for _, s := range e.Pending {
+		if s == slot {
 			return true
 		}
 	}
 	return false
-}
-
-func equippedEntrySet(eq []EquipmentItem) map[int32]bool {
-	out := make(map[int32]bool, len(eq))
-	for _, row := range eq {
-		if row.ItemEntry > 0 {
-			out[row.ItemEntry] = true
-		}
-	}
-	return out
-}
-
-func missingKitEntries(kit []gear.Kit, eq []EquipmentItem) []int32 {
-	have := equippedEntrySet(eq)
-	var missing []int32
-	for _, item := range kit {
-		entry := int32(item.Entry)
-		if !have[entry] {
-			missing = append(missing, entry)
-		}
-	}
-	return missing
 }
 
 // TrialNeeds extracts the SKIPPED needs of a setup doc ("" when none).

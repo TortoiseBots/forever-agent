@@ -13,5 +13,6 @@
 // File layout mirrors the Python trl/live package: slot.go (leases),
 // client.go (typed serve wrappers), guard.go (GM allowlist), ledger.go
 // (cleanup trail), marks.go (monotonic clock), collect.go (pump + sampler),
-// run.go (RunTrial + dry scripts).
+// run.go (RunTrial + dry scripts), items.go (the give/clear journal) and
+// playergear.go (the bench's own record of the player's gear moves).
 package live

@@ -145,3 +145,30 @@ func TestServeGMCombatLogOldCoreUnsupported(t *testing.T) {
 	a.stop(t)
 	f.wait(t)
 }
+
+// A core whose `.gm` is a command table without a combatlog entry answers its
+// help block (the 2026-11-29 sweep's server: "### USAGE: .gm ..." and a
+// "Possible subcommands:" list of chat/fly/ingame/list/off/on/visible). That is
+// the same gap as "no such command": the callers must see unsupported-core, not
+// a watch that failed for another reason, or the bench scores an empty log.
+func TestCombatLogUnsupportedReadsAHelpBlock(t *testing.T) {
+	block := strings.Join([]string{
+		"### USAGE: .gm ...",
+		"Possible subcommands:",
+		"|- gm chat",
+		"|- gm fly",
+		"|- gm off",
+		"|- gm on",
+		"|- gm visible",
+	}, "\n")
+	if !combatLogUnsupported(block) {
+		t.Fatal("a .gm help block without combatlog must be unsupported-core")
+	}
+	withIt := block + "\n|- gm combatlog"
+	if combatLogUnsupported(withIt) {
+		t.Fatal("a help block that lists combatlog is a usage failure of a command the core has")
+	}
+	if combatLogUnsupported("You have no combat log watch.") {
+		t.Fatal("an ordinary answer is not a help block")
+	}
+}

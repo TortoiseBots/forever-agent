@@ -13,18 +13,20 @@ import (
 	"github.com/pjerra/forever-agent/internal/forever/command/tbcmd"
 	"github.com/pjerra/forever-agent/internal/trials/data"
 	"github.com/pjerra/forever-agent/internal/trials/pyjson"
+	"github.com/pjerra/forever-agent/internal/trials/spells"
 )
 
 // Bots.go: the hire pool and per-bot provisioning (trial["bot"] and
 // trial["extra_bots"]): login, engine on, level, train, talent kit, the
 // consumables luggage, role, party, and the read-backs each step proves
-// itself with. The `blue` bot kit has no Forever item source yet
-// (gear_kits.json covers warriors only), so a spec that wants worn gear is
-// SKIPPED with needs=bot_items (never a pass without a scan/equip read-back);
-// consumables prove through `ItemScan` (exists=yes). For an extra hire a
-// SKIPPED kit is noted on extra_bots_present and does not fail it: presence is
-// the hire, the kit is a SKIP the main hire's bot_items row reports the same
-// way, and a kit the overlay does carry still fails presence on a refusal.
+// itself with. The `blue` bot kit has no item source for most classes (the
+// Forever overlay carries the priest level-40 kit only), so a spec that wants
+// worn gear is SKIPPED with needs=bot_items (never a pass without a
+// scan/equip read-back); consumables prove through `ItemScan` (exists=yes).
+// For an extra hire a SKIPPED kit is noted on extra_bots_present and does not
+// fail it: presence is the hire, the kit is a SKIP the main hire's bot_items
+// row reports the same way, and a kit the overlay does carry still fails
+// presence on a refusal.
 //
 // A bot is a pool character named in the slot config's `pool` block (D5:
 // invented names `Atank Bheal Cmage Dcmd` style): the runner never invents
@@ -55,21 +57,56 @@ type Provisioner struct {
 	// Timeout bounds one provisioning step; 0 means 20 s.
 	Timeout time.Duration
 
-	// Server names the test server the marks belong to (a character name
-	// may exist on two servers); RecoveryPath is the recovery mark file of
-	// the items this trial gives (see items.go); empty keeps the marks in
-	// memory only.
-	Server       string
-	RecoveryPath string
+	// LogoutWait and LogoutPoll bound the wait for a leftover session (a
+	// pool bot found already online) to leave the party roster; 0 means 20 s
+	// and 500 ms.
+	LogoutWait time.Duration
+	LogoutPoll time.Duration
+
+	// Server names the test server the grants belong to (a character name
+	// may exist on two servers); GrantPath is the item grant file of the
+	// items this trial gives (see items.go); empty keeps the grants in
+	// memory only. Account is the slot's game account and SessionPath the
+	// file of the sessions the bench started (see sessions.go): the setup
+	// ends a leftover session only when both name it.
+	Server      string
+	GrantPath   string
+	Account     string
+	SessionPath string
+	// Trial names the trial whose gives this provisioner records, so a
+	// pending grant record can say which trial sent the give that never
+	// answered. It is evidence only, never part of a match. Repeat is the
+	// repeat index of that trial, carried the same way. Run names the run
+	// that writes the records: the teardown's settleItem retires only its
+	// own run's records, so a record from an earlier run is never settled by
+	// this one. Empty in a bare provisioner means the records carry no run
+	// stamp (the tests' direct use); the runner always sets it.
+	Trial  string
+	Repeat int
+	Run    string
+
+	// Baseline and OnBench are the run baseline of the slots file's
+	// characters (baseline.go): a give on such a character resets to the run
+	// baseline at the teardown, and only then is a nonzero or changed count
+	// safe.
+	Baseline *RunBaseline
+	OnBench  func(string) bool
+
+	// CharGUIDs maps a hire's lower-case name to the character GUID the
+	// setup read, so a grant records the character beyond its name.
+	CharGUIDs map[string]string
 
 	// OnHire and OnExtra are told a hire's name as soon as it is logged in
-	// (or found already online), before any later step can fail, so a
-	// failed setup can still log it out.
-	OnHire  func(name string)
-	OnExtra func(name string)
+	// (a confirmed login, never a session found already online), before any
+	// later step can fail, so a failed setup can still log it out. OnHireGUID adds the character GUID
+	// once the party roster proved it.
+	OnHire     func(name string)
+	OnExtra    func(name string)
+	OnHireGUID func(name, guid string)
 
-	markOnce sync.Once
-	recovery *recoveryMarks
+	markOnce   sync.Once
+	grantLog   *grantFile
+	sessionLog *sessionFile
 }
 
 // BotSpec is trial["bot"] (or one extra_bots entry): what to provision.
@@ -131,10 +168,165 @@ type ProvisionResult struct {
 }
 
 // alreadyLoggedIn is the module's "that bot is already logged in or
-// loading" answer: the hire is there (a leftover session of an earlier
-// repeat or run), so the login step is satisfied and the read-backs decide.
+// loading" answer: a session is online under the pool bot's name. The answer
+// names no owner, so the name alone proves nothing: only a session the bench
+// itself started and still holds the proof of (recorded in sessions.go with
+// the character GUID the server gave that login, the master the login named,
+// and the bench process that recorded it, all read again now) is the bench's
+// to end. Any other online session is left alone and the trial SKIPS with the
+// reason.
 func alreadyLoggedIn(lines []string) bool {
 	return strings.Contains(strings.ToLower(strings.Join(lines, " ")), "already logged in")
+}
+
+// loginOutcome is one pool login: the module's answer and error, the
+// evidence of what happened to a leftover session (leftover, "" when there
+// was none), and foreign: the reason an online session under the name is not
+// one the bench started (the trial must not end it).
+type loginOutcome struct {
+	lines    []string
+	err      error
+	leftover string
+	foreign  string
+	// leftAlone names why a session the bench's record proved could not have
+	// that proof shown again immediately before a logout send: the send was
+	// skipped and the session left alone.
+	leftAlone string
+}
+
+// loginPoolBot logs one pool bot in. A session already online under that
+// pool name is ended first and the login is tried once more, but only when
+// the bench's own record proves that login (ownsSession: this process wrote
+// it, the server shows the character GUID it recorded, and the module reports
+// the session as a bot bound to its master); anything else online is reported
+// as foreign and left untouched. A login that succeeds is recorded before it is used, so a
+// killed run's leftover is provable by the next one. The caller still checks
+// alreadyLoggedIn on the returned lines, because a logout can race the
+// module's own login.
+func (p *Provisioner) loginPoolBot(ctx context.Context, name string) loginOutcome {
+	login := func() ([]string, error) {
+		loginCtx, cancel := p.ctxOf(ctx)
+		defer cancel()
+		l, e := p.TB.FreeTextLogin(loginCtx, name, p.Player)
+		p.Ledger.Add(map[string]any{"kind": "login", "bot": name, "reply": firstLines(l), "error": errText(e)})
+		return l, e
+	}
+	out := loginOutcome{}
+	out.lines, out.err = login()
+	if !alreadyLoggedIn(out.lines) {
+		if out.err == nil {
+			p.recordSession(name)
+		}
+		return out
+	}
+	owned, why := p.ownsSession(ctx, name, "")
+	if !owned {
+		out.foreign = why
+		return out
+	}
+	out.leftover, out.leftAlone = p.endLeftoverSession(ctx, name)
+	out.lines, out.err = login()
+	if out.err == nil && !alreadyLoggedIn(out.lines) {
+		// The leftover session is gone (the retried login proved it) and this
+		// login is a fresh one: the old record is settled, the new one
+		// recorded.
+		p.forgetSession(name)
+		p.recordSession(name)
+	}
+	return out
+}
+
+// endLeftoverSession ends a pool bot's leftover session: `.tb logout` on
+// that character (a transport failure gets a second send) and a wait for it
+// to leave the party roster. It returns its evidence, and the reason the
+// session was left alone when the bench's proof of the login could not be
+// shown again immediately before a send (no send then goes out). The caller
+// proves the end with the login that follows (the module's "logging in"
+// answer), since a party roster alone cannot name a session. A refusal or an
+// unreadable roster is reported, never read as "the session is gone".
+func (p *Provisioner) endLeftoverSession(ctx context.Context, name string) (string, string) {
+	var notes []string
+	for send := 1; send <= 2; send++ {
+		// The record and the module's live binding proved the login before
+		// this call; re-read them now, because `.tb logout` acts on whatever
+		// session holds the character at the moment of the send.
+		if owned, why := p.ownsSession(ctx, name, ""); !owned {
+			leftAlone := "left alone: the bench's proof of the login cannot be shown again immediately before the logout (" +
+				why + "); no logout sent"
+			notes = append(notes, leftAlone)
+			return strings.Join(notes, "; "), leftAlone
+		}
+		tctx, cancel := p.ctxOf(ctx)
+		lines, err := p.TB.FreeTextLogout(tctx, name)
+		cancel()
+		p.Ledger.Add(map[string]any{"kind": "leftover_logout", "bot": name, "send": send,
+			"reply": firstLines(lines), "error": errText(err)})
+		if err == nil {
+			notes = append(notes, ".tb logout "+name+" sent")
+			break
+		}
+		notes = append(notes, ".tb logout "+name+": "+tbErrText(err, lines))
+		// A module refusal is its answer and ends the attempts; only a
+		// transport failure (an aborted call, a closed connection) is no
+		// answer at all and gets the second send.
+		if tbcmd.IsRefusal(err) || send == 2 || ctx.Err() != nil {
+			return strings.Join(notes, "; "), ""
+		}
+	}
+	deadline := time.Now().Add(p.leftoverLogoutWait())
+	var last string
+	for {
+		members, err := p.partyMembers(ctx)
+		switch {
+		case err != nil:
+			last = "the party roster is unreadable: " + trimReason(err.Error())
+		case !hasName(members, name):
+			notes = append(notes, "the party roster no longer lists it")
+			return strings.Join(notes, "; "), ""
+		default:
+			last = "still in the party roster"
+		}
+		if !time.Now().Before(deadline) || ctx.Err() != nil {
+			notes = append(notes, last+" after the wait")
+			return strings.Join(notes, "; "), ""
+		}
+		select {
+		case <-ctx.Done():
+			notes = append(notes, last+" when the context ended")
+			return strings.Join(notes, "; "), ""
+		case <-time.After(p.leftoverLogoutPoll()):
+		}
+	}
+}
+
+func (p *Provisioner) leftoverLogoutWait() time.Duration {
+	if p.LogoutWait > 0 {
+		return p.LogoutWait
+	}
+	return 20 * time.Second
+}
+
+func (p *Provisioner) leftoverLogoutPoll() time.Duration {
+	if p.LogoutPoll > 0 {
+		return p.LogoutPoll
+	}
+	return 500 * time.Millisecond
+}
+
+// partyMembers reads the party roster's member names. A read failure is
+// returned, never an empty roster: "nobody on it" must be a proved answer.
+func (p *Provisioner) partyMembers(ctx context.Context) ([]string, error) {
+	tctx, cancel := p.ctxOf(ctx)
+	defer cancel()
+	info, err := p.Client.Party(tctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(info.Members))
+	for _, m := range info.Members {
+		out = append(out, m.Name)
+	}
+	return out, nil
 }
 
 // timeoutOf bounds one step.
@@ -184,17 +376,33 @@ func (p *Provisioner) Provision(ctx context.Context, trial map[string]any, guids
 			return out, rows, nil
 		}
 		name = candidate
-		loginCtx, cancel := p.ctxOf(ctx)
-		lines, err := p.TB.FreeTextLogin(loginCtx, name, p.Player)
-		cancel()
-		p.Ledger.Add(map[string]any{"kind": "login", "bot": name, "reply": firstLines(lines)})
-		if err != nil && !alreadyLoggedIn(lines) {
-			// "already logged in or loading" is a leftover session of this
-			// same hire: it is there, and the read-backs below decide.
-			rows = append(rows, rowOf("bot_present", false, nil, ".tb login "+name+": "+tbErrText(err, lines)))
+		res := p.loginPoolBot(ctx, name)
+		if res.foreign != "" {
+			rows = append(rows, rowOf("bot_present", false, nil, "SKIPPED needs=bot_present: .tb login "+name+
+				": the character is online in a session this bench did not start ("+res.foreign+
+				"); the setup ends only a session its own record and the module's live binding agree it started, so the pool bot is left alone"))
 			return out, rows, nil
 		}
-		p.hired(name) // from here on a failed setup must still log it out
+		if alreadyLoggedIn(res.lines) {
+			if res.leftAlone != "" {
+				// The session was the bench's by its record, but the proof
+				// could not be re-shown at the send: nothing was ended, and
+				// the bag is left alone rather than logged out blindly.
+				rows = append(rows, rowOf("bot_present", false, nil, "SKIPPED needs=bot_present: .tb login "+name+
+					": the pool bot is still online; "+res.leftAlone))
+				return out, rows, nil
+			}
+			rows = append(rows, rowOf("bot_present", false, nil, ".tb login "+name+
+				": the character is still online in a session this trial did not start; ending it did not free the pool bot ("+res.leftover+")"))
+			return out, rows, nil
+		}
+		if res.err != nil {
+			rows = append(rows, rowOf("bot_present", false, nil, ".tb login "+name+": "+tbErrText(res.err, res.lines)))
+			return out, rows, nil
+		}
+		// The login is confirmed: this trial acquired the session, so from
+		// here on a failed setup must still log it out.
+		p.hired(name)
 		// The login is asynchronous: the hire appears in the party roster
 		// (or the units model) a moment later. The party row is the
 		// identity; a name in chat is not.
@@ -214,6 +422,14 @@ func (p *Provisioner) Provision(ctx context.Context, trial map[string]any, guids
 			rows = append(rows, rowOf("bot_present", false, name, name+" logged in but is neither in the party roster nor in view after 20 s"))
 			return out, rows, nil
 		}
+		// The server's identity for this login is readable even when the
+		// party row is not: record the character GUID the roster or the unit
+		// row gave, so a teardown can prove this login (sessions.go, rule 1).
+		if guid == "" {
+			guid = pg
+		}
+		p.setCharGUID(name, guid)
+		p.recordSession(name)
 		if pg == "" {
 			rows = append(rows, rowOf("bot_present", false, name, name+" is in view but not a party member; no hire identity"))
 			return out, rows, nil
@@ -228,6 +444,11 @@ func (p *Provisioner) Provision(ctx context.Context, trial map[string]any, guids
 	}
 	out.HireGUID = guid
 	guids["bot"] = guid
+	p.setCharGUID(name, guid)
+	// The server's identity for this login is known now: the record written
+	// at login carries the character GUID the roster named, so a later proof
+	// can require the server to show that same GUID (sessions.go, rule 1).
+	p.recordSession(name)
 
 	// The pool bot is reused across runs and may be left dead: revive it and
 	// refill it before anything is measured, proved by `.tb state`.
@@ -254,8 +475,16 @@ func (p *Provisioner) Provision(ctx context.Context, trial map[string]any, guids
 	if r := p.ensureTalents(ctx, spec, name); r != nil {
 		rows = append(rows, r)
 	}
-	if r := p.ensureBotGear(ctx, spec, name); r != nil {
-		rows = append(rows, r)
+	if r, gerr := p.ensureBotGear(ctx, spec, name); r != nil || gerr != nil {
+		if r != nil {
+			rows = append(rows, r)
+		}
+		if gerr != nil {
+			// A copy the give created but no grant names can never be
+			// proved removed: the repeat stops here and the sweep stops
+			// with it (see items.go).
+			return out, rows, gerr
+		}
 	}
 	if r := p.ensureRole(ctx, spec, name); r != nil {
 		rows = append(rows, r)
@@ -307,22 +536,40 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 				continue
 			}
 			name = candidate
-			loginCtx, cancel := p.ctxOf(ctx)
-			lines, err := p.TB.FreeTextLogin(loginCtx, name, p.Player)
-			cancel()
-			if err != nil {
+			res := p.loginPoolBot(ctx, name)
+			if res.foreign != "" {
 				presentOK = false
-				presentEv = append(presentEv, fmt.Sprintf("extra%d: .tb login %s: %s", i+1, name, tbErrText(err, lines)))
-				p.Ledger.Add(map[string]any{"kind": "login", "bot": name, "extra": i + 1, "reply": firstLines(lines)})
+				presentEv = append(presentEv, fmt.Sprintf("extra%d: SKIPPED needs=extra_bots_present: .tb login %s: the character is online in a session this bench did not start (%s); the setup ends only a session its own record and the module's live binding agree it started, so the pool bot is left alone", i+1, name, res.foreign))
 				names = append(names, "")
 				guidList = append(guidList, "")
 				continue
 			}
-			p.Ledger.Add(map[string]any{"kind": "hire", "name": name, "class": spec.Class, "extra": i + 1, "reply": firstLines(lines)})
+			if alreadyLoggedIn(res.lines) {
+				presentOK = false
+				presentEv = append(presentEv, fmt.Sprintf("extra%d: .tb login %s: still online in a session this trial did not start; ending it did not free the pool bot (%s)", i+1, name, res.leftover))
+				names = append(names, "")
+				guidList = append(guidList, "")
+				continue
+			}
+			if res.err != nil {
+				presentOK = false
+				presentEv = append(presentEv, fmt.Sprintf("extra%d: .tb login %s: %s", i+1, name, tbErrText(res.err, res.lines)))
+				names = append(names, "")
+				guidList = append(guidList, "")
+				continue
+			}
+			p.Ledger.Add(map[string]any{"kind": "hire", "name": name, "class": spec.Class, "extra": i + 1, "reply": firstLines(res.lines)})
 			presentEv = append(presentEv, fmt.Sprintf("extra%d: .tb login %s", i+1, name))
 		}
 		p.hiredExtra(name)
 		guid := p.partyGUIDOf(ctx, name)
+		if guid == "" {
+			// The session's server identity is readable from its unit row
+			// even when the party check fails: record it, so the teardown can
+			// prove this login (sessions.go, rule 1).
+			p.setCharGUID(name, p.unitGUIDOf(ctx, name))
+			p.recordSession(name)
+		}
 		if name != "" && (guid == "" || guid == out.HireGUID || hasGUID(guidList, guid)) {
 			presentOK = false
 			presentEv = append(presentEv, fmt.Sprintf("extra%d %s has no distinct party guid (%s)", i+1, name, guidOrNone(guid)))
@@ -332,6 +579,8 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 		}
 		names = append(names, name)
 		guidList = append(guidList, guid)
+		p.setCharGUID(name, guid)
+		p.recordSession(name)
 		p.engineOn(ctx, name)
 		if r := p.ensureLevel(ctx, spec, name); r != nil && !rowOK(r) {
 			presentOK = false
@@ -348,7 +597,10 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 			roleEv = append(roleEv, fmt.Sprintf("extra%d %s: %s", i+1, name, rowEvidence(r)))
 		}
 		if len(spec.Items) > 0 || spec.Gear != "" {
-			if r := p.ensureBotGear(ctx, spec, name); r != nil && !rowOK(r) {
+			if r, gerr := p.ensureBotGear(ctx, spec, name); gerr != nil {
+				// An unrecorded grant stops the provisioning and the sweep.
+				return out, rows, gerr
+			} else if r != nil && !rowOK(r) {
 				ev := rowEvidence(r)
 				if skippedIn(ev) == "bot_items" {
 					// The overlay carries no such kit (no Forever item
@@ -669,17 +921,23 @@ func (p *Provisioner) ensureTalents(ctx context.Context, spec BotSpec, name stri
 	}
 	if len(unknown) > 0 {
 		return rowOf("bot_spec", false, spec.Spec, fmt.Sprintf(
-			"SKIPPED needs=bot_spec: .tb learn answered unknown for spell(s) %s of the %s/%s kit; this server cannot learn them",
-			joinUint32s(unknown), spec.Class, spec.Spec))
+			"SKIPPED needs=bot_spec: module/core gap — .tb learn answered unknown for spell(s) %s of the %s/%s kit; this server cannot learn them",
+			spellIDNames(unknown), spec.Class, spec.Spec))
 	}
 	return rowOf("bot_spec", true, spec.Spec, fmt.Sprintf(".tb learn %s: %d spell(s) learned|known", name, len(rep.Results)))
 }
 
-// joinUint32s renders ids as "a, b" for a row's evidence.
-func joinUint32s(ids []uint32) string {
+// spellIDNames renders ids as "51328 (Righteous Defense), ...": the spell's
+// name from the copied spell table when it holds one, the bare id otherwise.
+func spellIDNames(ids []uint32) string {
 	parts := make([]string, len(ids))
 	for i, id := range ids {
-		parts[i] = strconv.FormatUint(uint64(id), 10)
+		key := strconv.FormatUint(uint64(id), 10)
+		if name := spells.NameFor(int64(id)); name != key {
+			parts[i] = key + " (" + name + ")"
+		} else {
+			parts[i] = key
+		}
 	}
 	return strings.Join(parts, ", ")
 }
@@ -732,46 +990,81 @@ func specOverlay(over any, class, spec string, base []any) []any {
 // ensureBotGear covers the trial's `bot_items` row: the consumable luggage
 // AND the `blue` kit read-back. Trial items (e.g. Sweet Nectar) are luggage,
 // granted by free-text additem and proved to exist by typed `ItemScan`
-// (exists=yes). The `blue` kit is scanned the same way and each scannable
-// piece is worn through typed `Equip replace`; the row is ok ONLY when the
-// scans prove every expected id and every equip answers `equipped`. There is
-// no Forever item source for the kit yet (gear_kits.json covers warriors
-// only), so a spec that wants worn gear returns ok=false with a SKIPPED
-// reason: a required row that is SKIPPED makes the trial SKIPPED, never PASS.
-func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name string) map[string]any {
+// (exists=yes). The `blue` kit is scanned the same way, then each piece's give
+// must put its own instance on the body (the server's gear read proves it; no
+// `.tb equip`, which would create a copy no grant names); the row is ok ONLY
+// when the scans prove every expected id and every give's copy is worn. The
+// overlay carries no kit for the other classes, so a spec that wants worn
+// gear returns ok=false with a SKIPPED reason: a required row that is SKIPPED
+// makes the trial SKIPPED, never PASS.
+func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name string) (map[string]any, error) {
 	if spec.Gear == "" && len(spec.Items) == 0 {
-		return nil
+		return nil, nil
 	}
-	// A killed run leaves what it gave in the bags: take that back first so
-	// the new items fit. A clear that fails is not fatal here; a full bag
-	// then ends the give as SKIPPED needs=bot_bag_space.
-	if ev, ok := p.ClearGiven(ctx, name); !ok {
-		p.Ledger.Add(map[string]any{"kind": "items_clear_failed", "bot": name, "evidence": ev})
+	// What an earlier trial (or a killed run) left behind is taken back
+	// before the new items go in, but only the item instances those trials'
+	// grants recorded: each grant is one instance the module named, and every
+	// unit of that id is the bench's because the give only went out with a
+	// zero baseline. A copy no record names is never touched: not the hire's
+	// own stack, not a copy that merged. A clear that cannot be proved fails
+	// this row closed instead of giving into bags it cannot certify. A
+	// slots-file character's earlier-run records are handled by its run start
+	// (items.go's benchStart), which runs before every give and stops on a
+	// leftover it cannot prove; this clear is the non-slot rule's.
+	clearEv, clearOK := p.ClearGiven(ctx, name)
+	if !clearOK {
+		p.Ledger.Add(map[string]any{"kind": "items_clear_failed", "bot": name, "evidence": clearEv})
+		if pendingGrantIn(clearEv) {
+			// An earlier give there was never recorded: the bench cannot say
+			// which copies it created, so it gives nothing more into those
+			// bags and leaves them to a human.
+			return rowOf("bot_items", false, itemIDs(spec.Items), "SKIPPED needs=bot_items: "+clearEv), nil
+		}
+		return rowOf("bot_items", false, itemIDs(spec.Items), "leftover trial items not cleared: "+clearEv), nil
 	}
+	var kit []botKitItem
 	if spec.Gear != "" {
-		kit := botGearKit(spec.Class, spec.Gear, spec.Level)
+		kit = botGearKit(spec.Class, spec.Gear, spec.Level)
 		if len(kit) == 0 {
 			return rowOf("bot_items", false, kitSummary(spec),
-				"SKIPPED needs=bot_items: no "+spec.Gear+" kit for "+spec.Class+" level "+itoa(spec.Level)+" in the Forever overlay (nothing scanned or equipped)")
+				"SKIPPED needs=bot_items: no "+spec.Gear+" kit for "+spec.Class+" level "+itoa(spec.Level)+" in the Forever overlay (nothing scanned or equipped)"), nil
 		}
+	}
+	// The run start reads the run baseline of every item id this setup will
+	// give, in one pass and before any give of the run (items.go's benchStart):
+	// a loot or a use between two gives must not become the baseline.
+	if p.isBench(name) {
+		ids := make([]uint32, 0, len(spec.Items)+len(kit))
+		for _, id := range itemIDs(spec.Items) {
+			if id != 0 { // an unknown name is reported by its own give
+				ids = append(ids, id)
+			}
+		}
+		for _, item := range kit {
+			ids = append(ids, item.Entry)
+		}
+		if err := p.benchStart(ctx, name, ids); err != nil {
+			return rowOf("bot_items", false, ids, "SKIPPED needs=bot_items: "+err.Error()), nil
+		}
+	}
+	if kit != nil {
 		return p.wearKit(ctx, spec, name, kit)
 	}
 	for _, item := range spec.Items {
 		id := mustItemID(item.Name)
 		if id == 0 {
-			return rowOf("bot_items", false, nil, "no item id for "+item.Name)
+			return rowOf("bot_items", false, nil, "no item id for "+item.Name), nil
 		}
-		lines, err := p.giveItem(ctx, name, id, uint32(item.Count))
-		p.Ledger.Add(map[string]any{"kind": "additem", "bot": name, "item": item.Name, "item_id": id, "count": item.Count, "reply": firstLines(lines)})
+		lines, err := p.giveItem(ctx, name, item.Name, id, uint32(item.Count))
 		if err != nil {
-			return p.giveFailedRow(ctx, name, item.Name, nil, err, lines)
+			return p.giveFailedRow(ctx, name, item.Name, nil, err, lines), grantFailure(err)
 		}
 	}
 	row := p.scanItems(ctx, name, itemIDs(spec.Items))
 	if row != nil {
-		return row
+		return row, nil
 	}
-	return rowOf("bot_items", true, len(spec.Items), ".tb itemscan proves every consumable exists")
+	return rowOf("bot_items", true, len(spec.Items), ".tb itemscan proves every consumable exists"), nil
 }
 
 // giveFailedRow is the bot_items row for a refused give. A full bag gets one
@@ -785,27 +1078,78 @@ func (p *Provisioner) giveFailedRow(ctx context.Context, bot, item string, ids a
 	return itemsGiveRow(bot, item, ids, err, lines, ev, ok)
 }
 
-// wearKit grants, scans and wears one bot kit: every piece must scan as
-// existing and equippable and every equip must answer "equipped", else the
-// row is a failed read-back (the core's own refusal is the evidence).
-func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, kit []botKitItem) map[string]any {
+// botKitProficiencies are the armor and shield proficiency spells a bot kit
+// needs, by class. Cloth needs none, and a hire is levelled with `.tb level`,
+// which does not train armor skills on every build; a GM-levelled paladin
+// had no plate, so the plate pieces answered canequip=no. `.tb learn` on the
+// bot is the module's own command (the same one the talent kit uses); a
+// refusal is logged and the equip read-back still decides.
+var botKitProficiencies = map[string][]uint32{
+	"paladin": {750, 9116}, // plate, shields
+	"warrior": {750, 9116},
+	"druid":   {9077}, // leather
+	"rogue":   {9077},
+}
+
+// wearKit gives and wears one bot kit: every piece must scan as existing and
+// equippable, the give must put that copy on the body (the server's own gear
+// read says so), and no `.tb equip` is sent. A piece the give could not put on
+// makes the row SKIPPED needs=bot_items: the module cannot equip a named
+// instance, and a copy no grant names is never created.
+func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, kit []botKitItem) (map[string]any, error) {
 	ids := make([]uint32, 0, len(kit))
 	for _, item := range kit {
 		ids = append(ids, item.Entry)
 	}
-	for _, item := range kit {
-		lines, err := p.giveItem(ctx, name, item.Entry, 1)
-		p.Ledger.Add(map[string]any{"kind": "additem", "bot": name, "item": item.Name, "item_id": item.Entry, "count": 1, "reply": firstLines(lines)})
-		if err != nil {
-			return p.giveFailedRow(ctx, name, item.Name, ids, err, lines)
-		}
+	if spells := botKitProficiencies[strings.ToLower(spec.Class)]; len(spells) > 0 {
+		tctx, cancel := p.ctxOf(ctx)
+		rep, err := p.TB.Learn(tctx, name, spells...)
+		cancel()
+		p.Ledger.Add(map[string]any{"kind": "kit_proficiency", "bot": name, "spells": spells, "reply": learnSummary(rep, err)})
 	}
+	equipped := 0
+	// The core's `.tb additem` already equips the piece when its slot is free
+	// (StoreNewItemInBestSlots). The module's `.tb equip ... replace` takes an
+	// item id, not an instance: on a piece already worn it stores and swaps in
+	// a SECOND copy no grant names, and it cannot put a named bag instance on
+	// either. So each give is followed by the server's own gear read, and the
+	// piece counts only when that read shows a slot the give filled with it.
+	// A gear read that fails is kept for the row's evidence and does not stop
+	// the gives themselves: a give whose answer names no copy is a fatal stop
+	// that must not be hidden behind a read the module does not answer.
+	before, gearErr := p.wornSlots(ctx, name)
+	for _, item := range kit {
+		lines, gerr := p.giveItem(ctx, name, item.Name, item.Entry, 1)
+		if gerr != nil {
+			return p.giveFailedRow(ctx, name, item.Name, ids, gerr, lines), grantFailure(gerr)
+		}
+		if gearErr != nil {
+			continue
+		}
+		after, serr := p.wornSlots(ctx, name)
+		if serr != nil {
+			gearErr = serr
+			continue
+		}
+		if countWorn(after, item.Entry) <= countWorn(before, item.Entry) {
+			// The give's copy went to the bags (its slot was taken), and the
+			// module cannot put that named instance on: nothing is moved
+			// rather than create an unrecorded copy.
+			return rowOf("bot_items", false, ids, fmt.Sprintf(
+				"SKIPPED needs=bot_items: item %d (%s) was given but the module did not put it on (its slot is taken, so the give stored it in the bags), and its `.tb equip` takes an item id and would create a copy no grant names: nothing was equipped",
+				item.Entry, item.Name)), nil
+		}
+		equipped++
+		before = after
+	}
+	// The read-only scan proves the kit is what the server holds and can
+	// equip; a refusal here is the core's own answer.
 	tctx, cancel := p.ctxOf(ctx)
 	rep, err := p.TB.ItemScan(tctx, name, ids...)
 	cancel()
 	p.Ledger.Add(map[string]any{"kind": "itemscan", "bot": name, "reply": itemScanSummary(rep, err)})
 	if err != nil {
-		return rowOf("bot_items", false, ids, ".tb itemscan "+name+": "+err.Error())
+		return rowOf("bot_items", false, ids, ".tb itemscan "+name+": "+err.Error()), nil
 	}
 	byID := map[uint32]tbcmd.ItemScanResult{}
 	for _, r := range rep.Results {
@@ -814,29 +1158,60 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 	for _, item := range kit {
 		r, ok := byID[item.Entry]
 		if !ok || !r.Exists {
-			return rowOf("bot_items", false, ids, fmt.Sprintf(".tb itemscan %s: item %d (%s) not proven to exist", name, item.Entry, item.Name))
+			return rowOf("bot_items", false, ids, fmt.Sprintf(".tb itemscan %s: item %d (%s) not proven to exist", name, item.Entry, item.Name)), nil
 		}
 		if r.HasCan && !r.CanEquip {
-			return rowOf("bot_items", false, ids, fmt.Sprintf(".tb itemscan %s: item %d (%s) cannot be equipped", name, item.Entry, item.Name))
+			return rowOf("bot_items", false, ids, fmt.Sprintf(".tb itemscan %s: item %d (%s) cannot be equipped", name, item.Entry, item.Name)), nil
 		}
 	}
-	equipped := 0
-	for _, item := range kit {
-		tctx, cancel := p.ctxOf(ctx)
-		eq, err := p.TB.Equip(tctx, name, item.Entry, true)
-		cancel()
-		p.Ledger.Add(map[string]any{"kind": "equip", "bot": name, "item": item.Entry, "reply": eq.Result + " " + eq.Why})
-		if err != nil {
-			return rowOf("bot_items", false, ids, fmt.Sprintf(".tb equip %s %d: %s", name, item.Entry, tbErrText(err, nil)))
-		}
-		if !strings.EqualFold(eq.Result, "equipped") {
-			return rowOf("bot_items", false, ids, fmt.Sprintf(".tb equip %s %d (%s): %s %s", name, item.Entry, item.Name, eq.Result, eq.Why))
-		}
-		equipped++
-		// The piece left the bags: its mark is kept as worn, never claimed cleared.
-		p.marks().setWorn(p.Server, name, item.Entry)
+	if gearErr != nil {
+		return rowOf("bot_items", false, ids, ".tb gear "+name+" show: "+tbErrText(gearErr, nil)), nil
 	}
-	return rowOf("bot_items", true, ids, fmt.Sprintf("%s kit: %d piece(s) scanned exists and equipped", spec.Gear, equipped))
+	return rowOf("bot_items", true, ids, fmt.Sprintf("%s kit: %d piece(s) scanned exists and worn by the give's own instance (no equip sent)", spec.Gear, equipped)), nil
+}
+
+// wornSlots reads the server's own occupied equipment slots for a character:
+// `.tb gear <character> show`, slot -> item id. It is the fresh read the kit
+// uses to prove which copy a give put on, never the client's equipment
+// snapshot (which keeps its old rows after a server-side move).
+func (p *Provisioner) wornSlots(ctx context.Context, name string) (map[int]uint32, error) {
+	tctx, cancel := p.ctxOf(ctx)
+	defer cancel()
+	rep, err := p.TB.GearShow(tctx, name)
+	if p.Ledger != nil {
+		p.Ledger.Add(map[string]any{"kind": "gear", "bot": name, "reply": gearSummary(rep, err)})
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[int]uint32, len(rep.Slots))
+	for _, slot := range rep.Slots {
+		out[slot.Slot] = slot.Item
+	}
+	return out, nil
+}
+
+// countWorn is how many occupied slots hold item.
+func countWorn(slots map[int]uint32, item uint32) int {
+	n := 0
+	for _, have := range slots {
+		if have == item {
+			n++
+		}
+	}
+	return n
+}
+
+// gearSummary renders a gear read for the ledger.
+func gearSummary(rep tbcmd.GearReport, err error) string {
+	if err != nil {
+		return err.Error()
+	}
+	parts := make([]string, 0, len(rep.Slots))
+	for _, slot := range rep.Slots {
+		parts = append(parts, fmt.Sprintf("%d=%d", slot.Slot, slot.Item))
+	}
+	return strings.Join(parts, " ")
 }
 
 // botKitItem is one piece of a bot gear kit.

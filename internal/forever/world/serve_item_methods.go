@@ -33,14 +33,35 @@ type serveEquipmentParams struct {
 	Names bool `json:"names,omitempty"`
 }
 
-// ServeEquipmentItem is one occupied equipment slot.
+// ServeEquipmentItem is one occupied equipment slot. Unconfirmed means the
+// slot's item is one an own move touched and the server has not confirmed:
+// the row is the client's guess, never the server's word.
 type ServeEquipmentItem struct {
-	Slot      int    `json:"slot"`
-	SlotName  string `json:"slot_name"`
-	GUID      GUID   `json:"guid"`
-	ItemEntry int32  `json:"item_entry"`
-	Name      string `json:"name,omitempty"`
-	Quality   *int8  `json:"quality,omitempty"`
+	Slot        int    `json:"slot"`
+	SlotName    string `json:"slot_name"`
+	GUID        GUID   `json:"guid"`
+	ItemEntry   int32  `json:"item_entry"`
+	Name        string `json:"name,omitempty"`
+	Quality     *int8  `json:"quality,omitempty"`
+	Unconfirmed bool   `json:"unconfirmed,omitempty"`
+}
+
+// ServeEquipment is equipment's result: the occupied slots, the slots whose
+// view an unconfirmed own move touched (an empty slot among them may still
+// hold an item on the server), and whether an equipment move this client makes
+// can be confirmed at all. A reader that needs the server's word for a slot
+// must skip both an unconfirmed row and a pending slot.
+type ServeEquipment struct {
+	Slots   []ServeEquipmentItem `json:"slots"`
+	Pending []int                `json:"pending,omitempty"`
+	// EquipMovesConfirmed reports whether the answer's own rows can confirm an
+	// equipment move this client makes. The core answers an equipment change
+	// with an ActivePlayerData update behind a PlayerData one, and this client
+	// does not decode that block (objects.Info.ActivePlayerSkipped): a slot an
+	// own move touched stays pending for the session, so the answer is always
+	// false here. A reader that must not move gear it cannot confirm reads this
+	// before it moves anything.
+	EquipMovesConfirmed bool `json:"equip_moves_confirmed"`
 }
 
 // serveEquipParams is equip's parameter object.
@@ -48,6 +69,7 @@ type serveEquipParams struct {
 	ItemEntry *int32 `json:"item_entry,omitempty"`
 	Bag       *int   `json:"bag,omitempty"`
 	Slot      *int   `json:"slot,omitempty"`
+	Dst       *int   `json:"dst,omitempty"`
 }
 
 // serveUseItemParams is use_item's parameter object.
@@ -72,7 +94,7 @@ func registerItemMethods(srv *rpc.Server, st *serveState) {
 	srv.Register("inventory", serveCallTyped(st, func(s *session, _ context.Context, p serveInventoryParams) ([]ServeInvItem, error) {
 		return s.serveInventoryItems(p)
 	}))
-	srv.Register("equipment", serveCallTyped(st, func(s *session, _ context.Context, p serveEquipmentParams) ([]ServeEquipmentItem, error) {
+	srv.Register("equipment", serveCallTyped(st, func(s *session, _ context.Context, p serveEquipmentParams) (ServeEquipment, error) {
 		return s.serveEquipment(p)
 	}))
 	srv.Register("equip", serveCallTyped(st, func(s *session, ctx context.Context, p serveEquipParams) (ServeInvItem, error) {
@@ -159,13 +181,24 @@ func (s *session) fillInvItemNames(rows []ServeInvItem) {
 	}
 }
 
-// serveEquipment answers equipment: the occupied slots 0-18 with the core's names.
-func (s *session) serveEquipment(p serveEquipmentParams) ([]ServeEquipmentItem, error) {
+// equipMovesConfirmed is whether the equipment answer can confirm an
+// equipment move this client makes: false, because the core answers an
+// equipment change with an ActivePlayerData update this client does not decode
+// (objects.Info.ActivePlayerSkipped), so a slot an own move touched stays
+// pending for the whole session. A client that decodes that block would flip
+// this and the same rows would confirm the moves.
+const equipMovesConfirmed = false
+
+// serveEquipment answers equipment: the occupied slots 0-18 with the core's
+// names, each row's confirmation state, the slots an unconfirmed own move
+// touched, and whether a move this client makes can be confirmed at all.
+func (s *session) serveEquipment(p serveEquipmentParams) (ServeEquipment, error) {
 	inv := s.inventoryNow()
 	if !inv.Known {
-		return nil, errors.New("equipment: the character's own create has not arrived yet")
+		return ServeEquipment{}, errors.New("equipment: the character's own create has not arrived yet")
 	}
-	rows := make([]ServeEquipmentItem, 0, items.EquippedSlots)
+	out := ServeEquipment{Slots: make([]ServeEquipmentItem, 0, items.EquippedSlots),
+		EquipMovesConfirmed: equipMovesConfirmed}
 	for slot, guid := range inv.Equipped {
 		if guid.IsZero() {
 			continue
@@ -173,29 +206,33 @@ func (s *session) serveEquipment(p serveEquipmentParams) ([]ServeEquipmentItem, 
 		row := ServeEquipmentItem{Slot: slot, SlotName: equipmentSlotName(slot), GUID: GUID(guid)}
 		if it, ok := rowByGUID(inv, guid); ok {
 			row.ItemEntry = it.Entry
+			row.Unconfirmed = it.Unconfirmed
 		}
-		rows = append(rows, row)
+		out.Slots = append(out.Slots, row)
 	}
-	if p.Names && len(rows) > 0 {
-		entries := make([]int32, 0, len(rows))
-		for _, r := range rows {
+	if s.inv != nil {
+		out.Pending = s.inv.PendingEquipSlots(s.transport().Now())
+	}
+	if p.Names && len(out.Slots) > 0 {
+		entries := make([]int32, 0, len(out.Slots))
+		for _, r := range out.Slots {
 			if r.ItemEntry != 0 {
 				entries = append(entries, r.ItemEntry)
 			}
 		}
 		if infos, err := s.itemInfos(entries); err == nil {
-			for i := range rows {
-				info, ok := infos[rows[i].ItemEntry]
+			for i := range out.Slots {
+				info, ok := infos[out.Slots[i].ItemEntry]
 				if !ok || !info.Found {
 					continue
 				}
-				rows[i].Name = info.Name
+				out.Slots[i].Name = info.Name
 				q := info.Quality
-				rows[i].Quality = &q
+				out.Slots[i].Quality = &q
 			}
 		}
 	}
-	return rows, nil
+	return out, nil
 }
 
 // itemStepArgs turns the method's item selector into the act step's entry= and slot= arguments. A caller may give
@@ -241,12 +278,17 @@ func itemRowAfter(inv items.Inventory, before items.Item) ServeInvItem {
 	return serveInvItem(before)
 }
 
-// serveEquip answers equip: it runs the act equip step (AutoEquip; the server chooses the slot) and returns the
-// item's row after the move. Neither item_entry nor slot is an error before any packet.
+// serveEquip answers equip: it runs the act equip step (SwapInvItem/SwapItem
+// when dst is named, otherwise AutoEquip where the server chooses the slot)
+// and returns the item's row after the move. Neither item_entry nor slot is
+// an error before any packet.
 func (s *session) serveEquip(ctx context.Context, p serveEquipParams) (ServeInvItem, error) {
 	args, err := itemStepArgs("equip", p.ItemEntry, p.Bag, p.Slot)
 	if err != nil {
 		return ServeInvItem{}, err
+	}
+	if p.Dst != nil {
+		args["dst"] = strconv.Itoa(*p.Dst)
 	}
 	inv := s.inventoryNow()
 	if !inv.Known {
