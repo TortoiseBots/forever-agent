@@ -21,7 +21,7 @@ const state = {
   index: null, indexMap: null, navTiles: new Map(), terrain: new Map(), terrainLoading: new Set(), terrainMissing: new Set(),
   placements: new Map(), placementLoading: new Set(), placementMissing: new Set(), placed: new Map(), models: new Map(),
   cutGroups: [],
-  keys: new Set(), hover: "", navmeshGone: false,
+  keys: new Set(), hover: "", navmeshGone: false, faded: new Map(), lastZoom: 0,
 };
 
 // ---------------------------------------------------------------- renderer, camera, lights
@@ -33,6 +33,7 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.NoToneMapping;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.localClippingEnabled = true;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x11100d);
@@ -65,6 +66,10 @@ const propGroup = new THREE.Group();    // the WMO and M2 placements on them
 const markerGroup = new THREE.Group();
 const lineGroup = new THREE.Group();
 scene.add(tileGroup, terrainGroup, propGroup, markerGroup, lineGroup);
+
+// Interior WMO geometry is clipped a few yards above the focus floor, so the cave roof and the upper rooms never
+// stand between the camera and the party. The constant is the focus's y + 6 and moves with the focus.
+const wmoClip = new THREE.Plane(new THREE.Vector3(0, -1, 0), 60);
 
 const targetLine = makeLine(0xffd257, 0.55);
 const pathLine = makeLine(0x63e6be, 0.9);
@@ -138,6 +143,7 @@ canvas.addEventListener("wheel", (e) => {
     const lo = state.camera === "overlook" ? 15 : state.camera === "third" ? 3 : 12;
     const hi = state.camera === "overlook" ? 250 : state.camera === "third" ? 120 : 1500;
     cam.radius = Math.max(lo, Math.min(hi, cam.radius * (1 + step * 0.12)));
+    state.lastZoom = performance.now();
   }
 }, { passive: false });
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
@@ -280,6 +286,7 @@ function clearScene3D() {
   state.placementMissing.clear();
   state.terrainLoading.clear();
   state.terrainMissing.clear();
+  restoreAllFades();
   state.cutGroups = [];
   state.navmeshGone = false;
   state.index = null;
@@ -408,16 +415,34 @@ async function placeAll(key) {
     if (p.kind === "wmo") {
       // The exporter tags each group node with its bounds and each primitive with whether it is a ceiling. Hide the
       // ceilings always, and an upper floor while the focus is below it, so the top-down camera sees into the room.
+      const groups = [];
       obj.traverse((o) => {
         if (o.isMesh) {
+          o.userData.wmo = true;
           o.castShadow = true;
           o.receiveShadow = true;
           if (o.geometry && o.geometry.userData && o.geometry.userData.ceiling) o.visible = false;
         }
-        if (Array.isArray(o.userData.min) && Array.isArray(o.userData.max)) {
-          state.cutGroups.push({ obj: o, baseY: p.pos[1], minY: Number(o.userData.min[1]) || 0, interior: !!o.userData.interior });
-        }
+        if (Array.isArray(o.userData.min) && Array.isArray(o.userData.max)) groups.push(o);
       });
+      // Interior groups get the horizontal clip, so the roof above the focus never blocks the view; exterior
+      // groups (a building's outside shell) are left whole.
+      for (const g of groups) {
+        state.cutGroups.push({ obj: g, baseY: p.pos[1], minY: Number(g.userData.min[1]) || 0, interior: !!g.userData.interior });
+        if (g.userData.interior === false) continue;
+        g.traverse((m) => {
+          if (!m.isMesh || m.userData.clipped) return;
+          m.userData.clipped = true;
+          const mats = (Array.isArray(m.material) ? m.material : [m.material]).map((mat) => {
+            const c = mat.clone();
+            c.clippingPlanes = [wmoClip];
+            c.clipShadows = true;
+            c.needsUpdate = true;
+            return c;
+          });
+          m.material = Array.isArray(m.material) ? mats : mats[0];
+        });
+      }
     } else {
       obj.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
     }
@@ -435,9 +460,62 @@ function applyCutaway() {
   for (const g of state.cutGroups) g.obj.visible = g.baseY + g.minY <= y;
 }
 
+// fadeOccluders makes any WMO primitive between the camera and the focus almost transparent (0.15), so a wall that
+// survives the clip plane cannot hide the party. Meshes that leave the segment get their material back.
+const occluderRay = new THREE.Raycaster();
+let nextOcclusion = 0;
+
+function fadeMesh(mesh) {
+  if (state.faded.has(mesh)) return;
+  const arr = Array.isArray(mesh.material);
+  const orig = arr ? mesh.material.slice() : [mesh.material];
+  const faded = orig.map((m) => {
+    const c = m.clone();
+    c.transparent = true;
+    c.opacity = 0.15;
+    c.depthWrite = false;
+    c.needsUpdate = true;
+    return c;
+  });
+  state.faded.set(mesh, { orig, arr });
+  mesh.material = arr ? faded : faded[0];
+}
+
+function restoreFade(mesh) {
+  const saved = state.faded.get(mesh);
+  if (!saved) return;
+  const now = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+  for (const m of now) m.dispose();
+  mesh.material = saved.arr ? saved.orig : saved.orig[0];
+  state.faded.delete(mesh);
+}
+
+function restoreAllFades() {
+  for (const mesh of [...state.faded.keys()]) restoreFade(mesh);
+}
+
+function fadeOccluders(now) {
+  if (now < nextOcclusion) return;
+  nextOcclusion = now + 150;
+  if (state.camera === "free") return;
+  const from = camera.position, to = cam.target;
+  const dir = to.clone().sub(from);
+  const dist = dir.length();
+  if (dist < 1) return;
+  occluderRay.set(from, dir.normalize());
+  occluderRay.far = dist;
+  const hit = new Set();
+  for (const h of occluderRay.intersectObjects(propGroup.children, true)) {
+    if (h.object.isMesh && h.object.userData.wmo && h.object.visible) hit.add(h.object);
+  }
+  for (const mesh of [...state.faded.keys()]) if (!hit.has(mesh)) restoreFade(mesh);
+  for (const mesh of hit) fadeMesh(mesh);
+}
+
 function removePlaced(key) {
   const group = state.placed.get(key);
   if (!group) return;
+  restoreAllFades();
   propGroup.remove(group);
   state.placed.delete(key);
 }
@@ -464,6 +542,7 @@ const TOKEN = { radius: 0.85, edge: 0.16, top: 2.2 };
 const discGeo = new THREE.CircleGeometry(TOKEN.radius, 40);
 const edgeGeo = new THREE.CylinderGeometry(TOKEN.radius, TOKEN.radius, TOKEN.edge, 40, 1, true);
 const ringGeo = new THREE.RingGeometry(TOKEN.radius * 1.02, TOKEN.radius * 1.16, 40);
+const outlineGeo = new THREE.RingGeometry(TOKEN.radius * 0.98, TOKEN.radius * 1.21, 40);
 const haloGeo = new THREE.RingGeometry(TOKEN.radius * 1.34, TOKEN.radius * 1.48, 40);
 const castArcGeo = new THREE.RingGeometry(TOKEN.radius * 1.08, TOKEN.radius * 1.22, 48, 1, 0, 0.001);
 const shadowGeo = new THREE.PlaneGeometry(TOKEN.radius * 3.4, TOKEN.radius * 3.4);
@@ -710,25 +789,32 @@ function makeMarker(m) {
   const face = new THREE.Mesh(discGeo, new THREE.MeshBasicMaterial({ map: faceTexture(m.token, m.class, m.dead), transparent: true }));
   face.rotation.x = -Math.PI / 2;
   face.position.y = TOKEN.edge + 0.01;
-  const shadow = new THREE.Mesh(shadowGeo, new THREE.MeshBasicMaterial({ map: shadowMap(), transparent: true, depthWrite: false }));
+  const shadow = new THREE.Mesh(shadowGeo, new THREE.MeshBasicMaterial({ map: shadowMap(), transparent: true, opacity: 0.55, depthTest: false, depthWrite: false }));
   shadow.rotation.x = -Math.PI / 2;
   shadow.position.y = 0.02;
   shadow.renderOrder = 0;
-  const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, side: THREE.DoubleSide }));
+  const outline = new THREE.Mesh(outlineGeo, new THREE.MeshBasicMaterial({ color: 0x0c0a09, transparent: true, opacity: 0.85, depthTest: false, side: THREE.DoubleSide }));
+  outline.rotation.x = -Math.PI / 2;
+  outline.position.y = 0.025;
+  outline.renderOrder = 1;
+  const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, depthTest: false, side: THREE.DoubleSide }));
   ring.rotation.x = -Math.PI / 2;
   ring.position.y = 0.03;
-  const halo = new THREE.Mesh(haloGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, side: THREE.DoubleSide }));
+  ring.renderOrder = 2;
+  const halo = new THREE.Mesh(haloGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, depthTest: false, side: THREE.DoubleSide }));
   halo.rotation.x = -Math.PI / 2;
   halo.position.y = 0.07;
+  halo.renderOrder = 3;
   halo.visible = false;
-  const notch = new THREE.Mesh(notchGeo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, side: THREE.DoubleSide }));
+  const notch = new THREE.Mesh(notchGeo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, depthTest: false, side: THREE.DoubleSide }));
   notch.position.y = 0.04;
+  notch.renderOrder = 2;
   const castArc = new THREE.Mesh(castArcGeo.clone(), new THREE.MeshBasicMaterial({ color: 0xffd257, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }));
   castArc.rotation.x = -Math.PI / 2;
   castArc.position.y = 0.06;
   castArc.visible = false;
   const label = new THREE.Sprite(labelMaterial(m.name, m.token));
-  label.scale.set(3.0, 0.45, 1);
+  label.scale.set(4.2, 0.63, 1);
   label.position.y = TOKEN.top + 1.55;
   label.renderOrder = 3;
   label.visible = false; // names only for the selected unit, its target and the hovered one
@@ -741,10 +827,10 @@ function makeMarker(m) {
   icon.visible = false;
   const iconRing = makeIconRing();
   iconRing.sprite.position.y = TOKEN.top + 0.86;
-  group.add(shadow, edge, face, ring, halo, notch, castArc, vitals.sprite, icon, iconRing.sprite, label);
+  group.add(shadow, outline, edge, face, ring, halo, notch, castArc, vitals.sprite, icon, iconRing.sprite, label);
   markerGroup.add(group);
   const rec = {
-    group, edge, face, ring, halo, notch, castArc, shadow, label, vitals, icon, iconRing,
+    group, outline, edge, face, ring, halo, notch, castArc, shadow, label, vitals, icon, iconRing,
     name: m.name, kind: m.kind, class: m.class, faceKey: "", castFrac: -1, iconId: 0, top: TOKEN.top,
     mini: null, mixer: null, actions: {}, clip: "", deadDone: false, prev: null, prevAt: 0,
   };
@@ -809,6 +895,7 @@ function applyMini(rec, g) {
   // The chip ring follows the model's footprint: a horse has a wider ring than a gnome, a boss a wider one still.
   const k = Math.max(0.55, Math.min(1.8, (Math.max(size.x, size.z) * 0.35) / TOKEN.radius));
   rec.ring.scale.setScalar(k);
+  rec.outline.scale.setScalar(k);
   rec.shadow.scale.setScalar(k);
   rec.halo.scale.setScalar(k);
   rec.notch.scale.setScalar(k);
@@ -968,6 +1055,7 @@ function removeMarker(id) {
   rec.edge.material.dispose();
   rec.face.material.dispose(); // its map is shared through faceTextures, not disposed here
   rec.ring.material.dispose();
+  rec.outline.material.dispose();
   rec.halo.material.dispose();
   rec.notch.material.dispose();
   rec.castArc.material.dispose();
@@ -1078,6 +1166,16 @@ function updateCamera(dt) {
     if (g && $("follow").checked) {
       state.focus.lerp(g, Math.min(1, dt * 3));
       state.focusSet = true;
+      // Auto-fit: the party and its pull fill about a third of the frame. A wheel zoom pauses this for a moment.
+      if (performance.now() - state.lastZoom > 2500) {
+        let r = 6;
+        for (const u of state.unitsById.values()) {
+          const d = Math.hypot(u.x - g.x, u.z - g.z);
+          if (d < 45) r = Math.max(r, d + 3);
+        }
+        const want = Math.max(35, Math.min(85, r * 2.4 + 6));
+        cam.radius += (want - cam.radius) * Math.min(1, dt * 1.2);
+      }
     }
     cam.target.lerp(state.focus, Math.min(1, dt * 6));
     return;
@@ -1116,6 +1214,7 @@ function updateSun() {
 }
 
 function placeCamera(dt) {
+  wmoClip.constant = state.focus.y + 6;
   if (state.camera === "free") {
     placeFreeCamera(dt);
     return;
@@ -1460,6 +1559,7 @@ function tick() {
     }
   }
   placeCamera(dt);
+  fadeOccluders(performance.now());
   renderer.render(scene, camera);
 }
 tick();

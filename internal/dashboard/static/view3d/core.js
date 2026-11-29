@@ -344,15 +344,20 @@
     return tiles.filter((t) => have.has(tileKey(t)));
   }
 
-  // The mini models a unit can draw with, best first: a creature's display id, then a player's race and gender.
-  // The viewer tries them in order, so a player who has no <displayId> export still gets the race model.
+  // The mini models a unit can draw with. A player or bot (agent/party) is always its race/gender character model and
+  // never a creature display: a display id it may carry is the client's character display, not a creature. An NPC or
+  // creature (hostile/neutral) is always its display id; a race/gender on a creature is ignored. Missing file = the
+  // token.
   function miniPaths(u) {
-    const out = [];
-    const d = Math.trunc(+(u && u.display_id));
-    if (Number.isFinite(d) && d > 0) out.push("minis/" + d + ".glb");
-    const r = Math.trunc(+(u && u.race)), g = Math.trunc(+(u && u.gender));
-    if (Number.isFinite(r) && r > 0 && Number.isFinite(g) && g >= 0) out.push("minis/race-" + r + "-" + g + ".glb");
-    return out;
+    if (!u) return [];
+    const player = u.kind === "agent" || u.kind === "party";
+    if (player) {
+      const r = Math.trunc(+u.race), g = Math.trunc(+u.gender);
+      if (Number.isFinite(r) && r > 0 && Number.isFinite(g) && g >= 0) return ["minis/race-" + r + "-" + g + ".glb"];
+      return [];
+    }
+    const d = Math.trunc(+u.display_id);
+    return Number.isFinite(d) && d > 0 ? ["minis/" + d + ".glb"] : [];
   }
   function miniPath(u) {
     const p = miniPaths(u);

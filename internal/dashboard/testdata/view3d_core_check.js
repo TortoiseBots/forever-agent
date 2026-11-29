@@ -168,16 +168,23 @@ assert.deepStrictEqual(C.normalizePlacements("no"), []);
 assert.deepStrictEqual(C.availableTiles(idx, [{ x: 30, y: 31 }, { x: 5, y: 5 }, { x: 31, y: 30 }]), [{ x: 30, y: 31 }, { x: 31, y: 30 }]);
 assert.deepStrictEqual(C.availableTiles(null, [{ x: 1, y: 1 }]), []);
 
-// minis: a display id wins, else race and gender, else no model (the token stays)
-assert.strictEqual(C.miniPath({ display_id: 777 }), "minis/777.glb");
-assert.strictEqual(C.miniPath({ display_id: 0, race: 2, gender: 1 }), "minis/race-2-1.glb");
+// minis: a player/bot is its race/gender model, a creature is its display id, a missing file is no model
+assert.strictEqual(C.miniPath({ kind: "hostile", display_id: 777 }), "minis/777.glb");
+assert.strictEqual(C.miniPath({ kind: "party", race: 2, gender: 1 }), "minis/race-2-1.glb");
+assert.strictEqual(C.miniPath({ kind: "agent", display_id: 9 }), "");
 assert.strictEqual(C.miniPath({}), "");
-assert.strictEqual(C.miniURL(389, { display_id: 777 }), "/api/view3d/assets/minis/777.glb");
+assert.strictEqual(C.miniURL(389, { kind: "neutral", display_id: 777 }), "/api/view3d/assets/minis/777.glb");
 assert.strictEqual(C.miniURL(389, {}), "");
 assert.strictEqual(C.iconURL(1, 324449), "/api/view3d/assets/icons/324449.png");
 assert.strictEqual(C.iconURL(1, 0), "");
-assert.deepStrictEqual(C.miniPaths({ display_id: 7, race: 2, gender: 1 }), ["minis/7.glb", "minis/race-2-1.glb"]);
-assert.deepStrictEqual(C.miniPaths({ display_id: 0, race: 2, gender: 1 }), ["minis/race-2-1.glb"]);
+// A player or bot is always its race/gender model, never a creature display; a creature is always its display.
+assert.deepStrictEqual(C.miniPaths({ kind: "agent", display_id: 123, race: 2, gender: 0 }), ["minis/race-2-0.glb"]);
+assert.deepStrictEqual(C.miniPaths({ kind: "party", display_id: 123 }), []);
+assert.deepStrictEqual(C.miniPaths({ kind: "party", race: 10, gender: 1 }), ["minis/race-10-1.glb"]);
+assert.deepStrictEqual(C.miniPaths({ kind: "hostile", display_id: 606, race: 2, gender: 0 }), ["minis/606.glb"]);
+assert.deepStrictEqual(C.miniPaths({ kind: "neutral", display_id: 112 }), ["minis/112.glb"]);
+assert.deepStrictEqual(C.miniPaths({ kind: "neutral", race: 2, gender: 0 }), []);
+assert.deepStrictEqual(C.miniPaths(null), []);
 
 // the cast panel: the name and timing, and a progress that is real when the frame knows the cast time
 const cast = C.castModel({ id: 42, name: "Fireball", left_ms: 500, total_ms: 2000 });

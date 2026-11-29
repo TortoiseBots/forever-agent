@@ -59,11 +59,12 @@ unit models under `minis/`. The 3D view loads the tiles around the focus, the wa
   `placements/global.json`; its interior is drawn in its own frame, and the walkable mesh under it is the fallback.
 * **Doodads and props**: the M2 placements, including the ones inside a WMO. They are cached by file data id, so a
   forest of the same tree model is one download.
-* **Unit minis**: a skinned model per unit, from `minis/<display_id>.glb` or `minis/race-<race>-<gender>.glb`, drawn
-  at its real size where the token would stand, with the token's ring and shadow as its chip. The clip follows the
-  frame: dead → Death (then Dead), casting → SpellCast, an action naming an attack → Attack, movement over 4 yd/s →
-  Run, slower → Walk, still → Stand. The model is cloned per unit (a shared skeleton would move the whole raid
-  together) and the file is cached by name. A unit with no model keeps its token.
+* **Unit minis**: a skinned model per unit, from `minis/race-<race>-<gender>.glb` for a player or bot and
+  `minis/<display_id>.glb` for a creature, drawn at its real size where the token would stand, with the token's ring
+  and shadow as its chip. A player is never drawn with a creature display, and a missing race file leaves the token.
+  The clip follows the frame: dead → Death (then Dead), casting → SpellCast, an action naming an attack → Attack,
+  movement over 4 yd/s → Run, slower → Walk, still → Stand. The model is cloned per unit (a shared skeleton would
+  move the whole raid together) and the file is cached by name. A unit with no model keeps its token.
 * **Spell icons**: `scene3d-export --icons` writes `icons/<spellId>.png` from the client's own BLP, and a casting
   unit floats that picture over its health bar with a white progress sweep. A spell whose icon is not installed gets
   a neutral grey plate, never a letter.
@@ -128,10 +129,10 @@ status line instead of showing an empty scene.
 | Green line on the ground | The planned path of the leg the run is on, in a replay of a record whose header names a plan the dashboard can read (the plan's own points: the leg's approach point, its waypoints, its target) |
 
 The health plate is a thin bar, about a yard wide, red at 0 %, amber at half and green at full, with a strip under it
-in the power's colour (mana blue, rage red, energy yellow, focus orange, runic power cyan). It always draws over
-geometry, so a unit behind a wall still shows its numbers; the coin and the model are depth-tested, so the body
-itself is hidden by a wall. A name is shown only over the chosen unit, its target and the unit under the pointer;
-the rest of the raid stays uncluttered.
+in the power's colour (mana blue, rage red, energy yellow, focus orange, runic power cyan). The token ring, its dark
+outline, the facing notch, the halo and the plate draw over the geometry, so a unit behind a wall still shows where
+it stands and what its numbers are; the mini itself is depth-tested and is hidden by a wall. A name is shown only
+over the chosen unit, its target and the unit under the pointer; the rest of the raid stays uncluttered.
 
 A replay frame also carries each bot's facing as the record sampled it, so the notches turn with the characters; a
 record written before the orientation was sampled shows no facing, and neither does a unit whose facing was not in
@@ -145,9 +146,11 @@ markup is displayed exactly as it came.
 
 The **Camera** list picks one of four cameras over the same scene:
 
-* **Overlook** (default): an elevated oblique view (about 50° above the horizon, 45 yards out) framed on the party
-  and the creatures fighting it. Drag to orbit, wheel to zoom (15-250 yd); **Follow** keeps the frame on the group
-  as it moves.
+* **Overlook** (default): an elevated oblique view (about 50° above the horizon) framed on the party and the
+  creatures fighting it. The distance follows the group so a five-man pull fills about a third of the frame; drag to
+  orbit and wheel to zoom (15-250 yd, a zoom pauses the auto-fit for a moment); **Follow** keeps the frame on the
+  group as it moves. Interior dungeon geometry is clipped six yards above the party's floor and any wall between the
+  camera and the party is faded to 15 %, so the cave roof and a near wall never hide the fight.
 * **Third person**: the camera sits behind the chosen unit, slightly above it, and turns with its facing. Drag left
   to orbit around it, wheel to zoom (3-120 yd), drag right to pan the focus away; **Follow** pulls the focus back to
   the unit. Click a unit, or press <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd>, to choose another; a wall between

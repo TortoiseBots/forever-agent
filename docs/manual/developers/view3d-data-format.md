@@ -59,10 +59,11 @@ them at the root because the same file data id is the same model on every map.
 unit with a progress sweep; a spell whose icon is absent gets a neutral grey plate, so the route's 404 is a normal
 case and never a broken page.
 
-`minis/` is the unit models, exported once per model rather than per map: `<displayId>.glb` for a creature (or a
-player's character display), and `race-<race>-<gender>.glb` for a player model. A unit tries its display id first and
-falls back to its race/gender file, so a player whose character display has no export still draws its race model.
-A mini is a skinned GLB whose clips
+`minis/` is the unit models, exported once per model rather than per map: `<displayId>.glb` for a creature, and
+`race-<race>-<gender>.glb` for a player model. A player or bot is **always** its race/gender character model: a
+display id on a player frame is the client's character display, never a creature, and is ignored. A creature or NPC is
+always its display id; a race/gender on a creature is ignored. A player whose race file is missing draws the token,
+never a creature model. A mini is a skinned GLB whose clips
 are the exporter's names `Stand`, `Walk`, `Run`, `Attack`, `SpellCast`, `Death` and `Dead`; it is at real size
 (yards), faces `+x` in the scene frame and stands with its feet at the model origin. The viewer clones one per unit
 (a shared skeleton would move every clone together) and picks the clip from the frame: dead → Death then Dead,
