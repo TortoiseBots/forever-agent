@@ -185,12 +185,13 @@ func TestUnownedCharacterIsRefusedBeforeAnyProvisioning(t *testing.T) {
 				if provisioningCommand(line) {
 					t.Fatalf("an unowned character must get no provisioning command, saw %q: %v", line, sent())
 				}
-				if tc.fresh {
+				if !strings.Contains(strings.ToLower(line), strings.ToLower(tc.character)) {
 					continue
 				}
-				if strings.Contains(strings.ToLower(line), strings.ToLower(tc.character)) {
-					t.Fatalf("an unowned reused character must get no command at all, saw %q: %v", line, sent())
+				if tc.fresh && strings.HasPrefix(line, ".tb login ") {
+					continue
 				}
+				t.Fatalf("an unowned character must get no command of its own, saw %q: %v", line, sent())
 			}
 			// The MEDIUM: no record is written for a session the bench did not
 			// start, whatever the slots file says.
