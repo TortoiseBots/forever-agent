@@ -636,9 +636,13 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 		if guid == "" {
 			// The session's server identity is readable from its unit row
 			// even when the party check fails: record it, so the teardown can
-			// prove this login (sessions.go, rule 1).
-			p.setCharGUID(name, p.unitGUIDOf(ctx, name))
-			p.recordSession(name)
+			// prove this login (sessions.go, rule 1). An unreadable guid
+			// proves nothing: it is not recorded, and it never overwrites the
+			// record of an owned reuse with empty (Provision's rule).
+			if unit := p.unitGUIDOf(ctx, name); unit != "" {
+				p.setCharGUID(name, unit)
+				p.recordSession(name)
+			}
 		}
 		if name != "" && (guid == "" || guid == out.HireGUID || hasGUID(guidList, guid)) {
 			presentOK = false
@@ -861,10 +865,12 @@ func (p *Provisioner) ensureAlive(ctx context.Context, name string) map[string]a
 // the session online now: the bench logs those names in and records each login
 // it starts, so only that record (with the server's GUID and the module's
 // binding still shown) makes the session the bench's to provision, revive,
-// heal or clear. The caller decides once, before any provisioning command,
-// and touches nothing on a character the gate refuses.
+// heal or clear. The record must also name the bench's own player as the
+// login's master: a record of another player's session is not this bench's.
+// The caller decides once, before any provisioning command, and touches
+// nothing on a character the gate refuses.
 func (p *Provisioner) benchOwned(ctx context.Context, name string) (bool, string) {
-	return p.ownsSession(ctx, name, "")
+	return p.ownsSession(ctx, name, p.Player)
 }
 
 // reusedUnowned is the SKIP reason of a reused party character the bench does
