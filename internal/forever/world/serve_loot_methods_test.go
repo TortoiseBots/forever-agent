@@ -655,6 +655,34 @@ func TestServeUseObjectNoAnswerHintsTheDistance(t *testing.T) {
 	}
 }
 
+// TestServeGameObjectRowHints: a row carries the display id, CreatedBy, locked (GO_FLAG_LOCKED) and a usable hint that
+// reads the type and flags the core's use checks, so a plan can skip a generic or in-use object before a use.
+func TestServeGameObjectRowHints(t *testing.T) {
+	l := newLootWorld(t)
+	// A packed GUID whose type byte is absent reads as empty (wire.ReadPackedGUID), so name a unit.
+	createdBy := wire.GUID{Low: 0x1234, High: uint64(objects.TypePlayer) << 58}
+	l.place(fakeGameObjectCreateFields(fakePacked(lootDoor), 0, 1, 0, 0, 17153, 0, 0, 1369, 0x2, createdBy))
+	l.place(fakeGameObjectCreateFields(fakePacked(lootChest), 0, 2, 0, 0, 2842, 0, 3, 99, 0x1, wire.GUID{}))
+	l.place(fakeGameObjectCreateFields(fakePacked(lootFarObj), 0, 3, 0, 0, 2842, 0, 5, 98, 0, wire.GUID{}))
+	rows, err := l.s.serveGameObjects(serveGameObjectsParams{})
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("rows %+v %v", rows, err)
+	}
+	door := rows[0]
+	if door.DisplayID != 1369 || door.Flags != 0x2 || !door.Locked || !door.Usable {
+		t.Fatalf("locked door row %+v", door)
+	}
+	if door.CreatedBy == nil || *door.CreatedBy != GUID(createdBy) {
+		t.Fatalf("the door's created_by is %v", door.CreatedBy)
+	}
+	if inUse := rows[1]; inUse.Usable || inUse.Locked || inUse.CreatedBy != nil {
+		t.Fatalf("in-use chest row %+v", inUse)
+	}
+	if generic := rows[2]; generic.Usable {
+		t.Fatalf("a generic object is usable: %+v", generic)
+	}
+}
+
 func TestServeGameObjectsRows(t *testing.T) {
 	l := newLootWorld(t)
 	l.place(fakeGameObjectCreate(fakePacked(lootFarObj), 0, 30, 0, 0, 2842, 1, 3))

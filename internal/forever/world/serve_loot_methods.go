@@ -146,7 +146,10 @@ type ServeOpenObjectResult struct {
 	Left   []ServeLootItem  `json:"left,omitempty"`
 }
 
-// ServeGameObject is one row of gameobjects (and use_object's object).
+// ServeGameObject is one row of gameobjects (and use_object's object). Flags is GAMEOBJECT_FLAGS and Locked its
+// GO_FLAG_LOCKED bit; Usable is the hint GOUsable reads from the type and flags. DisplayID and CreatedBy are the
+// object's own update fields. ForeverCore's GameObjectData has no dynamic-flags field (UpdateFields.h:1525-1566), so
+// the row carries no dyn_flags.
 type ServeGameObject struct {
 	GUID       GUID    `json:"guid"`
 	Entry      int32   `json:"entry"`
@@ -161,9 +164,32 @@ type ServeGameObject struct {
 	Distance2D float32 `json:"distance_2d"`
 	State      int     `json:"state"`
 	Flags      uint32  `json:"flags"`
+	Locked     bool    `json:"locked"`
+	Usable     bool    `json:"usable"`
+	DisplayID  int32   `json:"display_id"`
+	CreatedBy  *GUID   `json:"created_by,omitempty"`
 }
 
-// ServeUseObjectResult is use_object's answer. Outcome is the answering event's kind, "state_changed" or "none".
+// The GameObjectFlags bits the row uses (SharedDefines.h:3237-3255).
+const (
+	goFlagInUse        uint32 = 0x00000001
+	goFlagInteractCond uint32 = 0x00000004
+	goFlagInMultiUse   uint32 = 0x00200000
+	// goTypeGeneric is GAMEOBJECT_TYPE_GENERIC (SharedDefines.h:3165-3215): GameObject::Use has no case for it, so a
+	// use of one does nothing.
+	goTypeGeneric int8 = 5
+)
+
+// GOUsable is a hint, from what the update fields say, that CMSG_GAMEOBJ_USE can do something: a generic object's use
+// falls through the core's type switch, and an object in use, in a multi-use lock or condition-gated takes no use.
+// Reach and the object's own conditions (a key, a quest, a faction) are checked by the server alone.
+func GOUsable(typ int8, flags uint32) bool {
+	return typ != goTypeGeneric && flags&(goFlagInUse|goFlagInteractCond|goFlagInMultiUse) == 0
+}
+
+// ServeUseObjectResult is use_object's answer. Outcome is the answering event's kind (loot_open, loot_error, gossip,
+// quest_list, quest_details, quest_request_items, quest_offer_reward, vendor_list, trainer_list, spell_start,
+// spell_go), "state_changed" or "none".
 // Ritual says the object is a summoning ritual (game object type 18): a use that answers "none" there is the
 // ritual waiting for its other users, not a failed use (GameObject.cpp:3195-3235).
 type ServeUseObjectResult struct {
@@ -918,12 +944,19 @@ func gameObjectTypeName(t int8) string {
 func (s *session) serveGameObjectRow(o *objects.Object, now time.Time) ServeGameObject {
 	x, y, z := o.Position(now)
 	sx, sy, sz := s.MoverX(), s.MoverY(), s.MoverZ()
+	var createdBy *GUID
+	if !o.Info.GOCreatedBy.IsZero() {
+		by := GUID(o.Info.GOCreatedBy)
+		createdBy = &by
+	}
 	return ServeGameObject{
 		GUID: GUID(o.GUID), Entry: o.Info.Entry, Name: s.world.Name(o),
 		Type: int(o.Info.GOType), TypeName: gameObjectTypeName(o.Info.GOType),
 		X: x, Y: y, Z: z, O: o.O,
 		Distance: objects.Distance(sx, sy, sz, x, y, z), Distance2D: objects.Distance(sx, sy, 0, x, y, 0),
 		State: int(o.Info.GOState), Flags: o.Info.GOFlags,
+		Locked: o.Info.GOFlags&goFlagLocked != 0, Usable: GOUsable(o.Info.GOType, o.Info.GOFlags),
+		DisplayID: o.Info.GODisplayID, CreatedBy: createdBy,
 	}
 }
 
