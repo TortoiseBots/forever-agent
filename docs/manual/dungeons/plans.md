@@ -4,7 +4,7 @@ title: Dungeon plans
 description: What a dungeon plan file is, every field it can carry, and what its status and forever_status mean.
 tags: [dungeons, plans, reference, format]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-29T16:00:00Z }
+generated: { by: forever-agent docs, at: 2026-11-29T21:36:00Z }
 sources:
   - id: plan-go
     resource: internal/dungeon/plan.go
@@ -197,10 +197,10 @@ instance-data value), `spot`, `radius` 1-100 yd, `timeout_s` up to 1800, `entrie
 
 The boss holds `entry` and `position`. Extras: `first` (entries to kill before the boss, in order), `phase_entries`
 (what the encounter turns into or summons), `team`, `loot_item` (the item the leader must take from the corpse),
-`companions_loot`, `tactics` (a player's extra rules for the fight), `needs_walk`, `radius` (search radius for a
-patrolling boss, default 30), `stand_pull`, `approach`, `hold`, `wait_s` (how long to wait at the point for a
-patrolling boss, 1-600), `skip_unreachable` (why the boss may stand out of reach), `summon_open_step` (the 1-based
-`steps` place of the `use_object` that summons the boss, for raid walks).
+`companions_loot`, `tactics` (a player's extra rules for the fight; see [Boss tactics](boss-tactics.md)),
+`needs_walk`, `radius` (search radius for a patrolling boss, default 30), `stand_pull`, `approach`, `hold`, `wait_s`
+(how long to wait at the point for a patrolling boss, 1-600), `skip_unreachable` (why the boss may stand out of
+reach), `summon_open_step` (the 1-based `steps` place of the `use_object` that summons the boss, for raid walks).
 
 A leg's `rest` overrides the rest gates: `health` (default 90 percent), `healer_mana` (50), `mana` (35), `max_s`
 (60 s), and the walking-rest floors `walk_yd` (60 yd), `walk_health` (70), `walk_healer_mana` (40), `walk_mana` (25).

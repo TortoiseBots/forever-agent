@@ -1,0 +1,117 @@
+---
+type: Guide
+title: Boss tactics
+description: Add kill-first, never-target, interrupt, dispel, no-dispel and move-out rules to a plan boss, and know which run mode plays them.
+tags: [dungeons, plans, tactics, combat]
+status: stable
+generated: { by: forever-agent docs, at: 2026-11-29T21:35:00Z }
+sources:
+  - id: tactics-go
+    resource: internal/tactics/tactics.go
+  - id: encounter
+    resource: internal/brain/encounter.go
+  - id: heal-dispel
+    resource: internal/brain/heal.go
+  - id: interrupt
+    resource: internal/brain/interrupt.go
+  - id: plan-loader
+    resource: internal/dungeon/plan.go
+  - id: dungeon-methods
+    resource: cmd/forever-agent/dungeon_methods.go
+  - id: dungeon-modes
+    resource: cmd/forever-agent/dungeon_modes.go
+---
+
+# What a tactics block is
+
+A tactics block sits on a leg's boss (`legs[].boss.tactics`) in a dungeon plan. It writes down what the agent's
+character does on that fight beyond its class rotation: kill an add first, leave a unit alone, interrupt a cast,
+dispel or leave an aura, and walk out of a cast circle or a ground effect. It is plan data only; the brain reads it
+in leader mode (see [What acts on it](#what-acts-on-it)).
+
+The block is optional. A boss without one, or with an empty block, is fought by the class rotation alone.
+
+# The six keys
+
+```json
+"tactics": {
+  "kill_first": [7209, 7210],
+  "never_target": [9001],
+  "interrupt": [16006, "Lightning Bolt"],
+  "dispel": [8600, "Fevered Plague"],
+  "no_dispel": ["Mutating Injection"],
+  "move_out": [
+    {"cast": "Fire Nova", "yards": 12},
+    {"ground": 10132}
+  ]
+}
+```
+
+The ids and names above show the shapes; they are not a ForeverCore spell list. Take the creature entries and spell
+ids from your own server.
+
+| Key | Holds | Meaning |
+|---|---|---|
+| `kill_first` | creature entries | Units the character attacks before anything else while the encounter is on, nearest first. |
+| `never_target` | creature entries | Units the character never picks as its target. |
+| `interrupt` | spell references | Enemy casts to interrupt before any other cast. |
+| `dispel` | spell references | Party auras the healer dispels before any other aura. |
+| `no_dispel` | spell references | Party auras the healer leaves alone, because dispelling them hurts more than the aura does. |
+| `move_out` | move-out rules | Places to leave: a circle round a caster, or a ground effect. |
+
+Rules the plan loader enforces:
+
+- Each of the six lists holds at most 32 entries.
+- Every `kill_first` and `never_target` entry must be a positive creature entry, and one entry may not sit in both
+  lists (`entry 9001 is in both kill_first and never_target`).
+- A spell reference in `interrupt`, `dispel`, `no_dispel` or `move_out` is either a positive spell id or a non-empty
+  name. A name is matched without case and covers every rank and any other spell called the same.
+- A name must exist in the agent's bundled spell table when the plan loads; a typo fails there instead of becoming a
+  rule that never fires: `legs[0].boss.tactics: interrupt: no spell is named "Chain Lightening"`. An id is not
+  checked at load, so an id the table does not hold still loads.
+- `dispel` and `no_dispel` match an aura by the aura's own name as the unit shows it, or by its spell's name.
+- A `move_out` entry names exactly one of `cast` and `ground`. `yards` goes with `cast` only: omit it or write `0` for
+  the default 10, or give 1-60. A `ground` rule uses the ground effect's own radius and refuses `yards`.
+
+The loader reports the offending list by its plan path, for example
+`legs[2].boss.tactics: move_out[0]: exactly one of cast and ground` or
+`legs[0].boss.tactics: kill_first: 33 entries, at most 32`.
+
+# What acts on it
+
+Only the daemon's `dungeon_run` in leader mode plays the block: mode `leader` (or its older name `group`, or an empty
+mode) with a brain, where the agent's own character is in the party and fights. The bosses with a non-empty block are
+handed to the brain for that run.
+
+Nothing else acts on it:
+
+- `forever dungeon-run` is commander mode: the agent orders five bots and its own character does not fight, so the
+  block is carried in the plan but never played.
+- `forever dungeon-play` and a module-led watch (`observe`) do not run it either; a player-led run says once in its
+  notes that the plan's tactics are not run.
+- `plan-export` does not carry tactics into the run-leader rows. A party led by the server module fights by the
+  module's own boss-tactics rows (`ai_boss_tactic`), not by this block.
+
+The encounter switches on when the boss or one of the boss's `first` adds is in the units the character can see, is
+hostile and is in combat; it switches off when none of them is. The brain logs the change as
+`brain_state encounter <plan>/<leg>` and `brain_state encounter_end <plan>/<leg>`.
+
+| Key | What the brain does |
+|---|---|
+| `kill_first` | The nearest matching hostile unit within 40 yd in combat becomes the fight's target, ahead of the tank's target and the selected target. Outside 40 yd the rule does not reach. |
+| `never_target` | The unit is skipped when the brain picks a target from a tank or the selected unit. A unit that attacks the character is still fought. |
+| `interrupt` | A cast on the list gets the highest interrupt priority, above a heal or crowd control. The class's own interrupt spell is used; a cast the spell data marks uninterruptible, or one that is nearly finished, is still left. |
+| `dispel` | A listed aura ranks above every other dispel and is not held back by the healer's mana-saving rule. The healer still needs 20% mana to dispel at all, the class must have a dispel for the aura's type, and the aura must be in its dispel range. |
+| `no_dispel` | The healer never dispels the listed aura. If a spell also appears in `dispel`, `no_dispel` wins. |
+| `move_out` with `cast` | While an enemy casts the spell, a circle of `yards` round that caster is a hazard. Every role but a tank leaves it; a tanking character holds its ground. |
+| `move_out` with `ground` | The ground effect (dynamic object) of the spell is a hazard whoever cast it, with its own radius; every role leaves it. |
+
+# Authoring limits
+
+- The rules bend the character's existing behaviour; they do not add a spell the class does not have. A warrior
+  without a dispel cannot dispel, and a damage preset without an interrupt cannot interrupt.
+- The block is read once from the plan for the run; editing the plan file does not change a run already under way.
+- No plan tool checks a tactics creature entry or spell against ForeverCore's world database. The loader checks only
+  that a name exists in the agent's bundled spell table, and it does not check ids at all. The tactics blocks in the
+  eight shipped plans came from earlier plan data and have not been verified against ForeverCore's creatures and
+  spells, so check each entry and spell against the server before relying on one.
