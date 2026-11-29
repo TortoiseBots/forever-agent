@@ -45,10 +45,15 @@ type ServeVendorItem struct {
 	Stock      int32  `json:"stock"`
 }
 
-// ServeGossipOption is one option of an open menu.
+// ServeGossipOption is one option of an open menu. NPC is the option's GossipOptionNpc kind (GossipDef.h:37), the
+// language-independent role the client draws an icon for: 1 vendor, 2 taxi, 3 trainer, 5 binder, 6 banker and so on.
+// Flags and Cost are the option's own GossipOptionFlags byte and money cost.
 type ServeGossipOption struct {
-	ID   int32  `json:"id"`
-	Text string `json:"text"`
+	ID    int32  `json:"id"`
+	NPC   uint32 `json:"npc"`
+	Flags int8   `json:"flags"`
+	Cost  uint64 `json:"cost"`
+	Text  string `json:"text"`
 }
 
 // ServeGossipQuest is one quest an NPC's list offers.
@@ -113,7 +118,7 @@ func gossipMenuOf(a *actState) *ServeGossipMenu {
 	}
 	m := &ServeGossipMenu{MenuID: a.menu.MenuID, Options: []ServeGossipOption{}, Quests: []ServeGossipQuest{}}
 	for _, o := range a.menu.Options {
-		m.Options = append(m.Options, ServeGossipOption{ID: o.ID, Text: o.Text})
+		m.Options = append(m.Options, ServeGossipOption{ID: o.ID, NPC: o.NPC, Flags: o.Flags, Cost: o.Cost, Text: o.Text})
 	}
 	if a.quests != nil {
 		for _, q := range a.quests.Quests {

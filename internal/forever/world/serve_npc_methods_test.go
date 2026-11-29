@@ -391,6 +391,33 @@ func TestServeGossipHelloReturnsTheMenu(t *testing.T) {
 	}
 }
 
+// TestServeGossipOptionCarriesItsKind: a menu row names the option's server-side kind, flags and cost, so a caller
+// picks a vendor or trainer row without matching localized text.
+func TestServeGossipOptionCarriesItsKind(t *testing.T) {
+	v := newVendorWorld(t, npc.NPCFlagGossip)
+	v.onSend = func(_ *itemWorld, core uint32, _ []byte) {
+		switch core {
+		case wire.CMSGSetSelection:
+		case wire.CMSGTalkToGossip:
+			v.deliver(wire.SMSGGossipMessage, buildGossipOptionMessage(vendorNPCGUID, vendorMenuID, vendorOption,
+				npc.GossipOptionTrainer, 8, 250, "Train me."))
+		default:
+			t.Fatalf("the hello sent %s", wire.ClientName(core))
+		}
+	}
+	res, err := v.s.serveGossipHello(context.Background(), vendorParams())
+	if err != nil {
+		t.Fatalf("gossip_hello: %v\n%s", err, joinLines(v.lines))
+	}
+	if res.Menu == nil || len(res.Menu.Options) != 1 {
+		t.Fatalf("menu %+v", res.Menu)
+	}
+	o := res.Menu.Options[0]
+	if o.NPC != npc.GossipOptionTrainer || o.Flags != 8 || o.Cost != 250 || o.Text != "Train me." {
+		t.Fatalf("option %+v", o)
+	}
+}
+
 func TestServeGossipHelloQuestOnlyReturnsTheQuestList(t *testing.T) {
 	v := newVendorWorld(t, npc.NPCFlagQuestGiver)
 	v.onSend = func(_ *itemWorld, core uint32, _ []byte) {
