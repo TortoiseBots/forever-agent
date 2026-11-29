@@ -24,13 +24,33 @@ type Storage struct {
 	cfg   *Config
 	index *Index
 	files map[uint32]*os.File
-	enc   *Encoding // read on the first ReadFileDataID
-	root  *Root     // read on the first ReadFileDataID
+	enc   *Encoding  // read on the first ReadFileDataID
+	root  *Root      // read on the first ReadFileDataID
+	cdn   *cdnSource // nil when the CDN fallback is off
 }
 
-// Open opens the CASC install at installDir. The build row is the one of product, or the only active row when
-// product is empty; the build config and every bucket's newest index file are read.
+// Open opens the CASC install at installDir, local-only. The build row is the one of product, or the only active row
+// when product is empty; the build config and every bucket's newest index file are read.
 func Open(installDir, product string) (*Storage, error) {
+	return openStorage(installDir, product)
+}
+
+// OpenWithOptions opens the install and, unless opts.Disabled is set, enables the CDN fallback for files the local
+// install does not hold. Everything fetched is cached locally and is the user's own client data for their own
+// install; it is never committed or served.
+func OpenWithOptions(installDir, product string, opts CDNOptions) (*Storage, error) {
+	s, err := openStorage(installDir, product)
+	if err != nil {
+		return nil, err
+	}
+	if !opts.Disabled {
+		s.cdn = newCDNSource(installDir, s.build, opts)
+	}
+	return s, nil
+}
+
+// openStorage reads the build row, its build config and the local index.
+func openStorage(installDir, product string) (*Storage, error) {
 	info, err := LoadBuildInfo(filepath.Join(installDir, ".build.info"))
 	if err != nil {
 		return nil, err
@@ -94,8 +114,9 @@ func (s *Storage) ReadEKey(ekey []byte) ([]byte, error) {
 }
 
 // ReadFileDataID returns the decoded content of the file the root names with id. The encoding file and the root are
-// read on the first call; a FileDataID the root does not name is ErrNotFound, and a file whose decoded bytes do not
-// hash to the root's content key is an error rather than a silently wrong picture.
+// read on the first call; a file the local index does not hold is fetched from the CDN when that fallback is on. A
+// FileDataID the root does not name is ErrNotFound, and a file whose decoded bytes do not hash to the root's content
+// key is an error rather than a silently wrong picture.
 func (s *Storage) ReadFileDataID(id uint32) ([]byte, error) {
 	enc, err := s.encodingFile()
 	if err != nil {
@@ -114,6 +135,9 @@ func (s *Storage) ReadFileDataID(id uint32) ([]byte, error) {
 		return nil, fmt.Errorf("casc: FileDataID %d: %w", id, err)
 	}
 	data, err := s.ReadEKey(ekey)
+	if (errors.Is(err, ErrNotFound) || os.IsNotExist(err)) && s.cdn != nil {
+		data, err = s.cdn.read(ekey, e.ckey)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("casc: FileDataID %d: %w", id, err)
 	}
@@ -121,6 +145,14 @@ func (s *Storage) ReadFileDataID(id uint32) ([]byte, error) {
 		return nil, fmt.Errorf("casc: FileDataID %d decodes to content %x, the root says %x", id, got, e.ckey)
 	}
 	return data, nil
+}
+
+// CDNStats reports what the fallback has done since the storage was opened. It is zero when the fallback is off.
+func (s *Storage) CDNStats() CDNStats {
+	if s.cdn == nil {
+		return CDNStats{}
+	}
+	return s.cdn.stats()
 }
 
 // encodingFile reads and parses the encoding file the build config names, on first use.

@@ -128,12 +128,16 @@ Writes one file out of a CASC install by FileDataID — the live check for the n
 tables:
 
 ```bash
-forever-agent casc-cat --install <install dir> [--product P] --fdid N --out FILE
+forever-agent casc-cat --install <install dir> [--product P] --fdid N --out FILE [--cdn-cache DIR | --no-cdn]
 ```
 
 `--install` is the folder holding `.build.info`; `--product` picks its row when several are active; `--out` must not
-exist yet. On success it prints `casc-cat: FileDataID N, B bytes`. A read or open failure exits `1` and leaves no
-file behind.
+exist yet. A full install has every file; a streamed install has only what it has downloaded, so by default a file
+the local index does not hold is fetched from that build's own CDN. `--cdn-cache` sets where the raw fetched spans
+are cached (default `~/forever-agent/cdn-cache`) and `--no-cdn` keeps the read local. On success it prints
+`casc-cat: FileDataID N, B bytes`, and when the CDN was used it adds the fetch and cache counts and the time. Fetched
+bytes are the user's own client data for their own install; they are never committed or served to anyone else. A
+read or open failure exits `1` and leaves no file behind.
 
 # Drawing a run: map
 
