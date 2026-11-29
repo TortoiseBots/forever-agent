@@ -136,6 +136,7 @@ type view3DUnit struct {
 	DisplayID uint32      `json:"display_id,omitempty"`
 	Race      uint8       `json:"race,omitempty"`
 	Gender    uint8       `json:"gender,omitempty"`
+	Role      string      `json:"role,omitempty"` // the party slot's role: tank, heal or dps
 	CastSpell *view3DCast `json:"cast_info,omitempty"`
 	Action    string      `json:"action,omitempty"` // what the unit is doing, as the run's own words ("attack", "walk")
 	Dead      bool        `json:"dead,omitempty"`
@@ -644,6 +645,7 @@ type liveFrameCache struct {
 	party map[string]bool   // the guids of the party's players
 	names map[string]string // guid -> name from the command card
 	roles map[string]string // guid -> class
+	slots map[string]string // guid -> party role (tank, heal, dps)
 }
 
 // newLiveFrameCache collects what a live frame needs from one poll's answers: the units, the party's guids,
@@ -651,7 +653,7 @@ type liveFrameCache struct {
 func newLiveFrameCache(at time.Time, mapID uint32, units []serveclient.Unit, party serveclient.Party, partyOK bool,
 	cmd serveclient.CommanderResult, cmdOK bool) *liveFrameCache {
 	f := &liveFrameCache{at: at, mapID: mapID, units: append([]serveclient.Unit(nil), units...),
-		party: map[string]bool{}, names: map[string]string{}, roles: map[string]string{}}
+		party: map[string]bool{}, names: map[string]string{}, roles: map[string]string{}, slots: map[string]string{}}
 	if partyOK {
 		for _, m := range party.Members {
 			f.party[strings.ToUpper(string(m.GUID))] = true
@@ -670,6 +672,9 @@ func newLiveFrameCache(at time.Time, mapID uint32, units []serveclient.Unit, par
 				}
 				if m.Class != "" {
 					f.roles[key] = m.Class
+				}
+				if m.Role != "" {
+					f.slots[key] = m.Role
 				}
 				if m.Lead {
 					f.lead = key
@@ -805,6 +810,9 @@ func liveUnits(f *liveFrameCache) []view3DUnit {
 		}
 		if class := f.roles[strings.ToUpper(string(u.GUID))]; class != "" {
 			unit.Class = class
+		}
+		if slot := f.slots[strings.ToUpper(string(u.GUID))]; slot != "" {
+			unit.Role = slot
 		}
 		if u.Casting {
 			id := uint32(0)
@@ -1160,6 +1168,7 @@ func buildReplayAnswer(name string, tr *trace.File, plan *dungeon.Plan, planWhy 
 	}
 	names := map[string]string{}
 	roles := map[string]string{}
+	slots := map[string]string{}
 	lead := ""
 	for _, m := range tr.Party {
 		if m.G == "" {
@@ -1168,6 +1177,9 @@ func buildReplayAnswer(name string, tr *trace.File, plan *dungeon.Plan, planWhy 
 		names[strings.ToUpper(m.G)] = m.Name
 		if m.Class != "" {
 			roles[strings.ToUpper(m.G)] = m.Class
+		}
+		if m.Role != "" {
+			slots[strings.ToUpper(m.G)] = m.Role
 		}
 		if m.Lead {
 			lead = strings.ToUpper(m.G)
@@ -1203,7 +1215,7 @@ func buildReplayAnswer(name string, tr *trace.File, plan *dungeon.Plan, planWhy 
 			if b.Lead || (lead != "" && key == lead) {
 				kind = "agent"
 			}
-			unit := view3DUnit{ID: b.G, Name: names[key], Kind: kind, Class: roles[key],
+			unit := view3DUnit{ID: b.G, Name: names[key], Kind: kind, Class: roles[key], Role: slots[key],
 				X: float64(b.X), Y: float64(b.Y), Z: float64(b.Z), HP: int64(b.HP), MaxHP: int64(b.MaxHP),
 				Power: int64(b.Power), MaxPower: int64(b.MaxPow), Target: b.Target,
 				Dead: !b.Alive || b.State == "d", Action: b.Action}

@@ -36,9 +36,9 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.localClippingEnabled = true;
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x11100d);
+scene.background = new THREE.Color(0x070913);
 // A slight distance fade only: the cave stays readable, but its far walls sit back.
-scene.fog = new THREE.Fog(0x11100d, 260, 1000);
+scene.fog = new THREE.Fog(0x070913, 260, 1000);
 
 const camera = new THREE.PerspectiveCamera(45, 1, 0.5, 4000);
 const cam = { radius: OVERLOOK_RADIUS, theta: Math.PI * 0.25, phi: OVERLOOK_PHI, yawOffset: 0, target: new THREE.Vector3() };
@@ -71,14 +71,23 @@ scene.add(tileGroup, terrainGroup, propGroup, markerGroup, lineGroup);
 // stand between the camera and the party. The constant is the focus's y + 6 and moves with the focus.
 const wmoClip = new THREE.Plane(new THREE.Vector3(0, -1, 0), 60);
 
-const targetLine = makeLine(0xffd257, 0.55);
-const pathLine = makeLine(0x63e6be, 0.9);
+const targetLine = makeDashedLine("#e8c46a");
+const pathLine = makeLine("#55d078", 0.9);
 lineGroup.add(targetLine, pathLine);
 
 function makeLine(color, width) {
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(6), 3));
   const m = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.85, linewidth: width });
+  const l = new THREE.Line(g, m);
+  l.visible = false;
+  return l;
+}
+
+function makeDashedLine(color) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(6), 3));
+  const m = new THREE.LineDashedMaterial({ color, dashSize: 1.4, gapSize: 0.9, transparent: true, opacity: 0.9 });
   const l = new THREE.Line(g, m);
   l.visible = false;
   return l;
@@ -536,46 +545,18 @@ const markers = new Map(); // guid -> marker
 const minis = new Map(); // model URL -> Promise<{scene, animations}|null>
 const miniMissing = new Set(); // a URL the folder does not hold: not asked again this session
 
-// Token geometry, in yards: a flat coin on the floor (radius is a character's footprint, not its height), a soft
-// shadow under it, a ring in the class/enemy colour, and a facing notch that turns while the face stays north-up.
-const TOKEN = { radius: 0.85, edge: 0.16, top: 2.2 };
-const RING_SCALE = 1.3;
-const discGeo = new THREE.CircleGeometry(TOKEN.radius, 40);
-const edgeGeo = new THREE.CylinderGeometry(TOKEN.radius, TOKEN.radius, TOKEN.edge, 40, 1, true);
-const ringGeo = new THREE.RingGeometry(TOKEN.radius * 1.02 * RING_SCALE, TOKEN.radius * 1.16 * RING_SCALE, 40);
-const outlineGeo = new THREE.RingGeometry(TOKEN.radius * 0.98 * RING_SCALE, TOKEN.radius * 1.21 * RING_SCALE, 40);
-const haloGeo = new THREE.RingGeometry(TOKEN.radius * 1.34 * RING_SCALE, TOKEN.radius * 1.48 * RING_SCALE, 40);
-const castArcGeo = new THREE.RingGeometry(TOKEN.radius * 1.08 * RING_SCALE, TOKEN.radius * 1.22 * RING_SCALE, 48, 1, 0, 0.001);
+// Our unit ring, in the dashboard's navy + gold language: one screen-facing ring carries health (outer arc,
+// clockwise from 12), resource (inner arc), the role pip at 12 and the cast marker; the class colour appears only
+// as the small facing notch. The ring is the token; a mini or the fallback capsule stands in it.
+const TOKEN = { radius: 0.85, top: 2.2 };
+const RING_PX = [60, 88], ICON_PX = [24, 40], BAR_PX = [40, 70], NAME_PX = [60, 130];
+const NAVY = "#0b0c16", NAVY_SOFT = "rgba(7,9,19,0.88)", GOLD = "#e8c46a", GOLD_LIGHT = "#fff3cc", GOLD_INK = "#2a1a06";
 const shadowGeo = new THREE.PlaneGeometry(TOKEN.radius * 4.2, TOKEN.radius * 4.2);
-const glowGeo = new THREE.PlaneGeometry(TOKEN.radius * 4.0, TOKEN.radius * 4.0);
 // The body every token gets when its unit has no mini: a neutral capsule at a small creature's height. It is
-// depth-tested like a unit, so a wall hides the body while the ring and plate stay readable.
+// depth-tested like a unit, so a wall hides the body while the ring stays readable.
 const bodyGeo = new THREE.CapsuleGeometry(0.48, 1.35, 4, 12);
-const notchGeo = new THREE.BufferGeometry();
-notchGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array([
-  TOKEN.radius * 1.02 * RING_SCALE, 0, -TOKEN.radius * 0.34 * RING_SCALE,
-  TOKEN.radius * 1.02 * RING_SCALE, 0, TOKEN.radius * 0.34 * RING_SCALE,
-  TOKEN.radius * 1.58 * RING_SCALE, 0, 0,
-]), 3));
 
-const faceTextures = new Map(); // "<ring>|<glyph>|<dead>" -> CanvasTexture
 let shadowTexture = null;
-let glowTexture = null;
-
-function glowMap() {
-  if (glowTexture) return glowTexture;
-  const c = document.createElement("canvas");
-  c.width = c.height = 128;
-  const g = c.getContext("2d");
-  const grad = g.createRadialGradient(64, 64, 4, 64, 64, 62);
-  grad.addColorStop(0, "rgba(255,255,255,0.55)");
-  grad.addColorStop(0.55, "rgba(255,255,255,0.22)");
-  grad.addColorStop(1, "rgba(255,255,255,0)");
-  g.fillStyle = grad;
-  g.fillRect(0, 0, 128, 128);
-  glowTexture = new THREE.CanvasTexture(c);
-  return glowTexture;
-}
 
 function shadowMap() {
   if (shadowTexture) return shadowTexture;
@@ -592,67 +573,6 @@ function shadowMap() {
   return shadowTexture;
 }
 
-// The coin's top face: a class/enemy ring with a black keyline, a dark well (red for enemies), the class initial,
-// and a skull when dead. Redrawn only when its ring, glyph or death state changes.
-function faceTexture(ring, glyph, dead) {
-  const key = ring + "|" + glyph + "|" + dead;
-  let tex = faceTextures.get(key);
-  if (tex) return tex;
-  const c = document.createElement("canvas");
-  c.width = c.height = 256;
-  const g = c.getContext("2d");
-  g.clearRect(0, 0, 256, 256);
-  g.beginPath();
-  g.arc(128, 128, 124, 0, Math.PI * 2);
-  g.fillStyle = "#0c0a09";
-  g.fill();
-  g.beginPath();
-  g.arc(128, 128, 112, 0, Math.PI * 2);
-  g.fillStyle = dead ? "#5a5a5a" : ring;
-  g.fill();
-  g.beginPath();
-  g.arc(128, 128, 86, 0, Math.PI * 2);
-  const well = g.createRadialGradient(128, 118, 6, 128, 128, 86);
-  well.addColorStop(0, dead ? "#2a2a2a" : "#141414");
-  well.addColorStop(1, dead ? "#1a1a1a" : "#0c0a09");
-  g.fillStyle = well;
-  g.fill();
-  g.beginPath();
-  g.arc(128, 128, 92, 0, Math.PI * 2);
-  g.strokeStyle = "rgba(0,0,0,0.85)";
-  g.lineWidth = 4;
-  g.stroke();
-  if (dead) {
-    g.fillStyle = "#d4d4d4";
-    g.beginPath();
-    g.arc(128, 118, 38, Math.PI, 0);
-    g.fill();
-    g.fillRect(94, 118, 68, 34);
-    g.fillStyle = "#141414";
-    g.beginPath();
-    g.arc(113, 120, 11, 0, Math.PI * 2);
-    g.arc(143, 120, 11, 0, Math.PI * 2);
-    g.fill();
-    g.fillRect(120, 142, 6, 12);
-    g.fillRect(132, 142, 6, 12);
-  } else if (glyph) {
-    g.fillStyle = "#ffffff";
-    g.font = "700 74px " + getComputedStyle(document.body).fontFamily;
-    g.textAlign = "center";
-    g.textBaseline = "middle";
-    g.fillText(glyph.slice(0, 1).toUpperCase(), 128, 132);
-  }
-  tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  faceTextures.set(key, tex);
-  if (faceTextures.size > 200) {
-    const first = faceTextures.keys().next().value;
-    faceTextures.get(first).dispose();
-    faceTextures.delete(first);
-  }
-  return tex;
-}
-
 function labelMaterial(name, color) {
   const key = color + "|" + name;
   let m = labels.get(key);
@@ -660,12 +580,12 @@ function labelMaterial(name, color) {
   const c = document.createElement("canvas");
   c.width = 512; c.height = 72;
   const g = c.getContext("2d");
-  g.font = "600 32px " + getComputedStyle(document.body).fontFamily;
+  g.font = "600 30px " + getComputedStyle(document.body).fontFamily;
   g.textAlign = "center";
   g.textBaseline = "middle";
   const text = name.length > 32 ? name.slice(0, 31) + "…" : name;
   g.lineWidth = 6;
-  g.strokeStyle = "rgba(0,0,0,0.9)";
+  g.strokeStyle = "rgba(7,9,19,0.92)";
   g.strokeText(text, 256, 38);
   g.fillStyle = color;
   g.fillText(text, 256, 38);
@@ -677,8 +597,198 @@ function labelMaterial(name, color) {
   return m;
 }
 
-// The health plate over a unit: a thin horizontal bar, red→amber→green, with a power strip under it. It is kept
-// small enough to read at 40 yards without covering the dungeon.
+// The ring panel: one 192 px canvas per unit, redrawn only when a value, the role, the selection or the facing
+// notch (which depends on the camera) moves. It is a sprite, so the health arc always starts at screen 12 o'clock.
+function makeRingPanel() {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 192;
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true, depthWrite: false }));
+  sprite.scale.set(2.4, 2.4, 1);
+  sprite.position.y = 0.18;
+  sprite.renderOrder = 2;
+  return { sprite, canvas, ctx: canvas.getContext("2d"), tex, hp: -1, pw: -1, cast: -1, role: "", sel: false, dead: false, notch: 99, color: "" };
+}
+
+function roleGlyph(g, role) {
+  g.strokeStyle = GOLD;
+  g.fillStyle = GOLD;
+  g.lineWidth = 4;
+  if (role === "tank") {
+    g.beginPath();
+    g.moveTo(0, -11);
+    g.lineTo(10, -6);
+    g.lineTo(10, 3);
+    g.lineTo(0, 11);
+    g.lineTo(-10, 3);
+    g.lineTo(-10, -6);
+    g.closePath();
+    g.fill();
+  } else if (role === "heal") {
+    g.fillRect(-4, -11, 8, 22);
+    g.fillRect(-11, -4, 22, 8);
+  } else {
+    g.beginPath();
+    g.moveTo(-9, 9);
+    g.lineTo(9, -9);
+    g.lineTo(3, -9);
+    g.lineTo(9, -9);
+    g.lineTo(9, -3);
+    g.stroke();
+    g.beginPath();
+    g.arc(0, 0, 3, 0, Math.PI * 2);
+    g.fill();
+  }
+}
+
+function drawRing(rec, m, now) {
+  const p = rec.ring;
+  const hp = Core.fraction(m.hp, m.max_hp);
+  const pw = Core.fraction(m.power, m.max_power);
+  const cast = m.cast ? Core.castProgress(m.cast, now) : 0;
+  const sel = m.id === state.selected;
+  const role = m.role_kind || "dps";
+  const color = m.dead ? "#6f6857" : Core.unitClassColor(m.kind, m.class);
+  // The notch points where the unit faces as seen from the camera: project its ground direction on the camera
+  // right/up axes.
+  const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+  const up = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1);
+  const sx = m.dirX * right.x + m.dirZ * right.z;
+  const sy = m.dirX * up.x + m.dirZ * up.z;
+  const notch = Math.atan2(-sy, sx);
+  if (p.hp >= 0 && Math.abs(p.hp - hp) < 0.01 && Math.abs(p.pw - pw) < 0.02 && Math.abs(p.cast - cast) < 0.01 &&
+      p.role === role && p.sel === sel && p.dead === !!m.dead && Math.abs(p.notch - notch) < 0.04 && p.color === color) {
+    return;
+  }
+  p.hp = hp; p.pw = pw; p.cast = cast; p.role = role; p.sel = sel; p.dead = !!m.dead; p.notch = notch; p.color = color;
+  const g = p.ctx, S = 192, c = S / 2, R = 80;
+  g.clearRect(0, 0, S, S);
+  // Naval track and its thin gold rims.
+  g.beginPath(); g.arc(c, c, R, 0, Math.PI * 2);
+  g.strokeStyle = NAVY; g.lineWidth = 16; g.stroke();
+  g.beginPath(); g.arc(c, c, R + 9, 0, Math.PI * 2);
+  g.strokeStyle = GOLD; g.lineWidth = 2; g.stroke();
+  g.beginPath(); g.arc(c, c, R - 9, 0, Math.PI * 2);
+  g.strokeStyle = "rgba(232,196,106,0.45)"; g.lineWidth = 1; g.stroke();
+  // Outer health arc, clockwise from the top; green at full, amber at half, red at low.
+  if (hp > 0.002) {
+    g.beginPath(); g.arc(c, c, R, -Math.PI / 2, -Math.PI / 2 + hp * Math.PI * 2);
+    g.strokeStyle = m.dead ? "#6f6857" : Core.hpColor(hp);
+    g.lineWidth = 10; g.stroke();
+  }
+  // Inner resource arc, thin, same start.
+  if (m.max_power > 0 && pw > 0.002) {
+    g.beginPath(); g.arc(c, c, R - 18, -Math.PI / 2, -Math.PI / 2 + pw * Math.PI * 2);
+    g.strokeStyle = Core.powerColor(m.power_type); g.lineWidth = 4; g.stroke();
+  }
+  // Facing notch in the unit's class colour (enemy red, neutral dim), on the rim.
+  g.save(); g.translate(c, c); g.rotate(notch);
+  g.beginPath(); g.moveTo(R - 3, -10); g.lineTo(R + 17, 0); g.lineTo(R - 3, 10); g.closePath();
+  g.fillStyle = color; g.fill();
+  g.strokeStyle = NAVY; g.lineWidth = 2; g.stroke();
+  g.restore();
+  // Role pip at 12 o'clock: a party slot has a role, a creature does not.
+  if (m.kind === "agent" || m.kind === "party") {
+    g.save(); g.translate(c, c - R);
+    g.beginPath(); g.arc(0, 0, 16, 0, Math.PI * 2);
+    g.fillStyle = NAVY; g.fill();
+    g.strokeStyle = GOLD; g.lineWidth = 2; g.stroke();
+    roleGlyph(g, m.dead ? "dps" : role);
+    g.restore();
+  }
+  // Cast marker travelling round the rim.
+  if (m.cast) {
+    const a = -Math.PI / 2 + cast * Math.PI * 2;
+    const x = c + Math.cos(a) * R, y = c + Math.sin(a) * R;
+    g.beginPath(); g.arc(x, y, 6, 0, Math.PI * 2);
+    g.fillStyle = GOLD_LIGHT; g.fill();
+    g.strokeStyle = GOLD_INK; g.lineWidth = 2; g.stroke();
+  }
+  // Selection: a gold-light outer rim.
+  if (sel) {
+    g.beginPath(); g.arc(c, c, R + 12, 0, Math.PI * 2);
+    g.strokeStyle = GOLD_LIGHT; g.lineWidth = 3; g.stroke();
+  }
+  p.tex.needsUpdate = true;
+}
+
+// drawAllRings refreshes the rings at 10 Hz: the cast marker and the camera-dependent facing notch move even when
+// no new frame has arrived (a live slot answers every 1.5 s).
+let nextRingDraw = 0;
+function drawAllRings(now) {
+  if (now < nextRingDraw) return;
+  nextRingDraw = now + 100;
+  for (const [id, rec] of markers) {
+    const m = state.unitsById.get(id);
+    if (m) drawRing(rec, m, now);
+  }
+}
+
+function roundRect(g, x, y, w, h, r) {
+  g.beginPath();
+  g.moveTo(x + r, y);
+  g.arcTo(x + w, y, x + w, y + h, r);
+  g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r);
+  g.arcTo(x, y, x + w, y, r);
+  g.closePath();
+}
+
+// Spell icons in a rounded gold frame, to the side of the unit's head; the frame is ours, the picture is the
+// client's icon (a neutral gold diamond when the icon is missing).
+const framedIcons = new Map();
+const iconPending = new Set();
+const textureLoader = new THREE.TextureLoader();
+let fallbackFrame = null;
+
+function fallbackIconFrame() {
+  if (fallbackFrame) return fallbackFrame;
+  const c = document.createElement("canvas");
+  c.width = c.height = 128;
+  const g = c.getContext("2d");
+  g.fillStyle = NAVY; roundRect(g, 4, 4, 120, 120, 22); g.fill();
+  g.strokeStyle = GOLD; g.lineWidth = 6; roundRect(g, 4, 4, 120, 120, 22); g.stroke();
+  g.save(); g.translate(64, 64); g.rotate(Math.PI / 4);
+  g.fillStyle = GOLD; g.fillRect(-14, -14, 28, 28);
+  g.restore();
+  fallbackFrame = new THREE.CanvasTexture(c);
+  fallbackFrame.colorSpace = THREE.SRGBColorSpace;
+  return fallbackFrame;
+}
+
+function framedIconTexture(id, onLoad) {
+  if (!(id > 0)) return fallbackIconFrame();
+  const have = framedIcons.get(id);
+  if (have) return have;
+  if (iconPending.has(id)) return fallbackIconFrame();
+  iconPending.add(id);
+  textureLoader.load(Core.iconURL(state.map, id), (tex) => {
+    const c = document.createElement("canvas");
+    c.width = c.height = 128;
+    const g = c.getContext("2d");
+    g.fillStyle = NAVY; roundRect(g, 4, 4, 120, 120, 22); g.fill();
+    const img = tex.image;
+    if (img) {
+      g.save(); roundRect(g, 12, 12, 104, 104, 16); g.clip();
+      g.drawImage(img, 12, 12, 104, 104);
+      g.restore();
+    }
+    g.strokeStyle = GOLD; g.lineWidth = 6; roundRect(g, 4, 4, 120, 120, 22); g.stroke();
+    const framed = new THREE.CanvasTexture(c);
+    framed.colorSpace = THREE.SRGBColorSpace;
+    tex.dispose();
+    framedIcons.set(id, framed);
+    iconPending.delete(id);
+    if (onLoad) onLoad(framed);
+  }, undefined, () => {
+    framedIcons.set(id, fallbackIconFrame());
+    iconPending.delete(id);
+  });
+  return fallbackIconFrame();
+}
+
+// The selected unit's plate (the only per-unit plate): a thin health bar with a power strip, in the navy/gold style.
 function makeVitals() {
   const canvas = document.createElement("canvas");
   canvas.width = 256;
@@ -701,15 +811,15 @@ function drawVitals(rec, m) {
   v.hp = hp; v.pw = pw; v.dead = dead; v.powered = powered;
   const g = v.ctx, W = v.canvas.width;
   g.clearRect(0, 0, W, v.canvas.height);
-  g.fillStyle = "rgba(12,10,9,0.88)";
+  g.fillStyle = NAVY_SOFT;
   g.fillRect(4, 6, W - 8, 26);
-  g.strokeStyle = "rgba(0,0,0,0.92)";
+  g.strokeStyle = "rgba(232,196,106,0.45)";
   g.lineWidth = 2;
   g.strokeRect(4, 6, W - 8, 26);
-  g.fillStyle = dead ? "#57534e" : Core.hpColor(hp);
+  g.fillStyle = dead ? "#6f6857" : Core.hpColor(hp);
   g.fillRect(6, 8, (W - 12) * Math.max(0.002, hp), 22);
   if (powered) {
-    g.fillStyle = "rgba(12,10,9,0.88)";
+    g.fillStyle = NAVY_SOFT;
     g.fillRect(4, 36, W - 8, 12);
     g.fillStyle = Core.powerColor(m.power_type);
     g.fillRect(6, 38, (W - 12) * Math.max(0.002, pw), 8);
@@ -717,152 +827,39 @@ function drawVitals(rec, m) {
   v.tex.needsUpdate = true;
 }
 
-// ---------------------------------------------------------------- cast icon
-
-const iconCache = new Map(); // spell id -> THREE.Texture (the client's PNG), or the fallback after a failure
-const iconPending = new Set();
-const textureLoader = new THREE.TextureLoader();
-let fallbackIcon = null;
-const iconRingGeoCanvas = () => {
-  const c = document.createElement("canvas");
-  c.width = c.height = 128;
-  return c;
-};
-
-// fallbackIconTexture is the neutral square the page shows until (or instead of) a client icon: no letters, just a
-// flat school-neutral plate with the same keyline as a real spell icon.
-function fallbackIconTexture() {
-  if (fallbackIcon) return fallbackIcon;
-  const c = document.createElement("canvas");
-  c.width = c.height = 64;
-  const g = c.getContext("2d");
-  g.fillStyle = "#9ca3af";
-  g.fillRect(0, 0, 64, 64);
-  g.fillStyle = "rgba(0,0,0,0.35)";
-  g.fillRect(6, 6, 52, 52);
-  g.fillStyle = "#cbd5e1";
-  g.fillRect(12, 12, 40, 40);
-  g.strokeStyle = "rgba(0,0,0,0.9)";
-  g.lineWidth = 4;
-  g.strokeRect(2, 2, 60, 60);
-  fallbackIcon = new THREE.CanvasTexture(c);
-  fallbackIcon.colorSpace = THREE.SRGBColorSpace;
-  return fallbackIcon;
-}
-
-// iconTexture returns a spell's client icon; the fallback plate is visible until the PNG lands (and stays if it
-// never does).
-function iconTexture(id, onLoad) {
-  if (!(id > 0)) return fallbackIconTexture();
-  const have = iconCache.get(id);
-  if (have) return have;
-  if (iconPending.has(id)) return fallbackIconTexture();
-  iconPending.add(id);
-  textureLoader.load(Core.iconURL(state.map, id), (t) => {
-    t.colorSpace = THREE.SRGBColorSpace;
-    iconCache.set(id, t);
-    iconPending.delete(id);
-    if (onLoad) onLoad(t);
-  }, undefined, () => {
-    iconCache.set(id, fallbackIconTexture());
-    iconPending.delete(id);
-  });
-  return fallbackIconTexture();
-}
-
-function makeIconRing() {
-  const canvas = iconRingGeoCanvas();
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
-  sprite.scale.set(0.9, 0.9, 1);
-  sprite.renderOrder = 7;
-  sprite.visible = false;
-  return { sprite, canvas, ctx: canvas.getContext("2d"), tex, frac: -1 };
-}
-
-// drawIconRing draws the cast progress as a white sweep around the icon; an unknown cast time pulses instead.
-function drawIconRing(rec, frac) {
-  const r = rec.iconRing;
-  r.frac = frac;
-  const g = r.ctx, S = r.canvas.width;
-  g.clearRect(0, 0, S, S);
-  g.strokeStyle = "rgba(0,0,0,0.85)";
-  g.lineWidth = 7;
-  g.beginPath();
-  g.arc(S / 2, S / 2, 55, 0, Math.PI * 2);
-  g.stroke();
-  g.strokeStyle = "#f5f5f4";
-  g.lineWidth = 4;
-  g.beginPath();
-  g.arc(S / 2, S / 2, 55, -Math.PI / 2, -Math.PI / 2 + frac * Math.PI * 2);
-  g.stroke();
-  r.tex.needsUpdate = true;
-}
-
 function makeMarker(m) {
   const group = new THREE.Group();
   group.userData.uid = m.id;
-  const color = new THREE.Color(m.token);
-  // The coin: a short cylinder edge under a flat top face. Both are depth-tested like a game unit's body.
-  const edge = new THREE.Mesh(edgeGeo, new THREE.MeshLambertMaterial({ color: 0x1b1b1b }));
-  edge.position.y = TOKEN.edge / 2;
-  const face = new THREE.Mesh(discGeo, new THREE.MeshBasicMaterial({ map: faceTexture(m.token, m.class, m.dead), transparent: true }));
-  face.rotation.x = -Math.PI / 2;
-  face.position.y = TOKEN.edge + 0.01;
-  const shadow = new THREE.Mesh(shadowGeo, new THREE.MeshBasicMaterial({ map: shadowMap(), transparent: true, opacity: 0.6, depthTest: false, depthWrite: false }));
+  const shadow = new THREE.Mesh(shadowGeo, new THREE.MeshBasicMaterial({ map: shadowMap(), transparent: true, opacity: 0.55, depthTest: false, depthWrite: false }));
   shadow.rotation.x = -Math.PI / 2;
   shadow.position.y = 0.02;
   shadow.renderOrder = 1;
-  const glow = new THREE.Mesh(glowGeo, new THREE.MeshBasicMaterial({ map: glowMap(), color, transparent: true, opacity: 0.28, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending }));
-  glow.rotation.x = -Math.PI / 2;
-  glow.position.y = 0.012;
-  glow.renderOrder = 0;
-  const outline = new THREE.Mesh(outlineGeo, new THREE.MeshBasicMaterial({ color: 0x0c0a09, transparent: true, opacity: 0.85, depthTest: false, side: THREE.DoubleSide }));
-  outline.rotation.x = -Math.PI / 2;
-  outline.position.y = 0.025;
-  outline.renderOrder = 2;
-  const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, depthTest: false, side: THREE.DoubleSide }));
-  ring.rotation.x = -Math.PI / 2;
-  ring.position.y = 0.03;
-  ring.renderOrder = 3;
-  const halo = new THREE.Mesh(haloGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, depthTest: false, side: THREE.DoubleSide }));
-  halo.rotation.x = -Math.PI / 2;
-  halo.position.y = 0.07;
-  halo.renderOrder = 4;
-  halo.visible = false;
-  const notch = new THREE.Mesh(notchGeo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, depthTest: false, side: THREE.DoubleSide }));
-  notch.position.y = 0.04;
-  notch.renderOrder = 3;
+  // The ring is a sprite, so it faces the camera and its health arc starts at screen 12 o'clock.
+  const ring = makeRingPanel();
   // A token's body: the mini replaces it when one loads; every other unit still reads as a figure, not a bare ring.
   const body = new THREE.Mesh(bodyGeo, new THREE.MeshStandardMaterial({ color: Core.mixHex(m.token, "#6b7280", 0.45), roughness: 0.85, metalness: 0 }));
-  body.position.y = TOKEN.edge + 1.155;
+  body.position.y = 1.155;
   body.castShadow = true;
   body.receiveShadow = true;
-  const castArc = new THREE.Mesh(castArcGeo.clone(), new THREE.MeshBasicMaterial({ color: 0xffd257, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }));
-  castArc.rotation.x = -Math.PI / 2;
-  castArc.position.y = 0.06;
-  castArc.visible = false;
-  const label = new THREE.Sprite(labelMaterial(m.name, m.token));
+  const label = new THREE.Sprite(labelMaterial(m.name, GOLD_LIGHT));
   label.scale.set(4.2, 0.63, 1);
   label.position.y = TOKEN.top + 1.55;
   label.renderOrder = 5;
-  label.visible = false; // names only for the selected unit, its target and the hovered one
+  label.visible = false; // names only for the selected and the hovered unit
   const vitals = makeVitals();
   vitals.sprite.position.y = TOKEN.top + 0.3;
-  const icon = new THREE.Sprite(new THREE.SpriteMaterial({ map: fallbackIconTexture(), depthTest: false, transparent: true }));
+  vitals.sprite.visible = false; // the separate plate is for the selected unit only
+  const icon = new THREE.Sprite(new THREE.SpriteMaterial({ map: fallbackIconFrame(), depthTest: false, transparent: true }));
   icon.scale.set(0.8, 0.8, 1);
-  icon.position.y = TOKEN.top + 0.86;
+  icon.position.set(0.9, TOKEN.top + 0.55, 0);
   icon.renderOrder = 6;
   icon.visible = false;
-  const iconRing = makeIconRing();
-  iconRing.sprite.position.y = TOKEN.top + 0.86;
-  group.add(glow, shadow, outline, edge, face, ring, halo, notch, body, castArc, vitals.sprite, icon, iconRing.sprite, label);
+  group.add(shadow, ring.sprite, body, vitals.sprite, icon, label);
   markerGroup.add(group);
   const rec = {
-    group, glow, outline, edge, face, ring, halo, notch, body, castArc, shadow, label, vitals, icon, iconRing,
+    group, shadow, ring, body, vitals, icon, label,
     bodyBase: Core.mixHex(m.token, "#6b7280", 0.45),
-    name: m.name, kind: m.kind, class: m.class, faceKey: "", castFrac: -1, iconId: 0, top: TOKEN.top,
+    name: m.name, kind: m.kind, class: m.class, id: m.id, iconId: 0, top: TOKEN.top,
     mini: null, mixer: null, actions: {}, clip: "", deadDone: false, prev: null, prevAt: 0,
   };
   markers.set(m.id, rec);
@@ -920,24 +917,11 @@ function applyMini(rec, g) {
   rec.mini = obj;
   rec.group.add(obj);
   obj.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-  rec.face.visible = false;
-  rec.edge.visible = false;
-  rec.notch.visible = false;
   rec.body.visible = false;
-  // The chip ring follows the model's footprint: a horse has a wider ring than a gnome, a boss a wider one still.
+  // The drop shadow follows the model's footprint; the ring is a screen-sized HUD and does not scale with it.
   const k = Math.max(0.55, Math.min(1.8, (Math.max(size.x, size.z) * 0.35) / TOKEN.radius));
-  rec.ring.scale.setScalar(k);
-  rec.outline.scale.setScalar(k);
   rec.shadow.scale.setScalar(k);
-  rec.glow.scale.setScalar(k);
-  rec.halo.scale.setScalar(k);
-  rec.notch.scale.setScalar(k);
-  rec.castArc.scale.setScalar(k);
   rec.top = top;
-  rec.label.position.y = top + 1.55;
-  rec.vitals.sprite.position.y = top + 0.3;
-  rec.icon.position.y = top + 0.86;
-  rec.iconRing.sprite.position.y = top + 0.86;
   playClip(rec, "Stand");
 }
 
@@ -978,46 +962,20 @@ function updateMarkers(units) {
       rec = makeMarker(m);
     }
     rec.group.position.set(m.x, m.y, m.z);
-    const ringColor = m.dead ? "#5a5a5a" : m.token;
-    rec.ring.material.color.set(ringColor);
-    rec.notch.material.color.set(ringColor);
-    rec.glow.material.color.set(ringColor);
-    rec.glow.material.opacity = m.dead ? 0.12 : 0.28;
-    rec.body.material.color.set(m.dead ? "#57534e" : rec.bodyBase);
-    // The face never turns: the notch is its own pivot, so the class initial stays readable at any facing.
-    rec.notch.rotation.y = Core.facingYaw(m.dirX, m.dirZ);
-    const faceKey = m.token + "|" + m.class + "|" + m.dead;
-    if (rec.faceKey !== faceKey) {
-      rec.faceKey = faceKey;
-      rec.face.material.map = faceTexture(m.token, m.class, m.dead);
-      rec.face.material.needsUpdate = true;
-      rec.label.material = labelMaterial(m.name, ringColor);
-    }
+    rec.body.material.color.set(m.dead ? "#6f6857" : rec.bodyBase);
+    drawRing(rec, m, now);
     drawVitals(rec, m);
     const cast = m.cast;
-    const castFrac = cast ? Core.castProgress(cast, now) : 0;
-    rec.castArc.visible = !!cast;
-    if (cast && Math.abs(castFrac - rec.castFrac) > 0.02) {
-      rec.castArc.geometry.dispose();
-      rec.castArc.geometry = new THREE.RingGeometry(TOKEN.radius * 1.08 * RING_SCALE, TOKEN.radius * 1.22 * RING_SCALE, 48, 1,
-        Math.PI / 2, Math.max(0.001, castFrac * Math.PI * 2));
-      rec.castFrac = castFrac;
-    }
     rec.icon.visible = !!cast;
-    rec.iconRing.sprite.visible = !!cast;
-    if (cast) {
-      if (rec.iconId !== cast.id) {
-        rec.iconId = cast.id;
-        rec.iconRing.frac = -1;
-        rec.icon.material.map = iconTexture(cast.id, (t) => {
-          if (rec.iconId === cast.id) {
-            rec.icon.material.map = t;
-            rec.icon.material.needsUpdate = true;
-          }
-        });
-        rec.icon.material.needsUpdate = true;
-      }
-      if (Math.abs(castFrac - rec.iconRing.frac) > 0.02) drawIconRing(rec, castFrac);
+    if (cast && rec.iconId !== cast.id) {
+      rec.iconId = cast.id;
+      rec.icon.material.map = framedIconTexture(cast.id, (t) => {
+        if (rec.iconId === cast.id) {
+          rec.icon.material.map = t;
+          rec.icon.material.needsUpdate = true;
+        }
+      });
+      rec.icon.material.needsUpdate = true;
     }
     const speed = Core.speedOf(rec.prev, m, (now - rec.prevAt) / 1000);
     rec.prev = { x: m.x, y: m.y, z: m.z };
@@ -1032,17 +990,6 @@ function updateMarkers(units) {
     if (m.kind === "agent") agent = m;
   }
   for (const id of [...markers.keys()]) if (!seen.has(id)) removeMarker(id);
-  // The selection chain: the chosen unit gets a white halo, its target an orange one.
-  for (const rec of markers.values()) rec.halo.visible = false;
-  const sel = state.unitsById.get(state.selected);
-  if (sel) {
-    const r = markers.get(sel.id);
-    if (r) { r.halo.material.color.set(0xffffff); r.halo.visible = true; }
-    if (sel.target) {
-      const t = markers.get(sel.target);
-      if (t) { t.halo.material.color.set(0xff8a3d); t.halo.visible = true; }
-    }
-  }
   if (state.selected && !state.unitsById.has(state.selected)) state.selected = "";
   if (!state.selected && agent) state.selected = agent.id;
   updateLabels();
@@ -1050,44 +997,49 @@ function updateMarkers(units) {
   return agent;
 }
 
-// updateLabels shows a name only for the chosen unit, its target and the unit under the pointer, the way a game's
-// nameplates work; the rest of the raid stays uncluttered.
+// updateLabels shows a name only for the chosen unit and the unit under the pointer; the per-unit plate is the
+// selected unit's alone.
 function updateLabels() {
-  const sel = state.unitsById.get(state.selected);
   for (const [id, rec] of markers) {
-    rec.label.visible = id === state.selected || (sel && id === sel.target) || id === state.hover;
+    rec.label.visible = id === state.selected || id === state.hover;
   }
 }
 
-// sizeOverheads keeps the icon, plate and name readable at any zoom: they stay world-sized up to a pixel bound, then
-// clamp on screen (icon 24-40 px, bar 40-70 px wide, name 60-130 px). Called after the camera has moved.
-const OVERHEAD_PX = { icon: [24, 40], bar: [40, 70], name: [60, 130] };
+// sizeOverheads keeps the ring, icon, selected plate and name readable at any zoom. The ring is a screen-sized
+// radial HUD (56-92 px), the cast icon a gold-framed square to the right of the head (24-40 px), and the selected
+// unit's plate and name are clamped in pixels too.
 function sizeOverheads() {
   const h = canvas.clientHeight || 700;
   const perYard = h / (2 * Math.tan((camera.fov * Math.PI) / 360));
+  const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
   for (const rec of markers.values()) {
     const d = Math.max(1, camera.position.distanceTo(rec.group.position));
     const ppy = perYard / d;
-    const iconPx = Math.max(OVERHEAD_PX.icon[0], Math.min(OVERHEAD_PX.icon[1], 0.8 * ppy));
+    const ringPx = Math.max(RING_PX[0], Math.min(RING_PX[1], 2.2 * ppy));
+    const ringW = ringPx / ppy;
+    rec.ring.sprite.scale.set(ringW, ringW, 1);
+    rec.ring.sprite.position.y = 0.18;
+    const iconPx = Math.max(ICON_PX[0], Math.min(ICON_PX[1], 0.8 * ppy));
     const iconW = iconPx / ppy;
     rec.icon.scale.set(iconW, iconW, 1);
-    const ringW = (iconPx * 0.9 / 0.8) / ppy;
-    rec.iconRing.sprite.scale.set(ringW, ringW, 1);
-    const barPx = Math.max(OVERHEAD_PX.bar[0], Math.min(OVERHEAD_PX.bar[1], 1.25 * ppy));
-    const barW = barPx / ppy;
-    const barH = barW * 0.31 / 1.25;
-    rec.vitals.sprite.scale.set(barW, barH, 1);
-    const barY = rec.top + 0.3;
-    rec.vitals.sprite.position.y = barY;
-    const iconY = barY + barH / 2 + 0.1 + iconW / 2;
-    rec.icon.position.y = iconY;
-    rec.iconRing.sprite.position.y = iconY;
-    const namePx = Math.max(OVERHEAD_PX.name[0], Math.min(OVERHEAD_PX.name[1], 4.2 * ppy));
+    const side = ringW * 0.42 + iconW * 0.55;
+    rec.icon.position.set(right.x * side, rec.top * 0.72 + 0.2, right.z * side);
+    const sel = rec.id === state.selected;
+    rec.vitals.sprite.visible = sel;
+    let barY = rec.top + 0.3, barH = 0;
+    if (sel) {
+      const barPx = Math.max(BAR_PX[0], Math.min(BAR_PX[1], 1.25 * ppy));
+      const barW = barPx / ppy;
+      barH = barW * 0.31 / 1.25;
+      rec.vitals.sprite.scale.set(barW, barH, 1);
+      rec.vitals.sprite.position.y = barY;
+    }
+    const namePx = Math.max(NAME_PX[0], Math.min(NAME_PX[1], 4.2 * ppy));
     const nameW = namePx / ppy;
     const nameH = nameW * 0.63 / 4.2;
     rec.label.scale.set(nameW, nameH, 1);
-    const stackTop = rec.icon.visible ? iconY + iconW / 2 : barY + barH / 2;
-    rec.label.position.y = stackTop + 0.12 + nameH / 2;
+    const baseY = sel ? barY + barH / 2 : rec.top + 0.6;
+    rec.label.position.y = baseY + 0.12 + nameH / 2;
   }
 }
 
@@ -1120,35 +1072,28 @@ function removeMarker(id) {
   const rec = markers.get(id);
   if (!rec) return;
   markerGroup.remove(rec.group);
-  rec.edge.material.dispose();
-  rec.face.material.dispose(); // its map is shared through faceTextures, not disposed here
-  rec.ring.material.dispose();
-  rec.outline.material.dispose();
-  rec.halo.material.dispose();
-  rec.notch.material.dispose();
-  rec.castArc.material.dispose();
-  rec.castArc.geometry.dispose();
   rec.shadow.material.dispose();
+  rec.ring.sprite.material.map.dispose();
+  rec.ring.sprite.material.dispose();
   rec.body.material.dispose();
-  rec.glow.material.dispose();
   rec.vitals.sprite.material.map.dispose();
   rec.vitals.sprite.material.dispose();
   rec.icon.material.dispose();
-  rec.iconRing.sprite.material.map.dispose();
-  rec.iconRing.sprite.material.dispose();
   if (rec.mixer) rec.mixer.stopAllAction();
   markers.delete(id);
 }
 
-function drawTargetLine(units, agent) {
-  const target = agent && units.find((u) => u.id === agent.target);
-  if (!agent || !target) { targetLine.visible = false; return; }
-  // Marker models already carry scene coordinates.
+// drawTargetLine joins the chosen unit to its target: dashed gold for our side, dashed red for an enemy.
+function drawTargetLine(units, selected) {
+  const target = selected && units.find((u) => u.id === selected.target);
+  if (!selected || !target) { targetLine.visible = false; return; }
+  targetLine.material.color.set(selected.kind === "hostile" ? "#e5534b" : GOLD);
   const p = targetLine.geometry.attributes.position;
-  p.setXYZ(0, agent.x, agent.y + 1.2, agent.z);
-  p.setXYZ(1, target.x, target.y + 1.2, target.z);
+  p.setXYZ(0, selected.x, selected.y + 0.5, selected.z);
+  p.setXYZ(1, target.x, target.y + 0.5, target.z);
   p.needsUpdate = true;
   targetLine.geometry.computeBoundingSphere();
+  targetLine.computeLineDistances();
   targetLine.visible = true;
 }
 
@@ -1408,7 +1353,8 @@ function applyAnswer(raw) {
     loadScene(state.focus);
   }
   const model = Core.markerModel(units);
-  drawTargetLine(model, model.find((u) => u.kind === "agent"));
+  const chosen = model.find((u) => u.id === state.selected) || model.find((u) => u.kind === "agent");
+  drawTargetLine(model, chosen);
   overlay.update({ chat: ans.chat, events: ans.events, notes: ans.notes, units }, state.agent || ans.agent);
   if (ans.mode === "live") {
     setStatus(Core.statusText("live", ans.state, ans.reason, ans.map), ans.state !== "live");
@@ -1630,6 +1576,7 @@ function tick() {
   }
   placeCamera(dt);
   sizeOverheads();
+  drawAllRings(performance.now());
   fadeOccluders(performance.now());
   renderer.render(scene, camera);
 }

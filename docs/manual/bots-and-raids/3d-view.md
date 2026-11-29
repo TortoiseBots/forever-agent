@@ -71,11 +71,12 @@ unit models under `minis/`. The 3D view loads the tiles around the focus, the wa
 * **Dungeon cut-away**: the WMO exporter tags each group and ceiling triangle; the page hides the ceilings and the
   floors above the focus, so the elevated camera looks into the rooms instead of at a roof.
 
-The lighting is the raid-replay look: warm ambient, a directional sun with soft shadows on the dungeon geometry, a
-warm hemisphere bounce and a slight distance fog; the background is `#11100d`. Every unit stands on a flat coin
-token whose ring is its class colour (players), rose red (creatures that fight the party) or cyan (anything else), the
-class initial on the face, a soft shadow and a facing notch. The face never turns, so the initial stays readable at
-any heading. A dead unit greys and shows a skull. The chosen unit gets a white halo, its target an orange one.
+The look is the dashboard v2's navy + gold: the background is `#070913`, panels and the HUD use `#0b0c16` with
+`#e8c46a` gold hairlines, and headings use the Cinzel display face. Lighting is a warm sun with soft shadows, a
+warm hemisphere bounce and a slight distance fog. Every unit is a screen-facing, gold-rimmed **ring** that carries
+its health and resource arcs, role pip, facing notch and cast marker (see section 5), with its mini or a neutral
+capsule standing inside it. There is no coin face and no class initial. A dead unit's arcs and notch go grey; the
+chosen unit gets a gold-light outer rim.
 
 The header toggles follow the art:
 
@@ -111,34 +112,35 @@ smoothly.
 The replay opens on `?replay=<record>`, so a link can point at one run. A record with no positions says so in the
 status line instead of showing an empty scene.
 
-## 5. What the markers mean
+## 5. What the unit rings mean
 
-| Marker | What it is |
+The unit marker is **our** ring, not a game coin: one screen-facing, circular unit frame per unit in the dashboard's
+navy + gold language. Everything a fight needs sits on that ring; there is no class-coloured disc and no stack of
+plates over every unit.
+
+| Part of the ring | What it says |
 |---|---|
-| Flat coin with a class-coloured ring, the class initial, a name and a health/power plate | The agent's own character (the camera follows it) |
-| Same coin in each bot's class colour | Its party members |
-| Rose-red ring, dark face | Hostile creatures (the creatures the serve's `units` answer holds within 100 yards, whose faction is hostile to the character; a creature whose faction the server could not name is drawn hostile) |
-| Cyan ring | Anything else: a friendly creature, a critter, a player outside the party |
-| Unit model instead of the coin face | A unit whose mini (display id or race/gender) is in the folder; the ring and shadow stay as its chip |
-| Neutral capsule inside the ring | A unit with no mini model at all: a simple body at a small creature's height, so it still reads as a figure |
-| White halo | The chosen unit (click one or press <kbd>Tab</kbd>) |
-| Orange halo | The chosen unit's current target |
-| Square spell icon with a white sweep, just over the health bar | The unit is casting; the sweep fills with the cast when the frame carries the time, otherwise it pulses |
-| Grey square icon | It is casting a spell whose icon was not exported |
-| Grey coin with a skull | A corpse |
-| Line from the agent | The agent's current target |
-| Green line on the ground | The planned path of the leg the run is on, in a replay of a record whose header names a plan the dashboard can read (the plan's own points: the leg's approach point, its waypoints, its target) |
+| Outer arc | Health, filling clockwise from 12 o'clock: green at full, amber at half, red at low, on a navy track with a thin gold rim |
+| Inner thin arc | Resource: mana blue, rage red, energy yellow, focus deep gold, runic power pale cyan |
+| Pip at 12 o'clock | The party role: a shield for a tank, a cross for a healer, a sword for damage. It is drawn for players and bots only; a creature has no role |
+| Notch on the rim | Facing, in the unit's **class colour** (enemy red, neutral dim gold). It points the way the unit faces as seen from the camera |
+| Gold dot travelling the rim | Cast progress; a cast with no timing pulses |
+| Rounded gold-framed square beside the head | The spell being cast, from the client's own icon (a gold diamond when the icon was not exported) |
+| Neutral capsule inside the ring | A unit with no mini model at all: a simple body at a small creature's height |
+| Name | The chosen unit and the unit under the pointer, only |
+| Thin plate above the chosen unit | The **selected unit's** health and resource bar; no other unit carries a plate |
 
-The health plate is a thin bar, red at 0 %, amber at half and green at full, with a strip under it in the power's
-colour (mana blue, rage red, energy yellow, focus orange, runic power cyan). The ring is drawn 1.3× its token radius
-with a dark outline plus a soft coloured glow and a drop shadow, so units read from the Overlook. The plate, the
-cast icon and a shown name keep a bounded on-screen size whatever the zoom: roughly 40-70 px for the plate,
-24-40 px for the icon and 60-130 px for a name, while the ring and the unit stay world-sized. The token ring, its
-outline, the facing notch, the halo and the plate draw over the geometry, so a unit behind a wall still shows where
-it stands and what its numbers are; the mini (or the fallback capsule) is depth-tested and is hidden by a wall. A
-name is shown only over the chosen unit, its target and the unit under the pointer; the rest of the raid stays
-uncluttered.
+The marker is the only colour-coded class element; the ring itself is navy and gold. The ring, its notch and the
+selected plate draw over the geometry, so a unit behind a wall still shows where it stands and what its numbers are;
+the mini (or the fallback capsule) is depth-tested and is hidden by a wall. The plate, the icon and a shown name keep
+a bounded on-screen size whatever the zoom (about 40-70 px for the plate, 24-40 px for the icon and 60-130 px for a
+name), while the ring stays between 60 and 88 px.
 
+The chosen unit's target line is dashed: **gold** when the chosen unit is on our side, **red** when it is an enemy.
+The planned path stays a solid green line.
+
+The page uses the dashboard v2 palette (`#070913`/`#0b0c16` navy, `#e8c46a`/`#fff3cc` gold, `#ede6d6` text) and the
+Cinzel display face (SIL OFL, vendored beside the page) for headings and labels; the UI text is the system sans.
 A replay frame also carries each bot's facing as the record sampled it, so the notches turn with the characters; a
 record written before the orientation was sampled shows no facing, and neither does a unit whose facing was not in
 view. The record list names each record's map, map 0 included.

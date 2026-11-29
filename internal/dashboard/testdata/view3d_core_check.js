@@ -227,25 +227,39 @@ assert.strictEqual(mm.cast.name, "Fireball");
 close(mm.cast.total, 2000);
 assert.strictEqual(mm.cast.left, 1000);
 const fi = C.interpolate([
-  { t: 0, units: [{ id: "a", display_id: 777, cast_info: { id: 1, name: "x" }, action: "walk" }] },
+  { t: 0, units: [{ id: "a", display_id: 777, cast_info: { id: 1, name: "x" }, action: "walk", role: "heal", power_type: "mana" }] },
   { t: 2, units: [{ id: "a" }] },
 ], 1);
 assert.strictEqual(fi.units[0].display_id, 777);
 assert.strictEqual(fi.units[0].cast_info.name, "x");
 assert.strictEqual(fi.units[0].action, "walk");
+assert.strictEqual(fi.units[0].role, "heal");
+assert.strictEqual(fi.units[0].power_type, "mana");
 
-// token and bar colours: class colour on the ring, rose enemies, cyan neutrals, red→amber→green health
+// token and bar colours: the TBF v2 palette; health is red→gold→green for low→full
 assert.strictEqual(C.tokenColor("party", "warrior"), "#c79c6e");
 assert.strictEqual(C.tokenColor("party", "death knight"), "#c41f3b");
 assert.strictEqual(C.tokenColor("hostile", "warrior"), "#fb7185");
 assert.strictEqual(C.tokenColor("neutral", ""), "#67e8f9");
 assert.strictEqual(C.tokenColor("agent", ""), C.KINDS.agent);
-assert.strictEqual(C.hpColor(0), "#ef4444");
-assert.strictEqual(C.hpColor(0.5), "#f59e0b");
-assert.strictEqual(C.hpColor(1), "#22c55e");
-assert.strictEqual(C.powerColor("rage"), "#d94a4a");
-assert.strictEqual(C.powerColor("energy"), "#e8c83a");
-assert.strictEqual(C.powerColor(""), "#3187e8");
+assert.strictEqual(C.hpColor(0), "#e5534b");
+assert.strictEqual(C.hpColor(0.5), "#e8c46a");
+assert.strictEqual(C.hpColor(1), "#55d078");
+assert.strictEqual(C.powerColor("rage"), "#e5534b");
+assert.strictEqual(C.powerColor("energy"), "#e8c46a");
+assert.strictEqual(C.powerColor(""), "#4a8cff");
 assert.strictEqual(C.mixHex("#000000", "#ffffff", 0.5), "#808080");
+// the ring's role pip: the party slot's word first, else a class guess; the class colour only feeds the notch
+assert.strictEqual(C.roleKind("tank", "warrior"), "tank");
+assert.strictEqual(C.roleKind("heal", "priest"), "heal");
+assert.strictEqual(C.roleKind("dps", "mage"), "dps");
+assert.strictEqual(C.roleKind("", "warrior"), "tank");
+assert.strictEqual(C.roleKind("", "priest"), "heal");
+assert.strictEqual(C.roleKind("", "rogue"), "dps");
+assert.strictEqual(C.roleColor("heal"), "#55d078");
+assert.strictEqual(C.unitClassColor("party", "warrior"), "#c79c6e");
+assert.strictEqual(C.unitClassColor("hostile", "warrior"), "#e5534b");
+assert.strictEqual(C.unitClassColor("neutral", ""), "#9c9480");
+assert.strictEqual(C.markerModel([{ id: "a", kind: "party", role: "heal" }])[0].role_kind, "heal");
 
 console.log("ok");

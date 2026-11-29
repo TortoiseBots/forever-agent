@@ -162,7 +162,7 @@ A frame is the same shape in both feeds:
       "hp": 800, "max_hp": 1000,
       "power": 0, "max_power": 0, "power_type": "",
       "target": "0x00000000000000010000000000000001",
-      "display_id": 777, "race": 0, "gender": 0,
+      "display_id": 777, "race": 0, "gender": 0, "role": "dps",
       "cast": "Fireball",
       "cast_info": {"id": 133, "name": "Fireball", "left_ms": 500, "total_ms": 2000, "target": "0x00000000000000010000000000000001"},
       "action": "attack",
@@ -182,6 +182,9 @@ A frame is the same shape in both feeds:
 * `display_id`, `race`, `gender` are optional: the model the page draws the unit with. The live feed carries them
   from the daemon's `units` answer (`display_id` is a creature's display, or a player's character display; `race` and
   `gender` name a player model). A frame that carries none draws the token.
+* `role` is optional: the party slot's role, `tank`, `heal` or `dps`. It selects the ring's 12 o'clock pip; a frame
+  without it falls back to a class guess (a warrior is drawn as a tank, a priest as a healer, the rest as damage).
+  Creatures have no role pip.
 * `cast_info` is optional and repeats the cast with what a cast bar needs: the spell id and name, the time left and
   the total when the source knows them (the live feed carries no cast time, so those are 0 and the bar pulses), and
   the target. `cast` stays the readable text so a consumer that knows no `cast_info` still works.

@@ -402,8 +402,8 @@ func TestView3DLiveFrame(t *testing.T) {
 		{GUID: "0xAA", Type: "creature", Name: "Scorpid", X: -16, Y: -44, Z: -21, Health: 800, MaxHealth: 1000, Casting: true, SpellID: 42, DisplayID: 777},
 	}, serveclient.Party{Members: []serveclient.PartyMember{{Name: "Tank", GUID: "0x01"}, {Name: "Healer", GUID: "0x02"}}}, true,
 		serveclient.CommanderResult{Card: &serveclient.CommanderCard{Members: []serveclient.CommanderMember{
-			{Bot: "Tank", GUID: "0x01", Class: "warrior", Lead: true},
-			{Bot: "Healer", GUID: "0x02", Class: "priest"},
+			{Bot: "Tank", GUID: "0x01", Class: "warrior", Role: "tank", Lead: true},
+			{Bot: "Healer", GUID: "0x02", Class: "priest", Role: "heal"},
 		}}}, true)
 	p.setLiveFrame(id, f)
 	p.mu.Lock()
@@ -422,7 +422,7 @@ func TestView3DLiveFrame(t *testing.T) {
 	if ans.State != "live" || !mapIs(ans.Map, 389) || len(ans.Units) != 3 {
 		t.Fatalf("%+v", ans)
 	}
-	if ans.Units[0].Kind != "agent" || ans.Units[0].Class != "warrior" || ans.Units[0].MaxHP != 5000 || ans.Units[0].Race != 1 {
+	if ans.Units[0].Kind != "agent" || ans.Units[0].Class != "warrior" || ans.Units[0].MaxHP != 5000 || ans.Units[0].Race != 1 || ans.Units[0].Role != "tank" {
 		t.Fatalf("agent: %+v", ans.Units[0])
 	}
 	if ans.Units[1].Kind != "party" || ans.Units[1].Target != "0xAA" {

@@ -18,8 +18,9 @@
     shaman: "#0070de", mage: "#69ccf0", warlock: "#9482c9", druid: "#ff7d0a", "death knight": "#c41f3b",
     deathknight: "#c41f3b", monk: "#00ff96", "demon hunter": "#a330c9", demonhunter: "#a330c9", evoker: "#33937f",
   };
-  const POWER_COLORS = { mana: "#3187e8", rage: "#d94a4a", energy: "#e8c83a", focus: "#e88731", "runic power": "#32c8d9" };
-  const HP_STOPS = ["#ef4444", "#f59e0b", "#22c55e"];
+  const POWER_COLORS = { mana: "#4a8cff", rage: "#e5534b", energy: "#e8c46a", focus: "#b07a26", "runic power": "#7fd6e8" };
+  const HP_STOPS = ["#e5534b", "#e8c46a", "#55d078"]; // low → mid → full
+  const ROLE_COLORS = { tank: "#e8c46a", heal: "#55d078", dps: "#e5534b" };
   const RAD = Math.PI / 180;
 
   function hexToRgb(h) {
@@ -46,6 +47,27 @@
     return v < 0.5 ? mixHex(HP_STOPS[0], HP_STOPS[1], v / 0.5) : mixHex(HP_STOPS[1], HP_STOPS[2], (v - 0.5) / 0.5);
   }
   function powerColor(type) { return POWER_COLORS[String(type || "").toLowerCase()] || POWER_COLORS.mana; }
+
+  // The role a ring carries at 12 o'clock: the party slot's own word first, else a class guess (a class can fill two
+  // roles; the frame's role wins whenever the run names one).
+  function roleKind(role, klass) {
+    const r = String(role || "").toLowerCase();
+    if (r.startsWith("tank")) return "tank";
+    if (r.startsWith("heal") || r === "healer") return "heal";
+    if (r.startsWith("dps") || r === "damage") return "dps";
+    const c = String(klass || "").toLowerCase();
+    if (["warrior", "death knight", "deathknight", "paladin", "druid", "monk", "demon hunter", "demonhunter"].includes(c)) return "tank";
+    if (["priest", "shaman", "evoker"].includes(c)) return "heal";
+    return "dps";
+  }
+  function roleColor(role) { return ROLE_COLORS[role] || ROLE_COLORS.dps; }
+
+  // The class colour used only for the facing notch: a player's class colour, the enemy red, the neutral dim gold.
+  function unitClassColor(kind, klass) {
+    if (kind === "hostile") return "#e5534b";
+    if (kind === "neutral") return "#9c9480";
+    return CLASS_COLORS[String(klass || "").toLowerCase()] || "#e8c46a";
+  }
 
   // Game coordinates (x north, y west, z up) to the scene's (x north, y up, z east): north is +x and west is -z,
   // so +z is east. One unit is one yard.
@@ -92,7 +114,8 @@
       const a = (u.facing || 0);
       return {
         id: String(u.id), name: u.name || "?", kind: KINDS[u.kind] ? u.kind : "neutral", color: KINDS[u.kind] || KINDS.neutral,
-        class: u.class || "", token: tokenColor(u.kind, u.class),
+        class: u.class || "", token: tokenColor(u.kind, u.class), role: u.role || "",
+        role_kind: roleKind(u.role, u.class),
         x: p.x, y: p.y, z: p.z, hp: u.hp || 0, max_hp: u.max_hp || 0, power: u.power || 0, max_power: u.max_power || 0,
         power_type: u.power_type || "",
         target: u.target || "", cast: castModel(u.cast_info, u.cast), action: u.action || "", dead: !!u.dead,
@@ -150,7 +173,8 @@
         facing: ua && ub ? ua.facing + shortAngle(ua.facing || 0, ub.facing || 0) * f : u.facing,
         hp: ua && ub ? Math.round(ua.hp + (ub.hp - ua.hp) * f) : u.hp,
         max_hp: u.max_hp, power: ua && ub ? Math.round(ua.power + (ub.power - ua.power) * f) : u.power,
-        max_power: u.max_power, target: u.target, cast: u.cast || o.cast,
+        max_power: u.max_power, power_type: u.power_type || o.power_type, role: u.role || o.role,
+        target: u.target, cast: u.cast || o.cast,
         cast_info: u.cast_info || o.cast_info, action: u.action || o.action,
         display_id: u.display_id || o.display_id || 0, race: u.race || o.race || 0, gender: u.gender || o.gender || 0,
         dead: !!u.dead,
@@ -422,7 +446,7 @@
   const api = { TILE_YARDS, TILE_GRID, MAX_TILES, SPEEDS, KINDS, worldPos, tileOf, tileExtent, selectTiles, sceneURL, liveURL,
     recordsURL, replayURL, assetURL, indexURL, terrainURL, placementsURL, globalPlacementsURL, modelURL, iconURL, tileKey, tileOfKey,
     miniPath, miniPaths, miniURL, castModel, castProgress, speedOf, miniClip, thirdPersonYaw, nextUnit,
-    tokenColor, hpColor, powerColor, mixHex,
+    tokenColor, unitClassColor, hpColor, powerColor, roleKind, roleColor, mixHex,
     normalizeIndex, normalizePlacements, availableTiles,
     markerModel, facingYaw, answerMap, fraction, interpolate, shortAngle, newTimeline, setRate, seek, playPause, advance,
     cleanText, setText, normalizeAnswer, normalizeScene, statusText, recordLabel, pollDue };
