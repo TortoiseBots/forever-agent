@@ -568,22 +568,39 @@ type GearSlot struct {
 var gearRecordKeys = map[string]bool{"bot": true, "slot": true, "item": true, "guid": true,
 	"ilvl": true, "score": true, "res": true}
 
-// GearReport is a whole gear-show answer: one record per occupied slot.
+// GearAvg is the `gear bot=.. verb=avg level=.. avg_ilvl10=.. slots=..`
+// summary the module writes after a character's slot records: its level, the
+// mean item level of its worn pieces times ten (shirt and tabard left out, the
+// equipment metric of #26), and how many pieces that mean counts.
+type GearAvg struct {
+	Bot        string
+	Level      int
+	AvgIlvlX10 int
+	Slots      int
+}
+
+var gearAvgRecordKeys = map[string]bool{"bot": true, "verb": true, "level": true,
+	"avg_ilvl10": true, "slots": true}
+
+// GearReport is a whole gear-show answer: one record per occupied slot and,
+// from a module that writes it, the character's mean-item-level summary.
 type GearReport struct {
 	Bot   string
 	Bots  int
 	Slots []GearSlot
+	Avg   *GearAvg // the verb=avg record; nil from a module that writes none
 	Raw   []string
 }
 
 // parseGearShow reads `.tb gear <character> show`'s answer: `gear-begin`, one
-// `gear bot=.. slot=<0..18> item=<id> ilvl=<n> score=<n> res=..` record per
-// OCCUPIED slot, `gear-end ... target=.. bots=..`. A record for another
+// `gear bot=.. slot=<0..18> item=<id> [guid=<instance>] ilvl=<n> score=<n> res=..`
+// record per OCCUPIED slot, the character's
+// `gear bot=.. verb=avg level=.. avg_ilvl10=.. slots=..` summary, and
+// `gear-end ... target=.. bots=..`. The summary carries no slot, so the report
+// is framed first and each record is ruled here; a record for another
 // character is a bad report, not a confirmation.
 func parseGearShow(rep *command.Reply, want string) (GearReport, error) {
-	// The identity is the slot: one record per slot, and the module names the
-	// same character on every record of a single-name read.
-	r, err := parseReport(rep, "gear-begin", "gear-end", "gear", "slot")
+	r, err := parseReportFraming(rep, "gear-begin", "gear-end", "gear", "slot")
 	if err != nil {
 		return GearReport{}, err
 	}
@@ -591,20 +608,60 @@ func parseGearShow(rep *command.Reply, want string) (GearReport, error) {
 	if out.Bots, err = r.End.requireInt("bots", 0, math.MaxInt32); err != nil {
 		return out, err
 	}
+	type slotKey struct {
+		bot  string
+		slot int
+	}
+	seen := make(map[slotKey]bool, len(r.Records))
+	avgSeen := false
 	for _, rec := range r.Records {
-		var slot GearSlot
-		if slot.Bot, err = rec.requireText("bot"); err != nil {
+		bot, err := rec.requireText("bot")
+		if err != nil {
 			return out, err
 		}
-		if !strings.EqualFold(slot.Bot, want) {
-			return out, fmt.Errorf("%w: gear answered for %q, asked for %q", ErrBadReport, slot.Bot, want)
+		if !strings.EqualFold(bot, want) {
+			return out, fmt.Errorf("%w: gear answered for %q, asked for %q", ErrBadReport, bot, want)
 		}
 		if out.Bot == "" {
-			out.Bot = slot.Bot
+			out.Bot = bot
 		}
+		if verb, ok, err := rec.text("verb"); err != nil {
+			return out, err
+		} else if ok {
+			if verb != "avg" {
+				return out, fmt.Errorf("%w: gear verb=%q is not avg", ErrBadReport, rec.values["verb"])
+			}
+			if avgSeen {
+				return out, fmt.Errorf("%w: two gear verb=avg records for %q", ErrBadReport, bot)
+			}
+			avgSeen = true
+			var avg GearAvg
+			avg.Bot = bot
+			if avg.Level, err = rec.requireInt("level", 0, math.MaxInt32); err != nil {
+				return out, err
+			}
+			if avg.AvgIlvlX10, err = rec.requireInt("avg_ilvl10", 0, math.MaxInt32); err != nil {
+				return out, err
+			}
+			if avg.Slots, err = rec.requireInt("slots", 0, 19); err != nil {
+				return out, err
+			}
+			if _, err = rec.extra(gearAvgRecordKeys); err != nil {
+				return out, err
+			}
+			out.Avg = &avg
+			continue
+		}
+		var slot GearSlot
+		slot.Bot = bot
 		if slot.Slot, err = rec.requireInt("slot", 0, 18); err != nil {
 			return out, err
 		}
+		key := slotKey{strings.ToLower(slot.Bot), slot.Slot}
+		if seen[key] {
+			return out, fmt.Errorf("%w: two gear lines for %q slot %d", ErrBadReport, slot.Bot, slot.Slot)
+		}
+		seen[key] = true
 		if slot.Item, err = rec.requireUint32("item"); err != nil {
 			return out, err
 		}
@@ -629,8 +686,10 @@ func parseGearShow(rep *command.Reply, want string) (GearReport, error) {
 // server's own equipment rows, one per occupied slot. It is the fresh server
 // read a caller uses after a server-side move this client cannot decode (the
 // client's `equipment` snapshot keeps the slot's old view after such a move,
-// and marks only its own move pending). The answer names the item in each
-// slot, never the item instance's GUID.
+// and marks only its own move pending). A module that names each worn
+// instance's GUID writes it in the slot record (TB-COMMANDS.md); a module
+// older than that change answers the same record without it, which is
+// accepted as the same read.
 func (c *Client) GearShow(ctx context.Context, target string) (GearReport, error) {
 	name, err := setupName("gear", target)
 	if err != nil {

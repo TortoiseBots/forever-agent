@@ -229,6 +229,47 @@ func TestTestkitGearShow(t *testing.T) {
 	}
 }
 
+// `.tb gear <character> show` answers one `verb=avg` summary record after the
+// slot records (the equipment metric of #26). The 2026-11-29 sweep's setup read
+// the module's real answer, the parser required a slot= on every record, and
+// every trial failed at player_gear with "gear has no slot=". This is that
+// answer's shape (the character name is the test's).
+func TestTestkitGearShowReadsTheRealAnswer(t *testing.T) {
+	r := &fakeRunner{script: func(line string, o command.Options) (*command.Reply, error) {
+		if line != ".tb gear Bheal show" {
+			t.Fatalf("gear line = %q", line)
+		}
+		return reply(o, "gear-begin #T",
+			"gear bot=Bheal slot=0 item=17734 ilvl=53 score=3 res=0,0,10,0,0,0 #T",
+			"gear bot=Bheal slot=2 item=13066 ilvl=51 score=84 res=0,0,0,0,0,0 #T",
+			"gear bot=Bheal slot=3 item=38 ilvl=1 score=0 res=0,0,0,0,0,0 #T",
+			"gear bot=Bheal slot=4 item=11678 ilvl=55 score=99 res=0,0,0,0,5,0 #T",
+			"gear bot=Bheal slot=5 item=11703 ilvl=55 score=36 res=0,0,0,0,0,0 #T",
+			"gear bot=Bheal slot=6 item=17711 ilvl=54 score=96 res=0,0,10,0,0,0 #T",
+			"gear bot=Bheal slot=7 item=12555 ilvl=55 score=103 res=0,0,0,0,0,0 #T",
+			"gear bot=Bheal slot=8 item=12550 ilvl=53 score=56 res=0,0,0,0,0,0 #T",
+			"gear bot=Bheal slot=9 item=8314 ilvl=53 score=77 res=0,0,0,0,0,0 #T",
+			"gear bot=Bheal slot=14 item=12552 ilvl=55 score=48 res=0,0,0,0,6,0 #T",
+			"gear bot=Bheal slot=15 item=11702 ilvl=55 score=1064 res=0,0,0,0,0,0 #T",
+			"gear bot=Bheal slot=16 item=11631 ilvl=52 score=37 res=0,0,0,0,0,0 #T",
+			"gear bot=Bheal verb=avg level=40 avg_ilvl10=537 slots=11 #T",
+			"gear-end count=13 records=13 bots=1 target=Bheal #T"), nil
+	}}
+	rep, err := NewClient(r).GearShow(context.Background(), "Bheal")
+	if err != nil {
+		t.Fatalf("GearShow: %v", err)
+	}
+	if rep.Bots != 1 || len(rep.Slots) != 12 {
+		t.Fatalf("GearShow: %+v", rep)
+	}
+	if rep.Slots[0].Slot != 0 || rep.Slots[0].Item != 17734 || rep.Slots[11].Slot != 16 || rep.Slots[11].Ilvl != 52 {
+		t.Fatalf("GearShow slots: %+v", rep.Slots)
+	}
+	if rep.Avg == nil || rep.Avg.Level != 40 || rep.Avg.AvgIlvlX10 != 537 || rep.Avg.Slots != 11 {
+		t.Fatalf("the verb=avg record must be read: %+v", rep.Avg)
+	}
+}
+
 // The Forever module's own `.tb additem` answer is the human line with the
 // created instances appended (TbScripts.cpp): the 2026-11-29 sweep's give was
 // answered `TortoiseBots: Bnwar now has 1 of item 7921. created=3519`, the
