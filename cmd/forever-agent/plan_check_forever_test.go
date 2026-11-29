@@ -174,7 +174,7 @@ func TestWorldForLintsForeverNeedsAnExport(t *testing.T) {
 // plan-check --forever walks every point of the run with the client's own route, including the stand the run computes for
 // a pull group the plan gives no approach point for. Two floors with a canyon between them (0..40 and
 // 60..100 in x) put the stand for the pack at (30, 50), seen from (70, 50), at (51, 50): no box holds a polygon there,
-// which is the stand the first live Wailing Caverns run stopped on (2026-11-29, -54.5 158.2 -92.8).
+// which is the stand the first live Wailing Caverns run stopped on (2026-11-29, the anacondra_a 3636 pull's computed stand).
 func TestPlanCheckForeverWalkPointOffTheMesh(t *testing.T) {
 	dir := t.TempDir()
 	plan := `{"version": 1, "name": "walkhole", "map": 43,

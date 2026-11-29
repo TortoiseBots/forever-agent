@@ -56,9 +56,9 @@ func TestForeverWailingCavernsWalkPointsOnTheMesh(t *testing.T) {
 	}
 }
 
-// TestForeverWailingCavernsRecordedLiveStand replays the first live proof's failed walk (2026-11-29): the party stood at
-// -40.5 202.4 -95.5 and the run computed the stand -54.5 158.2 -92.8 for the pull group whose 3636 row stands at
-// -60.8 138.2, where the server's lookup found no polygon in either of its boxes ("goal is not on the navmesh"). The plan
+// TestForeverWailingCavernsRecordedLiveStand replays the first live proof's failed walk (2026-11-29): the party stood 21 yd
+// from the anacondra_a 3636 row, the run computed a stand between them, and the server's lookup found no polygon in either
+// of its boxes there ("goal is not on the navmesh"). The plan
 // must give that group a stand of its own, on the mesh: a run computes the default stand from wherever it stands, so no
 // fixed plan point proves the one it computes.
 func TestForeverWailingCavernsRecordedLiveStand(t *testing.T) {
