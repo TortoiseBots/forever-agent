@@ -367,18 +367,28 @@ func (p *Provisioner) Provision(ctx context.Context, trial map[string]any, guids
 	if pool == nil {
 		pool = p.defaultD5
 	}
-	name := ""
+	name, reuse := "", false
 	if previous != "" && p.partyHas(ctx, previous) {
-		name = previous
-		p.hired(name)
-		rows = append(rows, rowOf("bot_present", true, previous, "reused hire "+previous+" from the previous repeat"))
+		name, reuse = previous, true
 	} else {
-		candidate := pool(spec.Class)
-		if candidate == "" {
+		name = pool(spec.Class)
+		if name == "" {
 			rows = append(rows, rowOf("bot_present", false, nil, "no pool bot for class "+spec.Class))
 			return out, rows, nil
 		}
-		name = candidate
+	}
+	// A character an earlier teardown left dirty is not logged in, revived,
+	// levelled or given anything: the trial that needs it SKIPs with the
+	// reason, before the first mutation on that character.
+	if reason, blocked := p.Blocked.Reason(name); blocked {
+		why := "character " + name + " is blocked by an earlier trial's teardown: " + reason + "; the trial does not start"
+		rows = append(rows, rowOf("bot_present", false, nil, "SKIPPED needs=bot_present: "+why))
+		return out, rows, &skippedTrial{needs: "bot_present", why: why}
+	}
+	if reuse {
+		p.hired(name)
+		rows = append(rows, rowOf("bot_present", true, previous, "reused hire "+previous+" from the previous repeat"))
+	} else {
 		res := p.loginPoolBot(ctx, name)
 		if res.foreign != "" {
 			rows = append(rows, rowOf("bot_present", false, nil, "SKIPPED needs=bot_present: .tb login "+name+
@@ -520,10 +530,9 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 		if i < len(previous) {
 			prev = previous[i]
 		}
-		name := ""
+		name, reuse := "", false
 		if prev != "" && p.partyHas(ctx, prev) {
-			name = prev
-			presentEv = append(presentEv, fmt.Sprintf("extra%d: reused hire %s", i+1, name))
+			name, reuse = prev, true
 		} else {
 			candidate := ""
 			if p.D5Name != nil {
@@ -539,6 +548,17 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 				continue
 			}
 			name = candidate
+		}
+		// A character an earlier teardown left dirty does not fight, with or
+		// without a kit: the check is on the selection, before the login and
+		// before anything is given, and the trial that needs it SKIPs.
+		if reason, blocked := p.Blocked.Reason(name); blocked {
+			why := fmt.Sprintf("extra%d: character %s is blocked by an earlier trial's teardown: %s; the trial does not start", i+1, name, reason)
+			return out, rows, &skippedTrial{needs: "extra_bots_present", why: why}
+		}
+		if reuse {
+			presentEv = append(presentEv, fmt.Sprintf("extra%d: reused hire %s", i+1, name))
+		} else {
 			res := p.loginPoolBot(ctx, name)
 			if res.foreign != "" {
 				presentOK = false
@@ -1137,8 +1157,8 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 		if serr != nil {
 			return rowOf("bot_items", false, ids, ".tb gear "+name+" show: "+tbErrText(serr, nil)), nil
 		}
-		if _, worn := wornSlotByGUID(slots, guid); worn {
-			if merr := p.grants().markKit(p.Server, name, item.Entry, guid, true, "", ""); merr != nil {
+		if wslot, worn := wornSlotByGUID(slots, guid); worn {
+			if merr := p.grants().markKit(p.Server, name, item.Entry, guid, true, wslot, "", ""); merr != nil {
 				return nil, fmt.Errorf("item %d (%s): the worn instance %s cannot be recorded for the teardown: %w", item.Entry, item.Name, guid, merr)
 			}
 			equipped++
@@ -1146,17 +1166,44 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 			continue
 		}
 		// The give's copy is in the bags (its slot was taken): wear exactly
-		// that instance. The module names the piece it displaced.
+		// that instance. The module names the piece it displaced, but the
+		// server moves before the answer exists: the restore record (the
+		// slot and the piece it will push into the bags) is written BEFORE
+		// the send, so a lost answer cannot lose the hire's own piece.
+		slot := kitSlotIndex(item.Slot)
+		preDisplaced, preOffhand := "", ""
+		if slot >= 0 {
+			if old, ok := slots[slot]; ok && old.GUID != "" && !strings.EqualFold(old.GUID, guid) {
+				preDisplaced = old.GUID
+			}
+		}
+		if isTwoHandSlot(item.Slot) {
+			if old, ok := slots[16]; ok && old.GUID != "" && !strings.EqualFold(old.GUID, guid) {
+				preOffhand = old.GUID
+			}
+		}
+		if merr := p.grants().markKitPending(p.Server, name, item.Entry, guid, slot, preDisplaced, preOffhand); merr != nil {
+			return nil, fmt.Errorf("item %d (%s): the equip of instance %s (displacing %s) cannot be recorded before the send: %w",
+				item.Entry, item.Name, guid, preDisplaced, merr)
+		}
 		eres, eerr := p.TB.EquipItemInstance(ctx, name, guid)
 		p.Ledger.Add(map[string]any{"kind": "equip_instance", "bot": name, "item_id": item.Entry,
 			"item_guid": guid, "result": eres.Result, "why": eres.Why, "worn": eres.Worn,
 			"displaced": eres.Displaced, "error": errText(eerr)})
 		if eerr != nil {
+			// No answer: the pending record stays, and the teardown resolves
+			// it from a fresh gear read (restoreKitWear).
 			return rowOf("bot_items", false, ids, fmt.Sprintf(
 				"SKIPPED needs=bot_items: item %d (%s): .tb equip %s guid %s refused: %s; the give's copy stays in the bags",
 				item.Entry, item.Name, name, guid, tbErrText(eerr, nil))), nil
 		}
 		if eres.Result != "equipped" {
+			// The module answered that it moved nothing: the pending record
+			// must not make the teardown restore a piece nothing displaced.
+			if merr := p.grants().markKit(p.Server, name, item.Entry, guid, false, -1, "", ""); merr != nil {
+				return nil, fmt.Errorf("item %d (%s): the refused equip of instance %s cannot be cleared from the restore record: %w",
+					item.Entry, item.Name, guid, merr)
+			}
 			why := eres.Why
 			if why == "" {
 				why = "no reason"
@@ -1170,7 +1217,7 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 				"UNVERIFIED: item %d (%s): .tb equip %s guid %s answered worn=%s, not the give's instance",
 				item.Entry, item.Name, name, guid, eres.Worn)), nil
 		}
-		displaced, offhand := "", ""
+		displaced, offhand := preDisplaced, preOffhand
 		if eres.HasDisplaced {
 			displaced = eres.Displaced
 		}
@@ -1185,7 +1232,10 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 		if eres.HasDisplacedOffhand {
 			offhand = eres.DisplacedOffhand
 		}
-		if merr := p.grants().markKit(p.Server, name, item.Entry, guid, true, displaced, offhand); merr != nil {
+		if eres.HasSlot {
+			slot = eres.Slot
+		}
+		if merr := p.grants().markKit(p.Server, name, item.Entry, guid, true, slot, displaced, offhand); merr != nil {
 			return nil, fmt.Errorf("item %d (%s): the worn instance %s (displaced %s) cannot be recorded for the teardown: %w",
 				item.Entry, item.Name, guid, displaced, merr)
 		}

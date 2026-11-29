@@ -144,6 +144,7 @@ func trialsRunCommand(ctx context.Context, sf *live.SlotsFile, store *slots.Stor
 		n = 0
 	}
 	var ids []string
+	teardowns := map[string]string{}
 	for _, t := range trials {
 		trial, terr := live.RunOne(ctx, runner, t, n)
 		if terr != nil {
@@ -161,6 +162,9 @@ func trialsRunCommand(ctx context.Context, sf *live.SlotsFile, store *slots.Stor
 			if errors.As(terr, &td) && td.Cause == nil && len(td.Blocked) > 0 {
 				fmt.Fprintf(stderr, "trials run: %v (verdict kept; the characters it left dirty skip their next trial)\n", terr)
 				ids = append(ids, trial)
+				// The verdict is the fight's, but the run did not leave the
+				// slot clean: the done line and the exit status must say so.
+				teardowns[trial] = terr.Error()
 				continue
 			}
 			fmt.Fprintf(stderr, "trials run: %v\n", terr)
@@ -173,7 +177,14 @@ func trialsRunCommand(ctx context.Context, sf *live.SlotsFile, store *slots.Stor
 		return finish(1)
 	}
 	for _, id := range ids {
+		if why, dirty := teardowns[id]; dirty {
+			fmt.Fprintf(stdout, "trial %s: done (teardown not proven: %s)\n", id, why)
+			continue
+		}
 		fmt.Fprintf(stdout, "trial %s: done\n", id)
+	}
+	if len(teardowns) > 0 {
+		return finish(1)
 	}
 	return finish(exitOK)
 }

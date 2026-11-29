@@ -12,6 +12,7 @@ package live
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -272,5 +273,198 @@ func TestRunSweepKeepsAScoredVerdictWhenTheTeardownFails(t *testing.T) {
 	}
 	if rows[1].Verdict != "PASS" || strings.Contains(rows[1].Reason, "not run") {
 		t.Fatalf("the sweep must go on after a teardown-only failure: %+v", rows[1])
+	}
+	// The verdict is the fight's, but the unproven teardown must reach the
+	// summary and the exit status: a consumer that reads only those must not
+	// take a dirty slot for a clean PASS.
+	if rows[0].Teardown == "" {
+		t.Fatalf("the row must carry the teardown failure: %+v", rows[0])
+	}
+	if SweepExit(rows, len(plan)) == 0 {
+		t.Fatal("a PASS whose teardown was not proven must not exit 0")
+	}
+	if md := SweepMarkdown(rows, nil); !strings.Contains(md, "| teardown |") ||
+		!strings.Contains(md, "| not proven: teardown of") {
+		t.Fatalf("sweep.md must show the teardown failure:\n%s", md)
+	}
+}
+
+// Finding 1: the server moves the kit copy before `.tb equip guid` answers.
+// A lost answer must not lose the hire's own piece: the restore record (slot
+// and displaced instance) is written before the send, and the teardown
+// resolves it from a fresh gear read and puts the original back.
+func TestLostEquipAnswerStillRestoresTheDisplacedPiece(t *testing.T) {
+	prov, s, bags := bagProv(t)
+	benchGrants(prov, "Bheal")
+	prov.Baseline.Prime("Bheal", map[uint32]int{9420: 0})
+	bags.itemSlot[9420] = 0
+	bags.setWorn(0, 5555)
+	kit := []botKitItem{{Entry: 9420, Name: "Adventurer's Pith Helmet", Slot: "head"}}
+	inner := s.runner.bot
+	s.runner.bot = func(ctx context.Context, line string, waitMS, maxLines int) (BotResult, error) {
+		res, err := inner(ctx, line, waitMS, maxLines)
+		if strings.HasPrefix(line, ".tb equip Bheal guid") {
+			// The server applied the move; its answer is lost.
+			return BotResult{}, fmt.Errorf("timed out: the answer was lost")
+		}
+		return res, err
+	}
+	row, err := prov.wearKit(context.Background(), BotSpec{Class: "priest", Gear: "blue", Level: 40}, "Bheal", kit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row == nil || rowOK(row) {
+		t.Fatalf("a lost equip answer must fail the kit row: %v", row)
+	}
+	if got := bags.wornAt(0); got != 9420 {
+		t.Fatalf("the fixture must model a move the server applied, slot0=%d", got)
+	}
+	s.runner.bot = inner
+	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+	if !ok {
+		t.Fatalf("the teardown must still restore the displaced piece: %q", ev)
+	}
+	if got := bags.wornAt(0); got != 5555 {
+		t.Fatalf("the hire's own piece must be worn again, slot0=%d (%s)", got, ev)
+	}
+	if got := bags.count(9420); got != 0 {
+		t.Fatalf("the bench's kit copy must be gone, bags=%d (%s)", got, ev)
+	}
+}
+
+// Finding 2: a piece acquired during play replaced the bench's kit copy. The
+// teardown must prove by a fresh gear read that the worn instance is the one
+// this record put on; otherwise it touches nothing and reports.
+func TestRestoreLeavesAnUnrelatedReplacementAlone(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	benchGrants(prov, "Bheal")
+	prov.Baseline.Prime("Bheal", map[uint32]int{9420: 0})
+	bags.itemSlot[9420] = 0
+	bags.setWorn(0, 5555)
+	own := itemGUID(t, bags, 5555)
+	kit := []botKitItem{{Entry: 9420, Name: "Adventurer's Pith Helmet", Slot: "head"}}
+	row, err := prov.wearKit(context.Background(), BotSpec{Class: "priest", Gear: "blue", Level: 40}, "Bheal", kit)
+	if err != nil || row == nil || !rowOK(row) {
+		t.Fatalf("setup must wear the kit: %v %v", row, err)
+	}
+	benchCopy := itemGUID(t, bags, 9420)
+	equipsOfOwn := len(bags.seen(".tb equip Bheal guid " + own))
+	unequipsOfBench := len(bags.seen(".tb unequip Bheal guid " + benchCopy))
+	bags.mu.Lock()
+	replacement := bags.swapWornLocked(0)
+	bags.mu.Unlock()
+	if replacement == nil {
+		t.Fatal("the fixture must put a replacement in the slot")
+	}
+	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+	if ok {
+		t.Fatalf("a restore that cannot prove its own copy is worn must fail: %q", ev)
+	}
+	if got := bags.wornAt(0); got != replacement.item {
+		t.Fatalf("the unrelated replacement must stay worn, slot0=%d (%s)", got, ev)
+	}
+	if got := len(bags.seen(".tb equip Bheal guid " + own)); got != equipsOfOwn {
+		t.Fatalf("nothing may put the old piece back over the replacement: %v", bags.seen(".tb equip Bheal guid "+own))
+	}
+	if got := len(bags.seen(".tb unequip Bheal guid " + benchCopy)); got != unequipsOfBench {
+		t.Fatalf("nothing may be unequipped on a gear read that does not show it worn: %v", bags.seen(".tb unequip Bheal guid "+benchCopy))
+	}
+}
+
+// Finding 3: two repeats each wear their own kit copy over the one before.
+// The teardown must undo the newest move first (C off, B on, B off, A on) and
+// prove the hire's original piece worn again; oldest-first leaves A bagged.
+func TestTwoRepeatsUndoTheKitInReverseOrder(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	benchGrants(prov, "Bheal")
+	prov.Baseline.Prime("Bheal", map[uint32]int{9420: 0})
+	bags.itemSlot[9420] = 0
+	bags.setWorn(0, 5555)
+	kit := []botKitItem{{Entry: 9420, Name: "Adventurer's Pith Helmet", Slot: "head"}}
+	for repeat := 1; repeat <= 2; repeat++ {
+		prov.Repeat = repeat
+		row, err := prov.wearKit(context.Background(), BotSpec{Class: "priest", Gear: "blue", Level: 40}, "Bheal", kit)
+		if err != nil || row == nil || !rowOK(row) {
+			t.Fatalf("repeat %d must wear its kit: %v %v", repeat, row, err)
+		}
+	}
+	// The second repeat's copy is the one worn now; the first repeat's copy
+	// sits in the bags, and the hire's own piece was pushed out by the first.
+	if got := bags.wornAt(0); got != 9420 {
+		t.Fatalf("the second repeat's kit copy must be worn, slot0=%d", got)
+	}
+	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+	if !ok {
+		t.Fatalf("the two-repeat undo must prove the original worn again: %q", ev)
+	}
+	if got := bags.wornAt(0); got != 5555 {
+		t.Fatalf("the hire's own piece must be worn after the undo, slot0=%d (%s)", got, ev)
+	}
+	if got := bags.count(9420); got != 0 {
+		t.Fatalf("both bench kit copies must be gone, bags=%d (%s)", got, ev)
+	}
+}
+
+// Finding 4: an extra without items or gear never reached the block check.
+// The selection itself is checked, before the login, and the trial SKIPs.
+func TestBlockedGearlessExtraSkipsTheTrial(t *testing.T) {
+	s, _ := newSetupFake(t)
+	var sent []string
+	s.tbFn = func(line string) []string {
+		sent = append(sent, line)
+		return nil
+	}
+	trial := map[string]any{
+		"id":         "extras-blocked",
+		"extra_bots": []any{map[string]any{"class": "hunter", "role": "dps"}},
+	}
+	rep := &Repeat{Trial: trial, TrialID: "extras-blocked", Client: s.runner.client,
+		Ledger: NewLedger(""), Marks: NewMarks(t.TempDir() + "/marks.jsonl"),
+		Blocked: NewBlockedCharacters()}
+	rep.Blocked.Block("Dru", "items not cleared: unequip refused")
+	rep.Guard = NewGuard(s.runner.client, GuardOptions{PlayerGUID: gTester})
+	setup := &LiveSetup{Player: "Acmd", Pool: map[string][]string{"hunter": {"Dru"}},
+		Timeout: time.Second, TBRunner: s.runner, Server: "test2",
+		GrantPath: filepath.Join(t.TempDir(), "grants.json")}
+	_, err := setup.Run(context.Background(), rep)
+	if needs, ok := IsSkipped(err); !ok || needs != "extra_bots_present" {
+		t.Fatalf("a blocked gearless extra must SKIP needs=extra_bots_present, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "blocked by an earlier trial's teardown") {
+		t.Fatalf("the skip must name the block: %v", err)
+	}
+	for _, line := range sent {
+		if strings.HasPrefix(line, ".tb login Dru") {
+			t.Fatalf("a blocked extra must not be logged in: %v", sent)
+		}
+	}
+}
+
+// Finding 4: the main hire is checked on selection too, before the login.
+func TestBlockedMainHireSkipsBeforeLogin(t *testing.T) {
+	s, _ := newSetupFake(t)
+	var sent []string
+	s.tbFn = func(line string) []string {
+		sent = append(sent, line)
+		return nil
+	}
+	trial := map[string]any{"id": "main-blocked",
+		"bot": map[string]any{"class": "priest", "role": "heal"}}
+	rep := &Repeat{Trial: trial, TrialID: "main-blocked", Client: s.runner.client,
+		Ledger: NewLedger(""), Marks: NewMarks(t.TempDir() + "/marks.jsonl"),
+		Blocked: NewBlockedCharacters()}
+	rep.Blocked.Block("Bheal", "player gear not restored")
+	rep.Guard = NewGuard(s.runner.client, GuardOptions{PlayerGUID: gTester})
+	setup := &LiveSetup{Player: "Acmd", Pool: map[string][]string{"priest": {"Bheal"}},
+		Timeout: time.Second, TBRunner: s.runner, Server: "test2",
+		GrantPath: filepath.Join(t.TempDir(), "grants.json")}
+	_, err := setup.Run(context.Background(), rep)
+	if needs, ok := IsSkipped(err); !ok || needs != "bot_present" {
+		t.Fatalf("a blocked main hire must SKIP needs=bot_present, got %v", err)
+	}
+	for _, line := range sent {
+		if strings.HasPrefix(line, ".tb login Bheal") {
+			t.Fatalf("a blocked main hire must not be logged in: %v", sent)
+		}
 	}
 }
