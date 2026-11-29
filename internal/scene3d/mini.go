@@ -73,6 +73,38 @@ type MiniRace struct {
 // miniClassicRace is the classic base model of each vanilla race/gender, used when the ChrModel display is a
 // modern .skel model (the client's playable-race models since Legion). A client that no longer ships the file
 // reports ErrNotFound; the caller moves on.
+// miniClassicRaceTextures is the default skin (type 1) and hair (type 6) texture of each classic base model,
+// the same one the character creation screen opens with (skin colour 0, face/hair style 0). The modern HD textures
+// do not fit the classic UV layout, so they are the baked classic textures.
+type miniRaceTexture struct{ skin, hair uint32 }
+
+var miniClassicRaceTextures = map[[2]uint32]miniRaceTexture{
+	{1, 0}:  {120191, 119899}, // human male
+	{1, 1}:  {119887, 119899},
+	{2, 0}:  {121459, 121279}, // orc male
+	{2, 1}:  {121268, 121279},
+	{3, 0}:  {118551, 118345}, // dwarf male
+	{3, 1}:  {118334, 118345},
+	{4, 0}:  {120964, 120781}, // night elf male
+	{4, 1}:  {120772, 120781},
+	{5, 0}:  {121895, 121747}, // undead male
+	{5, 1}:  {121741, 121747},
+	{6, 0}:  {122265, 122291}, // tauren male
+	{6, 1}:  {122032, 122291},
+	{7, 0}:  {119235, 119150}, // gnome male
+	{7, 1}:  {119144, 119150},
+	{8, 0}:  {122654, 122550}, // troll male
+	{8, 1}:  {122535, 122550},
+	{9, 0}:  {119377, 320948}, // goblin male
+	{9, 1}:  {397049, 320948},
+	{10, 0}: {117383, 117158}, // blood elf male
+	{10, 1}: {117142, 117158},
+	{11, 0}: {118018, 117714}, // draenei male
+	{11, 1}: {117702, 117714},
+	{12, 0}: {319456, 319450}, // worgen male
+	{12, 1}: {400694, 319450},
+}
+
 var miniClassicRace = map[[2]uint32]uint32{
 	{1, 0}: 119940, {1, 1}: 119563, // human
 	{2, 0}: 121287, {2, 1}: 121087, // orc
@@ -232,7 +264,15 @@ func exportRaceMini(src miniSource, cat *MiniCatalog, raceID, gender uint32, out
 	// The modern ChrModel display is a .skel or reordered model whose bind pose only assembles through the
 	// skeleton; until that is read, the classic base model of the same race is the faithful animated miniature.
 	if fdid, ok := miniClassicRace[[2]uint32{raceID, gender}]; ok {
-		return exportMiniModelFiltered(src, fdid, [4]uint32{}, name, outDir, nil)
+		tr := miniClassicRaceTextures[[2]uint32{raceID, gender}]
+		byType := map[int]uint32{}
+		if tr.skin != 0 {
+			byType[1] = tr.skin
+		}
+		if tr.hair != 0 {
+			byType[6] = tr.hair
+		}
+		return exportMiniModelTypes(src, fdid, byType, name, outDir, nil)
 	}
 	body := func(id uint16) bool { return id < 100 }
 	return exportMiniModelFiltered(src, r.ModelFDID, r.Textures, name, outDir, body)
@@ -308,6 +348,18 @@ func exportMiniModel(src miniSource, modelFDID uint32, textures [4]uint32, name,
 // exportMiniModelFiltered is exportMiniModel with a geoset filter: only skin sections whose mesh part id passes
 // are drawn. Race characters use it to keep the body alone.
 func exportMiniModelFiltered(src miniSource, modelFDID uint32, textures [4]uint32, name, outDir string, keep func(uint16) bool) error {
+	byType := map[int]uint32{}
+	for i, fdid := range textures {
+		if fdid != 0 {
+			byType[11+i] = fdid
+		}
+	}
+	return exportMiniModelTypes(src, modelFDID, byType, name, outDir, keep)
+}
+
+// exportMiniModelTypes writes a mini with replaceable textures chosen by M2 texture type (1 skin, 6 hair,
+// 11..13 monster skins).
+func exportMiniModelTypes(src miniSource, modelFDID uint32, texturesByType map[int]uint32, name, outDir string, keep func(uint16) bool) error {
 	if modelFDID == 0 {
 		return errors.New("scene3d: mini model file id 0")
 	}
@@ -319,7 +371,7 @@ func exportMiniModelFiltered(src miniSource, modelFDID uint32, textures [4]uint3
 	if err != nil {
 		return fmt.Errorf("scene3d: mini model %d: %w", modelFDID, err)
 	}
-	asset, err := miniParse(src, data, textures, keep)
+	asset, err := miniParse(src, data, texturesByType, keep)
 	if err != nil {
 		return fmt.Errorf("scene3d: mini model %d: %w", modelFDID, err)
 	}
@@ -342,7 +394,7 @@ func exportMiniModelFiltered(src miniSource, modelFDID uint32, textures [4]uint3
 
 // miniParse reads the standard MD20 layout (version 272/274 without the 0x200000 reordering). A model whose
 // skeleton lives in a .skel file is refused with a clear error rather than misread.
-func miniParse(src miniSource, data []byte, variations [4]uint32, keep func(uint16) bool) (*miniAsset, error) {
+func miniParse(src miniSource, data []byte, texturesByType map[int]uint32, keep func(uint16) bool) (*miniAsset, error) {
 	chunks, err := miniChunks(data)
 	if err != nil {
 		return nil, err
@@ -451,12 +503,8 @@ func miniParse(src miniSource, data []byte, variations [4]uint32, keep func(uint
 		replace[i] = int(int16(le.Uint16(body[offReplace+uint32(i)*2:])))
 	}
 	override := map[uint32]uint32{}
-	for i, fdid := range variations {
-		if fdid == 0 {
-			continue
-		}
-		typ := 11 + i
-		if typ < len(replace) && replace[typ] >= 0 {
+	for typ, fdid := range texturesByType {
+		if fdid != 0 && typ >= 0 && typ < len(replace) && replace[typ] >= 0 {
 			override[uint32(replace[typ])] = fdid
 		}
 	}

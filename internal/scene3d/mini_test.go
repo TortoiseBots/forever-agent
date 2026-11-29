@@ -64,6 +64,10 @@ func miniTestSkin(vertices int, sections, indexPerSection int) []byte {
 // miniTestBuild builds a synthetic animated M2: two bones, a triangle per section, one replaceable texture
 // (type 11, replaced by the display's first variation) and a rotation track on bone 1 that turns 90 degrees.
 func miniTestBuild(ids []uint16, withGlobal, withDead bool, sections, indexPerSection int) []byte {
+	return miniTestBuildWithType(ids, withGlobal, withDead, sections, indexPerSection, 11)
+}
+
+func miniTestBuildWithType(ids []uint16, withGlobal, withDead bool, sections, indexPerSection int, texType uint32) []byte {
 	le := binary.LittleEndian
 	body := make([]byte, m2HeaderSize)
 	copy(body, "MD20")
@@ -101,7 +105,7 @@ func miniTestBuild(ids []uint16, withGlobal, withDead bool, sections, indexPerSe
 	le.PutUint32(body[miniOffTextures:], 1)
 	le.PutUint32(body[miniOffTextures+4:], uint32(len(body)))
 	tex := make([]byte, m2TextureSize)
-	le.PutUint32(tex, 11) // replaceable monster skin 1
+	le.PutUint32(tex, texType) // replaceable: 1 skin, 6 hair, 11..13 monster skin
 	body = append(body, tex...)
 	le.PutUint32(body[miniOffMaterials:], 1)
 	le.PutUint32(body[miniOffMaterials+4:], uint32(len(body)))
@@ -115,7 +119,9 @@ func miniTestBuild(ids []uint16, withGlobal, withDead bool, sections, indexPerSe
 	for i := range replace {
 		replace[i] = -1
 	}
-	replace[11] = 0
+	if texType < uint32(len(replace)) {
+		replace[texType] = 0
+	}
 	for _, v := range replace {
 		body = binary.LittleEndian.AppendUint16(body, uint16(v))
 	}
@@ -547,5 +553,29 @@ func TestMiniJointWidth(t *testing.T) {
 	}
 	if got := binary.LittleEndian.Uint16(joints); got != 299 {
 		t.Errorf("first joint = %d, want 299", got)
+	}
+}
+
+func TestMiniTextureByType(t *testing.T) {
+	// A race model's skin is texture type 1; the display variations use types 11..13.
+	model := miniTestBuildWithType([]uint16{0}, false, false, 1, 3, 1)
+	src := &m2FakeSource{files: map[uint32][]byte{
+		100: model, 200: miniTestSkin(3, 1, 3), 300: m2TestBLP(1, 1, color.NRGBA{4, 5, 6, 255}),
+	}}
+	asset, err := miniParse(src, model, map[int]uint32{1: 300}, nil)
+	if err != nil {
+		t.Fatalf("miniParse: %v", err)
+	}
+	if got := asset.mesh.drawables[0].material.texture; got != 300 {
+		t.Errorf("skin texture = %d, want 300 for texture type 1", got)
+	}
+}
+
+func TestClassicRaceTextureDefaults(t *testing.T) {
+	for _, key := range [][2]uint32{{2, 0}, {8, 1}, {5, 0}, {6, 0}, {10, 1}} {
+		tr, ok := miniClassicRaceTextures[key]
+		if !ok || tr.skin == 0 || tr.hair == 0 {
+			t.Errorf("race %v has no default skin/hair texture: %+v (present %v)", key, tr, ok)
+		}
 	}
 }

@@ -14,6 +14,7 @@ import (
 //
 //	FOREVER_SCENE3D_CLIENT  the CASC install folder (holding .build.info)
 //	FOREVER_SCENE3D_DB2     the server's dbc/<locale> folder (CreatureDisplayInfo, CreatureModelData, ChrModel)
+//	FOREVER_SCENE3D_CDN=1   fetch files the install lacks from the build's CDN (the real skins)
 //
 // The displays are a boar, an orc grunt and a Ragefire Rockjaw trogg; the race is the human male base model.
 func TestExportMiniClient(t *testing.T) {
@@ -22,7 +23,11 @@ func TestExportMiniClient(t *testing.T) {
 	if install == "" || db2Dir == "" {
 		t.Skip("FOREVER_SCENE3D_CLIENT / FOREVER_SCENE3D_DB2 are not set")
 	}
-	st, err := casc.Open(install, "wowf")
+	options := casc.CDNOptions{Disabled: true}
+	if os.Getenv("FOREVER_SCENE3D_CDN") == "1" {
+		options = casc.DefaultCDNOptions()
+	}
+	st, err := casc.OpenWithOptions(install, "wowf", options)
 	if err != nil {
 		t.Fatalf("open %s: %v", install, err)
 	}
@@ -67,6 +72,9 @@ func checkMiniFile(t *testing.T, path string, what uint32) {
 	}
 	if miniTestFindClip(g.doc, "Stand") == nil {
 		t.Errorf("%d: no Stand clip (have %v)", what, names)
+	}
+	if os.Getenv("FOREVER_SCENE3D_CDN") == "1" && len(g.doc.Images) == 0 {
+		t.Errorf("%d: no embedded texture with the CDN fallback on", what)
 	}
 	t.Logf("%d: %d bytes, %d joints, %d triangles, clips %v", what, len(data),
 		len(g.doc.Skins[0].Joints), miniTriangles(g.doc), names)
