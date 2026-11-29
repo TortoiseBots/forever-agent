@@ -1,6 +1,7 @@
 // Package casc is a native, read-only reader of a local CASC install: the build info and build config, the local
-// index files, BLTE streams and encoded-key reads of the data archives. It reads the format from its public
-// description only; no client data is needed to use it.
+// index files, BLTE streams and encoded-key reads of the data archives. OpenWithOptions adds an opt-in CDN fallback
+// for files a streamed install has not downloaded; everything fetched is cached locally and is the user's own client
+// data. It reads the format from its public description only; no client data is needed to use it.
 package casc
 
 import (
