@@ -17,9 +17,11 @@ package live
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -272,5 +274,105 @@ func TestKitRestoreWithoutARecordedSlotTouchesNothing(t *testing.T) {
 	joined := strings.Join(notes, "; ")
 	if !strings.Contains(joined, "no recorded slot") {
 		t.Fatalf("the refusal must say why: %q", joined)
+	}
+}
+
+// TestEarlierRemovalWithALostAnswerIsNeverClaimedTwice: when the module
+// applies a removal and its answer is lost, the units may be gone. Keeping the
+// record's full allowance would let the next run remove units the give never
+// created (the count is read again and capped at the same allowance), so the
+// record is retired and the units above the baseline that stay are never
+// claimed again.
+func TestEarlierRemovalWithALostAnswerIsNeverClaimedTwice(t *testing.T) {
+	prov, s, bags := bagProv(t)
+	prov.Run = "run-b"
+	bags.set(1708, 20)
+	seedEarlierGrant(t, prov.GrantPath, map[string]any{
+		"server": "test2", "character": "Bheal", "item": 1708, "guid": "1",
+		"units": 10, "baseline": 0, "grant": 7001})
+	// The first removal is applied by the module and its answer is lost.
+	inner := s.runner.bot
+	var removals atomic.Int32
+	s.runner.bot = func(ctx context.Context, line string, waitMS, maxLines int) (BotResult, error) {
+		res, err := inner(ctx, line, waitMS, maxLines)
+		if strings.HasPrefix(line, ".tb removeitem") && removals.Add(1) == 1 {
+			return res, errors.New("timed out after 20s: the call was aborted and the connection is closed")
+		}
+		return res, err
+	}
+	unproven, notes, err := prov.clearEarlierRun(context.Background(), "Bheal")
+	if err != nil {
+		t.Fatalf("the run start must not fail on a lost removal answer: %v", err)
+	}
+	if len(unproven) != 1 || unproven[0] != 1708 {
+		t.Fatalf("the item whose removal answer was lost must be unproven: %v %v", unproven, notes)
+	}
+	grants, gerr := prov.grants().forCharacter("test2", "Bheal")
+	if gerr != nil {
+		t.Fatal(gerr)
+	}
+	pending, perr := prov.grants().pendingFor("test2", "Bheal")
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if len(grants) != 0 || len(pending) != 0 {
+		t.Fatalf("a lost removal answer must retire the record, not keep its allowance: %+v %+v", grants, pending)
+	}
+	// The next run claims nothing: the units that stay are its baseline.
+	next := &Provisioner{Client: prov.Client, TB: prov.TB, Server: "test2", Player: "Atank",
+		GrantPath: prov.GrantPath, Baseline: NewRunBaseline(), Run: "run-c"}
+	unproven2, notes2, err2 := next.clearEarlierRun(context.Background(), "Bheal")
+	if err2 != nil || len(unproven2) != 0 {
+		t.Fatalf("the next run must have nothing left to claim: %v %v %v", err2, unproven2, notes2)
+	}
+	if got := len(bags.seen(".tb removeitem")); got != 1 {
+		t.Fatalf("the next run must send no second removal, saw %d: %v", got, bags.seen(".tb removeitem"))
+	}
+	if got := bags.count(1708); got != 10 {
+		t.Fatalf("the units no record proves must stay, bags=%d", got)
+	}
+}
+
+// TestLegacyJournalIsAdoptedByTheCharactersJournal: a release before the
+// per-character key wrote a crashed run's hire records into the slot player's
+// journal. The first time the character's own journal is opened, those records
+// move there, so the leftovers are cleared instead of becoming a baseline.
+func TestLegacyJournalIsAdoptedByTheCharactersJournal(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	legacy := GrantPathFor("test2", "Aplayer")
+	rec := ItemGrant{Server: "test2", Character: "Dru", Item: 9420,
+		GUID: "00000000000000000000000000000009", Units: 1, Baseline: 0, Grant: 9001,
+		Worn: true, EquipSlot: 1}
+	if err := (&grantFile{path: legacy}).add([]ItemGrant{rec}); err != nil {
+		t.Fatal(err)
+	}
+	prov := &Provisioner{Server: "test2", Player: "Bplayer", GrantPerCharacter: true}
+	got, err := prov.grantsFor("Dru").forCharacter("test2", "Dru")
+	if err != nil || len(got) != 1 || got[0].GUID != rec.GUID {
+		t.Fatalf("the upgrade must adopt the older journal's records for the character: %v %+v", err, got)
+	}
+	if left, lerr := (&grantFile{path: legacy}).forCharacter("test2", "Dru"); lerr != nil || len(left) != 0 {
+		t.Fatalf("the older journal must not keep the moved records: %v %+v", lerr, left)
+	}
+}
+
+// TestTrialFailureKeepsTheTeardownProblems: a trial that fails after its
+// teardown (a scoring or report error) must still return the teardown problem,
+// or the caller cannot see that its slot was left dirty.
+func TestTrialFailureKeepsTheTeardownProblems(t *testing.T) {
+	cause := errors.New("scoring failed")
+	err := trialFailure("t", cause, []string{"items of Bheal not cleared: left alone"}, map[string]string{"Bheal": "items not cleared"})
+	var td *TeardownUnproven
+	if !errors.As(err, &td) {
+		t.Fatalf("a failed trial with an unproven teardown must keep the teardown error: %v", err)
+	}
+	if !errors.Is(err, cause) && td.Cause != cause {
+		t.Fatalf("the teardown error must carry the failure as its cause: %v", err)
+	}
+	if !strings.Contains(td.Error(), "items of Bheal not cleared") || !strings.Contains(td.Error(), "scoring failed") {
+		t.Fatalf("the error must name both the teardown problem and the failure: %v", td)
+	}
+	if got := trialFailure("t", cause, nil, nil); got != cause {
+		t.Fatalf("a clean teardown keeps the plain failure: %v", got)
 	}
 }

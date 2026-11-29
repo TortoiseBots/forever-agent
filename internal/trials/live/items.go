@@ -704,8 +704,73 @@ func (p *Provisioner) grantsFor(character string) *grantFile {
 		return g
 	}
 	g := &grantFile{path: GrantPathFor(p.Server, character)}
+	if _, serr := os.Stat(g.path); os.IsNotExist(serr) {
+		p.adoptLegacyJournal(character)
+	}
 	p.grantLogs[key] = g
 	return g
+}
+
+// adoptLegacyJournal moves the records an older release wrote under the slot
+// player's journal key into the character's own journal. Before the key became
+// the character (a pool bot must be visible to every slot player of the
+// server), a crashed run's records for a hire sat in the slot player's file;
+// without the move, the hire's new journal reads empty and the leftovers are
+// adopted as the next run's baseline. The move is add-then-remove, so a crash
+// between the two leaves a duplicate (which the journal's own add dedups)
+// instead of a lost record; it only runs the first time the character's
+// journal is opened.
+func (p *Provisioner) adoptLegacyJournal(character string) {
+	target := filepath.Clean(GrantPathFor(p.Server, character))
+	safe := func(in string) string {
+		return strings.Map(func(r rune) rune {
+			if r == '/' || r == '\\' || r == 0 || r == ':' {
+				return '_'
+			}
+			return r
+		}, in)
+	}
+	matches, err := filepath.Glob(filepath.Join(ArenaStateDir(), "items-grants-"+safe(p.Server)+"-*.json"))
+	if err != nil {
+		return
+	}
+	for _, path := range matches {
+		if filepath.Clean(path) == target {
+			continue
+		}
+		src := &grantFile{path: path}
+		list, lerr := src.load()
+		if lerr != nil {
+			p.migrationNote(character, path, "unreadable", lerr)
+			continue
+		}
+		var moved, kept []ItemGrant
+		for _, rec := range list {
+			if strings.EqualFold(rec.Server, p.Server) && strings.EqualFold(rec.Character, character) {
+				moved = append(moved, rec)
+				continue
+			}
+			kept = append(kept, rec)
+		}
+		if len(moved) == 0 {
+			continue
+		}
+		if aerr := (&grantFile{path: target}).add(moved); aerr != nil {
+			p.migrationNote(character, path, "not moved", aerr)
+			continue
+		}
+		if serr := src.store(kept); serr != nil {
+			p.migrationNote(character, path, "moved but not removed from the older journal", serr)
+		}
+	}
+}
+
+func (p *Provisioner) migrationNote(character, path, what string, err error) {
+	if p.Ledger == nil {
+		return
+	}
+	p.Ledger.Add(map[string]any{"kind": "journal_migration", "bot": character, "journal": path,
+		"what": what, "error": errText(err)})
 }
 
 // retireGrants retires records from the journal each record names, one write
@@ -1536,15 +1601,15 @@ func (p *Provisioner) clearEarlierItem(ctx context.Context, character string, it
 	// the meantime must not be removed. The removal is capped at the units the
 	// records prove, so a stale record or a copy that arrived after the give is
 	// never deleted.
-	removed, leftover, note, rok := p.removeAboveCapped(ctx, character, item, baseline, proven, "the earlier run's give sent")
+	removed, leftover, note, ambiguous, rok := p.removeAboveCapped(ctx, character, item, baseline, proven, "the earlier run's give sent")
 	if !rok {
-		// A removal that took some units proves the record's own units are
-		// being consumed, but a record kept with its full `proven` count would
-		// let a later run remove units this give never created (it would cap
-		// at `proven` again and not subtract what already went). Retire the
-		// records: the units above the baseline that stay become the next
-		// baseline and are never claimed again.
-		if removed > 0 {
+		// A removal that took some units, or whose answer was lost, proves
+		// the record's own units may be consumed, but a record kept with its
+		// full `proven` count would let a later run remove units this give
+		// never created (it would cap at `proven` again and not subtract what
+		// already went). Retire the records: the units above the baseline
+		// that stay become the next baseline and are never claimed again.
+		if removed > 0 || ambiguous {
 			if rnote, _ := retire(note); rnote != "" {
 				return rnote + "; the units above the baseline that stay are not proved this run's", false
 			}
@@ -1705,17 +1770,20 @@ func (p *Provisioner) removeAbove(ctx context.Context, character string, item ui
 // module removed. The count is re-read right before the removal, and nothing is
 // removed once it is at or below the baseline. It returns how many units went
 // and how many stay above the baseline (units no record proves the bench's); ok
-// is false when nothing could be proved removed.
-func (p *Provisioner) removeAboveCapped(ctx context.Context, character string, item uint32, baseline, proven int, where string) (removed, leftover int, note string, ok bool) {
+// is false when the outcome is not proved. ambiguous reports the case the
+// module cannot be told from a lost answer (a transport error): the units may be
+// gone, so the caller must retire its records rather than let a later run spend
+// the same allowance again.
+func (p *Provisioner) removeAboveCapped(ctx context.Context, character string, item uint32, baseline, proven int, where string) (removed, leftover int, note string, ambiguous, ok bool) {
 	if proven <= 0 {
-		return 0, 0, "", true
+		return 0, 0, "", false, true
 	}
 	fresh, note, ok := p.itemCount(ctx, character, item)
 	if !ok {
-		return 0, 0, note, false
+		return 0, 0, note, false, false
 	}
 	if fresh <= baseline {
-		return 0, 0, "", true
+		return 0, 0, "", false, true
 	}
 	want := fresh - baseline
 	if want > proven {
@@ -1723,25 +1791,28 @@ func (p *Provisioner) removeAboveCapped(ctx context.Context, character string, i
 	}
 	res, _, rerr := p.TB.RemoveItemByID(ctx, character, item, uint32(want))
 	if rerr != nil {
-		return 0, 0, fmt.Sprintf("item %d: remove refused: %s; nothing was removed", item, tbErrText(rerr, nil)), false
+		if tbcmd.IsRefusal(rerr) {
+			return 0, 0, fmt.Sprintf("item %d: remove refused: %s; nothing was removed", item, tbErrText(rerr, nil)), false, false
+		}
+		return 0, 0, fmt.Sprintf("item %d: the removal's answer was lost (%s), so the %d unit(s) it sent may be gone: nothing further is claimed for it", item, tbErrText(rerr, nil), want), true, false
 	}
 	if res.Removed != want {
 		if res.Removed <= 0 {
-			return 0, 0, fmt.Sprintf("item %d: the module removed no unit of the %d %s; nothing was removed", item, want, where), false
+			return 0, 0, fmt.Sprintf("item %d: the module removed no unit of the %d %s; nothing was removed", item, want, where), false, false
 		}
-		return res.Removed, 0, fmt.Sprintf("item %d: the module removed %d of the %d unit(s) %s; %d stayed", item, res.Removed, want, where, want-res.Removed), false
+		return res.Removed, 0, fmt.Sprintf("item %d: the module removed %d of the %d unit(s) %s; %d stayed", item, res.Removed, want, where, want-res.Removed), false, false
 	}
 	after, anote, aok := p.itemCount(ctx, character, item)
 	if !aok {
-		return res.Removed, 0, anote + fmt.Sprintf("; item %d: the removal of %d unit(s) is UNVERIFIED", item, res.Removed), false
+		return res.Removed, 0, anote + fmt.Sprintf("; item %d: the removal of %d unit(s) is UNVERIFIED", item, res.Removed), false, false
 	}
 	if after != fresh-res.Removed {
-		return res.Removed, 0, fmt.Sprintf("item %d: UNVERIFIED (the module removed %d unit(s) from a count of %d but the character carries %d)", item, res.Removed, fresh, after), false
+		return res.Removed, 0, fmt.Sprintf("item %d: UNVERIFIED (the module removed %d unit(s) from a count of %d but the character carries %d)", item, res.Removed, fresh, after), false, false
 	}
 	if after < baseline {
-		return res.Removed, 0, fmt.Sprintf("item %d: UNVERIFIED (the removal left %d unit(s), below the baseline %d)", item, after, baseline), false
+		return res.Removed, 0, fmt.Sprintf("item %d: UNVERIFIED (the removal left %d unit(s), below the baseline %d)", item, after, baseline), false, false
 	}
-	return res.Removed, after - baseline, "", true
+	return res.Removed, after - baseline, "", false, true
 }
 
 // carriedCounts reads the carried counts of the run's item ids once, at the

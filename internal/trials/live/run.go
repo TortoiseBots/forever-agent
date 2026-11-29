@@ -392,11 +392,11 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 		doc, err = score.ScoreTrialE(trialDir, trial)
 	}
 	if err != nil {
-		return nil, err
+		return nil, trialFailure(id, err, unproven, teardownBlocked)
 	}
 	r.noteTrial(trial, id, repeats)
 	if err := r.writeRUN(); err != nil {
-		return nil, err
+		return nil, trialFailure(id, err, unproven, teardownBlocked)
 	}
 	if len(unproven) > 0 {
 		// The trial was scored, but the slot is not provably clean: the
@@ -405,6 +405,18 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 		return doc, &TeardownUnproven{Trial: id, Problems: unproven, Blocked: teardownBlocked}
 	}
 	return doc, nil
+}
+
+// trialFailure is the error of a trial that failed after its teardown ran: a
+// teardown problem must travel with the failure, never be swallowed by the
+// scoring or report-writing error, or a caller that stops on a plain error
+// cannot see that the slot was left dirty (TeardownUnproven's Cause names
+// both).
+func trialFailure(id string, err error, unproven []string, blocked map[string]string) error {
+	if len(unproven) == 0 {
+		return err
+	}
+	return &TeardownUnproven{Trial: id, Problems: unproven, Blocked: blocked, Cause: err}
 }
 
 // TeardownUnproven is a trial whose teardown could not be proven (items not
