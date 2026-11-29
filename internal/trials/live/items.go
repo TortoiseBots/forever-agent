@@ -693,6 +693,12 @@ func (g *grantFile) markKit(server, character string, item uint32, guid string, 
 		rec.DisplacedOffhand = offhand
 		return true
 	}
+	return g.updateKit(server, character, item, guid, apply)
+}
+
+// updateKit applies apply to every stored record of item/guid on character
+// and stores the result; a file with no such record is an error.
+func (g *grantFile) updateKit(server, character string, item uint32, guid string, apply func(*ItemGrant) bool) error {
 	grantMu.Lock()
 	defer grantMu.Unlock()
 	g.mu.Lock()
@@ -718,6 +724,33 @@ func (g *grantFile) markKit(server, character string, item uint32, guid string, 
 	return g.store(list)
 }
 
+// markKitRestored clears the restore record of a displaced piece after a
+// fresh gear read proved that piece worn again. mainHand and offhand name the
+// pieces the read proved; only those records are cleared, so a sibling piece
+// whose own restore was not proved stays recorded for the next run (and for a
+// human if it never is).
+func (g *grantFile) markKitRestored(server, character string, item uint32, guid string, mainHand, offhand bool) error {
+	if strings.TrimSpace(guid) == "" {
+		return fmt.Errorf("the kit record needs the worn instance's GUID")
+	}
+	if !mainHand && !offhand {
+		return fmt.Errorf("the kit restore names no displaced piece to clear")
+	}
+	return g.updateKit(server, character, item, guid, func(rec *ItemGrant) bool {
+		if !strings.EqualFold(rec.Server, server) || !strings.EqualFold(rec.Character, character) ||
+			rec.Item != item || !strings.EqualFold(rec.GUID, guid) {
+			return false
+		}
+		if mainHand {
+			rec.Displaced = ""
+		}
+		if offhand {
+			rec.DisplacedOffhand = ""
+		}
+		return true
+	})
+}
+
 // markKitPending records the intended `.tb equip guid` BEFORE it is sent: the
 // fresh gear read's slot and displaced pieces, so a lost answer cannot lose
 // the hire's own piece. The record is resolved from the answer, or by the
@@ -739,29 +772,7 @@ func (g *grantFile) markKitPending(server, character string, item uint32, guid s
 		rec.Seq = nextSeq()
 		return true
 	}
-	grantMu.Lock()
-	defer grantMu.Unlock()
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	list, err := g.load()
-	if err != nil {
-		return err
-	}
-	found := false
-	for i := range list {
-		if apply(&list[i]) {
-			found = true
-		}
-	}
-	for i := range g.live {
-		if apply(&g.live[i]) {
-			found = true
-		}
-	}
-	if !found {
-		return fmt.Errorf("no grant of item %d instance %s on %s is recorded", item, guid, character)
-	}
-	return g.store(list)
+	return g.updateKit(server, character, item, guid, apply)
 }
 
 // nextSeq orders kit moves across repeats and runs: the teardown undoes the
@@ -1593,35 +1604,31 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 		worn, displaced, offhand := g.Worn, g.Displaced, g.DisplacedOffhand
 		if g.EquipPending {
 			// The equip's answer was lost; the server moved the pieces before
-			// the answer existed. The fresh gear read decides whether it
-			// landed, and the pre-send record still names what it displaced.
-			switch {
-			case isWorn:
+			// the answer existed. The fresh gear read is the answer: a piece
+			// it still shows worn was never displaced, so that record is
+			// cleared. A piece it does not show worn stays recorded, and
+			// putBack below proves its own restore by its own gear read.
+			if isWorn {
 				worn = true
-			case displaced != "":
-				if _, still := wornSlotByGUID(slots, displaced); still {
-					// The move never landed: the piece it would have pushed
-					// into the bags is still worn, so nothing was displaced.
-					if merr := p.grants().markKit(p.Server, character, g.Item, g.GUID, false, -1, "", ""); merr != nil {
-						fail("item %d (instance %s): the lost equip did not land but its restore record cannot be cleared (%s)",
-							g.Item, g.GUID, merr)
-						continue
+			} else {
+				worn = false
+				if displaced != "" {
+					if _, still := wornSlotByGUID(slots, displaced); still {
+						displaced = ""
 					}
-					worn, displaced, offhand = false, "", ""
-					break
 				}
-				fail("item %d (instance %s): the equip's answer was lost and a fresh gear read cannot prove whether it landed (the recorded piece %s is no longer worn); the restore record is left for a human",
-					g.Item, g.GUID, displaced)
-				continue
-			default:
-				// The slot was free when the equip was sent: not worn now
-				// means the move did not land.
-				if merr := p.grants().markKit(p.Server, character, g.Item, g.GUID, false, -1, "", ""); merr != nil {
-					fail("item %d (instance %s): the lost equip did not land but its restore record cannot be cleared (%s)",
+				if offhand != "" {
+					if _, still := wornSlotByGUID(slots, offhand); still {
+						offhand = ""
+					}
+				}
+				// The send's outcome is settled (the copy is not worn); only
+				// the pieces this read did not prove stay in the record.
+				if merr := p.grants().markKit(p.Server, character, g.Item, g.GUID, false, -1, displaced, offhand); merr != nil {
+					fail("item %d (instance %s): the lost equip did not land but its restore record cannot be settled (%s)",
 						g.Item, g.GUID, merr)
 					continue
 				}
-				worn, displaced, offhand = false, "", ""
 			}
 		}
 		destSlot := -1
@@ -1742,12 +1749,12 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 			return true
 		}
 		if displaced != "" && putBack("the displaced piece", displaced, destSlot) {
-			if merr := p.grants().markKit(p.Server, character, g.Item, g.GUID, false, -1, "", offhand); merr != nil {
+			if merr := p.grants().markKitRestored(p.Server, character, g.Item, g.GUID, true, false); merr != nil {
 				notes = append(notes, fmt.Sprintf("item %d (instance %s): the displaced piece is worn but its record cannot be cleared (%s)", g.Item, g.GUID, merr))
 			}
 		}
 		if offhand != "" && putBack("the displaced off-hand", offhand, kitSlotIndex("off_hand")) {
-			if merr := p.grants().markKit(p.Server, character, g.Item, g.GUID, false, -1, "", ""); merr != nil {
+			if merr := p.grants().markKitRestored(p.Server, character, g.Item, g.GUID, false, true); merr != nil {
 				notes = append(notes, fmt.Sprintf("item %d (instance %s): the off-hand is worn but its record cannot be cleared (%s)", g.Item, g.GUID, merr))
 			}
 		}

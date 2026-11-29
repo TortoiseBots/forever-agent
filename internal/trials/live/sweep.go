@@ -329,7 +329,14 @@ func RunSweep(ctx context.Context, base string, plan []SweepTrial, repeats int,
 				logf("trials sweep: " + st.ID + ": verdict kept, teardown not proven: " + err.Error())
 				if _, serr := ScoreCard(dir); serr != nil {
 					logf("trials sweep: " + st.ID + ": score: " + serr.Error())
-					rows = append(rows, SweepRow{Trial: st, Verdict: "INVALID", Reason: trimLen(serr.Error(), 200), Card: card})
+					rows = append(rows, SweepRow{Trial: st, Verdict: "INVALID", Reason: trimLen(serr.Error(), 200),
+						Teardown: "not proven: " + trimLen(err.Error(), 200), Card: card})
+					if len(td.Blocked) == 0 {
+						// The score failed, but the teardown result still
+						// stands: nothing was named, so no later trial may
+						// start on a slot this teardown left dirty.
+						stopped = "teardown of " + st.ID + " not proven"
+					}
 					continue
 				}
 				verdict, reason := TrialResult(dir, st.ID)

@@ -4,7 +4,7 @@ title: Trials
 description: "Run the behaviour test bench: hire a bot into a scripted fight, score each specified behaviour, and read the card."
 tags: [testing, trials, behaviour, verdicts]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-29T10:12:39Z }
+generated: { by: forever-agent docs, at: 2026-11-29T11:01:34Z }
 sources:
   - id: trials-cmd
     resource: cmd/forever-agent/trials_cmd.go
@@ -263,7 +263,7 @@ forever-agent trials sweep --classes warrior,priest,mage,rogue --slots F --serve
 
 The sweep picks every trial whose hired bot class is one of `--classes`, runs the tanks first, then by id, into one run folder per trial (one card each) and writes `sweep.md` over the order, the verdicts and the trials the class filter skipped. A trial argument (with `*`/`?` globs) narrows the set further.
 
-Exit `0` only when every planned trial ran, PASSed and its teardown was proven. A finished trial whose teardown could not be proven (a hire's items not cleared, its gear not restored) keeps its verdict — the fight is the trial's — but the row's `teardown` column carries `not proven: <reason>`, the summary line counts it (`N teardown not proven`), and the sweep exits `1`. A character a failed teardown left dirty is blocked for every later trial of the sweep, as main hire or extra: that trial SKIPs with the reason instead of fighting with a dirty or kit-less character.
+Exit `0` only when every planned trial ran, PASSed and its teardown was proven. A finished trial whose teardown could not be proven (a hire's items not cleared, its gear not restored) keeps its verdict — the fight is the trial's — but the row's `teardown` column carries `not proven: <reason>`, the summary line counts it (`N teardown not proven`), and the sweep exits `1`. A character a failed teardown left dirty is blocked for every later trial of the sweep, as main hire or extra: that trial SKIPs with the reason instead of fighting with a dirty or kit-less character. A trial whose card cannot be scored is `INVALID`; when its teardown was also not proven the row still carries `not proven: <reason>`, and a teardown that named no character stops the sweep instead of starting the next trial on a dirty slot.
 
 # Cleaning up
 

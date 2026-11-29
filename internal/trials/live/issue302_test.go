@@ -468,3 +468,191 @@ func TestBlockedMainHireSkipsBeforeLogin(t *testing.T) {
 		}
 	}
 }
+
+// kitRecord writes one grant record as an earlier run would have left it.
+func kitRecord(t *testing.T, prov *Provisioner, record ItemGrant) {
+	t.Helper()
+	raw, err := json.Marshal([]ItemGrant{record})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(prov.GrantPath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// kitRecordOf returns the stored record of item on character.
+func kitRecordOf(t *testing.T, prov *Provisioner, character string, item uint32) (ItemGrant, bool) {
+	t.Helper()
+	grants, err := prov.grants().forCharacter(prov.Server, character)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range grants {
+		if g.Item == item {
+			return g, true
+		}
+	}
+	return ItemGrant{}, false
+}
+
+// A two-hander's restore moves two pieces: the main hand and the off hand.
+// When the main-hand piece cannot be put back but the off-hand one can, the
+// off-hand's success must not erase the main-hand record: that record is the
+// only thing that still knows the hire's own piece is bagged.
+func TestTwoHanderKeepsTheUnrestoredMainHandRecord(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	benchGrants(prov, "Bheal")
+	bags.itemSlot[9440] = 15
+	bags.itemSlot[9441] = 16
+	bags.setWorn(15, 9440)
+	bags.set(9441, 1)
+	twoGUID := itemGUID(t, bags, 9440)
+	shieldGUID := itemGUID(t, bags, 9441)
+	// The piece a replace destroyed: the module no longer holds it, so the
+	// main-hand putBack is refused while the off-hand putBack lands.
+	missingMain := "999999"
+	kitRecord(t, prov, ItemGrant{Server: "test2", Character: "Bheal", Item: 9440, GUID: twoGUID,
+		Units: 1, Baseline: 0, Worn: true, EquipSlot: 15 + 1,
+		Displaced: missingMain, DisplacedOffhand: shieldGUID})
+	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+	if ok {
+		t.Fatalf("a restore that cannot prove the main-hand piece worn must not pass: %q", ev)
+	}
+	if got := bags.wornAt(16); got != 9441 {
+		t.Fatalf("the off-hand restore must still land, slot16=%d (%s)", got, ev)
+	}
+	rec, found := kitRecordOf(t, prov, "Bheal", 9440)
+	if !found {
+		t.Fatalf("the two-hander's record must stay: %s", ev)
+	}
+	if rec.Displaced != missingMain {
+		t.Fatalf("the off-hand restore erased the un-restored main-hand record: %+v (%s)", rec, ev)
+	}
+	if rec.DisplacedOffhand != "" {
+		t.Fatalf("the proven off-hand record must be cleared: %+v", rec)
+	}
+}
+
+// Finding: a lost equip answer is resolved from a fresh gear read per piece.
+// A piece the read still shows worn was never displaced (its record is
+// cleared); a piece it does not show worn stays recorded and is restored.
+// Neither outcome may decide the other piece's record.
+func TestLostEquipAnswerResolvesEachDisplacedPieceOnItsOwn(t *testing.T) {
+	t.Run("off-hand alone", func(t *testing.T) {
+		prov, _, bags := bagProv(t)
+		benchGrants(prov, "Bheal")
+		bags.itemSlot[9440] = 15
+		bags.itemSlot[9441] = 16
+		bags.setWorn(15, 9442) // another weapon holds the main hand now
+		bags.set(9441, 1)
+		shieldGUID := itemGUID(t, bags, 9441)
+		kitRecord(t, prov, ItemGrant{Server: "test2", Character: "Bheal", Item: 9440, GUID: "777777",
+			Units: 1, Baseline: 0, Worn: true, EquipPending: true, EquipSlot: 15 + 1,
+			DisplacedOffhand: shieldGUID})
+		ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+		if !ok {
+			t.Fatalf("the off-hand record must be restored on its own proof: %q", ev)
+		}
+		if got := bags.wornAt(16); got != 9441 {
+			t.Fatalf("the off-hand piece must be back on, slot16=%d (%s)", got, ev)
+		}
+		if rec, found := kitRecordOf(t, prov, "Bheal", 9440); found && (rec.DisplacedOffhand != "" || rec.EquipPending) {
+			t.Fatalf("the restored off-hand record must be settled: %+v", rec)
+		}
+	})
+
+	t.Run("with a proven main-hand", func(t *testing.T) {
+		prov, _, bags := bagProv(t)
+		benchGrants(prov, "Bheal")
+		bags.itemSlot[9441] = 16
+		bags.setWorn(15, 5555) // the piece the lost send would have displaced is still worn
+		bags.set(9441, 1)      // the off-hand piece was moved during play
+		mainGUID := itemGUID(t, bags, 5555)
+		shieldGUID := itemGUID(t, bags, 9441)
+		kitRecord(t, prov, ItemGrant{Server: "test2", Character: "Bheal", Item: 9440, GUID: "777777",
+			Units: 1, Baseline: 0, Worn: true, EquipPending: true, EquipSlot: 15 + 1,
+			Displaced: mainGUID, DisplacedOffhand: shieldGUID})
+		ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+		if !ok {
+			t.Fatalf("the proven main-hand must not condemn the off-hand record: %q", ev)
+		}
+		if got := bags.wornAt(16); got != 9441 {
+			t.Fatalf("the off-hand piece must be back on, slot16=%d (%s)", got, ev)
+		}
+		if got := bags.wornAt(15); got != 5555 {
+			t.Fatalf("the proven main-hand piece must stay worn, slot15=%d (%s)", got, ev)
+		}
+		if rec, found := kitRecordOf(t, prov, "Bheal", 9440); found {
+			if rec.Displaced != "" || rec.DisplacedOffhand != "" || rec.EquipPending {
+				t.Fatalf("both pieces are proved, so the record must be settled: %+v", rec)
+			}
+		}
+	})
+}
+
+// roleClearFailSetup finishes a trial with no hire and no player, so the only
+// problem its teardown finds is the forced role it cannot clear: the teardown
+// is unproven and names no character to block.
+type roleClearFailSetup struct{}
+
+func (roleClearFailSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) {
+	return map[string]any{"ok": true, "bot_name": "", "extra_names": []any{},
+		"guids":  map[string]any{"player": "", "bot": "", "pet": nil, "mobs": []any{}, "marked": nil},
+		"checks": []any{}}, nil
+}
+
+// A score that fails must not hide the teardown the run left unproven: the
+// row keeps the teardown result and the sweep stops when the teardown named
+// no character, rather than start the next trial on a dirty slot.
+func TestRunSweepReportsTheTeardownWhenTheScoreFails(t *testing.T) {
+	s, f := newSetupFake(t)
+	f.status = map[string]any{"state": "in_world", "guid": ""}
+	base := t.TempDir()
+	plan := []SweepTrial{}
+	for _, id := range []string{"sw-sc-1", "sw-sc-2"} {
+		if err := writeTrialFile(filepath.Join(base, id), sweepTrialDoc(id, ">= 0")); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, SweepTrial{ID: id, Arg: trialFilePath(filepath.Join(base, id), id)})
+	}
+	// The score of the first trial cannot read its snapshot. Its runner writes
+	// its own trial elsewhere, so this dir keeps the RUN.json written here.
+	scored := filepath.Join(base, "sw-sc-1")
+	if err := os.MkdirAll(filepath.Join(scored, "sw-sc-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scored, "RUN.json"),
+		[]byte(`{"trials":["sw-sc-1"],"trial_snapshots":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := t.TempDir()
+	rows := RunSweep(context.Background(), base, plan, 1, func(dir string) *Runner {
+		if strings.HasSuffix(dir, "sw-sc-1") {
+			r := &Runner{Out: elsewhere, Server: "test2", Client: NewClient(f.rpc()),
+				Ledger: NewLedger(filepath.Join(elsewhere, "ledger.jsonl")), Setup: roleClearFailSetup{},
+				TeardownPoll: time.Millisecond, TeardownTimeout: 2 * time.Second, LogoutWait: 5 * time.Millisecond}
+			r.tbRunner = s.runner
+			return r
+		}
+		return sweepFakeRunner(t, f, dir)
+	}, nil)
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want 2", len(rows))
+	}
+	if rows[0].Verdict != "INVALID" {
+		t.Fatalf("a trial whose score failed is INVALID: %+v", rows[0])
+	}
+	if rows[0].Teardown == "" {
+		t.Fatalf("a score failure must still report the unproven teardown: %+v", rows[0])
+	}
+	if got := SweepTeardowns(rows); got != 1 {
+		t.Fatalf("the sweep must count the unproven teardown, got %d (%+v)", got, rows)
+	}
+	if rows[1].Verdict != "SKIPPED" || !strings.Contains(rows[1].Reason, "sweep stopped") {
+		t.Fatalf("an unattributed dirty teardown must stop the sweep: %+v", rows[1])
+	}
+	if SweepExit(rows, len(plan)) == 0 {
+		t.Fatal("a sweep with an unproven teardown must not exit 0")
+	}
+}
