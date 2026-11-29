@@ -57,6 +57,12 @@ type Provisioner struct {
 	// Timeout bounds one provisioning step; 0 means 20 s.
 	Timeout time.Duration
 
+	// CombatWait bounds the wait for a hire still in combat before its
+	// equipment is touched (0 means 20 s); CombatPoll is one read interval
+	// (0 means 1 s).
+	CombatWait time.Duration
+	CombatPoll time.Duration
+
 	// LogoutWait and LogoutPoll bound the wait for a leftover session (a
 	// pool bot found already online) to leave the party roster; 0 means 20 s
 	// and 500 ms.
@@ -604,6 +610,12 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 		guidList = append(guidList, guid)
 		p.setCharGUID(name, guid)
 		p.recordSession(name)
+		// An extra the previous trial left dead is revived before anything
+		// else: a corpse cannot fight (the AFTER-8 "caster dead" rows).
+		if row := p.ensureAwake(ctx, name); row != nil && !rowOK(row) {
+			presentOK = false
+			presentEv = append(presentEv, fmt.Sprintf("extra%d state: %s", i+1, rowEvidence(row)))
+		}
 		p.engineOn(ctx, name)
 		if r := p.ensureLevel(ctx, spec, name); r != nil && !rowOK(r) {
 			presentOK = false
@@ -794,6 +806,111 @@ func (p *Provisioner) ensureAlive(ctx context.Context, name string) map[string]a
 		}
 	}
 	return rowOf("bot_present", false, name, ".tb state lists no "+name)
+}
+
+// ensureAwake revives a dead hire and proves it alive, without changing a
+// live one. It is the kit's own precondition (a corpse refuses every equip:
+// EQUIP_ERR_PLAYER_DEAD, 2 of the AFTER-8 rows) and runs where the previous
+// trial's fight can have left the character. An unreadable state is no proof
+// of death: nothing is changed then, and the equip itself answers the core's
+// refusal. A character that stays dead after `.tb revive` fails the row.
+func (p *Provisioner) ensureAwake(ctx context.Context, name string) map[string]any {
+	bots, err := p.TB.State(ctx, name)
+	if err != nil {
+		if p.Ledger != nil {
+			p.Ledger.Add(map[string]any{"kind": "revive_check", "bot": name, "error": errText(err)})
+		}
+		return nil
+	}
+	dead := false
+	for _, b := range bots {
+		if strings.EqualFold(b.Name, name) && (b.State == "dead" || b.HP <= 1) {
+			dead = true
+		}
+	}
+	if !dead {
+		return nil
+	}
+	tctx, cancel := p.ctxOf(ctx)
+	rep, rerr := p.TB.Revive(tctx, name)
+	cancel()
+	if p.Ledger != nil {
+		p.Ledger.Add(map[string]any{"kind": "revive", "bot": name, "reply": fmt.Sprint(rep), "error": errText(rerr)})
+	}
+	if rerr != nil {
+		return rowOf("bot_present", false, name, ".tb revive "+name+": "+rerr.Error()+"; the character stays dead and cannot wear its kit")
+	}
+	deadline := time.Now().Add(p.combatWaitOf())
+	for {
+		alive, read := false, false
+		if bots, err := p.TB.State(ctx, name); err == nil {
+			for _, b := range bots {
+				if strings.EqualFold(b.Name, name) {
+					read = true
+					alive = b.State != "dead" && b.HP > 1
+					break
+				}
+			}
+		}
+		if read && alive {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return rowOf("bot_present", false, name, name+" is still dead after .tb revive")
+		}
+		sleepCtx(ctx, p.combatPollOf())
+	}
+}
+
+// waitOutOfCombatFor waits (bounded) until the hire is out of combat, proved
+// by the serve's own unit row: the core refuses an armor or shield change in
+// a fight (EQUIP_ERR_NOT_IN_COMBAT, 2 of the AFTER-8 rows). A guid or unit row
+// that cannot be read is no proof of a fight: nothing is waited out then, and
+// the equipment call itself reports the server's refusal.
+func (p *Provisioner) waitOutOfCombatFor(ctx context.Context, name string) string {
+	guid := p.charGUID(name)
+	if guid == "" {
+		guid = p.partyGUIDOf(ctx, name)
+	}
+	if guid == "" {
+		guid = p.unitGUIDOf(ctx, name)
+	}
+	if guid == "" || p.Client == nil {
+		return ""
+	}
+	deadline := time.Now().Add(p.combatWaitOf())
+	for {
+		tctx, cancel := p.ctxOf(ctx)
+		u, err := p.Client.Unit(tctx, guid)
+		cancel()
+		if err != nil {
+			return ""
+		}
+		if !u.InCombat {
+			return ""
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Sprintf("%s (%s) is still in combat after %s; nothing is equipped while a bench character fights",
+				name, guid, p.combatWaitOf())
+		}
+		sleepCtx(ctx, p.combatPollOf())
+	}
+}
+
+// combatWaitOf is the bounded wait for a hire's state; 0 means 20 s.
+func (p *Provisioner) combatWaitOf() time.Duration {
+	if p.CombatWait > 0 {
+		return p.CombatWait
+	}
+	return 20 * time.Second
+}
+
+// combatPollOf is one wait read interval; 0 means 1 s.
+func (p *Provisioner) combatPollOf() time.Duration {
+	if p.CombatPoll > 0 {
+		return p.CombatPoll
+	}
+	return time.Second
 }
 
 // engineOn runs `.tb engine <bot> on` and proves engine=yes in `State`.
@@ -1028,6 +1145,17 @@ func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name stri
 	if spec.Gear == "" && len(spec.Items) == 0 {
 		return nil, nil
 	}
+	// A character the previous trial left dead or fighting cannot wear
+	// anything: the core refuses an equip on a corpse (EQUIP_ERR_PLAYER_DEAD)
+	// and an armor or shield in a fight (EQUIP_ERR_NOT_IN_COMBAT). Revive it
+	// and wait the fight out before the first give, so the kit is not given
+	// into a body that cannot wear it (AFTER-8: 2 + 2 SKIPPED rows).
+	if row := p.ensureAwake(ctx, name); row != nil {
+		return rowOf("bot_items", false, nil, rowEvidence(row)), nil
+	}
+	if why := p.waitOutOfCombatFor(ctx, name); why != "" {
+		return rowOf("bot_items", false, nil, why), nil
+	}
 	// What an earlier trial (or a killed run) left behind is taken back
 	// before the new items go in, but only the item instances those trials'
 	// grants recorded: each grant is one instance the module named, and every
@@ -1207,6 +1335,17 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 			why := eres.Why
 			if why == "" {
 				why = "no reason"
+			}
+			if why == "EQUIP_ERR_2HANDED_EQUIPPED" {
+				// The core refuses an off-hand piece while a two-handed
+				// weapon is worn (Player::_CanEquipItem, IsTwoHandUsed). The
+				// kit names no one-handed pairing to go with its shield, and
+				// the bench never takes off a piece it did not give, so this
+				// is a kit-data problem with a stable reason, not a missing
+				// server capability (the AFTER-8 tank-paladin row).
+				return rowOf("bot_items", false, ids, fmt.Sprintf(
+					"kit data: item %d (%s) cannot be worn in slot %d while the character's own two-handed weapon is equipped (EQUIP_ERR_2HANDED_EQUIPPED); the kit names no one-handed pairing and the bench never takes off a piece it did not give",
+					item.Entry, item.Name, slot)), nil
 			}
 			return rowOf("bot_items", false, ids, fmt.Sprintf(
 				"SKIPPED needs=bot_items: item %d (%s): .tb equip %s guid %s refused (%s); the give's copy stays in the bags",

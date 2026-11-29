@@ -236,6 +236,11 @@ type bagModel struct {
 	// post-give scan: a loot or a mail merging into the new stack while the
 	// give's answer is still being read.
 	mergeAfterAdd int
+	// twoHandWorn marks slot 15's item as a two-handed weapon: `.tb additem`
+	// cannot put an off-hand piece on the body then (StoreNewItemInBestSlots'
+	// CanEquipNewItem answers EQUIP_ERR_2HANDED_EQUIPPED) and `.tb equip guid`
+	// refuses the off-hand, as Player::_CanEquipItem does (IsTwoHandUsed).
+	twoHandWorn bool
 }
 
 // wornItemLocked is the instance worn in slot, or nil when the slot is empty.
@@ -279,6 +284,9 @@ func (b *bagModel) equipGUIDLocked(bot, raw string) []string {
 	slot, ok := b.itemSlot[it.item]
 	if !ok {
 		slot = int(it.item) % 19
+	}
+	if slot == kitSlotIndex("off_hand") && b.twoHandWorn && b.worn[15] != 0 {
+		return refuse("EQUIP_ERR_2HANDED_EQUIPPED")
 	}
 	displaced := ""
 	prev := b.wornItemLocked(slot)
@@ -546,9 +554,11 @@ func (b *bagModel) answer(line string) []string {
 		if !merged {
 			// The module's `.tb additem` goes through StoreNewItemInBestSlots:
 			// it equips the new instance when the item's slot is free
-			// (swap = false) and stores it in the main bag otherwise. A worn
+			// (swap = false) and stores it in the main bag otherwise. An
+			// off-hand piece cannot go on while a two-hander is worn. A worn
 			// give is not a bag row: its units are carried, never bagged.
-			if slot, equippable := b.itemSlot[item]; equippable && n == 1 && b.worn[slot] == 0 {
+			if slot, equippable := b.itemSlot[item]; equippable && n == 1 && b.worn[slot] == 0 &&
+				!(slot == kitSlotIndex("off_hand") && b.twoHandWorn && b.worn[15] != 0) {
 				created = b.newItemLocked(item, 255, slot, 1, true).guid
 				b.worn[slot] = item
 			} else {

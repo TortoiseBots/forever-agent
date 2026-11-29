@@ -22,10 +22,12 @@ package live
 // the bench did not create is never removed: only a "given" move's units are,
 // and only while the bags hold exactly them.
 //
-// A kit piece is given while its slot is still occupied: the core's own
-// additem equips a piece whose slot is free, and an item on the body has no
-// instance the bench can name. An empty slot with no copy the character
-// carries is therefore a fail-closed row, never a guess.
+// A kit piece is given through the GM's `.additem`, which stores through
+// CanStoreNewItem and StoreNewItem and never equips (cs_misc.cpp
+// HandleAddItemCommand): the piece lands in the bags with a placed instance
+// the inventory read names, whatever its slot holds, and the serve's equip
+// puts exactly that instance on. An empty slot is therefore given into like a
+// taken one.
 //
 // The record also remembers the instance the bench last saw in each slot
 // (`known`). A later run of the same session cannot read it from the snapshot

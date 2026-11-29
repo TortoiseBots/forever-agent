@@ -166,8 +166,8 @@ func (gw *playerGearWorld) bagHasGUID(guid string) bool {
 }
 
 // wearOwnGear wears a distinct "own" piece in every equipment slot except the
-// slots named: the core's own additem stores into the bags only while the
-// piece's slot is taken.
+// slots named. The GM give the player kit uses stores into the bags whatever
+// the slot holds, so an empty slot is as safe as a taken one.
 func (gw *playerGearWorld) wearOwnGear(except ...int) {
 	skip := map[int]bool{}
 	for _, slot := range except {
@@ -274,14 +274,11 @@ func (gw *playerGearWorld) hook(method string, params map[string]any) {
 			var entry, count int
 			if _, err := fmt.Sscanf(text, ".additem %d %d", &entry, &count); err == nil && count > 0 {
 				guid := gw.newGUIDLocked()
-				// The core's StoreNewItemInBestSlots equips a piece whose slot
-				// is free and stores the rest in the bags; a piece given while
-				// its slot is taken lands in the bags.
-				if slot, ok := gw.slotOf[int32(entry)]; ok && gw.server[slot].entry == 0 {
-					gw.server[slot] = gearPiece{entry: int32(entry), guid: guid, count: 1}
-				} else {
-					gw.bags = append(gw.bags, gearPiece{entry: int32(entry), guid: guid, count: count})
-				}
+				// The GM's `.additem` (cs_misc.cpp HandleAddItemCommand) stores
+				// through CanStoreNewItem and StoreNewItem: into the bags, never
+				// on the body, whether the piece's slot is free or taken. The
+				// bench wears the instance it names from the bags.
+				gw.bags = append(gw.bags, gearPiece{entry: int32(entry), guid: guid, count: count})
 				gw.ownMoveUpdateLocked()
 			}
 		}
@@ -871,23 +868,39 @@ func TestPlayerGearRefusesAPieceItCannotMove(t *testing.T) {
 	}
 }
 
-// The core's own additem equips a piece whose slot is free, and an item on
-// the body has no instance the bench can name (the module's answer names bag
-// instances only). An empty slot with no copy the character carries therefore
-// fails closed before anything is given.
-func TestPlayerGearFailsClosedOnAnEmptySlotWithoutACopy(t *testing.T) {
+// An empty kit slot with no copy the character carries is provisioned: the
+// GM's `.additem` stores the piece in the bags (it never equips, whether the
+// slot is empty or taken), the inventory names the instance, and the bench
+// wears exactly that instance into the slot. The AFTER-8 sweep's 15 tank
+// trials stopped here because the old rule assumed the give would put the
+// piece on the body and refused to give at all.
+func TestPlayerGearGivesIntoAnEmptySlotAndWearsTheGivenInstance(t *testing.T) {
 	gw := newPlayerGearWorld(t)
 	s, rep := gearSetup(gw)
 	gw.wearOwnGear(0) // the head slot is empty; the other kit slots are taken
-	row := s.ensurePlayerGear(context.Background(), rep, kitTrial("warrior", "dps", 40, "player_gear"))
-	if rowOK(row) || !strings.Contains(rowEvidence(row), "would put the piece on the body") {
-		t.Fatalf("an empty slot with no carried copy must fail closed: %v", row)
+	trial := kitTrial("warrior", "dps", 40, "player_gear")
+	row := s.ensurePlayerGear(context.Background(), rep, trial)
+	if !rowOK(row) {
+		t.Fatalf("an empty kit slot must be given and worn: %v", row)
 	}
-	if adds := gw.gmAdds(7922); len(adds) != 0 {
-		t.Fatalf("nothing may be given into an empty slot: %v", adds)
+	if got := gw.wornEntry(0); got != 7922 {
+		t.Fatalf("slot 0 must hold the kit's head piece 7922, holds %d", got)
 	}
-	if gw.wornEntry(0) != 0 || gw.bagUnits(7922) != 0 {
-		t.Fatalf("nothing may move, slot0=%d bags=%d", gw.wornEntry(0), gw.bagUnits(7922))
+	if adds := gw.gmAdds(7922); len(adds) != 1 {
+		t.Fatalf("the head piece must be given once into the empty slot, saw %v", adds)
+	}
+	worn := gw.wornGUID(0)
+	if strings.TrimSpace(worn) == "" {
+		t.Fatal("the worn head piece must name its instance")
+	}
+	if problems := gw.teardown(t, rep); len(problems) > 0 {
+		t.Fatalf("the teardown must take the given copy off and remove it: %v", problems)
+	}
+	if gw.wornEntry(0) != 0 {
+		t.Fatalf("slot 0 must be empty again after the teardown, holds %d", gw.wornEntry(0))
+	}
+	if got := gw.bagUnits(7922); got != 0 {
+		t.Fatalf("the given head piece must be gone, bags hold %d", got)
 	}
 }
 

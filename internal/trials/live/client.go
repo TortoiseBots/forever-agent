@@ -164,6 +164,7 @@ type Status struct {
 	Z         float32        `json:"z"`
 	MonoMS    int64          `json:"mono_ms"`
 	Dead      bool           `json:"dead"`
+	InCombat  bool           `json:"in_combat"`
 	Raw       map[string]any `json:"-"`
 }
 
@@ -208,6 +209,7 @@ func (c *Client) StatusOf(ctx context.Context) (Status, error) {
 	st.Target = normGUID(raw["target"])
 	st.MonoMS = intOf(raw["mono_ms"])
 	st.Dead = boolOf(raw["dead"])
+	st.InCombat = boolOf(raw["in_combat"])
 	if x, ok := numOf(raw["x"]); ok {
 		st.X = float32(x)
 	}
