@@ -33,24 +33,25 @@ func snapPoint(pl *navmesh.Planner, mapID uint32, p dungeon.Point) (dungeon.Poin
 	return dungeon.Point{X: v[0], Y: v[1], Z: v[2]}, ok, err
 }
 
-// TestForeverWailingCavernsWalkPointsOnTheMesh: every walk point the plan's Forever run stands the party on is placed by the
-// server's own polygon lookup, including the stand the run computes for each pull group and boss the plan gives no approach
-// point for. The first live run (2026-11-29) stopped on such a stand, which this test now fails on.
+// TestForeverWailingCavernsWalkPointsOnTheMesh: every walk point the plan's Forever run stands the party on completes the
+// client's own route (PathTo: the poly lookup and FAR_FROM_POLY rule, and the partial verdict the run stops on), including
+// the stand the run computes for a pull group the plan gives no approach point for. The first live run (2026-11-29)
+// stopped on such a stand, which this test now fails on.
 func TestForeverWailingCavernsWalkPointsOnTheMesh(t *testing.T) {
 	pl := wailingCavernsPlanner(t)
 	p, err := dungeon.Load("../../dungeons/wailing_caverns.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	issues, err := CheckWalkPoints(p, snapNav{pl})
+	issues, err := CheckWalkPoints(p, pl)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, is := range issues {
-		t.Errorf("walk point %s is not on the navmesh: %s", is.Label(p.Name), is.Reason)
+		t.Errorf("walk point %s: %s", is.Label(p.Name), is.Reason)
 	}
 	if len(issues) == 0 {
-		t.Logf("%d walk points of %s are on the map %d navmesh", len(ForeverWalkPoints(p)), p.Name, p.Map)
+		t.Logf("%d walk points of %s complete the client's route on map %d", len(ForeverWalkPoints(p)), p.Name, p.Map)
 	}
 }
 
@@ -125,11 +126,4 @@ func liveStand(t *testing.T, p *dungeon.Plan, from dungeon.Point, g dungeon.Pull
 		return from
 	}
 	return stand
-}
-
-// snapNav is navmesh.Planner in the planexport.WalkSnapper form.
-type snapNav struct{ p *navmesh.Planner }
-
-func (s snapNav) Snap(mapID uint32, pt dungeon.Point) (dungeon.Point, bool, error) {
-	return snapPoint(s.p, mapID, pt)
 }

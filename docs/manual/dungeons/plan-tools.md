@@ -107,15 +107,15 @@ outside the target pack (three or more is an error) and a body count over the ro
 party, or the plan's `pull_ceiling`). `objects` needs a world export with game objects: a spawn list that holds none
 says so instead of approving a plan whose doors were never checked.
 
-With `--forever` the check also asks the server's own polygon lookup (`PathGenerator::GetPolyByLocation`: 3 yd round
-and 5 yd high, then 3 yd round and 50 yd high) for every walk point the player-led Forever run uses: the `via` and
-`to` points, every approach point, the steps' stand points, and the stand the run computes itself for a pull group
-or boss the plan gives no approach point (`DefaultLookPoint`: the 21 yd look standoff on the line from where the
-party stands). A point the lookup cannot place fails the check with `walk points are off the map's navmesh by the
-server's query box`; the run's own walk to it would answer `goal is not on the navmesh` and stop. A plan-given point
-must also stand on the floor it finds (the same 2.5 yd sideways and 3 yd up or down a walked point takes); a
-computed stand is judged by the lookup alone, because its height is interpolated along the party's line. Give such a
-pull group an `approach` point on the floor instead: the run then stands where the plan says.
+With `--forever` the check also walks every point the player-led Forever run walks, with the same route the live walker
+plans (`PathTo`: the client's polygon lookup in a 3 yd round and 5 yd high box, then a 3 yd round and 50 yd high one,
+and its `complete`/`partial`/`none` verdict): the `via` and `to` points, every approach point, the steps' stand points,
+the stand the run computes itself for a pull group the plan gives no `approach` point (`DefaultLookPoint`: the 21 yd
+look standoff on the line from where the party stands), and the boss's own `position`, which the run walks to after its
+approach points. A point whose route is not `complete` fails the check with `walk points the run's own walk cannot
+complete`: the run stops there with `walk:none` (no polygon in either box) or `walk:partial` (the point more than 7 yd
+from the mesh, the client's `FAR_FROM_POLY` rule), and the line names the route's own reason. Give such a pull group an
+`approach` point on the floor instead: the run then stands where the plan says.
 
 `--sql FILE` lints a deployed world migration instead: `plan-check --mmaps DIR --sql FILE [--plan NAME]` walks the
 rows the server actually runs and prints only the lints.

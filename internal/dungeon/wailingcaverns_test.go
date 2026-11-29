@@ -116,7 +116,13 @@ func wcPatrolGapS(path []Point, p Point, radius float64) float64 {
 // wcPatrolPaths reads movement.tsv (export.sh): the waypoints of each patrolling spawn by guid.
 func wcPatrolPaths(t *testing.T) map[string][]Point {
 	t.Helper()
-	f, err := os.Open(filepath.Join(wailingData, "movement.tsv"))
+	return wcPatrolPathsAt(t, wailingData)
+}
+
+// wcPatrolPathsAt is wcPatrolPaths for the export in dir (the Turtle map43 or the ForeverCore map43-forever).
+func wcPatrolPathsAt(t *testing.T, dir string) map[string][]Point {
+	t.Helper()
+	f, err := os.Open(filepath.Join(dir, "movement.tsv"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,6 +193,31 @@ func distAt(a, b Point, yd float64) bool {
 // The plan is what the export and the instance script say: the seven bosses in route order (the five of the script and the two Turtle
 // bosses of the west wing and the east spur, added 2026-10-26), Lady Anacondra's four spawn spots (spawn pool
 // 10004) as one-member groups, every group member a spawn row of its entry, the one hop of the route a plain direct step with a check_skip (no GM).
+// TestWailingCavernsDruidPatrolsAreOnTheirPullRows: on ForeverCore both Druids of the Fang are movement_type 2 waypoint
+// patrols, so their pull rows carry the loop: the exported patrol unit row and the run's patrol wait read it, and the pull
+// finds the Druid wherever its path stands. The period is the 2.5 yd/s calculation, all a plan can give without a live
+// walk of its own, so it carries period_estimate.
+func TestWailingCavernsDruidPatrolsAreOnTheirPullRows(t *testing.T) {
+	p := loadPlan(t, wailingPlan)
+	found := map[string]bool{}
+	for _, l := range p.Legs {
+		for _, g := range l.PullGroups {
+			if len(g.Entries) != 1 || g.Entries[0] != 3840 || g.Patrol == nil {
+				continue
+			}
+			found[l.Name] = true
+			if len(g.Patrol.Entries) != 1 || g.Patrol.Entries[0] != 3840 || len(g.Patrol.Path) < 9 || !g.Patrol.PeriodEstimate {
+				t.Errorf("%s: the 3840 pull's patrol is %+v, want its own loop, at least 9 points and the calculated period", l.Name, g.Patrol)
+			}
+		}
+	}
+	for _, leg := range []string{"anacondra_a", "cobrahn_b"} {
+		if !found[leg] {
+			t.Errorf("%s: the 3840 Druid of the Fang pull has no patrol block; ForeverCore moves it on a waypoint loop", leg)
+		}
+	}
+}
+
 func TestWailingCavernsPlanMatchesTheExport(t *testing.T) {
 	p := loadPlan(t, wailingPlan)
 	if p.Map != 43 || p.Name != "wailing_caverns" || p.EntranceTrigger != 228 || p.Portal == nil || p.Portal.Map != 1 {
@@ -198,6 +229,7 @@ func TestWailingCavernsPlanMatchesTheExport(t *testing.T) {
 	ss := wcSpawns(t)
 	fs := wcSpawnsAt(t, wailingForever)
 	paths := wcPatrolPaths(t)
+	foreverPaths := wcPatrolPathsAt(t, wailingForever)
 	var bosses []uint32
 	ana := 0
 	kresh := 0
@@ -248,17 +280,27 @@ func TestWailingCavernsPlanMatchesTheExport(t *testing.T) {
 				}
 			}
 			if g.Patrol != nil {
-				if g.Patrol.PeriodEstimate {
-					t.Errorf("legs[%d] pull_groups[%d]: the patrol periods were measured on the live walk", i, gi)
-				}
-				// Source is "creature_movement guid N (entry E)": the path is that guid's waypoints (thinned to 40 points at most).
+				// Two sources: "creature_movement guid N (entry E)" is the Turtle export's patrol, measured on the
+				// 2026-10-15 live walk; "creature_movement of spawn N" is a ForeverCore waypoint loop the #303 round
+				// added for a Druid of the Fang that patrols there, whose period is the 2.5 yd/s calculation, so only
+				// that one keeps the estimate flag.
 				var guid string
 				var entry int
-				if n, _ := fmt.Sscanf(g.Patrol.Source, "creature_movement guid %s (entry %d)", &guid, &entry); n != 2 {
+				var ref []Point
+				if n, _ := fmt.Sscanf(g.Patrol.Source, "creature_movement guid %s (entry %d)", &guid, &entry); n == 2 {
+					ref = paths[guid]
+					if g.Patrol.PeriodEstimate {
+						t.Errorf("legs[%d] pull_groups[%d]: the Turtle patrol periods were measured on the live walk", i, gi)
+					}
+				} else if n, _ := fmt.Sscanf(g.Patrol.Source, "creature_movement of spawn %s", &guid); n == 1 {
+					ref = foreverPaths[guid]
+					if !g.Patrol.PeriodEstimate {
+						t.Errorf("legs[%d] pull_groups[%d]: a ForeverCore patrol's period is a calculation: period_estimate stays", i, gi)
+					}
+				} else {
 					t.Errorf("legs[%d] pull_groups[%d]: patrol source %q", i, gi, g.Patrol.Source)
 					continue
 				}
-				ref := paths[guid]
 				if len(ref) == 0 || len(g.Patrol.Path) < 2 || len(g.Patrol.Path) > len(ref) {
 					t.Errorf("legs[%d] pull_groups[%d]: patrol of guid %s has %d points, movement.tsv has %d", i, gi, guid, len(g.Patrol.Path), len(ref))
 				}

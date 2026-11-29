@@ -782,10 +782,11 @@ func TestForeverWailingCavernsUnchanged(t *testing.T) {
 }
 
 // TestForeverWailingCavernsRowsMatchTheCoreSpawns pins the #301 plan round's counts and its whole spawn match: the plan
-// exports 13 legs, the steps below, 184 pack units, 203 unit rows and 6 boss rows, and every unit row takes a free
+// exports 13 legs, the steps below, 184 pack units, 205 unit rows and 6 boss rows, and every unit row takes a free
 // ForeverCore map-43 spawn of its entry within the module's plan match (5 yd matched, 15 yd near: one spawn per row,
-// nearest first). The rows are checked against the committed ForeverCore export so a later plan edit that moves a row
-// off its spawn fails here, not only on a server.
+// nearest first). A row whose entry has no spawn is optional (the module's D4 rule) and counted, not skipped, and every
+// step must still be the module's ok: one member found, no non-optional member missing. The rows are checked against the
+// committed ForeverCore export so a later plan edit that moves a row off its spawn fails here, not only on a server.
 func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
 	p, err := dungeon.Load("../../dungeons/wailing_caverns.json")
 	if err != nil {
@@ -809,9 +810,9 @@ func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
 			packs++
 		}
 	}
-	if len(rep.Rows.Legs) != 13 || len(rep.Rows.Steps) != 131 || pulls != 89 || moves != 36 ||
-		packs != 184 || len(rep.Units) != 203 || len(rep.Bosses) != 6 {
-		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d unit rows, %d boss rows; want 13, 131 (89, 36), 184, 203, 6",
+	if len(rep.Rows.Legs) != 13 || len(rep.Rows.Steps) != 134 || pulls != 89 || moves != 39 ||
+		packs != 184 || len(rep.Units) != 205 || len(rep.Bosses) != 6 {
+		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d unit rows, %d boss rows; want 13, 134 (89, 39), 184, 205, 6",
 			len(rep.Rows.Legs), len(rep.Rows.Steps), pulls, moves, packs, len(rep.Units), len(rep.Bosses))
 	}
 
@@ -820,13 +821,15 @@ func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
 		t.Fatal(err)
 	}
 	matches := matchPlanUnitRows(rep.Units, w.Spawns)
-	missing, matched, near := 0, 0, 0
+	missing, matched, near, optional := 0, 0, 0, 0
 	for _, m := range matches {
 		switch m.state {
 		case planMatched:
 			matched++
 		case planNear:
 			near++
+		case planOptional:
+			optional++
 		case planMissing:
 			missing++
 			best := math.Inf(1)
@@ -840,14 +843,53 @@ func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
 		}
 	}
 	if missing != 0 {
-		t.Errorf("%d unit rows miss a ForeverCore map-43 spawn under the module's plan match; want 0 (%d matched, %d near)", missing, matched, near)
+		t.Errorf("%d unit rows miss a ForeverCore map-43 spawn under the module's plan match; want 0 (%d matched, %d near, %d optional)",
+			missing, matched, near, optional)
 	}
+	// MatchPlanUnits counts a step short when it found no member or a non-optional member is missing; the row states
+	// alone would pass a step whose only rows are optional (an entry with no spawn), which is the module's error.
+	steps, okSteps, short := planStepTally(matches)
+	if short != 0 {
+		t.Errorf("%d of %d steps are short under the module's rule (%d ok): a step needs one matched or near member and no non-optional member missing",
+			short, steps, okSteps)
+	}
+	t.Logf("%d unit rows: %d matched, %d near, %d optional, %d missing; %d of %d steps ok", len(matches), matched, near, optional, missing, okSteps, steps)
+}
+
+// planStepTally is MatchPlanUnits' step summary over the matched rows: a step is ok when at least one member was found
+// (matched or near) and no non-optional member is missing. An optional row found nothing and does not make the step
+// short by itself.
+func planStepTally(matches []planUnitMatch) (steps, okSteps, short int) {
+	type key struct{ leg, seq int }
+	type tally struct{ found, shortMember bool }
+	byStep := map[key]tally{}
+	for _, m := range matches {
+		k := key{m.unit.Leg, m.unit.Seq}
+		t := byStep[k]
+		switch m.state {
+		case planMatched, planNear:
+			t.found = true
+		case planMissing:
+			t.shortMember = true
+		}
+		byStep[k] = t
+	}
+	for _, t := range byStep {
+		steps++
+		if t.found && !t.shortMember {
+			okSteps++
+		} else {
+			short++
+		}
+	}
+	return steps, okSteps, short
 }
 
 // The module's plan match holds a unit row to a spawn of its entry; a test that allowed the nearest spawn at any
-// distance, or the same spawn for two rows, would pass rows the server rejects. These are the rule's edges:
-// matched to 5 yd, near to 15, missing past it, a spawn never used twice, and the third pass that lets a patrol row
-// take the spawn of the pack row it duplicates in the same step.
+// distance, or the same spawn for two rows, would pass rows the server rejects. The matcher itself is the server module's
+// (C++, not reachable from this repository), so this Go copy is pinned to the module's rules case by case: matched to
+// 5 yd, near to 15, missing past it, optional when the entry has no spawn at all, a spawn never used twice, and the
+// third pass that lets a patrol row take the spawn of the pack row it duplicates in the same step, within 15 yd.
 func TestMatchPlanUnitRowsIsTheModuleRule(t *testing.T) {
 	spawns := []worldspawn.Spawn{
 		{GUID: 1, Entry: 10, Pos: dungeon.Point{X: 0, Y: 0, Z: 0}},
@@ -855,6 +897,9 @@ func TestMatchPlanUnitRowsIsTheModuleRule(t *testing.T) {
 	}
 	at := func(leg int, seq int, idx int, role string, x float32) UnitRow {
 		return UnitRow{Leg: leg, Seq: seq, Idx: idx, Entry: 10, X: x, Role: role}
+	}
+	row := func(leg int, seq int, idx int, entry uint32, role string, x float32) UnitRow {
+		return UnitRow{Leg: leg, Seq: seq, Idx: idx, Entry: entry, X: x, Role: role}
 	}
 	tests := []struct {
 		name  string
@@ -864,8 +909,11 @@ func TestMatchPlanUnitRowsIsTheModuleRule(t *testing.T) {
 		{"a spawn on the row is matched", []UnitRow{at(0, 0, 0, UnitPack, 0)}, []int{planMatched}},
 		{"ten yards off is near", []UnitRow{at(0, 0, 0, UnitPack, 10)}, []int{planNear}},
 		{"sixteen yards off is missing", []UnitRow{at(0, 0, 0, UnitPack, 16)}, []int{planMissing}},
+		{"an entry with no spawn at all is optional", []UnitRow{row(0, 0, 0, 11, UnitPack, 0)}, []int{planOptional}},
 		{"one spawn serves one row: the nearer first", []UnitRow{at(0, 0, 1, UnitPack, 1), at(0, 0, 0, UnitPack, 0)}, []int{planMatched, planMissing}},
 		{"a patrol row takes the duplicated pack row's spawn", []UnitRow{at(0, 0, 0, UnitPack, 0), at(0, 0, 1, UnitPatrol, 10)}, []int{planMatched, planNear}},
+		{"a patrol row links only within its own step", []UnitRow{at(0, 0, 0, UnitPack, 0), at(0, 1, 1, UnitPatrol, 0)}, []int{planMatched, planMissing}},
+		{"a patrol row links only within 15 yd of the spawn", []UnitRow{at(0, 0, 0, UnitPack, 0), at(0, 0, 1, UnitPatrol, 20)}, []int{planMatched, planMissing}},
 	}
 	for _, tc := range tests {
 		got := matchPlanUnitRows(tc.units, spawns)
@@ -873,6 +921,37 @@ func TestMatchPlanUnitRowsIsTheModuleRule(t *testing.T) {
 			if m.state != tc.want[i] {
 				t.Errorf("%s: row %d (leg %d seq %d idx %d) state %d, want %d", tc.name, i, m.unit.Leg, m.unit.Seq, m.unit.Idx, m.state, tc.want[i])
 			}
+		}
+	}
+}
+
+// TestMatchPlanUnitRowsStepsFollowTheModule: MatchPlanUnits' step tally, which the row states alone do not show. A step
+// is ok with a matched or near member and no non-optional member missing; a step whose only row is optional has found
+// no member and is short, and an entry that has spawns elsewhere but none near the row is a missing member, not optional.
+func TestMatchPlanUnitRowsStepsFollowTheModule(t *testing.T) {
+	spawns := []worldspawn.Spawn{{GUID: 1, Entry: 10, Pos: dungeon.Point{X: 0, Y: 0, Z: 0}}}
+	row := func(seq int, idx int, entry uint32, x float32) UnitRow {
+		return UnitRow{Leg: 0, Seq: seq, Idx: idx, Entry: entry, X: x, Role: UnitPack}
+	}
+	tests := []struct {
+		name             string
+		units            []UnitRow
+		want             []int
+		steps, ok, short int
+	}{
+		{"a matched row and an optional one make the step ok", []UnitRow{row(0, 0, 10, 0), row(0, 1, 11, 0)}, []int{planMatched, planOptional}, 1, 1, 0},
+		{"a step whose only row is optional is short", []UnitRow{row(0, 0, 11, 0)}, []int{planOptional}, 1, 0, 1},
+		{"a missing non-optional row makes its step short", []UnitRow{row(0, 0, 10, 0), row(0, 1, 10, 50)}, []int{planMatched, planMissing}, 1, 0, 1},
+	}
+	for _, tc := range tests {
+		got := matchPlanUnitRows(tc.units, spawns)
+		for i, m := range got {
+			if m.state != tc.want[i] {
+				t.Errorf("%s: row %d state %d, want %d", tc.name, i, m.state, tc.want[i])
+			}
+		}
+		if steps, ok, short := planStepTally(got); steps != tc.steps || ok != tc.ok || short != tc.short {
+			t.Errorf("%s: steps %d ok %d short %d, want %d %d %d", tc.name, steps, ok, short, tc.steps, tc.ok, tc.short)
 		}
 	}
 }

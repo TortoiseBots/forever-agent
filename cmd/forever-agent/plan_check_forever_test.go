@@ -171,8 +171,8 @@ func TestWorldForLintsForeverNeedsAnExport(t *testing.T) {
 	}
 }
 
-// plan-check --forever asks the server's own polygon lookup for every walk point of the run, including the stand the run
-// computes for a pull group the plan gives no approach point for. Two floors with a canyon between them (0..40 and
+// plan-check --forever walks every point of the run with the client's own route, including the stand the run computes for
+// a pull group the plan gives no approach point for. Two floors with a canyon between them (0..40 and
 // 60..100 in x) put the stand for the pack at (30, 50), seen from (70, 50), at (51, 50): no box holds a polygon there,
 // which is the stand the first live Wailing Caverns run stopped on (2026-11-29, -54.5 158.2 -92.8).
 func TestPlanCheckForeverWalkPointOffTheMesh(t *testing.T) {
@@ -194,7 +194,7 @@ func TestPlanCheckForeverWalkPointOffTheMesh(t *testing.T) {
 		t.Fatalf("exit %d, want %d\n%s%s", code, exitPlanCheck, out.String(), errOut.String())
 	}
 	text := out.String()
-	if !strings.Contains(text, "1 walk points are off the map's navmesh by the server's query box") ||
+	if !strings.Contains(text, "1 walk points the run's own walk cannot complete") ||
 		!strings.Contains(text, "pull group 1 stand 51.0 50.0 0.0") ||
 		!strings.Contains(text, "no walkable polygon") {
 		t.Fatalf("output does not name the off-mesh stand:\n%s", text)
