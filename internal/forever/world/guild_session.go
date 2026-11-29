@@ -173,6 +173,10 @@ func (s *session) guildLastResultText() string {
 	return fmt.Sprintf("the last guild command result was result %d for command %d", r.Result, r.Command)
 }
 
+// errGuildUnconfirmed is a guild hand's readback that never came. The core answered the command with nothing, so the
+// command may still have been applied; it is not a refusal.
+var errGuildUnconfirmed = errors.New("the readback did not come")
+
 // waitGuildConfirm waits for a guild hand's readback: check is polled after every packet, and a server that answers
 // nothing fails with the last command result named. ctx ends the wait with the caller's reason.
 func (s *session) waitGuildConfirm(ctx context.Context, what string, timeout time.Duration, check func() bool) error {
@@ -186,7 +190,8 @@ func (s *session) waitGuildConfirm(ctx context.Context, what string, timeout tim
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return fmt.Errorf("%s: the server did not confirm it within %s (%s)", what, timeout, s.guildLastResultText())
+			return fmt.Errorf("%s: the server did not confirm it within %s (%s): %w", what, timeout,
+				s.guildLastResultText(), errGuildUnconfirmed)
 		}
 		if remaining > groupConfirmPoll {
 			remaining = groupConfirmPoll

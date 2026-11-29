@@ -698,6 +698,9 @@ func TestBankInteractionReplacedRefusesBankCommands(t *testing.T) {
 		{"quest details", func(b *bankWorld) {
 			b.handlePacket(wire.SMSGQuestGiverQuestDetails, questDetailsFrom(other, 5001, 4, 1, "Elsewhere"))
 		}},
+		{"pushed quest details", func(b *bankWorld) {
+			b.handlePacket(wire.SMSGQuestGiverQuestDetails, questDetailsSharedFrom(itemSelf, shareSenderGUID, questNew, "Shared Quest"))
+		}},
 		{"quest request items", func(b *bankWorld) {
 			b.handlePacket(wire.SMSGQuestGiverRequestItems, questRequestFrom(other, 5001, 1, 1))
 		}},

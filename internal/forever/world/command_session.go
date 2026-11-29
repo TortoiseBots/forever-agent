@@ -205,6 +205,18 @@ func (s *session) selfOrMover() wire.GUID {
 	return s.report.ActiveMoverGUID
 }
 
+// selfGUID is this character's own player GUID: the create's once it arrived, else the active mover's, else the
+// party roster's own member. Zero before any of them names it.
+func (s *session) selfGUID() wire.GUID {
+	if g := s.selfOrMover(); !g.IsZero() {
+		return g
+	}
+	if s.party != nil {
+		return s.party.SelfGUID
+	}
+	return wire.EmptyGUID
+}
+
 // commandOptions fills the session's defaults into one run's options. A caller that passes none gets the
 // session's own name, GUID, quiet window and deadline.
 func (s *session) commandOptions(o command.Options) command.Options {

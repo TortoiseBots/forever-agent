@@ -4,7 +4,7 @@ title: Groups, raids and guilds
 description: Invite and leave a group, read the party roster, lead a party (promote, ready check, loot method, marks, disband), convert it to a raid, invite a character to a guild, offer a charter, handle guild invites, and check the group code live.
 tags: [player-actions, party, raid, guild, group-control]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-27T02:00:00Z }
+generated: { by: forever-agent docs, at: 2026-11-29T00:00:00Z }
 sources:
   - id: serve-session
     resource: internal/forever/world/serve_session.go
@@ -16,6 +16,8 @@ sources:
     resource: internal/forever/world/raidctl.go
   - id: readycheck
     resource: internal/forever/world/readycheck.go
+  - id: party-readycheck
+    resource: internal/forever/party/model.go
   - id: guild-session
     resource: internal/forever/world/guild_session.go
   - id: guild-offer
@@ -115,8 +117,11 @@ as the playing character and answers once the core's broadcast start arrived. Th
 raid is allowed. (The core also takes the start from an assistant, but this method sends only as the leader.)
 Outside a group, without a valid roster, or as a non-leader the call is refused before anything is sent
 (`ready_check: not in a group`, `ready_check: no valid party roster (...)`, `ready_check: only the leader can (the
-leader is NAME)`). A start the core refuses (for example another check already runs) gets no answer, so the call
-fails with `ready_check: the server did not confirm it within 5s (...)`.
+leader is NAME)`). A second call while one `ready_check` is still waiting for its start is refused before anything is
+sent (`ready_check: a ready check request is still unresolved`); one request per party is in flight, because the core
+answers them in the order they went out. A start the core refuses gets no answer (for example another check is
+running), so the call fails with `ready_check: the server did not confirm it within 5s (...)` and only retires the
+caller: the request stays in its party's order, because a start that arrives afterwards may still be its.
 
 The members' answers and the finish are packets the core broadcasts; they arrive as `party` events in the session's
 event stream (an offline member's answer, or a one-member check's finish, can arrive before the call returns):
@@ -129,11 +134,31 @@ event stream (an offline member's answer, or a one-member check's finish, can ar
 
 The core ends a check itself once every member has answered or its 35 s timer runs out. It broadcasts the offline
 members' answers (and a one-member check's finish) before the `ready_check_started` row, so the rows keep that order;
-the session applies those early answers and that finish to the check this client asked for, and to no later one. A
-finish the character saw for a check it never started (it joined or reconnected during the check) stays an event: it
-never ends the next check. Checks are keyed by party, so a home check and an instance check reported to the same
-member at once never replace each other. The core marks the member who starts the check ready at the start and
-broadcasts no answer row for them, so a two-member check with one answer reads one answer.
+the session applies those early packets to the check this client asked for only when they have that pre-run's shape:
+a not-ready answer of an offline member, or the finish while no member other than this one is online. An early answer
+from an online member, a ready answer, or a finish while another member is online belongs to a check whose start this
+client never saw (it joined or reconnected during it) and never enters the requested check. The protocol names the
+start's initiator, not the request, and the core refuses a request with silence, so a start answers a request only
+when the party's starts already account for every other request: a request retried after a wait that ended is still
+in the party's order, and a start that may answer either one is reported as `ready_check: the server did not confirm
+it within 5s (...)` instead of a success. The older request stays a candidate, so a request sent after an ambiguous
+start is reported the same way; only when the starts account for every other request is one confirmed, and when two
+accepted starts straddle a retry the second start is the retry's. A request the core refused without an answer leaves
+such a candidate too: once the party has been quiet for five seconds (no check of it running and no request of it
+waiting), the next `ready_check` retires it and is confirmed by its own start. Before a request is armed the session
+handles every packet the server already delivered, so a start waiting in its queue settles the request it belongs to
+and never confirms the next one. A server whose world tick stalls longer than the caller's wait plus those five
+seconds is the known limit: its start can arrive after the boundary and be read as the next request's, although the
+check reported is still a real check of the same party. A kick, a leave and a destroyed group end that group's check
+in the session and drop its outstanding requests, so a re-invite to the same group starts from none. A request whose
+send failed reached no server and leaves no candidate. A finish ends the check it names and never clears a request by
+itself: a check asked for right after a running one ended keeps its start even when that earlier check's finish was
+still in flight. A finish the character saw for a check it never started stays
+an event unless the group's own state explains it: the core only ends a check before its start when no other member
+is online, so with another member online that finish never completes the next check. Checks are keyed by party, so a
+home check and an instance check reported to the same member at once never replace each other.
+The core marks the member who starts the check ready at the start and broadcasts no answer row for them, so a
+two-member check with one answer reads one answer.
 
 Read the rows with the `events` method (`forever rpc DIR events '{"since": 0}'`) or the event stream on
 [Events and logs](../daemon/events-and-logs.md).
@@ -187,13 +212,17 @@ with `guild_leave: not in a guild`.
 as the playing character and answers the core's guild command result for `GUILD_COMMAND_INVITE_PLAYER` and that name:
 `ERR_GUILD_COMMAND_SUCCESS` (`0`) is the invite; another result is an error naming the number (`guild_invite: the
 server refused it: result 11 for command 1`). The character must be in a guild (`guild_invite: not in a guild`). The
-command result is also a `guild` `result` event.
+command result is also a `guild` `result` event. An invitee who ignores the inviter gets nothing from the core, so
+`guild_invite` times out (`guild_invite: the server did not confirm it within 5s (...): the readback did not come;
+the invitee may have ignored the invite (the core sends nothing)`), the same as a lost packet.
 
 `offer_charter` sends `CMSG_OFFER_PETITION` (the core's `0x3D0289`, wire `0x3E028C`) with the charter item's packed
 GUID and the target player's packed GUID. `item` names a charter in the inventory; without it the call uses the only
 item of entry 5863 (the guild charter) and refuses zero or several. The target is a GUID or a name in view and must
-be a player who is not in a guild (`offer_charter: ... is not a player`, `... is already in a guild`). The core sends
-no success packet for an offer; the refusals it answers arrive as the same `guild` `result` event the guild window reads.
+be a player who is not in a guild (`offer_charter: ... is not a player`, `... is already in a guild`; already-guilded
+targets are pre-checked by the client before sending). The core sends no success packet for an offer; the refusals it
+answers arrive as the same `guild` `result` event the guild window reads, while a missing petition or an offline
+target gets no reply at all from the core.
 
 The answers reach the event stream as `guild` rows:
 
@@ -248,7 +277,8 @@ party-check: ready check finished, 1 answer(s), 1 ready, 0 not ready
 ```
 
 Exit `0` when the run completes; `5` when the world server refuses the session or a step fails after login; `2` a
-usage error (both invite sides given, `--promote-back` without `--promote`, a word that is not a loot method or icon).
+usage error (both invite sides given, `--promote-back` without `--promote`, `--ready-wait` without `--ready-check`, a
+word that is not a loot method or icon).
 
 # Examples
 
@@ -322,7 +352,13 @@ refused group command gets no answer)`.
   with one of them`.
 - `raid_move: needs the group leader or an assistant`.
 - `convert_raid: the group has 1 member(s): the core converts a group of two or more`.
-- `ready_check: only the leader can (the leader is Otherchar)`; `ready_check: the server did not confirm it within
-  5s (...)`, which is what a core that refused the start (another check running) answers.
+- `ready_check: only the leader can (the leader is Otherchar)`; `ready_check: a ready check request is still
+  unresolved`, refused before anything is sent (wait for the first call's start or its 5s timeout, then call again);
+  `ready_check: the server did not confirm it within 5s (...)`, which is what a core that answered with silence
+  gives, and also what a start that cannot be tied to this call reports when an earlier request of the party may
+  still be the one that started the check; a call sent after the party has been quiet for five seconds (no check
+  running, no request waiting) retires that request first.
 - `accept_guild_invite: no pending guild invite`.
+- `guild_invite: the server did not confirm it within 5s (...): the readback did not come; the invitee may have
+  ignored the invite (the core sends nothing)`.
 - `leave_group: not in a group`; `no valid party roster (...)` when the roster lost an update.

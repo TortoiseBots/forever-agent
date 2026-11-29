@@ -317,6 +317,9 @@ func (s *session) handleParty(p worldconn.Packet) error {
 			return fmt.Errorf("world: SMSG_PARTY_UPDATE: %w", err)
 		}
 		applied := s.party.ApplyUpdate(u)
+		if u.Flags&party.FlagDestroyed != 0 {
+			s.clearSharedQuest()
+		}
 		if !applied {
 			switch {
 			case s.party.LastInvalid != "":
@@ -362,6 +365,7 @@ func (s *session) handleParty(p worldconn.Packet) error {
 			return fmt.Errorf("world: SMSG_GROUP_UNINVITE: %w", err)
 		}
 		s.party.ApplyKicked(reason)
+		s.clearSharedQuest()
 		s.eventPartyPacket("kicked", map[string]any{"reason": reason}, wire.EmptyGUID, "")
 		s.opts.logf("party: kicked from the group (reason %d)", reason)
 	case wire.SMSGGroupDestroyed:
@@ -369,6 +373,7 @@ func (s *session) handleParty(p worldconn.Packet) error {
 			return fmt.Errorf("world: %w", err)
 		}
 		s.party.ApplyDestroyed()
+		s.clearSharedQuest()
 		s.eventPartyPacket("destroyed", nil, wire.EmptyGUID, "")
 		s.opts.logf("party: group destroyed")
 	case wire.SMSGGroupNewLeader:
@@ -385,6 +390,12 @@ func (s *session) handleParty(p worldconn.Packet) error {
 			return fmt.Errorf("world: SMSG_PARTY_COMMAND_RESULT: %w", err)
 		}
 		s.party.ApplyCommandResult(c)
+		// A successful leave's command result arrives before the destroyed roster (GroupHandler.cpp:376-399) and
+		// ends the membership immediately, so a pending share offer is no longer actionable: it must not survive
+		// to a later accept or decline, which would send a quest packet after the character left.
+		if c.Operation == party.OperationLeave && c.Result == 0 {
+			s.clearSharedQuest()
+		}
 		s.eventPartyPacket("command", map[string]any{"operation": party.OperationName(c.Operation), "result": party.ResultName(c.Result)}, wire.EmptyGUID, chat.SanitiseName(c.Name))
 		s.opts.logf("party: %s %s: %s", party.OperationName(c.Operation), chat.SanitiseName(c.Name), party.ResultName(c.Result))
 	case wire.SMSGSendRaidTargetUpdateSingle:
