@@ -20,6 +20,13 @@ const MaxReadyChecks = 4
 // with slack for a group switch. The bound keeps a party GUID a hostile server invented from growing the model.
 const MaxReadyChains = 4
 
+// readyIdleWindow is how long the party must stay quiet -- no check of it running, no request of it armed -- before
+// the ready-check chain retires the requests whose start it never saw. The core decides a request when it processes
+// it and emits an accepted request's start at once, on the session's own connection, so no start a retired request
+// produced can still be on its way after that long; the window is the five seconds the session gives a start before
+// it reports the check unconfirmed.
+const readyIdleWindow = 5 * time.Second
+
 // EventKind names one group event.
 type EventKind int
 
@@ -144,6 +151,9 @@ type State struct {
 	// readySeq numbers the requests. A start records the number of the request it answers in
 	// ReadyCheck.Requested, and 0 when it cannot answer one without guessing.
 	readySeq uint64
+	// now is the clock the ready-check chain measures a quiet party with (see the model above). NewState sets it to
+	// time.Now; the tests replace it, so a quiet period needs no wall-clock wait.
+	now func() time.Time
 
 	// pending is the first roster a transition must produce: the accepted invite's leader, or the name of an
 	// outgoing invite the server confirmed. The first roster after the transition is checked against it, and a
@@ -231,8 +241,20 @@ type pendingRoster struct {
 // still produce one, and the arriving start can only be that sole request's. With two or more requests unaccounted
 // for the start may answer any of them, so it answers none: the caller is told the check was not confirmed instead
 // of being handed an older request's check, and every request whose start the model has not seen stays a candidate
-// -- one start settles one of them, never the rest. Requests and instances are keyed by party, so a home check and an
-// instance check never mix.
+// -- one start settles one of them, never the rest (until a quiet boundary retires them, see RECOVERY). Requests and
+// instances are keyed by party, so a home check and an instance check never mix.
+//
+// RECOVERY. Nothing on the wire tells a request the core refused from one it accepted and answered: the only
+// evidence is a start, and a refused request never gets one. A candidate left by a silent refusal would therefore
+// stay forever, each later request raising the count to two and its start lowering it back to one without answering
+// its caller. The model retires such requests at the party's quiet boundary. The party is quiet when no check of it
+// runs and no request of it is armed; quiet begins when the last of those ends (a caller's wait ended, or a check's
+// finish ended the instance) and a start or an armed request breaks it. Once the party has been quiet for
+// readyIdleWindow, no start a request sent before that boundary produced can still be on its way: the core decides a
+// request when it receives it and emits an accepted one's start at once, on this session's own connection, so only a
+// stalled connection could hold one longer -- and such a connection delivers the next request no better. The next
+// BeginReadyCheck retires every request whose start the model has not seen, with the held pre-run packets, and arms
+// its own. A party change drops the chain with its candidates (dropReadyChains) and needs no boundary.
 type readyChain struct {
 	party    wire.GUID
 	index    int8                 // the party index the requests named (the roster's group category)
@@ -241,11 +263,20 @@ type readyChain struct {
 	answers  []ReadyCheckResponse // held not-ready answers of offline members
 	complete *ReadyCheckCompleted // held finish of the same pre-run
 	tail     bool                 // a packet of an instance whose start was never seen is in progress
+	quiet    time.Time            // when the party became quiet with requests unaccounted for (see RECOVERY); zero until then
 }
 
 // NewState returns an empty party.
 func NewState() *State {
-	return &State{Members: make(map[wire.GUID]*Member, MaxPartyMembers), events: make([]Event, 0, MaxEvents)}
+	return &State{Members: make(map[wire.GUID]*Member, MaxPartyMembers), events: make([]Event, 0, MaxEvents), now: time.Now}
+}
+
+// clock returns the state's clock: the wall clock unless a test replaced it.
+func (s *State) clock() time.Time {
+	if s.now == nil {
+		return time.Now()
+	}
+	return s.now()
 }
 
 func (s *State) addEvent(e Event) {
@@ -702,7 +733,8 @@ var ErrReadyCheckNoParty = errors.New("no valid party roster")
 // BeginReadyCheck records that this client asked the core for a ready check, in the party at the given party index,
 // and returns the request's sequence number. The request joins its party's chain: it becomes armed for its caller
 // and pending until a start of the party is seen. The pre-start packets that follow are held for that start (see
-// ApplyReadyCheckResponse).
+// ApplyReadyCheckResponse). A party that has been quiet for readyIdleWindow retires the requests whose start the
+// model never saw before this one is armed (see RECOVERY in the model above).
 func (s *State) BeginReadyCheck(index uint8) (uint64, error) {
 	if !s.RosterValid || s.PartyGUID.IsZero() {
 		return 0, ErrReadyCheckNoParty
@@ -712,6 +744,15 @@ func (s *State) BeginReadyCheck(index uint8) (uint64, error) {
 	}
 	s.readySeq++
 	c := s.armReadyChain(s.PartyGUID, int8(index))
+	if c.pending > 0 && !c.quiet.IsZero() && !s.readyCheckRunning(c.party) &&
+		s.clock().Sub(c.quiet) >= readyIdleWindow {
+		// The party has been quiet long enough: no start a request sent before this boundary produced can still be
+		// on its way, so the requests the model never saw a start for were refused and are retired with the packets
+		// held for them.
+		c.pending = 0
+		c.answers, c.complete, c.tail = nil, nil, false
+	}
+	c.quiet = time.Time{}
 	c.pending++
 	c.armed = s.readySeq
 	return s.readySeq, nil
@@ -719,14 +760,25 @@ func (s *State) BeginReadyCheck(index uint8) (uint64, error) {
 
 // CancelReadyCheck retires the request with the given sequence number: its wait ended without a start, or its send
 // failed. The request stays pending, because a start it produced may still be on the way; it is settled by the next
-// start of its party, and until then it is one more request a start might answer (see the model above).
+// start of its party or by the party's quiet boundary (see RECOVERY in the model above), and until then it is one
+// more request a start might answer. With no check of the party running, the caller's retirement starts the party's
+// quiet period.
 func (s *State) CancelReadyCheck(seq uint64) {
 	for _, c := range s.readyChains {
 		if c.armed == seq {
 			c.armed = 0
+			if c.pending > 0 && !s.readyCheckRunning(c.party) && c.quiet.IsZero() {
+				c.quiet = s.clock()
+			}
 			return
 		}
 	}
+}
+
+// readyCheckRunning reports whether the model holds a running check of the party.
+func (s *State) readyCheckRunning(party wire.GUID) bool {
+	rc := s.ReadyCheckOf(party)
+	return rc != nil && rc.Active
 }
 
 // readyChainFor returns the party's request chain, or nil when the model tracks none.
@@ -816,6 +868,8 @@ func (s *State) ApplyReadyCheckStarted(r ReadyCheckStarted) {
 	s.storeReadyCheck(rc)
 	s.ReadyCheck = rc
 	if c := s.readyChainFor(r.PartyGUID); c != nil {
+		// A check of the party runs from this start on: the party is not quiet until it ends.
+		c.quiet = time.Time{}
 		if r.Initiator == s.SelfGUID && r.Index == c.index && c.pending > 0 {
 			// The start answers exactly one of this client's requests sent before it, and names none of them. It
 			// answers a caller only at the ordering boundary: one request left, so every older request has already
@@ -937,6 +991,9 @@ func (s *State) recordReadyResponse(rc *ReadyCheck, r ReadyCheckResponse) {
 //     group's shape allows it (no member other than this one is online, see readyPreRunFinish); then it is held for
 //     the start. Any other finish is an instance this client never saw start, and it also discards the held answers
 //     that preceded it (a pre-run's answers precede its finish, so they belonged to that instance).
+//
+// With no check of the party left running and no request armed, the finish starts the party's quiet period, which
+// retires the requests whose start the model never saw (see RECOVERY in the model above).
 func (s *State) ApplyReadyCheckCompleted(r ReadyCheckCompleted) bool {
 	s.ReadyCheckCompletes++
 	applied := false
@@ -960,6 +1017,12 @@ func (s *State) ApplyReadyCheckCompleted(r ReadyCheckCompleted) bool {
 			// Another instance's finish; the held answers before it were that instance's pre-run.
 			c.answers, c.complete = nil, nil
 		}
+	}
+	if c := s.readyChainFor(r.PartyGUID); c != nil && c.pending > 0 && c.armed == 0 &&
+		!s.readyCheckRunning(r.PartyGUID) && c.quiet.IsZero() {
+		// The check that could still have refused an unaccounted request ended and no caller waits: the party's
+		// quiet period starts here (see RECOVERY).
+		c.quiet = s.clock()
 	}
 	s.addEvent(Event{Kind: EventReadyCheckCompleted, Text: "ready check finished"})
 	return applied

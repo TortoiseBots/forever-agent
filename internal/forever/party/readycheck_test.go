@@ -428,12 +428,16 @@ func TestApplyReadyCheckBoundsToTheRoster(t *testing.T) {
 //	fstart LABEL       a start another member produced
 //	answer LABEL MEMBER ready|notready   an SMSG_READY_CHECK_RESPONSE
 //	finish LABEL       an SMSG_READY_CHECK_COMPLETED
+//	idle DURATION      the party's check stream stays silent that long (the table's clock advances; the session is
+//	                   idle when no check of the party runs and no request of it is armed)
 //
-// The Codex cases of rounds 2-6 are named rows: codex-r2 (an old finish must not erase the retry),
+// The Codex cases of rounds 2-7 are named rows: codex-r2 (an old finish must not erase the retry),
 // codex-r3 (a silently refused request then the retry's start; an unseen finish must not complete the next check),
 // codex-r4 (a delayed old start must not confirm the retry; an unseen instance's answers must not carry over),
 // codex-r6 (two accepted starts straddle the retry: an ambiguous start keeps the retry a candidate, it confirms no
-// later request, and the second accepted start confirms the sole remaining request).
+// later request, and the second accepted start confirms the sole remaining request),
+// codex-r7 (one silently refused request is retired by a quiet party: a later request is confirmed after the
+// window, and neither a short quiet period nor a running check retires anything).
 func TestReadyCheckOrdering(t *testing.T) {
 	self := readyInitiatorGUID
 	online := wire.GUID{Low: 0x6001, High: 0x0800000000000000}
@@ -652,6 +656,83 @@ func TestReadyCheckOrdering(t *testing.T) {
 			},
 		},
 		{
+			name:   "codex-r7-a-quiet-party-retires-the-refused-request",
+			online: true,
+			// The request was refused silently while the party was busy. Its caller timed out and no check of the
+			// party runs, so the quiet period starts; after the window the request cannot still produce a start and
+			// is retired, and the next request is confirmed by its own start.
+			events: []string{"begin old", "timeout old", "idle 6s", "begin new", "start new"},
+			want: want{
+				confirmed: []string{"new"},
+				checks:    map[string]checkWant{"new": {active: true}},
+			},
+		},
+		{
+			name:   "codex-r7-the-finished-check-and-a-quiet-party-retire-it",
+			online: true,
+			// The same, with the check that refused the request seen to its finish: the finish ends the last check
+			// of the party, the caller has retired, and the quiet window runs from the finish.
+			events: []string{"start i1", "begin old", "timeout old", "finish i1", "idle 6s", "begin new", "start new"},
+			want: want{
+				confirmed: []string{"new"},
+				checks: map[string]checkWant{
+					"i1":  {complete: true},
+					"new": {active: true},
+				},
+			},
+		},
+		{
+			name:   "codex-r7-a-retired-caller-starts-the-quiet-period",
+			online: true,
+			// The check ended while the caller still waited, so the quiet period starts when its wait ends; the later
+			// request is confirmed once that period has passed.
+			events: []string{"start i1", "begin old", "finish i1", "timeout old", "idle 6s", "begin new", "start new"},
+			want: want{
+				confirmed: []string{"new"},
+				checks: map[string]checkWant{
+					"i1":  {complete: true},
+					"new": {active: true},
+				},
+			},
+		},
+		{
+			name:   "codex-r7-the-quiet-boundary-drops-the-held-pre-run",
+			online: true,
+			// The offline answer was held for the refused request's start; the retirement drops it with the request, so
+			// the new check starts from an empty answer list.
+			events: []string{"begin old", "timeout old", "answer old offline notready", "idle 6s", "begin new", "start new"},
+			want: want{
+				confirmed: []string{"new"},
+				checks:    map[string]checkWant{"new": {active: true}},
+			},
+		},
+		{
+			name:   "codex-r7-a-short-quiet-period-keeps-the-candidate",
+			online: true,
+			// Shorter than the window, the quiet period proves nothing: a start the request produced may still be
+			// on its way, so the later request is not confirmed.
+			events: []string{"begin old", "timeout old", "idle 1s", "begin new", "start new"},
+			want: want{
+				armed:   "new",
+				pending: 1,
+				checks:  map[string]checkWant{"new": {active: true}},
+			},
+		},
+		{
+			name:   "codex-r7-a-running-check-keeps-the-candidate",
+			online: true,
+			// The party is not quiet while a check of it runs, however long the caller waits.
+			events: []string{"start i1", "begin old", "timeout old", "idle 6s", "begin new", "start new"},
+			want: want{
+				armed:   "new",
+				pending: 1,
+				checks: map[string]checkWant{
+					"i1":  {active: true},
+					"new": {active: true},
+				},
+			},
+		},
+		{
 			name:   "foreign-start-does-not-consume-the-request",
 			online: true,
 			events: []string{"begin old", "fstart i1", "start old"},
@@ -711,7 +792,9 @@ func TestReadyCheckOrdering(t *testing.T) {
 
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
+			clock := time.Unix(1_800_000_000, 0)
 			s := NewState()
+			s.now = func() time.Time { return clock }
 			s.PartyGUID = readyPartyGUID
 			s.Index = 0
 			s.RosterValid = true
@@ -758,6 +841,12 @@ func TestReadyCheckOrdering(t *testing.T) {
 					})
 				case "finish":
 					s.ApplyReadyCheckCompleted(ReadyCheckCompleted{Index: 0, PartyGUID: readyPartyGUID})
+				case "idle":
+					d, err := time.ParseDuration(f[1])
+					if err != nil {
+						t.Fatalf("%s: %v", ev, err)
+					}
+					clock = clock.Add(d)
 				default:
 					t.Fatalf("%s: unknown event", ev)
 				}

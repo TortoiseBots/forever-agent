@@ -2,7 +2,7 @@
 
 ## 2026-11-29
 
-* **Update**: `ready_check` in [Groups, raids and guilds](player-actions/groups-raids-and-guild.md#ready-check): the ready-check request model is written down and followed as one rule. A start answers a request only when the party's starts already account for every other request; a retry sent after a timed-out request is reported as unconfirmed instead of being confirmed by a start that may be the older request's, the older request stays a candidate, and only a later start that reaches the same boundary confirms the request. Before a start, only an offline member's not-ready answer and (with no other member online) the finish enter the requested check; any other early packet is another check's.
+* **Update**: `ready_check` in [Groups, raids and guilds](player-actions/groups-raids-and-guild.md#ready-check): the ready-check request model is written down and followed as one rule. A start answers a request only when the party's starts already account for every other request; a retry sent after a timed-out request is reported as unconfirmed instead of being confirmed by a start that may be the older request's, the older request stays a candidate, and only a later start that reaches the same boundary confirms the request. A request the core refused leaves such a candidate too, and it is retired once the party has been quiet for five seconds (no check running, no request waiting), so a later call is confirmed by its own start. Before a start, only an offline member's not-ready answer and (with no other member online) the finish enter the requested check; any other early packet is another check's.
 
 ## 2026-11-28
 

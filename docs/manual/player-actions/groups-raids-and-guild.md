@@ -143,9 +143,11 @@ when the party's starts already account for every other request: a request retri
 in the party's order, and a start that may answer either one is reported as `ready_check: the server did not confirm
 it within 5s (...)` instead of a success. The older request stays a candidate, so a request sent after an ambiguous
 start is reported the same way; only when the starts account for every other request is one confirmed, and when two
-accepted starts straddle a retry the second start is the retry's. A finish ends the
-check it names and never clears a request: a check asked for right after a running one ended keeps its start even
-when that earlier check's finish was still in flight. A finish the character saw for a check it never started stays
+accepted starts straddle a retry the second start is the retry's. A request the core refused without an answer leaves
+such a candidate too: once the party has been quiet for five seconds (no check of it running and no request of it
+waiting), the next `ready_check` retires it and is confirmed by its own start. A finish ends the
+check it names and never clears a request by itself: a check asked for right after a running one ended keeps its start
+even when that earlier check's finish was still in flight. A finish the character saw for a check it never started stays
 an event unless the group's own state explains it: the core only ends a check before its start when no other member
 is online, so with another member online that finish never completes the next check. Checks are keyed by party, so a
 home check and an instance check reported to the same member at once never replace each other.
@@ -348,7 +350,8 @@ refused group command gets no answer)`.
   unresolved`, refused before anything is sent (wait for the first call's start or its 5s timeout, then call again);
   `ready_check: the server did not confirm it within 5s (...)`, which is what a core that answered with silence
   gives, and also what a start that cannot be tied to this call reports when an earlier request of the party may
-  still be the one that started the check.
+  still be the one that started the check; a call sent after the party has been quiet for five seconds (no check
+  running, no request waiting) retires that request first.
 - `accept_guild_invite: no pending guild invite`.
 - `guild_invite: the server did not confirm it within 5s (...); the invitee may have ignored the invite (the core sends
   nothing)`.

@@ -20,7 +20,8 @@ import (
 // A wait that ends without the start retires the request (the core answers a start it refuses with nothing). A start
 // that arrives afterwards may still be that request's, so a retry sent after the wait cannot be told apart from it
 // and is reported as unconfirmed rather than confirmed by a start that may belong to the older request (see the
-// party model's one rule).
+// party model's one rule). A request the core refused is retired once the party has been quiet for five seconds, so a
+// call sent after that pause is confirmed by its own start (see the model's recovery boundary).
 func (s *session) readyCheck(ctx context.Context) (*party.ReadyCheck, error) {
 	const what = "ready_check"
 	if err := s.raidLeaderRank(what); err != nil {
