@@ -116,18 +116,32 @@ type ServeAttack struct {
 	Reason   string `json:"reason,omitempty"`
 }
 
+// ServeResurrectOffer is the open resurrection offer death_status reports: who offers (a player or creature GUID),
+// the name the server sent for a creature (empty for a player, which this client already knows), whether accepting
+// costs resurrection sickness (a spirit healer), whether the server's own ten-second countdown applies, and how long
+// the offer is still answerable.
+type ServeResurrectOffer struct {
+	Caster      GUID   `json:"caster"`
+	Name        string `json:"name,omitempty"`
+	Sickness    bool   `json:"sickness"`
+	Timer       bool   `json:"timer"`
+	ExpiresInMS int64  `json:"expires_in_ms,omitempty"`
+}
+
 // ServeDeath is death_status's result.
 type ServeDeath struct {
-	Dead        bool    `json:"dead"`
-	Ghost       bool    `json:"ghost"`
-	Phase       string  `json:"phase"`
-	Released    bool    `json:"released"`
-	Resurrect   bool    `json:"resurrect"`
-	ReclaimInMS int64   `json:"reclaim_in_ms,omitempty"`
-	CorpseMap   int32   `json:"corpse_map,omitempty"`
-	CorpseX     float32 `json:"corpse_x,omitempty"`
-	CorpseY     float32 `json:"corpse_y,omitempty"`
-	CorpseZ     float32 `json:"corpse_z,omitempty"`
+	Dead      bool   `json:"dead"`
+	Ghost     bool   `json:"ghost"`
+	Phase     string `json:"phase"`
+	Released  bool   `json:"released"`
+	Resurrect bool   `json:"resurrect"`
+	// ResurrectOffer is the offer behind Resurrect, omitted when there is none: an expired offer is no offer.
+	ResurrectOffer *ServeResurrectOffer `json:"resurrect_offer,omitempty"`
+	ReclaimInMS    int64                `json:"reclaim_in_ms,omitempty"`
+	CorpseMap      int32                `json:"corpse_map,omitempty"`
+	CorpseX        float32              `json:"corpse_x,omitempty"`
+	CorpseY        float32              `json:"corpse_y,omitempty"`
+	CorpseZ        float32              `json:"corpse_z,omitempty"`
 }
 
 // ServeAcceptSummon is accept_summon's result: the summoner whose offer was answered, and the bit that went out
@@ -2033,10 +2047,21 @@ func (s *session) serveChatLog(ctx context.Context, p serveChatLogParams) (Serve
 }
 
 func (s *session) serveDeath() ServeDeath {
+	// The death flow timestamps its offer and reclaim deadline on the link's clock, so the countdowns are read on
+	// that same clock.
+	now := s.transport().Now()
 	r := s.deathReport()
 	out := ServeDeath{
-		Phase: r.Phase, Released: r.Released, Resurrect: r.Offer != nil,
+		Phase: r.Phase, Released: r.Released,
 		CorpseMap: r.Corpse.MapID, CorpseX: r.Corpse.X, CorpseY: r.Corpse.Y, CorpseZ: r.Corpse.Z,
+	}
+	// An expired offer is no offer: report the one the session would still let a caller answer.
+	if o := s.deathState().liveOffer(now); o != nil {
+		row := ServeResurrectOffer{Caster: GUID(o.Offerer), Name: o.Name, Sickness: o.Sickness, Timer: o.UseTimer}
+		if left := o.Expires.Sub(now); left > 0 {
+			row.ExpiresInMS = left.Milliseconds()
+		}
+		out.Resurrect, out.ResurrectOffer = true, &row
 	}
 	if s.world != nil {
 		if d, ok := s.world.DeathOf(s.selfOrMover()); ok {
@@ -2044,7 +2069,7 @@ func (s *session) serveDeath() ServeDeath {
 		}
 	}
 	if !r.ReclaimEnd.IsZero() {
-		if left := r.ReclaimEnd.Sub(s.Now()); left > 0 {
+		if left := r.ReclaimEnd.Sub(now); left > 0 {
 			out.ReclaimInMS = left.Milliseconds()
 		}
 	}

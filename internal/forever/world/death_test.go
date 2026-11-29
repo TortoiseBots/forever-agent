@@ -979,6 +979,37 @@ func TestDeathDuringTheTransferWindowIsNotApplied(t *testing.T) {
 	}
 }
 
+// TestServeDeathNamesTheOffer: death_status carries the open offer's caster, name, sickness and countdown, so a
+// script can decline a spirit healer's offer that would cost sickness without answering it first.
+func TestServeDeathNamesTheOffer(t *testing.T) {
+	f := newDeathWorld(t)
+	ctx := context.Background()
+	f.killAndRelease(ctx)
+	offerer := wire.GUID{Low: 0x9911, High: 2 << 58}
+	f.offer = &death.ResurrectOffer{Offerer: offerer, SpellID: 2008, Name: "Spirit Healer", Sickness: true, UseTimer: true}
+	f.offerAt = f.now
+	if err := f.s.waitDeath(ctx, "an offer", time.Second, ErrNoResurrectOffer, func() bool {
+		return f.s.deathState().liveOffer(f.now) != nil
+	}); err != nil {
+		t.Fatalf("waiting for the offer: %v", err)
+	}
+	out := f.s.serveDeath()
+	if !out.Resurrect || out.ResurrectOffer == nil {
+		t.Fatalf("death_status carries no offer: %+v", out)
+	}
+	o := *out.ResurrectOffer
+	if o.Caster != GUID(offerer) || o.Name != "Spirit Healer" || !o.Sickness || !o.Timer {
+		t.Fatalf("the offer row: %+v", o)
+	}
+	if o.ExpiresInMS <= 0 || o.ExpiresInMS > offerTimerLife.Milliseconds() {
+		t.Fatalf("expires_in_ms = %d, want 1..%d", o.ExpiresInMS, offerTimerLife.Milliseconds())
+	}
+	// An expired offer is no offer: the bool and the row both go away.
+	f.now = f.now.Add(offerTimerLife + time.Second)
+	if out := f.s.serveDeath(); out.Resurrect || out.ResurrectOffer != nil {
+		t.Fatalf("an expired offer is still reported: %+v", out)
+	}
+}
 // TestOfferAccepted: a resurrection offer arrives, AcceptResurrect answers 0 and the character comes back.
 func TestOfferAccepted(t *testing.T) {
 	f := newDeathWorld(t)

@@ -40,13 +40,16 @@ sends a packet.
 | `ghost` | bool | The spirit is released. |
 | `phase` | string | `alive`, `dead` (corpse not released), `ghost`, `being resurrected`, or a numbered unknown phase. |
 | `released` | bool | The spirit has been released. |
-| `resurrect` | bool | A resurrection offer is waiting for an answer. |
+| `resurrect` | bool | A live resurrection offer is waiting for an answer (an expired offer is not one). |
+| `resurrect_offer` | object | The offer behind `resurrect`, omitted when there is none: `caster` (GUID of the caster), `name` (the caster's name when the server sent one; a creature's), `sickness` (accepting costs resurrection sickness, a spirit healer), `timer` (the server's ten-second countdown applies), `expires_in_ms` (how long the offer is still answerable). |
 | `reclaim_in_ms` | number | Milliseconds until the corpse may be reclaimed; omitted when there is no limit. |
-| `corpse_map`, `corpse_x`, `corpse_y`, `corpse_z` | number | The corpse's map and position, when the client knows it. |
+| `corpse_map`, `corpse_x`, `corpse_y`, `corpse_z` | number | The corpse's own map and position, when the client knows it. |
 
 ```json
 {"dead": true, "ghost": false, "phase": "dead", "released": false,
- "resurrect": false, "reclaim_in_ms": 28400,
+ "resurrect": true, "resurrect_offer": {"caster": "0x000000000000000000000000000003E7",
+ "name": "Spirit Healer", "sickness": true, "timer": true, "expires_in_ms": 8400},
+ "reclaim_in_ms": 28400,
  "corpse_map": 389, "corpse_x": -1287.2, "corpse_y": -2379.1, "corpse_z": 91.6}
 ```
 

@@ -212,9 +212,10 @@ Takes no parameters and answers the character's life state.
 | `dead`, `ghost` | Dead, and dead as a ghost. |
 | `phase` | `alive`, `dead` (corpse not released), `ghost`, or `being resurrected`. |
 | `released` | The spirit has been released. |
-| `resurrect` | A resurrection offer is waiting for an answer. |
+| `resurrect` | A live resurrection offer is waiting for an answer. |
+| `resurrect_offer` | The offer behind `resurrect` (omitted when there is none): `caster`, `name`, `sickness`, `timer`, `expires_in_ms`. |
 | `reclaim_in_ms` | Milliseconds until the corpse may be reclaimed (omitted when there is no limit). |
-| `corpse_map`, `corpse_x`, `corpse_y`, `corpse_z` | The corpse's map and position. |
+| `corpse_map`, `corpse_x`, `corpse_y`, `corpse_z` | The corpse's own map and position. |
 
 The corpse run itself (`release_spirit`, `reclaim_corpse`, `accept_resurrect`, `accept_summon`,
 `corpse_query`) is listed in the [method index](method-index.md).
