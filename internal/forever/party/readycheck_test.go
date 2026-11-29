@@ -429,9 +429,11 @@ func TestApplyReadyCheckBoundsToTheRoster(t *testing.T) {
 //	answer LABEL MEMBER ready|notready   an SMSG_READY_CHECK_RESPONSE
 //	finish LABEL       an SMSG_READY_CHECK_COMPLETED
 //
-// The four Codex cases of rounds 2-4 are named rows: codex-r2 (an old finish must not erase the retry),
+// The Codex cases of rounds 2-6 are named rows: codex-r2 (an old finish must not erase the retry),
 // codex-r3 (a silently refused request then the retry's start; an unseen finish must not complete the next check),
-// codex-r4 (a delayed old start must not confirm the retry; an unseen instance's answers must not carry over).
+// codex-r4 (a delayed old start must not confirm the retry; an unseen instance's answers must not carry over),
+// codex-r6 (two accepted starts straddle the retry: an ambiguous start keeps the retry a candidate, it confirms no
+// later request, and the second accepted start confirms the sole remaining request).
 func TestReadyCheckOrdering(t *testing.T) {
 	self := readyInitiatorGUID
 	online := wire.GUID{Low: 0x6001, High: 0x0800000000000000}
@@ -579,7 +581,8 @@ func TestReadyCheckOrdering(t *testing.T) {
 			online: true,
 			events: []string{"begin old", "timeout old", "begin new", "start old"},
 			want: want{
-				pending: 0,
+				armed:   "new",
+				pending: 1,
 				checks:  map[string]checkWant{"old": {active: true}},
 			},
 		},
@@ -588,7 +591,8 @@ func TestReadyCheckOrdering(t *testing.T) {
 			online: true,
 			events: []string{"begin old", "timeout old", "begin new", "start new"},
 			want: want{
-				pending: 0,
+				armed:   "new",
+				pending: 1,
 				checks:  map[string]checkWant{"new": {active: true}},
 			},
 		},
@@ -607,7 +611,8 @@ func TestReadyCheckOrdering(t *testing.T) {
 			online: true,
 			events: []string{"start i1", "begin old", "timeout old", "begin new", "finish i1", "start new"},
 			want: want{
-				pending: 0,
+				armed:   "new",
+				pending: 1,
 				checks: map[string]checkWant{
 					"i1":  {complete: true},
 					"new": {active: true},
@@ -615,14 +620,34 @@ func TestReadyCheckOrdering(t *testing.T) {
 			},
 		},
 		{
-			name:   "the-ambiguity-ends-at-the-next-start",
+			name:   "codex-r6-retry-start-does-not-confirm-a-third-request",
 			online: true,
-			events: []string{"begin old", "timeout old", "begin new", "start old", "begin third", "start third"},
+			// The retry stays a candidate, so a third request cannot be sent while it waits. Once it timed out too,
+			// the second accepted start (B's, still in flight) may answer B or the third request: it confirms
+			// neither. The core refused the third while B's check was active.
+			events: []string{"begin old", "timeout old", "begin new", "start old", "begin-refused",
+				"timeout new", "begin third", "start new"},
 			want: want{
-				confirmed: []string{"third"},
+				armed:   "third",
+				pending: 1,
 				checks: map[string]checkWant{
-					"old":   {active: true},
-					"third": {active: true},
+					"old": {active: true},
+					"new": {active: true},
+				},
+			},
+		},
+		{
+			name:   "codex-r6-second-accepted-start-confirms-the-retry",
+			online: true,
+			// Both requests were accepted: the first start answers one of them and leaves one candidate, and the
+			// second start is the ordering boundary at which the older request can no longer produce a start. The
+			// retry is that request and is confirmed.
+			events: []string{"begin old", "timeout old", "begin new", "start old", "start new"},
+			want: want{
+				confirmed: []string{"new"},
+				checks: map[string]checkWant{
+					"old": {active: true},
+					"new": {active: true},
 				},
 			},
 		},

@@ -57,7 +57,7 @@ type ReadyCheck struct {
 	Duration  time.Duration
 	// Requested is the sequence number of this client's ready-check request this check answers (see
 	// BeginReadyCheck), and 0 when the start cannot answer a request without guessing: another member started it,
-	// or more than one request of the party was still waiting for its start (see the ready-check model).
+	// or more than one request of the party had no start seen yet (see the ready-check model).
 	// A caller that asked for a check waits on its own number, never on whatever start arrives next.
 	Requested uint64
 	Answers   map[wire.GUID]bool
@@ -225,18 +225,22 @@ type pendingRoster struct {
 // initiator == self answers one of the requests sent before it, and which one is not observable: the accepted
 // request and the refused ones look the same. (The only explicit refusal is the client's own, for a second armed
 // request.)
-// THE ONE RULE: a start answers a request only when that request is the sole one whose start the model has not seen
-// (pending == 1). With more than one outstanding request the start may answer any of them, so it answers none -- the
-// caller is told the check was not confirmed instead of being handed an older request's check -- and it settles all
-// of them. Requests and instances are keyed by party, so a home check and an instance check never mix.
+// THE ONE RULE: a start consumes exactly one of the requests of its party, and it answers a caller only at the
+// ordering boundary: that start arrives with one request left unaccounted for (pending == 1). Starts are delivered
+// in the order their requests were accepted, so once every older request's start has been seen no older request can
+// still produce one, and the arriving start can only be that sole request's. With two or more requests unaccounted
+// for the start may answer any of them, so it answers none: the caller is told the check was not confirmed instead
+// of being handed an older request's check, and every request whose start the model has not seen stays a candidate
+// -- one start settles one of them, never the rest. Requests and instances are keyed by party, so a home check and an
+// instance check never mix.
 type readyChain struct {
 	party    wire.GUID
-	index    int8    // the party index the requests named (the roster's group category)
-	pending  int     // requests of this party sent whose start the model has not seen
-	armed    uint64  // the request whose caller still waits; 0 once its wait ended
+	index    int8                 // the party index the requests named (the roster's group category)
+	pending  int                  // requests of this party sent whose start the model has not seen
+	armed    uint64               // the request whose caller still waits; 0 once its wait ended
 	answers  []ReadyCheckResponse // held not-ready answers of offline members
 	complete *ReadyCheckCompleted // held finish of the same pre-run
-	tail     bool    // a packet of an instance whose start was never seen is in progress
+	tail     bool                 // a packet of an instance whose start was never seen is in progress
 }
 
 // NewState returns an empty party.
@@ -793,12 +797,12 @@ func (s *State) storeReadyCheck(rc *ReadyCheck) {
 
 // ApplyReadyCheckStarted records SMSG_READY_CHECK_STARTED: a new instance of the party's check replaces that
 // party's last check and opens a fresh answer list. The core starts at most one instance per group at a time
-// (Group.cpp:1474-1475), so a start is the party's next instance in order. It settles every request of the party the
-// model had not seen a start for: one of them is the request this start answers and the others the core refused
-// (or it accepted one after this start was emitted, whose own start then follows); only when exactly one was
-// outstanding is the start that request's (see the model above). The
-// held pre-run packets belong to this instance and are applied to the new check; the ones read as another instance's
-// tail (see ApplyReadyCheckResponse) never enter it.
+// (Group.cpp:1474-1475), so a start is the party's next instance in order. A start with this client's own initiator
+// consumes exactly one request of the party's chain; it answers that request only when it is the sole one whose
+// start the model has not seen (see the one rule above), and an ambiguous start leaves the rest of the requests as
+// candidates, so a caller whose start may still arrive keeps waiting. The held pre-run packets belong to this
+// instance and are applied to the new check; the ones read as another instance's tail (see ApplyReadyCheckResponse)
+// never enter it.
 func (s *State) ApplyReadyCheckStarted(r ReadyCheckStarted) {
 	s.ReadyChecks++
 	rc := &ReadyCheck{
@@ -813,12 +817,16 @@ func (s *State) ApplyReadyCheckStarted(r ReadyCheckStarted) {
 	s.ReadyCheck = rc
 	if c := s.readyChainFor(r.PartyGUID); c != nil {
 		if r.Initiator == s.SelfGUID && r.Index == c.index && c.pending > 0 {
-			// The start answers one of this client's requests. It is that request's only when no other request of
-			// the party was still waiting for its start; otherwise the older request's delayed start and this
-			// one's own look the same, and confirming either would be a guess.
+			// The start answers exactly one of this client's requests sent before it, and names none of them. It
+			// answers a caller only at the ordering boundary: one request left, so every older request has already
+			// produced a start the model saw and the request that remains is the armed one's. Otherwise it settles
+			// one request without answering any caller, and every other request stays a candidate: an older start
+			// the model has not seen yet may still arrive, so the caller keeps waiting.
 			if c.pending == 1 && c.armed != 0 {
 				rc.Requested = c.armed
+				c.armed = 0
 			}
+			c.pending--
 			for _, a := range c.answers {
 				s.recordReadyResponse(rc, a)
 			}
@@ -826,7 +834,6 @@ func (s *State) ApplyReadyCheckStarted(r ReadyCheckStarted) {
 				rc.Active = false
 				rc.Complete = true
 			}
-			c.pending, c.armed = 0, 0
 		}
 		// Whatever the held packets were, the start opens a new instance: they can only have belonged to an
 		// earlier one, and the next pre-start packet starts a new pre-run.

@@ -139,9 +139,11 @@ a not-ready answer of an offline member, or the finish while no member other tha
 from an online member, a ready answer, or a finish while another member is online belongs to a check whose start this
 client never saw (it joined or reconnected during it) and never enters the requested check. The protocol names the
 start's initiator, not the request, and the core refuses a request with silence, so a start answers a request only
-when that request is the only one outstanding: a request retried after a wait that ended is still in the party's
-order, and a start that may be either one is reported as `ready_check: the server did not confirm it within 5s
-(...)` instead of a success. The request sent after that start is unambiguous and is confirmed. A finish ends the
+when the party's starts already account for every other request: a request retried after a wait that ended is still
+in the party's order, and a start that may answer either one is reported as `ready_check: the server did not confirm
+it within 5s (...)` instead of a success. The older request stays a candidate, so a request sent after an ambiguous
+start is reported the same way; only when the starts account for every other request is one confirmed, and when two
+accepted starts straddle a retry the second start is the retry's. A finish ends the
 check it names and never clears a request: a check asked for right after a running one ended keeps its start even
 when that earlier check's finish was still in flight. A finish the character saw for a check it never started stays
 an event unless the group's own state explains it: the core only ends a check before its start when no other member

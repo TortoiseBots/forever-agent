@@ -245,12 +245,14 @@ func TestReadyCheckLateStartIsNotConfirmed(t *testing.T) {
 	}
 }
 
-// TestReadyCheckRetryAfterASilentRefusalIsIndeterminate: a request the core refused without an answer (another
+// TestReadyCheckRetryAfterASilentRefusalStaysIndeterminate: a request the core refused without an answer (another
 // check ran) leaves no start, and its wait retires it. The core may then accept the retry, but its start and the
 // retired request's delayed start are the same packet: the core names the initiator, not the request, and refuses
-// silently. The retry's call therefore reports the check as unconfirmed (see the party model's one rule). The next
-// request after that start is unambiguous and is confirmed.
-func TestReadyCheckRetryAfterASilentRefusalIsIndeterminate(t *testing.T) {
+// silently. The retry's call therefore reports the check as unconfirmed, and the retired request stays a candidate,
+// so a later request of the party is unconfirmed the same way. Only when the delayed start and the request's own
+// start have both arrived does the second start reach the ordering boundary and confirm the request (see the party
+// model's one rule).
+func TestReadyCheckRetryAfterASilentRefusalStaysIndeterminate(t *testing.T) {
 	s := newSession(Options{Logf: func(string, ...any) {}}, &Report{Counts: make(map[string]int)}, context.Background())
 	defer s.pumpCancel()
 	s.initChat()
@@ -275,27 +277,32 @@ func TestReadyCheckRetryAfterASilentRefusalIsIndeterminate(t *testing.T) {
 			// The check that refused the first request ended before the retry arrived: the core starts the retry.
 			s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayload()}}
 		case 3:
-			// The first ambiguous start was observed, so this request is the only one outstanding.
+			// The retry's start was still in flight, so this request's start leaves two requests with one start
+			// apiece unseen: it answers neither.
+			s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayload()}}
+		case 4:
+			// Both starts outstanding after the ambiguity arrive: the first settles the older request without
+			// confirming anyone, the second is the sole request's.
+			s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayload()}}
 			s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayload()}}
 		}
 		return nil
 	}}
 
-	if _, err := s.readyCheck(context.Background()); err == nil {
-		t.Fatal("the silently refused readyCheck was confirmed")
-	}
-	if _, err := s.readyCheck(context.Background()); err == nil {
-		t.Fatal("the retry was confirmed by a start that may be the older request's")
+	for call := 1; call <= 3; call++ {
+		if _, err := s.readyCheck(context.Background()); err == nil {
+			t.Fatalf("call %d was confirmed by a start that may answer an older request", call)
+		}
 	}
 	rc, err := s.readyCheck(context.Background())
 	if err != nil {
-		t.Fatalf("the request after the ambiguous start lost its own start: %v", err)
+		t.Fatalf("the request whose start the ordering boundary reached lost its own start: %v", err)
 	}
 	if rc == nil || !rc.Active || rc.Requested == 0 {
-		t.Fatalf("the third check = %+v, want a running check confirmed by its own request", rc)
+		t.Fatalf("the fourth check = %+v, want a running check confirmed by its own request", rc)
 	}
-	if sent != 3 {
-		t.Fatalf("sent %d packet(s), want 3", sent)
+	if sent != 4 {
+		t.Fatalf("sent %d packet(s), want 4", sent)
 	}
 }
 
