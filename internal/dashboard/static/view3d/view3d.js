@@ -701,7 +701,7 @@ function drawRingDecal(rec, m, now) {
   // weights and the additive glow with camera distance so the ring keeps reading, without turning it into a
   // screen-space sticker.
   const dist = camera.position.distanceTo(p.group.position);
-  const boost = Math.min(1, Math.max(0, (dist - 25) / 100));
+  const boost = Math.min(1, Math.max(0, (dist - 15) / 60));
   const hp = Core.fraction(m.hp, m.max_hp);
   const pw = Core.fraction(m.power, m.max_power);
   const cast = m.cast ? Core.castProgress(m.cast, now) : 0;
@@ -722,35 +722,35 @@ function drawRingDecal(rec, m, now) {
   }
   p.hp = hp; p.pw = pw; p.cast = cast; p.role = role; p.sel = sel; p.dead = !!m.dead; p.notch = notch; p.color = color;
   p.boost = boost;
-  p.glow.material.opacity = 0.18 + 0.30 * boost;
-  p.ghost.material.opacity = 0.24 + 0.26 * boost;
+  p.glow.material.opacity = 0.22 + 0.38 * boost;
+  p.ghost.material.opacity = 0.30 + 0.35 * boost;
   const g = p.ctx, S = 256, c = 128, R = 100;
   g.clearRect(0, 0, S, S);
   // A soft navy track and a thin gold rim, no dark outline.
   g.beginPath(); g.arc(c, c, R, 0, Math.PI * 2);
-  g.strokeStyle = "rgba(11,12,22," + (0.55 + 0.25 * boost).toFixed(2) + ")"; g.lineWidth = 13 + 5 * boost; g.stroke();
+  g.strokeStyle = "rgba(11,12,22," + (0.55 + 0.30 * boost).toFixed(2) + ")"; g.lineWidth = 16 + 6 * boost; g.stroke();
   g.beginPath(); g.arc(c, c, R + 8, 0, Math.PI * 2);
-  g.strokeStyle = "rgba(232,196,106,0.85)"; g.lineWidth = 1.5 + 1.2 * boost; g.stroke();
+  g.strokeStyle = "rgba(232,196,106,0.90)"; g.lineWidth = 2 + 1.4 * boost; g.stroke();
   // A soft gold halo outside the rim, stronger with distance: the additive floor glow already does part of this,
   // this keeps the arc itself from thinning out at the overlook camera.
   if (boost > 0.01) {
     g.beginPath(); g.arc(c, c, R + 20, 0, Math.PI * 2);
-    g.strokeStyle = "rgba(232,196,106," + (0.10 + 0.22 * boost).toFixed(2) + ")";
-    g.lineWidth = 8 + 9 * boost; g.stroke();
+    g.strokeStyle = "rgba(232,196,106," + (0.14 + 0.30 * boost).toFixed(2) + ")";
+    g.lineWidth = 10 + 12 * boost; g.stroke();
   }
   // Health, clockwise from north; the soft shadow makes the arc glow on the floor.
   if (hp > 0.002) {
     const hc = m.dead ? "#6f6857" : Core.hpColor(hp);
     g.save(); g.shadowColor = hc; g.shadowBlur = 6 + 6 * boost;
     g.beginPath(); g.arc(c, c, R, -Math.PI / 2, -Math.PI / 2 + hp * Math.PI * 2);
-    g.strokeStyle = hc; g.lineWidth = 10 + 3 * boost; g.stroke(); g.restore();
+    g.strokeStyle = hc; g.lineWidth = 13 + 4 * boost; g.stroke(); g.restore();
   }
   // Resource, thin, same start.
   if (m.max_power > 0 && pw > 0.002) {
     const pc = Core.powerColor(m.power_type);
     g.save(); g.shadowColor = pc; g.shadowBlur = 4 + 3 * boost;
     g.beginPath(); g.arc(c, c, R - 13, -Math.PI / 2, -Math.PI / 2 + pw * Math.PI * 2);
-    g.strokeStyle = pc; g.lineWidth = 4 + 2 * boost; g.stroke(); g.restore();
+    g.strokeStyle = pc; g.lineWidth = 6 + 2 * boost; g.stroke(); g.restore();
   }
   // Facing notch in the class colour (enemy red, neutral dim), on the rim, glow instead of a hard stroke.
   g.save(); g.translate(c, c); g.rotate(notch);

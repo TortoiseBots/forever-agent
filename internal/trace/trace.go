@@ -98,7 +98,11 @@ type Member struct {
 	Class string `json:"class,omitempty"`
 	Role  string `json:"role,omitempty"`
 	Level int    `json:"level,omitempty"`
-	Lead  bool   `json:"lead,omitempty"` // the member that walks: the agent's own character (group) or the lead bot (remote)
+	// Race and Gender let a replay draw the member's own character model instead of a token. The game client's race
+	// ids (1 human, 2 orc, ...) and 0 male / 1 female; absent in records written before they were sampled.
+	Race   uint32 `json:"race,omitempty"`
+	Gender uint32 `json:"gender,omitempty"`
+	Lead   bool   `json:"lead,omitempty"` // the member that walks: the agent's own character (group) or the lead bot (remote)
 }
 
 // Header is the first record. The fields from Source on are the agent's own; Party is written as party records, not in the header.
@@ -154,6 +158,9 @@ type MobInfo struct {
 	Level int    `json:"level,omitempty"`
 	Rank  int    `json:"rank,omitempty"`
 	Boss  bool   `json:"boss,omitempty"`
+	// DisplayID is the CreatureDisplayInfo the unit draws with, when the producer knows it; a replay without it keeps
+	// the token.
+	DisplayID uint32 `json:"display,omitempty"`
 }
 
 // MobRecord is a mobs record.

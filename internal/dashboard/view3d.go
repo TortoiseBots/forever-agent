@@ -1169,27 +1169,32 @@ func buildReplayAnswer(name string, tr *trace.File, plan *dungeon.Plan, planWhy 
 	names := map[string]string{}
 	roles := map[string]string{}
 	slots := map[string]string{}
+	races := map[string][2]uint8{}
 	lead := ""
 	for _, m := range tr.Party {
 		if m.G == "" {
 			continue
 		}
-		names[strings.ToUpper(m.G)] = m.Name
+		key := strings.ToUpper(m.G)
+		names[key] = m.Name
 		if m.Class != "" {
-			roles[strings.ToUpper(m.G)] = m.Class
+			roles[key] = m.Class
 		}
 		if m.Role != "" {
-			slots[strings.ToUpper(m.G)] = m.Role
+			slots[key] = m.Role
 		}
+		races[key] = [2]uint8{uint8(min(m.Race, 255)), uint8(min(m.Gender, 255))}
 		if m.Lead {
-			lead = strings.ToUpper(m.G)
+			lead = key
 		}
 	}
 	mobNames := map[string]string{}
 	mobLevels := map[string]int{}
+	mobDisplays := map[string]uint32{}
 	for g, m := range tr.Mobs {
 		key := strings.ToUpper(g)
 		mobNames[key], mobLevels[key] = m.Name, m.Level
+		mobDisplays[key] = m.DisplayID
 	}
 	frames := tr.Frames
 	step := 1
@@ -1219,6 +1224,7 @@ func buildReplayAnswer(name string, tr *trace.File, plan *dungeon.Plan, planWhy 
 				X: float64(b.X), Y: float64(b.Y), Z: float64(b.Z), HP: int64(b.HP), MaxHP: int64(b.MaxHP),
 				Power: int64(b.Power), MaxPower: int64(b.MaxPow), Target: b.Target,
 				Dead: !b.Alive || b.State == "d", Action: b.Action}
+			unit.Race, unit.Gender = races[key][0], races[key][1]
 			if b.Orient != nil {
 				unit.Facing = float64(*b.Orient)
 			}
@@ -1234,7 +1240,8 @@ func buildReplayAnswer(name string, tr *trace.File, plan *dungeon.Plan, planWhy 
 			}
 			key := strings.ToUpper(m.G)
 			unit := view3DUnit{ID: m.G, Name: mobNames[key], Kind: "hostile", Level: mobLevels[key],
-				X: float64(m.X), Y: float64(m.Y), Z: float64(m.Z), HP: int64(m.HPPct), MaxHP: 100, Target: m.Target}
+				X: float64(m.X), Y: float64(m.Y), Z: float64(m.Z), HP: int64(m.HPPct), MaxHP: 100, Target: m.Target,
+				DisplayID: mobDisplays[key]}
 			if m.Cast != 0 {
 				unit.Cast = spellText(m.Cast)
 				unit.CastSpell = &view3DCast{ID: m.Cast, Name: spellText(m.Cast)}
