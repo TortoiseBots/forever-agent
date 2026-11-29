@@ -119,6 +119,10 @@ func ResultName(r uint8) string {
 	return ""
 }
 
+// OperationLeave is PARTY_OP_LEAVE in SMSG_PARTY_COMMAND_RESULT (WorldSession.h:925-931); a successful one ends
+// this character's membership before the server's destroyed roster arrives.
+const OperationLeave uint8 = 2
+
 // Operation (WorldSession.h:925-931).
 func OperationName(op uint8) string {
 	switch op {
@@ -126,7 +130,7 @@ func OperationName(op uint8) string {
 		return "invite"
 	case 1:
 		return "uninvite"
-	case 2:
+	case OperationLeave:
 		return "leave"
 	case 4:
 		return "swap"

@@ -4,7 +4,7 @@ title: Quests and loot
 description: Take, share, hand in and abandon quests, answer shared quests, read the quest log, loot corpses, chests and game objects including group rolls, and run the quest-share, loot and object checks live.
 tags: [player-actions, quests, loot, gameobjects, rolls]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-28T08:25:00Z }
+generated: { by: forever-agent docs, at: 2026-11-28T21:00:00Z }
 sources:
   - id: quest-methods
     resource: internal/forever/world/serve_quest_methods.go
@@ -113,22 +113,34 @@ group membership (`not in a group` when solo).
 It waits up to `wait_ms` (default 2,000 ms with other connected group members, 500 ms otherwise; capped at 60,000 ms)
 for the server's `SMSG_QUEST_PUSH_RESULT` replies and returns `results`: one `{guid, name, result, reason}` row per
 member (or a single self-result such as `not_allowed`, `not_daily` or `not_in_party`). `ok` is `true` when at least one
-member answered `success` or `accepted` without a self-refusal. Each `SMSG_QUEST_PUSH_RESULT` (including later
-`accepted` or `declined` answers) also writes a `quest_push_result` row to `event_log`.
+member answered `success` or `accepted` without a self-refusal. Each `SMSG_QUEST_PUSH_RESULT` writes a
+`quest_push_result` row to `event_log`; the wait stops once every connected member has answered (for instance with
+`success`), so a recipient's later `accepted` or `declined` reply arrives only in `event_log` rather than in `results`.
 
 ## quest_share_accept and quest_share_decline
 
-When another group member shares a quest (`SMSG_QUEST_GIVER_QUEST_DETAILS` carrying a non-zero `InformUnit`) or a
-shared-on-accept quest opens a confirmation popup (`SMSG_QUEST_CONFIRM_ACCEPT`), the session records the pending offer
-and emits a `quest_shared` event (`data.share_kind` is `push` or `confirm`).
+When another group member shares a quest, the core sends `SMSG_QUEST_GIVER_QUEST_DETAILS` naming the recipient itself
+as the quest giver and the sharing player in `InformUnit`; a shared-on-accept quest opens a confirmation popup
+(`SMSG_QUEST_CONFIRM_ACCEPT`). The session records the pending offer and emits a `quest_shared` event
+(`data.share_kind` is `push` or `confirm`). Pending share offers are kept separate from NPC quest-details packets, so
+opening or querying an NPC quest never overwrites a pending share offer and an incoming share never overwrites an NPC
+quest-details screen. The core fills `InformUnit` from the recipient's own sharing state, so an NPC answer can carry a
+non-zero `InformUnit`; its quest giver stays the NPC, and that giver is what marks a pushed share. Stale offers are
+cleared on map change (`SMSG_NEW_WORLD`) and when leaving or being removed from the party (`SMSG_GROUP_UNINVITE`,
+`SMSG_GROUP_DESTROYED`, a destroyed `SMSG_PARTY_UPDATE`, or the confirmed leave's `SMSG_PARTY_COMMAND_RESULT` with
+`PARTY_OP_LEAVE`, which arrives before the destroyed roster).
 
 - `quest_share_accept` takes the pending shared quest: it sends `CMSG_QUEST_GIVER_ACCEPT_QUEST` naming the sharing
-  player (`InformUnit`) for a `push` offer, or `CMSG_QUEST_CONFIRM_ACCEPT` for a `confirm` offer, and waits for the
-  quest to appear in the character's log (`quest_accepted`, `ok: true` with `slot`), or a `quest_error`. Passing
-  `quest_id` verifies that the pending offer matches that id before sending.
+  player (`InformUnit`) for a `push` offer, or `CMSG_QUEST_CONFIRM_ACCEPT` for a `confirm` offer, and waits up to the
+  lesser of `wait_ms` (default 5,000 ms) and the 5,000 ms accept window for the quest to appear in the character's log
+  (`quest_accepted`, `ok: true` with `slot`), or a `quest_error`. Passing `wait_ms` below 5,000 ms times out before the
+  accept window ends and reports that the request's outcome is unknown (`the request went out, so its outcome is
+  unknown ...`). Passing `quest_id` verifies that the pending offer matches that id before sending. On ForeverCore,
+  `HandleQuestConfirmAccept` clears the stored sharer before looking up the sharing player (a core behaviour).
 - `quest_share_decline` declines the pending shared quest: it sends `CMSG_QUEST_PUSH_RESULT` with reason `4`
-  (`declined`) naming the sharing player for a `push` offer, or dismisses the pending `confirm` offer, and emits
-  `quest_share_declined`.
+  (`declined`) naming the sharing player for a `push` offer, or dismisses the pending `confirm` offer locally without
+  sending a packet, and emits `quest_share_declined`. Because no packet goes out for a declined `confirm` offer, the
+  core keeps the share busy until its own timer or state clears.
 
 Both refuse before sending when no shared quest is pending (`no pending shared quest`) or when `quest_id` does not match
 the pending offer (`pending shared quest is %d, not %d`); `quest_share_accept` also checks the quest log preconditions

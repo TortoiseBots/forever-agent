@@ -224,6 +224,8 @@ func (q *questWorld) deliver(core uint32, payload []byte) {
 func (q *questWorld) answer(_ *itemWorld, core uint32, payload []byte) {
 	switch core {
 	case wire.CMSGSetSelection:
+	case wire.CMSGWorldPortResponse:
+		// The core answers nothing to the client's world-port answer; the session does not wait for one.
 	case wire.CMSGQuestGiverStatusQuery:
 		b := wire.NewReader(payload)
 		if g := wire.ReadPackedGUID(b); g != questNPCGUID {
