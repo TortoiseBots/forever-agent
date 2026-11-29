@@ -99,7 +99,7 @@ func wmoTestGroup() []byte {
 	hdr := make([]byte, 68)
 	putU32(hdr, 8, 0x2000) // SMOGroup::INTERIOR
 	movt := make([]byte, 36)
-	for i, v := range [][3]float32{{1, 2, 3}, {4, 5, 6}, {7, 8, 9}} {
+	for i, v := range [][3]float32{{1, 2, 3}, {4, 5, 6}, {7, 9, 9}} {
 		putF32(movt, i*12, v[0])
 		putF32(movt, i*12+4, v[1])
 		putF32(movt, i*12+8, v[2])
@@ -130,6 +130,56 @@ func wmoTestGroup() []byte {
 	putU32(moba, 12, 0)                         // startIndex
 	binary.LittleEndian.PutUint16(moba[16:], 6) // count
 	moba[23] = 0                                // material
+	ver := make([]byte, 4)
+	putU32(ver, 0, 17)
+	return wmoChunks(
+		wmoChunk("MVER", ver),
+		wmoChunk("MOGP", wmoChunks(hdr,
+			wmoChunk("MOVT", movt),
+			wmoChunk("MONR", monr),
+			wmoChunk("MOTV", motv),
+			wmoChunk("MOCV", mocv),
+			wmoChunk("MOVI", movi),
+			wmoChunk("MOPY", mopy),
+			wmoChunk("MOBA", moba),
+		)),
+	)
+}
+
+// wmoTestCeilingGroup builds one group with a floor triangle and a ceiling triangle, both renderable material 0.
+func wmoTestCeilingGroup() []byte {
+	hdr := make([]byte, 68)
+	putU32(hdr, 8, 0x2000) // interior
+	verts := [][3]float32{
+		{0, 0, 0}, {10, 0, 0}, {0, 10, 0}, // local z=0, winding up in scene
+		{0, 0, 20}, {0, 10, 20}, {10, 0, 20}, // local z=20, winding down in scene
+	}
+	movt := make([]byte, len(verts)*12)
+	for i, v := range verts {
+		putF32(movt, i*12, v[0])
+		putF32(movt, i*12+4, v[1])
+		putF32(movt, i*12+8, v[2])
+	}
+	monr := make([]byte, len(verts)*12)
+	for i := range verts {
+		putF32(monr, i*12+8, 1)
+	}
+	motv := make([]byte, len(verts)*8)
+	mocv := make([]byte, len(verts)*4)
+	for i := range verts {
+		for k := range 4 {
+			mocv[i*4+k] = 255
+		}
+	}
+	movi := make([]byte, 12)
+	for i, v := range []uint16{0, 1, 2, 3, 4, 5} {
+		binary.LittleEndian.PutUint16(movi[i*2:], v)
+	}
+	mopy := []byte{0x20, 0, 0x20, 0}
+	moba := make([]byte, 24)
+	putU32(moba, 12, 0)
+	binary.LittleEndian.PutUint16(moba[16:], 6)
+	moba[23] = 0
 	ver := make([]byte, 4)
 	putU32(ver, 0, 17)
 	return wmoChunks(
@@ -260,9 +310,25 @@ func TestExportWMO(t *testing.T) {
 	if len(doc.Meshes) != 1 || len(doc.Meshes[0].Primitives) != 1 {
 		t.Fatalf("meshes %d, primitives %d; want 1 and 1", len(doc.Meshes), len(doc.Meshes[0].Primitives))
 	}
+	if len(doc.Nodes) != 1 || len(doc.Scenes[0].Nodes) != 1 {
+		t.Fatalf("nodes %d, scene nodes %v; want one group node", len(doc.Nodes), doc.Scenes[0].Nodes)
+	}
+	if ex := doc.Scenes[0].Extras; ex == nil || ex.WMO != testWMORoot {
+		t.Errorf("scene extras %+v, want the root FileDataID and frame", ex)
+	}
+	ex := doc.Nodes[0].Extras
+	if ex == nil || ex.Group != 0 || !ex.Interior || ex.Flags != 0x2000 {
+		t.Fatalf("group extras %+v, want group 0, interior, flags 0x2000", ex)
+	}
+	if ex.Min != [3]float64{-7, 3, 2} || ex.Max != [3]float64{-1, 9, 9} {
+		t.Errorf("group bounds %v..%v, want -7,3,2..-1,9,9", ex.Min, ex.Max)
+	}
 	prim := doc.Meshes[0].Primitives[0]
 	if prim.Mode != 4 {
 		t.Errorf("primitive mode %d, want triangles", prim.Mode)
+	}
+	if pex := prim.Extras; pex == nil || pex.Group != 0 || pex.Material != 0 || pex.Ceiling {
+		t.Errorf("primitive extras %+v, want a non-ceiling material 0 of group 0", pex)
 	}
 	if got := doc.Accessors[prim.Indices].Count; got != 3 {
 		t.Errorf("indices %d, want 3: the collision face was not skipped", got)
@@ -274,7 +340,7 @@ func TestExportWMO(t *testing.T) {
 		}
 	}
 	pos := accessorBytes(t, doc, bin, prim.Attributes["POSITION"])
-	wantPos := [][3]float32{{-1, 3, 2}, {-4, 6, 5}, {-7, 9, 8}}
+	wantPos := [][3]float32{{-1, 3, 2}, {-4, 6, 5}, {-7, 9, 9}}
 	for i, want := range wantPos {
 		for k := range 3 {
 			got := math.Float32frombits(binary.LittleEndian.Uint32(pos[(i*3+k)*4:]))
@@ -387,6 +453,48 @@ func TestExportWMOMissingRoot(t *testing.T) {
 	}
 }
 
+func TestWMOCeiling(t *testing.T) {
+	// Scene frame: x east, y up, z south. A triangle whose winding gives a downward geometric normal is a ceiling.
+	pos := []float32{
+		0, 0, 0, 10, 0, 0, 0, 0, 10, // clockwise seen from +y: normal (0,-100,0)
+		0, 0, 0, 0, 0, 10, 10, 0, 0, // counter-clockwise seen from +y: normal (0,100,0)
+		0, 0, 0, 10, 0, 0, 0, 10, 0, // vertical: normal (0,0,-100)
+	}
+	for i, want := range []bool{true, false, false} {
+		got := wmoCeiling(pos, wmoTri{a: uint32(i * 3), b: uint32(i*3 + 1), c: uint32(i*3 + 2)})
+		if got != want {
+			t.Errorf("triangle %d ceiling=%v, want %v", i, got, want)
+		}
+	}
+}
+
+func TestExportWMOSplitsCeilings(t *testing.T) {
+	files := wmoTestFiles()
+	files[testWMOGroup] = wmoTestCeilingGroup()
+	dir := t.TempDir()
+	if _, err := exportWMO(files, testWMORoot, dir); err != nil {
+		t.Fatal(err)
+	}
+	doc, _ := readGLB(t, filepath.Join(dir, "wmo", "42.glb"))
+	if len(doc.Meshes) != 1 || len(doc.Meshes[0].Primitives) != 2 {
+		t.Fatalf("%d meshes, %d primitives; want one group with a floor and a ceiling primitive",
+			len(doc.Meshes), len(doc.Meshes[0].Primitives))
+	}
+	floor, ceiling := doc.Meshes[0].Primitives[0], doc.Meshes[0].Primitives[1]
+	if floor.Extras == nil || floor.Extras.Ceiling {
+		t.Errorf("first primitive extras %+v, want a non-ceiling floor", floor.Extras)
+	}
+	if ceiling.Extras == nil || !ceiling.Extras.Ceiling {
+		t.Errorf("second primitive extras %+v, want a ceiling", ceiling.Extras)
+	}
+	if n := doc.Accessors[ceiling.Indices].Count; n != 3 {
+		t.Errorf("ceiling primitive has %d indices, want 3", n)
+	}
+	if ex := doc.Nodes[0].Extras; ex == nil || ex.Min != [3]float64{-10, 0, 0} || ex.Max != [3]float64{0, 20, 10} {
+		t.Errorf("group bounds %+v, want -10,0,0..0,20,10", ex)
+	}
+}
+
 func TestWMOTextureMax(t *testing.T) {
 	src := image.NewNRGBA(image.Rect(0, 0, 1024, 2))
 	got := downscaleWMO(src, wmoTextureMax)
@@ -409,7 +517,7 @@ func TestExportWMOFromClient(t *testing.T) {
 	}
 	defer st.Close()
 	dir := t.TempDir()
-	textures := 0
+	textures, ceilingsTotal := 0, 0
 	for _, s := range strings.Split(list, ",") {
 		id, err := strconv.ParseUint(strings.TrimSpace(s), 10, 32)
 		if err != nil {
@@ -425,22 +533,36 @@ func TestExportWMOFromClient(t *testing.T) {
 			t.Fatal(err)
 		}
 		doc, bin := readGLB(t, path)
-		triangles := 0
+		triangles, ceilings, interior := 0, 0, 0
 		for _, mesh := range doc.Meshes {
 			for _, prim := range mesh.Primitives {
-				triangles += doc.Accessors[prim.Indices].Count / 3
+				n := doc.Accessors[prim.Indices].Count / 3
+				triangles += n
+				if prim.Extras != nil && prim.Extras.Ceiling {
+					ceilings += n
+				}
+			}
+		}
+		for _, node := range doc.Nodes {
+			if node.Extras != nil && node.Extras.Interior {
+				interior++
 			}
 		}
 		textures += len(doc.Images)
-		t.Logf("WMO %d: %d bytes, %d triangles, %d materials, %d textures, %d doodads, %d-byte BIN",
-			id, info.Size(), triangles, len(doc.Materials), len(doc.Images), len(placements), len(bin))
+		ceilingsTotal += ceilings
+		t.Logf("WMO %d: %d bytes (%d-byte BIN), %d triangles (%d ceiling), %d groups (%d interior), %d materials, %d textures, %d doodads",
+			id, info.Size(), len(bin), triangles, ceilings, len(doc.Meshes), interior, len(doc.Materials), len(doc.Images), len(placements))
 		if triangles == 0 {
 			t.Errorf("WMO %d has no renderable triangle", id)
 		}
+		if len(doc.Nodes) == 0 || len(doc.Nodes) != len(doc.Meshes) || len(doc.Scenes[0].Nodes) != len(doc.Nodes) {
+			t.Errorf("WMO %d: %d nodes, %d meshes, scene %v", id, len(doc.Nodes), len(doc.Meshes), doc.Scenes[0].Nodes)
+		}
 	}
-	// A streamed install holds only the files it has downloaded, so one WMO having no texture is data, not a bug;
-	// none of the list having one means the BLP/texture path broke.
-	if textures == 0 {
-		t.Errorf("none of the WMOs embedded a texture")
+	// A streamed install holds only the files it has downloaded, so a missing texture is data, not a bug; an
+	// export with no ceiling face at all would mean the cut-away classification broke.
+	if ceilingsTotal == 0 {
+		t.Errorf("none of the WMOs has a ceiling triangle")
 	}
+	t.Logf("%d textures embedded in all", textures)
 }

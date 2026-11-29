@@ -16,7 +16,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 
 	"github.com/pjerra/forever-agent/internal/casc"
@@ -70,6 +69,9 @@ type wmoDoodad struct {
 
 // ExportWMO writes the WMO root fdid and all its groups to <outDir>/wmo/<fdid>.glb, a single glTF 2.0 binary in
 // model-local scene coordinates (x north, y up, z east, yards), and returns the default doodad set's M2 placements.
+// Every render group becomes a node whose extras carry {group, interior, flags, min, max}; every primitive carries
+// {group, material, ceiling}, where ceiling faces are the ones with a downward normal. Hiding the ceiling primitives
+// (or whole exterior groups, by the node extras) opens a dungeon for a top-down view.
 // The placements are in the same model-local scene frame as the GLB: to put one in the world, rotate its pos by the
 // WMO placement's quaternion and add the placement's pos, then multiply the quaternions (WMO first) and the scales,
 // exactly as a scene graph node's local transform composes with its parent's. An existing output file is left alone.
@@ -255,16 +257,4 @@ func wmoU32(b []byte, o int) uint32 { return binary.LittleEndian.Uint32(b[o:]) }
 func wmoU16(b []byte, o int) uint16 { return binary.LittleEndian.Uint16(b[o:]) }
 func wmoF32(b []byte, o int) float64 {
 	return float64(math.Float32frombits(binary.LittleEndian.Uint32(b[o:])))
-}
-
-// sortedMaterialIDs returns the material ids that have renderable triangles, ascending, so the GLB is deterministic.
-func (m *wmoMesh) sortedMaterialIDs() []int {
-	ids := make([]int, 0, len(m.indexByMaterial))
-	for id, idx := range m.indexByMaterial {
-		if len(idx) > 0 {
-			ids = append(ids, id)
-		}
-	}
-	sort.Ints(ids)
-	return ids
 }

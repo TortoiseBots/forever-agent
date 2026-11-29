@@ -1,8 +1,10 @@
 package scene3d
 
-// The GLB writer for one merged WMO: the client's render batches become glTF primitives grouped by WMO material, the
-// textures are decoded from BLP and embedded as PNG, and every vertex attribute is written in the model-local scene
-// frame (x north, y up, z east).
+// The GLB writer for one merged WMO: the client's render batches become glTF primitives grouped by render group,
+// WMO material and ceiling/non-ceiling, the textures are decoded from BLP and embedded as PNG, and every vertex
+// attribute is written in the model-local scene frame (x north, y up, z east). One glTF node per render group carries
+// the group index, the interior flag and its bounds, and every primitive says whether it is a ceiling, so a viewer can
+// switch the roof off without any game data of its own.
 
 import (
 	"bytes"
@@ -13,6 +15,7 @@ import (
 	"image"
 	"image/png"
 	"math"
+	"sort"
 
 	"github.com/pjerra/forever-agent/internal/blp"
 )
@@ -29,29 +32,48 @@ const (
 
 // wmoMesh is the merged geometry of every group of one root, in scene coordinates.
 type wmoMesh struct {
-	positions       []float32 // x, y, z
-	normals         []float32
-	uvs             []float32 // u, v
-	colors          []uint8   // r, g, b, a
-	usesColors      bool
-	indexByMaterial map[int][]uint32
+	positions  []float32 // x, y, z
+	normals    []float32
+	uvs        []float32 // u, v
+	colors     []uint8   // r, g, b, a
+	usesColors bool
+	groups     []wmoBuiltGroup         // the groups that have renderable triangles, in GFID order
+	indexByKey map[wmoPrimKey][]uint32 // render vertices by group, material and ceiling flag
 }
 
-// wmoTri is one renderable triangle of a group, in the group's own vertex indices.
+// wmoPrimKey identifies one glTF primitive: a source group, a WMO material and whether the faces are ceilings.
+type wmoPrimKey struct {
+	group    int
+	material int
+	ceiling  bool
+}
+
+// wmoBuiltGroup is what the viewer needs to cut a dungeon open: the source group's index, its MOGP flags, its interior
+// flag and the scene-space bounds of its renderable triangles (y is up).
+type wmoBuiltGroup struct {
+	index    int
+	flags    uint32
+	interior bool
+	min, max [3]float64
+}
+
+// wmoTri is one renderable triangle of a group, in the group's own vertex indices. ceiling marks a triangle whose
+// geometric normal points down, the surface a top-down view wants to hide.
 type wmoTri struct {
 	a, b, c uint32
 	mat     int
+	ceiling bool
 }
 
 // buildWMOMesh reads each group GFID names and merges its renderable triangles.
 func buildWMOMesh(src wmoSource, root *wmoRoot) (*wmoMesh, error) {
-	m := &wmoMesh{indexByMaterial: make(map[int][]uint32)}
-	for _, fdid := range root.groupFDIDs {
+	m := &wmoMesh{indexByKey: make(map[wmoPrimKey][]uint32)}
+	for i, fdid := range root.groupFDIDs {
 		data, err := src.ReadFileDataID(fdid)
 		if err != nil {
 			return nil, fmt.Errorf("group FileDataID %d: %w", fdid, err)
 		}
-		if err := m.addGroup(data); err != nil {
+		if err := m.addGroup(data, i); err != nil {
 			return nil, fmt.Errorf("group FileDataID %d: %w", fdid, err)
 		}
 	}
@@ -61,7 +83,7 @@ func buildWMOMesh(src wmoSource, root *wmoRoot) (*wmoMesh, error) {
 // addGroup appends one group's vertices and its renderable triangles. Collision-only triangles (the MOPY material
 // 0xff, or no F_RENDER) are left out; the client's vertex winding is counter-clockwise in a right-handed frame, so the
 // scene conversion keeps it and the indices need no swap.
-func (m *wmoMesh) addGroup(data []byte) error {
+func (m *wmoMesh) addGroup(data []byte, group int) error {
 	p, err := wmoGroupPayload(data)
 	if err != nil {
 		return err
@@ -69,6 +91,7 @@ func (m *wmoMesh) addGroup(data []byte) error {
 	if len(p) < 68 {
 		return errors.New("MOGP header truncated")
 	}
+	flags := wmoU32(p, 8)
 	var movt, movi, movx, monr, motv, mocv, mopy, mpy2, moba []byte
 	walkWMOChunks(p[68:], func(id string, d []byte) {
 		switch id {
@@ -158,6 +181,9 @@ func (m *wmoMesh) addGroup(data []byte) error {
 		pos[i*3+1] = float32(wmoF32(movt, i*12+8))
 		pos[i*3+2] = float32(wmoF32(movt, i*12+4))
 	}
+	for i := range tris {
+		tris[i].ceiling = wmoCeiling(pos, tris[i])
+	}
 	var nrm []float32
 	if len(monr) >= n*12 {
 		nrm = make([]float32, n*3)
@@ -169,6 +195,7 @@ func (m *wmoMesh) addGroup(data []byte) error {
 	} else {
 		nrm = wmoFaceNormals(pos, tris, n)
 	}
+	normalizeWMO(nrm)
 	uv := make([]float32, n*2)
 	if len(motv) >= n*8 {
 		for i := range n {
@@ -195,10 +222,42 @@ func (m *wmoMesh) addGroup(data []byte) error {
 	m.normals = append(m.normals, nrm...)
 	m.uvs = append(m.uvs, uv...)
 	m.colors = append(m.colors, col...)
-	for _, t := range tris {
-		m.indexByMaterial[t.mat] = append(m.indexByMaterial[t.mat], base+t.a, base+t.b, base+t.c)
+	g := wmoBuiltGroup{
+		index:    group,
+		flags:    flags,
+		interior: flags&0x2000 != 0,
+		min:      [3]float64{math.Inf(1), math.Inf(1), math.Inf(1)},
+		max:      [3]float64{math.Inf(-1), math.Inf(-1), math.Inf(-1)},
 	}
+	for _, t := range tris {
+		for _, vi := range []uint32{t.a, t.b, t.c} {
+			o := int(vi) * 3
+			for k := range 3 {
+				v := float64(pos[o+k])
+				g.min[k] = math.Min(g.min[k], v)
+				g.max[k] = math.Max(g.max[k], v)
+			}
+		}
+		key := wmoPrimKey{group: group, material: t.mat, ceiling: t.ceiling}
+		m.indexByKey[key] = append(m.indexByKey[key], base+t.a, base+t.b, base+t.c)
+	}
+	m.groups = append(m.groups, g)
 	return nil
+}
+
+// wmoCeiling reports whether a triangle's geometric normal points enough downward to be a ceiling. On the scene frame
+// y is up, so a normal with y below -0.5 is the underside of a roof or cave ceiling; hiding those triangles opens a
+// dungeon for a top-down view while leaving walls, floors and ramps.
+func wmoCeiling(pos []float32, t wmoTri) bool {
+	i0, i1, i2 := int(t.a)*3, int(t.b)*3, int(t.c)*3
+	e1x, e1y, e1z := pos[i1]-pos[i0], pos[i1+1]-pos[i0+1], pos[i1+2]-pos[i0+2]
+	e2x, e2y, e2z := pos[i2]-pos[i0], pos[i2+1]-pos[i0+1], pos[i2+2]-pos[i0+2]
+	ny := e1z*e2x - e1x*e2z
+	l := math.Sqrt(float64((e1y*e2z-e1z*e2y)*(e1y*e2z-e1z*e2y) + ny*ny + (e1x*e2y-e1y*e2x)*(e1x*e2y-e1y*e2x)))
+	if l == 0 {
+		return false
+	}
+	return float64(ny)/l < -0.5
 }
 
 // wmoPolyHeader reads the per-triangle flags and material of a group. MPY2 (a 16-bit pair) is the newer list; MOPY is
@@ -247,17 +306,22 @@ func wmoFaceNormals(pos []float32, tris []wmoTri, n int) []float32 {
 			nrm[i+2] += z
 		}
 	}
-	for i := 0; i < len(nrm); i += 3 {
+	normalizeWMO(nrm)
+	return nrm
+}
+
+// normalizeWMO makes each normal unit length; a zero normal becomes up so a malformed group never renders black.
+func normalizeWMO(nrm []float32) {
+	for i := 0; i+2 < len(nrm); i += 3 {
 		l := math.Sqrt(float64(nrm[i]*nrm[i] + nrm[i+1]*nrm[i+1] + nrm[i+2]*nrm[i+2]))
 		if l == 0 {
-			nrm[i+1] = 1
+			nrm[i], nrm[i+1], nrm[i+2] = 0, 1, 0
 			continue
 		}
 		nrm[i] = float32(float64(nrm[i]) / l)
 		nrm[i+1] = float32(float64(nrm[i+1]) / l)
 		nrm[i+2] = float32(float64(nrm[i+2]) / l)
 	}
-	return nrm
 }
 
 // wmoGroupPayload finds the MOGP chunk of a group file, also through the MD21 wrapper some builds use.
@@ -310,12 +374,14 @@ type wmoGLBAsset struct {
 }
 
 type wmoGLBScene struct {
-	Nodes []int `json:"nodes"`
+	Nodes  []int           `json:"nodes"`
+	Extras *wmoSceneExtras `json:"extras,omitempty"`
 }
 
 type wmoGLBNode struct {
-	Name string `json:"name,omitempty"`
-	Mesh *int   `json:"mesh,omitempty"`
+	Name   string          `json:"name,omitempty"`
+	Mesh   *int            `json:"mesh,omitempty"`
+	Extras *wmoGroupExtras `json:"extras,omitempty"`
 }
 
 type wmoGLBMesh struct {
@@ -323,10 +389,35 @@ type wmoGLBMesh struct {
 }
 
 type wmoGLBPrimitive struct {
-	Attributes map[string]int `json:"attributes"`
-	Indices    int            `json:"indices"`
-	Material   int            `json:"material"`
-	Mode       int            `json:"mode"`
+	Attributes map[string]int      `json:"attributes"`
+	Indices    int                 `json:"indices"`
+	Material   int                 `json:"material"`
+	Mode       int                 `json:"mode"`
+	Extras     *wmoPrimitiveExtras `json:"extras,omitempty"`
+}
+
+// wmoSceneExtras names the frame so a viewer never has to guess which axis is up.
+type wmoSceneExtras struct {
+	WMO   uint32 `json:"wmo"`
+	Frame string `json:"frame"`
+}
+
+// wmoGroupExtras is the cut-away metadata of one WMO render group: its source index (MOGI/GFID order), its raw MOGP
+// flags, whether it is an interior group, and the scene-space bounds of its renderable triangles (y up, yards).
+type wmoGroupExtras struct {
+	Group    int        `json:"group"`
+	Interior bool       `json:"interior"`
+	Flags    uint32     `json:"flags"`
+	Min      [3]float64 `json:"min"`
+	Max      [3]float64 `json:"max"`
+}
+
+// wmoPrimitiveExtras says which group and material a primitive draws and whether its faces are ceilings (downward
+// normals). A viewer opens a dungeon for a top-down or orbit view by hiding the ceiling primitives.
+type wmoPrimitiveExtras struct {
+	Group    int  `json:"group"`
+	Material int  `json:"material"`
+	Ceiling  bool `json:"ceiling"`
 }
 
 type wmoGLBMaterial struct {
@@ -386,17 +477,18 @@ type wmoGLBBuffer struct {
 	ByteLength int `json:"byteLength"`
 }
 
-// buildWMOGlb writes the merged mesh as one GLB with the WMO textures embedded. A root with no renderable triangle
-// still gets a valid scene with an empty node.
+// buildWMOGlb writes the merged mesh as one GLB with the WMO textures embedded. One node per render group carries
+// the group's index, interior flag and bounds; one primitive per (group, material, ceiling) carries the matching
+// extras. A root with no renderable triangle still gets a valid scene with an empty node.
 func buildWMOGlb(src wmoSource, root *wmoRoot, m *wmoMesh) ([]byte, error) {
 	name := fmt.Sprintf("wmo_%d", root.fdid)
 	doc := wmoGLBDoc{
 		Asset:  wmoGLBAsset{Version: "2.0", Generator: "forever-agent scene3d"},
-		Scenes: []wmoGLBScene{{Nodes: []int{0}}},
-		Nodes:  []wmoGLBNode{{Name: name}},
+		Scenes: []wmoGLBScene{{Extras: &wmoSceneExtras{WMO: root.fdid, Frame: "x north, y up, z east, yards"}}},
 	}
-	ids := m.sortedMaterialIDs()
-	if len(ids) == 0 {
+	if len(m.groups) == 0 {
+		doc.Scenes[0].Nodes = []int{0}
+		doc.Nodes = []wmoGLBNode{{Name: name}}
 		return marshalWMOGlb(doc, nil)
 	}
 	var bin []byte
@@ -458,20 +550,16 @@ func buildWMOGlb(src wmoSource, root *wmoRoot, m *wmoMesh) ([]byte, error) {
 		textures[fdid] = index
 		return index, true
 	}
-
-	var prims []wmoGLBPrimitive
-	for _, id := range ids {
-		indices := m.indexByMaterial[id]
-		view := add(wmoUintsToBytes(indices), wmoIdxTarget)
-		accessor := len(doc.Accessors)
-		doc.Accessors = append(doc.Accessors, wmoGLBAccessor{
-			BufferView: view, ComponentType: wmoComponentUint, Count: len(indices), Type: "SCALAR",
-		})
+	materials := make(map[int]int)
+	material := func(id int) int {
+		if mi, ok := materials[id]; ok {
+			return mi
+		}
 		var wm wmoMaterial
 		if id >= 0 && id < len(root.materials) {
 			wm = root.materials[id]
 		}
-		material := wmoGLBMaterial{
+		mat := wmoGLBMaterial{
 			Name:        fmt.Sprintf("%s_material_%d", name, id),
 			DoubleSided: wm.flags&0x4 != 0,
 			PBRMetallicRoughness: &wmoGLBPBR{
@@ -483,17 +571,17 @@ func buildWMOGlb(src wmoSource, root *wmoRoot, m *wmoMesh) ([]byte, error) {
 		case 0:
 		case 1:
 			cutoff := 0.5
-			material.AlphaMode = "MASK"
-			material.AlphaCutoff = &cutoff
+			mat.AlphaMode = "MASK"
+			mat.AlphaCutoff = &cutoff
 		default:
-			material.AlphaMode = "BLEND"
+			mat.AlphaMode = "BLEND"
 		}
 		if wm.texture != 0 {
 			if t, ok := texture(wm.texture); ok {
-				material.PBRMetallicRoughness.BaseColorTexture = &wmoGLBTextureRef{Index: t}
+				mat.PBRMetallicRoughness.BaseColorTexture = &wmoGLBTextureRef{Index: t}
 			}
 		}
-		if material.PBRMetallicRoughness.BaseColorTexture == nil {
+		if mat.PBRMetallicRoughness.BaseColorTexture == nil {
 			// The material's diffuse colour is the client's own tint for a material without a texture; it keeps a
 			// client install that lacks the texture (a streamed install holds only what it has downloaded) readable.
 			factor := [4]float64{
@@ -505,11 +593,44 @@ func buildWMOGlb(src wmoSource, root *wmoRoot, m *wmoMesh) ([]byte, error) {
 			if factor[3] == 0 {
 				factor[3] = 1
 			}
-			material.PBRMetallicRoughness.BaseColorFactor = &factor
+			mat.PBRMetallicRoughness.BaseColorFactor = &factor
 		}
-		materialIndex := len(doc.Materials)
-		doc.Materials = append(doc.Materials, material)
-		prims = append(prims, wmoGLBPrimitive{Attributes: attrs, Indices: accessor, Material: materialIndex, Mode: 4})
+		materials[id] = len(doc.Materials)
+		doc.Materials = append(doc.Materials, mat)
+		return materials[id]
+	}
+
+	for _, g := range m.groups {
+		keys := m.keysForGroup(g.index)
+		var prims []wmoGLBPrimitive
+		for _, key := range keys {
+			indices := m.indexByKey[key]
+			view := add(wmoUintsToBytes(indices), wmoIdxTarget)
+			accessor := len(doc.Accessors)
+			doc.Accessors = append(doc.Accessors, wmoGLBAccessor{
+				BufferView: view, ComponentType: wmoComponentUint, Count: len(indices), Type: "SCALAR",
+			})
+			prims = append(prims, wmoGLBPrimitive{
+				Attributes: attrs,
+				Indices:    accessor,
+				Material:   material(key.material),
+				Mode:       4,
+				Extras:     &wmoPrimitiveExtras{Group: g.index, Material: key.material, Ceiling: key.ceiling},
+			})
+		}
+		if len(prims) == 0 {
+			continue
+		}
+		meshIndex := len(doc.Meshes)
+		doc.Meshes = append(doc.Meshes, wmoGLBMesh{Primitives: prims})
+		nodeIndex := len(doc.Nodes)
+		mi := meshIndex
+		doc.Nodes = append(doc.Nodes, wmoGLBNode{
+			Name:   fmt.Sprintf("%s_group_%d", name, g.index),
+			Mesh:   &mi,
+			Extras: &wmoGroupExtras{Group: g.index, Interior: g.interior, Flags: g.flags, Min: g.min, Max: g.max},
+		})
+		doc.Scenes[0].Nodes = append(doc.Scenes[0].Nodes, nodeIndex)
 	}
 	if len(doc.Textures) > 0 {
 		doc.Samplers = []wmoGLBSampler{{MagFilter: 9729, MinFilter: 9987, WrapS: 10497, WrapT: 10497}}
@@ -517,12 +638,27 @@ func buildWMOGlb(src wmoSource, root *wmoRoot, m *wmoMesh) ([]byte, error) {
 			doc.Textures[i].Sampler = 0
 		}
 	}
-	meshIndex := 0
-	doc.Meshes = []wmoGLBMesh{{Primitives: prims}}
-	doc.Nodes[0].Mesh = &meshIndex
 	doc.BufferViews = views
 	doc.Buffers = []wmoGLBBuffer{{ByteLength: len(bin)}}
 	return marshalWMOGlb(doc, bin)
+}
+
+// keysForGroup returns the primitives of one source group, material ascending and non-ceiling before ceiling, so the
+// GLB is deterministic.
+func (m *wmoMesh) keysForGroup(group int) []wmoPrimKey {
+	var keys []wmoPrimKey
+	for key, indices := range m.indexByKey {
+		if key.group == group && len(indices) > 0 {
+			keys = append(keys, key)
+		}
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].material != keys[j].material {
+			return keys[i].material < keys[j].material
+		}
+		return !keys[i].ceiling && keys[j].ceiling
+	})
+	return keys
 }
 
 // wmoTexturePNG decodes one BLP and returns a PNG of at most wmoTextureMax pixels on its longer side.
