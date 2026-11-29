@@ -138,6 +138,24 @@ func TestLintAggro(t *testing.T) {
 	wantOnly(t, lintOne(t, rowsOf(move(0, 0, 0), pull(50, 0, 0, 999)), fakeNav{}, w), LintAggro)
 }
 
+// TestLintFromARowDoesNotCountThePacksBeforeIt: a run placed at a row inside the plan did not pull the packs the rows
+// before it pull, so a stand after the start that lies inside one of those packs' aggro is still a finding. The pull at
+// row 0 takes the guard at (10, 0); the run starts at row 1 (the stand), 10 yd from it.
+func TestLintFromARowDoesNotCountThePacksBeforeIt(t *testing.T) {
+	w := worldOf(worldspawn.Spawn{GUID: 1, Entry: 11, Name: "guard", LevelMax: 60, DetectionYd: 20, Faction: 14,
+		Pos: dungeon.Point{X: 10, Y: 0, Z: 0}})
+	rows := rowsOf(pull(10, 0, 0, 11), move(0, 0, 0), pull(50, 0, 0, 999))
+	if fs := lintOne(t, rows, fakeNav{}, w); len(fs) != 0 {
+		t.Fatalf("the whole plan reports %v; the guard stands where its own pull takes it", fs)
+	}
+	fs, err := Lint(rows, fakeNav{}, Options{Map: 1, Level: 60, World: w,
+		Start: &Start{Row: 1, Point: dungeon.Point{X: 0, Y: 0, Z: 0}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOnly(t, fs, LintAggro)
+}
+
 // A point 2 yd from a patrol lane whose patroller no row pulls.
 func TestLintPatrol(t *testing.T) {
 	w := &worldspawn.World{Map: 1,

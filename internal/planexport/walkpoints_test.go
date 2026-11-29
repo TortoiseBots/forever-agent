@@ -352,3 +352,35 @@ func TestCheckWalkPointsMarksTheUnplannedHops(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckWalkPointsFromAGroupWithNoStandChecksTheRest: a pull group whose stand the run does not emit (the leg's to
+// stands inside the look's standoff, so the run stays where it is) has no walk point of its own. A run placed at that
+// group must still be checked from the next point on: the boss here stands over the gap, and its hop fails. Before the
+// fix the label the check waited for never appeared, so every point after the start was skipped and the check passed.
+func TestCheckWalkPointsFromAGroupWithNoStandChecksTheRest(t *testing.T) {
+	p := &dungeon.Plan{
+		Name:     "nostand",
+		Map:      43,
+		Entrance: dungeon.Point{X: 0, Y: 0, Z: 0},
+		Legs: []dungeon.Leg{{
+			Name: "one",
+			To:   dungeon.Point{X: 0, Y: 0, Z: 0},
+			PullGroups: []dungeon.PullGroup{{
+				Entries:   []uint32{1},
+				Positions: []dungeon.Point{{X: 0, Y: 5, Z: 0}},
+			}},
+			Boss: &dungeon.Boss{Entry: 2, Position: dungeon.Point{X: 0, Y: 100, Z: 0}},
+		}},
+	}
+	if got := ForeverWalkPoints(p); len(got) != 2 {
+		t.Fatalf("walk points %v, want the to and the boss (the group's stand is not emitted)", got)
+	}
+	group := 0
+	check, err := CheckWalkPointsAt(p, walkPlanner(t, walkGap()), 0, &group)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(check.Issues) != 1 || check.Issues[0].Part != "boss" {
+		t.Fatalf("issues %v want the boss hop from the gather spot to fail: the check skipped every point after the start", check.Issues)
+	}
+}

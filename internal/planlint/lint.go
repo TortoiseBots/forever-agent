@@ -136,7 +136,13 @@ func Lint(rows planexport.Rows, nav Nav, opt Options) ([]Finding, error) {
 	c := &checker{nav: nav, opt: opt, rows: rows}
 	c.steps = rows.Steps
 	c.gather = gatherPoints(c.steps)
-	c.owner = owners(c.steps, opt.World)
+	start := 0
+	if opt.Start != nil {
+		start = opt.Start.Row
+	}
+	// A run placed inside the plan did not pull the rows before its start: their packs are alive and their aggro still
+	// counts (the stand lint must not exempt them as pulled).
+	c.owner = owners(c.steps, opt.World, start)
 	c.bosses = bossRows(c.steps)
 	c.start = opt.Start
 	var out []Finding
@@ -628,8 +634,9 @@ func (c *checker) patrolSpawn(pt worldspawn.Patrol) (worldspawn.Spawn, bool) {
 }
 
 // owners maps each spawn to the step of the first pull or boss row that takes it: the row lists its entry and stands within its
-// radius (at least 3 yd) plus 3. A group member is owned with its leader (the audit's rule).
-func owners(steps []planexport.StepRow, w *worldspawn.World) map[uint64]int {
+// radius (at least 3 yd) plus 3. A group member is owned with its leader (the audit's rule). Rows before start are not
+// the run's (it is placed at start), so a spawn only their rows take is unowned and its aggro still counts.
+func owners(steps []planexport.StepRow, w *worldspawn.World, start int) map[uint64]int {
 	owner := map[uint64]int{}
 	if w == nil {
 		return owner
@@ -645,7 +652,8 @@ func owners(steps []planexport.StepRow, w *worldspawn.World) map[uint64]int {
 		if _, ok := owner[sp.GUID]; ok {
 			continue
 		}
-		for i, r := range steps {
+		for i := start; i < len(steps); i++ {
+			r := steps[i]
 			if r.Kind != planexport.KindPull && r.Kind != planexport.KindBoss {
 				continue
 			}

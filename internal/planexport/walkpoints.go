@@ -11,7 +11,6 @@ package planexport
 import (
 	"fmt"
 	"math"
-	"strings"
 
 	"github.com/pjerra/forever-agent/internal/dungeon"
 	"github.com/pjerra/forever-agent/internal/navmesh"
@@ -40,6 +39,12 @@ type WalkPoint struct {
 	Part string
 	// Point is where the party stands.
 	Point dungeon.Point
+	// Group is the 1-based pull group the point belongs to (its number in Part), 0 when it belongs to no pull group:
+	// a check started at a pull group takes the points from its own group on.
+	Group int
+	// AfterGroups marks a point the run walks after the leg's pull groups: a step's stand and the boss (its approach
+	// points and its position). A check started at a pull group whose own points the run does not walk starts here.
+	AfterGroups bool
 	// Stand marks the point a pull group is fought from: the plan's last approach point, or, when the plan gives none,
 	// the stand the run computes.
 	Stand bool
@@ -116,25 +121,25 @@ func ForeverWalkPoints(p *dungeon.Plan) []WalkPoint {
 			part := fmt.Sprintf("pull group %d", gi+1)
 			if len(g.Approach) > 0 {
 				for ai, a := range g.Approach {
-					add(WalkPoint{Leg: li, Part: fmt.Sprintf("%s approach %d", part, ai+1), Point: a,
+					add(WalkPoint{Leg: li, Group: gi + 1, Part: fmt.Sprintf("%s approach %d", part, ai+1), Point: a,
 						Stand: ai == len(g.Approach)-1, Hop: WalkPath})
 				}
 				continue
 			}
 			centre := dungeon.PackCentre(*g)
 			if st, ok := dungeon.DefaultLookPoint(cur, centre); ok {
-				add(WalkPoint{Leg: li, Part: part + " stand", Point: st, Stand: true, Computed: true, Pack: centre, Hop: WalkPath})
+				add(WalkPoint{Leg: li, Group: gi + 1, Part: part + " stand", Point: st, Stand: true, Computed: true, Pack: centre, Hop: WalkPath})
 			}
 		}
 		walkStepStands(&out, &cur, li, l.Steps, "steps")
 		if b := l.Boss; b != nil && !b.NeedsWalk {
 			for ai, a := range b.Approach {
-				add(WalkPoint{Leg: li, Part: fmt.Sprintf("boss approach %d", ai+1), Point: a,
+				add(WalkPoint{Leg: li, AfterGroups: true, Part: fmt.Sprintf("boss approach %d", ai+1), Point: a,
 					Stand: ai == len(b.Approach)-1, Hop: WalkPath})
 			}
 			// playRun.boss walks the boss's own position after its approach points (play_fight.go:2980): the run stands
 			// there, so the position must be on the mesh too.
-			add(WalkPoint{Leg: li, Part: "boss", Point: b.Position, Hop: WalkPath})
+			add(WalkPoint{Leg: li, AfterGroups: true, Part: "boss", Point: b.Position, Hop: WalkPath})
 		}
 		walkStepStands(&out, &cur, li, l.AfterBoss, "after_boss")
 	}
@@ -166,7 +171,7 @@ func walkStepStands(out *[]WalkPoint, cur *dungeon.Point, leg int, steps []dunge
 		if stand == nil {
 			continue
 		}
-		*out = append(*out, WalkPoint{Leg: leg, Part: label, Point: *stand})
+		*out = append(*out, WalkPoint{Leg: leg, AfterGroups: true, Part: label, Point: *stand})
 		*cur = *stand
 	}
 }
@@ -264,25 +269,29 @@ func CheckWalkPointsFrom(p *dungeon.Plan, nav WalkRouter, fromLeg int) (WalkChec
 func CheckWalkPointsAt(p *dungeon.Plan, nav WalkRouter, fromLeg int, fromGroup *int) (WalkCheck, error) {
 	var out WalkCheck
 	cur := walkVec(p.Entrance)
-	prefix := ""
 	switch {
 	case fromGroup != nil:
 		spot, _ := p.GatherSpot(fromLeg, *fromGroup, nil)
 		cur = walkVec(spot)
-		prefix = fmt.Sprintf("pull group %d", *fromGroup+1)
 	case fromLeg > 0:
 		start, _ := p.LegStart(fromLeg)
 		cur = walkVec(start)
 	}
-	started := prefix == ""
+	started := fromGroup == nil
 	for _, w := range ForeverWalkPoints(p) {
 		if w.Leg < fromLeg {
 			continue
 		}
 		if !started {
-			if w.Leg == fromLeg && (w.Part == prefix || strings.HasPrefix(w.Part, prefix+" ")) {
+			// A run placed at a pull group walks that group's own points (its approach points, or the computed stand),
+			// then the groups after it, then the leg's steps and boss. A group whose stand the run does not emit (the
+			// leg's to already stands inside the look's standoff) has no point of its own: the next group, or the leg's
+			// steps and boss, is the run's first point after the gather spot. Selecting by Part's label missed that case
+			// and skipped every point after the start.
+			switch {
+			case w.Leg > fromLeg, fromGroup != nil && w.Group >= *fromGroup+1, w.AfterGroups:
 				started = true
-			} else {
+			default:
 				continue
 			}
 		}
