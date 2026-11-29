@@ -231,8 +231,12 @@ function buildTiles(json, url) {
 // everywhere, transparent, so the walkable surface can be read through the art.
 function applyTileVisibility() {
   const overlay = $("walk").checked;
+  // A dungeon whose shell is one WMO needs no navmesh ground: the WMO is the floor, and the stage-1 mesh's beige
+  // height-gradient triangles poke through its walls as slabs. Terrain tiles still cover the outdoor maps tile by
+  // tile; only the fallback is dropped where the generated shell is the whole map.
+  const shell = !!(state.index && (state.index.global || (state.index.tiles.length === 0 && state.index.wmo.length > 0)));
   for (const [key, mesh] of state.navTiles) {
-    mesh.visible = overlay || !state.terrain.has(key);
+    mesh.visible = overlay || (!shell && !state.terrain.has(key));
     if (mesh.material.transparent !== overlay) {
       mesh.material.transparent = overlay;
       mesh.material.depthWrite = !overlay;
