@@ -53,6 +53,7 @@ var commandScopes = map[string]commandScope{
 	"dashboard":       {},
 	"minimap-extract": {},
 	"casc-cat":        {},
+	"scene3d-export":  {},
 	"plan-export":     {},
 	"plan-check":      {},
 	"plan-probe":      {},

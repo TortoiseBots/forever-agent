@@ -102,7 +102,7 @@ A few conventions help while reading:
 
 # Forever packages
 
-Most live under `internal/forever/...`; `internal/foreverspells` is the one beside them.
+Most live under `internal/forever/...`; `internal/foreverspells` and `internal/scene3d` are the two beside them.
 
 | Package | What it is |
 |---|---|
@@ -148,6 +148,7 @@ Most live under `internal/forever/...`; `internal/foreverspells` is the one besi
 | `internal/forever/world` | The Forever world session, its login and packet loop, the act runner, and the `serve` daemon. |
 | `internal/forever/worldconn` | The Forever world socket: banners, key derivation, AES-256-GCM frames, the instance socket. |
 | `internal/foreverspells` | The Forever spell table baked into the binary: spells by id and name, with class, rank, cooldowns and attributes. |
+| `internal/scene3d` | Exports the 3D view's scene files from the client: terrain GLBs, placements, and the GLB writer the model exporters share. |
 
 # Trials packages (`internal/trials/...`)
 
