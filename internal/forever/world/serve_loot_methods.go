@@ -22,8 +22,10 @@ import (
 	"time"
 
 	"github.com/pjerra/forever-agent/internal/events"
+	"github.com/pjerra/forever-agent/internal/forever/items"
 	"github.com/pjerra/forever-agent/internal/forever/loot"
 	"github.com/pjerra/forever-agent/internal/forever/objects"
+	"github.com/pjerra/forever-agent/internal/forever/quest"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
 	"github.com/pjerra/forever-agent/internal/rpc"
 )
@@ -677,6 +679,134 @@ func (s *session) serveOpenObject(parent context.Context, p serveOpenObjectParam
 
 // ---- use_object ----
 
+// useAnswerState is the interaction a use can open that has no event row of its own: the vendor list and the quest
+// giver's list and panels are kept as the session's last answer, so a new pointer after the use is that answer.
+type useAnswerState struct {
+	vendor  *items.VendorInventory
+	list    *quest.QuestList
+	details *quest.Details
+	request *quest.RequestItems
+	offer   *quest.OfferReward
+}
+
+// useAnswersNow snapshots those pointers before a use.
+func (s *session) useAnswersNow() useAnswerState {
+	return useAnswerState{
+		vendor:  s.vendor.inv,
+		list:    s.actQuest,
+		details: s.quest.details,
+		request: s.quest.request,
+		offer:   s.quest.offer,
+	}
+}
+
+// useAnswered reports whether something after since answers a use of object: an event the object answered (a menu, a
+// quest list, a vendor or trainer list, a spell it cast or the player cast at it), or a vendor list or quest panel
+// this use opened. A spell counts only when the object is its source, or the player is its source and the object its
+// target, so an unrelated buff landing in the window does not. A state change stays the caller's own check.
+func (s *session) useAnswered(since uint64, object wire.GUID, before useAnswerState) bool {
+	return s.useAnswerEvent(since, object) != nil || s.useAnswerPanel(before, object) != ""
+}
+
+// useAnswerKind reports whether an event kind answers a use of a game object. The spells are matched by their GUIDs,
+// the rest by their source.
+func useAnswerKind(kind string) bool {
+	switch kind {
+	case events.KindLootOpen, events.KindLootError, events.KindGossip,
+		events.KindQuestList, events.KindVendorList, events.KindTrainerList,
+		events.KindSpellStart, events.KindSpellGo:
+		return true
+	}
+	return false
+}
+
+// useAnswerEvent is the first event after since that answers a use of object, or nil.
+func (s *session) useAnswerEvent(since uint64, object wire.GUID) *Event {
+	log := s.EventLog()
+	obj, self := eventGUID(object), eventGUID(s.selfGUID())
+	for {
+		rows, next, _, more := log.Since(since, EventPageMax)
+		for i := range rows {
+			e := &rows[i]
+			if !useAnswerKind(e.Kind) {
+				continue
+			}
+			var answers bool
+			switch e.Kind {
+			case events.KindSpellStart, events.KindSpellGo:
+				answers = e.SourceGUID == obj || (e.SourceGUID == self && e.TargetGUID == obj)
+			default:
+				answers = e.SourceGUID == obj
+			}
+			if answers {
+				r := *e
+				return &r
+			}
+		}
+		if !more {
+			return nil
+		}
+		since = next
+	}
+}
+
+// useAnswerPanel names the kind of a vendor list or quest panel this use opened, or "" when none did. The panel must
+// name the object itself as its giver or vendor.
+func (s *session) useAnswerPanel(before useAnswerState, object wire.GUID) string {
+	now := s.useAnswersNow()
+	switch {
+	case now.vendor != before.vendor && now.vendor != nil && now.vendor.Vendor == object:
+		return events.KindVendorList
+	case now.details != before.details && now.details != nil && now.details.Giver == object:
+		return events.KindQuestDetails
+	case now.request != before.request && now.request != nil && now.request.Giver == object:
+		return events.KindQuestRequestItems
+	case now.offer != before.offer && now.offer != nil && now.offer.Giver == object:
+		return events.KindQuestOfferReward
+	case now.list != before.list && now.list != nil && now.list.Giver == object:
+		return events.KindQuestList
+	}
+	return ""
+}
+
+// useAnswerPanelEvent writes the event for the panel useAnswerPanel names.
+func (s *session) useAnswerPanelEvent(before useAnswerState, object wire.GUID) *Event {
+	now := s.useAnswersNow()
+	switch s.useAnswerPanel(before, object) {
+	case events.KindVendorList:
+		return s.methodEvent(events.KindVendorList, object, map[string]any{
+			"count": len(now.vendor.Items), "empty": now.vendor.Reason == items.VendorInventoryReasonEmpty,
+		}, "")
+	case events.KindQuestDetails:
+		d := now.details
+		return s.methodEvent(events.KindQuestDetails, object, map[string]any{
+			"quest_id": d.QuestID, "title": d.Title, "objectives": questObjectives(d.Objectives),
+		}, "")
+	case events.KindQuestRequestItems:
+		r := now.request
+		return s.methodEvent(events.KindQuestRequestItems, object, map[string]any{
+			"quest_id": r.QuestID, "completable": r.StatusFlags == requestItemsReady,
+		}, "")
+	case events.KindQuestOfferReward:
+		o := now.offer
+		choices := []int32{}
+		for _, c := range offeredChoices(o) {
+			choices = append(choices, c.Item.ItemID)
+		}
+		return s.methodEvent(events.KindQuestOfferReward, object, map[string]any{
+			"quest_id": o.QuestID, "choices": choices, "money": o.Rewards.Money,
+		}, "")
+	case events.KindQuestList:
+		l := now.list
+		quests := make([]map[string]any, 0, len(l.Quests))
+		for _, q := range l.Quests {
+			quests = append(quests, map[string]any{"quest_id": q.QuestID, "title": q.Title})
+		}
+		return s.methodEvent(events.KindQuestList, object, map[string]any{"quests": quests}, "")
+	}
+	return nil
+}
+
 func (s *session) serveUseObject(parent context.Context, p serveUseObjectParams) (ServeUseObjectResult, error) {
 	obj, err := s.serveGameObjectTarget(p.GUID)
 	if err != nil {
@@ -701,6 +831,7 @@ func (s *session) serveUseObject(parent context.Context, p serveUseObjectParams)
 	s.restoreRolls(snap)
 	s.report.Loot = LootReport{}
 	before, seen := s.gameObjectNow(obj.GUID), obj.Info.HasGameObject
+	beforeAnswers := s.useAnswersNow()
 	link := s.transport()
 	if err := link.Send(wire.CMSGGameObjUse, loot.BuildGameObjUse(obj.GUID)); err != nil {
 		return res, fmt.Errorf("world: CMSG_GAME_OBJ_USE: %w", err)
@@ -713,7 +844,7 @@ func (s *session) serveUseObject(parent context.Context, p serveUseObjectParams)
 	answered := func() bool {
 		return s.loot.window != nil || s.loot.refusal != nil ||
 			stateChangedFrom(before, seen, s.gameObjectNow(obj.GUID)) ||
-			s.firstEventSince(res.Since, events.KindGossip, events.KindQuestList, events.KindGameObject) != nil
+			s.useAnswered(res.Since, obj.GUID, beforeAnswers)
 	}
 	// The wait is the call's own budget, on the caller's context: running out of it is the answer "none", not an error.
 	if _, err := s.lootWait(parent, "the object's answer", time.Until(deadline), answered); err != nil {
@@ -733,7 +864,9 @@ func (s *session) serveUseObject(parent context.Context, p serveUseObjectParams)
 		res.Outcome = events.KindLootError
 		res.Event = s.lootFailed(obj.GUID, map[string]any{"reason": s.loot.refusal.Failure}, "loot refused: "+loot.ErrorName(s.loot.refusal.Failure))
 	default:
-		if ev := s.firstEventSince(res.Since, events.KindGossip, events.KindQuestList, events.KindGameObject); ev != nil {
+		if ev := s.useAnswerEvent(res.Since, obj.GUID); ev != nil {
+			res.Outcome, res.OK, res.Event = ev.Kind, true, ev
+		} else if ev := s.useAnswerPanelEvent(beforeAnswers, obj.GUID); ev != nil {
 			res.Outcome, res.OK, res.Event = ev.Kind, true, ev
 		} else if stateChangedFrom(before, seen, s.gameObjectNow(obj.GUID)) {
 			res.Outcome, res.OK = "state_changed", true

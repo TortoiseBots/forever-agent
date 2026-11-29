@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"github.com/pjerra/forever-agent/internal/events"
+	"github.com/pjerra/forever-agent/internal/forever/combat"
 	"github.com/pjerra/forever-agent/internal/forever/loot"
+	"github.com/pjerra/forever-agent/internal/forever/npc"
 	"github.com/pjerra/forever-agent/internal/forever/objects"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
 	"github.com/pjerra/forever-agent/internal/forever/worldconn"
@@ -40,6 +42,8 @@ type lootOwnerDef struct {
 	door   bool // a use changes the object's state and opens no window
 	refuse bool // the open is answered with a refusal
 	rolls  []fakeItemDef
+	// use, when set, is the whole answer to a game object use (a gossip menu, a quest panel, a spell).
+	use func()
 }
 
 // lootFakeVote is one CMSG_LOOT_ROLL the fake saw.
@@ -114,6 +118,38 @@ func (l *lootWorld) deliver(core uint32, payload []byte) {
 	}
 }
 
+// deliverNPC feeds one gossip or quest-list packet through the session's NPC handler.
+func (l *lootWorld) deliverNPC(core uint32, payload []byte) {
+	l.t.Helper()
+	if err := l.s.handleNPC(worldconn.Packet{Core: core, Name: wire.ServerName(core), Payload: payload}); err != nil {
+		l.t.Fatalf("%s: %v", wire.ServerName(core), err)
+	}
+}
+
+// deliverQuest feeds one quest-giver packet through the session's quest handler.
+func (l *lootWorld) deliverQuest(core uint32, payload []byte) {
+	l.t.Helper()
+	if err := l.s.handleQuest(worldconn.Packet{Core: core, Name: wire.ServerName(core), Payload: payload}); err != nil {
+		l.t.Fatalf("%s: %v", wire.ServerName(core), err)
+	}
+}
+
+// deliverVendor feeds one vendor packet through the session's vendor handler.
+func (l *lootWorld) deliverVendor(core uint32, payload []byte) {
+	l.t.Helper()
+	if err := l.s.handleVendor(worldconn.Packet{Core: core, Name: wire.ServerName(core), Payload: payload}); err != nil {
+		l.t.Fatalf("%s: %v", wire.ServerName(core), err)
+	}
+}
+
+// deliverTrainer feeds one trainer packet through the session's trainer handler.
+func (l *lootWorld) deliverTrainer(core uint32, payload []byte) {
+	l.t.Helper()
+	if err := l.s.handleTrainer(worldconn.Packet{Core: core, Name: wire.ServerName(core), Payload: payload}); err != nil {
+		l.t.Fatalf("%s: %v", wire.ServerName(core), err)
+	}
+}
+
 func (l *lootWorld) answer(_ *itemWorld, core uint32, payload []byte) {
 	switch core {
 	case wire.CMSGLootUnit, wire.CMSGGameObjUse:
@@ -123,6 +159,8 @@ func (l *lootWorld) answer(_ *itemWorld, core uint32, payload []byte) {
 			return
 		}
 		switch {
+		case o.use != nil:
+			o.use()
 		case o.door:
 			u, err := objects.ParseUpdateObjectForBuild(fakeGameObjectState(g, 0, 0), 70707)
 			if err != nil {
@@ -545,6 +583,63 @@ func TestServeUseObjectOutcomes(t *testing.T) {
 	}
 	if len(l.releases) != 1 || l.releases[0] != lootChest {
 		t.Fatalf("the held chest window was not released first: %v", l.releases)
+	}
+}
+
+// TestServeUseObjectAnswersWiderSet: a use answers a gossip menu, a vendor or trainer list, a quest panel, or a spell
+// the object casts (or the player casts at it), not only loot and state changes (G1-3).
+func TestServeUseObjectAnswersWiderSet(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name   string
+		answer func(l *lootWorld, obj wire.GUID)
+		want   string
+	}{
+		{"gossip", func(l *lootWorld, obj wire.GUID) {
+			l.deliverNPC(wire.SMSGGossipMessage, buildGossipMessage(obj, 42, 1, npc.GossipOptionVendor, "hi"))
+		}, events.KindGossip},
+		{"vendor list", func(l *lootWorld, obj wire.GUID) {
+			l.deliverVendor(wire.SMSGVendorInventory, vendorListPayload(obj, nil))
+		}, events.KindVendorList},
+		{"trainer list", func(l *lootWorld, obj wire.GUID) {
+			l.deliverTrainer(wire.SMSGTrainerList, trainerListPayload(obj, 1, nil))
+		}, events.KindTrainerList},
+		{"quest list", func(l *lootWorld, obj wire.GUID) {
+			l.deliverNPC(wire.SMSGQuestGiverQuestList, questListFor(obj, "Greetings."))
+		}, events.KindQuestList},
+		{"quest details", func(l *lootWorld, obj wire.GUID) {
+			l.deliverQuest(wire.SMSGQuestGiverQuestDetails, questDetailsFrom(obj, 1001, 0, 0, "Quest"))
+		}, events.KindQuestDetails},
+		{"object casts", func(l *lootWorld, obj wire.GUID) {
+			l.server(wire.SMSGSpellStart, buildSpellStart(obj, obj, combat.CastGUID(0, 772, 1), 772, 0, combat.SpellTarget{Unit: itemSelf}))
+		}, events.KindSpellStart},
+		{"player casts at the object", func(l *lootWorld, obj wire.GUID) {
+			l.server(wire.SMSGSpellGo, buildSpellGo(itemSelf, itemSelf, combat.CastGUID(0, 772, 2), 772, 0, combat.SpellTarget{Unit: obj}))
+		}, events.KindSpellGo},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLootWorld(t)
+			l.place(fakeGameObjectCreate(fakePacked(lootDoor), 0, 1, 0, 0, 17153, 0, 0))
+			l.owners[lootDoor] = &lootOwnerDef{use: func() { tc.answer(l, lootDoor) }}
+			res, err := l.s.serveUseObject(ctx, serveUseObjectParams{GUID: GUID(lootDoor)})
+			if err != nil || !res.OK || res.Outcome != tc.want || res.Event == nil || res.Event.Kind != tc.want {
+				t.Fatalf("%s: %+v %v", tc.name, res, err)
+			}
+		})
+	}
+}
+
+// TestServeUseObjectIgnoresAnUnrelatedSpell: a buff on the player in the window is not the object's answer.
+func TestServeUseObjectIgnoresAnUnrelatedSpell(t *testing.T) {
+	l := newLootWorld(t)
+	l.place(fakeGameObjectCreate(fakePacked(lootDoor), 0, 1, 0, 0, 17153, 0, 0))
+	l.owners[lootDoor] = &lootOwnerDef{use: func() {
+		l.server(wire.SMSGSpellStart, buildSpellStart(itemSelf, itemSelf, combat.CastGUID(0, 772, 3), 772, 0, combat.SpellTarget{Unit: itemSelf}))
+	}}
+	res, err := l.s.serveUseObject(context.Background(), serveUseObjectParams{GUID: GUID(lootDoor), WaitMS: 30})
+	if err != nil || res.OK || res.Outcome != "none" || res.Event != nil {
+		t.Fatalf("an unrelated spell answered %+v %v", res, err)
 	}
 }
 
