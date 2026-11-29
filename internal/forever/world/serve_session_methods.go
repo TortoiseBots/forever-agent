@@ -439,9 +439,13 @@ type serveEventsParams struct {
 }
 
 type serveEventLogParams struct {
-	Since  uint64 `json:"since"`
-	Limit  int    `json:"limit,omitempty"`
-	WaitMS int    `json:"wait_ms,omitempty"`
+	Since uint64 `json:"since"`
+	// Kinds keeps only these event kinds (empty or absent keeps every kind); a kind the log never writes matches
+	// nothing rather than being refused, as the old daemon's tail did.
+	Kinds     []string `json:"kinds,omitempty"`
+	PartyOnly bool     `json:"party_only,omitempty"`
+	Limit     int      `json:"limit,omitempty"`
+	WaitMS    int      `json:"wait_ms,omitempty"`
 }
 
 // ServeEventPage is event_log's result: the events above since, oldest first, at most the limit; next is the seq to
@@ -1865,8 +1869,9 @@ func (st *serveState) serveEvents(ctx context.Context, p serveEventsParams) (Ser
 	}
 }
 
-// serveEventLogBounds validates event_log's arguments: a negative limit and a wait_ms outside 0..2,000 are refused
-// and a limit of 0 or above EventPageMax is the page maximum.
+// serveEventLogBounds validates event_log's arguments: a negative limit and a wait_ms outside 0..25,000 are refused
+// and a limit of 0 or above EventPageMax is the page maximum. The wait runs off the session goroutine on the ring's
+// own signal (the same 25 s chat_log and the old daemon's tail allowed), so a long poll holds no queue.
 func serveEventLogBounds(p serveEventLogParams) (limit int, wait time.Duration, err error) {
 	if p.Limit < 0 {
 		return 0, 0, errors.New("event_log: limit must not be negative")
@@ -1876,8 +1881,8 @@ func serveEventLogBounds(p serveEventLogParams) (limit int, wait time.Duration, 
 		limit = EventPageMax
 	}
 	wait = time.Duration(p.WaitMS) * time.Millisecond
-	if wait < 0 || wait > 2*time.Second {
-		return 0, 0, errors.New("event_log: wait_ms must be 0 to 2000")
+	if wait < 0 || wait > 25*time.Second {
+		return 0, 0, errors.New("event_log: wait_ms must be 0 to 25000")
 	}
 	return limit, wait, nil
 }
@@ -1891,12 +1896,12 @@ type eventLogSnapshot struct {
 	changed <-chan struct{}
 }
 
-func (st *serveState) eventLogSnapshot(since uint64, limit int) (eventLogSnapshot, error) {
+func (st *serveState) eventLogSnapshot(since uint64, limit int, filter EventFilter) (eventLogSnapshot, error) {
 	s := st.session.Load()
 	if s == nil {
 		return eventLogSnapshot{}, ErrLinkLost
 	}
-	r := s.EventLog().Read(since, limit)
+	r := s.EventLog().ReadFilter(since, limit, filter)
 	events := r.Rows
 	if events == nil {
 		events = []Event{}
@@ -1915,7 +1920,8 @@ func (st *serveState) serveEventLog(ctx context.Context, p serveEventLogParams) 
 	if err != nil {
 		return ServeEventPage{}, err
 	}
-	snap, err := st.eventLogSnapshot(p.Since, limit)
+	filter := EventFilter{Kinds: p.Kinds, PartyOnly: p.PartyOnly}
+	snap, err := st.eventLogSnapshot(p.Since, limit, filter)
 	if err != nil {
 		return ServeEventPage{}, err
 	}
@@ -1928,7 +1934,7 @@ func (st *serveState) serveEventLog(ctx context.Context, p serveEventLogParams) 
 		select {
 		case <-snap.changed:
 		case <-timer.C:
-			snap, err = st.eventLogSnapshot(p.Since, limit)
+			snap, err = st.eventLogSnapshot(p.Since, limit, filter)
 			if err != nil {
 				return ServeEventPage{}, err
 			}
@@ -1938,7 +1944,7 @@ func (st *serveState) serveEventLog(ctx context.Context, p serveEventLogParams) 
 		case <-st.done:
 			return ServeEventPage{}, ErrLinkLost
 		}
-		snap, err = st.eventLogSnapshot(p.Since, limit)
+		snap, err = st.eventLogSnapshot(p.Since, limit, filter)
 		if err != nil {
 			return ServeEventPage{}, err
 		}

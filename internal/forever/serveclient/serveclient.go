@@ -1268,7 +1268,7 @@ func (c *Client) Events(ctx context.Context, since, limit, waitMS int) (EventsPa
 	return page, err
 }
 
-// EventLog drains one event_log page: wait_ms up to 2000, limit up to 1000.
+// EventLog drains one event_log page: wait_ms up to 25000, limit up to 1000.
 func (c *Client) EventLog(ctx context.Context, since uint64, limit, waitMS int) (EventLogPage, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 1000
@@ -1276,8 +1276,8 @@ func (c *Client) EventLog(ctx context.Context, since uint64, limit, waitMS int) 
 	if waitMS < 0 {
 		waitMS = 0
 	}
-	if waitMS > 2000 {
-		waitMS = 2000
+	if waitMS > 25000 {
+		waitMS = 25000
 	}
 	var page EventLogPage
 	err := c.call(ctx, "event_log", map[string]any{"since": since, "limit": limit, "wait_ms": waitMS},

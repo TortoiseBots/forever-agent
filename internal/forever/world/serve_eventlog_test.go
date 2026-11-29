@@ -106,7 +106,7 @@ func TestServeEventLogPagingAndWaits(t *testing.T) {
 	waitServeState(t, a, "online", steps)
 
 	a.mustFail(t, "event_log", map[string]any{"since": 0, "limit": -1}, -32003, "limit")
-	a.mustFail(t, "event_log", map[string]any{"since": 0, "wait_ms": 2001}, -32003, "wait_ms")
+	a.mustFail(t, "event_log", map[string]any{"since": 0, "wait_ms": 25001}, -32003, "25000")
 
 	page := eventPage(t, a, 0, 0)
 	if len(page.Events) == 0 || page.Next == 0 {
@@ -273,6 +273,63 @@ func TestServeActBadStepSendsNothing(t *testing.T) {
 	// The bounds are refused too.
 	a.mustFail(t, "act", map[string]any{"steps": []string{"wait"}, "timeout_ms": 700000}, -32003, "timeout_ms")
 	a.mustFail(t, "act", map[string]any{"steps": []string{}}, -32003, "step")
+	a.stop(t)
+	f.wait(t)
+}
+
+// TestServeEventLogFilters: kinds and party_only narrow the page on the daemon, next still passes the rows the
+// filter skipped, and a wait past the old 2 s bound is accepted up to 25 s.
+func TestServeEventLogFilters(t *testing.T) {
+	f := newFakeServer(t)
+	f.serveMode = true
+	defer f.close()
+	steps := &stepLog{}
+	a := startServeDaemon(t, f, steps)
+	waitServeState(t, a, "online", steps)
+
+	start := eventPage(t, a, 0, 0).Next
+	a.mustCall(t, "chat", map[string]any{"type": "say", "text": "filter me"})
+	chatEvent, _ := waitEvent(t, a, start, func(e Event) bool {
+		return e.Kind == "chat" && e.Text == "filter me"
+	})
+	var gm ServeCommand
+	json.Unmarshal(a.mustCall(t, "gm", map[string]any{"text": "test"}), &gm)
+	systemEvent, _ := waitEvent(t, a, start, func(e Event) bool {
+		return e.Kind == "system" && strings.Contains(e.Text, "SERVE-GM-ANSWER")
+	})
+	if systemEvent.Seq <= chatEvent.Seq {
+		t.Fatalf("the system row %d is not after the chat row %d", systemEvent.Seq, chatEvent.Seq)
+	}
+
+	// Only chat rows, and next passes the system row the filter skipped: a tail that keeps the cursor sees the
+	// rows after it and never reads the chat row twice.
+	var page testEventPage
+	json.Unmarshal(a.mustCall(t, "event_log", map[string]any{"since": start, "kinds": []string{"chat"}}), &page)
+	if len(page.Events) != 1 || page.Events[0].Seq != chatEvent.Seq {
+		t.Fatalf("kinds=chat: %+v", page.Events)
+	}
+	if page.Next < systemEvent.Seq {
+		t.Fatalf("next = %d, want at least the last scanned row %d", page.Next, systemEvent.Seq)
+	}
+
+	// party_only keeps the rows the log flagged (the player's own say is one).
+	json.Unmarshal(a.mustCall(t, "event_log", map[string]any{"since": start, "party_only": true}), &page)
+	if len(page.Events) == 0 {
+		t.Fatalf("party_only returned nothing after the say")
+	}
+	for _, e := range page.Events {
+		if !e.Party {
+			t.Fatalf("party_only row is not party: %+v", e)
+		}
+	}
+
+	// An unknown kind is no error: it matches nothing, and the cursor still advances to the ring's end.
+	json.Unmarshal(a.mustCall(t, "event_log", map[string]any{"since": start, "kinds": []string{"no_such_kind"}}), &page)
+	if len(page.Events) != 0 || page.Next < systemEvent.Seq {
+		t.Fatalf("an unknown kind: %+v next=%d", page.Events, page.Next)
+	}
+
+	a.mustFail(t, "event_log", map[string]any{"since": 0, "wait_ms": 25001}, -32003, "25000")
 	a.stop(t)
 	f.wait(t)
 }
