@@ -247,6 +247,17 @@ func (io *playerGearIO) ctxOf(ctx context.Context) (context.Context, context.Can
 	return context.WithTimeout(ctx, io.timeoutVal())
 }
 
+// expectOwnItemMove tells the serve that the command about to go out changes this character's own items on the
+// server (the `.tb` move or the GM `.additem`): its ActivePlayerData update is that command's own, so the client must
+// not mark its inventory stale for it (Client.ExpectItemChange). Best effort: an older serve has no such method, and
+// every read the bench acts on is the server's own.
+func (io *playerGearIO) expectOwnItemMove(ctx context.Context) {
+	if io.Client == nil {
+		return
+	}
+	_ = io.Client.ExpectItemChange(ctx)
+}
+
 func (io *playerGearIO) log(row map[string]any) {
 	if io.Ledger != nil {
 		io.Ledger.Add(row)
@@ -470,6 +481,7 @@ func (io *playerGearIO) unequip(ctx context.Context, p playerGearPiece) (bool, s
 		return false, "", fmt.Errorf("item %d has no recorded instance", p.Entry)
 	}
 	tctx, cancel := io.ctxOf(ctx)
+	io.expectOwnItemMove(tctx)
 	res, _, err := io.TB.UnequipItemInstance(tctx, io.Player, p.GUID)
 	cancel()
 	io.log(map[string]any{"kind": "unequip", "player": io.Player, "item_id": p.Entry,
@@ -502,6 +514,7 @@ func (io *playerGearIO) give(ctx context.Context, guard *Guard, self string, ent
 		return "", fmt.Errorf("no GM guard or player guid to give item %d", entry)
 	}
 	gctx, cancel := io.ctxOf(ctx)
+	io.expectOwnItemMove(gctx)
 	err := guard.Send(gctx, "additem", TargetSelf, self, fmt.Sprint(entry), "1")
 	cancel()
 	io.log(map[string]any{"kind": "additem", "player": io.Player, "item_id": entry, "count": 1, "error": errText(err)})
@@ -564,6 +577,7 @@ func (io *playerGearIO) removeUnits(ctx context.Context, entry int64, units int,
 		return 0, fmt.Errorf("the bags hold %d unit(s) of item %d but not the instance %s the give created; left in place", have, entry, canonGUID(guid))
 	}
 	tctx, cancel := io.ctxOf(ctx)
+	io.expectOwnItemMove(tctx)
 	res, _, rerr := io.TB.RemoveItemByID(tctx, io.Player, uint32(entry), uint32(units))
 	cancel()
 	io.log(map[string]any{"kind": "removeitem", "player": io.Player, "item_id": entry,

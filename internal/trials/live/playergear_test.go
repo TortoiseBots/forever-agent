@@ -53,8 +53,18 @@ type playerGearWorld struct {
 	noGearShow      bool
 	refuseUnequip   bool
 	target          string
-	t               *testing.T
+	// stale is the client's inventory stale flag (the `inv` answer's stale_reason), and expects is how many
+	// expect_item_change announcements the serve holds. A server-side item command on the player produces an
+	// ActivePlayerData update the client cannot decode: announced as the bench's own move it never marks the
+	// inventory stale (the serve's Tracker.ExpectOwnItemMove), unannounced it does, exactly as the AFTER-7 sweep saw.
+	stale   string
+	expects int
+	t       *testing.T
 }
+
+// staleUnexplainedUpdate is the tracker's own reason for an ActivePlayerData update with no move of its own; the
+// serve run's 2026-11-29 sweep answered it on nine of ten trials' first gear read.
+const staleUnexplainedUpdate = "a server update the client could not read (it came behind a PlayerData update) arrived with no move of its own to explain it"
 
 func newPlayerGearWorld(t *testing.T) *playerGearWorld {
 	t.Helper()
@@ -212,8 +222,39 @@ func (gw *playerGearWorld) gmAddsAll() []string {
 	return out
 }
 
+// ownMoveUpdateLocked is the client's after-effect of one server-side item command on the player. The serve excuses
+// it only when the bench announced the command first (expect_item_change); an unannounced update leaves the real
+// client stale.
+func (gw *playerGearWorld) ownMoveUpdateLocked() {
+	if gw.expects > 0 {
+		gw.expects--
+		return
+	}
+	if gw.stale == "" {
+		gw.stale = staleUnexplainedUpdate
+	}
+}
+
+// staleFlag is the client's inventory stale reason (empty when fresh).
+func (gw *playerGearWorld) staleFlag() string {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	return gw.stale
+}
+
+// setStale marks the client's inventory stale for a reason of the test's own (an update nobody announced).
+func (gw *playerGearWorld) setStale(reason string) {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	gw.stale = reason
+}
+
 func (gw *playerGearWorld) hook(method string, params map[string]any) {
 	switch method {
+	case "expect_item_change":
+		gw.mu.Lock()
+		gw.expects++
+		gw.mu.Unlock()
 	case "target":
 		gw.mu.Lock()
 		gw.target, _ = params["guid"].(string)
@@ -241,6 +282,7 @@ func (gw *playerGearWorld) hook(method string, params map[string]any) {
 				} else {
 					gw.bags = append(gw.bags, gearPiece{entry: int32(entry), guid: guid, count: count})
 				}
+				gw.ownMoveUpdateLocked()
 			}
 		}
 	case "inv":
@@ -264,7 +306,7 @@ func (gw *playerGearWorld) hook(method string, params map[string]any) {
 				"count": it.count, "placed": true, "unconfirmed": false,
 			})
 		}
-		ans := map[string]any{"known": true, "stale": false, "stale_reason": "", "items": items}
+		ans := map[string]any{"known": true, "stale": gw.stale != "", "stale_reason": gw.stale, "items": items}
 		gw.f.mu.Lock()
 		gw.f.script["inv"] = append(gw.f.script["inv"], ans)
 		gw.f.mu.Unlock()
@@ -389,6 +431,7 @@ func (gw *playerGearWorld) tbAnswer(line string) []string {
 			if itemCounter(it.guid) == want {
 				delete(gw.server, slot)
 				gw.bags = append(gw.bags, it)
+				gw.ownMoveUpdateLocked()
 				return []string{fmt.Sprintf("unequip bot=%s guid=%s item=%d result=unequipped bag=255 slot=%d", f[2], want, it.entry, 30+len(gw.bags))}
 			}
 		}
@@ -435,6 +478,9 @@ func (gw *playerGearWorld) tbAnswer(line string) []string {
 			}
 		}
 		gw.bags = keep
+		if removed > 0 {
+			gw.ownMoveUpdateLocked()
+		}
 		return []string{fmt.Sprintf("removeitem bot=%s item=%d removed=%d left=%d", f[2], entry, removed, left-removed)}
 	case "equip":
 		// The old path's `.tb equip <character> <item id> [replace]`: the
@@ -464,6 +510,7 @@ func (gw *playerGearWorld) tbAnswer(line string) []string {
 				delete(gw.server, 16)
 			}
 		}
+		gw.ownMoveUpdateLocked()
 		return []string{"equip-begin #T", fmt.Sprintf("equip bot=%s item=%d result=equipped slot=%d why= #T", f[2], entry, slot), "equip-end bot=" + f[2] + " count=1 records=1 #T"}
 	case "role":
 		return []string{"role-begin #T",
@@ -582,6 +629,69 @@ func TestPlayerGearGivesAtAZeroBaselineAndTeardownTakesTheCopiesBack(t *testing.
 		if got := gw.bagUnits(int32(item.Entry)); got != 0 {
 			t.Fatalf("the given copy of item %d must be gone, bags hold %d", item.Entry, got)
 		}
+	}
+}
+
+// TestPlayerGearOwnMovesDoNotStaleTheClientInventory replays the AFTER-7 sequence: the bench's own server-side item
+// commands (the GM give, the instance unequip and the removal of the restore) reach this client as an
+// ActivePlayerData update it cannot decode. Announced as the bench's own move, that update never marks the client's
+// inventory stale, so the trial's own gear checks and the next trial's first gear read pass on one session.
+func TestPlayerGearOwnMovesDoNotStaleTheClientInventory(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	gw.wearOwnGear()
+	trial := kitTrial("warrior", "dps", 40, "player_gear")
+	if row := s.ensurePlayerGear(context.Background(), rep, trial); !rowOK(row) {
+		t.Fatalf("the kit must provision: %v", row)
+	}
+	if stale := gw.staleFlag(); stale != "" {
+		t.Fatalf("the bench's own give left the client inventory stale: %s", stale)
+	}
+	if problems := gw.teardown(t, rep); len(problems) > 0 {
+		t.Fatalf("the teardown must restore the player's gear: %v", problems)
+	}
+	if stale := gw.staleFlag(); stale != "" {
+		t.Fatalf("the bench's own restore left the client inventory stale: %s", stale)
+	}
+	if row := s.ensurePlayerGear(context.Background(), rep, trial); !rowOK(row) {
+		t.Fatalf("the next trial's gear read must pass on the same session: %v", row)
+	}
+}
+
+// TestPlayerGearInstanceUnequipKeepsTheInventoryFresh replays the sweep's own restore line (`.tb unequip
+// <character> guid <instance>`): the module moves the worn piece on the server, the client receives an
+// ActivePlayerData update it cannot read, and the bench's announcement keeps its inventory fresh, so the next
+// confirmed read passes.
+func TestPlayerGearInstanceUnequipKeepsTheInventoryFresh(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	const twoHand = 11702
+	guid := gw.wear(15, twoHand)
+	io := s.playerGearIOOf(rep, "Atank")
+	moved, why, err := io.unequip(context.Background(), playerGearPiece{Slot: 15, Entry: twoHand, GUID: guid})
+	if err != nil || !moved {
+		t.Fatalf("the module must take the worn instance off: moved=%v why=%q err=%v", moved, why, err)
+	}
+	if stale := gw.staleFlag(); stale != "" {
+		t.Fatalf("the bench's own .tb unequip left the client inventory stale: %s", stale)
+	}
+	if _, _, why := readConfirmedEquipment(context.Background(), rep.Client); why != "" {
+		t.Fatalf("the next confirmed read must pass: %s", why)
+	}
+}
+
+// TestPlayerGearUnannouncedStaleUpdateStaysUnverified pins the other half: a stale flag no bench move explains is
+// still the trial's UNVERIFIED, never excused by the bench having moved items earlier in the session.
+func TestPlayerGearUnannouncedStaleUpdateStaysUnverified(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	gw.setStale(staleUnexplainedUpdate)
+	row := s.ensurePlayerGear(context.Background(), rep, kitTrial("warrior", "dps", 40, "player_gear"))
+	if rowOK(row) {
+		t.Fatalf("an unexplained stale update must not pass: %v", row)
+	}
+	if !strings.Contains(strOf(row["evidence"]), "inventory is stale") {
+		t.Fatalf("the row must name the stale inventory: %v", row)
 	}
 }
 

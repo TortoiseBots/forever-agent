@@ -71,6 +71,7 @@ Call shape, error codes and the `rpc` command are on [RPC basics](rpc-basics.md)
 | `inv` | `{}` | The character's inventory and money | [Items](../player-actions/items-and-inventory.md) |
 | `inventory` | `bags`, `names` | Inventory rows, optionally bag contents and names | [Items](../player-actions/items-and-inventory.md) |
 | `equipment` | `names` | Worn slots, the slots an unconfirmed move touched, and `equip_moves_confirmed` (whether an own equipment move can be confirmed) | [Items](../player-actions/items-and-inventory.md) |
+| `expect_item_change` | `{}` | Announce a server-side item command about to be sent on this character (a trial bench's `.tb` move or GM `.additem`): the update it produces is that move's own and does not mark the inventory stale | [Trials](../testing/trials.md) |
 | `spells` | `spell_id`, `name`, `highest`, `passive` | The spellbook with cooldowns | [Spells](../player-actions/spells-and-combat.md) |
 | `cast_state` | `{}` | Current cast, GCD, last cast, combo points | [Spells](../player-actions/spells-and-combat.md) |
 | `party` | `{}` | Party or raid roster, loot settings, marks | [Groups](../player-actions/groups-raids-and-guild.md) |

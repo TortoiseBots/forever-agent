@@ -300,6 +300,35 @@ func TestTrackerUndecodedUpdatesAreNeverSilent(t *testing.T) {
 	}
 }
 
+// TestTrackerAnnouncedServerItemMoveExplainsTheUndecodedUpdate pins the AFTER-7 failure at the tracker: a server-side
+// item command the agent announced before sending (ExpectOwnItemMove: the test kit's `.tb unequip guid`, a GM
+// `.additem`) produces the ActivePlayerData update the client cannot decode, and that update is the command's own. An
+// update with nothing announced, or one past the announcement's window, still marks the inventory stale, and a lost
+// inventory slot is never excused.
+func TestTrackerAnnouncedServerItemMoveExplainsTheUndecodedUpdate(t *testing.T) {
+	w := trackerWorld(t)
+	start := time.Unix(4600, 0)
+	tr := NewTracker()
+	tr.Sync(w, selfGUID, start)
+	tr.ExpectOwnItemMove(start)
+	tr.ServerUndecoded(start.Add(300*time.Millisecond), false)
+	if _, stale := tr.Stale(); stale {
+		t.Fatal("an update the client's own announced server-side item move explains marked the inventory stale")
+	}
+	tr.Reset()
+	tr.ExpectOwnItemMove(start)
+	tr.ServerUndecoded(start.Add(ExpectedMoveWindow), false)
+	if _, stale := tr.Stale(); !stale {
+		t.Fatal("an update after the announced move's window left the inventory fresh")
+	}
+	tr.Reset()
+	tr.ExpectOwnItemMove(start)
+	tr.ServerUndecoded(start.Add(100*time.Millisecond), true)
+	if _, stale := tr.Stale(); !stale {
+		t.Fatal("an update that lost inventory slots was excused by an announcement")
+	}
+}
+
 // TestTrackerMoveListIsBounded proves 64 live requests are the most, and the 65th is an error, not growth.
 func TestTrackerMoveListIsBounded(t *testing.T) {
 	tr := NewTracker()

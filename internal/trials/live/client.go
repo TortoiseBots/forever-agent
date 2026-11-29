@@ -510,6 +510,15 @@ func (c *Client) Inv(ctx context.Context) (InvSnapshot, error) {
 	return out, err
 }
 
+// ExpectItemChange tells the serve that the bench is about to send a server-side item command on the session's own
+// character (a `.tb unequip <character> guid`, a `.tb removeitem`, the GM's `.additem`): the ActivePlayerData update
+// the command produces is that move's own, so the client must not mark its inventory stale for it (the serve's
+// expect_item_change method). Best effort: a serve older than the method answers not-found, and every read the bench
+// acts on is the server's own.
+func (c *Client) ExpectItemChange(ctx context.Context) error {
+	return c.call(ctx, "expect_item_change", map[string]any{}, nil, 5*time.Second)
+}
+
 // EquipmentItem is one occupied slot row from the serve's `equipment` method.
 // Unconfirmed means an own move touched the item and the server has not
 // confirmed the slot: the row is the client's guess, not the server's word.
