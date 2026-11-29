@@ -144,11 +144,20 @@ func Open(path string) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := parse(b)
+	f, err := Parse(b)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
 	}
 	return f, nil
+}
+
+// Parse reads a WDC4 or WDC5 file from memory, for callers whose DB2 comes out of a container (the client's CASC)
+// rather than from a path.
+func Parse(data []byte) (*File, error) {
+	if int64(len(data)) > maxFileSize {
+		return nil, fmt.Errorf("%d bytes is more than the %d byte cap on a DB2 file", len(data), maxFileSize)
+	}
+	return parse(data)
 }
 
 // parse reads one file's bytes. It never panics and never allocates more than the file's own length
