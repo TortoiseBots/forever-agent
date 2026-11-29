@@ -315,9 +315,14 @@ func RunSweep(ctx context.Context, base string, plan []SweepTrial, repeats int,
 			rows = append(rows, SweepRow{Trial: st, Verdict: "INVALID", Reason: trimLen(err.Error(), 200), Card: card})
 			var d *Disconnected
 			var td *TeardownUnproven
+			var ug *UnrecordedGrant
 			switch {
 			case errors.As(err, &d):
 				stopped = "session lost after " + st.ID
+			case errors.As(err, &ug):
+				// The trial's own reason (it can be wrapped by a teardown
+				// problem): the grant is what stops the sweep.
+				stopped = "an item grant of " + st.ID + " could not be recorded"
 			case errors.As(err, &td):
 				stopped = "teardown of " + st.ID + " not proven"
 			case ctx.Err() != nil:

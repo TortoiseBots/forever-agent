@@ -4,7 +4,7 @@ title: Method index
 description: Every method a forever serve daemon registers, with its parameters, what it does and the page that explains it.
 tags: [daemon, methods, reference, rpc]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-24T20:35:07Z }
+generated: { by: forever-agent docs, at: 2026-11-26T13:50:00Z }
 sources:
   - id: method-table
     resource: internal/forever/world/serve_session_methods.go
@@ -70,7 +70,7 @@ Call shape, error codes and the `rpc` command are on [RPC basics](rpc-basics.md)
 | `death_status` | `{}` | Death phase and corpse | [Status](status-and-world-reads.md#death_status) |
 | `inv` | `{}` | The character's inventory and money | [Items](../player-actions/items-and-inventory.md) |
 | `inventory` | `bags`, `names` | Inventory rows, optionally bag contents and names | [Items](../player-actions/items-and-inventory.md) |
-| `equipment` | `names` | Equipped items | [Items](../player-actions/items-and-inventory.md) |
+| `equipment` | `names` | Worn slots, the slots an unconfirmed move touched, and `equip_moves_confirmed` (whether an own equipment move can be confirmed) | [Items](../player-actions/items-and-inventory.md) |
 | `spells` | `spell_id`, `name`, `highest`, `passive` | The spellbook with cooldowns | [Spells](../player-actions/spells-and-combat.md) |
 | `cast_state` | `{}` | Current cast, GCD, last cast, combo points | [Spells](../player-actions/spells-and-combat.md) |
 | `party` | `{}` | Party or raid roster, loot settings, marks | [Groups](../player-actions/groups-raids-and-guild.md) |
@@ -109,7 +109,7 @@ Call shape, error codes and the `rpc` command are on [RPC basics](rpc-basics.md)
 
 | Method | Params | What it does | Page |
 |---|---|---|---|
-| `equip` | `item_entry`, `bag`, `slot` | Equip or swap an item | [Items](../player-actions/items-and-inventory.md) |
+| `equip` | `item_entry`, `bag`, `slot`, `dst` | Equip or swap an item | [Items](../player-actions/items-and-inventory.md) |
 | `use_item` | `item_entry`, `bag`, `slot`, `target`, `spell_id` | Use an item | [Items](../player-actions/items-and-inventory.md) |
 
 # The bank
@@ -288,7 +288,7 @@ Call shape, error codes and the `rpc` command are on [RPC basics](rpc-basics.md)
 
 | Method | Params | What it does | Page |
 |---|---|---|---|
-| `bot` | `line`, `wait_ms` | One `.bot` or `.tb` command line | [Bot control](../bots-and-raids/bot-control.md) |
+| `bot` | `line`, `wait_ms`, `max_lines` | One `.bot` or `.tb` command line; `max_lines` lifts a tokenless reply's 64-line default up to the collector's 256-line bound (a verbose dump such as `.bot inv` is read whole) | [Bot control](../bots-and-raids/bot-control.md) |
 | `commander` | `op`, `lead_bot`, `bots`, `verb`, `args`, `wait_ms`, `pause_run`, `leave_party`, `on` | Bind, unbind, order or run the bot module's leader | [Bot control](../bots-and-raids/bot-control.md) |
 | `bot_view` | `bots`, `wait_ms` | The party roster joined to the world model, one row per bot (`in_party`, `online`, `dead`, `in_view`, and the unit row while in view); `wait_ms` (at most 2 s) lets a just-sent unit land first | [Bot control](../bots-and-raids/bot-control.md) |
 | `tbm_handshake` | `transport`, `wait_ms` | The TBM hello: the roster probe, then the trailer and the transport it switches to | [Add-on protocol](../bots-and-raids/addon-protocol.md) |

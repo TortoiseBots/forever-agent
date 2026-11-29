@@ -2,17 +2,33 @@ package live
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/pjerra/forever-agent/internal/forever/command/tbcmd"
 	"github.com/pjerra/forever-agent/internal/trials/events"
 	"github.com/pjerra/forever-agent/internal/trials/pyjson"
 	"github.com/pjerra/forever-agent/internal/trials/scenario"
 	"github.com/pjerra/forever-agent/internal/trials/score"
 	"github.com/pjerra/forever-agent/internal/trials/trialdefs"
 )
+
+// logIncompleteReason reports whether a combat-log watch failure proves the
+// core has no such command, and names it. Only that answer means the recording
+// is in-range only (setup.json's log_incomplete, which makes the scorer mark a
+// rule that reads another unit's events INVALID). A transient failure says
+// nothing about what the core can do: the rule is scored from the rows the
+// recording does hold.
+func logIncompleteReason(err error) (string, bool) {
+	var ce *tbcmd.CommandError
+	if errors.As(err, &ce) && ce.Code == "unsupported-core" {
+		return err.Error(), true
+	}
+	return "", false
+}
 
 // Setup is one repeat's setup phase: read-backs that build setup.json
 // ({bot_name, extra_names, checks}). The A2 round ships only the --dry
@@ -42,16 +58,44 @@ type Repeat struct {
 	Ledger  *Ledger
 	Guids   Guids
 
-	// BotName and ExtraNames are the hires the setup provisioned; the
-	// situation brings them into the arena and the teardown releases them.
+	// BotName and ExtraNames are the hires the setup provisioned and proved
+	// (the situation brings them into the arena); Hires is every character
+	// the repeat acquired, keyed by name and filled when the login
+	// succeeded, before any later check can fail. The teardown works from
+	// Hires, never from the setup document: a hire whose party identity was
+	// never proved is still logged out and cleared. TrialHires is the same
+	// registry at trial scope (every repeat's hires), which the teardown
+	// uses: a hire persists between repeats, so a repeat that fails before
+	// provisioning must still release the earlier repeats'.
 	BotName    string
 	ExtraNames []string
+	Hires      []hireTarget
+	TrialHires *[]hireTarget
 
-	// RecoveryPath is the recovery mark file of the items the setup gave;
-	// the teardown clears them (see items.go). Empty: in-memory marks only.
-	RecoveryPath string
+	// Account is the leased slot's game account: the bench-owned account
+	// the module runs under, which the setup keys its session records by.
+	Account string
 
-	// Server is the test server's name (recovery marks are per server).
+	// GrantPath is the item grant file of the items the setup gave; the
+	// teardown clears them (see items.go). Empty: in-memory grants only.
+	// SessionPath is the file of the sessions the bench started (sessions.go):
+	// the teardown removes each hire's record once its logout is proved.
+	// PlayerGearPath is the record of the player gear moves this trial made
+	// (playergear.go); empty means playerGearPath(server, player).
+	GrantPath      string
+	SessionPath    string
+	PlayerGearPath string
+
+	// RunBaseline is this run's per-character, per-item baseline, and OnBench
+	// says whether a character is named in the slots file (baseline.go): the
+	// teardown resets what the run gave such a character to that baseline.
+	// Run is this run's stamp: the grant records it writes carry it, so a
+	// later run's teardown never settles them.
+	RunBaseline *RunBaseline
+	OnBench     func(string) bool
+	Run         string
+
+	// Server is the test server's name (item grants are per server).
 	Server string
 
 	// Unidentified counts spawns the situation could not identify (an
@@ -73,6 +117,11 @@ type Runner struct {
 	Client *Client
 	Ledger *Ledger
 	Hold   *Hold
+
+	// Account is the leased slot's game account (the bench-owned account a
+	// bot session is recorded under, see sessions.go): the setup and the
+	// teardown key their session records by it.
+	Account string
 
 	Setup     Setup
 	Situation Situation
@@ -101,15 +150,24 @@ type Runner struct {
 	// checks it before every GM line.
 	Abort func() string
 
-	started  string
-	repLog   []map[string]any
-	trials   map[string]map[string]any
-	trialIDs []string
-	repeats  map[string]int
-	skipped  map[string]string
-	lastRep  *Repeat
-	reaped   map[string]bool // summon guids a repeat teardown proved dead or gone
-	unproven map[string][]string
+	// Bench names the slot characters of this server (the slots file), whose
+	// carried items are bench property: the teardown resets every item id the
+	// run gave them to the run baseline (baseline.go). Baseline is that
+	// baseline, one per run; nil is created on first use.
+	Bench    map[string]bool
+	Baseline *RunBaseline
+
+	started    string
+	runID      string
+	repLog     []map[string]any
+	trials     map[string]map[string]any
+	trialIDs   []string
+	repeats    map[string]int
+	skipped    map[string]string
+	lastRep    *Repeat
+	trialHires []hireTarget    // every hire this trial acquired, across its repeats
+	reaped     map[string]bool // summon guids a repeat teardown proved dead or gone
+	unproven   map[string][]string
 }
 
 // findTrial resolves a TRIAL arg: an embedded path, an embedded id, or a
@@ -235,7 +293,10 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 	}
 	// The hires, items and summons of this trial are cleaned on EVERY way out
 	// (an error, SKIPPED, a disconnect, a panic) on a teardown context of its
-	// own, not only after the last repeat finished normally.
+	// own, not only after the last repeat finished normally. The registry is
+	// per trial: a hire of an earlier repeat is still released when a later
+	// repeat never provisions one.
+	r.trialHires = nil
 	tornDown := false
 	var unproven []string
 	teardownTrial := func() {
@@ -253,6 +314,8 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 		}
 	}
 	defer teardownTrial()
+	var trialErr error
+	skipNeeds := ""
 	for i := 1; i <= repeats; i++ {
 		if err := r.runRepeat(ctx, trial, trialArg, id, i); err != nil {
 			// SKIPPED stops the trial after rep 1: every repeat
@@ -260,9 +323,11 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 			// server, not per rep), so running on wastes leases.
 			if needs, ok := IsSkipped(err); ok {
 				r.logf("%s: SKIPPED needs=%s", id, needs)
-				return map[string]any{"trial": id, "verdict": "SKIPPED", "needs": needs}, nil
+				skipNeeds = needs
+				break
 			}
-			return nil, err
+			trialErr = err
+			break
 		}
 		// min_rep_gap_s: the hire's item cooldowns are per character and
 		// survive a repeat, so the next repeat waits the trial's gap out.
@@ -272,7 +337,35 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 			}
 		}
 	}
+	if skipNeeds != "" {
+		// The teardown runs on every way out of the trial. Its problems are
+		// recorded in RUN.json and handed back with the result: a SKIP whose
+		// slot is still dirty must stop a sweep, never read as success.
+		teardownTrial()
+		if werr := r.writeRUN(); werr != nil {
+			r.logf("%s: RUN.json after a skip: %v", id, werr)
+		}
+		doc := map[string]any{"trial": id, "verdict": "SKIPPED", "needs": skipNeeds}
+		if len(unproven) > 0 {
+			return doc, &TeardownUnproven{Trial: id, Problems: unproven}
+		}
+		return doc, nil
+	}
 	teardownTrial()
+	if trialErr != nil {
+		// The repeat ended early (an aborted call, a lost session). The
+		// teardown still ran: its problems must not vanish with the early
+		// return, so RUN.json records them and the error carries them (a
+		// sweep stops instead of starting the next trial on a dirty slot).
+		r.noteTrial(trial, id, repeats)
+		if werr := r.writeRUN(); werr != nil {
+			r.logf("%s: RUN.json after an aborted trial: %v", id, werr)
+		}
+		if len(unproven) > 0 {
+			return nil, &TeardownUnproven{Trial: id, Problems: unproven, Cause: trialErr}
+		}
+		return nil, trialErr
+	}
 	var doc map[string]any
 	if kindOf(trial) == "dummy" {
 		doc, err = scoreDummyTrial(trialDir, trialArg, trial)
@@ -296,15 +389,23 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 
 // TeardownUnproven is a trial whose teardown could not be proven (items not
 // cleared, a hire not logged out, the forced role not cleared): the next
-// trial would start on a dirty slot, so a sweep stops here.
+// trial would start on a dirty slot, so a sweep stops here. Cause is the
+// error that ended the trial early, when the teardown ran on that way out.
 type TeardownUnproven struct {
 	Trial    string
 	Problems []string
+	Cause    error
 }
 
 func (e *TeardownUnproven) Error() string {
-	return "teardown of " + e.Trial + " not proven: " + strings.Join(e.Problems, "; ")
+	msg := "teardown of " + e.Trial + " not proven: " + strings.Join(e.Problems, "; ")
+	if e.Cause != nil {
+		msg += " (after: " + e.Cause.Error() + ")"
+	}
+	return msg
 }
+
+func (e *TeardownUnproven) Unwrap() error { return e.Cause }
 
 // noteTeardownUnproven records the unproven teardown in RUN.json's
 // `teardown_unproven`.
@@ -360,7 +461,9 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 		return errDisconnected(serr)
 	}
 	rep := &Repeat{Index: index, Dir: repDir, Trial: trial, TrialID: id,
-		Client: r.Client, Marks: marks, Ledger: r.Ledger}
+		Client: r.Client, Marks: marks, Ledger: r.Ledger,
+		TrialHires: &r.trialHires, Account: r.Account,
+		RunBaseline: r.baselineOf(), OnBench: r.onBench, Run: r.runIDOf()}
 	collect := NewCollector(r.Client, repDir, marks, &rep.Guids, r.Ledger)
 	guard := NewGuard(r.Client, GuardOptions{Ledger: r.Ledger, Marks: marks,
 		PlayerGUID: playerGUID, DryRun: r.dry(), Abort: r.Abort,
@@ -442,6 +545,10 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 			}
 		}
 	}
+	// rep.Hires (the teardown list) is filled by the provisioner's callbacks
+	// as each character logs in and its guid is read, never from this
+	// filtered document: a hire that failed its party identity check is
+	// still released.
 	if err := r.writeSetup(repDir, setupDoc); err != nil {
 		return err
 	}
@@ -460,11 +567,19 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 	}
 	marks.Add(map[string]any{"kind": "setup_ok", "guids": setupDoc["guids"]})
 	// The core's GM combat-log watch on the trial's subject (the player): the serve then collects the fight's rows
-	// from any distance, which is what the hurt-and-heal situations need when the healer stands off. A core without
-	// the command refuses it: one log line, and the repeat goes on with the in-range log.
+	// from any distance, which is what the hurt-and-heal situations need when the healer stands off. Only a core
+	// that has no such command makes the recording in-range only: that is the case setup.json marks
+	// `log_incomplete`, so the scorer marks a rule that reads another unit's events INVALID instead of calling a
+	// working hire idle. A transient failure (a timeout, a lost reply) is reported as itself: it says nothing about
+	// what this core can do, and marking the log incomplete would hide the in-range FAILs the recording does hold.
 	if playerGUID != "" && !r.dry() {
 		if err := guard.CombatLogWatch(ctx, playerGUID, "unit"); err != nil && !IsDisconnected(err) {
-			r.logf("%s rep%d: combat-log watch: %v (the log is in range only)", id, index, err)
+			if reason, incomplete := logIncompleteReason(err); incomplete {
+				setupDoc["log_incomplete"] = trimLen(reason, 200)
+				r.logf("%s rep%d: combat-log watch: %v (the core has no command; the log is in range only)", id, index, err)
+			} else {
+				r.logf("%s rep%d: combat-log watch failed: %v (the repeat goes on; the log may be in range only)", id, index, err)
+			}
 		}
 	}
 	collect.Start(ctx)
@@ -596,6 +711,34 @@ func (r *Runner) logf(format string, args ...any) {
 }
 
 func (r *Runner) dry() bool { return r.Setup != nil && isDrySetup(r.Setup) }
+
+// onBench reports whether name is a character the slots file names for this
+// server: the bench-owned accounts whose carried items the teardown resets.
+func (r *Runner) onBench(name string) bool {
+	if len(r.Bench) == 0 {
+		return false
+	}
+	return r.Bench[strings.ToLower(strings.TrimSpace(name))]
+}
+
+// baselineOf returns the run's baseline, creating it on first use. One
+// Runner is one run, and every repeat of it shares the baseline.
+func (r *Runner) baselineOf() *RunBaseline {
+	if r.Baseline == nil {
+		r.Baseline = NewRunBaseline()
+	}
+	return r.Baseline
+}
+
+// runIDOf names this runner's run: the stamp its grant records carry, so a
+// later run's teardown never settles them (items.go). One Runner is one run,
+// and every repeat of it shares the stamp.
+func (r *Runner) runIDOf() string {
+	if r.runID == "" {
+		r.runID = newRunID()
+	}
+	return r.runID
+}
 
 // writeRUN rewrites RUN.json with every trial finished so far, so the run
 // record names the whole card even when the next trial has not run yet.

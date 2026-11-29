@@ -461,10 +461,11 @@ func (c *Client) TBM(ctx context.Context, command string) error {
 func NormGUID(s string) string { return normGUIDOf(s) }
 
 // botLine sends one `.bot` line (the module's own command surface, not the
-// `.tb` test kit) and returns the visible answer. It is unexported: the only
-// caller is Guard.CCOrder, which builds the line itself.
-func (c *Client) botLine(ctx context.Context, line string, waitMS int) (BotResult, error) {
-	return c.commandBot(ctx, line, waitMS)
+// `.tb` test kit) and returns the visible answer. maxLines lifts the
+// server-side line cap of a tokenless reply (0 keeps the command default);
+// only a verbose dump such as `.bot inv` needs it.
+func (c *Client) botLine(ctx context.Context, line string, waitMS, maxLines int) (BotResult, error) {
+	return c.commandBot(ctx, line, waitMS, maxLines)
 }
 
 // WalkTo walks the session's character to a point (the serve plans the
@@ -510,17 +511,32 @@ func (c *Client) Inv(ctx context.Context) (InvSnapshot, error) {
 }
 
 // EquipmentItem is one occupied slot row from the serve's `equipment` method.
+// Unconfirmed means an own move touched the item and the server has not
+// confirmed the slot: the row is the client's guess, not the server's word.
 type EquipmentItem struct {
-	Slot      int    `json:"slot"`
-	SlotName  string `json:"slot_name"`
-	GUID      string `json:"guid"`
-	ItemEntry int32  `json:"item_entry"`
-	Name      string `json:"name"`
+	Slot        int    `json:"slot"`
+	SlotName    string `json:"slot_name"`
+	GUID        string `json:"guid"`
+	ItemEntry   int32  `json:"item_entry"`
+	Name        string `json:"name"`
+	Unconfirmed bool   `json:"unconfirmed"`
+}
+
+// EquipmentSnapshot is the serve's `equipment` answer: the occupied slots and
+// the slots an unconfirmed own move touched (Pending; an empty slot among them
+// may still hold an item on the server). EquipMovesConfirmed says whether the
+// answer's rows can confirm an equipment move this client makes: false on a
+// core whose equipment update block this client does not decode, where a slot
+// an own move touched stays pending for the session.
+type EquipmentSnapshot struct {
+	Slots               []EquipmentItem `json:"slots"`
+	Pending             []int           `json:"pending"`
+	EquipMovesConfirmed bool            `json:"equip_moves_confirmed"`
 }
 
 // Equipment reads the session character's equipped slots (0-18) from `equipment`.
-func (c *Client) Equipment(ctx context.Context) ([]EquipmentItem, error) {
-	var out []EquipmentItem
+func (c *Client) Equipment(ctx context.Context) (EquipmentSnapshot, error) {
+	var out EquipmentSnapshot
 	err := c.call(ctx, "equipment", map[string]any{"names": true}, &out, 10*time.Second)
 	return out, err
 }
@@ -537,7 +553,17 @@ type EquippedRow struct {
 
 // Equip equips one item by entry through the serve's `equip` method.
 func (c *Client) Equip(ctx context.Context, itemEntry int32) (EquippedRow, error) {
+	return c.EquipSlot(ctx, itemEntry, -1)
+}
+
+// EquipSlot equips one item by entry into dst (0-18 when >= 0) so the serve
+// swaps that slot instead of letting AutoEquip touch unrelated equipped items.
+func (c *Client) EquipSlot(ctx context.Context, itemEntry int32, dst int) (EquippedRow, error) {
+	params := map[string]any{"item_entry": itemEntry}
+	if dst >= 0 {
+		params["dst"] = dst
+	}
 	var out EquippedRow
-	err := c.call(ctx, "equip", map[string]any{"item_entry": itemEntry}, &out, 15*time.Second)
+	err := c.call(ctx, "equip", params, &out, 15*time.Second)
 	return out, err
 }

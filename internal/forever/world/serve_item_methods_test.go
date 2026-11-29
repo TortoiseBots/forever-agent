@@ -108,12 +108,12 @@ func TestServeInventoryUnknown(t *testing.T) {
 
 func TestServeEquipmentSlotNames(t *testing.T) {
 	f := newItemWorld(t)
-	rows, err := f.s.serveEquipment(serveEquipmentParams{})
+	snap, err := f.s.serveEquipment(serveEquipmentParams{})
 	if err != nil {
 		t.Fatalf("equipment: %v", err)
 	}
-	if len(rows) != 1 || rows[0].Slot != 15 || rows[0].SlotName != "main_hand" || rows[0].ItemEntry != 25 {
-		t.Fatalf("equipment rows %+v", rows)
+	if len(snap.Slots) != 1 || snap.Slots[0].Slot != 15 || snap.Slots[0].SlotName != "main_hand" || snap.Slots[0].ItemEntry != 25 {
+		t.Fatalf("equipment rows %+v", snap.Slots)
 	}
 	want := []string{
 		"head", "neck", "shoulders", "body", "chest", "waist", "legs", "feet", "wrists", "hands",
@@ -137,18 +137,71 @@ func TestServeEquipmentReadsOffHandAndRefusesUnknown(t *testing.T) {
 		fragmentPlayer(map[int]wire.GUID{15: itemSword, 16: itemShield, 30: itemBag, 35: itemPotion, 36: itemSword2}),
 		fragmentItem(itemShield, 9404, 1),
 	)
-	rows, err := f.s.serveEquipment(serveEquipmentParams{})
+	snap, err := f.s.serveEquipment(serveEquipmentParams{})
 	if err != nil {
 		t.Fatalf("equipment with off-hand: %v", err)
 	}
 	var offHand *ServeEquipmentItem
-	for i := range rows {
-		if rows[i].Slot == 16 {
-			offHand = &rows[i]
+	for i := range snap.Slots {
+		if snap.Slots[i].Slot == 16 {
+			offHand = &snap.Slots[i]
 		}
 	}
 	if offHand == nil || offHand.SlotName != "off_hand" || offHand.ItemEntry != 9404 {
-		t.Fatalf("off-hand row = %+v, rows = %+v", offHand, rows)
+		t.Fatalf("off-hand row = %+v, rows = %+v", offHand, snap.Slots)
+	}
+	if len(snap.Pending) != 0 {
+		t.Fatalf("a snapshot with no own move must name no pending slot: %v", snap.Pending)
+	}
+}
+
+// An equipment move this core never confirms (its answer is an ActivePlayerData update behind a PlayerData one the
+// client does not decode) must not look confirmed in the equipment snapshot: the slot it touched is named pending,
+// its row is marked unconfirmed while the client guesses, and it stays pending once the guess expires and the row
+// leaves the snapshot. A reader that needs the server's word for an empty off-hand has to see the second case.
+func TestServeEquipmentShowsAnUnconfirmedMove(t *testing.T) {
+	f := newItemWorld(t)
+	// No answer: the equip's own request stays pending (the live case).
+	if _, err := f.s.serveEquip(context.Background(), serveEquipParams{ItemEntry: testI32(26), Dst: testInt(16)}); err != nil {
+		t.Fatalf("equip: %v", err)
+	}
+	// The failure window has passed (actMoved waits it out): the item sits at its predicted slot, flagged
+	// unconfirmed, and the slot it went to is pending.
+	snap, err := f.s.serveEquipment(serveEquipmentParams{})
+	if err != nil {
+		t.Fatalf("equipment: %v", err)
+	}
+	if !slices.Contains(snap.Pending, 16) {
+		t.Fatalf("the off-hand slot the move touched must be pending: %+v", snap.Pending)
+	}
+	var offHand *ServeEquipmentItem
+	for i := range snap.Slots {
+		if snap.Slots[i].Slot == 16 {
+			offHand = &snap.Slots[i]
+		}
+	}
+	if offHand == nil || offHand.ItemEntry != 26 || !offHand.Unconfirmed {
+		t.Fatalf("the predicted off-hand row must be marked unconfirmed: %+v", snap.Slots)
+	}
+	// Past the confirmation window the client's guess expires: the row leaves the snapshot, and the slot must still
+	// be pending, because the server may still have the item there.
+	f.now = f.now.Add(items.ConfirmWindow)
+	snap, err = f.s.serveEquipment(serveEquipmentParams{})
+	if err != nil {
+		t.Fatalf("equipment after the guess expired: %v", err)
+	}
+	for _, row := range snap.Slots {
+		if row.Slot == 16 {
+			t.Fatalf("an expired guess must not be listed as worn: %+v", row)
+		}
+	}
+	if !slices.Contains(snap.Pending, 16) {
+		t.Fatalf("an empty slot an unconfirmed move touched must stay pending: %+v", snap.Pending)
+	}
+	// The answer says so as well: it cannot confirm an equipment move this client makes, and a reader that needs
+	// the server's word for a slot has to read that before it moves anything.
+	if snap.EquipMovesConfirmed {
+		t.Fatal("a slot that stays pending for the session must not be reported as confirmable")
 	}
 }
 
@@ -194,6 +247,34 @@ func TestServeEquipSendsAutoEquip(t *testing.T) {
 	}
 	if len(bagPayload) < 2 || bagPayload[len(bagPayload)-2] != 30 || bagPayload[len(bagPayload)-1] != 0 {
 		t.Fatalf("bag equip payload % X", bagPayload)
+	}
+
+	// Passing dst targets a specific equipment slot via SwapInvItem and never marks
+	// unrelated equipped slots (such as a starter shirt in slot 3) unconfirmed.
+	f3 := newItemWorld(t)
+	shirt := wire.GUID{Low: 0x9999, High: 0x0100}
+	f3.apply(
+		fragmentPlayer(map[int]wire.GUID{3: shirt, 30: itemBag, 35: itemPotion, 36: itemSword2}),
+		fragmentItem(shirt, 38, 1),
+	)
+	var swapCore uint32
+	f3.onSend = func(f *itemWorld, core uint32, payload []byte) {
+		swapCore = core
+	}
+	if _, err := f3.s.serveEquip(context.Background(), serveEquipParams{Slot: testInt(36), Dst: testInt(0)}); err != nil {
+		t.Fatalf("dst equip: %v", err)
+	}
+	if swapCore != wire.CMSGSwapInvItem {
+		t.Fatalf("dst equip sent %s, want CMSGSwapInvItem", wire.ClientName(swapCore))
+	}
+	inv3, err := f3.s.serveInventoryItems(serveInventoryParams{})
+	if err != nil {
+		t.Fatalf("inventory: %v", err)
+	}
+	for _, it := range inv3 {
+		if it.ItemEntry == 38 && it.Unconfirmed {
+			t.Fatalf("unrelated equipped entry 38 became unconfirmed: %+v", it)
+		}
 	}
 }
 

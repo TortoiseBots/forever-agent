@@ -141,6 +141,72 @@ func TestTestkitItemScan(t *testing.T) {
 	}
 }
 
+func TestTestkitGearShow(t *testing.T) {
+	r := &fakeRunner{script: func(line string, o command.Options) (*command.Reply, error) {
+		if line != ".tb gear Bheal show" {
+			t.Fatalf("gear line = %q", line)
+		}
+		return reply(o, "gear-begin #T",
+			"gear bot=Bheal slot=0 item=7922 ilvl=40 score=12 res=0,0,0,0,0,0 #T",
+			"gear bot=Bheal slot=16 item=9404 ilvl=40 score=7 res=0,0,0,0,0,0 #T",
+			"gear-end count=2 records=2 target=Bheal bots=1 #T"), nil
+	}}
+	rep, err := NewClient(r).GearShow(context.Background(), "Bheal")
+	if err != nil {
+		t.Fatalf("GearShow: %v", err)
+	}
+	if rep.Bots != 1 || len(rep.Slots) != 2 {
+		t.Fatalf("GearShow: %+v", rep)
+	}
+	if rep.Slots[0].Slot != 0 || rep.Slots[0].Item != 7922 || rep.Slots[1].Slot != 16 || rep.Slots[1].Item != 9404 {
+		t.Fatalf("GearShow slots: %+v", rep.Slots)
+	}
+	// A read answered for another character is no proof of this one.
+	r2 := oneReply("gear-begin #T",
+		"gear bot=Other slot=16 item=9404 ilvl=40 score=7 res=0,0,0,0,0,0 #T",
+		"gear-end count=1 records=1 target=Other bots=1 #T")
+	if _, err := NewClient(r2).GearShow(context.Background(), "Bheal"); err == nil {
+		t.Fatal("a gear read for another character must be refused")
+	}
+}
+
+// The Forever module's own `.tb additem` answer is the human line with the
+// created instances appended (TbScripts.cpp): the 2026-11-29 sweep's give was
+// answered `TortoiseBots: Bnwar now has 1 of item 7921. created=3519`, the
+// parser required an `additem bot=...` record, and every give was left as an
+// unresolved pending record that blocked the whole sweep.
+func TestTestkitAddItemReadsTheModulesOwnAnswer(t *testing.T) {
+	r := oneReply("TortoiseBots: Bheal now has 1 of item 7921. created=3519")
+	res, lines, err := NewClient(r).AddItemInstances(context.Background(), "Bheal", 7921, 1)
+	if err != nil {
+		t.Fatalf("AddItemInstances: %v (%v)", err, lines)
+	}
+	if res.Bot != "Bheal" || res.Item != 7921 || !res.HasCreated {
+		t.Fatalf("AddItemInstances: %+v", res)
+	}
+	if len(res.Created) != 1 || res.Created[0] != "3519" {
+		t.Fatalf("the created instance must be the low part the answer names: %+v", res.Created)
+	}
+	// The same line with an empty created= is a give that created nothing of
+	// its own (it merged into a stack): named, and no instance.
+	r2 := oneReply("TortoiseBots: Bheal now has 4 of item 1708. created=")
+	res2, _, err := NewClient(r2).AddItemInstances(context.Background(), "Bheal", 1708, 1)
+	if err != nil {
+		t.Fatalf("AddItemInstances empty created: %v", err)
+	}
+	if !res2.HasCreated || len(res2.Created) != 0 {
+		t.Fatalf("an empty created= names no instance: %+v", res2)
+	}
+	// A give the module did not store still appends created=; it is a refusal,
+	// never a record with no instances.
+	r3 := oneReply("TortoiseBots: Bheal: the item was not stored (bags full?). created=")
+	if _, _, err := NewClient(r3).AddItemInstances(context.Background(), "Bheal", 7921, 1); err == nil {
+		t.Fatal("a not-stored answer must be a refusal")
+	} else if _, ok := err.(*TestkitRefused); !ok {
+		t.Fatalf("a not-stored answer must be *TestkitRefused, got %T (%v)", err, err)
+	}
+}
+
 func TestTestkitKillGM(t *testing.T) {
 	r := &fakeRunner{script: func(line string, o command.Options) (*command.Reply, error) {
 		switch {

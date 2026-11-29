@@ -1,13 +1,12 @@
 package live
 
-// The #115 extras staging: the Forever overlay has no blue gear kit for a
-// level-60 bot (no Forever item source: gear_kits.json carries the priest 40
-// kit only), so an extra bot asking for gear gets the kit step's SKIPPED
-// needs=bot_items row. That SKIP says the overlay has no kit, not that the hire
-// is missing: the main hire's bot_items row is a SKIP of its own and a trial
-// that does not list it still runs. extra_bots_present is the hire's presence
-// row, so a SKIPPED kit is noted there and does not fail it; a real kit
-// read-back failure still does.
+// The #115 extras staging: the Forever overlay has no blue gear kit for every
+// class (a hunter has none), so an extra bot asking for gear gets the kit
+// step's SKIPPED needs=bot_items row. That SKIP says the overlay has no kit,
+// not that the hire is missing: the main hire's bot_items row is a SKIP of its
+// own and a trial that does not list it still runs. extra_bots_present is the
+// hire's presence row, so a SKIPPED kit is noted there and does not fail it; a
+// real kit read-back failure still does.
 
 import (
 	"context"
@@ -41,11 +40,11 @@ func TestExtrasPresenceSurvivesASkippedGearKit(t *testing.T) {
 	partyN(s, 4, "Atank", "Dru")
 
 	trial := map[string]any{"extra_bots": []any{map[string]any{
-		"class": "druid", "role": "dps", "level": float64(60), "gear": "blue", "items": []any{},
+		"class": "hunter", "role": "dps", "level": float64(60), "gear": "blue", "items": []any{},
 	}}}
 	prov := &Provisioner{Client: s.runner.client, TB: tbcmd.NewClient(s.runner),
 		Guard:  NewGuard(s.runner.client, GuardOptions{PlayerGUID: gTester}),
-		Ledger: NewLedger(""), Player: "Atank", Pool: map[string][]string{"druid": {"Dru"}}}
+		Ledger: NewLedger(""), Player: "Atank", Pool: map[string][]string{"hunter": {"Dru"}}}
 	_, rows, err := prov.ProvisionExtras(context.Background(), trial, map[string]any{"player": gTester}, nil)
 	if err != nil {
 		t.Fatal(err)

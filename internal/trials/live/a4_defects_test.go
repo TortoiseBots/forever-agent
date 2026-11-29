@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -182,21 +183,115 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// bagModel is a hire's bags as the real module shows them: itemscan reports
-// the bag count, `.tb additem <bot> <id> [n]` adds n (bags full past cap),
-// `.tb removeitem <bot> <id> [n]` takes out n (all when no n) and answers the
-// real record shape. The old negative-count additem is NOT a removal here
-// (the real module answers a usage line that names no bot, so the typed
-// layer sees nothing): a clear that still used it changes nothing and its
-// read-back fails.
-type bagModel struct {
-	mu    sync.Mutex
-	inv   map[uint32]int
-	cap   int
-	lines []string
+// fakeItem is one copy (one item instance) the fake server holds: its own
+// GUID, the item it is and where it sits (a bag slot, or an equipment slot
+// when worn).
+type fakeItem struct {
+	guid  string
+	item  uint32
+	bag   int
+	slot  int
+	count int
+	worn  bool
 }
 
-func newBagModel() *bagModel { return &bagModel{inv: map[uint32]int{}, cap: 1000} }
+// bagModel is a hire's bags as the real module shows them: itemscan reports
+// the carried count (inv=, never the instances), `.tb additem <bot> <id> [n]`
+// adds n (bags full past cap) and names the instances it created by their
+// counter, `.tb removeitem <bot> <id> [n]` destroys bag units of that id, and
+// `.tb unequip <bot> guid <counter>` moves one named worn copy to the bags.
+// The old negative-count additem is NOT a removal here.
+type bagModel struct {
+	mu       sync.Mutex
+	inv      map[uint32]int
+	worn     map[int]uint32
+	itemSlot map[uint32]int
+	cap      int
+	bagSlots int
+	lines    []string
+	items    []*fakeItem
+	nextGUID uint64
+	// mergeAdds makes an additem merge into the hire's existing bag stack (no
+	// new instance); refuseRemoval makes the removal answer a refusal;
+	// ignoreRemoval acknowledges one but leaves the copies.
+	mergeAdds     bool
+	refuseRemoval bool
+	ignoreRemoval bool
+	// noCreated makes additem answer only the human line, without the
+	// `additem ... created=` record (a module that does not name what a give
+	// created); refuseAdd refuses every additem; lootDuringAdd puts a second,
+	// unrelated copy of the same item into the bags while the give runs (a
+	// loot or a mail landing between two reads): it is never in created=;
+	// refuseUnequip answers the module's refusal for every `.tb unequip`;
+	// swapBeforeUnequip makes a replacement copy of the worn item take its
+	// slot (the recorded copy goes to the bags) the moment any unequip
+	// command arrives, before the command acts.
+	noCreated         bool
+	refuseAdd         bool
+	lootDuringAdd     bool
+	refuseUnequip     bool
+	swapBeforeUnequip bool
+	// mergeAfterAdd adds that many more units of the item to the instance
+	// the give created, right after it was created and before the caller's
+	// post-give scan: a loot or a mail merging into the new stack while the
+	// give's answer is still being read.
+	mergeAfterAdd int
+}
+
+// swapWornLocked replaces the worn copy in slot with a new copy of the same
+// item and moves the old one into the bags. It returns the replacement.
+func (b *bagModel) swapWornLocked(slot int) *fakeItem {
+	for _, it := range b.items {
+		if it.worn && it.slot == slot {
+			it.worn = false
+			it.bag = 255
+			it.slot = b.freeBagSlotLocked()
+			b.inv[it.item]++
+			return b.newItemLocked(it.item, 255, slot, 1, true)
+		}
+	}
+	return nil
+}
+
+func newBagModel() *bagModel {
+	return &bagModel{inv: map[uint32]int{}, worn: map[int]uint32{}, itemSlot: map[uint32]int{}, cap: 1000}
+}
+
+// newItemLocked creates one instance with a deterministic, unique id, in the
+// module's own form: the GUID low part, decimal.
+func (b *bagModel) newItemLocked(item uint32, bag, slot, count int, worn bool) *fakeItem {
+	b.nextGUID++
+	it := &fakeItem{guid: strconv.FormatUint(b.nextGUID, 10), item: item, bag: bag, slot: slot, count: count, worn: worn}
+	b.items = append(b.items, it)
+	return it
+}
+
+// freeBagSlotLocked is the first bag slot (23 upward, as the fake's
+// `.bot inv` shows them) no instance holds.
+func (b *bagModel) freeBagSlotLocked() int {
+	used := map[int]bool{}
+	for _, it := range b.items {
+		if !it.worn {
+			used[it.slot] = true
+		}
+	}
+	for slot := 23; ; slot++ {
+		if !used[slot] {
+			return slot
+		}
+	}
+}
+
+// dropItemLocked forgets every instance of item.
+func (b *bagModel) dropItemLocked(item uint32) {
+	keep := b.items[:0]
+	for _, it := range b.items {
+		if it.item != item {
+			keep = append(keep, it)
+		}
+	}
+	b.items = keep
+}
 
 func (b *bagModel) count(item uint32) int {
 	b.mu.Lock()
@@ -204,10 +299,100 @@ func (b *bagModel) count(item uint32) int {
 	return b.inv[item]
 }
 
+func (b *bagModel) wornCountLocked(item uint32) int {
+	n := 0
+	for _, e := range b.worn {
+		if e == item {
+			n++
+		}
+	}
+	return n
+}
+
+func (b *bagModel) wornAt(slot int) uint32 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.worn[slot]
+}
+
+func (b *bagModel) setWorn(slot int, item uint32) {
+	b.mu.Lock()
+	if item == 0 {
+		delete(b.worn, slot)
+	} else {
+		b.worn[slot] = item
+		keep := b.items[:0]
+		for _, it := range b.items {
+			if it.worn && it.slot == slot {
+				continue
+			}
+			keep = append(keep, it)
+		}
+		b.items = keep
+		b.newItemLocked(item, 255, slot, 1, true)
+	}
+	b.mu.Unlock()
+}
+
+func (b *bagModel) usedBagSlotsLocked() int {
+	n := 0
+	for _, c := range b.inv {
+		if c > 0 {
+			n++
+		}
+	}
+	return n
+}
+
 func (b *bagModel) set(item uint32, n int) {
 	b.mu.Lock()
-	b.inv[item] = n
+	b.dropItemLocked(item)
+	if n == 0 {
+		delete(b.inv, item)
+	} else {
+		b.inv[item] = n
+		b.newItemLocked(item, 255, b.freeBagSlotLocked(), n, false)
+	}
 	b.mu.Unlock()
+}
+
+// consume is the hire using n units of item (a potion drunk): the units leave
+// the stack the give created.
+func (b *bagModel) consume(item uint32, n int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	left := n
+	for _, it := range b.items {
+		if left == 0 {
+			break
+		}
+		if it.worn || it.item != item {
+			continue
+		}
+		take := min(it.count, left)
+		it.count -= take
+		left -= take
+	}
+	keep := b.items[:0]
+	for _, it := range b.items {
+		if it.count > 0 {
+			keep = append(keep, it)
+		}
+	}
+	b.items = keep
+	b.inv[item] -= n
+	if b.inv[item] <= 0 {
+		delete(b.inv, item)
+	}
+}
+
+// loot is a copy of item arriving from elsewhere (a loot or a mail): its own
+// instance, never one a grant names.
+func (b *bagModel) loot(item uint32, n int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.newItemLocked(item, 255, b.freeBagSlotLocked(), n, false)
+	b.inv[item] += n
 }
 
 func (b *bagModel) seen(prefix string) []string {
@@ -241,14 +426,23 @@ func (b *bagModel) answer(line string) []string {
 	case "itemscan":
 		b.lines = append(b.lines, line)
 		out := []string{"itemscan-begin #T"}
+		canEquip := 0
 		for _, w := range f[3:] {
 			id, err := strconv.Atoi(w)
 			if err != nil {
 				continue
 			}
-			out = append(out, fmt.Sprintf("itemscan bot=%s item=%d exists=yes name=Item%%20%d class=0:5 inv=%d req=0 quality=1 ilvl=5 canequip=no why= #T", f[2], id, id, b.inv[uint32(id)]))
+			// The core's itemscan inv is Player::GetItemCount over
+			// equipment, bags and the reagent bank, so worn copies count.
+			total := b.inv[uint32(id)] + b.wornCountLocked(uint32(id))
+			if slot, ok := b.itemSlot[uint32(id)]; ok {
+				canEquip++
+				out = append(out, fmt.Sprintf("itemscan bot=%s item=%d exists=yes name=Item%%20%d class=4:1 inv=%d req=0 quality=3 ilvl=40 canequip=yes slot=%d why= #T", f[2], id, id, total, slot))
+			} else {
+				out = append(out, fmt.Sprintf("itemscan bot=%s item=%d exists=yes name=Item%%20%d class=0:5 inv=%d req=0 quality=1 ilvl=5 canequip=no why= #T", f[2], id, id, total))
+			}
 		}
-		return append(out, fmt.Sprintf("itemscan-end bot=%s count=%d records=%d exist=%d canequip=0 #T", f[2], len(out)-1, len(out)-1, len(out)-1))
+		return append(out, fmt.Sprintf("itemscan-end bot=%s count=%d records=%d exist=%d canequip=%d #T", f[2], len(out)-1, len(out)-1, len(out)-1, canEquip))
 	case "additem":
 		b.lines = append(b.lines, line)
 		id, ok1 := num(3)
@@ -259,264 +453,272 @@ func (b *bagModel) answer(line string) []string {
 		if !ok1 || n < 1 {
 			return []string{} // usage refusal: names no bot, nothing happens
 		}
-		if b.inv[uint32(id)]+n > b.cap {
+		item := uint32(id)
+		if b.lootDuringAdd {
+			// A foreign copy lands while the give runs: the bags hold it,
+			// the give's own record never names it.
+			b.newItemLocked(item, 255, b.freeBagSlotLocked(), 1, false)
+			b.inv[item]++
+		}
+		if b.refuseAdd {
+			return []string{"TortoiseBots: " + f[2] + ": the item was not stored (refused)."}
+		}
+		if b.inv[item]+n > b.cap || (b.bagSlots > 0 && b.inv[item] == 0 && b.usedBagSlotsLocked() >= b.bagSlots) {
 			return []string{"TortoiseBots: " + f[2] + ": bags full, the item was not stored."}
 		}
-		b.inv[uint32(id)] += n
-		return []string{fmt.Sprintf("TortoiseBots: %s now has %d of item %d.", f[2], b.inv[uint32(id)], id)}
+		merged := false
+		if b.mergeAdds {
+			for _, it := range b.items {
+				if it.item == item && !it.worn {
+					it.count += n
+					merged = true
+					break
+				}
+			}
+		}
+		created := ""
+		if !merged {
+			// The module's `.tb additem` goes through StoreNewItemInBestSlots:
+			// it equips the new instance when the item's slot is free
+			// (swap = false) and stores it in the main bag otherwise. A worn
+			// give is not a bag row: its units are carried, never bagged.
+			if slot, equippable := b.itemSlot[item]; equippable && n == 1 && b.worn[slot] == 0 {
+				created = b.newItemLocked(item, 255, slot, 1, true).guid
+				b.worn[slot] = item
+			} else {
+				created = b.newItemLocked(item, 255, b.freeBagSlotLocked(), n, false).guid
+				b.inv[item] += n
+			}
+		} else {
+			b.inv[item] += n
+		}
+		if b.mergeAfterAdd > 0 && created != "" {
+			for _, it := range b.items {
+				if it.guid == created {
+					it.count += b.mergeAfterAdd
+					b.inv[item] += b.mergeAfterAdd
+					break
+				}
+			}
+		}
+		out := []string{fmt.Sprintf("TortoiseBots: %s now has %d of item %d.", f[2], b.inv[item]+b.wornCountLocked(item), item)}
+		if !b.noCreated {
+			out = append(out, fmt.Sprintf("additem bot=%s item=%d created=%s", f[2], item, created))
+		}
+		return out
+	case "gear":
+		// `.tb gear <bot> show`: the server's own occupied equipment slots,
+		// one record per slot, never an instance.
+		b.lines = append(b.lines, line)
+		slots := make([]int, 0, len(b.worn))
+		for slot, entry := range b.worn {
+			if entry != 0 {
+				slots = append(slots, slot)
+			}
+		}
+		sort.Ints(slots)
+		out := []string{"gear-begin #T"}
+		for _, slot := range slots {
+			out = append(out, fmt.Sprintf("gear bot=%s slot=%d item=%d ilvl=40 score=0 res=0,0,0,0,0,0 #T", f[2], slot, b.worn[slot]))
+		}
+		return append(out, fmt.Sprintf("gear-end count=%d records=%d bots=1 target=%s #T", len(slots), len(slots), f[2]))
+	case "unequip":
+		b.lines = append(b.lines, line)
+		if len(f) != 5 || f[3] != "guid" || b.refuseUnequip {
+			return []string{"TortoiseBots: usage: .tb unequip <character> guid <item guid>"}
+		}
+		want := strings.ToLower(f[4])
+		for _, it := range b.items {
+			if it.worn && b.swapBeforeUnequip {
+				b.swapWornLocked(it.slot)
+				b.swapBeforeUnequip = false
+				break
+			}
+		}
+		// The module checks the named instance in the slot at the moment of
+		// the move: a copy that is not worn answers not-worn.
+		for _, it := range b.items {
+			if !strings.EqualFold(it.guid, want) {
+				continue
+			}
+			if !it.worn {
+				return []string{fmt.Sprintf("unequip bot=%s guid=%s item=%d result=refused why=not-worn", f[2], want, it.item)}
+			}
+			delete(b.worn, it.slot)
+			b.inv[it.item]++
+			it.worn = false
+			it.bag = 255
+			it.slot = b.freeBagSlotLocked()
+			return []string{fmt.Sprintf("unequip bot=%s guid=%s item=%d result=unequipped bag=255 slot=%d", f[2], want, it.item, it.slot)}
+		}
+		return []string{fmt.Sprintf("unequip bot=%s guid=%s result=refused why=no-such-item", f[2], want)}
 	case "removeitem":
+		b.lines = append(b.lines, line)
+		id, ok := num(3)
+		if !ok {
+			return []string{"TortoiseBots: usage: .tb removeitem <character> <item id> [count]"}
+		}
+		item := uint32(id)
+		want := b.inv[item]
+		if n, has := num(4); has {
+			if n < want {
+				want = n
+			}
+		}
+		if b.refuseRemoval {
+			return []string{fmt.Sprintf("TortoiseBots: %s: the removal was refused.", f[2])}
+		}
+		if !b.ignoreRemoval {
+			removed := 0
+			keep := b.items[:0]
+			for _, it := range b.items {
+				if it.worn || it.item != item || removed >= want {
+					keep = append(keep, it)
+					continue
+				}
+				take := min(it.count, want-removed)
+				removed += take
+				if take < it.count {
+					it.count -= take
+					keep = append(keep, it)
+				}
+			}
+			b.items = keep
+			b.inv[item] -= removed
+			if b.inv[item] <= 0 {
+				delete(b.inv, item)
+			}
+			return []string{fmt.Sprintf("removeitem bot=%s item=%d removed=%d left=%d", f[2], item, removed, b.inv[item])}
+		}
+		return []string{fmt.Sprintf("removeitem bot=%s item=%d removed=%d left=%d", f[2], item, want, b.inv[item])}
+	case "equip":
 		b.lines = append(b.lines, line)
 		id, ok1 := num(3)
 		if !ok1 {
-			return []string{}
+			return []string{"equip-begin #T", fmt.Sprintf("equip bot=%s item=%d result=refused why=bad-id #T", f[2], id), fmt.Sprintf("equip-end bot=%s count=1 records=1 #T", f[2])}
 		}
-		n, ok2 := num(4)
-		if !ok2 || n > b.inv[uint32(id)] {
-			n = b.inv[uint32(id)]
+		if b.inv[uint32(id)] < 1 {
+			// The module's own slot is free or taken: EquipNewItem creates the
+			// piece when the slot is free, StoreNewItemInBestSlots + SwapItem
+			// when it is taken (the displaced piece goes to the bags).
 		}
-		b.inv[uint32(id)] -= n
-		return []string{fmt.Sprintf("removeitem bot=%s item=%d removed=%d left=%d", f[2], id, n, b.inv[uint32(id)])}
+		slot, hasSlot := b.itemSlot[uint32(id)]
+		if !hasSlot {
+			slot = int(id) % 19
+		}
+		// The first bag instance moves to the slot; the copy keeps its GUID.
+		var moved *fakeItem
+		for _, it := range b.items {
+			if it.item == uint32(id) && !it.worn {
+				moved = it
+				break
+			}
+		}
+		prev := b.worn[slot]
+		if prev != 0 {
+			b.inv[prev]++
+			b.newItemLocked(prev, 255, b.freeBagSlotLocked(), 1, false)
+			var keep []*fakeItem
+			for _, it := range b.items {
+				if it.worn && it.slot == slot {
+					continue
+				}
+				keep = append(keep, it)
+			}
+			b.items = keep
+		}
+		b.worn[slot] = uint32(id)
+		if moved != nil {
+			b.inv[uint32(id)]--
+			if b.inv[uint32(id)] == 0 {
+				delete(b.inv, uint32(id))
+			}
+			moved.worn = true
+			moved.slot = slot
+			moved.count = 1
+		} else {
+			b.newItemLocked(uint32(id), 255, slot, 1, true)
+		}
+		return []string{"equip-begin #T", fmt.Sprintf("equip bot=%s item=%d result=equipped slot=%d why= #T", f[2], id, slot), fmt.Sprintf("equip-end bot=%s count=1 records=1 #T", f[2])}
 	}
 	return fastTypedError(line)
 }
 
-func bagProv(t *testing.T) (*Provisioner, *setupFake, *bagModel) {
-	t.Helper()
-	s, _ := newSetupFake(t)
-	bags := newBagModel()
-	s.tbFn = bags.answer
-	prov := levelProv(s)
-	prov.Server = "test2"
-	prov.RecoveryPath = filepath.Join(t.TempDir(), "mark.json")
-	return prov, s, bags
-}
-
-// Finding 2/3: what the trial gave is taken back with the module's
-// `.tb removeitem` (never the negative additem), the mark is written only
-// after the give was read back, and the clear is proved by an itemscan.
-func TestClearGivenUsesRemoveItemAndReadsBack(t *testing.T) {
-	prov, _, bags := bagProv(t)
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err != nil {
-		t.Fatal(err)
-	}
-	got := prov.marks().forBot("test2", "Bheal")
-	if len(got) != 1 || got[0].Item != 1708 || got[0].Count != 20 || got[0].Server != "test2" {
-		t.Fatalf("mark after a confirmed give: %+v", got)
-	}
-	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
-	if !ok || bags.count(1708) != 0 {
-		t.Fatalf("clear must be proved and empty the bags: ok=%v bags=%d %s", ok, bags.count(1708), ev)
-	}
-	if got := bags.seen(".tb removeitem Bheal 1708 20"); len(got) != 1 {
-		t.Fatalf("the removal must be `.tb removeitem Bheal 1708 20`, saw %v", bags.lines)
-	}
-	for _, l := range bags.seen(".tb additem") {
-		if strings.Contains(l, " -") {
-			t.Fatalf("the negative-count additem must never be sent: %s", l)
-		}
-	}
-	if got := prov.marks().forBot("test2", "Bheal"); len(got) != 0 {
-		t.Fatalf("the mark must be dropped after a proved clear: %v", got)
-	}
-}
-
-// A refused give (bags full) is never marked: a later clear must not remove
-// the items the hire already carried.
-func TestRefusedGiveWritesNoMarkAndClearKeepsOldStack(t *testing.T) {
-	prov, _, bags := bagProv(t)
-	bags.set(1708, 5) // the hire already carried 5
-	bags.cap = 10     // 20 more do not fit
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err == nil {
-		t.Fatal("a refused give must be an error")
-	}
-	if got := prov.marks().forBot("test2", "Bheal"); len(got) != 0 {
-		t.Fatalf("a refused give must write no mark: %+v", got)
-	}
-	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
-	if !ok || bags.count(1708) != 5 {
-		t.Fatalf("the hire's own 5 items must stay: ok=%v bags=%d %s", ok, bags.count(1708), ev)
-	}
-	if len(bags.seen(".tb removeitem")) != 0 {
-		t.Fatalf("nothing may be removed without a mark: %v", bags.lines)
-	}
-}
-
-// A clear removes at most what the trial gave on top of the baseline.
-func TestClearNeverRemovesWhatTheHireHadBefore(t *testing.T) {
-	prov, _, bags := bagProv(t)
-	bags.set(1708, 5)
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := prov.ClearGiven(context.Background(), "Bheal"); !ok {
-		t.Fatal("clear must be proved")
-	}
-	if bags.count(1708) != 5 {
-		t.Fatalf("the hire's own 5 must remain, bags=%d", bags.count(1708))
-	}
-	// The hire used 3 of the gift: only the 17 still above the baseline go.
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err != nil {
-		t.Fatal(err)
-	}
-	bags.set(1708, 22) // 25 - 3 used
-	if _, ok := prov.ClearGiven(context.Background(), "Bheal"); !ok {
-		t.Fatal("clear must be proved")
-	}
-	if bags.count(1708) != 5 {
-		t.Fatalf("clear must stop at the baseline, bags=%d", bags.count(1708))
-	}
-}
-
-// A removal the read-back does not show stays marked and is reported.
-func TestClearGivenUnprovedStaysMarked(t *testing.T) {
-	prov, s, bags := bagProv(t)
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err != nil {
-		t.Fatal(err)
-	}
-	// The module acknowledges the removal but the bags keep the items.
-	s.tbFn = func(line string) []string {
-		if strings.HasPrefix(line, ".tb removeitem") {
-			return []string{"removeitem bot=Bheal item=1708 removed=20 left=0"}
-		}
-		return bags.answer(line)
-	}
-	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
-	if ok || !strings.Contains(ev, "UNVERIFIED") {
-		t.Fatalf("an unproved clear must not read ok: ok=%v %s", ok, ev)
-	}
-	if len(prov.marks().forBot("test2", "Bheal")) != 1 {
-		t.Fatal("the mark must stay for the next run")
-	}
-}
-
-// A fake that still accepts the old negative additem as a removal must not
-// make the clear pass: the agent never sends that form, so a fake that only
-// understands it leaves the bags full and the clear reads UNVERIFIED.
-func TestClearFailsAgainstAFakeThatOnlyKnowsTheOldForm(t *testing.T) {
-	prov, s, bags := bagProv(t)
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err != nil {
-		t.Fatal(err)
-	}
-	s.tbFn = func(line string) []string {
-		if strings.HasPrefix(line, ".tb additem Bheal 1708 -") {
-			bags.set(1708, 0)
-			return []string{"TortoiseBots: Bheal now has 0 of item 1708."}
-		}
-		if strings.HasPrefix(line, ".tb removeitem") {
-			return []string{}
-		}
-		return bags.answer(line)
-	}
-	if _, ok := prov.ClearGiven(context.Background(), "Bheal"); ok {
-		t.Fatal("a clear that needs the old negative additem form must not pass")
-	}
-}
-
-// Marks name the server: the same character on another server is not touched.
-func TestMarksAreScopedToTheServer(t *testing.T) {
-	prov, s, bags := bagProv(t)
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err != nil {
-		t.Fatal(err)
-	}
-	other := levelProv(s)
-	other.Server = "test3"
-	other.RecoveryPath = prov.RecoveryPath
-	if got := other.marks().forBot("test3", "Bheal"); len(got) != 0 {
-		t.Fatalf("a mark of test2 must not show on test3: %+v", got)
-	}
-	if _, ok := other.ClearGiven(context.Background(), "Bheal"); !ok || bags.count(1708) != 20 {
-		t.Fatalf("test3's clear must leave test2's items alone (bags=%d)", bags.count(1708))
-	}
-	if RecoveryPathFor("test2", "Atank") == RecoveryPathFor("test3", "Atank") {
-		t.Fatal("the recovery file path must carry the server")
-	}
-}
-
-// An equipped kit piece is not in the bags: it is reported as worn, never as
-// cleared, and its mark stays.
-func TestWornKitPieceIsNotClaimedCleared(t *testing.T) {
-	prov, _, bags := bagProv(t)
-	if _, err := prov.giveItem(context.Background(), "Bheal", 9434, 1); err != nil {
-		t.Fatal(err)
-	}
-	bags.set(9434, 0) // equipped: out of the bags
-	prov.marks().setWorn("test2", "Bheal", 9434)
-	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
-	if !ok {
-		t.Fatalf("a worn piece is not a failed clear: %s", ev)
-	}
-	if !strings.Contains(ev, "worn") || strings.Contains(ev, "cleared 1") {
-		t.Fatalf("evidence must say the piece stays worn, not cleared: %q", ev)
-	}
-	if len(prov.marks().forBot("test2", "Bheal")) != 1 {
-		t.Fatal("the worn mark must stay")
-	}
-}
-
-// A killed run's mark (a file) is cleaned by the next run before it gives
-// new items.
-func TestNextRunClearsAKilledRunsMark(t *testing.T) {
-	first, s, bags := bagProv(t)
-	if _, err := first.giveItem(context.Background(), "Bheal", 1708, 20); err != nil {
-		t.Fatal(err)
-	}
-	// the run is killed here: a brand new Provisioner reads the file.
-	next := levelProv(s)
-	next.Server = "test2"
-	next.RecoveryPath = first.RecoveryPath
-	got := next.marks().forBot("test2", "Bheal")
-	if len(got) != 1 || got[0].Item != 1708 || got[0].Count != 20 {
-		t.Fatalf("the killed run's mark must be on disk: %v", got)
-	}
-	if _, ok := next.ClearGiven(context.Background(), "Bheal"); !ok || bags.count(1708) != 0 {
-		t.Fatalf("the next run must clear the killed run's items (bags=%d)", bags.count(1708))
-	}
-}
-
-// "bags full" that clearing does not free: SKIPPED with the reason, never a
-// silent failure and never ok.
-func TestBagsFullIsSkippedWithReason(t *testing.T) {
-	prov, _, bags := bagProv(t)
-	bags.cap = 0
-	spec := BotSpec{Class: "priest", Level: 40, Items: []TrialItem{{Name: "Sweet Nectar", Count: 20}}}
-	row := prov.ensureBotGear(context.Background(), spec, "Bheal")
-	if row == nil || rowOK(row) {
-		t.Fatalf("a refused give must not be ok: %v", row)
-	}
-	if skippedIn(rowEvidence(row)) != "bot_bag_space" {
-		t.Fatalf("bags full must be SKIPPED needs=bot_bag_space with a reason, got %q", rowEvidence(row))
-	}
-}
-
-// The trial's teardown clears what it gave while the hire is still online.
-func TestTrialTeardownClearsGivenItems(t *testing.T) {
-	prov, s, bags := bagProv(t)
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err != nil {
-		t.Fatal(err)
-	}
-	var seen []string
-	inner := s.tbFn
-	s.tbFn = func(line string) []string {
-		seen = append(seen, line)
-		return inner(line)
-	}
-	r := &Runner{Client: s.runner.client, Ledger: NewLedger(""), Server: "test2"}
-	rep := &Repeat{Client: s.runner.client, Ledger: r.Ledger, BotName: "Bheal", RecoveryPath: prov.RecoveryPath, TrialID: "t"}
-	r.tbRunner = s.runner
-	r.trialTeardown(context.Background(), rep, "t")
-	idx := func(prefix string) int {
-		for i, l := range seen {
-			if strings.HasPrefix(l, prefix) {
-				return i
+func (b *bagModel) botAnswer(line string) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.lines = append(b.lines, line)
+	f := strings.Fields(line)
+	if len(f) >= 3 && f[0] == ".bot" && f[1] == "inv" {
+		bot := f[2]
+		free := 16
+		total := 16
+		if b.bagSlots > 0 {
+			total = b.bagSlots
+			free = b.bagSlots - b.usedBagSlotsLocked()
+			if free < 0 {
+				free = 0
 			}
 		}
-		return -1
+		lines := []string{fmt.Sprintf("TBM:INV_BEGIN|%s|0|%d|%d", bot, free, total)}
+		for slot := 0; slot < 19; slot++ {
+			if e := b.worn[slot]; e != 0 {
+				lines = append(lines, fmt.Sprintf("TBM:INV_EQ|%d|%d|Item %d", slot, e, e))
+			}
+		}
+		idx := 0
+		for e, c := range b.inv {
+			if c > 0 {
+				lines = append(lines, fmt.Sprintf("TBM:INV_ITEM|255|%d|%d|%d|", 23+idx, e, c))
+				idx++
+			}
+		}
+		lines = append(lines, fmt.Sprintf("TBM:INV_END|%s", bot))
+		return lines
 	}
-	rm, logout := idx(".tb removeitem Bheal 1708 20"), idx(".tb logout")
-	if rm < 0 || (logout >= 0 && rm > logout) {
-		t.Fatalf("items must be cleared before the logout: %v", seen)
+	if len(f) == 6 && f[0] == ".bot" && f[1] == "item" && f[3] == "unequip" {
+		bot := f[2]
+		if b.swapBeforeUnequip {
+			if s, err := strconv.Atoi(f[5]); err == nil {
+				b.swapWornLocked(s)
+			}
+			b.swapBeforeUnequip = false
+		}
+		bag, err1 := strconv.Atoi(f[4])
+		slot, err2 := strconv.Atoi(f[5])
+		if err1 != nil || err2 != nil || bag != 255 {
+			return []string{"TBM:ACTION_ERR|item unequip|bad-slot|invalid slot"}
+		}
+		item := b.worn[slot]
+		if item == 0 {
+			return []string{"TBM:ACTION_ERR|item unequip|empty|nothing equipped there"}
+		}
+		if b.bagSlots > 0 && b.inv[item] == 0 && b.usedBagSlotsLocked() >= b.bagSlots {
+			return []string{"TBM:ACTION_ERR|item unequip|bags-full|bags full"}
+		}
+		delete(b.worn, slot)
+		b.inv[item]++
+		for _, it := range b.items {
+			if it.worn && it.slot == slot && it.item == item {
+				it.worn = false
+				it.bag = 255
+				it.slot = b.freeBagSlotLocked()
+				break
+			}
+		}
+		return []string{fmt.Sprintf("TBM:ACTION_ACK|item unequip|bot:%s|1|%d", bot, item)}
 	}
-	if bags.count(1708) != 0 || len(prov.marks().forBot("test2", "Bheal")) != 0 {
-		t.Fatal("the bags and the mark must be empty after the teardown clear")
-	}
+	return nil
+}
+
+func bagProv(t *testing.T) (*Provisioner, *setupFake, *bagModel) {
+	t.Helper()
+	s, f := newSetupFake(t)
+	bags := newBagModel()
+	s.tbFn = bags.answer
+	f.botFn = bags.botAnswer
+	prov := levelProv(s)
+	prov.Server = "test2"
+	prov.GrantPath = filepath.Join(t.TempDir(), "grants.json")
+	return prov, s, bags
 }
