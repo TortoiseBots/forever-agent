@@ -74,6 +74,17 @@ type Options struct {
 	Raid        bool
 	KillFirst   []uint32
 	PullCeiling int
+	// Start is where the run starts inside the plan (nil: the whole plan, the first row judged like any other): the
+	// first row it checks, and the point its party is placed on. That row is walked from Start.Point, not from the row
+	// before it, which the run never walks (plan-check --from-leg/--from-pull-group).
+	Start *Start
+}
+
+// Start is a run's start inside a plan: Row is the 0-based first row it checks, Point where the driver places the party
+// (the leg's start or a pull group's gather spot).
+type Start struct {
+	Row   int
+	Point dungeon.Point
 }
 
 // Finding is one point that fails one lint.
@@ -127,6 +138,7 @@ func Lint(rows planexport.Rows, nav Nav, opt Options) ([]Finding, error) {
 	c.gather = gatherPoints(c.steps)
 	c.owner = owners(c.steps, opt.World)
 	c.bosses = bossRows(c.steps)
+	c.start = opt.Start
 	var out []Finding
 	for i, s := range c.steps {
 		if moveKind(s.Kind) {
@@ -167,6 +179,7 @@ type checker struct {
 	gather []bool
 	owner  map[uint64]int // spawn guid -> step number of the pull or boss row that owns it
 	bosses []bossRow      // every boss row's index and the pull group of its leg's rows that pull with it
+	start  *Start         // the run's first checked row and the point its party is placed on (nil: the whole plan)
 	// joins caches the joiner estimate: one PullSizes pass per Lint call, not one per pull row.
 	joins     []PullFinding
 	joinsDone bool
@@ -201,8 +214,12 @@ func positioned(s planexport.StepRow) bool { return s.X != 0 || s.Y != 0 || s.Z 
 
 func pointOf(s planexport.StepRow) dungeon.Point { return dungeon.Point{X: s.X, Y: s.Y, Z: s.Z} }
 
-// prev is the index of the positioned row before i, or -1.
+// prev is the index of the positioned row before i, or -1. A run started inside the plan has no row before its start
+// row: the party is placed at Start.Point, not walked from the row before it.
 func (c *checker) prev(i int) int {
+	if c.start != nil && i <= c.start.Row {
+		return -1
+	}
 	for k := i - 1; k >= 0; k-- {
 		if positioned(c.steps[k]) {
 			return k

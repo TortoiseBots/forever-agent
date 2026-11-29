@@ -124,7 +124,7 @@ func TestPlanCheckForeverEmptyObjectsFailsDeadminesPassesWailingCaverns(t *testi
 	check := func(plan string, mapID uint32, atX, atY float32) []planlint.Finding {
 		t.Helper()
 		p, res := buildPlan(t, plan)
-		fs, _, err := lintRows(res.Rows, res.Origins, mesh(mapID, atX, atY), "", path, p, true)
+		fs, _, err := lintRows(res.Rows, res.Origins, mesh(mapID, atX, atY), "", path, p, true, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -254,16 +254,17 @@ func TestPlanCheckForeverFromLegSkipsTheEarlierWalk(t *testing.T) {
   "legs": [
     {"name": "one", "to": {"x": 70, "y": 50, "z": 0},
       "pull_groups": [{"entries": [1], "positions": [{"x": 30, "y": 50, "z": 0}], "radius": 10}]},
-    {"name": "two", "to": {"x": 90, "y": 50, "z": 0},
-      "pull_groups": [{"entries": [2], "positions": [{"x": 88, "y": 50, "z": 0}], "radius": 5}]}]}`
+    {"name": "two", "to": {"x": 190, "y": 50, "z": 0},
+      "pull_groups": [{"entries": [2], "positions": [{"x": 188, "y": 50, "z": 0}], "radius": 5}]}]}`
 	if err := os.WriteFile(filepath.Join(dir, "fromleg.json"), []byte(plan), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// Two floors with the canyon between them: the stand the run computes for the leg-0 pack from the entrance lands
-	// in the gap (the walkhole fixture), while leg 1 walks on the entrance's floor.
+	// in the gap (the walkhole fixture), while leg 1 walks on the entrance's floor. Leg 1's `to` is 120 yd from the
+	// party's start and 160 yd from the leg-0 pack: its lint must measure the start, not the pack the run never pulls.
 	mmaps := navfixture.WriteForeverDir(t, 43, []navfixture.Poly{
 		navfixture.Square(0, 0, 40, 100, 0),
-		navfixture.Square(60, 0, 100, 100, 0),
+		navfixture.Square(60, 0, 300, 100, 0),
 	}, nil)
 	var out, errOut bytes.Buffer
 	code := planCheckCmd([]string{"--dir", dir, "--mmaps", mmaps, "--forever", "fromleg"}, &out, &errOut)

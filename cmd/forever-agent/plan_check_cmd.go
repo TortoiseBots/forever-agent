@@ -263,41 +263,48 @@ func planLints(p *dungeon.Plan, planner *navmesh.Planner, dir, spawnDir string, 
 	if err != nil {
 		return nil, fmt.Sprintf("lints skipped: the exporter refused the plan: %v", err), nil
 	}
-	fs, note, err := lintResult(res, planner, dir, spawnDir, p, forever)
+	start := lintsStart(p, res, fromLeg, fromGroup)
+	fs, note, err := lintResult(res, planner, dir, spawnDir, p, forever, start)
 	if err != nil {
 		return nil, note, err
 	}
-	return fromStartFindings(fs, res, fromLeg, fromGroup), note, nil
+	return fromStartFindings(fs, start), note, nil
+}
+
+// lintsStart is where a run started with --from-leg/--from-pull-group begins: its first checked row and the point the
+// party is placed on (the leg's start or the group's gather spot; nil for the whole plan).
+func lintsStart(p *dungeon.Plan, res planexport.Result, fromLeg int, fromGroup *int) *planlint.Start {
+	switch {
+	case fromGroup != nil:
+		spot, _ := p.GatherSpot(fromLeg, *fromGroup, nil)
+		for i, o := range res.Origins {
+			if o.Leg == fromLeg && o.Group == *fromGroup && (o.Part == "approach" || o.Part == "pull" || o.Part == "hold") {
+				return &planlint.Start{Row: i, Point: spot}
+			}
+		}
+		return &planlint.Start{Row: len(res.Rows.Steps), Point: spot}
+	case fromLeg > 0:
+		spot, _ := p.LegStart(fromLeg)
+		for i, o := range res.Origins {
+			if o.Leg >= fromLeg {
+				return &planlint.Start{Row: i, Point: spot}
+			}
+		}
+		return &planlint.Start{Row: len(res.Rows.Steps), Point: spot}
+	}
+	return nil
 }
 
 // fromStartFindings drops the findings of the rows a run started with --from-leg/--from-pull-group does not walk: the
 // legs before fromLeg only place the party, and with a pull group the leg's own via points and `to` and the groups
 // before it do too (dungeon.CheckOptions says the same of the plan check). The other findings keep their row numbers.
-func fromStartFindings(fs []planlint.Finding, res planexport.Result, fromLeg int, fromGroup *int) []planlint.Finding {
-	first := 0
-	switch {
-	case fromGroup != nil:
-		first = len(res.Rows.Steps)
-		for i, o := range res.Origins {
-			if o.Leg == fromLeg && o.Group == *fromGroup && (o.Part == "approach" || o.Part == "pull" || o.Part == "hold") {
-				first = i
-				break
-			}
-		}
-	case fromLeg > 0:
-		first = len(res.Rows.Steps)
-		for i, o := range res.Origins {
-			if o.Leg >= fromLeg {
-				first = i
-				break
-			}
-		}
-	default:
+func fromStartFindings(fs []planlint.Finding, start *planlint.Start) []planlint.Finding {
+	if start == nil {
 		return fs
 	}
 	out := make([]planlint.Finding, 0, len(fs))
 	for _, f := range fs {
-		if f.Step-1 < first {
+		if f.Step-1 < start.Row {
 			continue
 		}
 		out = append(out, f)
@@ -307,8 +314,8 @@ func fromStartFindings(fs []planlint.Finding, res planexport.Result, fromLeg int
 
 // lintResult lints already built rows (an export's steps). p is the plan behind them (nil for a migration: the row's own
 // pull rules stand in); origins names each row's plan element, for the object lint's entry lookup.
-func lintResult(res planexport.Result, planner *navmesh.Planner, dir, spawnDir string, p *dungeon.Plan, forever bool) ([]planlint.Finding, string, error) {
-	return lintRows(res.Rows, res.Origins, planner, dir, spawnDir, p, forever)
+func lintResult(res planexport.Result, planner *navmesh.Planner, dir, spawnDir string, p *dungeon.Plan, forever bool, start *planlint.Start) ([]planlint.Finding, string, error) {
+	return lintRows(res.Rows, res.Origins, planner, dir, spawnDir, p, forever, start)
 }
 
 // foreverNav is a v16 planner as the plan check takes it. It does not offer ServerQuerier: a ForeverCore tile set cannot
@@ -331,7 +338,7 @@ const foreverServer = planexport.ServerForever
 
 // lintRows lints already built rows (an export's steps). p is the plan behind them (nil for a migration: the row's own
 // pull rules stand in); origins names each row's plan element, for the object lint's entry lookup (nil for a migration).
-func lintRows(rows planexport.Rows, origins []planexport.RowOrigin, planner *navmesh.Planner, dir, spawnDir string, p *dungeon.Plan, forever bool) ([]planlint.Finding, string, error) {
+func lintRows(rows planexport.Rows, origins []planexport.RowOrigin, planner *navmesh.Planner, dir, spawnDir string, p *dungeon.Plan, forever bool, start *planlint.Start) ([]planlint.Finding, string, error) {
 	var world *worldspawn.World
 	var note string
 	if forever {
@@ -339,7 +346,7 @@ func lintRows(rows planexport.Rows, origins []planexport.RowOrigin, planner *nav
 	} else {
 		world, note = worldForLints(dir, spawnDir, rows.Plan.Map)
 	}
-	opt := planlint.Options{Map: rows.Plan.Map, Level: 60, World: world}
+	opt := planlint.Options{Map: rows.Plan.Map, Level: 60, World: world, Start: start}
 	if p != nil {
 		opt.Raid, opt.KillFirst, opt.PullCeiling = p.IsRaid(), p.KillFirst, p.PullCeiling
 	}
@@ -469,7 +476,7 @@ func planLintCmd(sqlFile, planName, spawns, dir string, planner *navmesh.Planner
 			return exitUsage
 		}
 	}
-	fs, note, err := lintRows(r, nil, planner, dir, spawns, nil, forever)
+	fs, note, err := lintRows(r, nil, planner, dir, spawns, nil, forever, nil)
 	if err != nil {
 		fmt.Fprintf(stderr, "plan-check: %v\n", err)
 		return exitUsage

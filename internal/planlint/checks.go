@@ -82,6 +82,10 @@ type hopOrigin struct {
 func (c *checker) origins(i int) []hopOrigin {
 	steps := c.steps
 	var out []hopOrigin
+	if c.start != nil && i == c.start.Row {
+		// The run is placed on this point; the row before it is in a part of the plan it never walks.
+		return []hopOrigin{{Point: c.start.Point, Label: "the run's start", Step: i}}
+	}
 	add := func(p dungeon.Point, drift bool, label string, step int) {
 		for _, o := range out {
 			if dist3(o.Point, p) <= 1 {
