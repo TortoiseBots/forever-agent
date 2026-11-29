@@ -4,7 +4,7 @@ title: Quests and loot
 description: Take, share, hand in and abandon quests, answer shared quests, read the quest log, loot corpses, chests and game objects including group rolls, and run the quest-share, loot and object checks live.
 tags: [player-actions, quests, loot, gameobjects, rolls]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-28T21:00:00Z }
+generated: { by: forever-agent docs, at: 2026-11-29T22:50:00Z }
 sources:
   - id: quest-methods
     resource: internal/forever/world/serve_quest_methods.go
@@ -16,6 +16,8 @@ sources:
     resource: internal/forever/world/serve_loot_methods.go
   - id: loot
     resource: internal/forever/world/loot.go
+  - id: lock-opening
+    resource: internal/forever/world/openlock.go
   - id: method-frame
     resource: internal/forever/world/serve_method_frame.go
   - id: loot-check
@@ -153,7 +155,7 @@ the pending offer (`pending shared quest is %d, not %d`); `quest_share_accept` a
 | `loot` | `guid` or `name`; none: the open window | the window |
 | `loot_take` | `slot`, `all`, `money`, `wait_ms` | taken, left, skipped, money, window |
 | `loot_close` | `wait_ms` | closed |
-| `open_object` | `guid`, `take`, `wait_ms` | window, taken, left |
+| `open_object` | `guid`, `spell_id`, `take`, `wait_ms` | window, taken, left |
 | `use_object` | `guid`, `wait_ms` | object, outcome, hint |
 | `gameobjects` | `within`, `entry`, `name`, `type`, `limit` | rows |
 | `roll` | `looted` + `item_slot`, `choice` | the roll |
@@ -198,12 +200,21 @@ event text.
 
 ## open_object
 
-`open_object` opens a game object - a chest, a door, a lever, a quest object. It walks to it like `loot`, uses it,
+`open_object` opens a game object - a chest, a door, a lever, a quest object. It walks to it like `loot`, opens it,
 and holds whatever window it produced. `take: true` takes every takeable slot and the money, then releases the
-window and answers `taken` and `left`. `spell_id` is refused on this server: objects open with the use packet, not
-with a spell.
+window and answers `taken` and `left`.
 
-A door or lever answers `ok: true` with no window and a state change event.
+An unlocked object is opened with the use packet. A locked one (its `flags` carry `2`) is opened the way the client
+does it: by casting a lock-opening spell at it. The spells are the character's known spells whose Forever spell-data
+name is `Opening` (and `Opening - No Text`), tried in id order; a cast the server refuses as `bad targets` (the lock
+names a type this spell does not open) or `low cast level` (the lock skill is too low) moves on to the next one.
+`spell_id` names the one spell to try instead, and it must be in the character's spell book; a spell that is not
+known is refused before any packet (`spell N is not one this character knows ...`). A character with no known
+Opening spell leaves a locked object to the use packet, and a locked object whose Opening casts were all refused
+falls back to the use packet, so nothing this core opens with a use is lost.
+
+A door or lever answers `ok: true` with no window and a state change event. When a spell named with `spell_id` was
+refused, the answer is `ok: false` and the event text names the spell with its result.
 
 ## use_object
 

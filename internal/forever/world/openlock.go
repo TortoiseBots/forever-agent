@@ -1,0 +1,188 @@
+package world
+
+// Lock opening (gap G1-1): a locked chest, node or door is opened the way the client does, by casting a
+// lock-opening spell at the object (TARGET_FLAG_GAMEOBJECT) instead of relying on CMSG_GAME_OBJ_USE. On ForeverCore
+// the spell's OPEN_LOCK effect checks the lock and calls GameObject::Use, which sends the loot window or moves the
+// door (SpellEffects.cpp EffectOpenLock; CanOpenLock at Spell.cpp:9061-9133). The core also lets such a cast name a
+// spell the character does not know when it is the object's own lock spell (Player.cpp
+// ExecutePendingSpellCastRequest), but this path only names spells the character knows. A refused cast falls back to
+// the use packet, so an object this core still opens with a use is not lost.
+//
+// Which spells open a lock comes from the Forever spell data itself: the names file lists every spell, and the
+// generic lock-opening spells are the ones named "Opening" (and "Opening - No Text"); a spell the character's book
+// does not hold is never tried. A refusal that another Opening spell may not share - SPELL_FAILED_BAD_TARGETS (the
+// lock names another type) or SPELL_FAILED_LOW_CASTLEVEL (the lock skill is short) - moves on to the next one.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/pjerra/forever-agent/internal/forever/combat"
+	"github.com/pjerra/forever-agent/internal/forever/loot"
+	"github.com/pjerra/forever-agent/internal/forever/objects"
+	"github.com/pjerra/forever-agent/internal/forever/wire"
+)
+
+const (
+	// lockOpeningSpellName and lockOpeningSpellNameNoText are the Forever spell names of the generic lock-opening
+	// spells (names.tsv, tools/foreverspellgen). The numbered "Opening <something>" spells open one object and are
+	// not general lock pickers.
+	lockOpeningSpellName       = "Opening"
+	lockOpeningSpellNameNoText = "Opening - No Text"
+
+	// openCastWait bounds one lock-opening cast and the object's answer after it: the spell's cast time (an Opening
+	// cast is a few seconds) plus the window the core sends in the same tick.
+	openCastWait = 12 * time.Second
+
+	// The SpellCastResult values another Opening spell may not share (Spell::CanOpenLock): bad targets when the lock
+	// names a type this spell does not open, low cast level when the character's lock skill is short.
+	spellFailedBadTargets   int32 = 13
+	spellFailedLowCastLevel int32 = 73
+)
+
+// errOpenCast is an open whose lock-opening casts were all refused: a result (ok false), not a stop.
+var errOpenCast = errors.New("world: the lock-opening cast did not open the object")
+
+// errOpenCastNoAnswer is an open cast the object answered nothing to (the server dropped the cast, or let it go off
+// without a window or a state change): a result too, because the caller can try another way.
+var errOpenCastNoAnswer = errors.New("world: the lock-opening cast drew no answer from the object")
+
+// openCastError is one refused lock-opening cast: the spell and the server's SpellCastResult.
+type openCastError struct {
+	spell  int32
+	code   int32
+	result string
+}
+
+func (e *openCastError) Error() string { return fmt.Sprintf("spell %d: %s", e.spell, e.result) }
+
+// retryable reports a refusal another Opening spell may not share.
+func (e *openCastError) retryable() bool {
+	return e.code == spellFailedBadTargets || e.code == spellFailedLowCastLevel
+}
+
+// openGameObject opens a game object. The caller's named spell, or (for a locked object) the character's known
+// Opening spells, are cast at it first; a refused cast of a locked object falls back to CMSG_GAME_OBJ_USE, so an
+// object this core opens with a use is never lost to a lock this client cannot pick. found reports the object's
+// answer (a window, a refusal or a state change). A cast path waits for that answer here; the use path leaves it to
+// lootTarget.
+func (s *session) openGameObject(ctx context.Context, target *objects.Object, spell int32, found func() bool) error {
+	if spell > 0 {
+		return s.castOpeningSpells(ctx, target, []int32{spell}, found)
+	}
+	if target.Info.GOFlags&goFlagLocked != 0 {
+		if spells := s.knownLockOpeningSpells(); len(spells) > 0 {
+			err := s.castOpeningSpells(ctx, target, spells, found)
+			switch {
+			case err == nil:
+				return nil
+			case errors.Is(err, errOpenCast):
+				s.opts.logf("world: the lock-opening cast did not open %s: %v; using it", s.world.Name(target), err)
+			default:
+				return err
+			}
+		}
+	}
+	link := s.transport()
+	if err := link.Send(wire.CMSGGameObjUse, loot.BuildGameObjUse(target.GUID)); err != nil {
+		return fmt.Errorf("world: CMSG_GAME_OBJ_USE: %w", err)
+	}
+	// The real client follows the use with the report-use packet in the same tick; the core only runs the
+	// object's OnReportUse and the use criteria (SpellHandler.cpp:218-229), so its answer is not waited for.
+	_ = link.Send(wire.CMSGGameObjReportUse, loot.BuildGameObjReportUse(target.GUID))
+	return nil
+}
+
+// castOpeningSpells casts the lock-opening spells in order and returns the first success. SPELL_FAILED_BAD_TARGETS and
+// SPELL_FAILED_LOW_CASTLEVEL move on to the next spell; any other failure, and the last refusal, is the error.
+func (s *session) castOpeningSpells(ctx context.Context, target *objects.Object, spells []int32, found func() bool) error {
+	var tried []string
+	for i, id := range spells {
+		err := s.castOpenAt(ctx, target, id, found)
+		if err == nil {
+			return nil
+		}
+		var refusal *openCastError
+		if !errors.As(err, &refusal) {
+			return err
+		}
+		tried = append(tried, refusal.Error())
+		if !refusal.retryable() || i == len(spells)-1 {
+			return fmt.Errorf("%w: %s", errOpenCast, strings.Join(tried, "; "))
+		}
+	}
+	return fmt.Errorf("%w: no spell to try", errOpenCast) // unreachable: spells is never empty
+}
+
+// knownLockOpeningSpells returns the known generic Opening spells, ascending, read from the Forever spell data's
+// names. The ids are the data's, never a list carried over from another server's playercreateinfo.
+func (s *session) knownLockOpeningSpells() []int32 {
+	table := s.spellTable()
+	if !table.Loaded() {
+		return nil
+	}
+	book := s.spellbook()
+	seen := make(map[int32]bool, 4)
+	var out []int32
+	for _, name := range []string{lockOpeningSpellName, lockOpeningSpellNameNoText} {
+		for _, id := range table.IDsByName(name) {
+			if id > math.MaxInt32 || seen[int32(id)] || !book.known[int32(id)] {
+				continue
+			}
+			seen[int32(id)] = true
+			out = append(out, int32(id))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+// castOpenAt casts one lock-opening spell at the object and waits for found() (the object's answer) or the cast's
+// refusal. The cast is the fight log's own so a start or failure that arrives after the wait cannot be read as the
+// next cast's (castReset on every exit).
+func (s *session) castOpenAt(ctx context.Context, target *objects.Object, spell int32, found func() bool) error {
+	link := s.transport()
+	s.castSerial++
+	castID := combat.CastGUID(s.world.MapID(), spell, s.castSerial)
+	before := s.fight.castSeq
+	s.fight.beginCast(spell, castID)
+	defer s.fight.castReset()
+	req := combat.CastRequest{CastID: castID, SpellID: spell, Target: combat.ObjectTarget(target.GUID)}
+	if err := link.Send(wire.CMSGCastSpell, combat.BuildCastSpell(req)); err != nil {
+		return fmt.Errorf("world: CMSG_CAST_SPELL: %w", err)
+	}
+	deadline := link.Now().Add(openCastWait)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	went := false
+	for {
+		if found() {
+			return nil
+		}
+		if !went && s.fight.castSeq > before {
+			if s.fight.castCode != 0 || s.fight.castResult != "success" {
+				return &openCastError{spell: spell, code: s.fight.castCode, result: s.fight.castResult}
+			}
+			went = true
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !link.Now().Before(deadline) {
+			return fmt.Errorf("%w: spell %d", errOpenCastNoAnswer, spell)
+		}
+		next := link.Now().Add(100 * time.Millisecond)
+		if next.After(deadline) {
+			next = deadline
+		}
+		if err := link.WaitUntil(ctx, next); err != nil {
+			return err
+		}
+	}
+}

@@ -1,0 +1,170 @@
+package world
+
+// G1-1: a locked chest or node is opened by casting a lock-opening spell at it, the way the client does
+// (SpellEffects.cpp EffectOpenLock calls GameObject::Use). The failing case first is
+// TestServeOpenObjectCastsTheNamedSpellAtTheObject, which the old refusal of spell_id failed. The known spells come
+// from the Forever spell data's own names (the ids are never a list carried over from another server), and the open
+// tries the next one when the lock names a type this spell does not open (SPELL_FAILED_BAD_TARGETS) or the
+// character's lock skill is short (SPELL_FAILED_LOW_CASTLEVEL).
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/pjerra/forever-agent/internal/forever/wire"
+	"github.com/pjerra/forever-agent/internal/foreverspells"
+)
+
+// openingWorld is a loot world with a spell table of its own: three generic Opening spells, one "Opening - No
+// Text" and one unrelated spell, so the tests prove the names are read from the data.
+func openingWorld(t *testing.T) *lootWorld {
+	t.Helper()
+	table, err := foreverspells.Parse(strings.NewReader(
+		"# forever-spells v1 source=TEST\n"+
+			"id\tname\tclass\tskill_line\trank\tlevel\trecovery_ms\tcategory_recovery_ms\tcategory\tgcd_ms\tgcd_category\tmechanic\tdispel\tattr0\n"),
+		strings.NewReader(
+			"# forever-spell-names v1 source=TEST\n"+
+				"id\tname\n"+
+				"3365\tOpening\n"+
+				"6477\tOpening\n"+
+				"6478\tOpening\n"+
+				"9999\tFireball\n"+
+				"22810\tOpening - No Text\n"))
+	if err != nil {
+		t.Fatalf("the test spell table: %v", err)
+	}
+	l := newLootWorld(t)
+	l.s.opts.spellTable = table
+	return l
+}
+
+// learn fills the session's spell book with the ids, as SMSG_SEND_KNOWN_SPELLS does at login.
+func learn(t *testing.T, l *lootWorld, ids ...int32) {
+	t.Helper()
+	dispatchSpellPacket(t, l.s, wire.SMSGSendKnownSpells, r5KnownPayload(ids, nil))
+}
+
+func TestServeOpenObjectCastsTheNamedSpellAtTheObject(t *testing.T) {
+	l := openingWorld(t)
+	learn(t, l, 6477)
+	l.chest(lootChest, lootIDChest, 2, 0, twoItems()...)
+	res, err := l.s.serveOpenObject(context.Background(), serveOpenObjectParams{GUID: GUID(lootChest), SpellID: 6477})
+	if err != nil || !res.OK || res.Window == nil {
+		t.Fatalf("open_object: %+v %v", res, err)
+	}
+	if len(l.casts) != 1 || l.casts[0].spell != 6477 || l.casts[0].flags != 0x800 || l.casts[0].target != lootChest {
+		t.Fatalf("casts %+v", l.casts)
+	}
+	if l.count(wire.CMSGGameObjUse) != 0 || l.count(wire.CMSGGameObjReportUse) != 0 {
+		t.Fatal("a spell open also sent the use packet")
+	}
+}
+
+func TestServeOpenObjectRefusesAnUnknownSpellWithoutAPacket(t *testing.T) {
+	l := openingWorld(t)
+	learn(t, l, 6477)
+	l.chest(lootChest, lootIDChest, 2, 0)
+	if _, err := l.s.serveOpenObject(context.Background(), serveOpenObjectParams{GUID: GUID(lootChest), SpellID: 9999}); err == nil || !strings.Contains(err.Error(), "knows") {
+		t.Fatalf("an unknown spell answered %v", err)
+	}
+	if len(l.sent) != 0 {
+		t.Fatalf("%d packet(s) sent", len(l.sent))
+	}
+}
+
+func TestServeOpenObjectLockedChestRetriesTheKnownOpeningSpells(t *testing.T) {
+	l := openingWorld(t)
+	// The book order is not the data's: the open tries the named spells ascending.
+	learn(t, l, 6478, 9999, 6477, 3365)
+	l.castFail = map[int32]int32{3365: 13, 6477: 73} // bad targets, low cast level
+	l.lockedChest(lootChest, lootIDChest, 2, 0, twoItems()...)
+	res, err := l.s.serveOpenObject(context.Background(), serveOpenObjectParams{GUID: GUID(lootChest)})
+	if err != nil || !res.OK || res.Window == nil || len(res.Window.Items) != 2 {
+		t.Fatalf("open_object: %+v %v", res, err)
+	}
+	var spells []int32
+	for _, c := range l.casts {
+		spells = append(spells, c.spell)
+	}
+	if !slices.Equal(spells, []int32{3365, 6477, 6478}) {
+		t.Fatalf("casts %v", spells)
+	}
+	if l.count(wire.CMSGGameObjUse) != 0 {
+		t.Fatal("a locked chest was opened with the use packet")
+	}
+}
+
+func TestServeOpenObjectLockedChestReportsTheRefusals(t *testing.T) {
+	l := openingWorld(t)
+	learn(t, l, 6477, 6478)
+	l.castFail = map[int32]int32{6477: 13}
+	l.lockedChest(lootChest, lootIDChest, 2, 0)
+	res, err := l.s.serveOpenObject(context.Background(), serveOpenObjectParams{GUID: GUID(lootChest), SpellID: 6477})
+	if err != nil {
+		t.Fatalf("a refused cast was an RPC error: %v", err)
+	}
+	if res.OK || res.Event == nil || res.Event.Text == "" {
+		t.Fatalf("answer %+v", res)
+	}
+	if !strings.Contains(res.Event.Text, "bad targets") {
+		t.Fatalf("event text %q", res.Event.Text)
+	}
+	if l.s.methodLoot != nil {
+		t.Fatal("a refused open held a window")
+	}
+	if l.count(wire.CMSGGameObjUse) != 0 {
+		t.Fatal("a named spell fell back to the use packet")
+	}
+}
+
+func TestServeOpenObjectLockedChestFallsBackToTheUsePacket(t *testing.T) {
+	l := openingWorld(t)
+	learn(t, l, 6477, 6478)
+	l.castFail = map[int32]int32{6477: 13, 6478: 73}
+	l.lockedChest(lootChest, lootIDChest, 2, 0, twoItems()...)
+	res, err := l.s.serveOpenObject(context.Background(), serveOpenObjectParams{GUID: GUID(lootChest)})
+	if err != nil || !res.OK || res.Window == nil || len(res.Window.Items) != 2 {
+		t.Fatalf("open_object: %+v %v", res, err)
+	}
+	if len(l.casts) != 2 || l.count(wire.CMSGGameObjUse) != 1 {
+		t.Fatalf("casts %+v, use packets %d", l.casts, l.count(wire.CMSGGameObjUse))
+	}
+	if !strings.Contains(strings.Join(l.lines, "\n"), "using it") {
+		t.Fatalf("no fallback log line: %q", l.lines)
+	}
+}
+
+func TestServeOpenObjectLockedChestWithoutAnOpeningSpellUsesTheObject(t *testing.T) {
+	l := openingWorld(t)
+	learn(t, l, 9999)
+	l.lockedChest(lootChest, lootIDChest, 2, 0, twoItems()...)
+	res, err := l.s.serveOpenObject(context.Background(), serveOpenObjectParams{GUID: GUID(lootChest)})
+	if err != nil || !res.OK || res.Window == nil {
+		t.Fatalf("open_object: %+v %v", res, err)
+	}
+	if len(l.casts) != 0 || l.count(wire.CMSGGameObjUse) != 1 {
+		t.Fatalf("casts %+v, use packets %d", l.casts, l.count(wire.CMSGGameObjUse))
+	}
+}
+
+// TestLootTargetCastsAtALockedObjectForThePlanObjectSteps: the plan's loot_object and use_object ports both read a
+// window through lootTarget, so a locked object is opened there the same way.
+func TestLootTargetCastsAtALockedObjectForThePlanObjectSteps(t *testing.T) {
+	l := openingWorld(t)
+	learn(t, l, 6477)
+	l.lockedChest(lootChest, lootIDChest, 2, 0, twoItems()...)
+	o, ok := l.s.world.Object(lootChest)
+	if !ok {
+		t.Fatal("the chest is not in the model")
+	}
+	release, err := l.s.lootTarget(context.Background(), o)
+	defer release()
+	if err != nil {
+		t.Fatalf("lootTarget: %v", err)
+	}
+	if len(l.casts) != 1 || l.casts[0].spell != 6477 || l.s.loot.window == nil {
+		t.Fatalf("casts %+v window %+v", l.casts, l.s.loot.window)
+	}
+}

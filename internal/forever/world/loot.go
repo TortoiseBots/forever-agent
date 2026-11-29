@@ -332,6 +332,12 @@ func stateChangedFrom(before objects.Info, seen bool, now objects.Info) bool {
 // reads s.loot.window at call time, not here: a window may arrive for another owner than the target, after the
 // window wait, or during a later wait, and every one of those exits still owes the server a release.
 func (s *session) lootTarget(ctx context.Context, target *objects.Object) (release func(), err error) {
+	return s.lootTargetWith(ctx, target, 0)
+}
+
+// lootTargetWith is lootTarget with a lock-opening spell to cast at a game object; 0 picks the known Opening spells
+// of a locked object (openlock.go) and opens it with the use packet when there are none.
+func (s *session) lootTargetWith(ctx context.Context, target *objects.Object, spell int32) (release func(), err error) {
 	release = func() { s.releaseLeftover(s.loot.window) }
 	link := s.transport()
 	r := &s.report.Loot
@@ -364,12 +370,9 @@ func (s *session) lootTarget(ctx context.Context, target *objects.Object) (relea
 	}
 
 	if r.Kind == "game object" {
-		if err := link.Send(wire.CMSGGameObjUse, loot.BuildGameObjUse(target.GUID)); err != nil {
-			return release, fmt.Errorf("world: CMSG_GAME_OBJ_USE: %w", err)
+		if err := s.openGameObject(ctx, target, spell, found); err != nil {
+			return release, err
 		}
-		// The real client follows the use with the report-use packet in the same tick; the core only runs the
-		// object's OnReportUse and the use criteria (SpellHandler.cpp:218-229), so its answer is not waited for.
-		_ = link.Send(wire.CMSGGameObjReportUse, loot.BuildGameObjReportUse(target.GUID))
 	} else {
 		if err := link.Send(wire.CMSGLootUnit, loot.BuildLootUnit(target.GUID)); err != nil {
 			return release, fmt.Errorf("world: CMSG_LOOT_UNIT: %w", err)

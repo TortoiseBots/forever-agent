@@ -243,6 +243,11 @@ func fakeMoneyNotify(money uint64) []byte {
 // fakeGameObjectCreate is one TYPEID_GAME_OBJECT create block with GameObjectData::WriteCreate (UpdateFields.cpp
 // :7515-7569): entry, display, flags, faction, level, state, type and the assist bit.
 func fakeGameObjectCreate(guid []byte, mapID uint16, x, y, z float32, entry int32, state, goType int8) []byte {
+	return fakeGameObjectCreateFlags(guid, mapID, x, y, z, entry, state, goType, 0)
+}
+
+// fakeGameObjectCreateFlags is fakeGameObjectCreate with the game object's flags (GO_FLAG_LOCKED is 0x2).
+func fakeGameObjectCreateFlags(guid []byte, mapID uint16, x, y, z float32, entry int32, state, goType int8, flags uint32) []byte {
 	values := wire.NewWriter()
 	values.WriteU8(0)      // field flags
 	values.WriteU8(3)      // fragCGObject
@@ -260,8 +265,8 @@ func fakeGameObjectCreate(guid []byte, mapID uint16, x, y, z float32, entry int3
 	values.WriteU32(0)     // StateWorldEffectsQuestObjectiveID
 	wire.WritePackedGUID(values, wire.GUID{})
 	wire.WritePackedGUID(values, wire.GUID{})
-	values.WriteU32(0) // Flags
-	values.WriteU32(0) // FlagsB
+	values.WriteU32(flags) // Flags
+	values.WriteU32(0)     // FlagsB
 	for range 4 {
 		values.WriteFloat32(0) // ParentRotation
 	}
