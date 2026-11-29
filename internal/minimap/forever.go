@@ -327,6 +327,10 @@ func findFold(dir, name string) (string, bool) {
 	return "", false
 }
 
+// FindFile returns the path of the file or folder named name under dir, comparing case-insensitively, and refuses a
+// symlink that leads out of dir. It is findFold for readers outside this package (the scene exporter finds Map.db2).
+func FindFile(dir, name string) (string, bool) { return findFold(dir, name) }
+
 // insideRoot reports whether path, with every symlink resolved, is still inside root (also resolved).
 func insideRoot(root, path string) bool {
 	r, err := filepath.EvalSymlinks(root)

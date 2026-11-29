@@ -29,6 +29,7 @@ func TestRunDispatchesEveryUsageCommand(t *testing.T) {
 		"dashboard":       {"--help"},
 		"minimap-extract": {},
 		"casc-cat":        {},
+		"scene3d-export":  {},
 		"plan-export":     {},
 		"plan-check":      {},
 		"path-check":      {},
