@@ -100,6 +100,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return minimapCmd(args[1:], stdout, stderr)
 	case "casc-cat":
 		return cascCatCmd(args[1:], stdout, stderr)
+	case "scene3d-export":
+		return scene3dCmd(args[1:], stdout, stderr)
 	case "plan-export":
 		return planExportCmd(args[1:], stdout, stderr)
 	case "plan-check":
@@ -183,6 +185,7 @@ const usageText = `usage:
   forever-agent minimap-extract --client DIR|--forever (--client DIR | --casc DIR [--product P]) --db2 DIR --out DIR [--maps 70,209|all-instances] [--mmaps DIR] [--wmo-block-yards Y] [--list]
   forever-agent minimap-extract --forever --casc DIR --db2 DIR --maps ID --wmo-probe
   forever-agent casc-cat --install DIR [--product P] --fdid N --out FILE
+  forever-agent scene3d-export --install DIR --db2 DIR --map ID (--tiles r:c,... | --around x,y [--radius N]) [--with terrain,wmo,m2] [--product P] [--out DIR]
   forever-agent plan-export [--dir dungeons] [--allow-draft] [--drop-companions-loot] [--carrier-chests] [--skip-legs NAME,...] [--with-optional NAME,...] [--with-legs NAME,...] [--mmaps DIR] [--rev SHA] [--stamp YYYYMMDDHHMMSS] [--force] --out FILE|DIR (<plan>... | --all-live)
   forever-agent plan-export --forever [--report] [--dir dungeons] [--mmaps DIR] [--stamp YYYYMMDDHHMMSS] [--force] --out DIR|FILE (<plan>... | --all-live)
   forever-agent plan-check [--dir dungeons] --mmaps DIR [--from-leg N [--from-pull-group N]] [--spawns DIR] [--forever [--spawns FILE]] [--json] <plan>...
