@@ -422,7 +422,7 @@ func (r *Runner) trialTeardown(ctx context.Context, rep *Repeat, trialID string)
 	// party identity check is still logged out and cleared here.
 	hires := acquiredHires(rep)
 	prov := &Provisioner{Client: rep.Client, TB: tb, Ledger: rep.Ledger, Server: r.Server,
-		GrantPath: rep.GrantPath, Account: rep.Account, SessionPath: rep.SessionPath}
+		GrantPath: rep.GrantPath, Account: rep.Account, SessionPath: rep.SessionPath, Trial: rep.TrialID}
 	if prov.Server == "" {
 		prov.Server = rep.Server
 	}
@@ -477,8 +477,23 @@ func (r *Runner) trialTeardown(ctx context.Context, rep *Repeat, trialID string)
 		// the hire's own unit row must stop answering as well. The guid is
 		// resolved now, from the registry or the party roster.
 		guid := r.resolveHireGUID(releaseCtx, rep, h)
-		lines, ev, proved := r.logoutProved(releaseCtx, rep.Client, tb, h.name, guid)
+		// Every send re-reads the proof immediately before it: the session
+		// may have been replaced between the check above and the send (or
+		// between the first send and its retry), and `.tb logout` acts on
+		// whatever session holds the character at that moment.
+		verify := func(vctx context.Context) (bool, string) {
+			return prov.ownsSession(vctx, h.name, h.master)
+		}
+		out := r.logoutProved(releaseCtx, rep.Client, tb, h.name, guid, verify)
 		cancelRelease()
+		lines, ev, proved := out.lines, out.evidence, out.proved
+		if !out.sent {
+			r.logf("%s: .tb logout %s: %s", trialID, h.name, ev)
+			problems = append(problems, "logout of "+h.name+" not sent: "+ev)
+			rep.Ledger.Add(map[string]any{"kind": "logged_out", "bot": h.name, "guid": guid, "reply": firstLines(lines),
+				"error": ev})
+			continue
+		}
 		if !proved {
 			r.logf("%s: .tb logout %s: %s", trialID, h.name, ev)
 			problems = append(problems, "logout of "+h.name+" not confirmed: "+ev)
@@ -501,21 +516,49 @@ func (r *Runner) trialTeardown(ctx context.Context, rep *Repeat, trialID string)
 	return problems
 }
 
+// logoutResult is one attempt series of `.tb logout`: the last send's lines,
+// the evidence line, whether the logout was proved, and whether any send went
+// out at all.
+type logoutResult struct {
+	lines    []string
+	evidence string
+	proved   bool
+	sent     bool
+}
+
 // logoutProved sends `.tb logout` and waits for the hire to leave both the
 // party roster and the server's unit list. The module answers before the
 // character is logged out, and a party roster drop alone is no proof (a kick
 // or a party disband drops the name while the bot stays online), so the unit
 // row of the setup's recorded guid must stop answering too. A refusal is
 // returned at once; a hire still online after the wait gets one more send,
-// then the caller records the problem. It returns the last send's lines, the
-// evidence, and whether the logout was proved.
-func (r *Runner) logoutProved(ctx context.Context, client *Client, tb *tbcmd.Client, name, guid string) ([]string, string, bool) {
-	var lines []string
+// then the caller records the problem.
+//
+// verify re-reads the bench's proof of the login IMMEDIATELY before every
+// send, the retry included: the session can be replaced between the caller's
+// own check and the send, and `.tb logout` ends whatever session holds the
+// character at that moment. When the proof cannot be shown again, no send
+// goes out (sent is false) and the evidence names the reason.
+func (r *Runner) logoutProved(ctx context.Context, client *Client, tb *tbcmd.Client, name, guid string, verify func(context.Context) (bool, string)) logoutResult {
+	var out logoutResult
 	last := ""
 	var lastErr error
 	for send := 1; send <= 2; send++ {
+		if verify != nil {
+			if owned, why := verify(ctx); !owned {
+				if out.sent {
+					out.evidence = "left alone: the bench's proof of the login cannot be shown again immediately before the retry (" +
+						why + "); no further logout sent"
+				} else {
+					out.evidence = "left alone: the bench's proof of the login cannot be shown again immediately before the logout (" +
+						why + "); no logout sent"
+				}
+				return out
+			}
+		}
 		l, err := tb.FreeTextLogout(ctx, name)
-		lines = l
+		out.sent = true
+		out.lines = l
 		if err != nil {
 			lastErr = err
 			// A module refusal is its answer and is reported; a transport
@@ -527,37 +570,51 @@ func (r *Runner) logoutProved(ctx context.Context, client *Client, tb *tbcmd.Cli
 				continue
 			}
 			if ok, why := logoutSettledNow(ctx, client, name, guid); ok {
-				return lines, "logout sent; " + why, true
+				out.evidence = "logout sent; " + why
+				out.proved = true
+				return out
 			}
-			return lines, trimReason(tbErrText(err, l)), false
+			out.evidence = trimReason(tbErrText(err, l))
+			out.proved = false
+			return out
 		}
 		lastErr = nil
 		if guid == "" {
 			// Without the hire's guid there is no second read to prove the
 			// logout; one send and the problem, never a long wait.
-			return lines, "logout sent; the hire has no recorded guid, so a roster drop alone cannot prove it", false
+			out.evidence = "logout sent; the hire has no recorded guid, so a roster drop alone cannot prove it"
+			out.proved = false
+			return out
 		}
 		deadline := time.Now().Add(r.logoutWait())
 		for {
 			ok, why := logoutSettledNow(ctx, client, name, guid)
 			last = why
 			if ok {
-				return lines, "logout sent; " + why, true
+				out.evidence = "logout sent; " + why
+				out.proved = true
+				return out
 			}
 			if !time.Now().Before(deadline) {
 				break
 			}
 			select {
 			case <-ctx.Done():
-				return lines, "logout sent; the wait ended with " + last, false
+				out.evidence = "logout sent; the wait ended with " + last
+				out.proved = false
+				return out
 			case <-time.After(r.logoutPoll()):
 			}
 		}
 	}
 	if lastErr != nil {
-		return lines, trimReason(tbErrText(lastErr, lines)), false
+		out.evidence = trimReason(tbErrText(lastErr, out.lines))
+		out.proved = false
+		return out
 	}
-	return lines, "still online after two logout sends: " + last, false
+	out.evidence = "still online after two logout sends: " + last
+	out.proved = false
+	return out
 }
 
 // logoutSettledNow reports whether the hire is proved gone: off the party

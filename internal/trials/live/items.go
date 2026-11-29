@@ -24,13 +24,19 @@ package live
 // A give is recorded at grant time, from the give's own answer: setup sends
 // `.tb additem` and the module answers `additem bot= item= created=<guid;...>`,
 // naming every item instance that very give created on that character. Those
-// GUIDs, and only those, are recorded. Inventory differences are never
-// evidence: a copy that appears between two scans may have been looted,
-// mailed or traded in, and a scan cannot say what created it. A give whose
-// answer names no created instance (a module without the record, a merged
-// stack, a refusal, a transport failure) records nothing and is reported:
-// those copies are never the trial's to delete. Counts, entries and slots are
-// never taken as provenance either.
+// GUIDs, and only those, are recorded. Before the send, a pending record
+// (trial, character, item, the count about to be granted) is written; the
+// answer and the post-give scan then replace it, in one write, with the
+// grants they proved. A give whose answer is lost, or a process that dies
+// after the send, leaves the pending record behind: the next run sends no
+// give to that character and says why, because the copies that give may have
+// created cannot be named. Inventory differences are never evidence: a copy
+// that appears between two scans may have been looted, mailed or traded in,
+// and a scan cannot say what created it. A give whose answer names no created
+// instance (a module without the record, a merged stack) records nothing and
+// is reported: those copies are never the trial's to delete. Counts, entries
+// and slots are never taken as provenance either, and a grant's count is the
+// number of units the bench itself granted, not a number a later scan shows.
 //
 // The clear deletes each recorded GUID with `.tb removeitem <character> guid
 // <guid>`, one copy at a time, only on the character the record names. A worn
@@ -62,23 +68,41 @@ import (
 )
 
 // ItemGrant is one item instance a trial gave a character: the GUID the
-// server named for it, the item it is, who received it, and the count the
-// server itself showed in that instance right after the give. The count is
-// the number of units the bench put there: the clear deletes the instance
-// only while the server still shows exactly that many, because a stack that
-// grew or shrank since may hold units the bench never created.
+// server named for it, the item it is, who received it, and the number of
+// units the bench itself granted. The count is never a number a later read
+// showed: a loot or a mail can merge into the new stack between the give and
+// any read. It is recorded when the reply names one created instance; a split
+// give (several created GUIDs) records no count. A created stack that took
+// part of the grant merged into an existing copy shows a different count, so
+// the clear leaves it in place and reports it.
+// The clear deletes the instance only while the server still shows exactly
+// the recorded count, because a stack that grew or shrank since may hold
+// units the bench never created.
 type ItemGrant struct {
 	Server    string `json:"server"`
 	Character string `json:"character"`
 	CharGUID  string `json:"char_guid,omitempty"`
+	Trial     string `json:"trial,omitempty"`
 	Item      uint32 `json:"item"`
 	GUID      string `json:"guid"`
 	Count     int    `json:"count,omitempty"`
 	Grant     uint64 `json:"grant,omitempty"`
+	// PendingRef is the Grant id of the pending record this grant resolved:
+	// while the pending record is still in the file, its ref proves it was
+	// answered and must not block a later give. A pending record itself
+	// carries Pending and no GUID: it says a give was sent and its answer
+	// was never recorded, so no copy may be deleted on its word.
+	PendingRef uint64 `json:"pending_ref,omitempty"`
+	Pending    bool   `json:"pending,omitempty"`
 }
 
-// sameGrant reports whether two records are the same stored grant.
+// sameGrant reports whether two records are the same stored grant. A pending
+// record has no GUID: its Grant id is its identity.
 func sameGrant(a, b ItemGrant) bool {
+	if a.Pending || b.Pending {
+		return a.Pending && b.Pending && a.Grant != 0 && a.Grant == b.Grant &&
+			strings.EqualFold(a.Server, b.Server) && strings.EqualFold(a.Character, b.Character)
+	}
 	return strings.EqualFold(a.Server, b.Server) && strings.EqualFold(a.Character, b.Character) &&
 		a.Item == b.Item && strings.EqualFold(a.GUID, b.GUID)
 }
@@ -164,6 +188,13 @@ func (g *grantFile) load() ([]ItemGrant, error) {
 		}
 		if rec.Item == 0 || strings.TrimSpace(rec.Server) == "" || strings.TrimSpace(rec.Character) == "" {
 			return nil, fmt.Errorf("%s: record %d names no server, character or item", g.path, i+1)
+		}
+		if rec.Pending {
+			if rec.Grant == 0 || strings.TrimSpace(rec.GUID) != "" {
+				return nil, fmt.Errorf("%s: record %d is a pending grant without its grant id or with an item guid", g.path, i+1)
+			}
+			out = append(out, rec)
+			continue
 		}
 		if guid, err := tbcmd.ItemGUID(rec.GUID); err != nil {
 			return nil, fmt.Errorf("%s: record %d: %w", g.path, i+1, err)
@@ -254,20 +285,23 @@ func (g *grantFile) writable() error {
 }
 
 // add records grants in one write; a record already stored (same server,
-// character, item and GUID) is not written twice. A grant that does not name
-// its server, character, item and 32-hex GUID is refused here: the file must
-// never hold a record its own loader rejects.
+// character, item and GUID, or the same pending grant id) is not written
+// twice. A real grant that does not name its server, character, item and
+// 32-hex GUID is refused here, and so is a pending record without its grant
+// id or with an item GUID: the file must never hold a record its own loader
+// rejects.
 func (g *grantFile) add(grants []ItemGrant) error {
 	if len(grants) == 0 {
 		return nil
 	}
+	if err := validateGrants(grants); err != nil {
+		return err
+	}
 	for i, n := range grants {
-		if strings.TrimSpace(n.Server) == "" || strings.TrimSpace(n.Character) == "" || n.Item == 0 {
-			return fmt.Errorf("grant %d names no server, character or item", i+1)
+		if n.Pending {
+			continue
 		}
-		if guid, err := tbcmd.ItemGUID(n.GUID); err != nil {
-			return fmt.Errorf("grant %d: %w", i+1, err)
-		} else {
+		if guid, err := tbcmd.ItemGUID(n.GUID); err == nil {
 			grants[i].GUID = guid
 		}
 	}
@@ -314,11 +348,197 @@ func (g *grantFile) add(grants []ItemGrant) error {
 	return nil
 }
 
+// validateGrants refuses a record the loader would reject: a real grant needs
+// its server, character, item and 32-hex GUID; a pending record needs its
+// grant id and no GUID.
+func validateGrants(grants []ItemGrant) error {
+	for i, n := range grants {
+		if strings.TrimSpace(n.Server) == "" || strings.TrimSpace(n.Character) == "" || n.Item == 0 {
+			return fmt.Errorf("grant %d names no server, character or item", i+1)
+		}
+		if n.Pending {
+			if n.Grant == 0 || strings.TrimSpace(n.GUID) != "" {
+				return fmt.Errorf("pending grant %d needs its grant id and no item guid", i+1)
+			}
+			continue
+		}
+		if _, err := tbcmd.ItemGUID(n.GUID); err != nil {
+			return fmt.Errorf("grant %d: %w", i+1, err)
+		}
+	}
+	return nil
+}
+
+// resolvedRefs is the set of pending grant ids this journal already answered:
+// every real grant carries the id of the pending record its give replaced.
+// The file's grants and the ones this process confirmed but could not write
+// both count, so a journal whose final write failed does not block the clear
+// that follows.
+func (g *grantFile) resolvedRefs(list []ItemGrant) map[uint64]bool {
+	refs := map[uint64]bool{}
+	mark := func(rec ItemGrant) {
+		if !rec.Pending && rec.PendingRef != 0 {
+			refs[rec.PendingRef] = true
+		}
+	}
+	for _, rec := range list {
+		mark(rec)
+	}
+	for _, rec := range g.live {
+		mark(rec)
+	}
+	return refs
+}
+
+// pendingFor lists the unresolved pending grants of one character on one
+// server: records whose give was sent and whose answer was never recorded.
+// Those bags hold copies no grant names, so no give may go there again before
+// a human resolves the record.
+func (g *grantFile) pendingFor(server, character string) ([]ItemGrant, error) {
+	grantMu.Lock()
+	defer grantMu.Unlock()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	list, err := g.load()
+	if err != nil {
+		return nil, err
+	}
+	refs := g.resolvedRefs(list)
+	var out []ItemGrant
+	for _, rec := range list {
+		if rec.Pending && !refs[rec.Grant] &&
+			strings.EqualFold(rec.Server, server) && strings.EqualFold(rec.Character, character) {
+			out = append(out, rec)
+		}
+	}
+	return out, nil
+}
+
+// beginPending writes the record of a give BEFORE `.tb additem` is sent: the
+// trial, character, item and the count the bench is about to grant, under a
+// grant id the reply's own records carry back. A give whose answer is lost or
+// whose process dies leaves it behind, so the next run finds an unresolved
+// pending record instead of an inventory it cannot account for.
+func (g *grantFile) beginPending(rec ItemGrant) error {
+	rec.Pending = true
+	rec.GUID = ""
+	if rec.Grant == 0 {
+		return fmt.Errorf("a pending grant record needs its grant id")
+	}
+	return g.add([]ItemGrant{rec})
+}
+
+// resolvePending replaces one pending record with the grants the give's own
+// answer and the post-give scan proved, in ONE write: a crash leaves either
+// the pending record (nothing clearable) or the grants (all clearable), never
+// both and never neither. The grants carry the pending record's id, so a
+// pending record still in the file after a failed write is known answered.
+func (g *grantFile) resolvePending(pending ItemGrant, grants []ItemGrant) error {
+	if !pending.Pending || pending.Grant == 0 {
+		return fmt.Errorf("resolvePending needs the pending record's grant id")
+	}
+	if len(grants) == 0 {
+		return fmt.Errorf("resolvePending needs at least one grant")
+	}
+	for i := range grants {
+		grants[i].PendingRef = pending.Grant
+	}
+	if err := validateGrants(grants); err != nil {
+		return err
+	}
+	for i, n := range grants {
+		if guid, err := tbcmd.ItemGUID(n.GUID); err == nil {
+			grants[i].GUID = guid
+		}
+	}
+	grantMu.Lock()
+	defer grantMu.Unlock()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	list, err := g.load()
+	if err != nil {
+		return err
+	}
+	kept := list[:0]
+	for _, have := range list {
+		if sameGrant(have, pending) {
+			continue
+		}
+		kept = append(kept, have)
+	}
+	var added []ItemGrant
+	for _, n := range grants {
+		known := false
+		for _, have := range kept {
+			if sameGrant(have, n) {
+				known = true
+				break
+			}
+		}
+		if !known {
+			kept = append(kept, n)
+			added = append(added, n)
+		}
+	}
+	if err := g.store(kept); err != nil {
+		// The server named these instances; their records stay in memory so
+		// this run's teardown can still delete exactly them. The pending
+		// record keeps its refs in them: pendingFor reads this list too.
+		for _, n := range added {
+			known := false
+			for _, have := range g.live {
+				if sameGrant(have, n) {
+					known = true
+					break
+				}
+			}
+			if !known {
+				g.live = append(g.live, n)
+			}
+		}
+		return err
+	}
+	return nil
+}
+
+// dropPending removes one pending record after a give the module refused or
+// one that created no instance of its own: nothing the bench could delete
+// exists, so the record must not block the next give.
+func (g *grantFile) dropPending(pending ItemGrant) error {
+	if !pending.Pending || pending.Grant == 0 {
+		return fmt.Errorf("dropPending needs the pending record's grant id")
+	}
+	grantMu.Lock()
+	defer grantMu.Unlock()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	list, err := g.load()
+	if err != nil {
+		return err
+	}
+	kept := list[:0]
+	for _, have := range list {
+		if sameGrant(have, pending) {
+			continue
+		}
+		kept = append(kept, have)
+	}
+	return g.store(kept)
+}
+
 // retire removes the settled grants in one write. A record that changed since
-// it was read is left in place.
+// it was read is left in place. A pending record whose id one of the settled
+// grants carries is removed with it: the give it marked is answered, and its
+// copies are handled.
 func (g *grantFile) retire(settled []ItemGrant) error {
 	if len(settled) == 0 {
 		return nil
+	}
+	refs := map[uint64]bool{}
+	for _, s := range settled {
+		if s.PendingRef != 0 {
+			refs[s.PendingRef] = true
+		}
 	}
 	grantMu.Lock()
 	defer grantMu.Unlock()
@@ -331,10 +551,14 @@ func (g *grantFile) retire(settled []ItemGrant) error {
 	keep := list[:0]
 	for _, have := range list {
 		drop := false
-		for _, s := range settled {
-			if sameGrant(have, s) {
-				drop = true
-				break
+		if have.Pending {
+			drop = refs[have.Grant]
+		} else {
+			for _, s := range settled {
+				if sameGrant(have, s) {
+					drop = true
+					break
+				}
 			}
 		}
 		if !drop {
@@ -388,6 +612,9 @@ func (g *grantFile) forCharacter(server, character string) ([]ItemGrant, error) 
 	}
 	var out []ItemGrant
 	for _, rec := range list {
+		if rec.Pending {
+			continue
+		}
 		if strings.EqualFold(rec.Server, server) && strings.EqualFold(rec.Character, character) {
 			out = append(out, rec)
 		}
@@ -493,16 +720,78 @@ func grantFailure(err error) error {
 	return nil
 }
 
+// PendingGrant is a give the journal still marks unsettled: an `.tb additem`
+// for this character was sent and its answer was never recorded (the process
+// died, or the send's answer was lost before the record could be resolved).
+// The bench cannot say which copies the server created, so it must not give
+// into those bags again blindly: the trial SKIPs and names the record for a
+// human, and the clear leaves it and reports it.
+type PendingGrant struct {
+	Character string
+	Grants    []ItemGrant
+}
+
+func (e *PendingGrant) Error() string {
+	return "not given: the item grant journal holds an unresolved pending grant for " +
+		e.Character + " (" + describePending(e.Grants) + "): an earlier give was sent and its answer was never recorded, so the bench cannot say which copies the server created; the bags are left to a human and the trial is SKIPPED"
+}
+
+// asPendingGrant reports whether err is a *PendingGrant.
+func asPendingGrant(err error) (*PendingGrant, bool) {
+	var u *PendingGrant
+	if errors.As(err, &u) {
+		return u, true
+	}
+	return nil, false
+}
+
+// describePending names pending records for the evidence line: item, the
+// count the bench granted, the trial that sent the give and the grant id.
+func describePending(grants []ItemGrant) string {
+	parts := make([]string, 0, len(grants))
+	for _, rec := range grants {
+		trial := rec.Trial
+		if trial == "" {
+			trial = "unknown trial"
+		}
+		parts = append(parts, fmt.Sprintf("item %d, %d unit(s) granted, trial %s, grant %d",
+			rec.Item, rec.Count, trial, rec.Grant))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// pendingGrantIn reports whether evidence names an unresolved pending grant.
+func pendingGrantIn(evidence string) bool {
+	return strings.Contains(evidence, "unresolved pending grant")
+}
+
 // giveItem sends one `.tb additem` and records the item instances the
 // module's answer says that give created (created=), on the character the
-// answer names, before the next server call. Two things are proved before the
-// give: the grant journal can be written (a give whose GUIDs no durable record
-// can hold is a copy nothing could ever take back, so nothing is given), and
+// answer names, before the next server call.
+//
+// Three things are proved before the give: the grant journal can be written (a
+// give whose GUIDs no durable record can hold is a copy nothing could ever
+// take back, so nothing is given); the character's journal holds no unresolved
+// pending grant (an earlier give there was sent and never recorded, so its
+// copies are unknown and the trial SKIPs instead of giving again blindly); and
 // the module can list its copies by GUID (a module that cannot say which
-// instances exist can never prove a later deletion). A give the module applied
-// whose answer names no created instance, or whose answer is lost, is an
-// *UnrecordedGrant: no scan, count or inventory difference ever stands in for
-// that answer, and the trial and the sweep stop on it.
+// instances exist can never prove a later deletion).
+//
+// The pending record is written BEFORE `.tb additem` and resolved in one write
+// after the post-give scan: the record of the copies the give created and the
+// removal of the pending record go together, so a crash leaves the pending
+// record the next run must stop on. A give the module applied whose answer
+// names no created instance, or whose answer is lost, is an *UnrecordedGrant,
+// and its pending record stays: no scan, count or inventory difference ever
+// stands in for that answer, and the trial and the sweep stop on it.
+//
+// A grant's Count is the number of units the bench itself granted, never a
+// number a later scan showed: a loot or a mail can merge into the new stack
+// between the give and any read, and those units are not the bench's. The
+// count is recorded when the reply names one created instance; a reply that
+// names several (the core split the grant) records no count. A created stack
+// that also took units merged into a copy the hire already carried shows a
+// different count, so the clear leaves it and reports it.
 func (p *Provisioner) giveItem(ctx context.Context, bot string, item uint32, count uint32) ([]string, error) {
 	if count == 0 {
 		count = 1
@@ -510,55 +799,79 @@ func (p *Provisioner) giveItem(ctx context.Context, bot string, item uint32, cou
 	if err := p.grants().writable(); err != nil {
 		return nil, fmt.Errorf("nothing given: the item grant journal cannot be written, so a copy this give created could not be recorded for cleanup: %w", err)
 	}
+	if pending, perr := p.grants().pendingFor(p.Server, bot); perr != nil {
+		return nil, fmt.Errorf("nothing given: the item grant journal cannot be read, so an unresolved pending grant cannot be ruled out: %w", perr)
+	} else if len(pending) > 0 {
+		return nil, &PendingGrant{Character: bot, Grants: pending}
+	}
 	if _, note, ok := p.itemInstances(ctx, bot, item); !ok {
 		return nil, fmt.Errorf("nothing given: %s", note)
 	}
+	pending := ItemGrant{Server: p.Server, Character: bot, CharGUID: p.charGUID(bot), Trial: p.Trial,
+		Item: item, Count: int(count), Grant: nextGrant()}
+	if berr := p.grants().beginPending(pending); berr != nil {
+		return nil, fmt.Errorf("nothing given: the pending grant record cannot be written, so a give this run applies could not be accounted for after a crash: %w", berr)
+	}
+	pending.Pending = true
 	tctx, cancel := p.ctxOf(ctx)
 	res, lines, err := p.TB.AddItemInstances(tctx, bot, item, count)
 	cancel()
 	if err != nil {
 		if tbcmd.IsRefusal(err) {
-			// The module refused the give: nothing was created, so
-			// nothing is left behind.
+			// The module refused the give: nothing was created, so the
+			// pending record must not block the next give.
+			if derr := p.grants().dropPending(pending); derr != nil {
+				return lines, fmt.Errorf("the give was refused, but its pending grant record cannot be removed, so the next give to %s would be blocked: %w", bot, derr)
+			}
 			return lines, err
 		}
 		// A lost or malformed answer: whatever the give may have done, no
-		// answer named its copies, so none is recorded and none can be
-		// proved gone.
+		// answer named its copies, so the pending record stays and the next
+		// run must not give blindly.
 		return lines, &UnrecordedGrant{Item: item, Character: bot, Cause: err,
-			Why: "the answer was lost or unreadable (" + trimReason(err.Error()) + ")"}
+			Why: "the answer was lost or unreadable (" + trimReason(err.Error()) + "); the pending grant record for " + bot + " stays"}
 	}
-	if !res.HasCreated {
-		return lines, &UnrecordedGrant{Item: item, Character: bot,
-			Why: "the additem answer named no created item instance list, so no copy's GUID is known"}
-	}
-	if len(res.Created) == 0 {
-		return lines, fmt.Errorf("the give of item %d on %s created no item instance of its own (merged into a copy the hire carried): nothing recorded, nothing will be deleted", item, bot)
-	}
-	// The count the server shows in each created instance is what the give put
-	// there: the clear may delete the instance only while it still holds that
-	// many units (rule 2). A created GUID the list does not show, or a list
-	// that cannot be read, leaves nothing to record.
+	// The post-give scan: the created GUIDs must be shown by the server on
+	// that character before their records can replace the pending one.
 	now, note, ok := p.itemInstances(ctx, bot, item)
 	if !ok {
 		return lines, &UnrecordedGrant{Item: item, Character: bot,
-			Why: "the instances the give created cannot be read back (" + note + ")"}
+			Why: "the instances the give created cannot be read back (" + note + "); the pending grant record for " + bot + " stays"}
+	}
+	if !res.HasCreated {
+		return lines, &UnrecordedGrant{Item: item, Character: bot,
+			Why: "the additem answer named no created item instance list, so no copy's GUID is known; the pending grant record for " + bot + " stays"}
+	}
+	if len(res.Created) == 0 {
+		if derr := p.grants().dropPending(pending); derr != nil {
+			return lines, fmt.Errorf("the give merged into a copy the hire carried, but its pending grant record cannot be removed, so the next give to %s would be blocked: %w", bot, derr)
+		}
+		return lines, fmt.Errorf("the give of item %d on %s created no item instance of its own (merged into a copy the hire carried): nothing recorded, nothing will be deleted", item, bot)
 	}
 	held := make(map[string]tbcmd.ItemInstance, len(now))
 	for _, inst := range now {
 		held[inst.GUID] = inst
 	}
+	// A reply with one created GUID names the one instance this give made:
+	// the count the bench granted is recorded for it, never a number a later
+	// scan shows. A reply with several created GUIDs (the core split the
+	// grant) cannot be attributed per instance from the reply, so it records
+	// no count (0), and the clear leaves those instances in place and reports
+	// them.
+	granted := 0
+	if len(res.Created) == 1 {
+		granted = int(count)
+	}
 	grants := make([]ItemGrant, 0, len(res.Created))
 	for _, guid := range res.Created {
-		inst, found := held[guid]
-		if !found {
+		if _, found := held[guid]; !found {
 			return lines, &UnrecordedGrant{Item: item, Character: bot,
-				Why: "the item instance the server named as created (guid " + guid + ") is not in the list the server showed after the give, so the units it holds are unknown"}
+				Why: "the item instance the server named as created (guid " + guid + ") is not in the list the server showed after the give, so the units it holds are unknown; the pending grant record for " + bot + " stays"}
 		}
 		grants = append(grants, ItemGrant{Server: p.Server, Character: bot, CharGUID: p.charGUID(bot),
-			Item: item, GUID: guid, Count: inst.Count, Grant: nextGrant()})
+			Trial: p.Trial, Item: item, GUID: guid, Count: granted, Grant: nextGrant()})
 	}
-	if aerr := p.grants().add(grants); aerr != nil {
+	if aerr := p.grants().resolvePending(pending, grants); aerr != nil {
 		return lines, &UnrecordedGrant{Item: item, Character: bot, Cause: aerr,
 			Why: fmt.Sprintf("the %d item instance(s) the server named were not written to the grant file; this run keeps them in memory for its teardown, but no later run can clear them", len(grants))}
 	}
@@ -575,12 +888,28 @@ func (p *Provisioner) giveItem(ctx context.Context, bot string, item uint32, cou
 // next run. The evidence is one line; ok is false when any recorded copy
 // could not be proved handled.
 func (p *Provisioner) ClearGiven(ctx context.Context, character string) (string, bool) {
+	pending, perr := p.grants().pendingFor(p.Server, character)
+	if perr != nil {
+		return "item grants unreadable: " + perr.Error(), false
+	}
 	grants, err := p.grants().forCharacter(p.Server, character)
 	if err != nil {
 		return "item grants unreadable: " + err.Error(), false
 	}
+	allOK := true
+	var notes []string
+	if len(pending) > 0 {
+		// A give was sent and never recorded: no GUID can be named for the
+		// copies it may have created, so the record stays for a human and the
+		// clear cannot certify these bags.
+		allOK = false
+		notes = append(notes, "an unresolved pending grant blocks the clear ("+describePending(pending)+"): no copy of it can be named, so it is left in place")
+	}
 	if len(grants) == 0 {
-		return "no items to clear", true
+		if len(notes) == 0 {
+			return "no items to clear", true
+		}
+		return formatClearSummary(0, notes), false
 	}
 	// One pass per item: the server's instance list is read once for the ids
 	// that batch, and every recorded GUID is deleted on its own.
@@ -593,8 +922,6 @@ func (p *Provisioner) ClearGiven(ctx context.Context, character string) (string,
 		byItem[g.Item] = append(byItem[g.Item], g)
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	allOK := true
-	var notes []string
 	cleared := 0
 	var settled []ItemGrant
 	for _, item := range ids {
@@ -738,13 +1065,18 @@ func noInstanceList(evidence string) bool {
 // itemsGiveRow is the bot_items row for a refused additem: a full bag that
 // clearing did not free is SKIPPED with the reason, any other refusal is a
 // plain failed row. A module that cannot name item instances is a server gap
-// (SKIPPED needs=bot_items), never a trial failure.
+// (SKIPPED needs=bot_items), never a trial failure. An unresolved pending
+// grant in the journal is SKIPPED too: no give went out, and the bags are left
+// to a human rather than given into blindly.
 func itemsGiveRow(bot, item string, ids any, err error, lines []string, clearEvidence string, clearOK bool) map[string]any {
 	if isBagsFull(err, lines) {
 		return rowOf("bot_items", false, ids, fmt.Sprintf(
 			"SKIPPED needs=bot_bag_space: .tb additem %s %s: bags full (clearing recorded items: %s)", bot, item, clearEvidence))
 	}
 	text := tbErrText(err, lines)
+	if _, pending := asPendingGrant(err); pending {
+		return rowOf("bot_items", false, ids, "SKIPPED needs=bot_items: "+text)
+	}
 	if _, unrecorded := asUnrecordedGrant(err); unrecorded {
 		// Not a SKIP: the copy may be on the hire, so the trial stops.
 		return rowOf("bot_items", false, ids, "STOP: "+text)

@@ -73,6 +73,10 @@ type Provisioner struct {
 	GrantPath   string
 	Account     string
 	SessionPath string
+	// Trial names the trial whose gives this provisioner records, so a
+	// pending grant record can say which trial sent the give that never
+	// answered. It is evidence only, never part of a match.
+	Trial string
 
 	// CharGUIDs maps a hire's lower-case name to the character GUID the
 	// setup read, so a grant records the character beyond its name.
@@ -170,6 +174,10 @@ type loginOutcome struct {
 	err      error
 	leftover string
 	foreign  string
+	// leftAlone names why a session the bench's record proved could not have
+	// that proof shown again immediately before a logout send: the send was
+	// skipped and the session left alone.
+	leftAlone string
 }
 
 // loginPoolBot logs one pool bot in. A session already online under that
@@ -202,7 +210,7 @@ func (p *Provisioner) loginPoolBot(ctx context.Context, name string) loginOutcom
 		out.foreign = why
 		return out
 	}
-	out.leftover = p.endLeftoverSession(ctx, name)
+	out.leftover, out.leftAlone = p.endLeftoverSession(ctx, name)
 	out.lines, out.err = login()
 	if out.err == nil && !alreadyLoggedIn(out.lines) {
 		// The leftover session is gone (the retried login proved it) and this
@@ -216,13 +224,24 @@ func (p *Provisioner) loginPoolBot(ctx context.Context, name string) loginOutcom
 
 // endLeftoverSession ends a pool bot's leftover session: `.tb logout` on
 // that character (a transport failure gets a second send) and a wait for it
-// to leave the party roster. It returns its evidence; the caller proves the
-// end with the login that follows (the module's "logging in" answer), since
-// a party roster alone cannot name a session. A refusal or an unreadable
-// roster is reported, never read as "the session is gone".
-func (p *Provisioner) endLeftoverSession(ctx context.Context, name string) string {
+// to leave the party roster. It returns its evidence, and the reason the
+// session was left alone when the bench's proof of the login could not be
+// shown again immediately before a send (no send then goes out). The caller
+// proves the end with the login that follows (the module's "logging in"
+// answer), since a party roster alone cannot name a session. A refusal or an
+// unreadable roster is reported, never read as "the session is gone".
+func (p *Provisioner) endLeftoverSession(ctx context.Context, name string) (string, string) {
 	var notes []string
 	for send := 1; send <= 2; send++ {
+		// The record and the module's live binding proved the login before
+		// this call; re-read them now, because `.tb logout` acts on whatever
+		// session holds the character at the moment of the send.
+		if owned, why := p.ownsSession(ctx, name, ""); !owned {
+			leftAlone := "left alone: the bench's proof of the login cannot be shown again immediately before the logout (" +
+				why + "); no logout sent"
+			notes = append(notes, leftAlone)
+			return strings.Join(notes, "; "), leftAlone
+		}
 		tctx, cancel := p.ctxOf(ctx)
 		lines, err := p.TB.FreeTextLogout(tctx, name)
 		cancel()
@@ -237,7 +256,7 @@ func (p *Provisioner) endLeftoverSession(ctx context.Context, name string) strin
 		// transport failure (an aborted call, a closed connection) is no
 		// answer at all and gets the second send.
 		if tbcmd.IsRefusal(err) || send == 2 || ctx.Err() != nil {
-			return strings.Join(notes, "; ")
+			return strings.Join(notes, "; "), ""
 		}
 	}
 	deadline := time.Now().Add(p.leftoverLogoutWait())
@@ -249,18 +268,18 @@ func (p *Provisioner) endLeftoverSession(ctx context.Context, name string) strin
 			last = "the party roster is unreadable: " + trimReason(err.Error())
 		case !hasName(members, name):
 			notes = append(notes, "the party roster no longer lists it")
-			return strings.Join(notes, "; ")
+			return strings.Join(notes, "; "), ""
 		default:
 			last = "still in the party roster"
 		}
 		if !time.Now().Before(deadline) || ctx.Err() != nil {
 			notes = append(notes, last+" after the wait")
-			return strings.Join(notes, "; ")
+			return strings.Join(notes, "; "), ""
 		}
 		select {
 		case <-ctx.Done():
 			notes = append(notes, last+" when the context ended")
-			return strings.Join(notes, "; ")
+			return strings.Join(notes, "; "), ""
 		case <-time.After(p.leftoverLogoutPoll()):
 		}
 	}
@@ -351,6 +370,14 @@ func (p *Provisioner) Provision(ctx context.Context, trial map[string]any, guids
 			return out, rows, nil
 		}
 		if alreadyLoggedIn(res.lines) {
+			if res.leftAlone != "" {
+				// The session was the bench's by its record, but the proof
+				// could not be re-shown at the send: nothing was ended, and
+				// the bag is left alone rather than logged out blindly.
+				rows = append(rows, rowOf("bot_present", false, nil, "SKIPPED needs=bot_present: .tb login "+name+
+					": the pool bot is still online; "+res.leftAlone))
+				return out, rows, nil
+			}
 			rows = append(rows, rowOf("bot_present", false, nil, ".tb login "+name+
 				": the character is still online in a session this trial did not start; ending it did not free the pool bot ("+res.leftover+")"))
 			return out, rows, nil
@@ -970,6 +997,12 @@ func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name stri
 		p.Ledger.Add(map[string]any{"kind": "items_clear_failed", "bot": name, "evidence": clearEv})
 		if noInstanceList(clearEv) {
 			return rowOf("bot_items", false, itemIDs(spec.Items), "SKIPPED needs=bot_items: module/core gap — "+clearEv), nil
+		}
+		if pendingGrantIn(clearEv) {
+			// An earlier give there was never recorded: the bench cannot say
+			// which copies it created, so it gives nothing more into those
+			// bags and leaves them to a human.
+			return rowOf("bot_items", false, itemIDs(spec.Items), "SKIPPED needs=bot_items: "+clearEv), nil
 		}
 		return rowOf("bot_items", false, itemIDs(spec.Items), "leftover trial items not cleared: "+clearEv), nil
 	}

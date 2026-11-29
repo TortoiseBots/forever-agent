@@ -18,11 +18,14 @@ package live
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/pjerra/forever-agent/internal/forever/command/tbcmd"
 )
@@ -361,5 +364,228 @@ func TestGrantWhoseJournalWriteFailsStaysClearable(t *testing.T) {
 	}
 	if got := bags.count(1708); got != 0 {
 		t.Fatalf("the confirmed instance must be cleared, bags=%d", got)
+	}
+}
+
+// Fix round 5: the reviewer's server-window cases, each tested where the
+// bench can still act without a server-side handle.
+//
+//   - the count a grant records is the units the bench granted, never a
+//     number a later scan showed, so a loot that merged into the new stack
+//     before the read-back is never deleted by the clear;
+//   - a pending grant record is written before `.tb additem`, and a crash
+//     after the give leaves it behind: the next run must not give into those
+//     bags again;
+//   - the login's proof is read again immediately before every logout send
+//     (the retry included): when it cannot be shown, no send goes out.
+func TestFixRound5ServerWindows(t *testing.T) {
+	rows := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{name: "merged-loot stack left alone", run: testMergedLootStackLeftAlone},
+		{name: "crash after additem leaves a pending record that blocks the next grant", run: testCrashAfterAddItemBlocksTheNextGrant},
+		{name: "failed re-verify skips the logout", run: testFailedReVerifySkipsTheLogout},
+		{name: "failed re-verify skips the retry", run: testFailedReVerifySkipsTheRetry},
+	}
+	for _, row := range rows {
+		t.Run(row.name, row.run)
+	}
+}
+
+// Rule 1, fix round 5: a loot or a mail merges into the stack the give just
+// created, before the server's instance list is read back. The grant's count
+// stays the five units the bench granted, so the clear sees ten where it put
+// five and leaves the whole stack in place; the recorded count must never be
+// the inflated line of the later read.
+func testMergedLootStackLeftAlone(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	bags.mu.Lock()
+	bags.mergeAfterAdd = 5
+	bags.mu.Unlock()
+	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 5); err != nil {
+		t.Fatalf("the give itself must pass: %v", err)
+	}
+	if got := bags.count(1708); got != 10 {
+		t.Fatalf("the fixture must hold the bench's 5 units plus the 5 looted: %d", got)
+	}
+	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+	if ok {
+		t.Fatalf("a stack holding units the bench did not create must be left and reported: %q", ev)
+	}
+	if got := bags.count(1708); got != 10 {
+		t.Fatalf("the stack must stay in place, bags=%d want 10", got)
+	}
+	if got := bags.seen(".tb removeitem"); len(got) != 0 {
+		t.Fatalf("no removal may be sent for a stack the bench cannot attribute: %v", got)
+	}
+}
+
+// Rule 2, fix round 5: the give is applied, but its answer never reaches the
+// bench (the process died or the call was aborted). The pending record left
+// before `.tb additem` is still there, and the next give to that character is
+// refused without a send: the bags hold a copy no grant names.
+func testCrashAfterAddItemBlocksTheNextGrant(t *testing.T) {
+	prov, s, bags := bagProv(t)
+	inner := s.runner.bot
+	s.runner.bot = func(ctx context.Context, line string, waitMS, maxLines int) (BotResult, error) {
+		res, err := inner(ctx, line, waitMS, maxLines)
+		if strings.HasPrefix(line, ".tb additem") {
+			// The server applied the give; the answer is lost.
+			return BotResult{}, errors.New("timed out after 20s: the call was aborted and the connection is closed")
+		}
+		return res, err
+	}
+	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 5); err == nil {
+		t.Fatal("a give whose answer is lost must fail")
+	}
+	if got := bags.count(1708); got != 5 {
+		t.Fatalf("the fixture must model a give the server applied, bags=%d", got)
+	}
+	raw, rerr := os.ReadFile(prov.GrantPath)
+	if rerr != nil {
+		t.Fatalf("a give sent before the crash must leave a pending record on disk: %v", rerr)
+	}
+	var recs []map[string]any
+	if uerr := json.Unmarshal(raw, &recs); uerr != nil {
+		t.Fatalf("the journal is not a JSON list: %v\n%s", uerr, raw)
+	}
+	var pending map[string]any
+	for _, rec := range recs {
+		if rec["pending"] == true {
+			pending = rec
+		}
+	}
+	if pending == nil || pending["item"] != float64(1708) || pending["count"] != float64(5) {
+		t.Fatalf("the pending record must name the item and the granted count: %s", raw)
+	}
+	sends := len(bags.seen(".tb additem"))
+	_, err := prov.giveItem(context.Background(), "Bheal", 1708, 5)
+	if err == nil {
+		t.Fatal("a give into bags with an unresolved pending grant must be refused")
+	}
+	if !strings.Contains(strings.ToLower(err.Error()), "pending") {
+		t.Fatalf("the refusal must name the unresolved pending record: %v", err)
+	}
+	if got := len(bags.seen(".tb additem")); got != sends {
+		t.Fatalf("no additem may go out while a pending grant is unresolved: %d sends, want %d", got, sends)
+	}
+	if got := bags.count(1708); got != 5 {
+		t.Fatalf("the bags must be untouched by the refused give, bags=%d", got)
+	}
+}
+
+// Rule 3, fix round 5: the session was the bench's when the teardown checked
+// it, but the proof is gone by the time of the send (the module's roster no
+// longer names the hire as an online bot bound to the master). No logout may
+// go out: the teardown reports the skipped send instead.
+func testFailedReVerifySkipsTheLogout(t *testing.T) {
+	s, f := newSetupFake(t)
+	online := &atomic.Bool{}
+	online.Store(true)
+	liveRoster(f, online, "Bheal", gHire)
+	f.units = []map[string]any{{"guid": gHire, "name": "Bheal", "type": "player", "level": 40,
+		"health": 1500, "max_health": 1500, "auras": []any{}}}
+	var parties atomic.Int32
+	var sent []string
+	s.tbFn = func(line string) []string {
+		switch {
+		case strings.HasPrefix(line, ".tb party"):
+			// The first read is the teardown's own check; every later one is
+			// a re-verification immediately before a send, and it no longer
+			// names the hire.
+			if parties.Add(1) == 1 {
+				return hireRoster("Acmd", "Bheal")
+			}
+			return hireRoster("Acmd")
+		case strings.HasPrefix(line, ".tb logout"):
+			sent = append(sent, line)
+			online.Store(false)
+			return []string{"TortoiseBots: Bheal is logging out."}
+		}
+		return nil
+	}
+	sessionPath := filepath.Join(t.TempDir(), "bench-sessions.json")
+	seedBenchSession(t, sessionPath, BenchSession{Server: "test2", Account: "slot-acct", Character: "Bheal",
+		GUID: gHire, Master: "Acmd"})
+	r := teardownRunner(s)
+	rep := &Repeat{Client: s.runner.client, Ledger: r.Ledger, Account: "slot-acct", Server: "test2",
+		BotName: "Bheal", TrialID: "t", Guids: Guids{Bot: gHire}, SessionPath: sessionPath,
+		GrantPath: filepath.Join(t.TempDir(), "grants.json")}
+	rep.noteHire("Bheal", gHire)
+	problems := r.trialTeardown(context.Background(), rep, "t")
+	if len(sent) != 0 {
+		t.Fatalf("a session whose proof cannot be shown again must not be logged out: %v", sent)
+	}
+	found := false
+	for _, p := range problems {
+		if strings.Contains(p, "not sent") && strings.Contains(strings.ToLower(p), "proof") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the skipped logout must name the lost proof: %v", problems)
+	}
+}
+
+// Rule 3, fix round 5, the retry half: the first send is aborted and the
+// proof is gone before the retry. The second send must not go out.
+func testFailedReVerifySkipsTheRetry(t *testing.T) {
+	s, f := newSetupFake(t)
+	online := &atomic.Bool{}
+	online.Store(true)
+	liveRoster(f, online, "Bheal", gHire)
+	f.units = []map[string]any{{"guid": gHire, "name": "Bheal", "type": "player", "level": 40,
+		"health": 1500, "max_health": 1500, "auras": []any{}}}
+	var parties atomic.Int32
+	var sends atomic.Int32
+	inner := s.runner.bot
+	s.runner.bot = func(ctx context.Context, line string, waitMS, maxLines int) (BotResult, error) {
+		if strings.HasPrefix(line, ".tb logout") {
+			if sends.Add(1) == 1 {
+				return BotResult{}, errors.New("timed out after 20s: the call was aborted and the connection is closed")
+			}
+		}
+		return inner(ctx, line, waitMS, maxLines)
+	}
+	s.tbFn = func(line string) []string {
+		if strings.HasPrefix(line, ".tb party") {
+			// The teardown's own check and the check before the first send
+			// see the hire; the check before the retry does not.
+			if parties.Add(1) <= 2 {
+				return hireRoster("Acmd", "Bheal")
+			}
+			return hireRoster("Acmd")
+		}
+		if strings.HasPrefix(line, ".tb logout") {
+			return []string{"TortoiseBots: Bheal is logging out."}
+		}
+		return nil
+	}
+	sessionPath := filepath.Join(t.TempDir(), "bench-sessions.json")
+	seedBenchSession(t, sessionPath, BenchSession{Server: "test2", Account: "slot-acct", Character: "Bheal",
+		GUID: gHire, Master: "Acmd"})
+	r := teardownRunner(s)
+	var ticks int
+	s.runner.now = func() time.Time {
+		ticks++
+		return time.Unix(0, 0).Add(time.Duration(ticks) * time.Second)
+	}
+	rep := &Repeat{Client: s.runner.client, Ledger: r.Ledger, Account: "slot-acct", Server: "test2",
+		BotName: "Bheal", TrialID: "t", Guids: Guids{Bot: gHire}, SessionPath: sessionPath,
+		GrantPath: filepath.Join(t.TempDir(), "grants.json")}
+	rep.noteHire("Bheal", gHire)
+	problems := r.trialTeardown(context.Background(), rep, "t")
+	if got := sends.Load(); got != 1 {
+		t.Fatalf("the retry must be skipped when the proof cannot be re-shown (sends=%d): %v", got, problems)
+	}
+	found := false
+	for _, p := range problems {
+		if strings.Contains(p, "left alone") && strings.Contains(strings.ToLower(p), "no further logout sent") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the skipped retry must name the lost proof: %v", problems)
 	}
 }

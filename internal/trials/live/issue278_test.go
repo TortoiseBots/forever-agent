@@ -743,8 +743,9 @@ func TestSetupStopsOnAGiveItsAnswerCannotName(t *testing.T) {
 	if !strings.Contains(err.Error(), "cannot be recorded") {
 		t.Fatalf("the stop must say the grant could not be recorded: %v", err)
 	}
-	if got := readGrants(t, setup.GrantPath); len(got) != 0 {
-		t.Fatalf("no grant may be recorded: %+v", got)
+	got := readGrants(t, setup.GrantPath)
+	if len(got) != 1 || !got[0].Pending {
+		t.Fatalf("no grant may be recorded; the pending record must stay to block the next run: %+v", got)
 	}
 }
 

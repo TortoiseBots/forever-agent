@@ -595,8 +595,9 @@ func TestRefusedGiveRecordsNothingEvenWhenACopyArrives(t *testing.T) {
 // A give whose answer names no created instance (a module without the
 // created= record) applied the copy and cannot record it: the copy is on the
 // hire and no grant names its GUID, so no clear can ever prove it removed.
-// That stops the trial AND the sweep (an *UnrecordedGrant), never a SKIP that
-// lets the next trial give into the same bags again.
+// That stops the trial AND the sweep (an *UnrecordedGrant), and the pending
+// record written before the send stays: the next run gives nothing more into
+// those bags and SKIPs with the record named.
 func TestGiveWithoutACreatedRecordStopsTheTrial(t *testing.T) {
 	prov, _, bags := bagProv(t)
 	bags.noCreated = true
@@ -604,19 +605,23 @@ func TestGiveWithoutACreatedRecordStopsTheTrial(t *testing.T) {
 	if _, ok := asUnrecordedGrant(err); !ok {
 		t.Fatalf("a give with no created= record is an unrecorded grant, got %v", err)
 	}
-	if got := readGrants(t, prov.GrantPath); len(got) != 0 {
-		t.Fatalf("no grant may be written: %+v", got)
+	got := readGrants(t, prov.GrantPath)
+	if len(got) != 1 || !got[0].Pending {
+		t.Fatalf("no grant may be written, and the pending record must stay: %+v", got)
 	}
 	if got := bags.count(1708); got != 20 {
 		t.Fatalf("the unrecorded copy stays where it is, bags=%d", got)
 	}
 	spec := BotSpec{Class: "priest", Level: 40, Items: []TrialItem{{Name: "Sweet Nectar", Count: 20}}}
 	row, gerr := prov.ensureBotGear(context.Background(), spec, "Bheal")
-	if _, ok := asUnrecordedGrant(gerr); !ok {
-		t.Fatalf("the gear provisioning must hand the unrecorded grant up, got %v", gerr)
+	if gerr != nil {
+		t.Fatalf("the pending record blocks the next give as a SKIP, not a provisioning stop: %v", gerr)
 	}
-	if row == nil || rowOK(row) {
-		t.Fatalf("the row must not pass: %v", row)
+	if row == nil || rowOK(row) || skippedIn(rowEvidence(row)) != "bot_items" {
+		t.Fatalf("the row must be SKIPPED needs=bot_items: %v", row)
+	}
+	if !strings.Contains(rowEvidence(row), "unresolved pending grant") {
+		t.Fatalf("the SKIP must name the pending record: %q", rowEvidence(row))
 	}
 }
 

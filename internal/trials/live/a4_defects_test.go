@@ -233,6 +233,11 @@ type bagModel struct {
 	lootDuringAdd     bool
 	noGuidUnequip     bool
 	swapBeforeUnequip bool
+	// mergeAfterAdd adds that many more units of the item to the instance
+	// the give created, right after it was created and before the caller's
+	// post-give scan: a loot or a mail merging into the new stack while the
+	// give's answer is still being read.
+	mergeAfterAdd int
 }
 
 // swapWornLocked replaces the worn copy in slot with a new copy of the same
@@ -455,6 +460,15 @@ func (b *bagModel) answer(line string) []string {
 			created = b.newItemLocked(item, 255, b.freeBagSlotLocked(), n, false).guid
 		}
 		b.inv[item] += n
+		if b.mergeAfterAdd > 0 && created != "" {
+			for _, it := range b.items {
+				if it.guid == created {
+					it.count += b.mergeAfterAdd
+					b.inv[item] += b.mergeAfterAdd
+					break
+				}
+			}
+		}
 		out := []string{fmt.Sprintf("TortoiseBots: %s now has %d of item %d.", f[2], b.inv[item], item)}
 		if !b.noCreated {
 			out = append(out, fmt.Sprintf("additem bot=%s item=%d created=%s", f[2], item, created))
