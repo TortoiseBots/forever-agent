@@ -53,7 +53,7 @@ forever-agent scene3d-export --install DIR --db2 DIR (--map ID (--tiles r:c,... 
 | `--with PARTS` | What to write, comma separated: `terrain`, `wmo`, `m2` (default all three). |
 | `--minis ID,...` | Miniatures by `CreatureDisplayInfo` id. `all-on-map` asks the world database for the creatures that spawn on the map. |
 | `--race-minis` | Also write the playable races' base models as `minis/race-<race>-<gender>.glb`. |
-| `--world-dsn DSN` | MySQL connection string of the ForeverCore world database, read only; default from `FOREVER_WORLD_DSN`. Without it `--minis all-on-map` writes nothing. |
+| `--world-dsn DSN` | MySQL connection string of the ForeverCore world database, read only; default from `FOREVER_WORLD_DSN`. Without it `--minis all-on-map` writes nothing; a failed query is a warning and the scene still exports. |
 | `--cdn-cache DIR` | Where a streamed install's missing files (textures) are fetched and cached; default `~/forever-agent/cdn-cache`. |
 | `--no-cdn` | Read only the install's local files; a file the streamed install lacks then stays untextured. |
 | `--product P` | The `.build.info` row when several products are installed. |

@@ -96,9 +96,8 @@ func scene3dCmd(args []string, stdout, stderr io.Writer) int {
 			sel.Map, sel.AllTiles = row.ID, true
 			sel.Minis, err = resolveMinis(*minis, row.ID, *worldDSN)
 			if err != nil {
-				fmt.Fprintf(stderr, "scene3d-export: map %d %s: %v\n", row.ID, row.MapName, err)
-				fail = 1
-				continue
+				fmt.Fprintf(stderr, "scene3d-export: map %d %s: minis skipped: %v\n", row.ID, row.MapName, err)
+				sel.Minis = nil
 			}
 			sum, err := scene3d.Run(sel)
 			if code := reportRun(sum, err, stdout, stderr, true); code != 0 {
@@ -132,10 +131,11 @@ func scene3dCmd(args []string, stdout, stderr io.Writer) int {
 			return exitUsage
 		}
 		if *minis == "all-on-map" {
+			var err error
 			sel.Minis, err = resolveMinis(*minis, sel.Map, *worldDSN)
 			if err != nil {
-				fmt.Fprintln(stderr, "scene3d-export:", err)
-				return 1
+				fmt.Fprintf(stderr, "scene3d-export: minis skipped: %v\n", err)
+				sel.Minis = nil
 			}
 		}
 		sum, err := scene3d.Run(sel)
