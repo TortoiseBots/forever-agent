@@ -23,10 +23,9 @@ type Config struct {
 	Values   map[string][]string // every line, keyed by name, with its space-separated value tokens
 }
 
-// ParseConfig parses the text of a build config file: blank lines and lines starting with # are skipped, and each
-// other line is key = value with the value split on spaces.
-func ParseConfig(data []byte) (*Config, error) {
-	cfg := &Config{Values: map[string][]string{}}
+// parseConfigValues reads the key = value lines of a build or CDN config; blank and # lines are skipped.
+func parseConfigValues(data []byte) map[string][]string {
+	values := map[string][]string{}
 	for _, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -36,8 +35,15 @@ func ParseConfig(data []byte) (*Config, error) {
 		if !ok {
 			continue
 		}
-		cfg.Values[strings.TrimSpace(key)] = strings.Fields(value)
+		values[strings.TrimSpace(key)] = strings.Fields(value)
 	}
+	return values
+}
+
+// ParseConfig parses the text of a build config file: blank lines and lines starting with # are skipped, and each
+// other line is key = value with the value split on spaces.
+func ParseConfig(data []byte) (*Config, error) {
+	cfg := &Config{Values: parseConfigValues(data)}
 	enc := cfg.Values["encoding"]
 	if len(enc) < 2 {
 		return nil, errors.New("casc: build config has no encoding key pair")

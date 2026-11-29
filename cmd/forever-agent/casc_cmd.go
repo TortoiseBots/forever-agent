@@ -6,13 +6,15 @@ import (
 	"io"
 	"math"
 	"os"
+	"time"
 
 	"github.com/pjerra/forever-agent/internal/casc"
 )
 
-const cascCatUsage = "usage: forever-agent casc-cat --install <install dir> [--product P] --fdid N --out FILE\n" +
+const cascCatUsage = "usage: forever-agent casc-cat --install <install dir> [--product P] --fdid N --out FILE [--cdn-cache DIR | --no-cdn]\n" +
 	"  writes the one file the install's root names with FileDataID N; --out must not exist yet\n" +
-	"  --install is the CASC install folder holding .build.info; --product picks its row when several are active"
+	"  --install is the CASC install folder holding .build.info; --product picks its row when several are active\n" +
+	"  --cdn-cache caches spans fetched from the build's CDN (default ~/forever-agent/cdn-cache); --no-cdn keeps it local"
 
 // cascCatCmd writes one CASC file by FileDataID: the live check for the native reader, whose encoding and root tables
 // nothing else reads yet.
@@ -23,6 +25,8 @@ func cascCatCmd(args []string, stdout, stderr io.Writer) int {
 	product := fs.String("product", "", "the .build.info product row to read; the only active row by default")
 	fdid := fs.Uint64("fdid", 0, "the FileDataID of the file to write")
 	out := fs.String("out", "", "the file to write; an existing file is refused")
+	cacheDir := fs.String("cdn-cache", casc.DefaultCDNCacheDir, "cache for spans fetched from the build's CDN; ~ is expanded")
+	noCDN := fs.Bool("no-cdn", false, "do not fetch a file the local install does not hold")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -50,7 +54,10 @@ func cascCatCmd(args []string, stdout, stderr io.Writer) int {
 			os.Remove(f.Name())
 		}
 	}()
-	s, err := casc.Open(expandHome(*install), *product)
+	opts := casc.DefaultCDNOptions()
+	opts.CacheDir = *cacheDir
+	opts.Disabled = *noCDN
+	s, err := casc.OpenWithOptions(expandHome(*install), *product, opts)
 	if err != nil {
 		fmt.Fprintln(stderr, "casc-cat:", err)
 		return 1
@@ -70,6 +77,11 @@ func cascCatCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	written = true
-	fmt.Fprintf(stdout, "casc-cat: FileDataID %d, %d bytes\n", *fdid, len(data))
+	if st := s.CDNStats(); st.Spans > 0 || st.CacheHits > 0 {
+		fmt.Fprintf(stdout, "casc-cat: FileDataID %d, %d bytes (CDN: %d fetched, %d cached, %d bytes, %s)\n",
+			*fdid, len(data), st.Spans, st.CacheHits, st.Bytes, st.Duration.Round(time.Millisecond))
+	} else {
+		fmt.Fprintf(stdout, "casc-cat: FileDataID %d, %d bytes\n", *fdid, len(data))
+	}
 	return exitOK
 }
