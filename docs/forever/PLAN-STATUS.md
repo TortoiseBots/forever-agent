@@ -14,10 +14,11 @@ The words are the ones [the plan format](../manual/dungeons/plans.md#status-and-
 | `refused` | Checked against ForeverCore data and cannot be cleared for a Forever run; the detail names the refused field, the missing spawns or the segments that do not walk. |
 | `live-checked` | Run live on a Forever server. |
 
-Checked 2026-11-27 (`tools/dungeongen/export-forever.sh`, the Forever v16 tiles, `plan-export --forever`,
-`plan-check --forever`, `plan-scout --forever`; `plan-probe --forever` and `trash-check --forever` where a plan
-exports its rows). Each map's spawn list is exported at its instance's own difficulty (1 for the upper spire, 148 for
-AQ20, 9 for the other five raids). Counts: `n/a` 14, `todo` 1, `exported` 2, `refused` 32, `live-checked` 0.
+Checked 2026-11-27, and `wailing_caverns` re-checked 2026-11-29 (`tools/dungeongen/export-forever.sh`, the Forever
+v16 tiles, `plan-export --forever`, `plan-check --forever`, `plan-scout --forever`; `plan-probe --forever` and
+`trash-check --forever` where a plan exports its rows). Each map's spawn list is exported at its instance's own
+difficulty (1 for the upper spire, 148 for AQ20, 9 for the other five raids). Counts: `n/a` 14, `todo` 1,
+`exported` 3, `refused` 31, `live-checked` 0.
 
 ## Status
 
@@ -26,7 +27,7 @@ AQ20, 9 for the other five raids). Counts: `n/a` 14, `todo` 1, `exported` 2, `re
 | `frostmane_hollow` | dungeon | 822 | 13-18 | `n/a` | Turtle custom content |
 | `ragefire_chasm` | dungeon | 389 | 13-18 | `exported` |  |
 | `deadmines` | dungeon | 36 | 18-22 | `refused` | 2026-11-24: the map-36 layout differs: 23 pull units stand beyond any ForeverCore spawn of their entry, the 8 Turtle-only Defias Companions (3450) have no spawn at all, and the hall route has no path on the Forever tiles |
-| `wailing_caverns` | dungeon | 43 | 18-23 | `refused` | 2026-11-26: 3 of 203 exported unit rows miss a ForeverCore map-43 spawn of their entry within the row's radius — two Druids of the Fang (3840) and the Kresh 3653 boss — and 1 of 222 plan-check points is off the Forever tiles; plan-export --forever refuses no field |
+| `wailing_caverns` | dungeon | 43 | 18-23 | `exported` | 2026-11-29: all 203 exported unit rows match a ForeverCore map-43 spawn of their entry (plan-probe: 203 units, 0 missing) and plan-check --forever reports 222 points with 0 issues; the Kresh boss row and the two Druid of the Fang rows sit on their core spawns, and the off-tiles point moved onto the Forever floor; plan-export --forever refuses no field; plan-scout --forever still reports 62 of 182 steps failing on joiner and aggro lints |
 | `shadowfang_keep` | dungeon | 33 | 19-25 | `refused` | 2026-11-24: plan-export refuses the courtyard door's gossip step, the Turtle-only Sever/Prelate Ironmane/Mistblade Rippers have no ForeverCore spawn, and the baron hall's packs stand 34.6-99.9 yd from the keep's ForeverCore spawns |
 | `blackfathom_deeps` | dungeon | 48 | 22-27 | `refused` | 2026-11-27: on the full plan the Turtle-only Velthelaxx wing's 62528/62529/62530 and the 4798/4799 spawns have no ForeverCore map-48 spawn within their rows' radius (25 units), 40 of 203 exported segments do not walk on the Forever tiles and 43 of 244 plan-check points fail |
 | `stormwind_stockade` | dungeon | 34 | 23-28 | `exported` | 2026-11-24: all 90 units match ForeverCore map-34 spawns and every exported segment walks on the Forever tiles |
@@ -83,12 +84,15 @@ AQ20, 9 for the other five raids). Counts: `n/a` 14, `todo` 1, `exported` 2, `re
 | 4 | `maraudon_orange`, `lower_blackrock_spire`, `blackrock_depths`, `scholomance`, `dire_maul_east`, `dire_maul_north`, `dire_maul_west`, `stratholme_live`, `stratholme_undead`, `wailing_caverns-extra` | all refused (missing spawns, refused fields and segments that do not walk). |
 | re-run round 1 | `deadmines` and `shadowfang_keep` re-run (same refusals, and deadmines' Turtle 3450 count corrected to its 8 units); `wailing_caverns` newly checked | `wailing_caverns` refused on 3 missing unit spawns and one off-mesh point. |
 | re-run round 2 | `blackfathom_deeps`, `razorfen_kraul`, `gnomeregan`, `scarlet_graveyard`, `scarlet_library` | all refused. `blackfathom_deeps` is checked with the Turtle wing in the plan (25 units without a core spawn, 40 of 203 segments that do not walk, 43 of 244 points that fail); the other four reproduce their earlier numbers. `plan-scout --apply-fixes` was refused on `blackfathom_deeps` (the edits add 30 plan-check issues) and `razorfen_kraul` (a `move_stand` fix names a leg without a boss); `gnomeregan` and the two Scarlet plans got a patch (approach points) that was not applied: the shared plan's points stay as they are. |
+| plan round #301 | `wailing_caverns` | exported: the Kresh 3653 boss row, the two Druid of the Fang 3840 rows and the off-tiles point re-placed on ForeverCore data; 203 of 203 unit rows match and 0 of 222 points fail. The route ledger counts seven more segments passing later packs, one more pull over the six-body estimate and two more pack spreads (24.1 and 64.7 yd), for the live proof to watch. |
 | raids | `upper_blackrock_spire`, `molten_core`, `onyxias_lair`, `blackwing_lair`, `ruins_of_ahnqiraj`, `temple_of_ahnqiraj`, `naxxramas` | all refused by the CLI: `plan-export --forever` refuses the draft and, with `--allow-draft`, the raid because no leg is remapped for ForeverCore, which a raid export needs (`plan-check --forever` lints what the run-leader exporter builds; on Naxxramas it skips the lints on a `gm_cross`). Separate findings, checked against the plan and the world data, are the Turtle-only bosses, trash and phase targets, the spawns the core lacks or stands far from (Blackwing Lair's whelps are one randomized family; Lord Valthalak is a registered core encounter with a quest summon and no static row), and the plan fields the module's table cannot carry (gossip, holds, a unit wait, `phase_entries`, `gm_cross`). `plan-scout --apply-fixes` wrote a patch for six of the seven (the Naxxramas scout refuses the `gm_cross`); none is applied, so the shared plans' points stay as they are. |
 
 The re-run rounds repeat the level-ordered sweep from the start, five 5-player plans at a time, with the spawn list
-re-exported from the core (`tools/dungeongen/export-forever.sh`) and the Forever v16 tiles. A Forever check writes a
-plan's `forever_status` and notes only: where `plan-scout --apply-fixes` offers an edit, the plan keeps its points and
-the analysis stays the refusal the value names.
+re-exported from the core (`tools/dungeongen/export-forever.sh`) and the Forever v16 tiles. A #223 Forever check
+writes a plan's `forever_status` and notes only: where `plan-scout --apply-fixes` offers an edit, the plan keeps its
+points and the analysis stays the refusal the value names. The #301 plan round is the exception: it re-places a
+plan's own row on the core's spawn where the two layouts differ (`wailing_caverns`), and its blend of plan edits, test
+pins and the live proof is what the plan note records.
 
 The 14 `n/a` plans are the Turtle-custom content (`black_morass`, `crescent_grove`, `dragonmaw_retreat`,
 `emerald_sanctum`, `frostmane_hollow`, `gilneas_city`, `hateforge_quarry`, `karazhan_crypt`, `lower_karazhan_halls`,

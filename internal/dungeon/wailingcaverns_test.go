@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	wailingPlan  = "../../dungeons/wailing_caverns.json"
-	wailingExtra = "../../dungeons/wailing_caverns-extra.json"
-	wailingData  = "../../tools/dungeongen/testdata/map43" // the world database export the plans were written from
+	wailingPlan    = "../../dungeons/wailing_caverns.json"
+	wailingExtra   = "../../dungeons/wailing_caverns-extra.json"
+	wailingData    = "../../tools/dungeongen/testdata/map43"         // the Turtle world database export the plans were written from
+	wailingForever = "../../tools/dungeongen/testdata/map43-forever" // the ForeverCore export the Forever check re-placed three rows from
 )
 
 type wcSpawn struct {
@@ -27,10 +28,16 @@ type wcSpawn struct {
 	pos   Point
 }
 
-// wcSpawns reads the creature spawns of the export.
+// wcSpawns reads the creature spawns of the Turtle export.
 func wcSpawns(t *testing.T) []wcSpawn {
 	t.Helper()
-	f, err := os.Open(filepath.Join(wailingData, "creatures.tsv"))
+	return wcSpawnsAt(t, wailingData)
+}
+
+// wcSpawnsAt reads the creature spawns of the export in dir.
+func wcSpawnsAt(t *testing.T, dir string) []wcSpawn {
+	t.Helper()
+	f, err := os.Open(filepath.Join(dir, "creatures.tsv"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,6 +163,7 @@ func TestWailingCavernsPlanMatchesTheExport(t *testing.T) {
 		t.Fatalf("band %d-%d status %q", lo, hi, p.Status)
 	}
 	ss := wcSpawns(t)
+	fs := wcSpawnsAt(t, wailingForever)
 	paths := wcPatrolPaths(t)
 	var bosses []uint32
 	ana := 0
@@ -179,9 +187,11 @@ func TestWailingCavernsPlanMatchesTheExport(t *testing.T) {
 				continue
 			}
 			for k, e := range g.Entries {
-				// A position may be snapped to the navmesh floor (up to 6 yd) from the spawn row.
-				if !wcNear(ss, e, g.Positions[k], 6) {
-					t.Errorf("legs[%d] (%s) pull_groups[%d]: no spawn row of entry %d near %v", i, l.Name, gi, e, g.Positions[k])
+				// A position may be snapped to the navmesh floor (up to 6 yd) from the spawn row. The Forever check re-placed
+				// a row to the ForeverCore spawn where the two exports differ (the cobrahn_b python pack's 3840 leader), so
+				// a row is checked against the Turtle export and the ForeverCore export.
+				if !wcNear(ss, e, g.Positions[k], 6) && !wcNear(fs, e, g.Positions[k], 6) {
+					t.Errorf("legs[%d] (%s) pull_groups[%d]: no spawn row of entry %d near %v in the Turtle or ForeverCore export", i, l.Name, gi, e, g.Positions[k])
 				}
 				switch e {
 				case 2914, 3835, 3678, 3679, 5912, 3669, 3670, 3673, 3674, 5775:
@@ -301,9 +311,10 @@ func TestWailingCavernsPlanMatchesTheExport(t *testing.T) {
 	if kresh != 0 {
 		t.Errorf("%d pull groups with Kresh, want none (the kresh leg's boss)", kresh)
 	}
-	// Kresh: his own leg where the river road passes the middle of his beat, a boss row (the step that makes the party
-	// attack a neutral), and a wait that covers his round: the run leader stands at the boss point for the row's
-	// timeout_s, so wait_s must be longer than the longest he is out of the row's 30 yd radius.
+	// Kresh: his own leg, a boss row (the step that makes the party attack a neutral), and a wait that covers his round:
+	// the run leader stands at the boss point for the row's timeout_s, so wait_s must be longer than the longest he is
+	// out of the row's 30 yd radius. The Forever check moved the point from his third waypoint to his spawn (the first
+	// and last waypoint): a unit row is matched against a static spawn row, and his beat's mid-point has none.
 	kl := -1
 	for i, l := range p.Legs {
 		if l.Name == "kresh" {
@@ -317,9 +328,9 @@ func TestWailingCavernsPlanMatchesTheExport(t *testing.T) {
 		dist3(p.Legs[kl].To, Point{X: -18, Y: 234, Z: -104.5}) > 0.1 || p.Legs[kl].Boss.WaitS != 300 {
 		t.Fatalf("legs[%d] (%s): want the kresh boss leg (3653, no pulls, wait_s 300) at -18 234 -104.5: %+v", kl, p.Legs[kl].Name, p.Legs[kl])
 	}
-	wp := Point{X: -3.64081, Y: 229.268, Z: -106.189}
-	if dist3(p.Legs[kl].Boss.Position, wp) > 0.1 {
-		t.Errorf("the kresh boss point %v is not his third waypoint %v", p.Legs[kl].Boss.Position, wp)
+	spawn := Point{X: -64.4082, Y: 319.084, Z: -106.699}
+	if dist3(p.Legs[kl].Boss.Position, spawn) > 0.1 {
+		t.Errorf("the kresh boss point %v is not his spawn %v", p.Legs[kl].Boss.Position, spawn)
 	}
 	if gap := wcPatrolGapS(paths["27368"], p.Legs[kl].Boss.Position, 30); float64(p.Legs[kl].Boss.WaitS) < math.Ceil(gap)+30 {
 		t.Errorf("wait_s %d does not cover the %.0f s Kresh is out of the boss row's 30 yd radius", p.Legs[kl].Boss.WaitS, gap)

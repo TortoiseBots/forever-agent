@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/pjerra/forever-agent/internal/dungeon"
+	"github.com/pjerra/forever-agent/internal/worldspawn"
 )
 
 func loadRFC(t *testing.T) *dungeon.Plan {
@@ -752,8 +753,8 @@ func TestForeverDeadminesObjectRows(t *testing.T) {
 	}
 }
 
-// Wailing Caverns has no object step, and its export is the bytes the format wrote before the object rows landed: the
-// golden file is that export.
+// Wailing Caverns has no object step; the golden file is the export of the plan after the #301 plan round, so the
+// bytes stay pinned when a later plan edit is not meant to reach the rows.
 func TestForeverWailingCavernsUnchanged(t *testing.T) {
 	p, err := dungeon.Load("../../dungeons/wailing_caverns.json")
 	if err != nil {
@@ -777,6 +778,77 @@ func TestForeverWailingCavernsUnchanged(t *testing.T) {
 	if got != string(want) {
 		_, a := firstLineDiff(string(want), got)
 		t.Fatalf("the export differs from the golden file at line %d:\n  golden: %q\n  export: %q", a.line, a.want, a.got)
+	}
+}
+
+// TestForeverWailingCavernsRowsMatchTheCoreSpawns pins the #301 plan round's counts and its whole spawn match: the plan
+// exports 13 legs, 126 steps (87 pull, 6 boss, 33 move), 184 pack units, 203 unit rows and 6 boss rows, and every unit
+// row finds a ForeverCore map-43 spawn of its entry within the probe's radius (the step's pull radius plus 5 yd, 30 plus
+// 5 yd for a boss or first add). The rows are checked against the committed ForeverCore export so a later plan edit that
+// moves a row off its spawn fails here, not only on a server.
+func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
+	p, err := dungeon.Load("../../dungeons/wailing_caverns.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := BuildForever(p, Options{Source: "test"})
+	if err != nil {
+		t.Fatalf("refused %v: %v", rep.Refused, err)
+	}
+	pulls, moves, packs := 0, 0, 0
+	for _, s := range rep.Rows.Steps {
+		switch s.Kind {
+		case KindPull:
+			pulls++
+		case KindMove, KindMoveDirect, KindMoveHopExact:
+			moves++
+		}
+	}
+	for _, u := range rep.Units {
+		if u.Role == UnitPack {
+			packs++
+		}
+	}
+	if len(rep.Rows.Legs) != 13 || len(rep.Rows.Steps) != 126 || pulls != 87 || moves != 33 ||
+		packs != 184 || len(rep.Units) != 203 || len(rep.Bosses) != 6 {
+		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d unit rows, %d boss rows; want 13, 126 (87, 33), 184, 203, 6",
+			len(rep.Rows.Legs), len(rep.Rows.Steps), pulls, moves, packs, len(rep.Units), len(rep.Bosses))
+	}
+
+	w, _, err := worldspawn.LoadForeverDB("../../tools/dungeongen/testdata/map43-forever", 43)
+	if err != nil {
+		t.Fatal(err)
+	}
+	radius := make(map[[2]int]float32, len(rep.Rows.Steps))
+	for _, s := range rep.Rows.Steps {
+		radius[[2]int{s.Leg, s.Seq}] = s.Radius
+	}
+	missing := 0
+	for _, u := range rep.Units {
+		r0 := float32(DefaultPullYd + 5)
+		if u.Role == UnitBoss || u.Role == UnitFirst {
+			r0 = DefaultBossRad + 5
+		} else if r := radius[[2]int{u.Leg, u.Seq}]; r > 0 {
+			r0 = r + 5
+		}
+		best := math.Inf(1)
+		for _, s := range w.Spawns {
+			if s.Entry != u.Entry {
+				continue
+			}
+			d := math.Sqrt(math.Pow(float64(s.Pos.X-u.X), 2) + math.Pow(float64(s.Pos.Y-u.Y), 2) + math.Pow(float64(s.Pos.Z-u.Z), 2))
+			if d < best {
+				best = d
+			}
+		}
+		if best > float64(r0) {
+			missing++
+			t.Errorf("unit leg %d seq %d idx %d (%s entry %d at %.3f %.3f %.3f): no spawn of the entry within %.1f yd (nearest %.2f)",
+				u.Leg, u.Seq, u.Idx, u.Role, u.Entry, u.X, u.Y, u.Z, r0, best)
+		}
+	}
+	if missing != 0 {
+		t.Errorf("%d unit rows miss a ForeverCore map-43 spawn; want 0", missing)
 	}
 }
 

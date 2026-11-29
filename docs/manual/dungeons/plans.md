@@ -97,12 +97,12 @@ prints the whole value, free text included.
 
 The check runs in batches (issue #223); a plan's own `forever_status` and `notes` carry the numbers, and
 `docs/forever/PLAN-STATUS.md` is the one table of every plan's status. Of the classic
-dungeons, `stormwind_stockade` and `ragefire_chasm` are `exported`, and `deadmines`, `shadowfang_keep`,
-`blackfathom_deeps`, `gnomeregan`, `razorfen_kraul`, the four Scarlet Monastery wings (`scarlet_graveyard`,
-`scarlet_library`, `scarlet_armory`, `scarlet_cathedral`), `razorfen_downs`, `uldaman`, `sunken_temple`,
-`zulfarrak`, `maraudon_purple`, `maraudon_orange`, `lower_blackrock_spire`, `blackrock_depths`, `scholomance`, the
-three Dire Maul wings (`dire_maul_east`, `dire_maul_north`, `dire_maul_west`), `stratholme_live`,
-`stratholme_undead`, `wailing_caverns-extra` and `wailing_caverns` are `refused`, each with the field, the spawns or
+dungeons, `stormwind_stockade`, `ragefire_chasm` and `wailing_caverns` are `exported`, and `deadmines`,
+`shadowfang_keep`, `blackfathom_deeps`, `gnomeregan`, `razorfen_kraul`, the four Scarlet Monastery wings
+(`scarlet_graveyard`, `scarlet_library`, `scarlet_armory`, `scarlet_cathedral`), `razorfen_downs`, `uldaman`,
+`sunken_temple`, `zulfarrak`, `maraudon_purple`, `maraudon_orange`, `lower_blackrock_spire`, `blackrock_depths`,
+`scholomance`, the three Dire Maul wings (`dire_maul_east`, `dire_maul_north`, `dire_maul_west`), `stratholme_live`,
+`stratholme_undead` and `wailing_caverns-extra` are `refused`, each with the field, the spawns or
 the segments its value names. The seven raids `blackwing_lair`, `molten_core`, `naxxramas`, `onyxias_lair`,
 `ruins_of_ahnqiraj`, `temple_of_ahnqiraj` and `upper_blackrock_spire` are `refused` too, and `plan-export --forever`
 shows why: it refuses each draft, and with `--allow-draft` it refuses the raid because no leg is remapped for
