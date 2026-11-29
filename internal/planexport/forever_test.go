@@ -1,6 +1,7 @@
 package planexport
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/pjerra/forever-agent/internal/dungeon"
+	"github.com/pjerra/forever-agent/internal/worldspawn"
 )
 
 func loadRFC(t *testing.T) *dungeon.Plan {
@@ -752,8 +754,8 @@ func TestForeverDeadminesObjectRows(t *testing.T) {
 	}
 }
 
-// Wailing Caverns has no object step, and its export is the bytes the format wrote before the object rows landed: the
-// golden file is that export.
+// Wailing Caverns has no object step; the golden file is the export of the plan after the #301 plan round, so the
+// bytes stay pinned when a later plan edit is not meant to reach the rows.
 func TestForeverWailingCavernsUnchanged(t *testing.T) {
 	p, err := dungeon.Load("../../dungeons/wailing_caverns.json")
 	if err != nil {
@@ -777,6 +779,450 @@ func TestForeverWailingCavernsUnchanged(t *testing.T) {
 	if got != string(want) {
 		_, a := firstLineDiff(string(want), got)
 		t.Fatalf("the export differs from the golden file at line %d:\n  golden: %q\n  export: %q", a.line, a.want, a.got)
+	}
+}
+
+// TestForeverWailingCavernsRowsMatchTheCoreSpawns pins the #301 plan round's counts and its whole spawn match: the plan
+// exports 13 legs, the steps below, 184 pack units, 205 unit rows and 6 boss rows, and every unit row takes a free
+// ForeverCore map-43 spawn of its entry within the module's plan match (5 yd matched, 15 yd near: one spawn per row,
+// nearest first). A row whose entry has no spawn is optional (the module's D4 rule) and counted, not skipped, and every
+// step must still be the module's ok: one member found, no non-optional member missing. The rows are checked against the
+// committed ForeverCore export so a later plan edit that moves a row off its spawn fails here, not only on a server.
+func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
+	p, err := dungeon.Load("../../dungeons/wailing_caverns.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := BuildForever(p, Options{Source: "test"})
+	if err != nil {
+		t.Fatalf("refused %v: %v", rep.Refused, err)
+	}
+	pulls, moves, packs := 0, 0, 0
+	for _, s := range rep.Rows.Steps {
+		switch s.Kind {
+		case KindPull:
+			pulls++
+		case KindMove, KindMoveDirect, KindMoveHopExact:
+			moves++
+		}
+	}
+	for _, u := range rep.Units {
+		if u.Role == UnitPack {
+			packs++
+		}
+	}
+	if len(rep.Rows.Legs) != 13 || len(rep.Rows.Steps) != 135 || pulls != 89 || moves != 40 ||
+		packs != 184 || len(rep.Units) != 205 || len(rep.Bosses) != 6 {
+		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d unit rows, %d boss rows; want 13, 135 (89, 40), 184, 205, 6",
+			len(rep.Rows.Legs), len(rep.Rows.Steps), pulls, moves, packs, len(rep.Units), len(rep.Bosses))
+	}
+
+	w, _, err := worldspawn.LoadForeverDB("../../tools/dungeongen/testdata/map43-forever", 43)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matches := matchPlanUnitRows(rep.Units, w.Spawns)
+	missing, matched, near, optional := 0, 0, 0, 0
+	for _, m := range matches {
+		switch m.state {
+		case planMatched:
+			matched++
+		case planNear:
+			near++
+		case planOptional:
+			optional++
+		case planMissing:
+			missing++
+			best := math.Inf(1)
+			for _, s := range w.Spawns {
+				if s.Entry == m.unit.Entry {
+					best = math.Min(best, planUnitDist(m.unit, s))
+				}
+			}
+			t.Errorf("unit leg %d seq %d idx %d (%s entry %d at %.3f %.3f %.3f): no free spawn of the entry within %.0f yd (nearest %.2f)",
+				m.unit.Leg, m.unit.Seq, m.unit.Idx, m.unit.Role, m.unit.Entry, m.unit.X, m.unit.Y, m.unit.Z, planNearYd, best)
+		}
+	}
+	if missing != 0 {
+		t.Errorf("%d unit rows miss a ForeverCore map-43 spawn under the module's plan match; want 0 (%d matched, %d near, %d optional)",
+			missing, matched, near, optional)
+	}
+	// MatchPlanUnits counts a step short when it found no member or a non-optional member is missing; the row states
+	// alone would pass a step whose only rows are optional (an entry with no spawn), which is the module's error.
+	steps, okSteps, short := planStepTally(matches)
+	if short != 0 {
+		t.Errorf("%d of %d steps are short under the module's rule (%d ok): a step needs one matched or near member and no non-optional member missing",
+			short, steps, okSteps)
+	}
+	t.Logf("%d unit rows: %d matched, %d near, %d optional, %d missing; %d of %d steps ok", len(matches), matched, near, optional, missing, okSteps, steps)
+}
+
+// planStepTally is MatchPlanUnits' step summary over the matched rows: a step is ok when at least one member was found
+// (matched or near) and no non-optional member is missing. An optional row found nothing and does not make the step
+// short by itself.
+func planStepTally(matches []planUnitMatch) (steps, okSteps, short int) {
+	type key struct{ leg, seq int }
+	type tally struct{ found, shortMember bool }
+	byStep := map[key]tally{}
+	for _, m := range matches {
+		k := key{m.unit.Leg, m.unit.Seq}
+		t := byStep[k]
+		switch m.state {
+		case planMatched, planNear:
+			t.found = true
+		case planMissing:
+			t.shortMember = true
+		}
+		byStep[k] = t
+	}
+	for _, t := range byStep {
+		steps++
+		if t.found && !t.shortMember {
+			okSteps++
+		} else {
+			short++
+		}
+	}
+	return steps, okSteps, short
+}
+
+// TestMatchPlanUnitRowsIsTheModuleTable runs the Go copy of MatchPlanUnits over the cases of the module's own test
+// table. The module is C++ and cannot be called from this repository, so the cases are not invented here: they are
+// generated from tools/test_forever_plan_match.cpp (MatcherOrder, PatrolTakesAFreeSpawn,
+// PatrolNeverTakesAnotherMembersSpawn, PatrolOfAnotherStepOrEntryDoesNotShare, OptionalAndTally) by
+// tools/planmatchgen/planmatchgen.py, which also pins a hash of each function and the module's 5/15 yd radii. When the
+// module's table changes, regenerate the file; its new cases fail here until the Go copy follows the rule:
+//
+//	python3 tools/planmatchgen/planmatchgen.py --cpp <the module checkout>/tools/test_forever_plan_match.cpp \
+//	    --out internal/planexport/testdata/plan_match_cases.json
+//	python3 tools/planmatchgen/planmatchgen.py --cpp <...> --check internal/planexport/testdata/plan_match_cases.json
+//
+// C++'s UnitResult::Missing plus optional is this copy's planOptional state (the copy keeps optional as a state, the
+// module as a flag on a missing row); every other result maps one to one.
+func TestMatchPlanUnitRowsIsTheModuleTable(t *testing.T) {
+	raw, err := os.ReadFile("testdata/plan_match_cases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc planMatchCaseFile
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("testdata/plan_match_cases.json: %v", err)
+	}
+	if doc.MatchedYd != planMatchedYd || doc.NearYd != planNearYd {
+		t.Errorf("the module's radii are %g/%g yd, the copy's %g/%g: the rule changed", doc.MatchedYd, doc.NearYd, planMatchedYd, planNearYd)
+	}
+	if len(doc.MatcherFunctions) != 5 {
+		t.Errorf("%d matcher functions in the table, want 5", len(doc.MatcherFunctions))
+	}
+	state := map[string]int{"matched": planMatched, "near": planNear, "missing": planMissing}
+	byName := map[string][]planUnitMatch{}
+	for _, tc := range doc.Cases {
+		spawns := make([]worldspawn.Spawn, len(tc.Spawns))
+		for i, s := range tc.Spawns {
+			spawns[i] = worldspawn.Spawn{GUID: s.GUID, Entry: uint32(s.Entry), Pos: dungeon.Point{X: s.X, Y: s.Y, Z: s.Z}}
+		}
+		rows := make([]UnitRow, len(tc.Rows))
+		for i, r := range tc.Rows {
+			rows[i] = UnitRow{Leg: r.Leg, Seq: r.Seq, Idx: r.Idx, Entry: uint32(r.Entry), X: r.X, Y: r.Y, Z: r.Z, Role: r.Role}
+		}
+		got := matchPlanUnitRows(rows, spawns)
+		byName[tc.Name] = got
+		for _, w := range tc.Want {
+			m := planMatchOf(t, got, w.Leg, w.Seq, w.Idx)
+			if w.State != nil {
+				if want, ok := state[*w.State]; !ok {
+					t.Fatalf("%s: unknown module result %q", tc.Name, *w.State)
+				} else if want == planMissing && m.state == planOptional {
+					// The module states an optional missing row as Missing with optional set; the copy keeps the state.
+				} else if m.state != want {
+					t.Errorf("%s: row %d/%d/%d state %d, want %d (%s)", tc.Name, w.Leg, w.Seq, w.Idx, m.state, want, *w.State)
+				}
+			}
+			if w.Spawn != nil && m.spawn != *w.Spawn {
+				t.Errorf("%s: row %d/%d/%d spawn %d, want %d", tc.Name, w.Leg, w.Seq, w.Idx, m.spawn, *w.Spawn)
+			}
+			if w.Optional != nil {
+				if optional := m.state == planOptional; optional != *w.Optional {
+					t.Errorf("%s: row %d/%d/%d optional %v, want %v", tc.Name, w.Leg, w.Seq, w.Idx, optional, *w.Optional)
+				}
+			}
+		}
+		// The module counts an optional row in missingCount too (result Missing, optional set); the copy keeps it
+		// as its own state, so both states are the module's missing here.
+		matched, missing, optional := 0, 0, 0
+		for _, m := range got {
+			switch m.state {
+			case planMatched, planNear:
+				matched++
+			case planMissing, planOptional:
+				missing++
+			}
+			if m.state == planOptional {
+				optional++
+			}
+		}
+		steps, okSteps, short := planStepTally(got)
+		counts := map[string]int{
+			"matchedCount": matched, "missingCount": missing, "optionalCount": optional,
+			"steps": steps, "stepsOk": okSteps, "stepsShort": short,
+		}
+		for name, want := range tc.Tally {
+			if counts[name] != want {
+				t.Errorf("%s: %s = %d, want %d", tc.Name, name, counts[name], want)
+			}
+		}
+		if tc.SameAs != "" {
+			other, ok := byName[tc.SameAs]
+			if !ok {
+				t.Errorf("%s: same_as names %q, which is not a case before it", tc.Name, tc.SameAs)
+				continue
+			}
+			for i := range got {
+				if got[i].state != other[i].state || got[i].spawn != other[i].spawn {
+					t.Errorf("%s: row %d repeats as %d/%d, the module asks the same bytes as %q (%d/%d)",
+						tc.Name, i, got[i].state, got[i].spawn, tc.SameAs, other[i].state, other[i].spawn)
+				}
+			}
+		}
+	}
+}
+
+// planMatchOf finds the match of one row.
+func planMatchOf(t *testing.T, ms []planUnitMatch, leg, seq, idx int) planUnitMatch {
+	t.Helper()
+	for _, m := range ms {
+		if m.unit.Leg == leg && m.unit.Seq == seq && m.unit.Idx == idx {
+			return m
+		}
+	}
+	t.Fatalf("no match for row %d/%d/%d", leg, seq, idx)
+	return planUnitMatch{}
+}
+
+// planMatchCaseFile is testdata/plan_match_cases.json, generated from the module's test table.
+type planMatchCaseFile struct {
+	Source           string            `json:"source"`
+	MatchedYd        float64           `json:"matched_yd"`
+	NearYd           float64           `json:"near_yd"`
+	MatcherFunctions []string          `json:"matcher_functions"`
+	FunctionSHA256   map[string]string `json:"function_sha256"`
+	Cases            []struct {
+		Name       string `json:"name"`
+		ModuleCase string `json:"module_case"`
+		Spawns     []struct {
+			GUID  uint64  `json:"guid"`
+			Entry int     `json:"entry"`
+			X     float32 `json:"x"`
+			Y     float32 `json:"y"`
+			Z     float32 `json:"z"`
+		} `json:"spawns"`
+		Rows []struct {
+			Leg   int     `json:"leg"`
+			Seq   int     `json:"seq"`
+			Idx   int     `json:"idx"`
+			Entry int     `json:"entry"`
+			X     float32 `json:"x"`
+			Y     float32 `json:"y"`
+			Z     float32 `json:"z"`
+			Role  string  `json:"role"`
+		} `json:"rows"`
+		Want []struct {
+			Leg      int     `json:"leg"`
+			Seq      int     `json:"seq"`
+			Idx      int     `json:"idx"`
+			State    *string `json:"state"`
+			Spawn    *uint64 `json:"spawn"`
+			Optional *bool   `json:"optional"`
+		} `json:"want"`
+		Tally  map[string]int `json:"tally"`
+		SameAs string         `json:"same_as"`
+	} `json:"cases"`
+}
+
+// matchPlanUnitRows is the module's MatchPlanUnits rule, as the server applies it to ai_dungeon_step_unit rows:
+// every pair within planNearYd is taken nearest first (ties by the row's (leg, seq, idx) order, then spawn id), one
+// spawn per row and one row per spawn, in three passes: the pack, boss and first-add rows; the patrol rows; then a
+// patrol row still unmatched takes the spawn of the pack row it duplicates in the same step, when that spawn stands
+// within planNearYd. A row with no spawn of its entry is optional; any other unmatched row is missing.
+const (
+	planMatchedYd = 5.0
+	planNearYd    = 15.0
+)
+
+const (
+	planMatched = iota
+	planNear
+	planMissing
+	planOptional
+)
+
+type planUnitMatch struct {
+	unit  UnitRow
+	yd    float64
+	spawn uint64
+	state int
+}
+
+func planUnitDist(u UnitRow, s worldspawn.Spawn) float64 {
+	return planGap(u, s.Pos)
+}
+
+func planGap(u UnitRow, p dungeon.Point) float64 {
+	dx, dy, dz := float64(u.X-p.X), float64(u.Y-p.Y), float64(u.Z-p.Z)
+	return math.Sqrt(dx*dx + dy*dy + dz*dz)
+}
+
+func matchPlanUnitRows(units []UnitRow, spawns []worldspawn.Spawn) []planUnitMatch {
+	byEntry := make(map[uint32][]worldspawn.Spawn)
+	for _, s := range spawns {
+		byEntry[s.Entry] = append(byEntry[s.Entry], s)
+	}
+	rows := slices.Clone(units)
+	slices.SortFunc(rows, func(a, b UnitRow) int {
+		if a.Leg != b.Leg {
+			return a.Leg - b.Leg
+		}
+		if a.Seq != b.Seq {
+			return a.Seq - b.Seq
+		}
+		return a.Idx - b.Idx
+	})
+	out := make([]planUnitMatch, len(rows))
+	for i, u := range rows {
+		out[i] = planUnitMatch{unit: u, state: planMissing}
+		if len(byEntry[u.Entry]) == 0 {
+			out[i].state = planOptional
+		}
+	}
+	usedRow := make([]bool, len(rows))
+	usedSpawn := make(map[uint64]bool)
+	type pair struct {
+		yd    float64
+		row   int
+		spawn uint64
+	}
+	pass := func(patrol bool) {
+		var pairs []pair
+		for i, u := range rows {
+			if (u.Role == UnitPatrol) != patrol || usedRow[i] {
+				continue
+			}
+			for _, s := range byEntry[u.Entry] {
+				if yd := planUnitDist(u, s); yd <= planNearYd {
+					pairs = append(pairs, pair{yd: yd, row: i, spawn: s.GUID})
+				}
+			}
+		}
+		slices.SortFunc(pairs, func(a, b pair) int {
+			switch {
+			case a.yd < b.yd:
+				return -1
+			case a.yd > b.yd:
+				return 1
+			case a.row != b.row:
+				return a.row - b.row
+			case a.spawn < b.spawn:
+				return -1
+			case a.spawn > b.spawn:
+				return 1
+			}
+			return 0
+		})
+		for _, p := range pairs {
+			if usedRow[p.row] || usedSpawn[p.spawn] {
+				continue
+			}
+			usedRow[p.row], usedSpawn[p.spawn] = true, true
+			out[p.row].yd, out[p.row].spawn = p.yd, p.spawn
+			if p.yd <= planMatchedYd {
+				out[p.row].state = planMatched
+			} else {
+				out[p.row].state = planNear
+			}
+		}
+	}
+	pass(false)
+	pass(true)
+	for i, u := range rows {
+		if usedRow[i] || u.Role != UnitPatrol {
+			continue
+		}
+		link, linkYd := -1, 0.0
+		for j, o := range rows {
+			if j == i || o.Role == UnitPatrol || o.Leg != u.Leg || o.Seq != u.Seq || o.Entry != u.Entry {
+				continue
+			}
+			yd := planGap(u, dungeon.Point{X: o.X, Y: o.Y, Z: o.Z})
+			if link < 0 || yd < linkYd {
+				link, linkYd = j, yd
+			}
+		}
+		if link < 0 || out[link].state == planMissing || out[link].state == planOptional {
+			continue
+		}
+		for _, s := range byEntry[u.Entry] {
+			if s.GUID != out[link].spawn {
+				continue
+			}
+			if yd := planUnitDist(u, s); yd <= planNearYd {
+				out[i].yd, out[i].spawn = yd, s.GUID
+				if yd <= planMatchedYd {
+					out[i].state = planMatched
+				} else {
+					out[i].state = planNear
+				}
+			}
+			break
+		}
+	}
+	return out
+}
+
+// TestForeverWailingCavernsPullsCoverTheirMembers: the module selects a pull's units around the pull row's point, the
+// mean of the group's member positions, and a living member beyond the row's radius is read as a patroller and can be
+// left alive when the wait gives up. The #301 fix split the cobrahn_b python pair off its 3840 leader (64.7 yd apart)
+// and widened the anacondra_a pack's radius, so every pull step of those two legs must cover every pack row it carries.
+func TestForeverWailingCavernsPullsCoverTheirMembers(t *testing.T) {
+	p, err := dungeon.Load("../../dungeons/wailing_caverns.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := BuildForever(p, Options{Source: "test"})
+	if err != nil {
+		t.Fatalf("refused %v: %v", rep.Refused, err)
+	}
+	legName := make(map[int]string, len(rep.Rows.Legs))
+	for _, l := range rep.Rows.Legs {
+		legName[l.Leg] = l.Name
+	}
+	units := make(map[[2]int][]UnitRow)
+	for _, u := range rep.Units {
+		units[[2]int{u.Leg, u.Seq}] = append(units[[2]int{u.Leg, u.Seq}], u)
+	}
+	touched := map[string]bool{"anacondra_a": true, "cobrahn_b": true}
+	pulls := 0
+	for _, s := range rep.Rows.Steps {
+		if s.Kind != KindPull || !touched[legName[s.Leg]] {
+			continue
+		}
+		pulls++
+		radius := s.Radius
+		if radius == 0 {
+			radius = DefaultPullYd
+		}
+		center := worldspawn.Spawn{Pos: dungeon.Point{X: s.X, Y: s.Y, Z: s.Z}}
+		for _, u := range units[[2]int{s.Leg, s.Seq}] {
+			if u.Role != UnitPack {
+				continue
+			}
+			if d := planUnitDist(u, center); d > float64(radius) {
+				t.Errorf("pull leg %d seq %d (%s): member idx %d (entry %d at %.3f %.3f %.3f) stands %.1f yd from the pull point %.3f %.3f %.3f, radius %.1f",
+					s.Leg, s.Seq, legName[s.Leg], u.Idx, u.Entry, u.X, u.Y, u.Z, d, s.X, s.Y, s.Z, radius)
+			}
+		}
+	}
+	if pulls == 0 {
+		t.Fatal("no pull steps in the touched legs")
 	}
 }
 
@@ -1029,5 +1475,72 @@ func TestExportedLegsLastLeg(t *testing.T) {
 	}
 	if _, ok := m[2]; ok {
 		t.Fatal("leg 2 is in the map; --last-leg b stops before it")
+	}
+}
+
+// TestForeverWailingCavernsPatrolsAreTheirOwnSpawns pins the two split Druid of the Fang rows (the single-entry 3840
+// groups) to the world export's loop of the spawn each row stands on: the row's position is that spawn's own position in
+// the map-43 Forever export, and the patrol block's path is that spawn's creature_movement loop, in order, with the same
+// guid in its source. A patrol block copied from another Druid of the Fang would pass a path-shape check but fail this
+// one; so would a row moved off its spawn.
+func TestForeverWailingCavernsPatrolsAreTheirOwnSpawns(t *testing.T) {
+	p, err := dungeon.Load("../../dungeons/wailing_caverns.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, _, err := worldspawn.LoadForeverDB("../../tools/dungeongen/testdata/map43-forever", 43)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patrols := 0
+	for li := range p.Legs {
+		for gi := range p.Legs[li].PullGroups {
+			g := &p.Legs[li].PullGroups[gi]
+			if g.Patrol == nil || len(g.Entries) != 1 || g.Entries[0] != 3840 {
+				continue // the plan's other patrols are attached to mixed packs and predate this round
+			}
+			patrols++
+			if len(g.Positions) == 0 {
+				t.Fatalf("leg %d (%s) group %d: a patrol with no position to stand on", li, p.Legs[li].Name, gi+1)
+			}
+			var spawn worldspawn.Spawn
+			found := false
+			for _, s := range w.Spawns {
+				if slices.Contains(g.Patrol.Entries, s.Entry) && planGap(UnitRow{X: g.Positions[0].X, Z: g.Positions[0].Z, Y: g.Positions[0].Y}, s.Pos) <= 0.5 {
+					spawn, found = s, true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("leg %d (%s) group %d: no spawn of %v at the row's position %.1f %.1f %.1f",
+					li, p.Legs[li].Name, gi+1, g.Patrol.Entries, g.Positions[0].X, g.Positions[0].Y, g.Positions[0].Z)
+			}
+			var loop *worldspawn.Patrol
+			for i := range w.Patrols {
+				if len(w.Patrols[i].SpawnGUIDs) > 0 && w.Patrols[i].SpawnGUIDs[0] == spawn.GUID {
+					loop = &w.Patrols[i]
+					break
+				}
+			}
+			if loop == nil {
+				t.Fatalf("leg %d (%s) group %d: spawn %d (entry %d) has no waypoint loop in the export", li, p.Legs[li].Name, gi+1, spawn.GUID, spawn.Entry)
+			}
+			if len(loop.Path) != len(g.Patrol.Path) {
+				t.Fatalf("leg %d (%s) group %d: patrol has %d points, spawn %d's loop %d", li, p.Legs[li].Name, gi+1, len(g.Patrol.Path), spawn.GUID, len(loop.Path))
+			}
+			for i := range loop.Path {
+				if d := planGap(UnitRow{X: g.Patrol.Path[i].X, Y: g.Patrol.Path[i].Y, Z: g.Patrol.Path[i].Z}, loop.Path[i]); d > 0.01 {
+					t.Errorf("leg %d (%s) group %d: patrol point %d is %.2f yd from spawn %d's waypoint %d (%.3f %.3f %.3f against %.3f %.3f %.3f)",
+						li, p.Legs[li].Name, gi+1, i, d, spawn.GUID, i,
+						g.Patrol.Path[i].X, g.Patrol.Path[i].Y, g.Patrol.Path[i].Z, loop.Path[i].X, loop.Path[i].Y, loop.Path[i].Z)
+				}
+			}
+			if want := fmt.Sprintf("spawn %d", spawn.GUID); !strings.Contains(g.Patrol.Source, want) {
+				t.Errorf("leg %d (%s) group %d: patrol source %q does not name its spawn %d", li, p.Legs[li].Name, gi+1, g.Patrol.Source, spawn.GUID)
+			}
+		}
+	}
+	if patrols != 2 {
+		t.Errorf("%d split Druid of the Fang patrol rows, want 2", patrols)
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -167,5 +168,78 @@ func TestWorldForLintsForeverNeedsAnExport(t *testing.T) {
 	}
 	if w, note := worldForLintsForever("", 36); w != nil || !strings.Contains(note, "pass --spawns") {
 		t.Fatalf("note %q", note)
+	}
+}
+
+// plan-check --forever walks every point of the run with the client's own route, including the stand the run computes for
+// a pull group the plan gives no approach point for. Two floors with a canyon between them (0..40 and
+// 60..100 in x) put the stand for the pack at (30, 50), seen from (70, 50), at (51, 50): no box holds a polygon there,
+// which is the stand the first live Wailing Caverns run stopped on (2026-11-29, the anacondra_a 3636 pull's computed stand).
+func TestPlanCheckForeverWalkPointOffTheMesh(t *testing.T) {
+	dir := t.TempDir()
+	plan := `{"version": 1, "name": "walkhole", "map": 43,
+  "entrance": {"x": 70, "y": 50, "z": 0},
+  "legs": [{"name": "one", "to": {"x": 70, "y": 50, "z": 0},
+    "pull_groups": [{"entries": [1], "positions": [{"x": 30, "y": 50, "z": 0}], "radius": 10}]}]}`
+	if err := os.WriteFile(filepath.Join(dir, "walkhole.json"), []byte(plan), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mmaps := navfixture.WriteForeverDir(t, 43, []navfixture.Poly{
+		navfixture.Square(0, 0, 40, 100, 0),
+		navfixture.Square(60, 0, 100, 100, 0),
+	}, nil)
+	var out, errOut bytes.Buffer
+	code := planCheckCmd([]string{"--dir", dir, "--mmaps", mmaps, "--forever", "walkhole"}, &out, &errOut)
+	if code != exitPlanCheck {
+		t.Fatalf("exit %d, want %d\n%s%s", code, exitPlanCheck, out.String(), errOut.String())
+	}
+	text := out.String()
+	if !strings.Contains(text, "1 walk points the run's own walk cannot complete") ||
+		!strings.Contains(text, "pull group 1 stand 51.0 50.0 0.0") ||
+		!strings.Contains(text, "no walkable polygon") {
+		t.Fatalf("output does not name the off-mesh stand:\n%s", text)
+	}
+}
+
+// TestPlanCheckForeverParentTile: a parent-tile map is checked on the same parent rule the live run plans with
+// (mapchange.go:725, s.opts.Parents). The instance map 389 has only its .mmap; its floor is the parent map 0's tile.
+// Without --parent the tile set has nothing for map 389 and the check cannot run; with --parent 389=0 it walks the
+// plan.
+func TestPlanCheckForeverParentTile(t *testing.T) {
+	dir := t.TempDir()
+	plan := `{"version": 1, "name": "parentcheck", "map": 389,
+  "entrance": {"x": 1000, "y": 2000, "z": 50},
+  "legs": [{"name": "one", "to": {"x": 1020, "y": 2010, "z": 50},
+    "pull_groups": [{"entries": [1], "positions": [{"x": 1010, "y": 2005, "z": 50}], "radius": 5}]}]}`
+	if err := os.WriteFile(filepath.Join(dir, "parentcheck.json"), []byte(plan), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mmaps := navfixture.WriteForeverDirAt(t, 0, []navfixture.Poly{navfixture.Square(1000, 2000, 1020, 2020, 50)}, nil, 1000, 2000)
+	if err := os.WriteFile(filepath.Join(mmaps, "0389.mmap"), navfixture.MmapParamsForever(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	noparent := planCheckCmd([]string{"--dir", dir, "--mmaps", mmaps, "--forever", "parentcheck"}, &out, &errOut)
+	if noparent != exitUsage {
+		t.Fatalf("without --parent: exit %d, want %d\n%s%s", noparent, exitUsage, out.String(), errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	code := planCheckCmd([]string{"--dir", dir, "--mmaps", mmaps, "--forever", "--parent", "389=0", "parentcheck"}, &out, &errOut)
+	if code == exitUsage {
+		t.Fatalf("with --parent 389=0: exit %d (usage)\n%s%s", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "1 walk hops planned with the run's route") {
+		t.Fatalf("with --parent 389=0 the walk is not planned on the parent tile:\n%s", out.String())
+	}
+}
+
+// TestPlanCheckParentNeedsForever: --parent is the v16 tile set's rule and is refused for the 1.12 planner, rather than
+// silently ignored.
+func TestPlanCheckParentNeedsForever(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := planCheckCmd([]string{"--dir", "../../dungeons", "--mmaps", t.TempDir(), "--parent", "389=0", "zulfarrak"}, &out, &errOut)
+	if code != exitUsage || !strings.Contains(errOut.String(), "--parent") || !strings.Contains(errOut.String(), "needs --forever") {
+		t.Fatalf("exit %d, err %q; want the --parent/--forever usage error", code, errOut.String())
 	}
 }

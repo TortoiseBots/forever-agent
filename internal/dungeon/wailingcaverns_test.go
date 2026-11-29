@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	wailingPlan  = "../../dungeons/wailing_caverns.json"
-	wailingExtra = "../../dungeons/wailing_caverns-extra.json"
-	wailingData  = "../../tools/dungeongen/testdata/map43" // the world database export the plans were written from
+	wailingPlan    = "../../dungeons/wailing_caverns.json"
+	wailingExtra   = "../../dungeons/wailing_caverns-extra.json"
+	wailingData    = "../../tools/dungeongen/testdata/map43"         // the Turtle world database export the plans were written from
+	wailingForever = "../../tools/dungeongen/testdata/map43-forever" // the ForeverCore export the Forever check re-placed three rows from
 )
 
 type wcSpawn struct {
@@ -27,10 +28,16 @@ type wcSpawn struct {
 	pos   Point
 }
 
-// wcSpawns reads the creature spawns of the export.
+// wcSpawns reads the creature spawns of the Turtle export.
 func wcSpawns(t *testing.T) []wcSpawn {
 	t.Helper()
-	f, err := os.Open(filepath.Join(wailingData, "creatures.tsv"))
+	return wcSpawnsAt(t, wailingData)
+}
+
+// wcSpawnsAt reads the creature spawns of the export in dir.
+func wcSpawnsAt(t *testing.T, dir string) []wcSpawn {
+	t.Helper()
+	f, err := os.Open(filepath.Join(dir, "creatures.tsv"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +116,13 @@ func wcPatrolGapS(path []Point, p Point, radius float64) float64 {
 // wcPatrolPaths reads movement.tsv (export.sh): the waypoints of each patrolling spawn by guid.
 func wcPatrolPaths(t *testing.T) map[string][]Point {
 	t.Helper()
-	f, err := os.Open(filepath.Join(wailingData, "movement.tsv"))
+	return wcPatrolPathsAt(t, wailingData)
+}
+
+// wcPatrolPathsAt is wcPatrolPaths for the export in dir (the Turtle map43 or the ForeverCore map43-forever).
+func wcPatrolPathsAt(t *testing.T, dir string) map[string][]Point {
+	t.Helper()
+	f, err := os.Open(filepath.Join(dir, "movement.tsv"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,6 +152,39 @@ func wcNear(ss []wcSpawn, entry uint32, p Point, yd float64) bool {
 	return false
 }
 
+// wcBossPointAtFirstAdd says the boss's point is a first add's spawn and the boss's own spawn stands within his search
+// radius (the plan's Boss.Radius, or the module's 30 yd) of it. The Forever export writes a first add's unit row at the
+// boss's point, and the module's plan match holds that row to a spawn of its entry within 15 yd: an add farther from the
+// boss than that needs the point moved to a nearer add's spawn.
+func wcBossPointAtFirstAdd(ss []wcSpawn, b *Boss) bool {
+	radius := float64(b.Radius)
+	if radius == 0 {
+		radius = 30
+	}
+	for _, e := range b.First {
+		if wcNear(ss, e, b.Position, 1) && wcNear(ss, b.Entry, b.Position, radius) {
+			return true
+		}
+	}
+	return false
+}
+
+// wcReplacedDruid says s is the Turtle spawn of a Druid of the Fang row the #301 round re-placed on its ForeverCore spawn
+// (the anacondra_a row at -40.44 150.65, the cobrahn_b leader at 51.27 462.79). The two servers place those pack leaders
+// differently and the plan carries the Forever position; each Turtle spawn stays within a few yards of its pack's pull
+// point (4 and 9 yd) and aggroes with it, so a Turtle run still fights it.
+func wcReplacedDruid(s wcSpawn) bool {
+	if s.entry != 3840 {
+		return false
+	}
+	for _, p := range []Point{{X: -35.4, Y: 166.3, Z: -96.1}, {X: 52.5, Y: 406.5, Z: -63.5}} {
+		if math.Abs(float64(s.pos.X-p.X)) < 0.1 && math.Abs(float64(s.pos.Y-p.Y)) < 0.1 && math.Abs(float64(s.pos.Z-p.Z)) < 0.1 {
+			return true
+		}
+	}
+	return false
+}
+
 // distAt says whether point a stands within yd of b (3-D).
 func distAt(a, b Point, yd float64) bool {
 	return math.Sqrt((float64(a.X-b.X)*float64(a.X-b.X))+(float64(a.Y-b.Y)*float64(a.Y-b.Y))+(float64(a.Z-b.Z)*float64(a.Z-b.Z))) <= yd
@@ -147,6 +193,31 @@ func distAt(a, b Point, yd float64) bool {
 // The plan is what the export and the instance script say: the seven bosses in route order (the five of the script and the two Turtle
 // bosses of the west wing and the east spur, added 2026-10-26), Lady Anacondra's four spawn spots (spawn pool
 // 10004) as one-member groups, every group member a spawn row of its entry, the one hop of the route a plain direct step with a check_skip (no GM).
+// TestWailingCavernsDruidPatrolsAreOnTheirPullRows: on ForeverCore both Druids of the Fang are movement_type 2 waypoint
+// patrols, so their pull rows carry the loop: the exported patrol unit row and the run's patrol wait read it, and the pull
+// finds the Druid wherever its path stands. The period is the 2.5 yd/s calculation, all a plan can give without a live
+// walk of its own, so it carries period_estimate.
+func TestWailingCavernsDruidPatrolsAreOnTheirPullRows(t *testing.T) {
+	p := loadPlan(t, wailingPlan)
+	found := map[string]bool{}
+	for _, l := range p.Legs {
+		for _, g := range l.PullGroups {
+			if len(g.Entries) != 1 || g.Entries[0] != 3840 || g.Patrol == nil {
+				continue
+			}
+			found[l.Name] = true
+			if len(g.Patrol.Entries) != 1 || g.Patrol.Entries[0] != 3840 || len(g.Patrol.Path) < 9 || !g.Patrol.PeriodEstimate {
+				t.Errorf("%s: the 3840 pull's patrol is %+v, want its own loop, at least 9 points and the calculated period", l.Name, g.Patrol)
+			}
+		}
+	}
+	for _, leg := range []string{"anacondra_a", "cobrahn_b"} {
+		if !found[leg] {
+			t.Errorf("%s: the 3840 Druid of the Fang pull has no patrol block; ForeverCore moves it on a waypoint loop", leg)
+		}
+	}
+}
+
 func TestWailingCavernsPlanMatchesTheExport(t *testing.T) {
 	p := loadPlan(t, wailingPlan)
 	if p.Map != 43 || p.Name != "wailing_caverns" || p.EntranceTrigger != 228 || p.Portal == nil || p.Portal.Map != 1 {
@@ -156,7 +227,9 @@ func TestWailingCavernsPlanMatchesTheExport(t *testing.T) {
 		t.Fatalf("band %d-%d status %q", lo, hi, p.Status)
 	}
 	ss := wcSpawns(t)
+	fs := wcSpawnsAt(t, wailingForever)
 	paths := wcPatrolPaths(t)
+	foreverPaths := wcPatrolPathsAt(t, wailingForever)
 	var bosses []uint32
 	ana := 0
 	kresh := 0
@@ -167,10 +240,13 @@ func TestWailingCavernsPlanMatchesTheExport(t *testing.T) {
 		}
 		if l.Boss != nil {
 			bosses = append(bosses, l.Boss.Entry)
-			// The point is a spawn row, or a waypoint of the boss's own patrol: a patroller is fought where the step's
-			// wait meets him (Kresh), not where he spawns.
-			if !wcNear(ss, l.Boss.Entry, l.Boss.Position, 1) && !wcOnPatrol(ss, paths, l.Boss.Entry, l.Boss.Position) {
-				t.Errorf("legs[%d] (%s): boss %d is not at a spawn row or a waypoint of his own patrol: %v", i, l.Name, l.Boss.Entry, l.Boss.Position)
+			// The point is a spawn row, a waypoint of the boss's own patrol (a patroller is fought where the step's wait
+			// meets him, Kresh), or the spawn of one of his first adds while he stands inside his search radius: the
+			// Forever rows write a first add at the boss's point, so a first add farther from him than the module's
+			// 15 yd match (Serpentis's Druid at 24.0 yd) needs the point on a nearer add's spawn.
+			if !wcNear(ss, l.Boss.Entry, l.Boss.Position, 1) && !wcOnPatrol(ss, paths, l.Boss.Entry, l.Boss.Position) &&
+				!wcBossPointAtFirstAdd(ss, l.Boss) {
+				t.Errorf("legs[%d] (%s): boss %d is not at a spawn row, a waypoint of his own patrol, or a first add's spawn with him inside his radius: %v", i, l.Name, l.Boss.Entry, l.Boss.Position)
 			}
 		}
 		for gi, g := range l.PullGroups {
@@ -179,9 +255,11 @@ func TestWailingCavernsPlanMatchesTheExport(t *testing.T) {
 				continue
 			}
 			for k, e := range g.Entries {
-				// A position may be snapped to the navmesh floor (up to 6 yd) from the spawn row.
-				if !wcNear(ss, e, g.Positions[k], 6) {
-					t.Errorf("legs[%d] (%s) pull_groups[%d]: no spawn row of entry %d near %v", i, l.Name, gi, e, g.Positions[k])
+				// A position may be snapped to the navmesh floor (up to 6 yd) from the spawn row. The Forever check re-placed
+				// a row to the ForeverCore spawn where the two exports differ (the cobrahn_b python pack's 3840 leader), so
+				// a row is checked against the Turtle export and the ForeverCore export.
+				if !wcNear(ss, e, g.Positions[k], 6) && !wcNear(fs, e, g.Positions[k], 6) {
+					t.Errorf("legs[%d] (%s) pull_groups[%d]: no spawn row of entry %d near %v in the Turtle or ForeverCore export", i, l.Name, gi, e, g.Positions[k])
 				}
 				switch e {
 				case 2914, 3835, 3678, 3679, 5912, 3669, 3670, 3673, 3674, 5775:
@@ -202,17 +280,27 @@ func TestWailingCavernsPlanMatchesTheExport(t *testing.T) {
 				}
 			}
 			if g.Patrol != nil {
-				if g.Patrol.PeriodEstimate {
-					t.Errorf("legs[%d] pull_groups[%d]: the patrol periods were measured on the live walk", i, gi)
-				}
-				// Source is "creature_movement guid N (entry E)": the path is that guid's waypoints (thinned to 40 points at most).
+				// Two sources: "creature_movement guid N (entry E)" is the Turtle export's patrol, measured on the
+				// 2026-10-15 live walk; "creature_movement of spawn N" is a ForeverCore waypoint loop the #303 round
+				// added for a Druid of the Fang that patrols there, whose period is the 2.5 yd/s calculation, so only
+				// that one keeps the estimate flag.
 				var guid string
 				var entry int
-				if n, _ := fmt.Sscanf(g.Patrol.Source, "creature_movement guid %s (entry %d)", &guid, &entry); n != 2 {
+				var ref []Point
+				if n, _ := fmt.Sscanf(g.Patrol.Source, "creature_movement guid %s (entry %d)", &guid, &entry); n == 2 {
+					ref = paths[guid]
+					if g.Patrol.PeriodEstimate {
+						t.Errorf("legs[%d] pull_groups[%d]: the Turtle patrol periods were measured on the live walk", i, gi)
+					}
+				} else if n, _ := fmt.Sscanf(g.Patrol.Source, "creature_movement of spawn %s", &guid); n == 1 {
+					ref = foreverPaths[guid]
+					if !g.Patrol.PeriodEstimate {
+						t.Errorf("legs[%d] pull_groups[%d]: a ForeverCore patrol's period is a calculation: period_estimate stays", i, gi)
+					}
+				} else {
 					t.Errorf("legs[%d] pull_groups[%d]: patrol source %q", i, gi, g.Patrol.Source)
 					continue
 				}
-				ref := paths[guid]
 				if len(ref) == 0 || len(g.Patrol.Path) < 2 || len(g.Patrol.Path) > len(ref) {
 					t.Errorf("legs[%d] pull_groups[%d]: patrol of guid %s has %d points, movement.tsv has %d", i, gi, guid, len(g.Patrol.Path), len(ref))
 				}
@@ -301,9 +389,10 @@ func TestWailingCavernsPlanMatchesTheExport(t *testing.T) {
 	if kresh != 0 {
 		t.Errorf("%d pull groups with Kresh, want none (the kresh leg's boss)", kresh)
 	}
-	// Kresh: his own leg where the river road passes the middle of his beat, a boss row (the step that makes the party
-	// attack a neutral), and a wait that covers his round: the run leader stands at the boss point for the row's
-	// timeout_s, so wait_s must be longer than the longest he is out of the row's 30 yd radius.
+	// Kresh: his own leg, a boss row (the step that makes the party attack a neutral), and a wait that covers his round:
+	// the run leader stands at the boss point for the row's timeout_s, so wait_s must be longer than the longest he is
+	// out of the row's 30 yd radius. The Forever check moved the point from his third waypoint to his spawn (the first
+	// and last waypoint): a unit row is matched against a static spawn row, and his beat's mid-point has none.
 	kl := -1
 	for i, l := range p.Legs {
 		if l.Name == "kresh" {
@@ -317,9 +406,9 @@ func TestWailingCavernsPlanMatchesTheExport(t *testing.T) {
 		dist3(p.Legs[kl].To, Point{X: -18, Y: 234, Z: -104.5}) > 0.1 || p.Legs[kl].Boss.WaitS != 300 {
 		t.Fatalf("legs[%d] (%s): want the kresh boss leg (3653, no pulls, wait_s 300) at -18 234 -104.5: %+v", kl, p.Legs[kl].Name, p.Legs[kl])
 	}
-	wp := Point{X: -3.64081, Y: 229.268, Z: -106.189}
-	if dist3(p.Legs[kl].Boss.Position, wp) > 0.1 {
-		t.Errorf("the kresh boss point %v is not his third waypoint %v", p.Legs[kl].Boss.Position, wp)
+	spawn := Point{X: -64.4082, Y: 319.084, Z: -106.699}
+	if dist3(p.Legs[kl].Boss.Position, spawn) > 0.1 {
+		t.Errorf("the kresh boss point %v is not his spawn %v", p.Legs[kl].Boss.Position, spawn)
 	}
 	if gap := wcPatrolGapS(paths["27368"], p.Legs[kl].Boss.Position, 30); float64(p.Legs[kl].Boss.WaitS) < math.Ceil(gap)+30 {
 		t.Errorf("wait_s %d does not cover the %.0f s Kresh is out of the boss row's 30 yd radius", p.Legs[kl].Boss.WaitS, gap)
@@ -422,6 +511,13 @@ func TestWailingCavernsNoUnclaimedMobNearAWalkPoint(t *testing.T) {
 	}
 	for _, s := range ss {
 		if skip[s.entry] || s.entry == 3678 || claimed(s) {
+			continue
+		}
+		// The #301 round re-placed the two Druid of the Fang rows on their ForeverCore spawns (the anacondra_a Druid at
+		// -40.44 150.65, the cobrahn_b leader at 51.27 462.79): the servers place those pack leaders differently, and the
+		// plan carries the Forever positions. The Turtle spawns stay within a few yards of their pack's pull point (4 and
+		// 9 yd) and aggro with it, so they need no row of their own.
+		if wcReplacedDruid(s) {
 			continue
 		}
 		for _, q := range points {

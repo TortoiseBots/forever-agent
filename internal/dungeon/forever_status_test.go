@@ -137,8 +137,8 @@ func TestSharedPlansKeepTurtleContent(t *testing.T) {
 		// Wailing Caverns Extra refuses the Naralex event's unit waits, gossip and hold; its units are ordinary map-43
 		// spawns.
 		{"wailing_caverns-extra", nil},
-		// Wailing Caverns has no Turtle-only entry: its refused reason is the core's own spawn positions (two Druid
-		// of the Fang 3840 units and the Kresh 3653 boss row) and one pull group look point off the mesh.
+		// Wailing Caverns has no Turtle-only entry: its three core spawn rows and the off-tiles point were re-placed in
+		// the #301 plan round, so it is exported rather than refused.
 		{"wailing_caverns", nil},
 		// Upper Blackrock Spire has no Turtle-only entry: Lord Valthalak (16042) is a ForeverCore encounter
 		// (boss_lord_valthalak.cpp, dungeon encounter 3070) whose quest summon (8995, brazier 181050) leaves him
@@ -185,8 +185,15 @@ func TestSharedPlansKeepTurtleContent(t *testing.T) {
 				t.Errorf("%s: entry %d has %d units, want %d: it is Turtle content ForeverCore lacks and must stay in the plan", tc.plan, e, got[e], want)
 			}
 		}
-		if word, _, _ := strings.Cut(p.ForeverStatus, " "); word != ForeverRefused {
-			t.Errorf("%s: forever_status %q, want %s: the Turtle content has no ForeverCore spawn", tc.plan, p.ForeverStatus, ForeverRefused)
+		// A plan with Turtle-only units cannot be cleared for Forever, so it says refused. Wailing Caverns has no such
+		// unit, and its three core spawn rows and the off-tiles point were re-placed in the #301 plan round, so it is
+		// the one plan here that is exported.
+		want := ForeverRefused
+		if tc.plan == "wailing_caverns" {
+			want = ForeverExported
+		}
+		if word, _, _ := strings.Cut(p.ForeverStatus, " "); word != want {
+			t.Errorf("%s: forever_status %q, want %s", tc.plan, p.ForeverStatus, want)
 		}
 	}
 }

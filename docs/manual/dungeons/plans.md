@@ -4,10 +4,12 @@ title: Dungeon plans
 description: What a dungeon plan file is, every field it can carry, and what its status and forever_status mean.
 tags: [dungeons, plans, reference, format]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-28T20:35:33Z }
+generated: { by: forever-agent docs, at: 2026-11-29T16:00:00Z }
 sources:
   - id: plan-go
     resource: internal/dungeon/plan.go
+  - id: patrol-claim
+    resource: internal/forever/driver/states.go
   - id: plan-keys
     resource: internal/dungeon/plan_keys.go
   - id: plans-md
@@ -97,12 +99,12 @@ prints the whole value, free text included.
 
 The check runs in batches (issue #223); a plan's own `forever_status` and `notes` carry the numbers, and
 `docs/forever/PLAN-STATUS.md` is the one table of every plan's status. Of the classic
-dungeons, `stormwind_stockade` and `ragefire_chasm` are `exported`, and `deadmines`, `shadowfang_keep`,
-`blackfathom_deeps`, `gnomeregan`, `razorfen_kraul`, the four Scarlet Monastery wings (`scarlet_graveyard`,
-`scarlet_library`, `scarlet_armory`, `scarlet_cathedral`), `razorfen_downs`, `uldaman`, `sunken_temple`,
-`zulfarrak`, `maraudon_purple`, `maraudon_orange`, `lower_blackrock_spire`, `blackrock_depths`, `scholomance`, the
-three Dire Maul wings (`dire_maul_east`, `dire_maul_north`, `dire_maul_west`), `stratholme_live`,
-`stratholme_undead`, `wailing_caverns-extra` and `wailing_caverns` are `refused`, each with the field, the spawns or
+dungeons, `stormwind_stockade`, `ragefire_chasm` and `wailing_caverns` are `exported`, and `deadmines`,
+`shadowfang_keep`, `blackfathom_deeps`, `gnomeregan`, `razorfen_kraul`, the four Scarlet Monastery wings
+(`scarlet_graveyard`, `scarlet_library`, `scarlet_armory`, `scarlet_cathedral`), `razorfen_downs`, `uldaman`,
+`sunken_temple`, `zulfarrak`, `maraudon_purple`, `maraudon_orange`, `lower_blackrock_spire`, `blackrock_depths`,
+`scholomance`, the three Dire Maul wings (`dire_maul_east`, `dire_maul_north`, `dire_maul_west`), `stratholme_live`,
+`stratholme_undead` and `wailing_caverns-extra` are `refused`, each with the field, the spawns or
 the segments its value names. The seven raids `blackwing_lair`, `molten_core`, `naxxramas`, `onyxias_lair`,
 `ruins_of_ahnqiraj`, `temple_of_ahnqiraj` and `upper_blackrock_spire` are `refused` too, and `plan-export --forever`
 shows why: it refuses each draft, and with `--allow-draft` it refuses the raid because no leg is remapped for
@@ -161,7 +163,10 @@ the entry-only rule: `entries`, `path`, `period_s`, `period_estimate`,
 `source`), `approach` (up to four points the run leader walks before pulling), `hold`, `stand_pull` with `clear_yd`,
 `max_bodies`, and `alt_entries` (per-server creature entry overrides `{"<server>": {"<plan entry>": <server entry>}}`;
 `plan-check --forever`, `plan-scout --forever`, `plan-export --forever` and the Forever driver read the `forever`
-key, and every other reader keeps `entries`).
+key, and every other reader keeps `entries`). A patrol's unit is told from a pack member by its entry and its place.
+A unit any pull group claims by entry and position is that group's member, never another group's patrol: a long loop
+that passes within 10 yd of another pack's unit of its entry does not pull that pack early, and a patrol unit that
+stands inside its own pack's radius is a member there.
 
 A pull group's members should stand within about 20 yd of each other (`PackSpreadYd`): the world data's
 `creature_groups` that aggro together (or a `creature_linking` aggro edge) is what links a pack, and a wide plan group
