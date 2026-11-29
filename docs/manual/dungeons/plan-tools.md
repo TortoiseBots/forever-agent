@@ -4,10 +4,12 @@ title: Plan tools
 description: Check, lint, probe, stage, export, scout and compare a dungeon plan offline, before it costs a run.
 tags: [dungeons, tools, checks, export]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-26T16:00:00Z }
+generated: { by: forever-agent docs, at: 2026-11-29T12:00:00Z }
 sources:
   - id: plan-check
     resource: cmd/forever-agent/plan_check_cmd.go
+  - id: plan-export-walkpoints
+    resource: internal/planexport/walkpoints.go
   - id: plan-probe-cmd
     resource: cmd/forever-agent/plan_probe_cmd.go
   - id: trash-check-cmd
@@ -56,7 +58,8 @@ lints below.
 
 ```bash
 forever-agent plan-check [--dir dungeons] --mmaps DIR [--from-leg N [--from-pull-group N]] \
-    [--spawns DIR] [--floor-aware] [--approach-hops] [--forever [--spawns DIR|FILE]] [--strict] [--json] <plan>...
+    [--spawns DIR] [--floor-aware] [--approach-hops] \
+    [--forever [--spawns DIR|FILE] [--parent MAP=PARENT]...] [--strict] [--json] <plan>...
 ```
 
 | Flag | Default | Meaning |
@@ -69,6 +72,7 @@ forever-agent plan-check [--dir dungeons] --mmaps DIR [--from-leg N [--from-pull
 | `--floor-aware` | off | Build the rows for the lints with the floor-aware cutter (`plan-export --floor-aware`). |
 | `--approach-hops` | off | Build them with the approach hops (`plan-export --approach-hops`). |
 | `--forever` | off | Read `--mmaps` as the 16-format files and `--spawns` as a ForeverCore world export (a map folder or a root of `map<N>` folders) or a TSV spawn list. |
+| `--parent` | none | With `--forever`: the server's parent-map rule, `MAP=PARENT` (repeatable), the rule the live player-led run plans with. Refused without `--forever`. |
 | `--strict` | off | Any lint finding fails the check, not only an error-severity one. |
 | `--json` | off | Print the report as JSON. |
 
@@ -104,6 +108,29 @@ The lints are counted by name: `water`, `off-floor`, `edge`, `ledge`, `short hop
 outside the target pack (three or more is an error) and a body count over the row's ceiling (8 for a raid, 6 for a
 party, or the plan's `pull_ceiling`). `objects` needs a world export with game objects: a spawn list that holds none
 says so instead of approving a plan whose doors were never checked.
+
+With `--forever` the check also walks the plan the way the live player-led run does: from the plan's `entrance` (where
+the run enters) to each walk point in order, one route per hop with the call the live walker makes (`PathTo`: the
+client's polygon lookup in a 3 yd round and 5 yd high box, then a 3 yd round and 50 yd high one, and its
+`complete`/`partial`/`none` verdict), starting each hop where the one before ended. The points are the `via` and `to`
+points, every approach point, the steps' stand points, the stand the run computes itself for a pull group the plan gives
+no `approach` point (`DefaultLookPoint`: the 21 yd look standoff on the line from where the party stands, recomputed
+from the end of the hop before it), and the boss's own `position`, which the run walks to after its approach points. A
+hop whose route is not `complete` fails the check with `walk points the run's own walk cannot complete`: the run stops
+there with `walk:none` (no polygon in either box) or `walk:partial` (the point more than 7 yd from the mesh, the
+client's `FAR_FROM_POLY` rule, or no corridor to it), and the line names the route's own reason. Give such a pull group
+an `approach` point on the floor instead: the run then stands where the plan says.
+
+The check does not path the hops the run does not path, and says so: an `exact`/plain hop the plan marks `check_skip`
+(the plan's reason is printed), a `direct` waypoint (the run walks a straight line), a `gm_cross` (a GM move, nothing is
+walked), and a point inside the run's 2 yd arrival radius (`walkToWithin` sends no path and the party stays). The first
+three re-anchor the chain at the plan's point and the arrival radius leaves it where the party stands, so the hops after
+any of them are still checked. The output names both numbers:
+
+```text
+<plan>: ok, <N> points on the map <M> navmesh
+<plan>: <k> walk hops planned with the run's route, <e> exempt (<c> direct, <s> check_skip, <g> gm_cross, <a> within the arrival radius)
+```
 
 `--sql FILE` lints a deployed world migration instead: `plan-check --mmaps DIR --sql FILE [--plan NAME]` walks the
 rows the server actually runs and prints only the lints.

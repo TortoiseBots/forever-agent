@@ -1,0 +1,633 @@
+{
+ "source": "the server module's plan-match test table (tools/test_forever_plan_match.cpp)",
+ "matched_yd": 5,
+ "near_yd": 15,
+ "matcher_functions": [
+  "MatcherOrder",
+  "PatrolTakesAFreeSpawn",
+  "PatrolNeverTakesAnotherMembersSpawn",
+  "PatrolOfAnotherStepOrEntryDoesNotShare",
+  "OptionalAndTally"
+ ],
+ "function_sha256": {
+  "MatcherOrder": "f2581b286861186c999fb51b637a24186ad65e02aa101410f0de7254d2d436f7",
+  "PatrolTakesAFreeSpawn": "af4a594510303b54bd3c6db08f5cefb984b9d5c398c9da0e3f5e102ec106f215",
+  "PatrolNeverTakesAnotherMembersSpawn": "69f7fd9bc08b27404e07d6d5979c86362e1b779a491ada125ae200527de78f5b",
+  "PatrolOfAnotherStepOrEntryDoesNotShare": "d0e29a1329b6e9aaeb1078a576b3f0954824daeea0c207846b25586d3d6b5ef8",
+  "OptionalAndTally": "037767f100ba569d8676b6e8723c72fcff2a2db722eadf6bc208dd3d9174ac2d"
+ },
+ "cases": [
+  {
+   "name": "MatcherOrder: PlanCheck c =",
+   "module_case": "MatcherOrder",
+   "spawns": [
+    {
+     "guid": 100,
+     "entry": 11318,
+     "x": 0.4,
+     "y": 0,
+     "z": 0
+    }
+   ],
+   "rows": [
+    {
+     "leg": 2,
+     "seq": 2,
+     "idx": 0,
+     "entry": 11318,
+     "x": 0,
+     "y": 0,
+     "z": 0,
+     "role": "pack"
+    },
+    {
+     "leg": 2,
+     "seq": 2,
+     "idx": 1,
+     "entry": 11318,
+     "x": 0.5,
+     "y": 0,
+     "z": 0,
+     "role": "patrol"
+    }
+   ],
+   "want": [
+    {
+     "leg": 2,
+     "seq": 2,
+     "idx": 0,
+     "state": "matched",
+     "spawn": 100,
+     "optional": null
+    },
+    {
+     "leg": 2,
+     "seq": 2,
+     "idx": 1,
+     "state": "matched",
+     "spawn": 100,
+     "optional": null
+    }
+   ],
+   "tally": {
+    "matchedCount": 2,
+    "missingCount": 0,
+    "steps": 1,
+    "stepsOk": 1,
+    "stepsShort": 0
+   }
+  },
+  {
+   "name": "PatrolTakesAFreeSpawn: PlanCheck c =",
+   "module_case": "PatrolTakesAFreeSpawn",
+   "spawns": [
+    {
+     "guid": 1,
+     "entry": 11321,
+     "x": -111.34,
+     "y": 52.05,
+     "z": -18.69
+    },
+    {
+     "guid": 2,
+     "entry": 11321,
+     "x": -111,
+     "y": 57,
+     "z": -18.69
+    }
+   ],
+   "rows": [
+    {
+     "leg": 5,
+     "seq": 1,
+     "idx": 0,
+     "entry": 11321,
+     "x": -111.34,
+     "y": 52.05,
+     "z": -18.69,
+     "role": "pack"
+    },
+    {
+     "leg": 5,
+     "seq": 1,
+     "idx": 1,
+     "entry": 11321,
+     "x": -111,
+     "y": 56.9,
+     "z": -18.69,
+     "role": "patrol"
+    }
+   ],
+   "want": [
+    {
+     "leg": 5,
+     "seq": 1,
+     "idx": 0,
+     "state": null,
+     "spawn": 1,
+     "optional": null
+    },
+    {
+     "leg": 5,
+     "seq": 1,
+     "idx": 1,
+     "state": "matched",
+     "spawn": 2,
+     "optional": null
+    }
+   ],
+   "tally": {}
+  },
+  {
+   "name": "PatrolNeverTakesAnotherMembersSpawn: PlanCheck c =",
+   "module_case": "PatrolNeverTakesAnotherMembersSpawn",
+   "spawns": [
+    {
+     "guid": 1,
+     "entry": 7,
+     "x": 0,
+     "y": 0,
+     "z": 0
+    },
+    {
+     "guid": 2,
+     "entry": 7,
+     "x": 0,
+     "y": 40,
+     "z": 0
+    }
+   ],
+   "rows": [
+    {
+     "leg": 1,
+     "seq": 1,
+     "idx": 0,
+     "entry": 7,
+     "x": 0,
+     "y": 0,
+     "z": 0,
+     "role": "pack"
+    },
+    {
+     "leg": 1,
+     "seq": 1,
+     "idx": 1,
+     "entry": 7,
+     "x": 0,
+     "y": 40,
+     "z": 0,
+     "role": "pack"
+    },
+    {
+     "leg": 1,
+     "seq": 1,
+     "idx": 2,
+     "entry": 7,
+     "x": 0,
+     "y": 20,
+     "z": 0,
+     "role": "patrol"
+    }
+   ],
+   "want": [
+    {
+     "leg": 1,
+     "seq": 1,
+     "idx": 0,
+     "state": null,
+     "spawn": 1,
+     "optional": null
+    },
+    {
+     "leg": 1,
+     "seq": 1,
+     "idx": 1,
+     "state": null,
+     "spawn": 2,
+     "optional": null
+    },
+    {
+     "leg": 1,
+     "seq": 1,
+     "idx": 2,
+     "state": "missing",
+     "spawn": null,
+     "optional": false
+    }
+   ],
+   "tally": {
+    "stepsShort": 1
+   }
+  },
+  {
+   "name": "PatrolNeverTakesAnotherMembersSpawn: c =",
+   "module_case": "PatrolNeverTakesAnotherMembersSpawn",
+   "spawns": [
+    {
+     "guid": 1,
+     "entry": 7,
+     "x": 0,
+     "y": 0,
+     "z": 0
+    },
+    {
+     "guid": 2,
+     "entry": 7,
+     "x": 0,
+     "y": 40,
+     "z": 0
+    }
+   ],
+   "rows": [
+    {
+     "leg": 1,
+     "seq": 1,
+     "idx": 0,
+     "entry": 7,
+     "x": 0,
+     "y": 0,
+     "z": 0,
+     "role": "pack"
+    },
+    {
+     "leg": 1,
+     "seq": 1,
+     "idx": 1,
+     "entry": 7,
+     "x": 0,
+     "y": 40,
+     "z": 0,
+     "role": "pack"
+    },
+    {
+     "leg": 1,
+     "seq": 1,
+     "idx": 2,
+     "entry": 7,
+     "x": 0,
+     "y": 33,
+     "z": 0,
+     "role": "patrol"
+    }
+   ],
+   "want": [
+    {
+     "leg": 1,
+     "seq": 1,
+     "idx": 0,
+     "state": null,
+     "spawn": null,
+     "optional": null
+    },
+    {
+     "leg": 1,
+     "seq": 1,
+     "idx": 1,
+     "state": null,
+     "spawn": null,
+     "optional": null
+    },
+    {
+     "leg": 1,
+     "seq": 1,
+     "idx": 2,
+     "state": "near",
+     "spawn": 2,
+     "optional": null
+    }
+   ],
+   "tally": {}
+  },
+  {
+   "name": "PatrolOfAnotherStepOrEntryDoesNotShare: inline call",
+   "module_case": "PatrolOfAnotherStepOrEntryDoesNotShare",
+   "spawns": [
+    {
+     "guid": 1,
+     "entry": 7,
+     "x": 0,
+     "y": 0,
+     "z": 0
+    },
+    {
+     "guid": 9,
+     "entry": 8,
+     "x": 0,
+     "y": 0,
+     "z": 0
+    }
+   ],
+   "rows": [
+    {
+     "leg": 1,
+     "seq": 1,
+     "idx": 0,
+     "entry": 7,
+     "x": 0,
+     "y": 0,
+     "z": 0,
+     "role": "pack"
+    },
+    {
+     "leg": 1,
+     "seq": 2,
+     "idx": 0,
+     "entry": 7,
+     "x": 0.2,
+     "y": 0,
+     "z": 0,
+     "role": "patrol"
+    }
+   ],
+   "want": [
+    {
+     "leg": 1,
+     "seq": 1,
+     "idx": 0,
+     "state": null,
+     "spawn": null,
+     "optional": null
+    },
+    {
+     "leg": 1,
+     "seq": 2,
+     "idx": 0,
+     "state": "missing",
+     "spawn": null,
+     "optional": null
+    }
+   ],
+   "tally": {}
+  },
+  {
+   "name": "PatrolOfAnotherStepOrEntryDoesNotShare: PlanCheck c =",
+   "module_case": "PatrolOfAnotherStepOrEntryDoesNotShare",
+   "spawns": [
+    {
+     "guid": 1,
+     "entry": 7,
+     "x": 0,
+     "y": 0,
+     "z": 0
+    },
+    {
+     "guid": 9,
+     "entry": 8,
+     "x": 0,
+     "y": 0,
+     "z": 0
+    }
+   ],
+   "rows": [
+    {
+     "leg": 1,
+     "seq": 1,
+     "idx": 0,
+     "entry": 8,
+     "x": 0,
+     "y": 0,
+     "z": 0,
+     "role": "pack"
+    },
+    {
+     "leg": 1,
+     "seq": 1,
+     "idx": 1,
+     "entry": 7,
+     "x": 0.2,
+     "y": 0,
+     "z": 0,
+     "role": "patrol"
+    }
+   ],
+   "want": [
+    {
+     "leg": 1,
+     "seq": 1,
+     "idx": 0,
+     "state": null,
+     "spawn": null,
+     "optional": null
+    },
+    {
+     "leg": 1,
+     "seq": 1,
+     "idx": 1,
+     "state": null,
+     "spawn": 1,
+     "optional": null
+    }
+   ],
+   "tally": {}
+  },
+  {
+   "name": "PatrolOfAnotherStepOrEntryDoesNotShare: c =",
+   "module_case": "PatrolOfAnotherStepOrEntryDoesNotShare",
+   "spawns": [
+    {
+     "guid": 1,
+     "entry": 7,
+     "x": 500,
+     "y": 500,
+     "z": 0
+    }
+   ],
+   "rows": [
+    {
+     "leg": 1,
+     "seq": 1,
+     "idx": 0,
+     "entry": 7,
+     "x": 0,
+     "y": 0,
+     "z": 0,
+     "role": "pack"
+    },
+    {
+     "leg": 1,
+     "seq": 1,
+     "idx": 1,
+     "entry": 7,
+     "x": 0.2,
+     "y": 0,
+     "z": 0,
+     "role": "patrol"
+    }
+   ],
+   "want": [
+    {
+     "leg": 1,
+     "seq": 1,
+     "idx": 0,
+     "state": "missing",
+     "spawn": null,
+     "optional": null
+    },
+    {
+     "leg": 1,
+     "seq": 1,
+     "idx": 1,
+     "state": "missing",
+     "spawn": null,
+     "optional": null
+    }
+   ],
+   "tally": {}
+  },
+  {
+   "name": "OptionalAndTally: PlanCheck c =",
+   "module_case": "OptionalAndTally",
+   "spawns": [
+    {
+     "guid": 10,
+     "entry": 1,
+     "x": 0,
+     "y": 0,
+     "z": 0
+    }
+   ],
+   "rows": [
+    {
+     "leg": 6,
+     "seq": 4,
+     "idx": 0,
+     "entry": 1,
+     "x": 0,
+     "y": 0,
+     "z": 0,
+     "role": "pack"
+    },
+    {
+     "leg": 6,
+     "seq": 4,
+     "idx": 1,
+     "entry": 8996,
+     "x": 3,
+     "y": 0,
+     "z": 0,
+     "role": "pack"
+    }
+   ],
+   "want": [
+    {
+     "leg": 6,
+     "seq": 4,
+     "idx": 0,
+     "state": null,
+     "spawn": null,
+     "optional": null
+    },
+    {
+     "leg": 6,
+     "seq": 4,
+     "idx": 1,
+     "state": "missing",
+     "spawn": null,
+     "optional": true
+    }
+   ],
+   "tally": {
+    "matchedCount": 1,
+    "missingCount": 1,
+    "optionalCount": 1,
+    "stepsOk": 1,
+    "stepsShort": 0
+   }
+  },
+  {
+   "name": "OptionalAndTally: PlanCheck d =",
+   "module_case": "OptionalAndTally",
+   "spawns": [
+    {
+     "guid": 10,
+     "entry": 1,
+     "x": 0,
+     "y": 0,
+     "z": 0
+    }
+   ],
+   "rows": [
+    {
+     "leg": 6,
+     "seq": 4,
+     "idx": 0,
+     "entry": 1,
+     "x": 0,
+     "y": 0,
+     "z": 0,
+     "role": "pack"
+    },
+    {
+     "leg": 6,
+     "seq": 4,
+     "idx": 1,
+     "entry": 8996,
+     "x": 3,
+     "y": 0,
+     "z": 0,
+     "role": "pack"
+    }
+   ],
+   "want": [
+    {
+     "leg": 6,
+     "seq": 4,
+     "idx": 0,
+     "state": null,
+     "spawn": null,
+     "optional": null
+    },
+    {
+     "leg": 6,
+     "seq": 4,
+     "idx": 1,
+     "state": null,
+     "spawn": null,
+     "optional": null
+    }
+   ],
+   "tally": {},
+   "same_as": "OptionalAndTally: PlanCheck c ="
+  },
+  {
+   "name": "OptionalAndTally: c =",
+   "module_case": "OptionalAndTally",
+   "spawns": [
+    {
+     "guid": 10,
+     "entry": 1,
+     "x": 100,
+     "y": 0,
+     "z": 0
+    }
+   ],
+   "rows": [
+    {
+     "leg": 0,
+     "seq": 1,
+     "idx": 0,
+     "entry": 1,
+     "x": 0,
+     "y": 0,
+     "z": 0,
+     "role": "pack"
+    }
+   ],
+   "want": [
+    {
+     "leg": 0,
+     "seq": 1,
+     "idx": 0,
+     "state": null,
+     "spawn": null,
+     "optional": null
+    }
+   ],
+   "tally": {
+    "missingCount": 1,
+    "stepsShort": 1,
+    "stepsOk": 0
+   }
+  }
+ ]
+}

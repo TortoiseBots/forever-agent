@@ -3020,9 +3020,10 @@ func (p *playRun) boss(ctx context.Context) string {
 // --- the fight's small helpers ---
 
 // liveMembers is the pack's living units in view: MatchPacks' claim, plus the group's live patrol members within
-// PlayPullYd of the agent on the patrol's path (patrolOnPath). A patrol walks out of the pack's claim (and its spawn
-// leaves the pack's radius), so a group met only by its patrol would otherwise be marked pulled without a fight, and a
-// unit of the patrol's entry off its path is not the patrol (an add of the boss's own fight).
+// PlayPullYd of the agent on the patrol's path (patrolMember: no unit another pack claims). A patrol walks out of the
+// pack's claim (and its spawn leaves the pack's radius), so a group met only by its patrol would otherwise be marked
+// pulled without a fight, and a unit of the patrol's entry off its path, or claimed by another pack, is not the
+// patrol (an add of the boss's own fight, another pack's Druid on a long loop's path).
 func (p *playRun) liveMembers(g Group) []Unit {
 	units := p.ports.World.Units()
 	claim := p.claim(units)
@@ -3039,8 +3040,8 @@ func (p *playRun) liveMembers(g Group) []Unit {
 		add(units[ui])
 	}
 	if g.Patrol != nil {
-		for _, u := range units {
-			if !patrolOnPath(g, u) {
+		for ui, u := range units {
+			if !patrolMember(g, ui, units, claim) {
 				continue
 			}
 			if dist3(u.Pos, p.self) <= PlayPullYd {

@@ -1211,7 +1211,7 @@ func (p *playRun) walkSegments(ctx context.Context, segs [][][3]float32) walkEnd
 // packInWay is the plan's next uncleared pack a live unit of which stands within PlayPullYd of the agent: a pack in
 // the way is fought before the walk goes on. It is any pack of the plan, not only the current leg's (a party that
 // walks past another leg's pack fights it where it stands; aggro does not read the plan), and a patrol counts when it
-// stands on its path (patrolOnPath), because it walks through the party while its spawn is out of the pack's radius and
+// stands on its path (patrolMember), because it walks through the party while its spawn is out of the pack's radius and
 // a unit of its entry 100 yd off the path is another fight's add. A hostile no pack claims and no patrol names is
 // patrolHold's business.
 func (p *playRun) packInWay() (int, bool) {
@@ -1238,8 +1238,8 @@ func (p *playRun) packInWay() (int, bool) {
 		if g.Patrol == nil {
 			continue
 		}
-		for _, u := range units {
-			if patrolOnPath(*g, u) {
+		for ui, u := range units {
+			if patrolMember(*g, ui, units, claim) {
 				consider(g, u)
 			}
 		}

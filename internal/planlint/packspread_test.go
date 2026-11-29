@@ -79,7 +79,9 @@ func TestPackLinkOracle(t *testing.T) {
 
 // packSpreadFlagged and packSpreadPlans pin the list below: 164 pull groups in 34 of the 47 plans whose map has a
 // world export in the tree. The plans are not changed (the issue's pull request carries the list); a rule, an export or
-// a plan that moves the list has to move the pin with its reason, so it cannot drift silently.
+// a plan that moves the list has to move the pin with its reason, so it cannot drift silently. The #301 plan round moved
+// wailing_caverns' two Druid of the Fang rows to their ForeverCore spawns (5 -> 7 flagged packs), and the fix round
+// split each far member into a pull of its own at its spawn (7 -> 5).
 const (
 	packSpreadFlagged = 164
 	packSpreadPlans   = 47
