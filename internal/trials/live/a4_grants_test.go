@@ -641,7 +641,10 @@ func TestNextRunClearsAKilledRunsGrants(t *testing.T) {
 func TestHireThatFailedPartyVerificationIsStillReleased(t *testing.T) {
 	prov, s, _ := bagProv(t)
 	// The login succeeded; the party roster never names the hire, so its
-	// party guid is empty and the setup row fails.
+	// party guid is empty and the setup row fails. Its unit row still names
+	// it, which is the server identity the session record carries.
+	s.fake.units = []map[string]any{{"guid": gExtra, "name": "Bx", "type": "player",
+		"level": 40, "health": 1500, "max_health": 1500, "auras": []any{}}}
 	s.scriptTB(".tb login", "TortoiseBots: Bx is logging in.")
 	rep := &Repeat{Client: s.runner.client, Ledger: NewLedger(""), TrialID: "t"}
 	r := &Runner{Client: s.runner.client, Ledger: NewLedger(""), Server: "test2"}

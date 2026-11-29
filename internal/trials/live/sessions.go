@@ -2,37 +2,43 @@ package live
 
 // sessions.go: the bot sessions the bench itself started.
 //
-// `.tb login` answers "already logged in or loading" when a session is
-// online under the pool character's name. That answer names no session
-// owner, so the setup may not end it on the name alone: the session can be a
-// human's login, a hire of another runner, or a character that logged in
-// again after the bench's own login ended. Only the very session this bench
-// started may be ended, and the bench records each one when its login
-// succeeds:
+// The rule this file implements (Forever #278): a session is the bench's only
+// if the bench itself started THAT login and still holds its proof — the
+// identity the server gives that login, recorded at the moment the bench
+// logged it in. If the server cannot show that same identity now, the bench
+// does NOT log it out: the setup SKIPS the trial with the reason and the
+// teardown leaves the session and reports it.
 //
-//	{server, account, character, master}
+// `.tb login` answers "already logged in or loading" when a session is online
+// under the pool character's name, and that answer names no session owner:
+// the session can be a human's login, a hire of another runner, or a
+// character that logged in again after the bench's own login ended. So the
+// bench records, when its own login succeeds:
 //
-// The master is the slot character the bench logged the bot in with (`.tb
-// login <bot> <player>`): the module keeps it on the session object itself,
-// so it dies with the session and a replacement login of the same character
-// starts without it (or under another master). That is the session identity
-// the record alone cannot give: server, account and character say WHICH
-// character this bench meant, the master says whether the session online NOW
-// is that login. A record is kept in a file under the state dir, so a killed
-// run's leftover is still provable by the next run, and it is removed only
-// when a logout is proved.
+//	{server, account, character, guid, master, process}
 //
-// The proof is read at execution time: the module's own party roster names,
-// for every online member it runs as a bot, the master that session was
-// bound to. A leftover with no matching record, or one whose live session
-// does not carry the recorded master, is not the bench's to end: the setup
-// SKIPS with the reason, and the teardown leaves it and reports it. Matching
-// needs all four: the same name on another server, or a pool name another
-// account logged in, is a different record; a session bound to anyone else
-// is a different session.
+// server, account and character name the record; guid is the character GUID
+// the server's own roster gave that login (the module's text roster carries
+// no GUID, so it is read from the serve's roster or the unit list, both the
+// server's answer); master is the slot character the login named (`.tb login
+// <bot> <player>`, whose binding the module reports per online session); and
+// process is the identity of the bench process that wrote the record.
+//
+// The proof is read at execution time and every part of it must still be
+// there: the server must show the same character GUID, as an online bot bound
+// to the same master, and the record must have been written by the process
+// asking. The last part is what makes the record "this login": the server
+// reports no per-login handle, so a record left by an earlier process cannot
+// be shown to describe a session online now — a replacement login of the same
+// character under the same master (which the module's master binding alone
+// cannot tell apart) is left alone. A record that cannot be read, a missing
+// GUID, a server GUID that differs, a master that differs, or an unreadable
+// roster proves nothing (fail closed), and the reason says which.
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -45,16 +51,20 @@ import (
 )
 
 // BenchSession is one bot session the bench started: the server, the slot's
-// account, the pool character, and the master the login named. The master is
-// the session's own binding (the module holds it on the session object), so
-// the live session must report it again before the bench ends anything. `At`
-// is when the login happened, for a reader of the file; it is never part of
-// the match.
+// account, the pool character, the character GUID the server's roster gave
+// that login, and the master the login named. The GUID and the master are the
+// login's server-visible identity: both must be shown again before the bench
+// ends anything. Process is the bench process that wrote the record: only it
+// may act on the record, so a record left by an earlier run is never read as
+// proof of a session online now. `At` is when the login happened, for a
+// reader of the file; it is never part of the match.
 type BenchSession struct {
 	Server    string `json:"server"`
 	Account   string `json:"account"`
 	Character string `json:"character"`
+	GUID      string `json:"guid,omitempty"`
 	Master    string `json:"master,omitempty"`
+	Process   string `json:"process,omitempty"`
 	At        string `json:"at,omitempty"`
 }
 
@@ -62,6 +72,23 @@ type BenchSession struct {
 func sameSession(a, b BenchSession) bool {
 	return strings.EqualFold(a.Server, b.Server) && strings.EqualFold(a.Account, b.Account) &&
 		strings.EqualFold(a.Character, b.Character)
+}
+
+// benchProcess is the identity of this bench process: the only one a session
+// record proves. A record written by another process is left alone, because
+// the server reports no per-login handle to match it against a session online
+// now.
+var benchProcess = newBenchProcess()
+
+// newBenchProcess makes the process identity: random bytes, so two processes
+// on one slot never share it, with a fallback that is still unique enough
+// (pid and start time) when the system entropy source fails.
+func newBenchProcess() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return hex.EncodeToString(b[:])
+	}
+	return fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
 }
 
 // sessionFile is the bench-started sessions of one slot character on one
@@ -139,11 +166,15 @@ func (s *sessionFile) store(list []BenchSession) error {
 }
 
 // add records one started session; the record already stored for the same
-// server, account and character is refreshed (its GUID and time).
+// server, account and character is refreshed (its GUID and time). A record
+// added without a process is one this process records now.
 func (s *sessionFile) add(rec BenchSession) error {
 	if strings.TrimSpace(rec.Server) == "" || strings.TrimSpace(rec.Account) == "" ||
 		strings.TrimSpace(rec.Character) == "" {
 		return fmt.Errorf("a session record needs its server, account and character")
+	}
+	if rec.Process == "" {
+		rec.Process = benchProcess
 	}
 	sessionMu.Lock()
 	defer sessionMu.Unlock()
@@ -214,7 +245,8 @@ func (p *Provisioner) sessions() *sessionFile {
 	return p.sessionLog
 }
 
-// recordSession writes the record of a session this trial just started. A
+// recordSession writes the record of a session this trial just started,
+// carrying the character GUID the server's roster has given it so far. A
 // record that cannot be written is ledgered, not fatal: this run can still
 // log the hire out, and a later setup ends only a session it can prove (a
 // missing record makes it leave the session alone and SKIP).
@@ -227,7 +259,8 @@ func (p *Provisioner) recordSession(name string) {
 			"why": "the slot has no account recorded, so the session cannot be proved later"})
 		return
 	}
-	rec := BenchSession{Server: p.Server, Account: p.Account, Character: name, Master: p.Player,
+	rec := BenchSession{Server: p.Server, Account: p.Account, Character: name,
+		GUID: p.charGUID(name), Master: p.Player, Process: benchProcess,
 		At: time.Now().UTC().Format(time.RFC3339)}
 	if err := p.sessions().add(rec); err != nil {
 		p.Ledger.Add(map[string]any{"kind": "session_unrecorded", "bot": name, "why": err.Error()})
@@ -243,34 +276,57 @@ func (p *Provisioner) forgetSession(name string) {
 }
 
 // ownsSession reports whether the session online under name right now is the
-// one the bench started. The master is the one the bench's own login named:
-// the caller passes it when it holds the login (a hire this run acquired,
-// hireTarget.master); with an empty master the bench's session record for this
-// server, this slot's account and this character supplies it (a leftover from
-// an earlier run). The module's answer must then say the live session is an
-// online bot bound to that same master. The name alone proves nothing: a
-// character can be logged in again after the bench's login ended (a human, a
-// pool login, another runner), and that session must never be ended by this
-// bench. A record file that cannot be read, a missing record and master, or a
-// roster that cannot be read proves nothing (fail closed), and the reason says
-// so.
+// one the bench started. The record supplies the login's identity: the
+// character GUID the server gave it, the master it named, and the process
+// that recorded it. The proof is read now and every part must still hold:
+//
+//   - the record must have been written by this process (an earlier run's
+//     record names no session online now);
+//   - it must name the character GUID (without one the server's identity for
+//     the login is unknown);
+//   - the server must show that same GUID for the character (the serve's
+//     roster names it, or its unit row does);
+//   - the module's roster must name the character as an online bot bound to
+//     the recorded master (the caller's master, when it holds this run's
+//     login, must be that master).
+//
+// The name alone proves nothing: a character can be logged in again after the
+// bench's login ended (a human, a pool login, another runner), and that
+// session must never be ended by this bench. A record file that cannot be
+// read, a missing record, GUID and master, or a roster that cannot be read
+// proves nothing (fail closed), and the reason says so.
 func (p *Provisioner) ownsSession(ctx context.Context, name, master string) (bool, string) {
+	if strings.TrimSpace(p.Account) == "" {
+		return false, "the slot has no account recorded, so no session is proved to be the bench's own"
+	}
+	rec, ok, err := p.sessions().forSession(p.Server, p.Account, name)
+	if err != nil {
+		return false, "the bench's session records are unreadable: " + trimReason(err.Error())
+	}
+	if !ok {
+		return false, "the bench holds no record of starting it (server " + orDash(p.Server) +
+			", this slot's account, character " + name + ")"
+	}
+	if strings.TrimSpace(rec.GUID) == "" {
+		return false, "the bench's record of the session names no character guid, so the server cannot show the login's identity"
+	}
+	liveGUID := p.unitGUIDOf(ctx, name)
+	if strings.TrimSpace(liveGUID) == "" {
+		return false, "the server shows no character guid for " + name + " now, so the session online cannot be matched to the login the bench recorded (" + rec.GUID + ")"
+	}
+	if !strings.EqualFold(liveGUID, rec.GUID) {
+		return false, "the server shows guid " + liveGUID + " for " + name + ", not " + rec.GUID +
+			" as the bench's own login recorded: this is not that login"
+	}
+	if strings.TrimSpace(rec.Process) == "" || rec.Process != benchProcess {
+		return false, "the bench's record of " + name + " was written by an earlier run, and the server reports no per-login identity for it: the session online now cannot be shown to be that login"
+	}
+	if strings.TrimSpace(master) != "" && !strings.EqualFold(master, rec.Master) {
+		return false, "the bench's record names " + orDash(rec.Master) + " as the login's master, not " + master
+	}
+	master = rec.Master
 	if strings.TrimSpace(master) == "" {
-		if strings.TrimSpace(p.Account) == "" {
-			return false, "the slot has no account recorded, so no session is proved to be the bench's own"
-		}
-		rec, ok, err := p.sessions().forSession(p.Server, p.Account, name)
-		if err != nil {
-			return false, "the bench's session records are unreadable: " + trimReason(err.Error())
-		}
-		if !ok {
-			return false, "the bench holds no record of starting it (server " + orDash(p.Server) +
-				", this slot's account, character " + name + ")"
-		}
-		master = rec.Master
-		if strings.TrimSpace(master) == "" {
-			return false, "the bench's record of the session names no master, so no live session can be matched to it"
-		}
+		return false, "the bench's record of the session names no master, so no live session can be matched to it"
 	}
 	live, why := p.liveSession(ctx, master, name)
 	if why != "" {

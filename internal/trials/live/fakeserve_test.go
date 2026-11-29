@@ -37,6 +37,9 @@ type fakeServe struct {
 	// instead of the static maps.
 	statusFn func() map[string]any
 	unitsFn  func() []map[string]any
+	// partyFn, when set, answers the `party` read from a live roster instead
+	// of the queued script (a roster that changes with the world).
+	partyFn func() map[string]any
 	// ownUnit, when set, answers the `unit` read of that guid (the session's
 	// own character, which `units` never lists).
 	ownUnit map[string]any
@@ -123,12 +126,16 @@ func (f *fakeServe) handle(w http.ResponseWriter, r *http.Request) {
 	units := f.units
 	events := f.events
 	statusFn, unitsFn := f.statusFn, f.unitsFn
+	partyFn := f.partyFn
 	f.mu.Unlock()
 	if statusFn != nil {
 		status = statusFn()
 	}
 	if unitsFn != nil {
 		units = unitsFn()
+	}
+	if partyFn != nil && req.Method == "party" {
+		answer = partyFn()
 	}
 	if errCode != 0 {
 		msg := "fake error"

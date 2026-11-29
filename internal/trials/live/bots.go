@@ -152,10 +152,11 @@ type ProvisionResult struct {
 // alreadyLoggedIn is the module's "that bot is already logged in or
 // loading" answer: a session is online under the pool bot's name. The answer
 // names no owner, so the name alone proves nothing: only a session the bench
-// started and can still tie to that login (recorded in sessions.go, matched
-// by server, this slot's account and character, and by the master the module
-// reports for the live session) is the bench's to end. Any other online
-// session is left alone and the trial SKIPS with the reason.
+// itself started and still holds the proof of (recorded in sessions.go with
+// the character GUID the server gave that login, the master the login named,
+// and the bench process that recorded it, all read again now) is the bench's
+// to end. Any other online session is left alone and the trial SKIPS with the
+// reason.
 func alreadyLoggedIn(lines []string) bool {
 	return strings.Contains(strings.ToLower(strings.Join(lines, " ")), "already logged in")
 }
@@ -173,11 +174,10 @@ type loginOutcome struct {
 
 // loginPoolBot logs one pool bot in. A session already online under that
 // pool name is ended first and the login is tried once more, but only when
-// the bench's own record and the module's live session agree that it is the
-// session this slot character logged in (recordSession/liveSession: the
-// master the record names must be the one the module reports for the session
-// online now); anything else online is reported as foreign and left
-// untouched. A login that succeeds is recorded before it is used, so a
+// the bench's own record proves that login (ownsSession: this process wrote
+// it, the server shows the character GUID it recorded, and the module reports
+// the session as a bot bound to its master); anything else online is reported
+// as foreign and left untouched. A login that succeeds is recorded before it is used, so a
 // killed run's leftover is provable by the next one. The caller still checks
 // alreadyLoggedIn on the returned lines, because a logout can race the
 // module's own login.
@@ -381,6 +381,14 @@ func (p *Provisioner) Provision(ctx context.Context, trial map[string]any, guids
 			rows = append(rows, rowOf("bot_present", false, name, name+" logged in but is neither in the party roster nor in view after 20 s"))
 			return out, rows, nil
 		}
+		// The server's identity for this login is readable even when the
+		// party row is not: record the character GUID the roster or the unit
+		// row gave, so a teardown can prove this login (sessions.go, rule 1).
+		if guid == "" {
+			guid = pg
+		}
+		p.setCharGUID(name, guid)
+		p.recordSession(name)
 		if pg == "" {
 			rows = append(rows, rowOf("bot_present", false, name, name+" is in view but not a party member; no hire identity"))
 			return out, rows, nil
@@ -396,6 +404,10 @@ func (p *Provisioner) Provision(ctx context.Context, trial map[string]any, guids
 	out.HireGUID = guid
 	guids["bot"] = guid
 	p.setCharGUID(name, guid)
+	// The server's identity for this login is known now: the record written
+	// at login carries the character GUID the roster named, so a later proof
+	// can require the server to show that same GUID (sessions.go, rule 1).
+	p.recordSession(name)
 
 	// The pool bot is reused across runs and may be left dead: revive it and
 	// refill it before anything is measured, proved by `.tb state`.
@@ -510,6 +522,13 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 		}
 		p.hiredExtra(name)
 		guid := p.partyGUIDOf(ctx, name)
+		if guid == "" {
+			// The session's server identity is readable from its unit row
+			// even when the party check fails: record it, so the teardown can
+			// prove this login (sessions.go, rule 1).
+			p.setCharGUID(name, p.unitGUIDOf(ctx, name))
+			p.recordSession(name)
+		}
 		if name != "" && (guid == "" || guid == out.HireGUID || hasGUID(guidList, guid)) {
 			presentOK = false
 			presentEv = append(presentEv, fmt.Sprintf("extra%d %s has no distinct party guid (%s)", i+1, name, guidOrNone(guid)))
@@ -520,6 +539,7 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 		names = append(names, name)
 		guidList = append(guidList, guid)
 		p.setCharGUID(name, guid)
+		p.recordSession(name)
 		p.engineOn(ctx, name)
 		if r := p.ensureLevel(ctx, spec, name); r != nil && !rowOK(r) {
 			presentOK = false

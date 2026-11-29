@@ -172,10 +172,9 @@ func TestTrialTeardownWaitsForTheLogoutToLand(t *testing.T) {
 	// The server still holds the hire's unit until the logout lands.
 	f.units = []map[string]any{{"guid": gHire, "name": "Bheal", "type": "player", "level": 40,
 		"health": 1500, "max_health": 1500, "auras": []any{}}}
-	// The roster keeps the bot for two reads after the logout answer.
-	s.scriptParty("Atank", "Bheal")
-	s.scriptParty("Atank", "Bheal")
-	s.scriptParty("Atank")
+	// The serve's roster follows the session (proveHireSessions): it names
+	// the bot until the module accepts the logout, so a second read after the
+	// send is what proves it gone.
 	s.tbFn = func(line string) []string {
 		switch {
 		case strings.HasPrefix(line, ".tb logout"):
@@ -201,7 +200,9 @@ func TestTrialTeardownWaitsForTheLogoutToLand(t *testing.T) {
 			t.Fatalf("the logout must be waited out, not reported: %v", problems)
 		}
 	}
-	if got := f.callCount("party"); got < 3 {
+	// Two reads are the minimum: the ownership proof before the send and the
+	// roster read that sees the bot leave after it.
+	if got := f.callCount("party"); got < 2 {
 		t.Fatalf("teardown stopped after %d roster read(s); it must see the bot leave", got)
 	}
 }

@@ -2,13 +2,24 @@ package live
 
 // items.go: the items a trial gives a hire are taken back again.
 //
+// The rule (Forever #278): the bench deletes ONLY item instances (item GUIDs)
+// it created itself and recorded at grant time. Never by entry, never by
+// stack count, and never a stack whose GUID it did not create. A stack the
+// bench topped up is reduced only by the count it added, and only while the
+// server shows the same GUID; anything uncertain is left in place and
+// reported. The module's removeitem destroys the whole instance the GUID
+// names and has no count-limited form, so an instance that no longer holds
+// exactly the units the give put there is never deleted: it is reported and
+// left for a human, which is the rule's "uncertain" case, never a guess.
+//
 // One rule: a copy is deleted only when the server's own answer names it, as
 // the item instance it created, and only on the character it went to. The
 // proof is a grant record, a file under the state dir so it survives a killed
 // run: one line per copy the server named, holding the item's instance GUID,
-// its id, and the character. Nothing else is ever deleted: not a copy the
-// hire carried before the trial, not one that merged into the hire's own
-// stack, not one the server did not name. An id with no grant is the hire's.
+// its id, the count the give put there, and the character. Nothing else is
+// ever deleted: not a copy the hire carried before the trial, not one that
+// merged into the hire's own stack, not one the server did not name. An id
+// with no grant is the hire's.
 //
 // A give is recorded at grant time, from the give's own answer: setup sends
 // `.tb additem` and the module answers `additem bot= item= created=<guid;...>`,
@@ -51,15 +62,18 @@ import (
 )
 
 // ItemGrant is one item instance a trial gave a character: the GUID the
-// server named for it, the item it is, and who received it. There is no
-// count: the instance is the copy (or the stack) the give created, and the
-// clear deletes exactly that instance.
+// server named for it, the item it is, who received it, and the count the
+// server itself showed in that instance right after the give. The count is
+// the number of units the bench put there: the clear deletes the instance
+// only while the server still shows exactly that many, because a stack that
+// grew or shrank since may hold units the bench never created.
 type ItemGrant struct {
 	Server    string `json:"server"`
 	Character string `json:"character"`
 	CharGUID  string `json:"char_guid,omitempty"`
 	Item      uint32 `json:"item"`
 	GUID      string `json:"guid"`
+	Count     int    `json:"count,omitempty"`
 	Grant     uint64 `json:"grant,omitempty"`
 }
 
@@ -74,6 +88,26 @@ type grantFile struct {
 	path string
 	mu   sync.Mutex
 	mem  []ItemGrant // used when path is empty
+	// live holds the grants this process confirmed from the server's own
+	// answer whose write to the file failed. The copies are on the hire and
+	// their GUIDs are known, so the teardown must still be able to delete
+	// exactly them; the file is retried by the next clean write.
+	live []ItemGrant
+}
+
+// journalProbe marks the record the write check stores and reads back. It is
+// never a real grant: load drops it, so a crash between the probe's write and
+// its removal leaves nothing a clear would act on.
+const journalProbe = "bench-journal-probe"
+
+// probeGrant is the record the write check writes: a valid record under the
+// probe's own server and character, with the lowest GUID.
+var probeGrant = ItemGrant{Server: journalProbe, Character: journalProbe, Item: 1,
+	GUID: "00000000000000000000000000000001"}
+
+// isProbe reports whether a record is the write check's own.
+func isProbe(rec ItemGrant) bool {
+	return strings.EqualFold(rec.Server, journalProbe) && strings.EqualFold(rec.Character, journalProbe)
 }
 
 var grantMu sync.Mutex // one process, one file: serialise read-modify-write
@@ -117,19 +151,26 @@ func (g *grantFile) load() ([]ItemGrant, error) {
 		}
 		return nil, fmt.Errorf("%s: %w", g.path, err)
 	}
-	var out []ItemGrant
-	if err := json.Unmarshal(raw, &out); err != nil {
+	var rawList []ItemGrant
+	if err := json.Unmarshal(raw, &rawList); err != nil {
 		return nil, fmt.Errorf("%s: %w", g.path, err)
 	}
-	for i, rec := range out {
+	out := make([]ItemGrant, 0, len(rawList))
+	for i, rec := range rawList {
+		if isProbe(rec) {
+			// The write check's own record, left by a crash between its write
+			// and its removal: no grant, nothing to clear.
+			continue
+		}
 		if rec.Item == 0 || strings.TrimSpace(rec.Server) == "" || strings.TrimSpace(rec.Character) == "" {
 			return nil, fmt.Errorf("%s: record %d names no server, character or item", g.path, i+1)
 		}
 		if guid, err := tbcmd.ItemGUID(rec.GUID); err != nil {
 			return nil, fmt.Errorf("%s: record %d: %w", g.path, i+1, err)
 		} else if guid != rec.GUID {
-			out[i].GUID = guid
+			rec.GUID = guid
 		}
+		out = append(out, rec)
 	}
 	return out, nil
 }
@@ -160,11 +201,15 @@ func (g *grantFile) store(list []ItemGrant) error {
 // state dir that cannot be made, an unreadable journal, or a file that cannot
 // be replaced stops the trial with nothing created. A give the server applies
 // is only the trial's to take back when its GUIDs were recorded, so no give
-// may happen without a durable place to put them. The proof is the record's
-// own write path — read the list and store it again through the same
-// temporary file and rename add() uses — so a read-only filesystem, a full
-// disk or a path through a regular file is found here, never after the server
-// mutated the inventory.
+// may happen without a durable place to put them.
+//
+// The rule (Forever #278): the check writes a probe record and reads it back.
+// Storing the loaded list again would pass on an empty journal without
+// writing anything (store only removes a missing file), so a directory that
+// cannot be written went unnoticed until after the server had mutated the
+// inventory. The probe is stored through the same temporary file and rename
+// add() uses, read back from the file, and then removed again; an empty
+// journal counts as written only after that round trip.
 func (g *grantFile) writable() error {
 	if g.path == "" {
 		return nil // in memory: the grant lives as long as this process
@@ -177,7 +222,35 @@ func (g *grantFile) writable() error {
 	if err != nil {
 		return err
 	}
-	return g.store(list)
+	withProbe := append(append([]ItemGrant(nil), list...), probeGrant)
+	if err := g.store(withProbe); err != nil {
+		return err
+	}
+	raw, rerr := os.ReadFile(g.path)
+	if rerr != nil {
+		_ = g.store(list)
+		return fmt.Errorf("%s: the write check's record cannot be read back: %w", g.path, rerr)
+	}
+	var back []ItemGrant
+	if uerr := json.Unmarshal(raw, &back); uerr != nil {
+		_ = g.store(list)
+		return fmt.Errorf("%s: the write check's record cannot be read back: %w", g.path, uerr)
+	}
+	found := false
+	for _, rec := range back {
+		if isProbe(rec) && strings.EqualFold(rec.GUID, probeGrant.GUID) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		_ = g.store(list)
+		return fmt.Errorf("%s: the write check's record did not survive the write", g.path)
+	}
+	if err := g.store(list); err != nil {
+		return fmt.Errorf("%s: the write check's record cannot be removed again: %w", g.path, err)
+	}
+	return nil
 }
 
 // add records grants in one write; a record already stored (same server,
@@ -206,6 +279,7 @@ func (g *grantFile) add(grants []ItemGrant) error {
 	if err != nil {
 		return err
 	}
+	var added []ItemGrant
 	for _, n := range grants {
 		known := false
 		for _, have := range list {
@@ -216,9 +290,28 @@ func (g *grantFile) add(grants []ItemGrant) error {
 		}
 		if !known {
 			list = append(list, n)
+			added = append(added, n)
 		}
 	}
-	return g.store(list)
+	if err := g.store(list); err != nil {
+		// The server created these instances and named them; the copy of the
+		// records in memory is still exact, so the teardown can delete those
+		// GUIDs even though the file cannot hold them now.
+		for _, n := range added {
+			known := false
+			for _, have := range g.live {
+				if sameGrant(have, n) {
+					known = true
+					break
+				}
+			}
+			if !known {
+				g.live = append(g.live, n)
+			}
+		}
+		return err
+	}
+	return nil
 }
 
 // retire removes the settled grants in one write. A record that changed since
@@ -248,12 +341,30 @@ func (g *grantFile) retire(settled []ItemGrant) error {
 			keep = append(keep, have)
 		}
 	}
-	return g.store(keep)
+	if err := g.store(keep); err != nil {
+		return err
+	}
+	keepLive := g.live[:0]
+	for _, have := range g.live {
+		drop := false
+		for _, s := range settled {
+			if sameGrant(have, s) {
+				drop = true
+				break
+			}
+		}
+		if !drop {
+			keepLive = append(keepLive, have)
+		}
+	}
+	g.live = keepLive
+	return nil
 }
 
-// forCharacter lists one character's grants on one server. The clear must
-// never read an unreadable file as "nothing to clear", so the error is
-// returned, not swallowed.
+// forCharacter lists one character's grants on one server, the file's and the
+// ones this process confirmed but could not write. The clear must never read
+// an unreadable file as "nothing to clear", so the error is returned, not
+// swallowed.
 func (g *grantFile) forCharacter(server, character string) ([]ItemGrant, error) {
 	grantMu.Lock()
 	defer grantMu.Unlock()
@@ -262,6 +373,18 @@ func (g *grantFile) forCharacter(server, character string) ([]ItemGrant, error) 
 	list, err := g.load()
 	if err != nil {
 		return nil, err
+	}
+	for _, rec := range g.live {
+		known := false
+		for _, have := range list {
+			if sameGrant(have, rec) {
+				known = true
+				break
+			}
+		}
+		if !known {
+			list = append(list, rec)
+		}
 	}
 	var out []ItemGrant
 	for _, rec := range list {
@@ -412,14 +535,32 @@ func (p *Provisioner) giveItem(ctx context.Context, bot string, item uint32, cou
 	if len(res.Created) == 0 {
 		return lines, fmt.Errorf("the give of item %d on %s created no item instance of its own (merged into a copy the hire carried): nothing recorded, nothing will be deleted", item, bot)
 	}
+	// The count the server shows in each created instance is what the give put
+	// there: the clear may delete the instance only while it still holds that
+	// many units (rule 2). A created GUID the list does not show, or a list
+	// that cannot be read, leaves nothing to record.
+	now, note, ok := p.itemInstances(ctx, bot, item)
+	if !ok {
+		return lines, &UnrecordedGrant{Item: item, Character: bot,
+			Why: "the instances the give created cannot be read back (" + note + ")"}
+	}
+	held := make(map[string]tbcmd.ItemInstance, len(now))
+	for _, inst := range now {
+		held[inst.GUID] = inst
+	}
 	grants := make([]ItemGrant, 0, len(res.Created))
 	for _, guid := range res.Created {
+		inst, found := held[guid]
+		if !found {
+			return lines, &UnrecordedGrant{Item: item, Character: bot,
+				Why: "the item instance the server named as created (guid " + guid + ") is not in the list the server showed after the give, so the units it holds are unknown"}
+		}
 		grants = append(grants, ItemGrant{Server: p.Server, Character: bot, CharGUID: p.charGUID(bot),
-			Item: item, GUID: guid, Grant: nextGrant()})
+			Item: item, GUID: guid, Count: inst.Count, Grant: nextGrant()})
 	}
 	if aerr := p.grants().add(grants); aerr != nil {
 		return lines, &UnrecordedGrant{Item: item, Character: bot, Cause: aerr,
-			Why: fmt.Sprintf("the %d item instance(s) the server named were not written to the grant file", len(grants))}
+			Why: fmt.Sprintf("the %d item instance(s) the server named were not written to the grant file; this run keeps them in memory for its teardown, but no later run can clear them", len(grants))}
 	}
 	return lines, nil
 }
@@ -475,6 +616,18 @@ func (p *Provisioner) ClearGiven(ctx context.Context, character string) (string,
 				settled = append(settled, grant)
 				continue
 			}
+			// Rule 2: the whole instance is the bench's only while it still
+			// holds exactly the units the give put there. A stack that grew
+			// (a loot or a mail merged into it) or shrank (a unit was used)
+			// since the grant may hold units the bench did not create, and
+			// the module's removal destroys the whole instance: leave it and
+			// report it. An older grant with no count proves nothing either.
+			if grant.Count <= 0 || inst.Count != grant.Count {
+				allOK = false
+				notes = append(notes, fmt.Sprintf("item %d (item guid %s): the server shows %d unit(s) where the bench put %d there; the instance may hold units the bench did not create, so it is left in place",
+					item, grant.GUID, inst.Count, grant.Count))
+				continue
+			}
 			if inst.Worn {
 				// A worn copy goes to the bags first, by its own GUID: the
 				// module checks the instance in the slot when it moves it, so
@@ -514,6 +667,12 @@ func (p *Provisioner) ClearGiven(ctx context.Context, character string) (string,
 					allOK = false
 					notes = append(notes, fmt.Sprintf("item %d (item guid %s): the unequip did not put the copy into the bags; left in place",
 						item, grant.GUID))
+					continue
+				}
+				if moved.Count != grant.Count {
+					allOK = false
+					notes = append(notes, fmt.Sprintf("item %d (item guid %s): the server shows %d unit(s) after the unequip where the bench put %d there; the instance may hold units the bench did not create, so it is left in place",
+						item, grant.GUID, moved.Count, grant.Count))
 					continue
 				}
 			}

@@ -279,7 +279,7 @@ func (s *fixtureSetup) Run(ctx context.Context, r *Repeat) (map[string]any, erro
 	r.Account = "slot-acct"
 	r.SessionPath = joinPath(r.Dir, "bench-sessions.json")
 	_ = (&sessionFile{path: r.SessionPath}).add(BenchSession{Server: r.Server, Account: r.Account,
-		Character: "Bheal", Master: "Acmd"})
+		Character: "Bheal", GUID: gHire, Master: "Acmd"})
 	switch s.mode {
 	case "skipped":
 		return nil, &skippedTrial{needs: "bot_engine", why: "SKIPPED needs=bot_engine"}
@@ -327,9 +327,22 @@ func newRunnerFixture(t *testing.T, ctx context.Context) *runnerFixture {
 	f.statusFn, f.unitsFn, f.hook = world.status, world.unitRows, world.hook
 	var mu sync.Mutex
 	var seen []string
+	hireOnline := true
+	f.partyFn = func() map[string]any {
+		mu.Lock()
+		defer mu.Unlock()
+		members := []any{map[string]any{"name": "Atank", "guid": gTester, "online": true, "leader": true}}
+		if hireOnline {
+			members = append(members, map[string]any{"name": "Bheal", "guid": gHire, "online": true, "leader": false})
+		}
+		return map[string]any{"in_group": true, "leader": gTester, "members": members}
+	}
 	s.tbFn = func(line string) []string {
 		mu.Lock()
 		seen = append(seen, line)
+		if strings.HasPrefix(line, ".tb logout") {
+			hireOnline = false
+		}
 		mu.Unlock()
 		switch {
 		case strings.HasPrefix(line, ".tb logout"):

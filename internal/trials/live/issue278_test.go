@@ -143,7 +143,7 @@ func TestSetupEndsALeftoverSessionBeforeLoggingInAgain(t *testing.T) {
 		Marks: NewMarks(t.TempDir() + "/marks.jsonl")}
 	rep.Guard = NewGuard(s.runner.client, GuardOptions{PlayerGUID: "0x0000000000000001"})
 	sessions := filepath.Join(t.TempDir(), "bench-sessions.json")
-	seedBenchSession(t, sessions, BenchSession{Server: "test2", Account: "slot-acct", Character: "Bheal", Master: "Acmd"})
+	seedBenchSession(t, sessions, BenchSession{Server: "test2", Account: "slot-acct", Character: "Bheal", GUID: gHire, Master: "Acmd"})
 	setup := &LiveSetup{Player: "Acmd", Pool: map[string][]string{"priest": {"Bheal"}},
 		Timeout: 2 * time.Second, TBRunner: s.runner,
 		Server: "test2", GrantPath: filepath.Join(t.TempDir(), "grants.json"),
@@ -224,7 +224,7 @@ func TestExtraHireEndsALeftoverSessionBeforeLoggingInAgain(t *testing.T) {
 		return nil
 	}
 	sessions := filepath.Join(t.TempDir(), "bench-sessions.json")
-	seedBenchSession(t, sessions, BenchSession{Server: "test2", Account: "slot-acct", Character: "Bx", Master: "Acmd"})
+	seedBenchSession(t, sessions, BenchSession{Server: "test2", Account: "slot-acct", Character: "Bx", GUID: gExtra, Master: "Acmd"})
 	prov := &Provisioner{Client: s.runner.client, TB: tbcmd.NewClient(s.runner), Server: "test2",
 		Ledger: NewLedger(""), Player: "Acmd", Pool: map[string][]string{"priest": {"Bx"}},
 		Timeout: 2 * time.Second, LogoutWait: 100 * time.Millisecond, LogoutPoll: 5 * time.Millisecond,
@@ -425,10 +425,11 @@ func hireRoster(master string, names ...string) []string {
 }
 
 // proveHireSessions makes the hires' live sessions provable in a teardown
-// test: one bench record per hire naming the master it was logged in with
-// (sessions.go), and the module's party roster answering with each hire bound
-// to that master. A teardown ends only a session the record and the roster
-// agree on.
+// test: one bench record per hire naming the master it was logged in with and
+// the character GUID the server's roster gives it (sessions.go), the module's
+// party roster answering with each hire bound to that master, and the serve's
+// roster naming the hire at its GUID until its logout is accepted. A teardown
+// ends only a session the record and both rosters agree on.
 func proveHireSessions(t *testing.T, s *setupFake, rep *Repeat, server, master string, names ...string) {
 	t.Helper()
 	rep.Server = server
@@ -436,21 +437,82 @@ func proveHireSessions(t *testing.T, s *setupFake, rep *Repeat, server, master s
 	if rep.SessionPath == "" {
 		rep.SessionPath = filepath.Join(t.TempDir(), "bench-sessions.json")
 	}
-	for _, name := range names {
-		seedBenchSession(t, rep.SessionPath, BenchSession{Server: server, Account: rep.Account,
-			Character: name, Master: master})
+	var mu sync.Mutex
+	guids := map[string]string{}
+	online := map[string]bool{}
+	sf := &sessionFile{path: rep.SessionPath}
+	for i, name := range names {
+		guid := testHireGUID(rep, name, i)
+		if have, ok, err := sf.forSession(server, rep.Account, name); err == nil && ok && have.GUID != "" {
+			// The login recorded its own proof: keep the GUID it read from
+			// the server rather than a test stand-in.
+			guid = have.GUID
+		} else {
+			seedBenchSession(t, rep.SessionPath, BenchSession{Server: server, Account: rep.Account,
+				Character: name, GUID: guid, Master: master})
+		}
+		guids[strings.ToLower(name)] = guid
+		online[strings.ToLower(name)] = true
 	}
+	s.fake.mu.Lock()
+	s.fake.partyFn = func() map[string]any {
+		mu.Lock()
+		defer mu.Unlock()
+		members := []any{map[string]any{"name": master, "guid": gTester, "online": true, "leader": true}}
+		for _, name := range names {
+			if !online[strings.ToLower(name)] {
+				continue
+			}
+			members = append(members, map[string]any{"name": name, "guid": guids[strings.ToLower(name)],
+				"online": true, "leader": false})
+		}
+		return map[string]any{"in_group": true, "leader": gTester, "members": members}
+	}
+	s.fake.mu.Unlock()
 	roster := hireRoster(master, names...)
 	inner := s.tbFn
 	s.tbFn = func(line string) []string {
 		if strings.HasPrefix(line, ".tb party") {
 			return roster
 		}
+		var out []string
 		if inner != nil {
-			return inner(line)
+			out = inner(line)
 		}
-		return nil
+		if strings.HasPrefix(line, ".tb logout ") {
+			// The server's roster drops the hire only when the module
+			// accepted the logout; an aborted send or a refusal leaves it.
+			name := strings.TrimSpace(strings.TrimPrefix(line, ".tb logout "))
+			if i := strings.Index(name, " #"); i >= 0 {
+				name = name[:i]
+			}
+			joined := strings.ToLower(strings.Join(out, " "))
+			if !strings.Contains(joined, "not logged in") && !strings.Contains(joined, "usage") &&
+				!strings.Contains(joined, "error") {
+				mu.Lock()
+				online[strings.ToLower(name)] = false
+				mu.Unlock()
+			}
+		}
+		return out
 	}
+}
+
+// testHireGUID is the character GUID a teardown test gives a hire: the one
+// the repeat recorded, or a fixed stand-in when the setup document has none.
+func testHireGUID(rep *Repeat, name string, i int) string {
+	if rep.BotName != "" && strings.EqualFold(rep.BotName, name) && rep.Guids.Bot != "" {
+		return rep.Guids.Bot
+	}
+	for j, extra := range rep.ExtraNames {
+		if strings.EqualFold(extra, name) && j < len(rep.Guids.Extras) {
+			return rep.Guids.Extras[j]
+		}
+	}
+	if i < len(rep.Guids.Extras) {
+		return rep.Guids.Extras[i]
+	}
+	return fmt.Sprintf("0x%016x", 0xa0+i)
 }
 
 // An online pool bot with no bench record is not the bench's to end: the
@@ -534,7 +596,21 @@ func TestLeftoverSessionNeedsTheSameAccountAndCharacter(t *testing.T) {
 // master the module reports for the live session can. The bench must leave
 // that session alone and SKIP, never send it a logout.
 func TestLeftoverSessionBoundToAnotherMasterIsLeftAlone(t *testing.T) {
-	s, _ := newSetupFake(t)
+	s, f := newSetupFake(t)
+	// The server's roster still names the character at the guid the login
+	// recorded: only the module's master binding differs.
+	f.hook = func(method string, _ map[string]any) {
+		if method != "party" {
+			return
+		}
+		members := []any{
+			map[string]any{"name": "Acmd", "guid": gTester, "online": true, "leader": true},
+			map[string]any{"name": "Bheal", "guid": gHire, "online": true, "leader": false},
+		}
+		f.mu.Lock()
+		f.script["party"] = []any{map[string]any{"in_group": true, "leader": gTester, "members": members}}
+		f.mu.Unlock()
+	}
 	var mu sync.Mutex
 	var sent []string
 	s.tbFn = func(line string) []string {
@@ -551,7 +627,7 @@ func TestLeftoverSessionBoundToAnotherMasterIsLeftAlone(t *testing.T) {
 	}
 	sessions := filepath.Join(t.TempDir(), "bench-sessions.json")
 	seedBenchSession(t, sessions, BenchSession{Server: "test2", Account: "slot-acct",
-		Character: "Bheal", Master: "Acmd"})
+		Character: "Bheal", GUID: gHire, Master: "Acmd"})
 	prov := &Provisioner{Client: s.runner.client, TB: tbcmd.NewClient(s.runner), Server: "test2",
 		Ledger: NewLedger(""), Player: "Acmd", Pool: map[string][]string{"priest": {"Bheal"}},
 		Timeout: 2 * time.Second, LogoutWait: 20 * time.Millisecond, LogoutPoll: 5 * time.Millisecond,
@@ -698,9 +774,6 @@ func (h *hireThenAbortSetup) Run(ctx context.Context, rep *Repeat) (map[string]a
 // hire, so it reads the trial-scoped list.
 func TestTrialTeardownReleasesHiresOfEveryRepeat(t *testing.T) {
 	s, _ := newSetupFake(t)
-	for range 60 {
-		s.scriptParty("Atank")
-	}
 	s.scriptTB(".tb role clear", "role-begin #T",
 		"role bot=Acmd role= seq=8 status=queued #T",
 		"role-end role= target=Acmd count=1 records=1 queued=1 #T")
@@ -731,6 +804,9 @@ func TestTrialTeardownReleasesHiresOfEveryRepeat(t *testing.T) {
 	if rep := r.lastRep; rep == nil || len(rep.Hires) != 0 {
 		t.Fatalf("the last repeat provisioned nothing, its own list must be empty: %+v", rep)
 	}
+	// The first repeat's login supplied the record and the server's roster of
+	// the hire (rule 1), so the teardown may end that session.
+	proveHireSessions(t, s, r.lastRep, "test2", "Acmd", "Bheal")
 	problems := r.trialTeardown(context.Background(), r.lastRep, "two-reps")
 	mu.Lock()
 	defer mu.Unlock()
