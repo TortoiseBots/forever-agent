@@ -1165,6 +1165,14 @@ func characterMatPoint(m [16]float32, p [3]float32) [3]float32 {
 	}
 }
 
+func characterMatVector(m [16]float32, p [3]float32) [3]float32 {
+	return [3]float32{
+		m[0]*p[0] + m[1]*p[1] + m[2]*p[2],
+		m[4]*p[0] + m[5]*p[1] + m[6]*p[2],
+		m[8]*p[0] + m[9]*p[1] + m[10]*p[2],
+	}
+}
+
 func characterMatTRS(t [3]float32, q [4]float32, s [3]float32) [16]float32 {
 	x, y, z, w := q[0], q[1], q[2], q[3]
 	return [16]float32{
@@ -1267,6 +1275,7 @@ func characterAttachMesh(a *miniAsset, mesh *m2Mesh, global [16]float32, offset 
 		p[1] += offset[1]
 		p[2] += offset[2]
 		p = characterMatPoint(global, p)
+		n = characterMatVector(global, n)
 		positions = append(positions, p[0], p[1], p[2])
 		normals = append(normals, n[0], n[1], n[2])
 	}
