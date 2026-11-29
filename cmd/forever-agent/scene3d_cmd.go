@@ -17,7 +17,7 @@ import (
 )
 
 const scene3dUsage = "usage: forever-agent scene3d-export --install DIR --db2 DIR (--map ID (--tiles r:c,... | --around x,y [--radius N]) | --instances all|dungeons|raids|ID,...) [--with terrain,wmo,m2]\n" +
-	"  [--minis ID,...|all-on-map] [--race-minis] [--all-tiles] [--world-dsn DSN] [--cdn-cache DIR] [--no-cdn] [--product P] [--out DIR]\n" +
+	"  [--minis ID,...|all-on-map] [--race-minis] [--mini-max-tris N] [--all-tiles] [--world-dsn DSN] [--cdn-cache DIR] [--no-cdn] [--product P] [--out DIR]\n" +
 	"  writes the 3D view's scene files into <out>/<map>/ (default ~/forever-agent/scene3d):\n" +
 	"  terrain/<row>_<col>.glb per ADT tile (heights, holes, normals, the tile's minimap texture), placements/*.json,\n" +
 	"  wmo/<fdid>.glb, m2/<fdid>.glb, minis/<displayId>.glb and index.json. An existing file is kept.\n" +
@@ -41,6 +41,7 @@ func scene3dCmd(args []string, stdout, stderr io.Writer) int {
 	with := fs.String("with", "terrain,wmo,m2", "parts to write: terrain, wmo, m2")
 	minis := fs.String("minis", "", "miniatures to write: CreatureDisplayInfo ids, or all-on-map")
 	raceMinis := fs.Bool("race-minis", false, "also write the playable races' base models (race-<race>-<gender>.glb)")
+	miniMax := fs.Int("mini-max-tris", scene3d.DefaultMiniMaxTriangles, "refuse a miniature above this many triangles")
 	worldDSN := fs.String("world-dsn", os.Getenv("FOREVER_WORLD_DSN"), "MySQL DSN of the ForeverCore world database (read only); --minis all-on-map needs it")
 	cache := fs.String("cdn-cache", casc.DefaultCDNCacheDir, "folder for the client files fetched from the build's CDN")
 	noCDN := fs.Bool("no-cdn", false, "read only the install's local files, never the build's CDN")
@@ -66,6 +67,10 @@ func scene3dCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "scene3d-export: --tiles and --around are alternatives; give one")
 		return exitUsage
 	}
+	if *miniMax < 1 {
+		fmt.Fprintln(stderr, "scene3d-export: --mini-max-tris must be at least 1")
+		return exitUsage
+	}
 	var parts []string
 	for _, p := range strings.Split(*with, ",") {
 		p = strings.TrimSpace(p)
@@ -82,7 +87,7 @@ func scene3dCmd(args []string, stdout, stderr io.Writer) int {
 	cdn.Disabled = *noCDN
 	base := scene3d.Options{
 		Install: expandHome(*install), Product: *product, DB2Dir: expandHome(*db2Dir),
-		With: parts, OutDir: expandHome(*out), CDN: cdn, RaceMinis: *raceMinis,
+		With: parts, OutDir: expandHome(*out), CDN: cdn, RaceMinis: *raceMinis, MiniMaxTris: *miniMax,
 	}
 	fail := 0
 	if instancesGiven {

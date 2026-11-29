@@ -19,7 +19,7 @@ import (
 // carry bones and animation; the export still reads only the user's own client.
 
 const (
-	miniMaxTriangles = 15000 // a creature above this is not a miniature; the export refuses it
+	DefaultMiniMaxTriangles = 30000 // a creature above this is not a miniature; the export refuses it
 
 	miniVertexSize   = m2VertexSize
 	miniBoneSize     = 88
@@ -227,10 +227,10 @@ func (c *MiniCatalog) Race(raceID, gender uint32) (MiniRace, bool) {
 // ExportMini writes minis/<displayID>.glb for one creature display: the model the display names, with its texture
 // variations applied. outDir is the map's asset folder (the one holding index.json); an existing file is kept.
 func ExportMini(st *casc.Storage, cat *MiniCatalog, displayID uint32, outDir string) error {
-	return exportDisplayMini(st, cat, displayID, outDir)
+	return exportDisplayMini(st, cat, displayID, outDir, DefaultMiniMaxTriangles)
 }
 
-func exportDisplayMini(src miniSource, cat *MiniCatalog, displayID uint32, outDir string) error {
+func exportDisplayMini(src miniSource, cat *MiniCatalog, displayID uint32, outDir string, maxTris int) error {
 	d, ok := cat.Display(displayID)
 	if !ok {
 		return fmt.Errorf("scene3d: display %d is not in CreatureDisplayInfo.db2", displayID)
@@ -244,7 +244,7 @@ func exportDisplayMini(src miniSource, cat *MiniCatalog, displayID uint32, outDi
 			byType[11+i] = fdid
 		}
 	}
-	return exportMiniModelTypes(src, d.ModelFDID, byType, fmt.Sprintf("%d", displayID), outDir, nil, true)
+	return exportMiniModelTypes(src, d.ModelFDID, byType, fmt.Sprintf("%d", displayID), outDir, nil, true, maxTris)
 }
 
 // ExportMiniModel writes minis/<name>.glb for one model FileDataID, with up to four replaceable textures. It is
@@ -258,10 +258,10 @@ func ExportMiniModel(st *casc.Storage, modelFDID uint32, textures [4]uint32, nam
 // default skin and geoset composition is not built; the model's own hardcoded textures are embedded and its
 // replaceable ones stay neutral.
 func ExportRaceMini(st *casc.Storage, cat *MiniCatalog, raceID, gender uint32, outDir string) error {
-	return exportRaceMini(st, cat, raceID, gender, outDir)
+	return exportRaceMini(st, cat, raceID, gender, outDir, DefaultMiniMaxTriangles)
 }
 
-func exportRaceMini(src miniSource, cat *MiniCatalog, raceID, gender uint32, outDir string) error {
+func exportRaceMini(src miniSource, cat *MiniCatalog, raceID, gender uint32, outDir string, maxTris int) error {
 	r, ok := cat.Race(raceID, gender)
 	if !ok {
 		return fmt.Errorf("scene3d: race %d gender %d is not in ChrModel.db2", raceID, gender)
@@ -278,10 +278,10 @@ func exportRaceMini(src miniSource, cat *MiniCatalog, raceID, gender uint32, out
 		if tr.hair != 0 {
 			byType[6] = tr.hair
 		}
-		return exportMiniModelTypes(src, fdid, byType, name, outDir, nil, true)
+		return exportMiniModelTypes(src, fdid, byType, name, outDir, nil, true, maxTris)
 	}
 	body := func(id uint16) bool { return id < 100 }
-	return exportMiniModelFiltered(src, r.ModelFDID, r.Textures, name, outDir, body)
+	return exportMiniModelFiltered(src, r.ModelFDID, r.Textures, name, outDir, body, maxTris)
 }
 
 // miniSource is the read side of the client, so tests can feed synthetic files.
@@ -348,25 +348,28 @@ var miniClipSpecs = []struct {
 }
 
 func exportMiniModel(src miniSource, modelFDID uint32, textures [4]uint32, name, outDir string) error {
-	return exportMiniModelFiltered(src, modelFDID, textures, name, outDir, nil)
+	return exportMiniModelFiltered(src, modelFDID, textures, name, outDir, nil, DefaultMiniMaxTriangles)
 }
 
 // exportMiniModelFiltered is exportMiniModel with a geoset filter: only skin sections whose mesh part id passes
 // are drawn. Race characters use it to keep the body alone.
-func exportMiniModelFiltered(src miniSource, modelFDID uint32, textures [4]uint32, name, outDir string, keep func(uint16) bool) error {
+func exportMiniModelFiltered(src miniSource, modelFDID uint32, textures [4]uint32, name, outDir string, keep func(uint16) bool, maxTris int) error {
 	byType := map[int]uint32{}
 	for i, fdid := range textures {
 		if fdid != 0 {
 			byType[11+i] = fdid
 		}
 	}
-	return exportMiniModelTypes(src, modelFDID, byType, name, outDir, keep, false)
+	return exportMiniModelTypes(src, modelFDID, byType, name, outDir, keep, false, maxTris)
 }
 
 // exportMiniModelTypes writes a mini with replaceable textures chosen by M2 texture type (1 skin, 6 hair,
 // 11..13 monster skins). defaults keeps a character's naked body: body parts, one hair/facial variant and the
 // "none" variant of each clothing group.
-func exportMiniModelTypes(src miniSource, modelFDID uint32, texturesByType map[int]uint32, name, outDir string, keep func(uint16) bool, defaults bool) error {
+func exportMiniModelTypes(src miniSource, modelFDID uint32, texturesByType map[int]uint32, name, outDir string, keep func(uint16) bool, defaults bool, maxTris int) error {
+	if maxTris <= 0 {
+		maxTris = DefaultMiniMaxTriangles
+	}
 	if modelFDID == 0 {
 		return errors.New("scene3d: mini model file id 0")
 	}
@@ -386,8 +389,8 @@ func exportMiniModelTypes(src miniSource, modelFDID uint32, texturesByType map[i
 	for _, d := range asset.mesh.drawables {
 		triangles += len(d.indices) / 3
 	}
-	if triangles > miniMaxTriangles {
-		return fmt.Errorf("scene3d: mini model %d: %d triangles, more than the %d a miniature may have", modelFDID, triangles, miniMaxTriangles)
+	if triangles > maxTris {
+		return fmt.Errorf("scene3d: mini model %d: %d triangles, more than the %d a miniature may have", modelFDID, triangles, maxTris)
 	}
 	glb, err := miniBuildGLB(src, asset)
 	if err != nil {

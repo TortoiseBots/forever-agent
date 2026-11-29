@@ -66,6 +66,8 @@ type Options struct {
 	Minis []uint32
 	// RaceMinis also writes the playable races' base models (race-<raceID>-<gender>.glb).
 	RaceMinis bool
+	// MiniMaxTris caps a miniature's triangles; 0 means DefaultMiniMaxTriangles.
+	MiniMaxTris int
 	// CDN lets a streamed install fetch the files it lacks (the studio's textures) from the build's own CDN.
 	CDN casc.CDNOptions
 	// With names the parts to write: WithTerrain, WithWMO, WithM2.
@@ -413,7 +415,7 @@ func (e *exporter) exportMinis() {
 		return
 	}
 	for _, id := range uniqueSorted(e.o.Minis) {
-		if err := ExportMini(e.st, cat, id, e.mapDir); err != nil {
+		if err := exportDisplayMini(e.st, cat, id, e.mapDir, e.o.MiniMaxTris); err != nil {
 			e.sum.MinisRefused = append(e.sum.MinisRefused, fmt.Sprintf("%d: %v", id, err))
 			continue
 		}
@@ -425,7 +427,7 @@ func (e *exporter) exportMinis() {
 	}
 	for race := uint32(1); race <= 12; race++ {
 		for gender := uint32(0); gender <= 1; gender++ {
-			if err := ExportRaceMini(e.st, cat, race, gender, e.mapDir); err != nil {
+			if err := exportRaceMini(e.st, cat, race, gender, e.mapDir, e.o.MiniMaxTris); err != nil {
 				e.sum.MinisRefused = append(e.sum.MinisRefused, fmt.Sprintf("race-%d-%d: %v", race, gender, err))
 				continue
 			}

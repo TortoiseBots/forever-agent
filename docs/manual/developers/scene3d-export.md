@@ -37,7 +37,7 @@ by FileDataID, and a modern install carries no listfile to turn a map name into 
 
 ```
 forever-agent scene3d-export --install DIR --db2 DIR (--map ID (--tiles r:c,... | --around x,y [--radius N]) | --instances all|dungeons|raids|ID,...)
-    [--with terrain,wmo,m2] [--minis ID,...|all-on-map] [--all-tiles] [--world-dsn DSN] [--cdn-cache DIR] [--no-cdn] [--product P] [--out DIR]
+    [--with terrain,wmo,m2] [--minis ID,...|all-on-map] [--race-minis] [--mini-max-tris N] [--all-tiles] [--world-dsn DSN] [--cdn-cache DIR] [--no-cdn] [--product P] [--out DIR]
 ```
 
 | Flag | Meaning |
@@ -53,6 +53,7 @@ forever-agent scene3d-export --install DIR --db2 DIR (--map ID (--tiles r:c,... 
 | `--with PARTS` | What to write, comma separated: `terrain`, `wmo`, `m2` (default all three). |
 | `--minis ID,...` | Miniatures by `CreatureDisplayInfo` id. `all-on-map` asks the world database for the creatures that spawn on the map. |
 | `--race-minis` | Also write the playable races' base models as `minis/race-<race>-<gender>.glb`. |
+| `--mini-max-tris N` | Refuse a miniature above N triangles (default 30000). |
 | `--world-dsn DSN` | MySQL connection string of the ForeverCore world database, read only; default from `FOREVER_WORLD_DSN`. Without it `--minis all-on-map` writes nothing; a failed query is a warning and the scene still exports. |
 | `--cdn-cache DIR` | Where a streamed install's missing files (textures) are fetched and cached; default `~/forever-agent/cdn-cache`. |
 | `--no-cdn` | Read only the install's local files; a file the streamed install lacks then stays untextured. |
@@ -143,7 +144,7 @@ and skipped.
 
 `--minis` writes one skinned GLB per `CreatureDisplayInfo`: the model's bones and the clips it has (`Stand`, `Walk`,
 `Run`, `Attack`, `SpellCast`, `Death`, `Dead`), one identity inverse bind matrix per joint, and the display's replaceable
-textures. A miniature above 15,000 triangles or one whose bones live in a `.skel` file is refused and listed; the rest
+textures. A miniature above 30,000 triangles (`--mini-max-tris`) or one whose bones live in a `.skel` file is refused and listed; the rest
 of the map still exports. A character model carries every customization patch as its own skin section; the export keeps
 a naked character's set (all body parts, the first hair/facial variant of each group, and the "none" variant `xx01` of
 each clothing group) instead of drawing every robe and tabard at once.

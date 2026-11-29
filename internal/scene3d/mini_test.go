@@ -468,9 +468,9 @@ func TestExportMiniRejectsSkeleton(t *testing.T) {
 
 func TestExportMiniRefusesHugeModel(t *testing.T) {
 	dir := t.TempDir()
-	// Four sections of 16000 indices: 21333 triangles, above the 15k cap.
-	model := miniTestBuild([]uint16{0}, false, false, 4, 16000)
-	src := &m2FakeSource{files: map[uint32][]byte{100: model, 200: miniTestSkin(3, 4, 16000)}}
+	// Four sections of 32000 indices: 42666 triangles, above the 30k cap.
+	model := miniTestBuild([]uint16{0}, false, false, 4, 32000)
+	src := &m2FakeSource{files: map[uint32][]byte{100: model, 200: miniTestSkin(3, 4, 32000)}}
 	err := exportMiniModel(src, 100, [4]uint32{300}, "5", dir)
 	if err == nil || !strings.Contains(err.Error(), "triangles") {
 		t.Fatalf("error = %v, want the triangle cap", err)
@@ -530,14 +530,33 @@ func TestExportDisplayMini(t *testing.T) {
 		200: miniTestSkin(3, 1, 3),
 		300: m2TestBLP(1, 1, color.NRGBA{1, 2, 3, 255}),
 	}}
-	if err := exportDisplayMini(src, cat, 42, dir); err != nil {
+	if err := exportDisplayMini(src, cat, 42, dir, 0); err != nil {
 		t.Fatalf("exportDisplayMini: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "minis", "42.glb")); err != nil {
 		t.Error(err)
 	}
-	if err := exportDisplayMini(src, cat, 43, dir); err == nil {
+	if err := exportDisplayMini(src, cat, 43, dir, 0); err == nil {
 		t.Error("an unknown display was accepted")
+	}
+}
+
+// The command's --mini-max-tris lowers the cap for one run; the default accepts a model that a smaller cap refuses.
+func TestExportMiniCustomCap(t *testing.T) {
+	dir := t.TempDir()
+	cat := &MiniCatalog{displays: map[uint32]MiniDisplay{
+		42: {ID: 42, ModelFDID: 100},
+	}}
+	src := &m2FakeSource{files: map[uint32][]byte{
+		100: miniTestBuild([]uint16{0}, false, false, 1, 6),
+		200: miniTestSkin(3, 1, 6),
+	}}
+	err := exportDisplayMini(src, cat, 42, dir, 1)
+	if err == nil || !strings.Contains(err.Error(), "more than the 1") {
+		t.Fatalf("error = %v, want the custom cap", err)
+	}
+	if err := exportDisplayMini(src, cat, 42, dir, 0); err != nil {
+		t.Fatalf("default cap: %v", err)
 	}
 }
 
@@ -559,22 +578,22 @@ func TestExportRaceMini(t *testing.T) {
 		200:     miniTestSkin(3, 1, 3),
 		100:     miniTestBuild([]uint16{0}, false, false, 1, 3),
 	}}
-	if err := exportRaceMini(src, cat, 1, 0, dir); err != nil {
+	if err := exportRaceMini(src, cat, 1, 0, dir, 0); err != nil {
 		t.Fatalf("classic race: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "minis", "race-1-0.glb")); err != nil {
 		t.Errorf("classic race file: %v", err)
 	}
-	if err := exportRaceMini(src, cat, 24, 0, dir); err != nil {
+	if err := exportRaceMini(src, cat, 24, 0, dir, 0); err != nil {
 		t.Fatalf("race without a classic model: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "minis", "race-24-0.glb")); err != nil {
 		t.Errorf("race file: %v", err)
 	}
-	if err := exportRaceMini(src, cat, 3, 0, dir); err == nil {
+	if err := exportRaceMini(src, cat, 3, 0, dir, 0); err == nil {
 		t.Error("an unknown race was accepted")
 	}
-	if err := exportRaceMini(src, cat, 1, 2, dir); err == nil {
+	if err := exportRaceMini(src, cat, 1, 2, dir, 0); err == nil {
 		t.Error("an unknown gender was accepted")
 	}
 }
