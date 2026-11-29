@@ -11,15 +11,18 @@ import (
 // A command line that cannot name a map or a client is a usage error before anything is opened.
 func TestScene3DUsage(t *testing.T) {
 	for name, args := range map[string][]string{
-		"nothing":    {},
-		"no install": {"scene3d-export", "--db2", "/x", "--map", "1", "--tiles", "0:0"},
-		"no db2":     {"scene3d-export", "--install", "/x", "--map", "1", "--tiles", "0:0"},
-		"no map":     {"scene3d-export", "--install", "/x", "--db2", "/y", "--tiles", "0:0"},
-		"both":       {"scene3d-export", "--install", "/x", "--db2", "/y", "--map", "1", "--tiles", "0:0", "--around", "0,0"},
-		"bad part":   {"scene3d-export", "--install", "/x", "--db2", "/y", "--map", "1", "--tiles", "0:0", "--with", "terrain,lol"},
-		"bad tiles":  {"scene3d-export", "--install", "/x", "--db2", "/y", "--map", "1", "--tiles", "0"},
-		"bad around": {"scene3d-export", "--install", "/x", "--db2", "/y", "--map", "1", "--around", "0"},
-		"extra arg":  {"scene3d-export", "--install", "/x", "--db2", "/y", "--map", "1", "stray"},
+		"nothing":              {},
+		"no install":           {"scene3d-export", "--db2", "/x", "--map", "1", "--tiles", "0:0"},
+		"no db2":               {"scene3d-export", "--install", "/x", "--map", "1", "--tiles", "0:0"},
+		"no map":               {"scene3d-export", "--install", "/x", "--db2", "/y", "--tiles", "0:0"},
+		"both":                 {"scene3d-export", "--install", "/x", "--db2", "/y", "--map", "1", "--tiles", "0:0", "--around", "0,0"},
+		"bad part":             {"scene3d-export", "--install", "/x", "--db2", "/y", "--map", "1", "--tiles", "0:0", "--with", "terrain,lol"},
+		"bad tiles":            {"scene3d-export", "--install", "/x", "--db2", "/y", "--map", "1", "--tiles", "0"},
+		"bad around":           {"scene3d-export", "--install", "/x", "--db2", "/y", "--map", "1", "--around", "0"},
+		"extra arg":            {"scene3d-export", "--install", "/x", "--db2", "/y", "--map", "1", "stray"},
+		"character with map":   {"scene3d-export", "--install", "/x", "--db2", "/y", "--map", "1", "--character", "s.json"},
+		"character with tiles": {"scene3d-export", "--install", "/x", "--db2", "/y", "--character", "s.json", "--tiles", "0:0"},
+		"character with minis": {"scene3d-export", "--install", "/x", "--db2", "/y", "--character", "s.json", "--minis", "1"},
 	} {
 		var out, errOut bytes.Buffer
 		if code := run(context.Background(), args, &out, &errOut); code != exitUsage {
@@ -41,6 +44,16 @@ func TestScene3DMissingInstall(t *testing.T) {
 	}
 	if !strings.Contains(errOut.String(), ".build.info") {
 		t.Fatalf("stderr does not name the client: %q", errOut.String())
+	}
+}
+
+// A character spec that cannot be read fails at the file instead of opening the client.
+func TestScene3DCharacterMissingSpec(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := run(context.Background(), []string{"scene3d-export", "--install", "/x", "--db2", "/y",
+		"--character", filepath.Join(t.TempDir(), "nope.json"), "--out", t.TempDir()}, &out, &errOut)
+	if code != 1 || !strings.Contains(errOut.String(), "character") {
+		t.Fatalf("exit %d, stderr %q; want 1 naming the character file", code, errOut.String())
 	}
 }
 

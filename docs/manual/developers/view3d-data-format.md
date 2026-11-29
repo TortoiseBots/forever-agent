@@ -1,7 +1,7 @@
 ---
 type: Reference
 title: The 3D view data format
-description: The four dashboard routes that feed the 3D view, the scene and frame JSON they answer, the limits each route enforces, and how another dashboard embeds the viewer.
+description: The five dashboard routes that feed the 3D view, the scene and frame JSON they answer, the dressed-character GLB route, the limits each route enforces, and how another dashboard embeds the viewer.
 tags: [developers, dashboard, 3d, format]
 status: draft
 generated: { by: forever-agent docs, at: 2026-11-25T04:30:00Z }
@@ -12,12 +12,14 @@ sources:
     resource: internal/dashboard/static/view3d/core.js
   - id: navmesh-polygons
     resource: internal/navmesh/planner.go
+  - id: characters
+    resource: internal/scene3d/character.go
 ---
 
 # The 3D view data format
 
 The 3D view is one self-contained front-end component, `internal/dashboard/static/view3d/` (the page, `core.js` for
-the pure model, `overlay.js` for the HTML overlay and a vendored three.js). It reads four JSON routes of the
+the pure model, `overlay.js` for the HTML overlay and a vendored three.js). It reads four JSON routes and one GLB route of the
 dashboard. Another dashboard can embed the component by serving that folder and answering the same routes; nothing
 in the component depends on the agent's internals.
 
@@ -174,6 +176,31 @@ newest 400 folders are listed.
 The reader stays inside `--records-dir`: the name is matched against the record rule and the path is resolved and
 checked to be a folder under the root, so neither `..` nor a symlink that points out is ever followed.
 
+## Dressed characters: `GET /api/view3d/char?spec=<base64url JSON>`
+
+A unit can be drawn as a dressed character model instead of a marker. The route takes one JSON spec, base64url
+encoded (no padding needed), and answers a glTF 2.0 binary (`model/gltf-binary`) built from the viewer's own client:
+
+```json
+{"race":2,"gender":0,"class":1,
+ "customizations":[{"optionId":19,"choiceId":353},{"optionId":22,"choiceId":415}],
+ "items":[{"slot":"head","displayId":31260},{"slot":"chest","displayId":31021},{"slot":"mainhand","displayId":23904}]}
+```
+
+`race` and `gender` are required; `class` is used when an item texture has a class variant; a customisation is a
+`ChrCustomizationChoice` (its option and choice id); an item has a `slot` and either `displayId` (an `ItemDisplayInfo`
+id) or `itemAppearanceId` (an `ItemAppearance` id). A malformed spec is `400`, no client configured is `503`, and a
+character the client cannot build is `500` with the reason.
+
+The dashboard needs `--install` (the CASC install), `--db2` (the server's `dbc/<locale>` folder) and
+`--scene3d-dir`; the GLB is cached under `<scene3d-dir>/characters/<hash>.glb`, where the hash is the spec's own
+SHA-256, so the same character is built once. At most two characters are built at a time, and concurrent requests for
+one spec wait for the one build. The model is the race's classic base model (the modern one keeps its skeleton in a
+`.skel` file the exporter does not read), the item textures are composited into its 512 x 512 skin atlas, the gear's
+geoset groups are switched on, and the helm, shoulders and held weapons stand at the M2 attachment points. The body,
+its animations (`Stand`, `Walk`, `Run`, `Attack`, `SpellCast`, `Death`, `Dead`) and the gear are one GLB of at most
+30,000 triangles.
+
 ## Limits
 
 | Limit | Value |
@@ -190,6 +217,9 @@ checked to be a folder under the root, so neither `..` nor a symlink that points
 | Record folders listed | 400, the newest by start time |
 | Map id | 0-9999 |
 | Tile row and column | 0-63 |
+| Spec in a character request | 32 KiB |
+| Characters built at once | 2 |
+| Triangles per character | 30,000 |
 
 ## Embedding the component
 

@@ -16,6 +16,8 @@ sources:
     resource: internal/scene3d/api.go
   - id: minis
     resource: internal/scene3d/mini.go
+  - id: characters
+    resource: internal/scene3d/character.go
   - id: worlddb
     resource: internal/worlddb/display.go
   - id: cdn
@@ -36,7 +38,7 @@ by FileDataID, and a modern install carries no listfile to turn a map name into 
 # Usage
 
 ```
-forever-agent scene3d-export --install DIR --db2 DIR (--map ID (--tiles r:c,... | --around x,y [--radius N]) | --instances all|dungeons|raids|ID,...)
+forever-agent scene3d-export --install DIR --db2 DIR (--map ID (--tiles r:c,... | --around x,y [--radius N]) | --instances all|dungeons|raids|ID,... | --character FILE)
     [--with terrain,wmo,m2] [--minis ID,...|all-on-map] [--all-tiles] [--world-dsn DSN] [--cdn-cache DIR] [--no-cdn] [--product P] [--out DIR]
 ```
 
@@ -46,6 +48,7 @@ forever-agent scene3d-export --install DIR --db2 DIR (--map ID (--tiles r:c,... 
 | `--db2 DIR` | The server's `dbc/<locale>` folder holding `Map.db2`. |
 | `--map ID` | The map id. `0` is a real map (Eastern Kingdoms), so the flag is always given. |
 | `--instances WHAT` | Instead of `--map`: every party map (`dungeons`), every raid map (`raids`), both (`all`), or a comma separated list of ids. Each instance exports all the ADT tiles its WDT names and its WDT-level WMO. |
+| `--character FILE` | Instead of a map: build one dressed character from a JSON spec (see [Dressed characters](#dressed-characters)) into `<out>/characters/<hash>.glb` and print the path. |
 | `--tiles r:c,...` | Tiles by grid row and column, the server's `MMMM_<row>_<col>.mmtile` numbers (0-63). |
 | `--around x,y` | Instead of a tile list: the tiles around the world position, in game yards (x north, y west). |
 | `--radius N` | With `--around`: whole tiles on each side of the position's tile (default 1; `0` is that tile). |
@@ -77,6 +80,7 @@ the files that did succeed stay), `2` a usage error before the client is opened.
   m2/<fdid>.glb              one static model (with --with m2)
   minis/<displayId>.glb      one animated creature (with --minis)
   minis/race-<race>-<gender>.glb
+characters/<hash>.glb        one dressed character (with --character), outside the map folders
 ```
 
 `index.json` is the list the viewer trusts:
@@ -151,6 +155,32 @@ each clothing group) instead of drawing every robe and tabard at once.
 `--race-minis` adds the playable races' classic base models, with the default skin and hair texture. A race whose
 modern model is a `.skel` skeleton uses that classic model; it is the same one the character creation screen's oldest
 preset shows.
+
+# Dressed characters
+
+`--character FILE` reads a JSON spec and writes `<out>/characters/<hash>.glb`, where the hash is the first 16 bytes of
+the SHA-256 of the spec, so the same character is built once. The spec is the one the 3D view's dashboard sends:
+
+```json
+{"race":2,"gender":0,"class":1,
+ "customizations":[{"optionId":19,"choiceId":353},{"optionId":22,"choiceId":415}],
+ "items":[{"slot":"head","displayId":31260},{"slot":"chest","displayId":31021},{"slot":"mainhand","displayId":23904}]}
+```
+
+`race` is 1-12 and `gender` 0 (male) or 1 (female). A customisation is a `ChrCustomizationChoice`: the option it is
+under and the choice id. An item names its `slot` (`head`, `shoulder`, `chest`, `shirt`, `waist`, `legs`, `feet`,
+`wrist`, `hands`, `back`, `tabard`, `mainhand`, `offhand`, `shield` or `ranged`) and either an `ItemDisplayInfo` id as
+`displayId` or an `ItemAppearance` id as `itemAppearanceId`. A slot name the export does not know is a usage error, and
+so is an item with neither id.
+
+The body is the race's classic base model (the one `--race-minis` uses), because the modern playable models keep their
+skeleton in a `.skel` file this exporter does not read. The item region textures (arm, hand, torso, leg and foot
+sections of `ItemDisplayInfoMaterialRes`) are composited into a 512 x 512 skin atlas over the race's classic skin; the
+gear's geoset groups switch the gloves, boots, sleeves, legs, robe, tabard, cloak and belt patches; and the helm,
+shoulders and held weapon models are placed at the M2 attachment points (helm, shoulder left/right, hand left/right,
+shield) of the stand pose. The skin and hair colours are taken from the choice swatches relative to the option's
+default, because the classic atlas is a baked texture: modern face and hair-style art does not fit its UV layout, so
+those choices only switch the classic geoset variants they name. A character above 30,000 triangles is refused.
 
 # Limits and re-runs
 

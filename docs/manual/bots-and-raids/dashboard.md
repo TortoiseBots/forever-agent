@@ -110,6 +110,7 @@ roster: 12 bot(s), 2 human(s); states idle 8, moving 3, combat 1
 forever-agent dashboard [--listen 127.0.0.1:8790] [--allow-host HOST[,HOST]]
     [--agents auto|<rpc,...>] [--tests-dir DIR] [--traces-dir DIR]
     [--plans-dir DIR[,DIR]] [--minimap-dir DIR] [--records-dir DIR] [--config-dir DIR]
+    [--scene3d-dir DIR [--install DIR --db2 DIR [--product P]]]
     [--mmaps-dir DIR [--mmaps-format turtle|forever]] [--control [--control-tokens FILE]
     [--control-log FILE] [--control-trust-local [--control-trust-label LABEL]]]
     [--edit ...]
@@ -141,6 +142,11 @@ It reads the navmesh in `--mmaps-dir` (so a scene needs that flag) and the run r
 (default `~/forever-agent/tests`); it adds no call to an agent, because its live frame comes from the poller's own
 `units` answers. [The 3D view page](3d-view.md) has its controls and the limits of stage 1, and
 [the data format](../developers/view3d-data-format.md) the routes another dashboard feeds it with.
+
+`--scene3d-dir` names the folder `scene3d-export` writes; with `--install` (the CASC install) and `--db2` (the
+server's `dbc/<locale>` folder) the dashboard also answers `GET /api/view3d/char?spec=<base64url JSON>` with a
+dressed character GLB, built from the viewer's own client and cached under `<scene3d-dir>/characters/`. Without the
+two folders the route answers 503; see [the 3D view page](3d-view.md#5-dressed-characters).
 
 `--control` adds the run actions: pause, resume, skip and stop a run, a set of
 order buttons and the Positions panel. Its rules:

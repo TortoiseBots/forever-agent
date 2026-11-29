@@ -83,7 +83,26 @@ The HTML panels in the corners show the agent's and the target's health and powe
 carry a cast, the last party chat lines and the agent's last events. Every name is shown as text: a name that holds
 markup is displayed exactly as it came.
 
-## 5. Controls
+## 5. Dressed characters
+
+The dashboard can also build a unit as a dressed character model from the art in your own game client. Start it with
+the client and the server's extracted tables as well as the scene folder:
+
+```sh
+forever-agent dashboard --mmaps-dir <walk-dir>/mmaps --mmaps-format forever \
+  --scene3d-dir ~/forever-agent/scene3d \
+  --install "/path/to/World of Warcraft" --db2 "/path/to/forever/data/dbc/enUS"
+```
+
+`GET /api/view3d/char?spec=<base64url JSON>` then answers one glTF binary for a
+`{race, gender, class, customizations, items}` spec: the race's classic body, its skin and hair colours, the item
+region textures and geoset groups, and the helm, shoulders and held weapon at their attachment points. The same
+character is built once and kept under `~/forever-agent/scene3d/characters/<hash>.glb`; two are built at a time. The
+spec and the limits are in [the 3D view data format](../developers/view3d-data-format.md#dressed-characters-get-apiview3dcharspecbase64url-json).
+A page that draws units as models asks this route; the dashboard's own 3D page still draws the markers below until a
+release switches it.
+
+## 6. Controls
 
 * **Drag** with the left mouse button: orbit around the agent.
 * **Wheel**: zoom.
@@ -92,12 +111,12 @@ markup is displayed exactly as it came.
 * **Follow** (on by default): the camera keeps the agent in the middle as it walks, across tile borders.
 * Replay only: the timeline slider, **Pause**/**Play** and the speed list.
 
-## 6. The limits of stage 1
+## 7. The limits of stage 1
 
 * The surface is the walkable mesh only: no walls, no floors of buildings, no textures. Stage 2 reads those from your
   own local game client at run time; nothing from the client is in the repository.
-* No character or creature models: a capsule, a facing wedge, a name and a health bar say what a unit is and where it
-  is going.
+* No character or creature models on the page: a capsule, a facing wedge, a name and a health bar say what a unit is
+  and where it is going. The dressed-character route above is ready for a viewer that draws the models.
 * Terrain is loaded around the focus, 49 tiles at a time (about 3.4 km a side), and dropped as the agent moves; the
   open world is far too big to load whole.
 * The live view shows the units the serve's `units` answer holds (within 100 yards of the character, asked with

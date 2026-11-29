@@ -170,6 +170,9 @@ func HandlerFull(p *Poller, testsDir string, allowHosts, embedFrom []string, ed 
 	mux.HandleFunc("/api/view3d/replay/", func(w http.ResponseWriter, r *http.Request) {
 		serveView3DReplay(w, r, p)
 	})
+	mux.HandleFunc("/api/view3d/char", func(w http.ResponseWriter, r *http.Request) {
+		serveView3DChar(w, r, p)
+	})
 	if ed != nil {
 		ed.routes(mux)
 	}

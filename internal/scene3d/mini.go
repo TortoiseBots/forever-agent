@@ -34,6 +34,8 @@ const (
 	miniOffMaterials  = 112
 	miniOffBoneCombos = 120
 	miniOffTexLookup  = 128
+	miniOffAttach     = 240 // the M2Attachment array, after the collision arrays
+	miniAttachSize    = 40  // id, bone, position and the attached-animation track
 )
 
 // MiniDisplay is one row of CreatureDisplayInfo resolved to the model file and its replaceable textures.
@@ -296,6 +298,10 @@ type miniAsset struct {
 	joints  [][4]uint16
 	weights [][4]float32
 	clips   []miniClip
+	// attachmentBone maps an M2 attachment id (a helm, a shoulder, a hand) to the bone it follows, and
+	// attachmentPos is where that point sits in the model's bind pose (scene frame).
+	attachmentBone map[uint16]int
+	attachmentPos  map[uint16][3]float32
 }
 
 type miniBone struct {
@@ -534,6 +540,23 @@ func miniParse(src miniSource, data []byte, texturesByType map[int]uint32, keep 
 			bone.parent = -1
 		}
 		a.bones[i] = bone
+	}
+	a.attachmentBone = map[uint16]int{}
+	a.attachmentPos = map[uint16][3]float32{}
+	if len(body) >= miniOffAttach+8 {
+		nAttach, offAttach := le.Uint32(body[miniOffAttach:]), le.Uint32(body[miniOffAttach+4:])
+		if m2Fits(offAttach, nAttach, miniAttachSize, len(body)) {
+			for i := range nAttach {
+				b := body[offAttach+i*miniAttachSize:]
+				id, bone := le.Uint16(b[0:]), uint32(le.Uint16(b[4:]))
+				if bone < nBones {
+					if _, dup := a.attachmentBone[id]; !dup {
+						a.attachmentBone[id] = int(bone)
+						a.attachmentPos[id] = [3]float32{m2Float(b[8:]), m2Float(b[16:]), -m2Float(b[12:])}
+					}
+				}
+			}
+		}
 	}
 	sequences := make([]miniSequence, nSeq)
 	for i := range sequences {
@@ -835,6 +858,11 @@ func miniCompactBones(a *miniAsset) {
 			}
 		}
 	}
+	for _, b := range a.attachmentBone {
+		if b >= 0 && b < len(used) {
+			used[b] = true
+		}
+	}
 	for i := range used {
 		if !used[i] {
 			continue
@@ -891,6 +919,13 @@ func miniCompactBones(a *miniAsset) {
 		}
 	}
 	a.bones = bones
+	for id, b := range a.attachmentBone {
+		if b >= 0 && b < len(remap) && remap[b] >= 0 {
+			a.attachmentBone[id] = remap[b]
+		} else {
+			delete(a.attachmentBone, id)
+		}
+	}
 }
 
 // buildClips samples the named animations. A sequence's data is inline (flags 0x20) or in the .anim file named by

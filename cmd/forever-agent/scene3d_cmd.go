@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -16,14 +17,15 @@ import (
 	"github.com/pjerra/forever-agent/internal/worlddb"
 )
 
-const scene3dUsage = "usage: forever-agent scene3d-export --install DIR --db2 DIR (--map ID (--tiles r:c,... | --around x,y [--radius N]) | --instances all|dungeons|raids|ID,...) [--with terrain,wmo,m2]\n" +
+const scene3dUsage = "usage: forever-agent scene3d-export --install DIR --db2 DIR (--map ID (--tiles r:c,... | --around x,y [--radius N]) | --instances all|dungeons|raids|ID,... | --character FILE) [--with terrain,wmo,m2]\n" +
 	"  [--minis ID,...|all-on-map] [--race-minis] [--all-tiles] [--world-dsn DSN] [--cdn-cache DIR] [--no-cdn] [--product P] [--out DIR]\n" +
 	"  writes the 3D view's scene files into <out>/<map>/ (default ~/forever-agent/scene3d):\n" +
 	"  terrain/<row>_<col>.glb per ADT tile (heights, holes, normals, the tile's minimap texture), placements/*.json,\n" +
 	"  wmo/<fdid>.glb, m2/<fdid>.glb, minis/<displayId>.glb and index.json. An existing file is kept.\n" +
 	"  --install is the CASC install holding .build.info; --db2 is the server's dbc/<locale> folder with Map.db2, which\n" +
 	"  names each map's WDT. --instances runs every party (dungeon) or raid map of Map.db2 and exports all its ADT\n" +
-	"  tiles plus the WDT-level WMO; --minis all-on-map resolves the creatures that spawn there through --world-dsn."
+	"  tiles plus the WDT-level WMO; --minis all-on-map resolves the creatures that spawn there through --world-dsn.\n" +
+	"  --character builds one dressed character from a JSON spec into <out>/characters/<hash>.glb and prints the path."
 
 // scene3dCmd exports the 3D view's scene files from the client the owner owns.
 func scene3dCmd(args []string, stdout, stderr io.Writer) int {
@@ -34,6 +36,7 @@ func scene3dCmd(args []string, stdout, stderr io.Writer) int {
 	db2Dir := fs.String("db2", "", "the server's dbc/<locale> folder holding Map.db2, which names the map's WDT")
 	mapID := fs.Uint("map", 0, "the map id to export")
 	instances := fs.String("instances", "", "export every instance map: all, dungeons, raids, or comma separated map ids")
+	character := fs.String("character", "", "build one dressed character from a JSON spec file into <out>/characters/")
 	tiles := fs.String("tiles", "", "tiles to export, comma separated as row:col (the server's MMMM_<row>_<col>.mmtile numbers)")
 	around := fs.String("around", "", "export the tiles around a world position x,y instead of --tiles")
 	radius := fs.Int("radius", 1, "with --around: how many tiles on each side of the position's tile")
@@ -58,7 +61,18 @@ func scene3dCmd(args []string, stdout, stderr io.Writer) int {
 		}
 	})
 	// Map 0 is a real map, so only a missing --map is unset.
-	if fs.NArg() != 0 || *install == "" || *db2Dir == "" || mapGiven == instancesGiven || *mapID > math.MaxUint32 {
+	if fs.NArg() != 0 || *install == "" || *db2Dir == "" || *mapID > math.MaxUint32 {
+		fmt.Fprintln(stderr, scene3dUsage)
+		return exitUsage
+	}
+	if *character != "" {
+		if mapGiven || instancesGiven || *tiles != "" || *around != "" || *minis != "" {
+			fmt.Fprintln(stderr, "scene3d-export: --character cannot be combined with --map, --instances, --tiles, --around or --minis")
+			return exitUsage
+		}
+		return scene3dCharacter(*install, *product, *db2Dir, *character, *out, *cache, *noCDN, stdout, stderr)
+	}
+	if mapGiven == instancesGiven {
 		fmt.Fprintln(stderr, scene3dUsage)
 		return exitUsage
 	}
@@ -327,4 +341,39 @@ func parseXY(s string) (x, y float64, err error) {
 		return 0, 0, fmt.Errorf("%q: %v", s, err)
 	}
 	return x, y, nil
+}
+
+// scene3dCharacter builds one dressed character from a JSON spec and prints the GLB path.
+func scene3dCharacter(install, product, db2Dir, specPath, outDir, cacheDir string, noCDN bool, stdout, stderr io.Writer) int {
+	data, err := os.ReadFile(expandHome(specPath))
+	if err != nil {
+		fmt.Fprintln(stderr, "scene3d-export: --character:", err)
+		return 1
+	}
+	var spec scene3d.CharacterSpec
+	if err := json.Unmarshal(data, &spec); err != nil {
+		fmt.Fprintf(stderr, "scene3d-export: --character %s: %v\n", specPath, err)
+		return 1
+	}
+	cat, err := scene3d.OpenCharacterCatalog(expandHome(db2Dir))
+	if err != nil {
+		fmt.Fprintln(stderr, "scene3d-export: character catalog:", err)
+		return 1
+	}
+	cdn := casc.DefaultCDNOptions()
+	cdn.CacheDir = expandHome(cacheDir)
+	cdn.Disabled = noCDN
+	st, err := casc.OpenWithOptions(expandHome(install), product, cdn)
+	if err != nil {
+		fmt.Fprintln(stderr, "scene3d-export:", err)
+		return 1
+	}
+	defer st.Close()
+	path, err := scene3d.ExportCharacter(st, cat, spec, expandHome(outDir))
+	if err != nil {
+		fmt.Fprintln(stderr, "scene3d-export:", err)
+		return 1
+	}
+	fmt.Fprintln(stdout, path)
+	return 0
 }

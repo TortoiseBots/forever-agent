@@ -12,8 +12,13 @@ import (
 // (a 1024 px tile of another map) small enough to embed without dominating the file.
 const maxTexture = 512
 
-// texturePNG decodes a BLP minimap tile and returns it as a PNG of at most maxTexture pixels a side.
+// texturePNG decodes a BLP minimap tile and returns it as a PNG of at most maxTexture pixels a side. A payload
+// that already is a PNG (a character texture composed in memory) is returned as it is; the exporter that built
+// it keeps it within the same cap.
 func texturePNG(data []byte) ([]byte, error) {
+	if bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")) {
+		return data, nil
+	}
 	img, err := blp.Decode(data)
 	if err != nil {
 		return nil, err
