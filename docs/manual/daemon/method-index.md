@@ -4,7 +4,7 @@ title: Method index
 description: Every method a forever serve daemon registers, with its parameters, what it does and the page that explains it.
 tags: [daemon, methods, reference, rpc]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-26T13:50:00Z }
+generated: { by: forever-agent docs, at: 2026-11-29T12:00:00Z }
 sources:
   - id: method-table
     resource: internal/forever/world/serve_session_methods.go
@@ -137,7 +137,7 @@ Call shape, error codes and the `rpc` command are on [RPC basics](rpc-basics.md)
 | Method | Params | What it does | Page |
 |---|---|---|---|
 | `vendor_list` | `guid`, `wait_ms` | A vendor's list | [Vendors](../player-actions/vendors-and-gossip.md) |
-| `buy` | `guid`, `item_entry`, `muid`, `count`, `wait_ms` | Buy from a vendor | [Vendors](../player-actions/vendors-and-gossip.md) |
+| `buy` | `guid`, `item_entry`, `muid`, `count`, `bag`, `slot`, `wait_ms` | Buy from a vendor, into the backpack or a bag slot | [Vendors](../player-actions/vendors-and-gossip.md) |
 | `sell` | `guid`, `item_entry`, `bag`, `slot`, `count`, `force`, `wait_ms` | Sell to a vendor | [Vendors](../player-actions/vendors-and-gossip.md) |
 | `gossip_hello` | `guid`, `wait_ms` | Open an NPC's gossip menu | [Vendors](../player-actions/vendors-and-gossip.md) |
 | `gossip_select` | `guid`, `option`, `code`, `wait_ms` | Pick a gossip option | [Vendors](../player-actions/vendors-and-gossip.md) |

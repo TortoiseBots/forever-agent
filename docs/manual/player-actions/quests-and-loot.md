@@ -4,7 +4,7 @@ title: Quests and loot
 description: Take, share, hand in and abandon quests, answer shared quests, read the quest log, loot corpses, chests and game objects including group rolls, and run the quest-share, loot and object checks live.
 tags: [player-actions, quests, loot, gameobjects, rolls]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-28T21:00:00Z }
+generated: { by: forever-agent docs, at: 2026-11-29T12:00:00Z }
 sources:
   - id: quest-methods
     resource: internal/forever/world/serve_quest_methods.go
@@ -212,9 +212,17 @@ A door or lever answers `ok: true` with no window and a state change event.
 | `outcome` | Meaning |
 |---|---|
 | `loot_open` | A loot window opened; it is held, and `window` says what is in it. |
+| `loot_error` | The window was refused; `event` carries the reason. |
 | `state_changed` | The object changed state (a door opened, a lever moved). |
-| `gossip` / `quest_list` | The object opened a menu or a quest list. |
+| `gossip` | The object answered with a menu. |
+| `quest_list`, `quest_details`, `quest_request_items`, `quest_offer_reward` | A quest giver's list, or one of its panels. |
+| `vendor_list` / `trainer_list` | The object opened a vendor's or a trainer's list. |
+| `spell_start` / `spell_go` | The object cast a spell, or the character cast one at the object. |
 | `none` | Nothing came back within `wait_ms` (default 4000 ms). |
+
+Every outcome except `none` names the object as the event's source (a spell may instead be the character's own cast
+with the object as its target), so an unrelated spell or menu from another unit in the window is not taken for the
+object's answer.
 
 When the outcome is `none`, `hint` says why it may have failed: the object is too far (this call never walks) or it
 is locked. A summoning ritual (object type 18) answers `none` on purpose when it waits for its other users; the
@@ -224,7 +232,14 @@ result marks it with `ritual: true`.
 
 `gameobjects` lists the game objects near the character: `within` (yards; `radius` is accepted as an older name),
 `entry`, `name` substring, `type`, `limit` (default 100, never negative). Rows are sorted by distance and carry
-`guid`, `entry`, `name`, `type`, `type_name`, position, `distance`, `distance_2d`, `state` and `flags`.
+`guid`, `entry`, `name`, `type`, `type_name`, position, `distance`, `distance_2d`, `state`, `flags`, `locked`,
+`usable`, `display_id` and `created_by`.
+
+`flags` is the object's `GAMEOBJECT_FLAGS` word and `locked` its `GO_FLAG_LOCKED` bit (the object needs a key, a spell
+or an event). `usable` is a hint that a use can do something: false for a generic object (the core's use has no case
+for one) and for an object in use, in a multi-use lock or condition-gated; reach and the object's own conditions stay
+the server's to check. `created_by` is the unit that summoned the object (a ritual, a trap) and is left out when
+nothing did. ForeverCore's object update block has no dynamic-flags field, so a row carries no `dyn_flags`.
 
 ## roll
 
