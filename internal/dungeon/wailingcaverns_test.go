@@ -376,9 +376,9 @@ func TestWailingCavernsPlanMatchesTheExport(t *testing.T) {
 	}
 	// The four Fanglords open the Disciple's second menu (instance_wailing_caverns.cpp): Cobrahn, Pythas and Serpentis are
 	// bosses of the plan and Anacondra is a pack member at every one of her four pool spots (a pooled boss gets no boss
-	// row: the run's boss search reads only the boss's own step). Skum and Verdan follow the script. Vangros (west wing)
-	// and Zandara (east spur) exist only on the server the plan was written from and are dropped here (added 2026-10-26,
-	// dropped for the second server).
+	// row: a row stands at one point of four, so it would stand on an empty point on three resets of four). Skum and
+	// Verdan follow the script. Vangros (west wing) and Zandara (east spur) exist only on the server the plan was written
+	// from and are dropped here (added 2026-10-26, dropped for the second server).
 	want := []uint32{3653, 3669, 3670, 3674, 3673, 5775}
 	if len(bosses) != len(want) {
 		t.Fatalf("bosses %v, want %v", bosses, want)
@@ -416,8 +416,8 @@ func TestWailingCavernsPlanMatchesTheExport(t *testing.T) {
 		t.Errorf("wait_s %d does not cover the %.0f s Kresh is out of the boss row's 30 yd radius", p.Legs[kl].Boss.WaitS, gap)
 	}
 	// Lady Anacondra has four spawn spots, and every one of them is a pack member: a pooled boss gets no boss row, because
-	// the run's boss and instance search read only the rows of the boss's own step, so a row at one spot stands on an
-	// unspawned point on the resets the pool puts her elsewhere and the run pauses there (round 2 of #307).
+	// a row stands at one point, so on the resets the pool puts her elsewhere it would stand on an empty point and spend
+	// its wait there (round 2 of #307).
 	anaLeg := -1
 	for i, l := range p.Legs {
 		if l.Name == "cobrahn_a" {

@@ -857,6 +857,89 @@ func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
 	t.Logf("%d unit rows: %d matched, %d near, %d optional, %d missing; %d of %d steps ok", len(matches), matched, near, optional, missing, okSteps, steps)
 }
 
+// TestForeverWailingCavernsPooledBossKeepsNoBossRow: Lady Anacondra is one of four spawn rows in a pool with one up
+// per reset. A boss row stands at one point, so on the three resets the pool puts her at another spot the row takes the
+// party to an empty point and spends its wait there while the pack that stands with her is pulled on the road. She is a
+// pack member at all four spots instead (#307 round 2): whichever spot's pack is up pulls and kills her, and no row of
+// hers can pause the run when she died in another pack earlier or stands alive elsewhere. This pins that from the
+// Forever rows the run leader reads, per reset: her four unit rows are pack rows at four distinct spots, each of their
+// pull steps carries another member of its own (so the step still pulls when she is absent), no step names her as a
+// boss, and no step carries the out-of-reach flag a player-led plan path refuses.
+func TestForeverWailingCavernsPooledBossKeepsNoBossRow(t *testing.T) {
+	p, err := dungeon.Load("../../dungeons/wailing_caverns.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, l := range p.Legs {
+		if l.Boss == nil {
+			continue
+		}
+		if l.Boss.Entry == 3671 {
+			t.Fatalf("legs[%d] (%s): Lady Anacondra has a boss row: one point of a four-spot pool", i, l.Name)
+		}
+		if l.Boss.SkipUnreachable != "" {
+			t.Errorf("legs[%d] (%s): boss %d carries skip_unreachable, which a player-led run refuses", i, l.Name, l.Boss.Entry)
+		}
+	}
+	rep, err := BuildForever(p, Options{Source: "test"})
+	if err != nil {
+		t.Fatalf("refused %v: %v", rep.Refused, err)
+	}
+	type stepKey struct{ leg, seq int }
+	stepAt := map[stepKey]StepRow{}
+	for _, s := range rep.Rows.Steps {
+		stepAt[stepKey{s.Leg, s.Seq}] = s
+		if s.Kind == KindBoss && s.Entry == 3671 {
+			t.Errorf("step %d/%d is a boss row for Lady Anacondra: one point of a four-spot pool cannot stand for the pool", s.Leg, s.Seq)
+		}
+		if s.Flags&FlagSkipUnreachable != 0 {
+			t.Errorf("step %d/%d (%s entry %d) carries the out-of-reach flag: a player-led run refuses the plan", s.Leg, s.Seq, s.Kind, s.Entry)
+		}
+	}
+	var anas []UnitRow
+	othersOf := map[stepKey]int{}
+	for _, u := range rep.Units {
+		if u.Entry == 3671 {
+			anas = append(anas, u)
+			continue
+		}
+		othersOf[stepKey{u.Leg, u.Seq}]++
+	}
+	if len(anas) != 4 {
+		t.Fatalf("%d Lady Anacondra unit rows, want four (one per spawn spot)", len(anas))
+	}
+	spots := map[[2]float32]bool{}
+	anaSteps := map[stepKey]bool{}
+	for _, u := range anas {
+		if u.Role != UnitPack {
+			t.Errorf("leg %d seq %d idx %d: role %s, want %s", u.Leg, u.Seq, u.Idx, u.Role, UnitPack)
+		}
+		at := [2]float32{u.X, u.Y}
+		if spots[at] {
+			t.Errorf("leg %d seq %d: a second Lady Anacondra row at %.1f %.1f: one row per pool spot", u.Leg, u.Seq, u.X, u.Y)
+		}
+		spots[at] = true
+		anaSteps[stepKey{u.Leg, u.Seq}] = true
+	}
+	if len(anaSteps) != 4 {
+		t.Fatalf("%d steps carry Lady Anacondra, want four (one per spawn spot)", len(anaSteps))
+	}
+	for k := range anaSteps {
+		s := stepAt[k]
+		if s.Kind != KindPull {
+			t.Errorf("step %d/%d: kind %s, want %s", k.leg, k.seq, s.Kind, KindPull)
+		}
+		if !slices.Contains(s.Entries, uint32(3671)) {
+			t.Errorf("step %d/%d: the pull's entries %v do not list her", k.leg, k.seq, s.Entries)
+		}
+		// Every reset: one of the four spots is up, so at this step her row is present only when this is the up
+		// spot; at the other three it is absent (dead already, or alive elsewhere). The step must still pull.
+		if othersOf[k] == 0 {
+			t.Errorf("step %d/%d: a pull whose only member is Lady Anacondra: a reset that puts her elsewhere has nothing to pull", k.leg, k.seq)
+		}
+	}
+}
+
 // TestForeverWailingCavernsSingleViperStandClearOfTheNextPack: the cobrahn_b single-Viper pack's approach point stood
 // inside the aggro of the next pack's Druid of the Fang and Viper (12.9 and 2.9 yd away), so the party body-pulled that
 // pack before the single Viper (#307 round 2). The run's own aggro estimate (worldspawn.AggroRadius, shared with the two

@@ -203,10 +203,9 @@ patrolling boss, 1-600), `skip_unreachable` (why the boss may stand out of reach
 `steps` place of the `use_object` that summons the boss, for raid walks).
 
 A boss with several spawn spots (a spawn pool, one up per reset) is a member of the pack at every spot and gets no boss
-row of its own: the run's boss search and its instance search read only the rows of the boss's own step, so a boss row at
-one spot stands on an unspawned point on the resets the pool puts the boss elsewhere, and the run pauses there instead of
-finding the kill or the living boss. The pack at whichever spot is up pulls and kills it; the run's boss list does not
-record its kill.
+row of its own: a boss row stands at one point, so on the resets the pool puts the boss at another spot the party walks
+to an empty point and spends the row's `wait_s` there before the row's own search settles it. The pack at whichever spot
+is up pulls and kills it; the run's boss list does not record its kill.
 
 A leg's `rest` overrides the rest gates: `health` (default 90 percent), `healer_mana` (50), `mana` (35), `max_s`
 (60 s), and the walking-rest floors `walk_yd` (60 yd), `walk_health` (70), `walk_healer_mana` (40), `walk_mana` (25).
