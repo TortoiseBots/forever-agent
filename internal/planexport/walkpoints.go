@@ -268,6 +268,9 @@ func CheckWalkPointsFrom(p *dungeon.Plan, nav WalkRouter, fromLeg int) (WalkChec
 // start use it, so a party placed mid-plan is measured from the point the commander actually brings it to.
 func WalkGatherPath(nav WalkRouter, mapID uint32) func(from, to dungeon.Point) []dungeon.Point {
 	return func(from, to dungeon.Point) []dungeon.Point {
+		if nav == nil {
+			return nil // no router: GatherSpot falls back to the straight line
+		}
 		route, err := nav.PathTo(mapID, walkVec(from), walkVec(to))
 		if err != nil || route.Kind != navmesh.RouteComplete || len(route.Points) < 2 {
 			return nil

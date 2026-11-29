@@ -276,7 +276,11 @@ func planLints(p *dungeon.Plan, planner *navmesh.Planner, dir, spawnDir string, 
 func lintsStart(p *dungeon.Plan, res planexport.Result, planner *navmesh.Planner, fromLeg int, fromGroup *int) *planlint.Start {
 	switch {
 	case fromGroup != nil:
-		spot, _ := p.GatherSpot(fromLeg, *fromGroup, planexport.WalkGatherPath(planner, p.Map))
+		var gatherPath func(from, to dungeon.Point) []dungeon.Point
+		if planner != nil {
+			gatherPath = planexport.WalkGatherPath(planner, p.Map)
+		}
+		spot, _ := p.GatherSpot(fromLeg, *fromGroup, gatherPath)
 		for i, o := range res.Origins {
 			if o.Leg == fromLeg && o.Group == *fromGroup && (o.Part == "approach" || o.Part == "pull" || o.Part == "hold") {
 				return &planlint.Start{Row: i, Point: spot}

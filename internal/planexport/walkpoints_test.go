@@ -466,3 +466,13 @@ func TestCheckWalkPointsGathersOnTheRunsPath(t *testing.T) {
 		t.Fatalf("%d hops planned, want the gather spot to the stand on a complete route", check.Planned)
 	}
 }
+
+// TestWalkGatherPathNilRouter: a nil router (a check that has no tiles to plan the gather spot on) answers no path, so
+// GatherSpot falls back to the straight line, instead of dereferencing it.
+func TestWalkGatherPathNilRouter(t *testing.T) {
+	var nav WalkRouter
+	got := WalkGatherPath(nav, 43)(dungeon.Point{X: 1}, dungeon.Point{X: 2})
+	if got != nil {
+		t.Fatalf("points %v, want none", got)
+	}
+}

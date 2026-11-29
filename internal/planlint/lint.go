@@ -571,9 +571,12 @@ func (c *checker) ledge(p dungeon.Point) (float32, bool, error) {
 	return 0, false, nil
 }
 
-// targetSpawns is the spawns the next pull or boss row at or after i takes: its entries within its reach (at least 3 yd)
-// plus 3, and each one's linked group. A stand leaves those out and only those; a spawn of the same entry the row does
-// not reach is another pack, so its aggro still counts.
+// targetSpawns is the spawns the next pull or boss row at or after i takes: its entries within its reach (at least 3 yd,
+// a boss row's 0 the module's DefaultBossRad) plus 3, and each one's linked group. A boss row names the boss itself in
+// Entry and its first adds in Entries. A stand leaves those out and only those; a spawn of the same entry the row does
+// not reach is another pack, so its aggro still counts. A pull row that lists a boss entry is that boss's pull (the
+// stand of a boss pulled with its adds): the boss is taken from its script aggro, wherever it stands, so every spawn of
+// an upcoming boss row's entry the row lists is a target too, the same rule bossAggro's bossPullStand exempts.
 func (c *checker) targetSpawns(i int) map[uint64]bool {
 	out := map[uint64]bool{}
 	if c.opt.World == nil {
@@ -591,8 +594,20 @@ func (c *checker) targetSpawns(i int) map[uint64]bool {
 		return out
 	}
 	reach := float64(row.Radius)
+	if row.Kind == planexport.KindBoss && reach <= 0 {
+		reach = planexport.DefaultBossRad
+	}
 	if reach < 3 {
 		reach = 3
+	}
+	listed := func(e uint32) bool {
+		return hasEntry(row.Entries, e) || row.Kind == planexport.KindBoss && row.Entry == e
+	}
+	boss := map[uint32]bool{}
+	for _, b := range c.bosses {
+		if b.index > i {
+			boss[b.entry] = true
+		}
 	}
 	members := map[uint64][]uint64{}
 	for _, s := range c.opt.World.Spawns {
@@ -602,7 +617,7 @@ func (c *checker) targetSpawns(i int) map[uint64]bool {
 		}
 	}
 	for _, sp := range c.opt.World.Spawns {
-		if !hasEntry(row.Entries, sp.Entry) || dist3(pointOf(row), sp.Pos) > reach+3 {
+		if !listed(sp.Entry) || dist3(pointOf(row), sp.Pos) > reach+3 && !boss[sp.Entry] {
 			continue
 		}
 		out[sp.GUID] = true

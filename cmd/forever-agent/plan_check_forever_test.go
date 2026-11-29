@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -198,6 +200,98 @@ func TestPlanCheckForeverWalkPointOffTheMesh(t *testing.T) {
 		!strings.Contains(text, "pull group 1 stand 51.0 50.0 0.0") ||
 		!strings.Contains(text, "no walkable polygon") {
 		t.Fatalf("output does not name the off-mesh stand:\n%s", text)
+	}
+}
+
+// TestPlanCheckForeverFromPullGroupStartsTheLints: --from-pull-group starts the run at the group's gather spot, so the
+// lints of the leg's own walk and of the groups before it are dropped and the group's own rows are still judged. The leg's
+// `to` stands in the canyon between the two floors, so the start has to be the gather spot (the straight line's standoff,
+// the router has no route from the leg's start), not the leg start.
+func TestPlanCheckForeverFromPullGroupStartsTheLints(t *testing.T) {
+	dir := t.TempDir()
+	plan := `{"version": 1, "name": "fromgroup", "map": 43,
+  "entrance": {"x": 65, "y": 50, "z": 0},
+  "legs": [{"name": "one", "to": {"x": 65, "y": 50, "z": 0},
+    "pull_groups": [
+      {"entries": [9], "positions": [{"x": 30, "y": 50, "z": 0}], "radius": 5, "approach": [{"x": 50, "y": 55, "z": 0}]},
+      {"entries": [2], "positions": [{"x": 140, "y": 50, "z": 0}], "radius": 5, "approach": [{"x": 85, "y": 55, "z": 0}]}]}]}`
+	if err := os.WriteFile(filepath.Join(dir, "fromgroup.json"), []byte(plan), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	spawns := filepath.Join(dir, "spawns.tsv")
+	if err := os.WriteFile(spawns, []byte("guid\tentry\tx\ty\tz\tmovetype\n1\t1\t45\t40\t0\t0\n2\t3\t90\t55\t0\t0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mmaps := navfixture.WriteForeverDir(t, 43, []navfixture.Poly{
+		navfixture.Square(0, 0, 60, 100, 0),
+		navfixture.Square(70, 0, 200, 100, 0),
+	}, nil)
+	aggro := func(t *testing.T, out *bytes.Buffer) []planlint.Finding {
+		t.Helper()
+		var reps []planCheckReport
+		if err := json.Unmarshal(out.Bytes(), &reps); err != nil {
+			t.Fatalf("the report is not JSON: %v\n%s", err, out.String())
+		}
+		if len(reps) != 1 {
+			t.Fatalf("%d reports, want one", len(reps))
+		}
+		var fs []planlint.Finding
+		for _, f := range reps[0].Lints {
+			if f.Lint == planlint.LintAggro {
+				fs = append(fs, f)
+			}
+		}
+		return fs
+	}
+	var out, errOut bytes.Buffer
+	code := planCheckCmd([]string{"--dir", dir, "--mmaps", mmaps, "--forever", "--spawns", spawns, "--json", "fromgroup"}, &out, &errOut)
+	if code != exitPlanCheck {
+		t.Fatalf("without --from-pull-group: exit %d, want %d\n%s%s", code, exitPlanCheck, out.String(), errOut.String())
+	}
+	if fs := aggro(t, &out); len(fs) != 2 {
+		t.Fatalf("without --from-pull-group: %d aggro findings %v, want both groups' stands", len(fs), fs)
+	}
+	out.Reset()
+	errOut.Reset()
+	code = planCheckCmd([]string{"--dir", dir, "--mmaps", mmaps, "--forever", "--spawns", spawns,
+		"--from-leg", "0", "--from-pull-group", "1", "--json", "fromgroup"}, &out, &errOut)
+	if code != exitPlanCheck {
+		t.Fatalf("with --from-pull-group 1: exit %d, want %d\n%s%s", code, exitPlanCheck, out.String(), errOut.String())
+	}
+	fs := aggro(t, &out)
+	if len(fs) != 1 || fs[0].Step != 4 || fs[0].Point != (dungeon.Point{X: 85, Y: 55, Z: 0}) {
+		t.Fatalf("with --from-pull-group 1: aggro findings %v, want the group 2 stand at step 4 only", fs)
+	}
+}
+
+// TestLintsStartNilPlanner: the start of a --from-pull-group check with no planner (no tiles to plan the gather spot on)
+// still answers the group's start on the straight line, instead of dereferencing the nil router.
+func TestLintsStartNilPlanner(t *testing.T) {
+	dir := t.TempDir()
+	plan := `{"version": 1, "name": "nilplanner", "map": 43,
+  "entrance": {"x": 0, "y": 0, "z": 0},
+  "legs": [{"name": "one", "to": {"x": 0, "y": 0, "z": 0},
+    "pull_groups": [{"entries": [1], "positions": [{"x": 0, "y": 100, "z": 0}], "radius": 5, "approach": [{"x": 0, "y": 90, "z": 0}]}]}]}`
+	path := filepath.Join(dir, "nilplanner.json")
+	if err := os.WriteFile(path, []byte(plan), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p, err := dungeon.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := planexport.Build(p, planexport.Options{Source: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := 0
+	start := lintsStart(p, res, nil, 0, &group)
+	if start == nil || start.Row != 1 {
+		t.Fatalf("start %+v, want row 1 (the group's approach)", start)
+	}
+	// No router: the gather spot is the straight line's 55 yd standoff from the pack, (0, 45).
+	if start.Point.X != 0 || math.Abs(float64(start.Point.Y)-45) > 0.1 || start.Point.Z != 0 {
+		t.Fatalf("start point %v, want the straight line's standoff 0 45 0", start.Point)
 	}
 }
 
