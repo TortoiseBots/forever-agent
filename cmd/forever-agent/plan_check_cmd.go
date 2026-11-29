@@ -263,7 +263,7 @@ func planLints(p *dungeon.Plan, planner *navmesh.Planner, dir, spawnDir string, 
 	if err != nil {
 		return nil, fmt.Sprintf("lints skipped: the exporter refused the plan: %v", err), nil
 	}
-	start := lintsStart(p, res, fromLeg, fromGroup)
+	start := lintsStart(p, res, planner, fromLeg, fromGroup)
 	fs, note, err := lintResult(res, planner, dir, spawnDir, p, forever, start)
 	if err != nil {
 		return nil, note, err
@@ -273,10 +273,10 @@ func planLints(p *dungeon.Plan, planner *navmesh.Planner, dir, spawnDir string, 
 
 // lintsStart is where a run started with --from-leg/--from-pull-group begins: its first checked row and the point the
 // party is placed on (the leg's start or the group's gather spot; nil for the whole plan).
-func lintsStart(p *dungeon.Plan, res planexport.Result, fromLeg int, fromGroup *int) *planlint.Start {
+func lintsStart(p *dungeon.Plan, res planexport.Result, planner *navmesh.Planner, fromLeg int, fromGroup *int) *planlint.Start {
 	switch {
 	case fromGroup != nil:
-		spot, _ := p.GatherSpot(fromLeg, *fromGroup, nil)
+		spot, _ := p.GatherSpot(fromLeg, *fromGroup, planexport.WalkGatherPath(planner, p.Map))
 		for i, o := range res.Origins {
 			if o.Leg == fromLeg && o.Group == *fromGroup && (o.Part == "approach" || o.Part == "pull" || o.Part == "hold") {
 				return &planlint.Start{Row: i, Point: spot}

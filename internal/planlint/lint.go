@@ -327,7 +327,7 @@ func (c *checker) stand(i int, s planexport.StepRow, p dungeon.Point) ([]Finding
 		return out, nil
 	}
 	step := i + 1
-	targets := c.targetEntries(i)
+	targets := c.targetSpawns(i)
 	var worst *worldspawn.Spawn
 	worstMargin := math.Inf(1)
 	for k := range c.opt.World.Spawns {
@@ -335,7 +335,7 @@ func (c *checker) stand(i int, s planexport.StepRow, p dungeon.Point) ([]Finding
 		if !sp.Hostile() || c.patrolling(sp) {
 			continue
 		}
-		if _, target := targets[sp.Entry]; target {
+		if targets[sp.GUID] {
 			continue // the pack this stand is for
 		}
 		if st, owned := c.owner[sp.GUID]; owned && st <= step {
@@ -571,19 +571,50 @@ func (c *checker) ledge(p dungeon.Point) (float32, bool, error) {
 	return 0, false, nil
 }
 
-// targetEntries is the entries of the next pull or boss row at or after i.
-func (c *checker) targetEntries(i int) map[uint32]bool {
+// targetSpawns is the spawns the next pull or boss row at or after i takes: its entries within its reach (at least 3 yd)
+// plus 3, and each one's linked group. A stand leaves those out and only those; a spawn of the same entry the row does
+// not reach is another pack, so its aggro still counts.
+func (c *checker) targetSpawns(i int) map[uint64]bool {
+	out := map[uint64]bool{}
+	if c.opt.World == nil {
+		return out
+	}
+	row, found := planexport.StepRow{}, false
 	for k := i; k < len(c.steps); k++ {
 		s := c.steps[k]
 		if s.Kind == planexport.KindPull || s.Kind == planexport.KindBoss {
-			m := map[uint32]bool{}
-			for _, e := range s.Entries {
-				m[e] = true
-			}
-			return m
+			row, found = s, true
+			break
 		}
 	}
-	return map[uint32]bool{}
+	if !found {
+		return out
+	}
+	reach := float64(row.Radius)
+	if reach < 3 {
+		reach = 3
+	}
+	members := map[uint64][]uint64{}
+	for _, s := range c.opt.World.Spawns {
+		if s.GroupLeader != 0 {
+			members[s.GroupLeader] = append(members[s.GroupLeader], s.GUID)
+			members[s.GroupLeader] = append(members[s.GroupLeader], s.GroupLeader)
+		}
+	}
+	for _, sp := range c.opt.World.Spawns {
+		if !hasEntry(row.Entries, sp.Entry) || dist3(pointOf(row), sp.Pos) > reach+3 {
+			continue
+		}
+		out[sp.GUID] = true
+		leader := sp.GroupLeader
+		if leader == 0 {
+			leader = sp.GUID
+		}
+		for _, g := range members[leader] {
+			out[g] = true
+		}
+	}
+	return out
 }
 
 // pulledEntry says a pull or boss row at or before step lists one of the entries.

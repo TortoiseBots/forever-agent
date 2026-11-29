@@ -156,6 +156,21 @@ func TestLintFromARowDoesNotCountThePacksBeforeIt(t *testing.T) {
 	wantOnly(t, fs, LintAggro)
 }
 
+// TestLintStandLeavesOutOnlyItsOwnPack: a stand leaves out the pack its pull row takes, not every spawn of the row's
+// entries. A pack of the same entry that stands outside the row's reach is another pack, and its aggro at the stand is a
+// finding (a partial run placed at the stand body-pulls it).
+func TestLintStandLeavesOutOnlyItsOwnPack(t *testing.T) {
+	w := worldOf(
+		worldspawn.Spawn{GUID: 1, Entry: 11, Name: "target", LevelMax: 60, DetectionYd: 20, Faction: 14,
+			Pos: dungeon.Point{X: 50, Y: 0, Z: 0}},
+		worldspawn.Spawn{GUID: 2, Entry: 11, Name: "other", LevelMax: 60, DetectionYd: 20, Faction: 14,
+			Pos: dungeon.Point{X: 10, Y: 0, Z: 0}},
+	)
+	// The move at (0, 0) is the stand for the pull at (50, 0) listing entry 11; the other pack of that entry stands 10
+	// yd from the stand and 40 yd from the pull's point, so the pull's reach does not take it.
+	wantOnly(t, lintOne(t, rowsOf(move(0, 0, 0), pull(50, 0, 0, 11)), fakeNav{}, w), LintAggro)
+}
+
 // A point 2 yd from a patrol lane whose patroller no row pulls.
 func TestLintPatrol(t *testing.T) {
 	w := &worldspawn.World{Map: 1,
