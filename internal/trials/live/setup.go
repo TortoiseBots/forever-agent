@@ -91,6 +91,9 @@ type LiveSetup struct {
 	GrantPath   string
 	Account     string
 	SessionPath string
+	// PlayerGearPath is the bench's record of its own moves on the player's
+	// equipment (playergear.go); empty means playerGearPath(server, player).
+	PlayerGearPath string
 
 	// TBRunner overrides the `.tb` transport (tests inject the scripted
 	// fake); nil means the serve-backed runner over Client.
@@ -487,15 +490,26 @@ func (s *LiveSetup) playerGearRows(ctx context.Context, r *Repeat, trial map[str
 	return out
 }
 
-// ensurePlayerGear provisions the player's tier gear kit using the same flow
-// as wearKit (learn proficiencies, grant missing items via GM .additem
-// verified by inv read-back, equip through the daemon's equip method) and
-// passes only when inv and equipment confirm every kit piece is worn. A kit
-// that needs a move the server's equipment answer cannot confirm (the snapshot
-// reports equip_moves_confirmed=false, as on ForeverCore, whose equipment
-// update this client does not decode) is SKIPPED before anything is given.
+// ensurePlayerGear provisions the player's tier gear kit: the kit's
+// proficiencies are learned, then every piece the snapshot does not prove worn
+// is put on with the test kit's `.tb equip <item id>` (the module's own swap:
+// it reads the slot back inside the server and answers result=equipped with
+// the slot). The move is not confirmed through the client's equipment snapshot,
+// because this client does not decode the core's equipment update: after its
+// own move the snapshot can only guess, then mark the slot pending for the
+// session (see playergear.go). The bench's own record of the pieces it put on
+// stands in for a later trial, so a sweep does not put a second copy of every
+// piece into the bags. A bag copy of a piece is removed before the equip, so
+// the move never leaves a duplicate behind.
 func (s *LiveSetup) ensurePlayerGear(ctx context.Context, r *Repeat, trial map[string]any) map[string]any {
 	return s.ensurePlayerGearFor(ctx, r, trial, wantedChecks(trial)["player_no_shield"])
+}
+
+func (s *LiveSetup) playerGearPathOf(r *Repeat) string {
+	if strings.TrimSpace(s.PlayerGearPath) != "" {
+		return s.PlayerGearPath
+	}
+	return playerGearPath(s.Server, s.playerOr(r))
 }
 
 func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial map[string]any, noShield bool) map[string]any {
@@ -522,40 +536,17 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 	for _, item := range kit {
 		entries = append(entries, uint32(item.Entry))
 	}
+	path := s.playerGearPathOf(r)
+	st, serr := loadPlayerGear(path)
+	if serr != nil {
+		return rowOf("player_gear", false, entries, "UNVERIFIED: the bench's player-gear record cannot be read ("+serr.Error()+"); a move it already landed would be repeated")
+	}
 	cl := s.clientOr(r)
-	inv, eq, readWhy := s.awaitConfirmedRead(ctx, cl)
+	_, eq, readWhy := s.awaitConfirmedRead(ctx, cl)
 	if readWhy != "" {
 		return rowOf("player_gear", false, entries, readWhy)
 	}
 	placements := kitPlacements(kit)
-	missing := 0
-	for i := range placements {
-		_, state, why := placements[i].proof(eq)
-		switch state {
-		case placementUnknown:
-			// The snapshot cannot see this slot's true state (a move the
-			// server has not confirmed): moving the piece again would be a
-			// guess on top of a guess.
-			return rowOf("player_gear", false, entries, "UNVERIFIED: "+why)
-		case placementMissing:
-			missing++
-		}
-	}
-	if missing == 0 {
-		return rowOf("player_gear", true, entries,
-			fmt.Sprintf("tier kit (level %d): %d piece(s) confirmed in the snapshot by their slots and instance GUIDs", kitLevel, len(kit)))
-	}
-	// The kit needs moves. An equipment move is only the trial's to make when
-	// the snapshot can confirm its result: a core whose equipment update this
-	// client does not decode leaves every slot an own move touched pending for
-	// the session, so the pieces would be given and worn with no read that can
-	// ever prove them — a mutation ending UNVERIFIED. Nothing is given or moved
-	// then; the row is a SKIP naming the gap, and the trial decides on it.
-	if !eq.EquipMovesConfirmed {
-		return rowOf("player_gear", false, entries, fmt.Sprintf(
-			"SKIPPED needs=player_gear: the equipment snapshot cannot confirm an equipment move this client makes (the core's equipment update is not decoded; a slot a move touched stays pending), and the tier kit (level %d) needs %d piece(s) worn — nothing was given or equipped",
-			kitLevel, missing))
-	}
 	guard := s.guardOr(r)
 	self := playerGUIDOf(r, s)
 	if self == "" && guard != nil {
@@ -572,99 +563,177 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 			return rowOf("player_gear", false, entries, fmt.Sprintf(".learn proficiency %d: %s", sp, err.Error()))
 		}
 	}
+	playerName := s.playerOr(r)
+	tb := tbcmd.NewClient(s.runnerOr(r))
+	st.Server, st.Player, st.Level = s.Server, playerName, kitLevel
+	proved, recorded, equipped := 0, 0, 0
 	for i := range placements {
 		pl := &placements[i]
 		if _, state, _ := pl.proof(eq); state == placementWorn {
-			// The piece already stands in its slot, proved by the
-			// snapshot's own row: nothing to move.
+			proved++
 			continue
 		}
-		entry := int32(pl.item.Entry)
-		if err := s.ensurePlayerItemInBags(ctx, r, guard, cl, self, inv, pl.item); err != nil {
-			return rowOf("player_gear", false, entries, err.Error())
+		if st.worn(pl.item.Entry) {
+			recorded++
+			continue
+		}
+		if pl.slot < 0 {
+			return rowOf("player_gear", false, entries,
+				fmt.Sprintf("the kit piece %d names slot %q, which maps to no equipment slot", pl.item.Entry, pl.item.Slot))
+		}
+		entry := uint32(pl.item.Entry)
+		// A copy of the piece in the bags would stay there beside the one the
+		// equip creates, so any bag copy goes first. The character is the
+		// bench's own; the only copies of a kit piece are the ones it gave.
+		rctx, rcancel := context.WithTimeout(ctx, s.timeoutVal())
+		rres, _, rerr := tb.RemoveItemByID(rctx, playerName, entry, 0)
+		rcancel()
+		s.ledgerOr(r).Add(map[string]any{"kind": "player_item_clear", "player": playerName,
+			"item": pl.item.Name, "item_id": entry, "removed": rres.Removed, "error": errText(rerr)})
+		if rerr != nil && !tbcmd.IsRefusal(rerr) {
+			return rowOf("player_gear", false, entries, fmt.Sprintf("remove a bag copy of %d (%s): %s", entry, pl.item.Name, rerr.Error()))
 		}
 		ectx, ecancel := context.WithTimeout(ctx, s.timeoutVal())
-		res, err := cl.EquipSlot(ectx, entry, pl.slot)
+		res, eerr := tb.Equip(ectx, playerName, entry, false)
 		ecancel()
-		s.ledgerOr(r).Add(map[string]any{"kind": "equip", "player": s.playerOr(r),
-			"item": entry, "slot": res.Slot, "placed": res.Placed, "unconfirmed": res.Unconfirmed})
-		if err != nil {
-			return rowOf("player_gear", false, entries, fmt.Sprintf("equip %d (%s): %s", entry, pl.item.Name, err.Error()))
+		s.ledgerOr(r).Add(map[string]any{"kind": "equip", "player": playerName, "item": entry,
+			"slot": res.Slot, "result": res.Result, "why": res.Why, "error": errText(eerr)})
+		if eerr != nil {
+			return rowOf("player_gear", false, entries, fmt.Sprintf(".tb equip %d (%s): %s", entry, pl.item.Name, eerr.Error()))
 		}
-		// The move's own answer names the instance it picked: only that
-		// instance in that slot, in a server-confirmed row, confirms it.
-		if res.GUID == "" {
+		if res.Result != "equipped" || !res.HasSlot {
+			reason := res.Why
+			if reason == "" {
+				reason = res.Result
+			}
 			return rowOf("player_gear", false, entries,
-				fmt.Sprintf("UNVERIFIED: equip %d (%s) answered no item instance GUID, so the moved copy cannot be named", entry, pl.item.Name))
+				fmt.Sprintf(".tb equip %d (%s) refused: %s (%s)", entry, pl.item.Name, reason, pl.item.Slot))
 		}
-		pl.guid = normGUIDOf(res.GUID)
+		if res.Slot != pl.slot {
+			return rowOf("player_gear", false, entries,
+				fmt.Sprintf(".tb equip %d (%s) answered slot %d, not the kit slot %d", entry, pl.item.Name, res.Slot, pl.slot))
+		}
+		st.addWorn(pl.item.Entry)
+		if pl.slot == 15 && hasOffHandRow(eq) {
+			// The core's own swap puts the off-hand piece into the bags when a
+			// two-hand weapon takes the main hand: the slot is then empty, and
+			// the client can no longer see it (its own move reads pending).
+			st.OffHandEmpty = true
+		}
+		if werr := st.save(path); werr != nil {
+			return rowOf("player_gear", false, entries,
+				fmt.Sprintf("the equip of %d (%s) landed but the bench record cannot be written (%s): a later trial would repeat it", entry, pl.item.Name, werr.Error()))
+		}
+		equipped++
 	}
-	if _, confirmWhy := s.awaitConfirmedKit(ctx, cl, placements); confirmWhy != "" {
-		return rowOf("player_gear", false, entries, confirmWhy)
-	}
-	return rowOf("player_gear", true, entries,
-		fmt.Sprintf("tier kit (level %d): %d piece(s) equipped and confirmed by their slots and instance GUIDs", kitLevel, len(kit)))
+	return rowOf("player_gear", true, entries, fmt.Sprintf(
+		"tier kit (level %d): %d piece(s) proved worn by the login snapshot, %d already recorded from this bench's own move, %d equipped now by the module's own answer",
+		kitLevel, proved, recorded, equipped))
 }
 
-// ensurePlayerItemInBags gives item through GM .additem if it is not already
-// in the player's inventory and waits for inv to confirm it placed.
-func (s *LiveSetup) ensurePlayerItemInBags(ctx context.Context, r *Repeat, guard *Guard, cl *Client, self string, inv InvSnapshot, item gear.Kit) error {
-	entry := int32(item.Entry)
-	if hasPlacedConfirmedItem(inv, entry) {
-		return nil
+// playerNoShield makes sure the player's off-hand slot (16 / off_hand) is
+// empty, and proves it. A piece the login snapshot shows there is taken off by
+// its own instance GUID with the test kit's `.tb unequip <character> guid
+// <instance>` (the module checks at the moment of the move that the slot still
+// holds that very instance) and must then appear in the bags. Once the slot is
+// empty the client cannot prove it: this client does not decode the core's
+// equipment update, so its own move leaves the slot pending for the session.
+// The bench's own record of that move (OffHandEmpty in playergear.go) stands in
+// for the missing read, and a later login whose snapshot shows an empty,
+// un-pending slot wins over the record. Anything else fails closed.
+func (s *LiveSetup) playerNoShield(ctx context.Context, r *Repeat) map[string]any {
+	path := s.playerGearPathOf(r)
+	st, serr := loadPlayerGear(path)
+	if serr != nil {
+		return rowOf("player_no_shield", false, "unreadable",
+			"UNVERIFIED: the bench's player-gear record cannot be read ("+serr.Error()+")")
 	}
-	if countInvEntry(inv, entry) == 0 {
-		gctx, gcancel := context.WithTimeout(ctx, s.timeoutVal())
-		err := guard.Send(gctx, "additem", TargetSelf, self, fmt.Sprint(entry), "1")
-		gcancel()
-		s.ledgerOr(r).Add(map[string]any{"kind": "additem", "player": s.playerOr(r),
-			"item": item.Name, "item_id": entry, "count": 1})
-		if err != nil {
-			return fmt.Errorf(".additem %d (%s): %w", entry, item.Name, err)
+	_, eq, why := s.awaitConfirmedRead(ctx, s.clientOr(r))
+	if why != "" {
+		return rowOf("player_no_shield", false, "unreadable", why)
+	}
+	var worn *EquipmentItem
+	for i := range eq.Slots {
+		if eq.Slots[i].Slot == 16 || eq.Slots[i].SlotName == "off_hand" {
+			worn = &eq.Slots[i]
+			break
 		}
 	}
-	deadline := time.Now().Add(s.equipWaitVal())
-	for {
-		ictx, icancel := context.WithTimeout(ctx, s.timeoutVal())
-		cur, err := cl.Inv(ictx)
-		icancel()
-		if err == nil && cur.Known && !cur.Stale && hasPlacedConfirmedItem(cur, entry) {
-			return nil
+	if worn != nil {
+		desc := fmt.Sprintf("slot 16 (%s) holds item %d", worn.SlotName, worn.ItemEntry)
+		if worn.Name != "" {
+			desc += " (" + worn.Name + ")"
 		}
-		if !time.Now().Before(deadline) {
-			return fmt.Errorf("UNVERIFIED: .additem %d (%s) not confirmed placed in inventory read-back", entry, item.Name)
+		if worn.Unconfirmed {
+			return rowOf("player_no_shield", false, worn.ItemEntry,
+				desc+", an unconfirmed move the server has not confirmed: its instance cannot be named")
 		}
-		sleepCtx(ctx, s.equipPollVal())
-	}
-}
-
-func (s *LiveSetup) awaitConfirmedKit(ctx context.Context, cl *Client, placements []kitPlacement) (EquipmentSnapshot, string) {
-	deadline := time.Now().Add(s.equipWaitVal())
-	for {
-		tctx, cancel := context.WithTimeout(ctx, s.timeoutVal())
-		_, eq, why := readConfirmedEquipment(tctx, cl)
-		cancel()
-		if why == "" {
-			missing := missingPlacements(placements, eq)
-			if len(missing) == 0 {
-				return eq, ""
+		if strings.TrimSpace(worn.GUID) == "" {
+			return rowOf("player_no_shield", false, worn.ItemEntry,
+				desc+", and the row names no item instance, so it cannot be taken off by instance")
+		}
+		playerName := s.playerOr(r)
+		tb := tbcmd.NewClient(s.runnerOr(r))
+		uctx, ucancel := context.WithTimeout(ctx, s.timeoutVal())
+		ures, _, uerr := tb.UnequipItemInstance(uctx, playerName, worn.GUID)
+		ucancel()
+		s.ledgerOr(r).Add(map[string]any{"kind": "unequip", "player": playerName, "item_id": worn.ItemEntry,
+			"item_guid": worn.GUID, "result": ures.Result, "why": ures.Why, "error": errText(uerr)})
+		if uerr != nil {
+			return rowOf("player_no_shield", false, worn.ItemEntry,
+				fmt.Sprintf("%s; .tb unequip %s guid %s refused: %s", desc, playerName, worn.GUID, uerr.Error()))
+		}
+		if !ures.Moved() {
+			reason := ures.Why
+			if reason == "" {
+				reason = ures.Result
 			}
+			return rowOf("player_no_shield", false, worn.ItemEntry,
+				fmt.Sprintf("%s; .tb unequip %s guid %s did not move it to the bags (%s)", desc, playerName, worn.GUID, reason))
 		}
-		if !time.Now().Before(deadline) {
-			sleepCtx(ctx, s.equipPollVal())
-			tctx, cancel := context.WithTimeout(ctx, s.timeoutVal())
-			_, eq2, why2 := readConfirmedEquipment(tctx, cl)
-			cancel()
-			if why2 != "" {
-				return eq2, why2
-			}
-			if missing := missingPlacements(placements, eq2); len(missing) > 0 {
-				return eq2, "UNVERIFIED: " + missing[0]
-			}
-			return eq2, ""
+		// The module's answer is the server's word that the instance left its
+		// slot; the bag row then proves where it went. A read that cannot show
+		// it leaves the check unproven rather than guessed. The slot itself
+		// now reads pending (the client's own move), which is why the module's
+		// answer and this bag row are the proof, not the snapshot.
+		inv2, ierr := s.clientOr(r).Inv(ctx)
+		if ierr != nil {
+			return rowOf("player_no_shield", false, "-", "UNVERIFIED: the slot was emptied but the bags cannot be read: "+ierr.Error())
 		}
-		sleepCtx(ctx, s.equipPollVal())
+		if !inv2.Known || inv2.Stale {
+			return rowOf("player_no_shield", false, "-", "UNVERIFIED: the slot was emptied but the inventory read is not usable ("+inv2.StaleReason+")")
+		}
+		if !hasItemInstance(inv2, worn.GUID) {
+			return rowOf("player_no_shield", false, worn.ItemEntry,
+				fmt.Sprintf("%s; .tb unequip answered unequipped but no bag row names instance %s", desc, worn.GUID))
+		}
+		st.Server, st.Player = s.Server, playerName
+		st.OffHandEmpty = true
+		st.dropWorn(int64(worn.ItemEntry))
+		if serr := st.save(path); serr != nil {
+			return rowOf("player_no_shield", false, "unreadable",
+				"the slot was emptied but the bench record cannot be written ("+serr.Error()+")")
+		}
+		return rowOf("player_no_shield", true, "none",
+			fmt.Sprintf("%s was taken off by its own instance and is in the bags; the bench record holds the empty slot", desc))
 	}
+	if eq.pending(16) {
+		if st.OffHandEmpty {
+			return rowOf("player_no_shield", true, "none",
+				"the bench's own record says it took the off-hand piece off (the slot's empty view is its own move, which this client cannot confirm)")
+		}
+		return rowOf("player_no_shield", false, "unconfirmed",
+			"UNVERIFIED: slot 16 (off_hand) has an unconfirmed item move and no bench record says this bench emptied it")
+	}
+	st.Server, st.Player = s.Server, s.playerOr(r)
+	if !st.OffHandEmpty {
+		st.OffHandEmpty = true
+		if serr := st.save(path); serr != nil {
+			return rowOf("player_no_shield", false, "unreadable",
+				"the slot is empty but the bench record cannot be written ("+serr.Error()+")")
+		}
+	}
+	return rowOf("player_no_shield", true, "none", "equipment read confirms off-hand slot 16 is empty")
 }
 
 // awaitConfirmedRead waits/polls for a transient inventory read gap (a
@@ -727,36 +796,6 @@ func kitSlotIndex(slot string) int {
 	}
 }
 
-// playerNoShield checks the player's off-hand slot (slot 16 / off_hand)
-// through the server's equipment snapshot, failing closed whenever the state
-// cannot be confirmed (unknown, stale, an unconfirmed move on the slot, or an
-// RPC error). An empty slot whose view an unconfirmed move touched is not an
-// empty slot: the item a move took out of it may still be worn on the server,
-// and the snapshot would show the item's guess, not the server's word.
-func (s *LiveSetup) playerNoShield(ctx context.Context, r *Repeat) map[string]any {
-	_, eq, why := s.awaitConfirmedRead(ctx, s.clientOr(r))
-	if why != "" {
-		return rowOf("player_no_shield", false, "unreadable", why)
-	}
-	if eq.pending(16) {
-		return rowOf("player_no_shield", false, "unconfirmed",
-			"UNVERIFIED: slot 16 (off_hand) has an unconfirmed item move, so the snapshot cannot prove it empty")
-	}
-	for _, row := range eq.Slots {
-		if row.Slot == 16 || row.SlotName == "off_hand" {
-			desc := fmt.Sprintf("slot 16 (%s) holds item %d", row.SlotName, row.ItemEntry)
-			if row.Name != "" {
-				desc += " (" + row.Name + ")"
-			}
-			if row.Unconfirmed {
-				desc += ", an unconfirmed move the server has not confirmed"
-			}
-			return rowOf("player_no_shield", false, row.ItemEntry, desc)
-		}
-	}
-	return rowOf("player_no_shield", true, "none", "equipment read confirms off-hand slot 16 is empty")
-}
-
 // readConfirmedEquipment reads the inventory and the equipment snapshot. The
 // snapshot is read of its own (the server's update fields), and it says which
 // of its rows are the client's guess (an own move the server has not
@@ -782,6 +821,32 @@ func readConfirmedEquipment(ctx context.Context, cl *Client) (InvSnapshot, Equip
 		return inv, EquipmentSnapshot{}, "UNVERIFIED: no equipment read: " + err.Error()
 	}
 	return inv, eq, ""
+}
+
+// hasOffHandRow reports whether the equipment snapshot shows a piece in the
+// off-hand slot (16 / off_hand).
+func hasOffHandRow(eq EquipmentSnapshot) bool {
+	for _, row := range eq.Slots {
+		if row.Slot == 16 || row.SlotName == "off_hand" {
+			return true
+		}
+	}
+	return false
+}
+
+// hasItemInstance reports whether the inventory snapshot holds the item
+// instance the guid names (any container: a bag row or a worn one).
+func hasItemInstance(inv InvSnapshot, guid string) bool {
+	want := canonGUID(guid)
+	if want == "" {
+		return false
+	}
+	for _, it := range inv.Items {
+		if canonGUID(it.GUID) == want {
+			return true
+		}
+	}
+	return false
 }
 
 func countInvEntry(inv InvSnapshot, entry int32) int {

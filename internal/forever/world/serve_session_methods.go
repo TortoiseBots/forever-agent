@@ -1607,6 +1607,18 @@ func (s *session) serveGMCombatLog(ctx context.Context, p serveGMCombatLogParams
 	}
 	rep, err := s.serveGM(ctx, line)
 	if err != nil {
+		// A core without the subcommand answers the `.gm` usage block and a
+		// "Possible subcommands:" list that does not name combatlog. That is
+		// the same gap as a "no such command" answer: the callers switch on
+		// unsupported-core and keep the in-range log, instead of treating the
+		// help text as a watch that failed for another reason.
+		if combatLogUnsupported(combatLogAll(rep)) {
+			return ServeCombatLogWatch{}, &rpc.Error{
+				Code:    rpc.CodeGame,
+				Message: "gm_combatlog: unsupported-core: the core has no .gm combatlog (needs 0.1.38 or later)",
+				Data:    map[string]any{"code": "unsupported-core"},
+			}
+		}
 		return ServeCombatLogWatch{}, fmt.Errorf("gm_combatlog: %w", err)
 	}
 	text := combatLogReply(rep)
@@ -1634,6 +1646,32 @@ func (s *session) serveGMCombatLog(ctx context.Context, p serveGMCombatLogParams
 	}
 	out.Watching = true
 	return out, nil
+}
+
+// combatLogUnsupported reports whether a core's answer is the `.gm` usage
+// block of a build whose command table has no combatlog entry: the help text
+// lists its subcommands and combatlog is not among them. A usage block that
+// does list combatlog is a different failure (bad arguments to a command the
+// core has), and is reported as itself.
+func combatLogUnsupported(text string) bool {
+	lower := strings.ToLower(text)
+	return (strings.Contains(text, "Possible subcommands:") || strings.Contains(text, "### USAGE:")) &&
+		!strings.Contains(lower, "combatlog")
+}
+
+// combatLogAll is every line of the core's reply, trimmed and joined: the
+// usage block of a core that does not know the subcommand spans lines.
+func combatLogAll(rep *command.Reply) string {
+	if rep == nil {
+		return ""
+	}
+	lines := make([]string, 0, len(rep.Raw))
+	for _, ln := range rep.Raw {
+		if t := strings.TrimSpace(ln); t != "" {
+			lines = append(lines, t)
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // combatLogReply is the core's answer line: the first non-empty line of the reply, which is one line on this core.

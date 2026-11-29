@@ -531,9 +531,11 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 	marks.Add(map[string]any{"kind": "setup_ok", "guids": setupDoc["guids"]})
 	// The core's GM combat-log watch on the trial's subject (the player): the serve then collects the fight's rows
 	// from any distance, which is what the hurt-and-heal situations need when the healer stands off. A core without
-	// the command refuses it: one log line, and the repeat goes on with the in-range log.
+	// the command refuses it: the repeat goes on with the in-range log, and setup.json says so, so the scorer marks
+	// a rule that reads another unit's events INVALID instead of calling a working hire idle.
 	if playerGUID != "" && !r.dry() {
 		if err := guard.CombatLogWatch(ctx, playerGUID, "unit"); err != nil && !IsDisconnected(err) {
+			setupDoc["log_incomplete"] = trimLen(err.Error(), 200)
 			r.logf("%s rep%d: combat-log watch: %v (the log is in range only)", id, index, err)
 		}
 	}

@@ -205,9 +205,10 @@ func (b *bagModel) consumeLocked(guid string, n int) {
 	}
 }
 
-// Rule 2: the clear deletes a recorded instance only while the server shows
-// it holding the units the give put there. A stack topped up (or used down)
-// since the grant is left in place and reported.
+// Rule 2: the clear deletes only units the bench created. With a zero
+// baseline, a stack that was used down still holds only the bench's units and
+// the remainder goes; a stack the id was topped up in from elsewhere may hold
+// units the bench did not create, and is left in place and reported.
 func TestClearDeletesOnlyTheUnitsTheGivePutThere(t *testing.T) {
 	rows := []struct {
 		name        string
@@ -220,12 +221,12 @@ func TestClearDeletesOnlyTheUnitsTheGivePutThere(t *testing.T) {
 		{
 			name:      "a stack topped up with units the bench did not create",
 			change:    func(b *bagModel, guid string) { b.topUpLocked(guid, 5) },
-			wantCount: 10, wantReason: "the bench put",
+			wantCount: 10, wantReason: "the give put at most",
 		},
 		{
-			name:      "a stack used down after the grant",
-			change:    func(b *bagModel, guid string) { b.consumeLocked(guid, 2) },
-			wantCount: 3, wantReason: "the bench put",
+			name:        "a stack used down after the grant",
+			change:      func(b *bagModel, guid string) { b.consumeLocked(guid, 2) },
+			wantDeleted: true,
 		},
 	}
 	for _, row := range rows {
@@ -403,8 +404,8 @@ func testMergedLootStackLeftAlone(t *testing.T) {
 	bags.mu.Lock()
 	bags.mergeAfterAdd = 5
 	bags.mu.Unlock()
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 5); err != nil {
-		t.Fatalf("the give itself must pass: %v", err)
+	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 5); err == nil || !strings.Contains(err.Error(), "carried count reads") {
+		t.Fatalf("a post-give count the bench did not leave must be reported: %v", err)
 	}
 	if got := bags.count(1708); got != 10 {
 		t.Fatalf("the fixture must hold the bench's 5 units plus the 5 looted: %d", got)
@@ -456,8 +457,8 @@ func testCrashAfterAddItemBlocksTheNextGrant(t *testing.T) {
 			pending = rec
 		}
 	}
-	if pending == nil || pending["item"] != float64(1708) || pending["count"] != float64(5) {
-		t.Fatalf("the pending record must name the item and the granted count: %s", raw)
+	if pending == nil || pending["item"] != float64(1708) || pending["units"] != float64(5) {
+		t.Fatalf("the pending record must name the item and the units about to be granted: %s", raw)
 	}
 	sends := len(bags.seen(".tb additem"))
 	_, err := prov.giveItem(context.Background(), "Bheal", 1708, 5)

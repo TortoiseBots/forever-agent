@@ -18,9 +18,9 @@ package live
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -444,6 +444,7 @@ func TestTalentKitInvalidIsStillAFailure(t *testing.T) {
 type gearFakeWorld struct {
 	mu          sync.Mutex
 	f           *fakeServe
+	sf          *setupFake
 	known       bool
 	stale       bool
 	staleReason string
@@ -470,6 +471,24 @@ type gearFakeWorld struct {
 	dropAddItem  bool
 	unconfirmEq  bool
 	equipErr     string
+
+	// The test kit's item commands for the trial player (`.tb equip`,
+	// `.tb removeitem`, `.tb unequip`): the bags, the worn slots and the
+	// instance the bench's own record names.
+	slotOf  map[int32]int
+	bagC    map[int32]int
+	bagGUID map[int32]string
+	eqGUID  map[int]string
+	// bagRowGUID makes the inv hook name an instance the module's own answer
+	// named (a copy that moved from a slot to the bags).
+	bagRowGUID map[int32]string
+	nextItemID int
+	tbLines    []string
+	t          *testing.T
+	equipWhy   string // a refusal reason for the next `.tb equip`
+	// noOffHandBag drops the bag row after an unequip (a move the client
+	// cannot see land).
+	noOffHandBag bool
 }
 
 // instanceGUID is one item instance's GUID in the fake: distinct per slot, so a
@@ -483,20 +502,36 @@ func (gw *gearFakeWorld) instanceGUID(slot int) string {
 
 func newGearFakeWorld(t *testing.T) *gearFakeWorld {
 	t.Helper()
-	f := newFakeServe(t)
+	sf, f := newSetupFake(t)
 	gw := &gearFakeWorld{
 		f:             f,
+		sf:            sf,
 		known:         true,
 		backpack:      map[int32]bool{},
 		equipped:      map[int]int32{},
 		unconfirmed:   map[int32]bool{},
 		eqUnconfirmed: map[int]bool{},
 		slotGUID:      map[int]string{},
-		// The default fake is a core whose equipment move the snapshot can
-		// confirm: the gear path's move-then-prove tests need one. The
-		// ForeverCore behaviour (the answer cannot confirm a move) is set
-		// per test.
-		equipMovesConfirmed: true,
+		slotOf:        map[int32]int{},
+		bagC:          map[int32]int{},
+		bagGUID:       map[int32]string{},
+		eqGUID:        map[int]string{},
+		bagRowGUID:    map[int32]string{},
+		nextItemID:    9000,
+		// The default fake answers the test kit's item commands for the
+		// player exactly as the module does.
+	}
+	gw.t = t
+	sf.tbFn = gw.botAnswer
+	kits := gear.LoadKits()
+	for _, roles := range kits {
+		for _, levels := range roles {
+			for _, items := range levels {
+				for _, it := range items {
+					gw.slotOf[int32(it.Entry)] = kitSlotIndex(it.Slot)
+				}
+			}
+		}
 	}
 	target := ""
 	f.statusFn = func() map[string]any {
@@ -536,8 +571,12 @@ func newGearFakeWorld(t *testing.T) *gearFakeWorld {
 			items := []map[string]any{}
 			slot := 35
 			for entry := range gw.backpack {
+				guid := "0x4000000000000001"
+				if g := gw.bagRowGUID[entry]; g != "" {
+					guid = g
+				}
 				items = append(items, map[string]any{
-					"guid": "0x4000000000000001", "container": 255, "slot": slot,
+					"guid": guid, "container": 255, "slot": slot,
 					"entry": entry, "count": 1, "placed": true, "unconfirmed": gw.unconfirmed[entry],
 				})
 				slot++
@@ -643,6 +682,145 @@ func newGearFakeWorld(t *testing.T) *gearFakeWorld {
 	return gw
 }
 
+// nextInstanceGUID mints one item instance in the module's own form (the
+// GUID low part, decimal).
+func (gw *gearFakeWorld) nextInstanceGUID() string {
+	gw.nextItemID++
+	return fmt.Sprintf("0x%016x", uint64(0x6000000000000000)+uint64(gw.nextItemID))
+}
+
+// botAnswer is a setupFake.tbFn: the test kit's `.tb equip`, `.tb removeitem`
+// and `.tb unequip` on the trial player, as TB-COMMANDS.md writes them.
+func (gw *gearFakeWorld) botAnswer(line string) []string {
+	f := strings.Fields(line)
+	if len(f) < 3 || f[0] != ".tb" {
+		return fastTypedError(line)
+	}
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	gw.tbLines = append(gw.tbLines, line)
+	num := func(i int) (int, bool) {
+		if i >= len(f) {
+			return 0, false
+		}
+		n, err := strconv.Atoi(f[i])
+		return n, err == nil
+	}
+	switch f[1] {
+	case "itemscan":
+		// `.tb itemscan` is bot-only: the trial player is refused, and the
+		// setup never sends it (the gear path reads inv/equipment instead).
+		return []string{"TortoiseBots: itemscan: " + f[2] + " is not a logged-in host bot"}
+	case "removeitem":
+		id, ok := num(3)
+		if !ok {
+			return []string{"TortoiseBots: usage: .tb removeitem <character> <item id> [count]"}
+		}
+		item := int32(id)
+		take := gw.bagC[item]
+		if n, has := num(4); has && n < take {
+			take = n
+		}
+		gw.bagC[item] -= take
+		if gw.bagC[item] <= 0 {
+			delete(gw.bagC, item)
+			delete(gw.bagGUID, item)
+		}
+		return []string{fmt.Sprintf("removeitem bot=%s item=%d removed=%d left=%d", f[2], item, take, gw.bagC[item])}
+	case "equip":
+		id, ok := num(3)
+		if !ok {
+			return []string{"equip-begin #T", "equip bot=" + f[2] + " item=0 result=refused why=bad-id #T", "equip-end bot=" + f[2] + " count=1 records=1 #T"}
+		}
+		item := int32(id)
+		if gw.equipWhy != "" {
+			why := gw.equipWhy
+			return []string{"equip-begin #T", fmt.Sprintf("equip bot=%s item=%d result=refused why=%s #T", f[2], item, why), "equip-end bot=" + f[2] + " count=1 records=1 #T"}
+		}
+		slot, ok := gw.slotOf[item]
+		if !ok {
+			return []string{"equip-begin #T", fmt.Sprintf("equip bot=%s item=%d result=refused why=unknown-item #T", f[2], item), "equip-end bot=" + f[2] + " count=1 records=1 #T"}
+		}
+		// The module's swap: a piece in the slot goes to the bags, the new one
+		// is worn. The bench removes the bag copy first, so none is left.
+		if prev, held := gw.equipped[slot]; held && prev != item {
+			gw.bagC[prev]++
+			if _, has := gw.bagGUID[prev]; !has {
+				gw.bagGUID[prev] = gw.nextInstanceGUID()
+			}
+		}
+		delete(gw.bagC, item)
+		delete(gw.bagGUID, item)
+		gw.equipped[slot] = item
+		guid := gw.nextInstanceGUID()
+		gw.eqGUID[slot] = guid
+		gw.slotGUID[slot] = guid
+		delete(gw.backpack, item)
+		delete(gw.bagRowGUID, item)
+		return []string{"equip-begin #T", fmt.Sprintf("equip bot=%s item=%d name=Kit%%20%d result=equipped slot=%d why= #T", f[2], item, item, slot), "equip-end bot=" + f[2] + " count=1 records=1 #T"}
+	case "unequip":
+		at := -1
+		for i, w := range f {
+			if w == "guid" {
+				at = i
+				break
+			}
+		}
+		if (at != 2 && at != 3) || at+1 >= len(f) || at+2 != len(f) {
+			return []string{"TortoiseBots: usage: .tb unequip [<character>] guid <item guid>"}
+		}
+		want := f[at+1]
+		counter := func(s string) string {
+			c, err := tbcmd.ItemInstanceGUID(s)
+			if err != nil {
+				return ""
+			}
+			return c
+		}
+		for slot := range gw.equipped {
+			guid := gw.slotGUID[slot]
+			if guid == "" {
+				guid = gw.instanceGUID(slot)
+			}
+			if counter(guid) != want {
+				continue
+			}
+			item := gw.equipped[slot]
+			delete(gw.equipped, slot)
+			delete(gw.eqGUID, slot)
+			delete(gw.slotGUID, slot)
+			if !gw.noOffHandBag {
+				gw.backpack[item] = true
+				gw.bagRowGUID[item] = guid
+				gw.bagC[item]++
+			}
+			return []string{fmt.Sprintf("unequip bot=%s guid=%s item=%d result=unequipped bag=255 slot=23", f[2], want, item)}
+		}
+		return []string{fmt.Sprintf("unequip bot=%s guid=%s result=refused why=no-such-item", f[2], want)}
+	}
+	return fastTypedError(line)
+}
+
+// wornAt is the item the gear fake wears in one equipment slot (0 = empty).
+func (gw *gearFakeWorld) wornAt(slot int) int32 {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	return gw.equipped[slot]
+}
+
+// tbEquips lists the `.tb equip` lines the bench sent for the player.
+func (gw *gearFakeWorld) tbEquips() []string {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	var out []string
+	for _, l := range gw.tbLines {
+		if strings.HasPrefix(l, ".tb equip ") {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
 func slotNameForTest(slot int) string {
 	names := []string{
 		"head", "neck", "shoulders", "body", "chest", "waist", "legs", "feet", "wrists", "hands",
@@ -656,6 +834,11 @@ func slotNameForTest(slot int) string {
 
 func gearTestSetup(gw *gearFakeWorld) (*LiveSetup, *Repeat) {
 	cl := NewClient(gw.f.rpc())
+	var ticks int
+	gw.sf.runner.now = func() time.Time {
+		ticks++
+		return time.Unix(0, 0).Add(time.Duration(ticks) * time.Second)
+	}
 	led := NewLedger("")
 	rep := &Repeat{
 		Client:  cl,
@@ -665,11 +848,14 @@ func gearTestSetup(gw *gearFakeWorld) (*LiveSetup, *Repeat) {
 		TrialID: "tank-warrior-defensives",
 	}
 	s := &LiveSetup{
-		Client:    cl,
-		Ledger:    led,
-		Player:    "Atank",
-		EquipWait: 40 * time.Millisecond,
-		EquipPoll: 5 * time.Millisecond,
+		Client:         cl,
+		Ledger:         led,
+		Player:         "Atank",
+		Server:         "test2",
+		EquipWait:      40 * time.Millisecond,
+		EquipPoll:      5 * time.Millisecond,
+		TBRunner:       gw.sf.runner,
+		PlayerGearPath: filepath.Join(gw.t.TempDir(), "player-gear.json"),
 	}
 	return s, rep
 }
@@ -683,400 +869,6 @@ func warriorTierTrial() map[string]any {
 			"gear":        "tier",
 		},
 		"setup_checks": []any{"player_gear", "player_no_shield"},
-	}
-}
-
-func TestPlayerGearProvisionsKitAndConfirmsEquipment(t *testing.T) {
-	gw := newGearFakeWorld(t)
-	gw.equipped[16] = 9404 // pre-existing shield displaced by two-hander X'caliboar
-	s, rep := gearTestSetup(gw)
-	trial := warriorTierTrial()
-	rows := s.playerGearRows(context.Background(), rep, trial, wantedChecks(trial))
-	if len(rows) != 2 {
-		t.Fatalf("rows = %d, want 2: %v", len(rows), rows)
-	}
-	if !rowOK(rows[0]) || strOf(rows[0]["id"]) != "player_gear" {
-		t.Fatalf("player_gear failed: %v", rows[0])
-	}
-	if !rowOK(rows[1]) || strOf(rows[1]["id"]) != "player_no_shield" {
-		t.Fatalf("player_no_shield failed: %v", rows[1])
-	}
-	kit, _, _ := gear.PickKit(trial["player"].(map[string]any))
-	if len(gw.added) != len(kit) {
-		t.Fatalf("added %d items, want %d", len(gw.added), len(kit))
-	}
-	if len(gw.equipCalls) != len(kit) {
-		t.Fatalf("equipped %d items, want %d", len(gw.equipCalls), len(kit))
-	}
-	wantSpells := gear.ProficiencySpells(kit)
-	if len(gw.learned) != len(wantSpells) {
-		t.Fatalf("learned %v, want %v", gw.learned, wantSpells)
-	}
-}
-
-func TestPlayerGearAlreadyEquippedSkipsAdditemAndEquip(t *testing.T) {
-	gw := newGearFakeWorld(t)
-	trial := warriorTierTrial()
-	kit, _, _ := gear.PickKit(trial["player"].(map[string]any))
-	for _, item := range kit {
-		gw.equipped[kitSlotIndex(item.Slot)] = int32(item.Entry)
-	}
-	s, rep := gearTestSetup(gw)
-	row := s.ensurePlayerGear(context.Background(), rep, trial)
-	if !rowOK(row) {
-		t.Fatalf("already-equipped kit must pass: %v", row)
-	}
-	if len(gw.added) != 0 || len(gw.equipCalls) != 0 {
-		t.Fatalf("already-equipped kit sent additem=%v equip=%v", gw.added, gw.equipCalls)
-	}
-}
-
-// A fresh kit on a core whose equipment answer cannot confirm an own move
-// (equip_moves_confirmed=false: ForeverCore answers an equipment change with a
-// block this client does not decode, so the slot stays pending). Setup must
-// not give or equip a piece then: the moves would change the player's
-// inventory and end UNVERIFIED with no read that can ever prove them. Before
-// this fix it sent every give and equip and failed that way.
-func TestPlayerGearSkipsAMoveTheSnapshotCannotConfirm(t *testing.T) {
-	gw := newGearFakeWorld(t)
-	gw.equipMovesConfirmed = false
-	s, rep := gearTestSetup(gw)
-	trial := warriorTierTrial()
-	rows := s.playerGearRows(context.Background(), rep, trial, wantedChecks(trial))
-	if len(rows) != 2 {
-		t.Fatalf("rows = %d, want 2: %v", len(rows), rows)
-	}
-	if rowOK(rows[0]) || skippedIn(rowEvidence(rows[0])) != "player_gear" {
-		t.Fatalf("an unconfirmable kit move must SKIP needs=player_gear: %v", rows[0])
-	}
-	if len(gw.added) != 0 || len(gw.equipCalls) != 0 || len(gw.learned) != 0 {
-		t.Fatalf("nothing may be given, equipped or learned when the move cannot be confirmed: additem=%v equip=%v learn=%v",
-			gw.added, gw.equipCalls, gw.learned)
-	}
-	if !rowOK(rows[1]) {
-		t.Fatalf("the off-hand read needs no move and must still pass: %v", rows[1])
-	}
-}
-
-func TestPlayerGearFailsClosedOnUnconfirmedOrRefused(t *testing.T) {
-	t.Run("additem missing from inv", func(t *testing.T) {
-		gw := newGearFakeWorld(t)
-		gw.dropAddItem = true
-		s, rep := gearTestSetup(gw)
-		row := s.ensurePlayerGear(context.Background(), rep, warriorTierTrial())
-		if rowOK(row) || !strings.Contains(rowEvidence(row), "UNVERIFIED") {
-			t.Fatalf("missing additem read-back must fail UNVERIFIED: %v", row)
-		}
-		if len(gw.equipCalls) != 0 {
-			t.Fatalf("equip called without inv confirmation: %v", gw.equipCalls)
-		}
-	})
-	t.Run("equip refused by server", func(t *testing.T) {
-		gw := newGearFakeWorld(t)
-		gw.equipErr = "equip: the server refused it: cant_equip_level_i (needs level 40)"
-		s, rep := gearTestSetup(gw)
-		row := s.ensurePlayerGear(context.Background(), rep, warriorTierTrial())
-		if rowOK(row) || !strings.Contains(rowEvidence(row), "cant_equip_level_i") {
-			t.Fatalf("refused equip must fail with server reason: %v", row)
-		}
-	})
-	t.Run("unconfirmed equip leaves the kit unworn but the shield read stands", func(t *testing.T) {
-		gw := newGearFakeWorld(t)
-		gw.unconfirmEq = true
-		s, rep := gearTestSetup(gw)
-		trial := warriorTierTrial()
-		rows := s.playerGearRows(context.Background(), rep, trial, wantedChecks(trial))
-		if len(rows) != 2 {
-			t.Fatalf("rows = %d, want 2", len(rows))
-		}
-		if rowOK(rows[0]) || !strings.Contains(rowEvidence(rows[0]), "UNVERIFIED") {
-			t.Fatalf("an equip the server did not place must fail player_gear UNVERIFIED: %v", rows[0])
-		}
-		// The equipment read is the answer for the off-hand slot: an
-		// unconfirmed inventory move does not hide a shield the server did
-		// not put there.
-		if !rowOK(rows[1]) || strOf(rows[1]["value"]) != "none" {
-			t.Fatalf("the equipment read must pass player_no_shield with an empty off-hand: %v", rows[1])
-		}
-	})
-	t.Run("a kit slot an unconfirmed move touched is no confirmation", func(t *testing.T) {
-		// This core never confirms an equipment move (its answer is an
-		// ActivePlayerData block the client does not decode), so a kit slot
-		// an earlier repeat moved stays unconfirmed. The snapshot's row for
-		// that slot is the client's guess: it must not pass player_gear, or a
-		// pending move on the kit would read as a pass forever.
-		gw := newGearFakeWorld(t)
-		trial := warriorTierTrial()
-		kit, _, _ := gear.PickKit(trial["player"].(map[string]any))
-		for _, item := range kit {
-			gw.equipped[kitSlotIndex(item.Slot)] = int32(item.Entry)
-		}
-		// The head slot: the first kit piece's own slot.
-		head := kitSlotIndex(kit[0].Slot)
-		gw.eqUnconfirmed[head] = true
-		gw.pending = []int{head}
-		s, rep := gearTestSetup(gw)
-		rows := s.playerGearRows(context.Background(), rep, trial, wantedChecks(trial))
-		if len(rows) != 2 {
-			t.Fatalf("rows = %d, want 2", len(rows))
-		}
-		if rowOK(rows[0]) {
-			t.Fatalf("a kit slot with an unconfirmed move must not pass player_gear: %v", rows[0])
-		}
-		if !strings.Contains(rowEvidence(rows[0]), "UNVERIFIED") || !strings.Contains(rowEvidence(rows[0]), "unconfirmed") {
-			t.Fatalf("the row must fail closed naming the unconfirmed move: %v", rows[0])
-		}
-		// The off-hand was not touched by that move: an empty slot it cannot
-		// see is not an empty slot.
-		if !rowOK(rows[1]) {
-			t.Fatalf("an empty, untouched off-hand must pass player_no_shield: %v", rows[1])
-		}
-	})
-	t.Run("a slot holding another instance of the piece is no confirmation", func(t *testing.T) {
-		// The snapshot row for the kit slot shares the entry but names an
-		// older instance: the move this run asked for is not what the row
-		// shows, so matching the entry would pass a move the snapshot cannot
-		// see.
-		gw := newGearFakeWorld(t)
-		gw.slotGUID[0] = "0x0000000000000abc"
-		s, rep := gearTestSetup(gw)
-		row := s.ensurePlayerGear(context.Background(), rep, warriorTierTrial())
-		if rowOK(row) || !strings.Contains(rowEvidence(row), "UNVERIFIED") {
-			t.Fatalf("an older instance in the kit slot must fail player_gear UNVERIFIED: %v", row)
-		}
-		if !strings.Contains(rowEvidence(row), "not the instance") {
-			t.Fatalf("the row must name the instance mismatch (the snapshot holds another copy): %v", row)
-		}
-	})
-	t.Run("nil gear is no gear requested", func(t *testing.T) {
-		gw := newGearFakeWorld(t)
-		s, rep := gearTestSetup(gw)
-		trial := map[string]any{"player": map[string]any{"class": "warrior", "level": float64(60), "gear": nil}}
-		row := s.ensurePlayerGear(context.Background(), rep, trial)
-		if !rowOK(row) {
-			t.Fatalf("nil gear must pass: %v", row)
-		}
-	})
-}
-
-func TestPlayerNoShieldReadsOffHandSlot(t *testing.T) {
-	t.Run("empty off-hand passes", func(t *testing.T) {
-		gw := newGearFakeWorld(t)
-		gw.equipped[15] = 10758
-		s, rep := gearTestSetup(gw)
-		row := s.playerNoShield(context.Background(), rep)
-		if !rowOK(row) || strOf(row["value"]) != "none" {
-			t.Fatalf("empty off-hand must pass with none: %v", row)
-		}
-	})
-	t.Run("an unconfirmed move on the off-hand fails closed", func(t *testing.T) {
-		// The snapshot lists no off-hand row and the tracker says a move
-		// touched slot 16: the shield may still be worn on the server, so an
-		// empty-looking slot is no proof.
-		gw := newGearFakeWorld(t)
-		gw.pending = []int{16}
-		s, rep := gearTestSetup(gw)
-		row := s.playerNoShield(context.Background(), rep)
-		if rowOK(row) || !strings.Contains(rowEvidence(row), "UNVERIFIED") {
-			t.Fatalf("a pending off-hand move must fail player_no_shield UNVERIFIED: %v", row)
-		}
-		if !strings.Contains(rowEvidence(row), "unconfirmed") || !strings.Contains(rowEvidence(row), "off_hand") {
-			t.Fatalf("the row must name the unconfirmed off-hand move: %v", row)
-		}
-	})
-	t.Run("shield in slot 16 fails", func(t *testing.T) {
-		gw := newGearFakeWorld(t)
-		gw.equipped[16] = 9404
-		s, rep := gearTestSetup(gw)
-		row := s.playerNoShield(context.Background(), rep)
-		if rowOK(row) || intOf(row["value"]) != 9404 || !strings.Contains(rowEvidence(row), "9404") {
-			t.Fatalf("shield in off-hand must fail naming 9404: %v", row)
-		}
-	})
-	t.Run("stale or unknown inv fails closed even with empty equipment", func(t *testing.T) {
-		for _, tc := range []struct {
-			name string
-			mut  func(*gearFakeWorld)
-		}{
-			{"unknown", func(gw *gearFakeWorld) { gw.known = false }},
-			{"stale", func(gw *gearFakeWorld) { gw.stale = true; gw.staleReason = "lost slot" }},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				gw := newGearFakeWorld(t)
-				tc.mut(gw)
-				s, rep := gearTestSetup(gw)
-				row := s.playerNoShield(context.Background(), rep)
-				if rowOK(row) || !strings.Contains(rowEvidence(row), "UNVERIFIED") {
-					t.Fatalf("%s inv must fail closed UNVERIFIED: %v", tc.name, row)
-				}
-			})
-		}
-	})
-}
-
-func TestGuardAllowsSelfAddItem(t *testing.T) {
-	f := newFakeServe(t)
-	g := NewGuard(NewClient(f.rpc()), GuardOptions{PlayerGUID: gTester})
-	if err := g.Send(context.Background(), "additem", TargetSelf, gTester, "7922", "1"); err != nil {
-		t.Fatalf("self additem refused: %v", err)
-	}
-	if lines := f.gmLines(); len(lines) != 1 || lines[0] != ".additem 7922 1" {
-		t.Fatalf("gm lines = %v", lines)
-	}
-	if err := g.Send(context.Background(), "additem", TargetSelf, "0xdead", "7922", "1"); err == nil {
-		t.Fatal("wrong self guid additem passed")
-	}
-}
-
-func TestPlayerGearRowsRetriesOnceOnTransientFailure(t *testing.T) {
-	gw := newGearFakeWorld(t)
-	s, rep := gearTestSetup(gw)
-	trial := warriorTierTrial()
-
-	// Fail the first inv call (player_gear attempt 1) and the first equipment
-	// call after player_gear passes (player_no_shield attempt 1) so retryOnce
-	// must recover both rows through the same path Run uses.
-	gw.f.mu.Lock()
-	gw.f.errCodes["inv"] = []int{-32000}
-	gw.f.errMsg["inv"] = "transient inv read failure"
-	gw.f.mu.Unlock()
-
-	rows := s.playerGearRows(context.Background(), rep, trial, wantedChecks(trial))
-	if len(rows) != 2 {
-		t.Fatalf("rows = %d, want 2: %v", len(rows), rows)
-	}
-	if !rowOK(rows[0]) || strOf(rows[0]["id"]) != "player_gear" {
-		t.Fatalf("player_gear failed to recover on retry: %v", rows[0])
-	}
-	if !rowOK(rows[1]) || strOf(rows[1]["id"]) != "player_no_shield" {
-		t.Fatalf("player_no_shield failed: %v", rows[1])
-	}
-
-	// Now fail the first equipment read of a fresh player_no_shield check and
-	// confirm retryOnce recovers it on the second try.
-	beforeEq := gw.f.callCount("equipment")
-	gw.f.mu.Lock()
-	gw.f.errCodes["equipment"] = []int{-32000}
-	gw.f.errMsg["equipment"] = "transient equipment read failure"
-	gw.f.mu.Unlock()
-	shieldOnly := map[string]bool{"player_no_shield": true}
-	shieldRows := s.playerGearRows(context.Background(), rep, trial, shieldOnly)
-	if len(shieldRows) != 1 || !rowOK(shieldRows[0]) {
-		t.Fatalf("player_no_shield did not recover via retryOnce: %v", shieldRows)
-	}
-	if got := gw.f.callCount("equipment") - beforeEq; got != 2 {
-		t.Fatalf("expected 2 equipment calls across retryOnce, got %d", got)
-	}
-}
-
-func TestPlayerGearWithNoShieldAvoidsShieldKit(t *testing.T) {
-	gw := newGearFakeWorld(t)
-	gw.equipped[16] = 9404 // pre-existing shield in off-hand
-	s, rep := gearTestSetup(gw)
-	trial := map[string]any{
-		"player": map[string]any{
-			"class":       "warrior",
-			"level":       float64(40),
-			"forced_role": "tank",
-			"gear":        "tier",
-		},
-		"setup_checks": []any{"player_gear", "player_no_shield"},
-	}
-	rows := s.playerGearRows(context.Background(), rep, trial, wantedChecks(trial))
-	if len(rows) != 2 {
-		t.Fatalf("rows = %d, want 2: %v", len(rows), rows)
-	}
-	if !rowOK(rows[0]) || strOf(rows[0]["id"]) != "player_gear" {
-		t.Fatalf("player_gear failed: %v", rows[0])
-	}
-	if !rowOK(rows[1]) || strOf(rows[1]["id"]) != "player_no_shield" || strOf(rows[1]["value"]) != "none" {
-		t.Fatalf("player_no_shield failed: %v", rows[1])
-	}
-	for _, entry := range gw.added {
-		if entry == 9404 {
-			t.Fatalf("added shield 9404 despite player_no_shield: %v", gw.added)
-		}
-	}
-	for _, sp := range gw.learned {
-		if sp == 9116 {
-			t.Fatalf("learned shield proficiency 9116 despite player_no_shield: %v", gw.learned)
-		}
-	}
-	hasTwoHand := false
-	for _, entry := range gw.equipCalls {
-		if entry == 10758 {
-			hasTwoHand = true
-		}
-	}
-	if !hasTwoHand {
-		t.Fatalf("expected two-hander 10758 to be equipped, got %v", gw.equipCalls)
-	}
-}
-
-// Item (2) of #278: `equip` from a gear kit passes the target slot `dst` so
-// AutoEquip does not touch unrelated equipped items (such as entry 38), and a
-// transient unconfirmed move on `inv` waits/retries before failing closed.
-func TestPlayerGearEquipsWithSlotDstAndConfirmsTransientUnconfirmed(t *testing.T) {
-	gw := newGearFakeWorld(t)
-	gw.equipped[3] = 38 // starter shirt untouched by any warrior tier kit
-	s, rep := gearTestSetup(gw)
-	trial := warriorTierTrial()
-
-	rows := s.playerGearRows(context.Background(), rep, trial, wantedChecks(trial))
-	if len(rows) != 2 || !rowOK(rows[0]) || !rowOK(rows[1]) {
-		t.Fatalf("playerGearRows = %v", rows)
-	}
-	// Every equip RPC call must include a non-nil dst slot so actEquip uses SwapInvItem/SwapItem
-	// rather than CMSG_AUTO_EQUIP_ITEM touching every equipped slot (including shirt 38).
-	gw.f.mu.Lock()
-	var equipParams []map[string]any
-	for _, c := range gw.f.calls {
-		if c.method == "equip" {
-			var p map[string]any
-			_ = json.Unmarshal(c.params, &p)
-			equipParams = append(equipParams, p)
-		}
-	}
-	gw.f.mu.Unlock()
-	if len(equipParams) == 0 {
-		t.Fatal("expected equip RPC calls")
-	}
-	for _, p := range equipParams {
-		if _, hasDst := p["dst"]; !hasDst {
-			t.Fatalf("equip call missing dst slot (would touch entry 38 via AutoEquip): %v", p)
-		}
-	}
-
-	// Simulate a transient unconfirmed entry 38 that clears on the 2nd inv read:
-	// player_no_shield must wait/retry once and pass without touching RetryOnce RPC budget for failures.
-	gw.mu.Lock()
-	gw.unconfirmed[38] = true
-	gw.mu.Unlock()
-	reads := 0
-	prevHook := gw.f.hook
-	gw.f.hook = func(method string, params map[string]any) {
-		if prevHook != nil {
-			prevHook(method, params)
-		}
-		if method == "inv" {
-			reads++
-			if reads >= 2 {
-				gw.mu.Lock()
-				delete(gw.unconfirmed, 38)
-				gw.mu.Unlock()
-			}
-		}
-	}
-	s2 := &LiveSetup{
-		Client:    NewClient(gw.f.rpc()),
-		Ledger:    NewLedger(""),
-		Player:    "Atank",
-		EquipWait: 20 * time.Millisecond,
-		EquipPoll: 5 * time.Millisecond,
-	}
-	row := s2.playerNoShield(context.Background(), rep)
-	if !rowOK(row) {
-		t.Fatalf("transient unconfirmed item must confirm after wait/retry read: %v", row)
 	}
 }
 

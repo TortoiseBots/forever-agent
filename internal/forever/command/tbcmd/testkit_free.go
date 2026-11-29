@@ -451,34 +451,36 @@ func (c *Client) FreeTextAddItem(ctx context.Context, bot string, item uint32, c
 	return raws, nil
 }
 
-// RemoveItemResult is the module's `removeitem` answer for one item instance:
-// the GUID it acted on, that instance's id, whether the copy is gone, and how
-// many of the item the bags still hold afterwards.
+// RemoveItemResult is the module's `removeitem` answer: the item id, how many
+// units it took out of the bags, and how many of the item the bags still hold
+// afterwards (the module's own read-back, never a computed number).
 type RemoveItemResult struct {
 	Bot     string
 	Item    uint32
-	GUID    string
 	Removed int
 	Left    int
 }
 
-// RemoveItemInstance sends `.tb removeitem <bot> guid <32-hex item guid>`: the
-// module destroys the one item instance the GUID names (a worn copy must be
-// unequipped first) and answers
-// `removeitem bot=<name> item=<id> guid=<32hex> removed=<0|1> left=<n>`. The
-// answer must name the asked bot and GUID; it is not the proof. The caller
-// proves the copy gone with `ItemScan`'s instances= list.
-func (c *Client) RemoveItemInstance(ctx context.Context, bot, guid string) (RemoveItemResult, []string, error) {
-	setup, err := setupName("removeitem", bot)
+// RemoveItemByID sends `.tb removeitem <character> <item id> [count]`, the
+// module's removal form (TB-COMMANDS.md: `.tb removeitem [<character>] <item
+// id> [count]`). It destroys up to count units of that item from the
+// character's BAGS (never a worn piece, the bank or a keyring slot) and
+// answers `removeitem bot=<name> item=<id> removed=<n> left=<n>`; count 0
+// means the module's "all of it". The answer must name the asked character
+// and item; it is not the proof, the caller reads the carried count back.
+func (c *Client) RemoveItemByID(ctx context.Context, character string, item uint32, count uint32) (RemoveItemResult, []string, error) {
+	setup, err := setupName("removeitem", character)
 	if err != nil {
 		return RemoveItemResult{}, nil, err
 	}
-	want, err := ItemGUID(guid)
-	if err != nil {
-		return RemoveItemResult{}, nil, fmt.Errorf("tbcmd: removeitem: %w", err)
+	if item == 0 {
+		return RemoveItemResult{}, nil, fmt.Errorf("tbcmd: removeitem item id 0 is not an id")
 	}
-	line := ".tb removeitem " + setup + " guid " + want
-	raws, rep, err := c.freeTextNamed(ctx, line, bot)
+	line := ".tb removeitem " + setup + " " + strconv.FormatUint(uint64(item), 10)
+	if count > 0 {
+		line += " " + strconv.FormatUint(uint64(count), 10)
+	}
+	raws, rep, err := c.freeTextNamed(ctx, line, character)
 	if err != nil {
 		return RemoveItemResult{}, raws, err
 	}
@@ -486,10 +488,9 @@ func (c *Client) RemoveItemInstance(ctx context.Context, bot, guid string) (Remo
 		if perr != nil {
 			return RemoveItemResult{}, raws, perr
 		}
-		got, gerr := ItemGUID(res.GUID)
-		if !strings.EqualFold(res.Bot, setup) || gerr != nil || got != want {
-			return res, raws, fmt.Errorf("%w: removeitem answered for %q item guid %q, asked for %q guid %s",
-				ErrBadReport, res.Bot, res.GUID, setup, want)
+		if !strings.EqualFold(res.Bot, setup) || res.Item != item {
+			return res, raws, fmt.Errorf("%w: removeitem answered for %q item %d, asked for %q item %d",
+				ErrBadReport, res.Bot, res.Item, setup, item)
 		}
 		return res, raws, nil
 	}
@@ -503,9 +504,9 @@ func (c *Client) RemoveItemInstance(ctx context.Context, bot, guid string) (Remo
 	return RemoveItemResult{}, raws, fmt.Errorf("%w: .tb %s: no removeitem record in the answer", ErrBadReport, line)
 }
 
-// parseRemoveItem finds the `removeitem bot= item= guid= removed= left=`
-// line. ok is false when no line starts with the record word; err is set when
-// the record is there but a key is missing or not a number.
+// parseRemoveItem finds the `removeitem bot= item= removed= left=` line. ok is
+// false when no line starts with the record word; err is set when the record
+// is there but a key is missing or not a number.
 func parseRemoveItem(raws []string) (RemoveItemResult, bool, error) {
 	for _, raw := range raws {
 		fields := strings.Fields(raw)
@@ -531,13 +532,12 @@ func parseRemoveItem(raws []string) (RemoveItemResult, bool, error) {
 		var res RemoveItemResult
 		res.Bot = kv["bot"]
 		item, ierr := strconv.ParseUint(kv["item"], 10, 32)
-		guid, gerr := ItemGUID(kv["guid"])
 		removed, rerr := strconv.Atoi(kv["removed"])
 		left, lerr := strconv.Atoi(kv["left"])
-		if res.Bot == "" || ierr != nil || gerr != nil || rerr != nil || lerr != nil || removed < 0 || removed > 1 || left < 0 {
-			return res, true, fmt.Errorf("%w: removeitem record needs bot=, item=, guid= (32 hex), removed= (0 or 1), left=: %q", ErrBadReport, raw)
+		if res.Bot == "" || ierr != nil || rerr != nil || lerr != nil || removed < 0 || left < 0 {
+			return res, true, fmt.Errorf("%w: removeitem record needs bot=, item=, removed= (0 or more), left=: %q", ErrBadReport, raw)
 		}
-		res.Item, res.GUID, res.Removed, res.Left = uint32(item), guid, removed, left
+		res.Item, res.Removed, res.Left = uint32(item), removed, left
 		return res, true, nil
 	}
 	return RemoveItemResult{}, false, nil
@@ -553,12 +553,12 @@ func firstNonEmpty(raws []string, fallback string) string {
 }
 
 // AddItemResult is the module's own account of one `.tb additem`: the item
-// instances that give created, each by its own GUID, on the character the
-// answer names. HasCreated is false when the answer carried no
-// `additem ... created=` record at all: the module did not say which copies
-// it made, so none of them may ever be treated as the trial's. An empty
-// created= value is "this give made no instance of its own" (it merged into
-// a stack the character already held).
+// instances that give created, each as the module names it (the GUID low
+// part, see ItemInstanceGUID), on the character the answer names. HasCreated
+// is false when the answer carried no `additem ... created=` record at all:
+// the module did not say which copies it made, so none of them may ever be
+// treated as the trial's. An empty created= value is "this give made no
+// instance of its own" (it merged into a stack the character already held).
 type AddItemResult struct {
 	Bot        string
 	Item       uint32
@@ -568,11 +568,12 @@ type AddItemResult struct {
 
 // AddItemInstances sends `.tb additem <bot> <item id> [count]` and reads the
 // module's record of what it created:
-// `additem bot=<name> item=<id> created=<32hex>[;<32hex>...]`. The record must
-// name the asked character and item, and every created value must be a
-// 32-hex item GUID; anything else is ErrBadReport. An answer without the
-// record is not an error here (HasCreated false): the caller must record
-// nothing for it.
+// `additem bot=<name> item=<id> created=<low part>[;<low part>...]`. The
+// record must name the asked character and item, and every created value must
+// be an item instance the module names (a decimal GUID low part, or the
+// 32-hex text); anything else is ErrBadReport. An answer without the record
+// is not an error here (HasCreated false): the caller must record nothing for
+// it.
 func (c *Client) AddItemInstances(ctx context.Context, bot string, item uint32, count uint32) (AddItemResult, []string, error) {
 	setup, err := setupName("additem", bot)
 	if err != nil {
@@ -657,7 +658,7 @@ func parseAddItem(raws []string) (AddItemResult, bool, error) {
 			if strings.TrimSpace(part) == "" {
 				continue
 			}
-			g, gerr := ItemGUID(part)
+			g, gerr := ItemInstanceGUID(part)
 			if gerr != nil {
 				return AddItemResult{}, true, fmt.Errorf("%w: additem created= value: %v", ErrBadReport, gerr)
 			}
@@ -672,26 +673,38 @@ func parseAddItem(raws []string) (AddItemResult, bool, error) {
 }
 
 // UnequipResult is the module's answer to an instance-checked unequip: the
-// GUID it acted on and whether that copy left its equipment slot.
+// instance it acted on, the item it is, the module's own result word, and
+// where the copy landed when it moved.
 type UnequipResult struct {
-	Bot   string
-	GUID  string
-	Moved int
+	Bot    string
+	GUID   string
+	Item   uint32
+	Result string // "unequipped" or "refused"
+	Why    string // the module's refusal reason, "" on a move
+	Bag    int
+	Slot   int
+	HasPos bool
 }
 
-// UnequipItemInstance sends `.tb unequip <bot> guid <32-hex item guid>`: the
+// Moved reports whether the module put the instance into the bags.
+func (u UnequipResult) Moved() bool { return u.Result == "unequipped" }
+
+// UnequipItemInstance sends `.tb unequip <character> guid <item guid>`: the
 // module moves the one worn copy the GUID names into the bags, checking at
-// the moment of the move that the slot still holds that very instance, and
-// answers `unequip bot=<name> guid=<32hex> moved=<0|1>`. Nothing is ever
-// unequipped by slot: a slot can hold a different copy of the same item by
-// the time the command lands. The answer must name the asked bot and GUID;
-// the caller still proves the move with `ItemScan`.
+// the moment of the move that the equipment slot still holds that very
+// instance, and answers
+// `unequip bot=<name> guid=<low part> item=<id> result=<unequipped|refused>
+// why=<empty|no-such-item|not-worn|bags-full|EQUIP_ERR_...> [bag= slot=]`
+// (TB-COMMANDS.md). The GUID is the module's low-part form (or 32-hex text),
+// never a slot: a slot can hold a different copy of the same item by the time
+// the command lands. A refusal is a record, not a transport error; the caller
+// decides what "not-worn" means for it.
 func (c *Client) UnequipItemInstance(ctx context.Context, bot, guid string) (UnequipResult, []string, error) {
 	setup, err := setupName("unequip", bot)
 	if err != nil {
 		return UnequipResult{}, nil, err
 	}
-	want, err := ItemGUID(guid)
+	want, err := ItemInstanceGUID(guid)
 	if err != nil {
 		return UnequipResult{}, nil, fmt.Errorf("tbcmd: unequip: %w", err)
 	}
@@ -700,6 +713,29 @@ func (c *Client) UnequipItemInstance(ctx context.Context, bot, guid string) (Une
 	if err != nil {
 		return UnequipResult{}, raws, err
 	}
+	if res, ok, perr := parseUnequip(raws); ok {
+		if perr != nil {
+			return UnequipResult{}, raws, perr
+		}
+		got, gerr := ItemInstanceGUID(res.GUID)
+		if !strings.EqualFold(res.Bot, setup) || gerr != nil || got != want {
+			return res, raws, fmt.Errorf("%w: unequip answered for %q guid %q, asked for %q guid %s",
+				ErrBadReport, res.Bot, res.GUID, setup, want)
+		}
+		return res, raws, nil
+	}
+	joined := strings.Join(raws, "\n")
+	if rep != nil && rep.Refusal != nil {
+		return UnequipResult{}, raws, &TestkitRefused{Cmd: "unequip", Text: firstNonEmpty(raws, rep.RefusalText)}
+	}
+	if looksLikeRefusal(joined) {
+		return UnequipResult{}, raws, &TestkitRefused{Cmd: "unequip", Text: joined}
+	}
+	return UnequipResult{}, raws, fmt.Errorf("%w: .tb %s: no unequip record in the answer", ErrBadReport, line)
+}
+
+// parseUnequip finds the module's one `unequip bot= guid= result= ...` record.
+func parseUnequip(raws []string) (UnequipResult, bool, error) {
 	for _, raw := range raws {
 		fields := strings.Fields(raw)
 		at := -1
@@ -714,30 +750,40 @@ func (c *Client) UnequipItemInstance(ctx context.Context, bot, guid string) (Une
 		}
 		kv := map[string]string{}
 		for _, f := range fields[at+1:] {
+			if strings.HasPrefix(f, "#") {
+				continue
+			}
 			if k, v, found := strings.Cut(f, "="); found {
 				kv[k] = v
 			}
 		}
-		if _, has := kv["moved"]; !has {
-			continue
+		res := UnequipResult{Bot: kv["bot"], GUID: kv["guid"], Result: kv["result"], Why: kv["why"], Bag: -1, Slot: -1}
+		if res.Bot == "" || res.GUID == "" || (res.Result != "unequipped" && res.Result != "refused") {
+			return res, true, fmt.Errorf("%w: unequip record needs bot=, guid= and result=<unequipped|refused>: %q", ErrBadReport, raw)
 		}
-		moved, merr := strconv.Atoi(kv["moved"])
-		got, gerr := ItemGUID(kv["guid"])
-		if kv["bot"] == "" || merr != nil || moved < 0 || moved > 1 || gerr != nil {
-			return UnequipResult{}, raws, fmt.Errorf("%w: unequip record needs bot=, guid= (32 hex), moved= (0 or 1): %q", ErrBadReport, raw)
+		if v, has := kv["item"]; has {
+			item, ierr := strconv.ParseUint(v, 10, 32)
+			if ierr != nil || item == 0 {
+				return res, true, fmt.Errorf("%w: unequip item= is not an id: %q", ErrBadReport, raw)
+			}
+			res.Item = uint32(item)
 		}
-		if !strings.EqualFold(kv["bot"], setup) || got != want {
-			return UnequipResult{}, raws, fmt.Errorf("%w: unequip answered for %q item guid %s, asked for %q guid %s",
-				ErrBadReport, kv["bot"], got, setup, want)
+		if v, has := kv["bag"]; has {
+			bag, berr := strconv.Atoi(v)
+			if berr != nil || bag < 0 {
+				return res, true, fmt.Errorf("%w: unequip bag= is not a number: %q", ErrBadReport, raw)
+			}
+			res.Bag = bag
 		}
-		return UnequipResult{Bot: kv["bot"], GUID: got, Moved: moved}, raws, nil
+		if v, has := kv["slot"]; has {
+			slot, serr := strconv.Atoi(v)
+			if serr != nil || slot < 0 {
+				return res, true, fmt.Errorf("%w: unequip slot= is not a number: %q", ErrBadReport, raw)
+			}
+			res.Slot = slot
+		}
+		res.HasPos = res.Bag >= 0 && res.Slot >= 0
+		return res, true, nil
 	}
-	joined := strings.Join(raws, "\n")
-	if rep != nil && rep.Refusal != nil {
-		return UnequipResult{}, raws, &TestkitRefused{Cmd: "unequip", Text: firstNonEmpty(raws, rep.RefusalText)}
-	}
-	if looksLikeRefusal(joined) {
-		return UnequipResult{}, raws, &TestkitRefused{Cmd: "unequip", Text: joined}
-	}
-	return UnequipResult{}, raws, fmt.Errorf("%w: .tb %s: no unequip record in the answer", ErrBadReport, line)
+	return UnequipResult{}, false, nil
 }

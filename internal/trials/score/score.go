@@ -476,6 +476,20 @@ func ScoreRepE(repDir string, trial Trial, priorEvents []rules.PriorEvent) (map[
 				})
 			}
 		}
+		if pyjson.Truthy(setup["log_incomplete"]) && ruleNeedsWatch(rule) {
+			// The core's own combat-log watch is what delivers a unit's casts,
+			// auras and hits from any distance. Without it the recording holds
+			// only rows in the session's range, so a rule that reads another
+			// unit's event cannot be judged: scoring it would call a working
+			// hire idle. (Python's rule engine has no such gate; this is the
+			// bench refusing to score what it could not observe.)
+			ruleEntries = append(ruleEntries, map[string]any{"id": rule["id"], "verdict": "INVALID",
+				"invalid_reason": "the core's GM combat-log watch did not start (" + pyjson.Str(setup["log_incomplete"]) + "): the recording holds only rows in the session's range, so this rule's events are not observed",
+				"value":          nil,
+				"evidence":       []any{},
+				"guard":          ""})
+			continue
+		}
 		res := rules.Evaluate(rule, ruleRows, samples, marks, ctx)
 		if res.Err != nil {
 			return nil, fmt.Errorf("rule %s in %s: %w", pyjson.Str(rule["id"]), repDir, res.Err)
@@ -548,6 +562,41 @@ func ScoreRepE(repDir string, trial Trial, priorEvents []rules.PriorEvent) (map[
 		return nil, err
 	}
 	return out, nil
+}
+
+// logKinds are the event kinds only a combat-log row can answer.
+var logKinds = map[string]bool{
+	"cast": true, "cast_start": true, "cast_fail": true, "aura_on": true, "aura_off": true,
+	"damage": true, "heal": true, "death": true, "miss": true, "resist": true, "immune": true,
+	"interrupt": true, "dispel": true, "absorb": true, "knockback": true, "knockback_land": true,
+	"instakill": true,
+}
+
+// ruleRoles are the filter keys that name the unit a rule reads events from.
+var ruleRoles = []string{"src", "dst", "unit", "response_dst", "victim"}
+
+// ruleNeedsWatch reports whether a rule reads a unit other than the session's
+// own player through a combat-log event. Such a rule cannot be judged from a
+// recording made with the core's GM combat-log watch off: only the player's own
+// rows (and units in range) are there.
+func ruleNeedsWatch(rule rules.Row) bool {
+	check, _ := pyjson.Object(rule["check"])
+	for _, key := range []string{"where", "where_fallback", "num", "den"} {
+		filter, ok := pyjson.Object(check[key])
+		if !ok {
+			continue
+		}
+		if !logKinds[pyjson.Str(filter["kind"])] {
+			continue
+		}
+		for _, role := range ruleRoles {
+			name, _ := filter[role].(string)
+			if name != "" && name != "$player" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func invalidRules(trial Trial, reason string) []any {

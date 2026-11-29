@@ -184,8 +184,9 @@ Not a log reader: it starts or stops the **core's** own GM combat-log watch
 | `mode` | string | `unit`, `group` or `off`. |
 
 Result: `mode`, `watching` (only when the core answered `Combat log watch on ...`), `text` (the core's line).
-A core older than 0.1.38 answers "no such command"; that is error `-32003` with `data.code`
-`unsupported-core`. It runs a GM line, so the session's GM guard applies, but it does not act on an
+A core older than 0.1.38 answers "no such command", or — where `.gm` is a command table without a `combatlog`
+entry — its `.gm` usage block with a "Possible subcommands:" list that does not name `combatlog`; both are error
+`-32003` with `data.code` `unsupported-core`. It runs a GM line, so the session's GM guard applies, but it does not act on an
 allowlisted unit: `--allow-gm-units` is not needed.
 
 # Examples

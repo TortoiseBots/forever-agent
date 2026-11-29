@@ -93,85 +93,85 @@ func TestGiveRecordsTheServerNamedGuidAndTheCharacter(t *testing.T) {
 	}
 }
 
-// Rule 1, the negative: a module that cannot name its copies gets no give at
-// all. Nothing is given into a bag whose copies can never be proved.
-func TestGiveWithoutAnInstanceListGivesNothing(t *testing.T) {
+// The 2026-11-29 sweep's finding: the module's `.tb itemscan` names the
+// carried count (inv=) and no item instances, so the bench must not require an
+// instances= list. Before this fix every kit give answered
+// "SKIPPED needs=bot_items: module/core gap — nothing given: item 7720:
+// UNVERIFIED (itemscan Bnmag named no item instance list...)", and 31 of the
+// 50 trials stopped at setup. The give now reads the count, records the
+// instances the answer's created= names (the module's own low-part form), and
+// the clear takes them back by id while the count proves they are the bench's.
+func TestGiveNeedsNoInstanceListTheModuleDoesNotName(t *testing.T) {
 	prov, _, bags := bagProv(t)
-	bags.noGuids = true
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err == nil || !strings.Contains(err.Error(), "instance list") {
-		t.Fatalf("a give without a readable instance list must fail closed: %v", err)
+	lines, err := prov.giveItem(context.Background(), "Bheal", 7720, 1)
+	if err != nil {
+		t.Fatalf("a module that names the carried count must still take a give: %v (%v)", err, lines)
+	}
+	granted := readGrants(t, prov.GrantPath)
+	if len(granted) != 1 || granted[0].Item != 7720 || granted[0].Units != 1 || granted[0].Baseline != 0 {
+		t.Fatalf("the give must record the instance the answer created: %+v", granted)
+	}
+	if ids := bagGUIDs(bags, 7720); len(ids) != 1 || ids[0] != granted[0].GUID {
+		t.Fatalf("the recorded instance must be the created one: grant %+v bags %v", granted[0], ids)
+	}
+	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+	if !ok || !strings.Contains(ev, "cleared") {
+		t.Fatalf("the clear must take the give back: ok=%v %q", ok, ev)
+	}
+	if got := bags.count(7720); got != 0 {
+		t.Fatalf("the granted copy must be gone, bags=%d", got)
+	}
+	if rm := bags.seen(".tb removeitem"); len(rm) != 1 || !strings.Contains(rm[0], " 7720 ") || strings.Contains(rm[0], "guid") {
+		t.Fatalf("the clear must use the module's id form, saw %v", rm)
+	}
+	if left := readGrants(t, prov.GrantPath); len(left) != 0 {
+		t.Fatalf("the settled grant must be retired: %+v", left)
+	}
+}
+
+// Rule 1, the negative: a hire that already carries the item gets no give at
+// all. A copy this give added could never be told apart from the hire's own
+// under an id-based removal, so nothing is given and nothing is deleted.
+func TestGiveToAHireThatAlreadyCarriesTheItemGivesNothing(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	bags.set(1708, 5)
+	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err == nil || !strings.Contains(err.Error(), "already carries 5") {
+		t.Fatalf("a give over the hire's own stack must be refused: %v", err)
 	}
 	if got := bags.seen(".tb additem"); len(got) != 0 {
-		t.Fatalf("nothing may be given when no copy can be named: %v", got)
+		t.Fatalf("nothing may be given: %v", got)
 	}
 	if got := readGrants(t, prov.GrantPath); len(got) != 0 {
 		t.Fatalf("no grant may be written: %+v", got)
 	}
-	// The setup row names the module gap: SKIPPED needs=bot_items (a required
-	// row that is SKIPPED makes the trial SKIPPED), never a trial failure.
-	spec := BotSpec{Class: "priest", Level: 40, Items: []TrialItem{{Name: "Sweet Nectar", Count: 20}}}
-	row, _ := prov.ensureBotGear(context.Background(), spec, "Bheal")
-	if row == nil || rowOK(row) {
-		t.Fatalf("a module without item instances must fail the row: %v", row)
-	}
-	if skippedIn(rowEvidence(row)) != "bot_items" {
-		t.Fatalf("the module gap must be SKIPPED needs=bot_items: %q", rowEvidence(row))
+	if got := bags.count(1708); got != 5 {
+		t.Fatalf("the hire's own stack must stay whole, bags=%d", got)
 	}
 }
 
-// Rule 1, the negative: a give that merged into the hire's own stack creates
-// no instance of its own, so nothing is recorded and the stack is never
-// deleted later.
-func TestMergedGiveRecordsNothingAndLeavesTheStack(t *testing.T) {
+// Rule 2: the clear removes the item's units by id only because the give had
+// a zero baseline, and only while the carried count still equals what the give
+// put there. The removal names the item id (the module has no per-instance
+// removal); the recorded instance ids are what the clear unequips by.
+func TestClearRemovesTheIdTheZeroBaselineProves(t *testing.T) {
 	prov, _, bags := bagProv(t)
-	bags.set(1708, 5)
-	bags.mergeAdds = true
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err == nil || !strings.Contains(err.Error(), "created no item instance") {
-		t.Fatalf("a merged give must not record a copy: %v", err)
-	}
-	if got := readGrants(t, prov.GrantPath); len(got) != 0 {
-		t.Fatalf("a merged give must write no grant: %+v", got)
-	}
-	if ev, ok := prov.ClearGiven(context.Background(), "Bheal"); !ok || !strings.Contains(ev, "no items to clear") {
-		t.Fatalf("a clear with no grant must do nothing: ok=%v %q", ok, ev)
-	}
-	if got := bags.count(1708); got != 25 {
-		t.Fatalf("the hire's merged stack must stay whole, bags=%d", got)
-	}
-}
-
-// Rule 2: the clear deletes only the recorded instance on that exact
-// character. The hire's own stack of the same item, holding no recorded GUID,
-// survives.
-func TestClearDeletesOnlyTheRecordedInstance(t *testing.T) {
-	prov, _, bags := bagProv(t)
-	bags.set(1708, 5) // the hire's own stack, no grant names it
-	own := bagGUIDs(bags, 1708)[0]
 	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err != nil {
 		t.Fatal(err)
 	}
-	granted := ""
-	for _, g := range bagGUIDs(bags, 1708) {
-		if g != own {
-			granted = g
-		}
-	}
-	if granted == "" {
-		t.Fatal("the give must create a second instance")
+	granted := readGrants(t, prov.GrantPath)
+	if len(granted) != 1 {
+		t.Fatalf("one created instance must be one grant: %+v", granted)
 	}
 	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
-	if !ok {
+	if !ok || !strings.Contains(ev, "cleared") {
 		t.Fatalf("the clear must be proved: %q", ev)
 	}
-	if got := bags.count(1708); got != 5 {
-		t.Fatalf("only the granted 20 may go, bags=%d", got)
-	}
-	if ids := bagGUIDs(bags, 1708); len(ids) != 1 || ids[0] != own {
-		t.Fatalf("the hire's own instance %s must stay, held %v", own, ids)
+	if got := bags.count(1708); got != 0 {
+		t.Fatalf("the granted 20 must go, bags=%d", got)
 	}
 	rm := bags.seen(".tb removeitem")
-	if len(rm) != 1 || !strings.Contains(rm[0], granted) || !strings.Contains(rm[0], "guid") {
-		t.Fatalf("exactly the recorded GUID may be removed, saw %v", rm)
+	if len(rm) != 1 || rm[0] != ".tb removeitem Bheal 1708 20" {
+		t.Fatalf("the clear must remove the item id and the units the give sent, saw %v", rm)
 	}
 	if left := readGrants(t, prov.GrantPath); len(left) != 0 {
 		t.Fatalf("the settled grant must be retired: %+v", left)
@@ -286,20 +286,20 @@ func TestDeletionTheReadBackDoesNotProveIsReportedAndLeft(t *testing.T) {
 
 // Rule 3: a deletion whose read-back cannot be made is reported and its
 // grant kept: the clear never assumes the deletion landed, and a later run
-// reads the instance list before deciding again.
+// reads the carried count before deciding again.
 func TestUnreadableReadBackAfterDeletionIsReported(t *testing.T) {
-	prov, s, _ := bagProv(t)
+	prov, s, bags := bagProv(t)
 	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err != nil {
 		t.Fatal(err)
 	}
 	inner := s.tbFn
-	calls := 0
+	removed, failReads := false, true
 	s.tbFn = func(line string) []string {
-		if strings.HasPrefix(line, ".tb itemscan") {
-			calls++
-			if calls > 1 { // the clear's first read passes; its post-removal read is unreadable
-				return fastTypedError(line)
-			}
+		if strings.HasPrefix(line, ".tb removeitem") {
+			removed = true
+		}
+		if removed && failReads && strings.HasPrefix(line, ".tb itemscan") {
+			return fastTypedError(line)
 		}
 		return inner(line)
 	}
@@ -310,23 +310,26 @@ func TestUnreadableReadBackAfterDeletionIsReported(t *testing.T) {
 	if got := readGrants(t, prov.GrantPath); len(got) != 1 {
 		t.Fatalf("the unproved grant must stay: %+v", got)
 	}
-	// A second clear reads the list again (here it is readable once more)
-	// and retires the grant because the copy is proved gone: the deletion is
-	// not repeated and nothing is compensated for it.
-	s.tbFn = inner
+	// The module's removal did land: the next clear reads the count (now the
+	// baseline) and retires the grant without repeating the removal.
+	failReads = false
+	before := len(bags.seen(".tb removeitem"))
 	ev, ok = prov.ClearGiven(context.Background(), "Bheal")
 	if !ok {
-		t.Fatalf("the settled grant must retire on the next readable list: %q", ev)
+		t.Fatalf("a copy proved gone must retire its grant: %q", ev)
 	}
 	if got := readGrants(t, prov.GrantPath); len(got) != 0 {
 		t.Fatalf("a copy proved gone must retire its grant: %+v", got)
 	}
+	if after := len(bags.seen(".tb removeitem")); after != before {
+		t.Fatalf("the removal must not be repeated: %d -> %d (first clear: %q, lines %v)", before, after, ev, bags.seen(".tb removeitem"))
+	}
 }
 
-// Rule 2 and the worn path: a recorded worn copy is unequipped by its own
-// GUID (never by slot) and then deleted by its own GUID; the hire's own worn
-// piece is never touched.
-func TestWornGrantIsUnequippedAndDeletedByIdentity(t *testing.T) {
+// Rule 2 and the worn path: a recorded worn copy is unequipped by the
+// instance the answer named (never by slot) and then removed with the item's
+// units; the hire's own worn piece is never touched.
+func TestWornGrantIsUnequippedAndRemovedWithTheItem(t *testing.T) {
 	prov, _, bags := bagProv(t)
 	bags.setWorn(14, 5555) // the hire's own cloak, no grant names it
 	bags.itemSlot[7720] = 0
@@ -358,15 +361,12 @@ func TestWornGrantIsUnequippedAndDeletedByIdentity(t *testing.T) {
 		if l == ".tb unequip Bheal guid "+granted[0].GUID && unequip < 0 {
 			unequip = i
 		}
-		if strings.HasPrefix(l, ".tb removeitem Bheal guid ") && removal < 0 {
+		if strings.HasPrefix(l, ".tb removeitem Bheal 7720") && removal < 0 {
 			removal = i
 		}
 	}
 	if unequip < 0 || removal < 0 || unequip > removal {
-		t.Fatalf("the worn copy must be unequipped by its GUID before the removal: %v", bags.lines)
-	}
-	if !strings.Contains(bags.lines[removal], granted[0].GUID) {
-		t.Fatalf("the removal must name the recorded GUID %s: %q", granted[0].GUID, bags.lines[removal])
+		t.Fatalf("the worn copy must be unequipped by its instance before the removal: %v", bags.lines)
 	}
 	if got := bags.seen(".bot item"); len(got) != 0 {
 		t.Fatalf("nothing may be unequipped by slot: %v", got)
@@ -476,9 +476,9 @@ func TestWornGrantWithoutInstanceUnequipIsLeftWorn(t *testing.T) {
 	if eq, err := prov.TB.Equip(context.Background(), "Bheal", 7720, true); err != nil || eq.Result != "equipped" {
 		t.Fatalf("equip failed: %v %+v", err, eq)
 	}
-	bags.noGuidUnequip = true
+	bags.refuseUnequip = true
 	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
-	if ok || !strings.Contains(ev, "left worn") {
+	if ok || !strings.Contains(ev, "unequip by instance refused") {
 		t.Fatalf("a worn grant the module cannot unequip by instance must be reported: ok=%v %q", ok, ev)
 	}
 	if got := bags.wornAt(0); got != 7720 {
@@ -488,7 +488,7 @@ func TestWornGrantWithoutInstanceUnequipIsLeftWorn(t *testing.T) {
 		t.Fatalf("no slot-based unequip may be sent: %v", got)
 	}
 	if got := bags.seen(".tb removeitem"); len(got) != 0 {
-		t.Fatalf("a worn copy may not be removed: %v", got)
+		t.Fatalf("nothing may be removed while a copy is still worn: %v", got)
 	}
 	if got := readGrants(t, prov.GrantPath); len(got) != 1 {
 		t.Fatalf("the grant must stay: %+v", got)
@@ -496,9 +496,10 @@ func TestWornGrantWithoutInstanceUnequipIsLeftWorn(t *testing.T) {
 }
 
 // Review finding (medium): a replacement copy of the same item took the slot
-// after the clear read the instance list. The clear must not move the
-// replacement: the unequip names the recorded instance, and the module finds
-// it no longer worn. The old slot-based unequip moved the replacement.
+// after the clear read the count. The clear unequips only the instance the
+// grant names (the module then answers not-worn for it, since it is in the
+// bags) and never a slot: the replacement stays worn, and the count it caused
+// leaves the grant unproven.
 func TestReplacementInTheSlotIsNeverUnequipped(t *testing.T) {
 	prov, _, bags := bagProv(t)
 	bags.itemSlot[7720] = 0
@@ -512,7 +513,7 @@ func TestReplacementInTheSlotIsNeverUnequipped(t *testing.T) {
 	bags.swapBeforeUnequip = true
 	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
 	if ok {
-		t.Fatalf("a recorded copy that left its slot under the clear must not read ok: %q", ev)
+		t.Fatalf("a copy replaced under the clear must not read ok: %q", ev)
 	}
 	bags.mu.Lock()
 	var replacement *fakeItem
@@ -528,9 +529,17 @@ func TestReplacementInTheSlotIsNeverUnequipped(t *testing.T) {
 	if !replacement.worn || replacement.slot != 0 || bags.wornAt(0) != 7720 {
 		t.Fatalf("the unrecorded replacement must stay worn in slot 0: %+v (%q)", *replacement, ev)
 	}
-	for _, l := range bags.seen(".tb removeitem") {
-		if strings.Contains(l, replacement.guid) {
-			t.Fatalf("the replacement may never be removed: %v", l)
+	want, err := tbcmd.ItemInstanceGUID(recorded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := tbcmd.ItemInstanceGUID(replacement.guid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range bags.seen(".tb unequip") {
+		if !strings.Contains(l, " guid "+want) || strings.Contains(l, " guid "+other) {
+			t.Fatalf("only the recorded instance may be unequipped, saw %q (recorded %s, replacement %s)", l, want, other)
 		}
 	}
 	if got := bags.seen(".bot item"); len(got) != 0 {
@@ -539,14 +548,14 @@ func TestReplacementInTheSlotIsNeverUnequipped(t *testing.T) {
 }
 
 // Review finding (high): a copy of the same item that lands while the give
-// runs (a loot, a mail) is not the trial's. Only the GUID the give's own
-// answer names is recorded, and the clear leaves the foreign copy alone. The
-// old before/after difference recorded both.
-func TestForeignSameEntryCopyDuringAGiveIsNeverRecorded(t *testing.T) {
+// runs (a loot, a mail) is not the trial's. Only the instance the give's own
+// answer names is recorded, and the count mismatch it causes is reported: the
+// clear leaves the item in place rather than deleting the foreign copy.
+func TestForeignSameEntryCopyDuringAGiveIsNeverDeleted(t *testing.T) {
 	prov, _, bags := bagProv(t)
 	bags.lootDuringAdd = true
-	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err != nil {
-		t.Fatal(err)
+	if _, err := prov.giveItem(context.Background(), "Bheal", 1708, 20); err == nil || !strings.Contains(err.Error(), "carried count reads") {
+		t.Fatalf("a give whose count the foreign copy changed must be reported: %v", err)
 	}
 	held := bagGUIDs(bags, 1708)
 	if len(held) != 2 {
@@ -557,16 +566,15 @@ func TestForeignSameEntryCopyDuringAGiveIsNeverRecorded(t *testing.T) {
 	if len(got) != 1 || got[0].GUID != held[1] {
 		t.Fatalf("only the instance the give named may be recorded (foreign %s): %+v", foreign, got)
 	}
-	if ev, ok := prov.ClearGiven(context.Background(), "Bheal"); !ok {
-		t.Fatalf("the recorded copy must clear: %q", ev)
+	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+	if ok || !strings.Contains(ev, "may be among them") {
+		t.Fatalf("a count the give did not leave must be left and reported: ok=%v %q", ok, ev)
 	}
-	if ids := bagGUIDs(bags, 1708); len(ids) != 1 || ids[0] != foreign {
-		t.Fatalf("the foreign copy %s must stay, held %v", foreign, ids)
+	if ids := bagGUIDs(bags, 1708); len(ids) != 2 {
+		t.Fatalf("nothing may be deleted while the units cannot be attributed, held %v", ids)
 	}
-	for _, l := range bags.seen(".tb removeitem") {
-		if strings.Contains(l, foreign) {
-			t.Fatalf("the foreign copy may never be removed: %v", l)
-		}
+	if got := bags.seen(".tb removeitem"); len(got) != 0 {
+		t.Fatalf("no removal may go out: %v", got)
 	}
 }
 

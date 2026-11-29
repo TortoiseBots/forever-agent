@@ -988,16 +988,14 @@ func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name stri
 	}
 	// What an earlier trial (or a killed run) left behind is taken back
 	// before the new items go in, but only the item instances those trials'
-	// grants recorded: each grant is one GUID the server named. A copy no
-	// record names is never touched: not the hire's own stack, not a copy
-	// that merged. A clear that cannot be proved fails this row closed
-	// instead of giving into bags it cannot certify.
+	// grants recorded: each grant is one instance the module named, and every
+	// unit of that id is the bench's because the give only went out with a
+	// zero baseline. A copy no record names is never touched: not the hire's
+	// own stack, not a copy that merged. A clear that cannot be proved fails
+	// this row closed instead of giving into bags it cannot certify.
 	clearEv, clearOK := p.ClearGiven(ctx, name)
 	if !clearOK {
 		p.Ledger.Add(map[string]any{"kind": "items_clear_failed", "bot": name, "evidence": clearEv})
-		if noInstanceList(clearEv) {
-			return rowOf("bot_items", false, itemIDs(spec.Items), "SKIPPED needs=bot_items: module/core gap — "+clearEv), nil
-		}
 		if pendingGrantIn(clearEv) {
 			// An earlier give there was never recorded: the bench cannot say
 			// which copies it created, so it gives nothing more into those

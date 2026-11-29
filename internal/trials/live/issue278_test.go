@@ -827,18 +827,19 @@ func TestTrialTeardownReleasesHiresOfEveryRepeat(t *testing.T) {
 	}
 }
 
-// answerNoCreated answers a give and its instance preflight the way a module
-// that cannot name the copies it created does: itemscan names one instance per
-// asked id, additem answers the human line only (no `created=` record).
+// answerNoCreated answers a give and its preflight the way a module that
+// cannot name the copies it created does: itemscan names the carried count
+// (inv=, the module's own form), and additem answers the human line only (no
+// `created=` record).
 func answerNoCreated(line string) []string {
 	f := strings.Fields(line)
 	switch {
 	case len(f) >= 4 && f[1] == "itemscan":
 		ids := f[3:]
 		out := []string{"itemscan-begin #T"}
-		for i, id := range ids {
-			out = append(out, fmt.Sprintf("itemscan bot=%s item=%s exists=yes class=0:0 canequip=no instances=%032x:255:35:1 #T",
-				f[2], id, uint64(0x5000000000000000)+uint64(i)+1))
+		for _, id := range ids {
+			out = append(out, fmt.Sprintf("itemscan bot=%s item=%s exists=yes class=0:0 inv=0 canequip=no #T",
+				f[2], id))
 		}
 		out = append(out, fmt.Sprintf("itemscan-end bot=%s count=%d records=%d exist=%d canequip=0 #T",
 			f[2], len(ids), len(ids), len(ids)))

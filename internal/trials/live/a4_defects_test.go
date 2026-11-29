@@ -195,11 +195,11 @@ type fakeItem struct {
 }
 
 // bagModel is a hire's bags as the real module shows them: itemscan reports
-// the copies by their own GUIDs (instances=), `.tb additem <bot> <id> [n]`
-// adds n (bags full past cap), `.tb removeitem <bot> guid <hex>` destroys one
-// named instance and answers the real record shape, and `.tb equip` wears a
-// copy without changing its GUID. The old negative-count additem is NOT a
-// removal here.
+// the carried count (inv=, never the instances), `.tb additem <bot> <id> [n]`
+// adds n (bags full past cap) and names the instances it created by their
+// counter, `.tb removeitem <bot> <id> [n]` destroys bag units of that id, and
+// `.tb unequip <bot> guid <counter>` moves one named worn copy to the bags.
+// The old negative-count additem is NOT a removal here.
 type bagModel struct {
 	mu       sync.Mutex
 	inv      map[uint32]int
@@ -210,12 +210,9 @@ type bagModel struct {
 	lines    []string
 	items    []*fakeItem
 	nextGUID uint64
-	// noGuids makes itemscan answer without an instances= list (a module that
-	// cannot name its copies); mergeAdds makes an additem merge into the
-	// hire's existing bag stack (no new instance); refuseRemoval makes the
-	// guid removal answer a refusal; ignoreRemoval acknowledges one but
-	// leaves the copy.
-	noGuids       bool
+	// mergeAdds makes an additem merge into the hire's existing bag stack (no
+	// new instance); refuseRemoval makes the removal answer a refusal;
+	// ignoreRemoval acknowledges one but leaves the copies.
 	mergeAdds     bool
 	refuseRemoval bool
 	ignoreRemoval bool
@@ -223,15 +220,15 @@ type bagModel struct {
 	// `additem ... created=` record (a module that does not name what a give
 	// created); refuseAdd refuses every additem; lootDuringAdd puts a second,
 	// unrelated copy of the same item into the bags while the give runs (a
-	// loot or a mail landing between two scans): it is never in created=;
-	// noGuidUnequip refuses `.tb unequip <bot> guid` (a module that cannot
-	// unequip by instance); swapBeforeUnequip makes a replacement copy of the
-	// worn item take its slot (the recorded copy goes to the bags) the moment
-	// any unequip command arrives, before the command acts.
+	// loot or a mail landing between two reads): it is never in created=;
+	// refuseUnequip answers the module's refusal for every `.tb unequip`;
+	// swapBeforeUnequip makes a replacement copy of the worn item take its
+	// slot (the recorded copy goes to the bags) the moment any unequip
+	// command arrives, before the command acts.
 	noCreated         bool
 	refuseAdd         bool
 	lootDuringAdd     bool
-	noGuidUnequip     bool
+	refuseUnequip     bool
 	swapBeforeUnequip bool
 	// mergeAfterAdd adds that many more units of the item to the instance
 	// the give created, right after it was created and before the caller's
@@ -259,10 +256,11 @@ func newBagModel() *bagModel {
 	return &bagModel{inv: map[uint32]int{}, worn: map[int]uint32{}, itemSlot: map[uint32]int{}, cap: 1000}
 }
 
-// newItemLocked creates one instance with a deterministic, unique GUID.
+// newItemLocked creates one instance with a deterministic, unique id, in the
+// module's own form: the GUID low part, decimal.
 func (b *bagModel) newItemLocked(item uint32, bag, slot, count int, worn bool) *fakeItem {
 	b.nextGUID++
-	it := &fakeItem{guid: fmt.Sprintf("%032x", 0x4000000000000000+b.nextGUID), item: item, bag: bag, slot: slot, count: count, worn: worn}
+	it := &fakeItem{guid: strconv.FormatUint(b.nextGUID, 10), item: item, bag: bag, slot: slot, count: count, worn: worn}
 	b.items = append(b.items, it)
 	return it
 }
@@ -369,19 +367,6 @@ func (b *bagModel) seen(prefix string) []string {
 	return out
 }
 
-// instanceListLocked renders the item's copies as the module's instances=
-// value: `<guid>:<bag>:<slot>:<count>` separated by `;`.
-func (b *bagModel) instanceListLocked(item uint32) string {
-	var parts []string
-	for _, it := range b.items {
-		if it.item != item {
-			continue
-		}
-		parts = append(parts, fmt.Sprintf("%s:%d:%d:%d", it.guid, it.bag, it.slot, it.count))
-	}
-	return strings.Join(parts, ";")
-}
-
 // answer is a setupFake.tbFn: nil for a line the model does not own.
 func (b *bagModel) answer(line string) []string {
 	b.mu.Lock()
@@ -410,15 +395,11 @@ func (b *bagModel) answer(line string) []string {
 			// The core's itemscan inv is Player::GetItemCount over
 			// equipment, bags and the reagent bank, so worn copies count.
 			total := b.inv[uint32(id)] + b.wornCountLocked(uint32(id))
-			instances := ""
-			if !b.noGuids {
-				instances = " instances=" + b.instanceListLocked(uint32(id))
-			}
 			if slot, ok := b.itemSlot[uint32(id)]; ok {
 				canEquip++
-				out = append(out, fmt.Sprintf("itemscan bot=%s item=%d exists=yes name=Item%%20%d class=4:1 inv=%d req=0 quality=3 ilvl=40 canequip=yes slot=%d why=%s #T", f[2], id, id, total, slot, instances))
+				out = append(out, fmt.Sprintf("itemscan bot=%s item=%d exists=yes name=Item%%20%d class=4:1 inv=%d req=0 quality=3 ilvl=40 canequip=yes slot=%d why= #T", f[2], id, id, total, slot))
 			} else {
-				out = append(out, fmt.Sprintf("itemscan bot=%s item=%d exists=yes name=Item%%20%d class=0:5 inv=%d req=0 quality=1 ilvl=5 canequip=no why=%s #T", f[2], id, id, total, instances))
+				out = append(out, fmt.Sprintf("itemscan bot=%s item=%d exists=yes name=Item%%20%d class=0:5 inv=%d req=0 quality=1 ilvl=5 canequip=no why= #T", f[2], id, id, total))
 			}
 		}
 		return append(out, fmt.Sprintf("itemscan-end bot=%s count=%d records=%d exist=%d canequip=%d #T", f[2], len(out)-1, len(out)-1, len(out)-1, canEquip))
@@ -476,7 +457,7 @@ func (b *bagModel) answer(line string) []string {
 		return out
 	case "unequip":
 		b.lines = append(b.lines, line)
-		if len(f) != 5 || f[3] != "guid" || b.noGuidUnequip {
+		if len(f) != 5 || f[3] != "guid" || b.refuseUnequip {
 			return []string{"TortoiseBots: usage: .tb unequip <character> guid <item guid>"}
 		}
 		want := strings.ToLower(f[4])
@@ -488,52 +469,71 @@ func (b *bagModel) answer(line string) []string {
 			}
 		}
 		// The module checks the named instance in the slot at the moment of
-		// the move: a copy that is not worn moves nothing.
+		// the move: a copy that is not worn answers not-worn.
 		for _, it := range b.items {
-			if it.guid != want {
+			if !strings.EqualFold(it.guid, want) {
 				continue
 			}
 			if !it.worn {
-				return []string{fmt.Sprintf("unequip bot=%s guid=%s moved=0", f[2], want)}
+				return []string{fmt.Sprintf("unequip bot=%s guid=%s item=%d result=refused why=not-worn", f[2], want, it.item)}
 			}
 			delete(b.worn, it.slot)
 			b.inv[it.item]++
 			it.worn = false
 			it.bag = 255
 			it.slot = b.freeBagSlotLocked()
-			return []string{fmt.Sprintf("unequip bot=%s guid=%s moved=1", f[2], want)}
+			return []string{fmt.Sprintf("unequip bot=%s guid=%s item=%d result=unequipped bag=255 slot=%d", f[2], want, it.item, it.slot)}
 		}
-		return []string{fmt.Sprintf("unequip bot=%s guid=%s moved=0", f[2], want)}
+		return []string{fmt.Sprintf("unequip bot=%s guid=%s result=refused why=no-such-item", f[2], want)}
 	case "removeitem":
 		b.lines = append(b.lines, line)
-		if len(f) > 3 && f[3] == "guid" {
-			want := strings.ToLower(f[4])
-			for i, it := range b.items {
-				if it.guid != want {
+		id, ok := num(3)
+		if !ok {
+			return []string{"TortoiseBots: usage: .tb removeitem <character> <item id> [count]"}
+		}
+		item := uint32(id)
+		want := b.inv[item]
+		if n, has := num(4); has {
+			if n < want {
+				want = n
+			}
+		}
+		if b.refuseRemoval {
+			return []string{fmt.Sprintf("TortoiseBots: %s: the removal was refused.", f[2])}
+		}
+		if !b.ignoreRemoval {
+			removed := 0
+			keep := b.items[:0]
+			for _, it := range b.items {
+				if it.worn || it.item != item || removed >= want {
+					keep = append(keep, it)
 					continue
 				}
-				if b.refuseRemoval {
-					return []string{"TortoiseBots: item guid " + want + " is not in the bags."}
+				take := min(it.count, want-removed)
+				removed += take
+				if take < it.count {
+					it.count -= take
+					keep = append(keep, it)
 				}
-				if !b.ignoreRemoval {
-					if !it.worn {
-						b.inv[it.item] -= it.count
-						if b.inv[it.item] <= 0 {
-							delete(b.inv, it.item)
-						}
-					}
-					b.items = append(b.items[:i], b.items[i+1:]...)
-				}
-				return []string{fmt.Sprintf("removeitem bot=%s item=%d guid=%s removed=1 left=%d", f[2], it.item, want, b.inv[it.item])}
 			}
-			return []string{"TortoiseBots: item guid " + want + " is not held."}
+			b.items = keep
+			b.inv[item] -= removed
+			if b.inv[item] <= 0 {
+				delete(b.inv, item)
+			}
+			return []string{fmt.Sprintf("removeitem bot=%s item=%d removed=%d left=%d", f[2], item, removed, b.inv[item])}
 		}
-		return []string{}
+		return []string{fmt.Sprintf("removeitem bot=%s item=%d removed=%d left=%d", f[2], item, want, b.inv[item])}
 	case "equip":
 		b.lines = append(b.lines, line)
 		id, ok1 := num(3)
-		if !ok1 || b.inv[uint32(id)] < 1 {
-			return []string{"equip-begin #T", fmt.Sprintf("equip bot=%s item=%d result=failed why=not_found #T", f[2], id), fmt.Sprintf("equip-end bot=%s count=1 records=1 #T", f[2])}
+		if !ok1 {
+			return []string{"equip-begin #T", fmt.Sprintf("equip bot=%s item=%d result=refused why=bad-id #T", f[2], id), fmt.Sprintf("equip-end bot=%s count=1 records=1 #T", f[2])}
+		}
+		if b.inv[uint32(id)] < 1 {
+			// The module's own slot is free or taken: EquipNewItem creates the
+			// piece when the slot is free, StoreNewItemInBestSlots + SwapItem
+			// when it is taken (the displaced piece goes to the bags).
 		}
 		slot, hasSlot := b.itemSlot[uint32(id)]
 		if !hasSlot {
@@ -561,14 +561,16 @@ func (b *bagModel) answer(line string) []string {
 			b.items = keep
 		}
 		b.worn[slot] = uint32(id)
-		b.inv[uint32(id)]--
-		if b.inv[uint32(id)] == 0 {
-			delete(b.inv, uint32(id))
-		}
 		if moved != nil {
+			b.inv[uint32(id)]--
+			if b.inv[uint32(id)] == 0 {
+				delete(b.inv, uint32(id))
+			}
 			moved.worn = true
 			moved.slot = slot
 			moved.count = 1
+		} else {
+			b.newItemLocked(uint32(id), 255, slot, 1, true)
 		}
 		return []string{"equip-begin #T", fmt.Sprintf("equip bot=%s item=%d result=equipped slot=%d why= #T", f[2], id, slot), fmt.Sprintf("equip-end bot=%s count=1 records=1 #T", f[2])}
 	}
