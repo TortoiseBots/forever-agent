@@ -83,9 +83,13 @@ type ItemGrant struct {
 	Trial     string `json:"trial,omitempty"`
 	// Repeat is the repeat index the trial was running: with Trial it says
 	// which run sent a give, alongside the grant id that identifies it.
-	Repeat int    `json:"repeat,omitempty"`
-	Item   uint32 `json:"item"`
-	GUID   string `json:"guid"`
+	Repeat int `json:"repeat,omitempty"`
+	// Run names the run (one runner's one trial) that wrote this record. It
+	// is what the teardown's settleItem matches, so it never retires another
+	// run's record; a record with no run stamp is an earlier run's.
+	Run  string `json:"run,omitempty"`
+	Item uint32 `json:"item"`
+	GUID string `json:"guid"`
 	// Units is the number of units the bench itself sent in this give; it is
 	// the same on every instance record of that one give. Baseline is the
 	// count the character carried just before the give: a give is only made
@@ -150,6 +154,15 @@ var grantSeq atomic.Uint64
 // never share an identity beyond their own GUIDs.
 func nextGrant() uint64 {
 	return uint64(time.Now().UnixNano())<<8 | (grantSeq.Add(1) & 0xff)
+}
+
+var runSeq atomic.Uint64
+
+// newRunID names one run: the wall clock at its start and a process counter,
+// so two runs never share a stamp (a later process's clock has moved on). A
+// grant record carries it, and only its own run may settle it.
+func newRunID() string {
+	return fmt.Sprintf("%d-%d", time.Now().UnixNano(), runSeq.Add(1))
 }
 
 // GrantPathFor is the item grant file of a player's trials on one server:
@@ -796,10 +809,13 @@ func pendingGrantIn(evidence string) bool {
 // bench's units and nothing the hire carried before the trial.
 //
 // A slots-file character is the exception: it is bench property (baseline.go),
-// so the count read now is its run baseline for that item, a nonzero count is
-// no reason to refuse, a pending record from an earlier run does not block
-// (the teardown's reset settles it), and the exact post-give count is not
-// required. The teardown resets the item id to that baseline.
+// so a nonzero count is no reason to refuse, and the exact post-give count is
+// not required. Before the run's first give to such a character its run start
+// runs once (benchStart): the records an earlier run left are cleared by the
+// strict rule, an unproved leftover stops the give with "polluted baseline:
+// <character> item <id>", and the carried counts are read once for the whole
+// inventory. This give's Baseline is that run-start count, never a count read
+// at the give, and the teardown resets the item id to it.
 //
 // The pending record is written BEFORE `.tb additem` and resolved in one write
 // after the give: the record of the instances the answer created and the
@@ -840,20 +856,32 @@ func (p *Provisioner) giveItem(ctx context.Context, bot, itemName string, item u
 	if err := p.grants().writable(); err != nil {
 		return nil, fmt.Errorf("nothing given: the item grant journal cannot be written, so an instance this give created could not be recorded for cleanup: %w", err)
 	}
-	before, note, ok := p.itemCount(ctx, bot, item)
-	if !ok {
-		return nil, fmt.Errorf("nothing given: %s", note)
-	}
 	// A bench character's carried items are bench property (baseline.go): the
-	// count read before the run's first give of the item is the run baseline
-	// the teardown resets to, so a nonzero count is no reason to refuse. A
-	// character outside the slots file keeps the zero-baseline rule, and only
-	// then is a give refused over a stack the hire already carries.
+	// run start clears an earlier run's records and reads its carried counts
+	// once, before this run's first give to it, and every give of the run
+	// takes its baseline from that read. A character outside the slots file
+	// keeps the zero-baseline rule: the count is read here, and only then is
+	// a give refused over a stack the hire already carries.
 	bench := p.isBench(bot)
-	baseline := before
+	baseline, before := 0, 0
 	if bench {
-		baseline = p.runBaseline().ItemAt(bot, item, before)
+		if err := p.benchStart(ctx, bot, []uint32{item}); err != nil {
+			return nil, err
+		}
+		var primed bool
+		baseline, primed = p.runBaseline().At(bot, item)
+		if !primed {
+			return nil, &PollutedBaseline{Character: bot,
+				Why: "the run baseline of " + bot + " was never read; nothing is given"}
+		}
 	} else {
+		var note string
+		var ok bool
+		before, note, ok = p.itemCount(ctx, bot, item)
+		if !ok {
+			return nil, fmt.Errorf("nothing given: %s", note)
+		}
+		baseline = before
 		if leftover, perr := p.grants().pendingFor(p.Server, bot); perr != nil {
 			return nil, fmt.Errorf("nothing given: the item grant journal cannot be read, so an unresolved pending grant cannot be ruled out: %w", perr)
 		} else if len(leftover) > 0 {
@@ -864,7 +892,7 @@ func (p *Provisioner) giveItem(ctx context.Context, bot, itemName string, item u
 		}
 	}
 	pending = ItemGrant{Server: p.Server, Character: bot, CharGUID: p.charGUID(bot), Trial: p.Trial,
-		Repeat: p.Repeat, Item: item, Units: int(count), Baseline: baseline, Grant: nextGrant()}
+		Repeat: p.Repeat, Run: p.runID(), Item: item, Units: int(count), Baseline: baseline, Grant: nextGrant()}
 	if berr := p.grants().beginPending(pending); berr != nil {
 		return nil, fmt.Errorf("nothing given: the pending grant record cannot be written, so a give this run applies could not be accounted for after a crash: %w", berr)
 	}
@@ -903,7 +931,7 @@ func (p *Provisioner) giveItem(ctx context.Context, bot, itemName string, item u
 		if res.HasCreated && len(res.Created) > 0 {
 			grants := make([]ItemGrant, 0, len(res.Created))
 			for _, guid := range res.Created {
-				grants = append(grants, ItemGrant{Server: p.Server, Character: bot, CharGUID: p.charGUID(bot),
+				grants = append(grants, ItemGrant{Server: p.Server, Character: bot, CharGUID: p.charGUID(bot), Run: p.runID(),
 					Trial: p.Trial, Repeat: p.Repeat, Item: item, GUID: guid, Units: int(count), Baseline: baseline, Grant: nextGrant()})
 			}
 			if aerr := p.grants().resolvePending(pending, grants); aerr != nil {
@@ -939,7 +967,7 @@ func (p *Provisioner) giveItem(ctx context.Context, bot, itemName string, item u
 	}
 	grants := make([]ItemGrant, 0, len(res.Created))
 	for _, guid := range res.Created {
-		grants = append(grants, ItemGrant{Server: p.Server, Character: bot, CharGUID: p.charGUID(bot),
+		grants = append(grants, ItemGrant{Server: p.Server, Character: bot, CharGUID: p.charGUID(bot), Run: p.runID(),
 			Trial: p.Trial, Repeat: p.Repeat, Item: item, GUID: guid, Units: int(count), Baseline: baseline, Grant: nextGrant()})
 	}
 	if aerr := p.grants().resolvePending(pending, grants); aerr != nil {
@@ -965,6 +993,313 @@ func (p *Provisioner) runBaseline() *RunBaseline {
 		p.Baseline = NewRunBaseline()
 	}
 	return p.Baseline
+}
+
+// runID is the run stamp this provisioner writes on its grant records. The
+// runner names one run per trial; a bare provisioner (the tests) leaves it
+// empty, and then its records carry no stamp and match this run's own.
+func (p *Provisioner) runID() string { return p.Run }
+
+// PollutedBaseline is a bench character whose run start could not prove its
+// bags clean: a record an earlier run left names copies the strict rule cannot
+// remove (Why starts "polluted baseline: <character> item <id>"), or a read the
+// start needs failed. Nothing is given into those bags: the give's row is
+// SKIPPED needs=bot_items with the reason (the trial that needs the character
+// SKIPs; it never runs on a baseline an earlier run polluted).
+type PollutedBaseline struct {
+	Character string
+	Why       string
+}
+
+func (e *PollutedBaseline) Error() string { return e.Why }
+
+// asPollutedBaseline reports whether err is a *PollutedBaseline.
+func asPollutedBaseline(err error) (*PollutedBaseline, bool) {
+	var b *PollutedBaseline
+	if errors.As(err, &b) {
+		return b, true
+	}
+	return nil, false
+}
+
+// benchStart runs a bench character's run start before the run's first give to
+// it: the records an earlier run left are cleared by the strict rule (remove
+// only what they prove), and the carried counts of the item ids about to be
+// given are read as the run baseline. The clear runs once per run; the read
+// covers each id before its own first give (a later trial's ids are read at
+// that trial's start, never after one of their gives). A start that cannot
+// prove the bags clean answers *PollutedBaseline and no give goes out.
+func (p *Provisioner) benchStart(ctx context.Context, character string, ids []uint32) error {
+	b := p.runBaseline()
+	if !b.Started(character) {
+		b.MarkStart(character, p.startBench(ctx, character))
+	}
+	if reason := b.StartReason(character); reason != "" {
+		return &PollutedBaseline{Character: character, Why: reason}
+	}
+	missing := b.Unprimed(character, ids)
+	if len(missing) == 0 {
+		return nil
+	}
+	carried, note, ok := p.carriedCounts(ctx, character, missing)
+	if !ok {
+		return &PollutedBaseline{Character: character, Why: note}
+	}
+	b.Prime(character, carried)
+	return nil
+}
+
+// startBench is the clear of one bench character's run start. It returns ""
+// when its earlier records are settled.
+func (p *Provisioner) startBench(ctx context.Context, character string) string {
+	unproven, notes, err := p.clearEarlierRun(ctx, character)
+	if err != nil {
+		return "the run baseline of " + character + " cannot be proved: its item grants cannot be read or cleared: " + err.Error()
+	}
+	if len(unproven) > 0 {
+		items := make([]string, 0, len(unproven))
+		for _, item := range unproven {
+			items = append(items, strconv.FormatUint(uint64(item), 10))
+		}
+		reason := "polluted baseline: " + character + " item " + strings.Join(items, ", ")
+		if len(notes) > 0 {
+			reason += " (" + strings.Join(notes, "; ") + ")"
+		}
+		return reason
+	}
+	return ""
+}
+
+// clearEarlierRun clears the records an earlier run left on a bench character,
+// with the strict rule: nothing is removed that the record does not prove.
+// A record proves its units only when the carried count is exactly baseline +
+// units (remove them, prove the count back at the baseline) or 0 (the item is
+// gone). A pending record proves nothing but its item's absence. It returns
+// the item ids that stayed unproven and one note per unproven item (what was
+// removed and what stayed), for the run-start reason.
+func (p *Provisioner) clearEarlierRun(ctx context.Context, character string) ([]uint32, []string, error) {
+	pending, err := p.grants().pendingFor(p.Server, character)
+	if err != nil {
+		return nil, nil, err
+	}
+	grants, err := p.grants().forCharacter(p.Server, character)
+	if err != nil {
+		return nil, nil, err
+	}
+	run := p.runID()
+	unproven := []uint32{}
+	var notes []string
+	seen := map[uint32]bool{}
+	mark := func(item uint32) {
+		if !seen[item] {
+			seen[item] = true
+			unproven = append(unproven, item)
+		}
+	}
+	// This run's own records are not an earlier run's: a start runs first, so
+	// a record stamped with this run can only come from a caller that gave
+	// before its start (never in the runner).
+	var earlierPending []ItemGrant
+	for _, pg := range pending {
+		if pg.Run != run {
+			earlierPending = append(earlierPending, pg)
+		}
+	}
+	sort.Slice(earlierPending, func(i, j int) bool {
+		if earlierPending[i].Item != earlierPending[j].Item {
+			return earlierPending[i].Item < earlierPending[j].Item
+		}
+		return earlierPending[i].Grant < earlierPending[j].Grant
+	})
+	for _, pg := range earlierPending {
+		now, note, ok := p.itemCount(ctx, character, pg.Item)
+		if ok && now == 0 {
+			// The item is not carried: the give's copies are gone, and the
+			// record names nothing left to remove.
+			if derr := p.grants().dropPending(pg); derr != nil {
+				return nil, nil, derr
+			}
+			if p.Ledger != nil {
+				p.Ledger.Add(map[string]any{"kind": "bench_start_pending", "bot": character,
+					"item_id": pg.Item, "grant": grantStamp(pg.Grant), "reply": "its item is not carried; the record is retired"})
+			}
+			continue
+		}
+		if !ok {
+			notes = append(notes, note)
+		} else {
+			notes = append(notes, fmt.Sprintf("item %d: an unresolved pending grant from an earlier run and the character carries %d unit(s), so no copy can be named", pg.Item, now))
+		}
+		mark(pg.Item)
+	}
+	byItem := map[uint32][]ItemGrant{}
+	var ids []uint32
+	for _, g := range grants {
+		if g.Run == run {
+			continue
+		}
+		if _, ok := byItem[g.Item]; !ok {
+			ids = append(ids, g.Item)
+		}
+		byItem[g.Item] = append(byItem[g.Item], g)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for _, item := range ids {
+		if seen[item] {
+			continue // a pending record already left it unproven
+		}
+		itemGrants := byItem[item]
+		units, baseline := itemGrants[0].Units, itemGrants[0].Baseline
+		consistent := units > 0
+		for _, g := range itemGrants[1:] {
+			if g.Units != units || g.Baseline != baseline {
+				consistent = false
+			}
+		}
+		if !consistent {
+			notes = append(notes, fmt.Sprintf("item %d: its records do not name one give (units or baseline differ)", item))
+			mark(item)
+			continue
+		}
+		now, note, ok := p.itemCount(ctx, character, item)
+		if !ok {
+			notes = append(notes, note)
+			mark(item)
+			continue
+		}
+		if now == 0 {
+			// The item is gone: every record's instance with it.
+			if rerr := p.grants().retire(itemGrants); rerr != nil {
+				return nil, nil, rerr
+			}
+			if p.Ledger != nil {
+				p.Ledger.Add(map[string]any{"kind": "bench_start_item", "bot": character, "item_id": item,
+					"units": units, "baseline": baseline, "reply": "the item is not carried; the earlier run's grant is retired"})
+			}
+			continue
+		}
+		if now != baseline+units {
+			// Units were used or arrived since: the count no longer says
+			// which units are the give's.
+			notes = append(notes, fmt.Sprintf("item %d: the character carries %d unit(s) where the earlier give left %d on top of %d, so the count no longer proves which units are the bench's", item, now, units, baseline))
+			mark(item)
+			continue
+		}
+		if !p.unequipInstances(ctx, character, item, itemGrants) {
+			notes = append(notes, fmt.Sprintf("item %d: a recorded instance of the earlier give cannot be moved to the bags", item))
+			mark(item)
+			continue
+		}
+		if note, ok := p.removeAbove(ctx, character, item, baseline, units, "the earlier run's give sent"); !ok {
+			notes = append(notes, note)
+			mark(item)
+			continue
+		}
+		if rerr := p.grants().retire(itemGrants); rerr != nil {
+			return nil, nil, rerr
+		}
+		if p.Ledger != nil {
+			p.Ledger.Add(map[string]any{"kind": "bench_start_item", "bot": character, "item_id": item,
+				"units": units, "baseline": baseline, "reply": "the earlier run's units are removed and its grant retired"})
+		}
+	}
+	return unproven, notes, nil
+}
+
+// unequipInstances moves every recorded instance of item to the bags by its
+// own GUID; a copy already in the bags answers not-worn and a copy the module
+// no longer holds answers no-such-item, both the state wanted. It is false
+// when a recorded instance cannot be moved for another reason.
+func (p *Provisioner) unequipInstances(ctx context.Context, character string, item uint32, grants []ItemGrant) bool {
+	ok := true
+	for _, grant := range grants {
+		if strings.TrimSpace(grant.GUID) == "" {
+			continue
+		}
+		tctx, cancel := p.ctxOf(ctx)
+		ures, _, uerr := p.TB.UnequipItemInstance(tctx, character, grant.GUID)
+		cancel()
+		if p.Ledger != nil {
+			p.Ledger.Add(map[string]any{"kind": "unequip", "bot": character, "item_id": item,
+				"item_guid": grant.GUID, "result": ures.Result, "why": ures.Why, "error": errText(uerr)})
+		}
+		if uerr != nil {
+			return false
+		}
+		if !ures.Moved() && ures.Why != "not-worn" && ures.Why != "no-such-item" {
+			ok = false
+		}
+	}
+	return ok
+}
+
+// removeAbove removes exactly want units of item above baseline and proves the
+// carried count is back at baseline. The note never calls the item "left in
+// place" once any unit was removed: it names what the module removed and what
+// stayed. ok is false when the removal or its read-back does not prove it.
+func (p *Provisioner) removeAbove(ctx context.Context, character string, item uint32, baseline, want int, where string) (string, bool) {
+	res, _, rerr := p.TB.RemoveItemByID(ctx, character, item, uint32(want))
+	if rerr != nil {
+		return fmt.Sprintf("item %d: remove refused: %s; nothing was removed", item, tbErrText(rerr, nil)), false
+	}
+	if res.Removed != want {
+		if res.Removed <= 0 {
+			return fmt.Sprintf("item %d: the module removed no unit of the %d %s; nothing was removed", item, want, where), false
+		}
+		return fmt.Sprintf("item %d: the module removed %d of the %d unit(s) %s; %d stayed", item, res.Removed, want, where, want-res.Removed), false
+	}
+	after, anote, aok := p.itemCount(ctx, character, item)
+	if !aok {
+		return anote + fmt.Sprintf("; item %d: the removal of %d unit(s) is UNVERIFIED and %d unit(s) were removed", item, want, res.Removed), false
+	}
+	if after != baseline {
+		return fmt.Sprintf("item %d: UNVERIFIED (the module removed %d unit(s) but the character carries %d, not the baseline %d)", item, res.Removed, after, baseline), false
+	}
+	return "", true
+}
+
+// carriedCounts reads the carried counts of the run's item ids once, at the
+// character's run start: the same `.tb itemscan` inv= count the teardown resets
+// against (equipment, bags and the reagent bank), in batches of the command's
+// 40-id limit. Reading the whole set here is what keeps a loot or a use
+// between two gives from becoming the baseline.
+func (p *Provisioner) carriedCounts(ctx context.Context, character string, ids []uint32) (map[uint32]int, string, bool) {
+	counts := make(map[uint32]int, len(ids))
+	for start := 0; start < len(ids); start += 40 {
+		end := start + 40
+		if end > len(ids) {
+			end = len(ids)
+		}
+		batch := ids[start:end]
+		tctx, cancel := p.ctxOf(ctx)
+		rep, err := p.TB.ItemScan(tctx, character, batch...)
+		cancel()
+		if err != nil {
+			return nil, "the run baseline of " + character + " cannot be read (.tb itemscan: " + trimReason(err.Error()) + "); nothing is given", false
+		}
+		seen := make(map[uint32]bool, len(rep.Results))
+		for _, r := range rep.Results {
+			if !r.Exists {
+				// The server holds no such item: the character carries none,
+				// so the baseline is 0. The kit scan or the give names the
+				// missing item in its own row.
+				counts[r.Item] = 0
+				seen[r.Item] = true
+				continue
+			}
+			if !r.HasInv {
+				return nil, fmt.Sprintf("the run baseline of %s cannot be read: item %d answered no inv= count", character, r.Item), false
+			}
+			counts[r.Item] = r.Inv
+			seen[r.Item] = true
+		}
+		for _, item := range batch {
+			if !seen[item] {
+				return nil, fmt.Sprintf("the run baseline of %s cannot be read: item %d has no itemscan record", character, item), false
+			}
+		}
+	}
+	return counts, "", true
 }
 
 // pendingFromLedger reads a give's own answer out of this trial's ledger: the
@@ -1010,7 +1345,7 @@ func (p *Provisioner) pendingFromLedger(pg ItemGrant) ([]ItemGrant, bool) {
 	}
 	grants := make([]ItemGrant, 0, len(matched[0].Created))
 	for _, guid := range matched[0].Created {
-		grants = append(grants, ItemGrant{Server: pg.Server, Character: pg.Character, CharGUID: pg.CharGUID,
+		grants = append(grants, ItemGrant{Server: pg.Server, Character: pg.Character, CharGUID: pg.CharGUID, Run: pg.Run,
 			Trial: pg.Trial, Repeat: pg.Repeat, Item: pg.Item, GUID: guid, Units: pg.Units, Baseline: pg.Baseline, Grant: nextGrant()})
 	}
 	return grants, true
@@ -1210,30 +1545,12 @@ func (p *Provisioner) ClearGiven(ctx context.Context, character string) (string,
 			continue
 		}
 		// Every remaining unit of the item is the bench's: remove the units
-		// the give sent from the bags the module can see.
-		want := units
-		res, _, rerr := p.TB.RemoveItemByID(ctx, character, item, uint32(want))
-		if rerr != nil {
+		// the give sent from the bags the module can see. The answer is not
+		// the proof: the carried count must be back at the baseline, and an
+		// unreadable read-back leaves the record in place.
+		if note, ok := p.removeAbove(ctx, character, item, baseline, units, "the give sent"); !ok {
 			allOK = false
-			notes = append(notes, fmt.Sprintf("item %d: remove refused: %s; left in place", item, tbErrText(rerr, nil)))
-			continue
-		}
-		if res.Removed != want {
-			allOK = false
-			notes = append(notes, fmt.Sprintf("item %d: the module removed %d unit(s) where %d had to go; left in place", item, res.Removed, want))
-			continue
-		}
-		// The answer is not the proof: the carried count must be back at the
-		// baseline. An unreadable read-back leaves the record in place.
-		after, anote, aok := p.itemCount(ctx, character, item)
-		if !aok {
-			allOK = false
-			notes = append(notes, anote+fmt.Sprintf("; item %d: the removal is UNVERIFIED and the item is left in place", item))
-			continue
-		}
-		if after != baseline {
-			allOK = false
-			notes = append(notes, fmt.Sprintf("item %d: UNVERIFIED (the module answered removed=%d but the character carries %d unit(s), not %d)", item, res.Removed, after, baseline))
+			notes = append(notes, note)
 			continue
 		}
 		settled = append(settled, itemGrants...)
@@ -1280,26 +1597,9 @@ func (p *Provisioner) clearBench(ctx context.Context, character string) (string,
 				continue
 			}
 			want := now - baseline
-			res, _, rerr := p.TB.RemoveItemByID(ctx, character, item, uint32(want))
-			if rerr != nil {
+			if note, ok := p.removeAbove(ctx, character, item, baseline, want, "above the run baseline"); !ok {
 				allOK = false
-				notes = append(notes, fmt.Sprintf("item %d: remove refused: %s; left in place", item, tbErrText(rerr, nil)))
-				continue
-			}
-			if res.Removed != want {
-				allOK = false
-				notes = append(notes, fmt.Sprintf("item %d: the module removed %d unit(s) where %d above the run baseline had to go; left in place", item, res.Removed, want))
-				continue
-			}
-			after, anote, aok := p.itemCount(ctx, character, item)
-			if !aok {
-				allOK = false
-				notes = append(notes, anote+fmt.Sprintf("; item %d: the reset is UNVERIFIED and its record stays", item))
-				continue
-			}
-			if after != baseline {
-				allOK = false
-				notes = append(notes, fmt.Sprintf("item %d: UNVERIFIED (the module removed %d unit(s) but the character carries %d, not the run baseline %d)", item, res.Removed, after, baseline))
+				notes = append(notes, note)
 				continue
 			}
 			removed += want
@@ -1327,10 +1627,11 @@ func (p *Provisioner) clearBench(ctx context.Context, character string) (string,
 	return strings.Join(parts, "; "), allOK
 }
 
-// unequipGrantsOf moves every recorded instance of item to the bags by its own
-// GUID; a bag copy answers not-worn, which is the state wanted. ok is false
-// when the module refused a move for any other reason (nothing is removed
-// then).
+// unequipGrantsOf moves every instance this run recorded for item to the bags
+// by its own GUID; a bag copy answers not-worn, which is the state wanted. An
+// earlier run's record is never unequipped here: its copy is not this run's to
+// move (it should have been settled at the run start). ok is false when the
+// module refused a move for any other reason (nothing is removed then).
 func (p *Provisioner) unequipGrantsOf(ctx context.Context, character string, item uint32) (bool, []string) {
 	grants, err := p.grants().forCharacter(p.Server, character)
 	if err != nil {
@@ -1339,7 +1640,7 @@ func (p *Provisioner) unequipGrantsOf(ctx context.Context, character string, ite
 	ok := true
 	var notes []string
 	for _, grant := range grants {
-		if grant.Item != item || strings.TrimSpace(grant.GUID) == "" {
+		if grant.Item != item || grant.Run != p.runID() || strings.TrimSpace(grant.GUID) == "" {
 			continue
 		}
 		tctx, cancel := p.ctxOf(ctx)
@@ -1371,17 +1672,20 @@ func (p *Provisioner) unequipGrantsOf(ctx context.Context, character string, ite
 	return ok, notes
 }
 
-// settleItem retires the grant and pending records of one item id once the
-// item is back at its run baseline: they name copies that are either gone or
-// part of the baseline, so no later clear may act on them.
+// settleItem retires this run's grant and pending records of one item id once
+// the item is back at its run baseline: they name copies that are either gone
+// or part of the baseline, so no later clear may act on them. A record of an
+// earlier run is never retired here: it is not this run's to settle, and the
+// run start is the only place that may clear it.
 func (p *Provisioner) settleItem(character string, item uint32) error {
+	run := p.runID()
 	grants, err := p.grants().forCharacter(p.Server, character)
 	if err != nil {
 		return err
 	}
 	var settled []ItemGrant
 	for _, grant := range grants {
-		if grant.Item == item {
+		if grant.Item == item && grant.Run == run {
 			settled = append(settled, grant)
 		}
 	}
@@ -1393,7 +1697,7 @@ func (p *Provisioner) settleItem(character string, item uint32) error {
 		return err
 	}
 	for _, pg := range pending {
-		if pg.Item == item {
+		if pg.Item == item && pg.Run == run {
 			if err := p.grants().dropPending(pg); err != nil {
 				return err
 			}
@@ -1423,6 +1727,11 @@ func itemsGiveRow(bot, item string, ids any, err error, lines []string, clearEvi
 	}
 	text := tbErrText(err, lines)
 	if _, pending := asPendingGrant(err); pending {
+		return rowOf("bot_items", false, ids, "SKIPPED needs=bot_items: "+text)
+	}
+	if _, polluted := asPollutedBaseline(err); polluted {
+		// The run start could not prove the character's bags clean: the
+		// trial that needs it SKIPs, on bags no give may enter.
 		return rowOf("bot_items", false, ids, "SKIPPED needs=bot_items: "+text)
 	}
 	var carried *CarriedItem

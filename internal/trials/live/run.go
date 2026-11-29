@@ -89,8 +89,11 @@ type Repeat struct {
 	// RunBaseline is this run's per-character, per-item baseline, and OnBench
 	// says whether a character is named in the slots file (baseline.go): the
 	// teardown resets what the run gave such a character to that baseline.
+	// Run is this run's stamp: the grant records it writes carry it, so a
+	// later run's teardown never settles them.
 	RunBaseline *RunBaseline
 	OnBench     func(string) bool
+	Run         string
 
 	// Server is the test server's name (item grants are per server).
 	Server string
@@ -155,6 +158,7 @@ type Runner struct {
 	Baseline *RunBaseline
 
 	started    string
+	runID      string
 	repLog     []map[string]any
 	trials     map[string]map[string]any
 	trialIDs   []string
@@ -459,7 +463,7 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 	rep := &Repeat{Index: index, Dir: repDir, Trial: trial, TrialID: id,
 		Client: r.Client, Marks: marks, Ledger: r.Ledger,
 		TrialHires: &r.trialHires, Account: r.Account,
-		RunBaseline: r.baselineOf(), OnBench: r.onBench}
+		RunBaseline: r.baselineOf(), OnBench: r.onBench, Run: r.runIDOf()}
 	collect := NewCollector(r.Client, repDir, marks, &rep.Guids, r.Ledger)
 	guard := NewGuard(r.Client, GuardOptions{Ledger: r.Ledger, Marks: marks,
 		PlayerGUID: playerGUID, DryRun: r.dry(), Abort: r.Abort,
@@ -724,6 +728,16 @@ func (r *Runner) baselineOf() *RunBaseline {
 		r.Baseline = NewRunBaseline()
 	}
 	return r.Baseline
+}
+
+// runIDOf names this runner's run: the stamp its grant records carry, so a
+// later run's teardown never settles them (items.go). One Runner is one run,
+// and every repeat of it shares the stamp.
+func (r *Runner) runIDOf() string {
+	if r.runID == "" {
+		r.runID = newRunID()
+	}
+	return r.runID
 }
 
 // writeRUN rewrites RUN.json with every trial finished so far, so the run

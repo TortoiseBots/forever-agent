@@ -423,7 +423,7 @@ func (r *Runner) trialTeardown(ctx context.Context, rep *Repeat, trialID string)
 	hires := acquiredHires(rep)
 	prov := &Provisioner{Client: rep.Client, TB: tb, Ledger: rep.Ledger, Server: r.Server,
 		GrantPath: rep.GrantPath, Account: rep.Account, SessionPath: rep.SessionPath, Trial: rep.TrialID,
-		Repeat: rep.Index, Baseline: rep.RunBaseline, OnBench: rep.OnBench}
+		Repeat: rep.Index, Baseline: rep.RunBaseline, OnBench: rep.OnBench, Run: rep.Run}
 	if prov.Server == "" {
 		prov.Server = rep.Server
 	}

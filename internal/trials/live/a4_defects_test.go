@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -477,9 +478,20 @@ func (b *bagModel) answer(line string) []string {
 		}
 		created := ""
 		if !merged {
-			created = b.newItemLocked(item, 255, b.freeBagSlotLocked(), n, false).guid
+			// The module's `.tb additem` goes through StoreNewItemInBestSlots:
+			// it equips the new instance when the item's slot is free
+			// (swap = false) and stores it in the main bag otherwise. A worn
+			// give is not a bag row: its units are carried, never bagged.
+			if slot, equippable := b.itemSlot[item]; equippable && n == 1 && b.worn[slot] == 0 {
+				created = b.newItemLocked(item, 255, slot, 1, true).guid
+				b.worn[slot] = item
+			} else {
+				created = b.newItemLocked(item, 255, b.freeBagSlotLocked(), n, false).guid
+				b.inv[item] += n
+			}
+		} else {
+			b.inv[item] += n
 		}
-		b.inv[item] += n
 		if b.mergeAfterAdd > 0 && created != "" {
 			for _, it := range b.items {
 				if it.guid == created {
@@ -489,11 +501,27 @@ func (b *bagModel) answer(line string) []string {
 				}
 			}
 		}
-		out := []string{fmt.Sprintf("TortoiseBots: %s now has %d of item %d.", f[2], b.inv[item], item)}
+		out := []string{fmt.Sprintf("TortoiseBots: %s now has %d of item %d.", f[2], b.inv[item]+b.wornCountLocked(item), item)}
 		if !b.noCreated {
 			out = append(out, fmt.Sprintf("additem bot=%s item=%d created=%s", f[2], item, created))
 		}
 		return out
+	case "gear":
+		// `.tb gear <bot> show`: the server's own occupied equipment slots,
+		// one record per slot, never an instance.
+		b.lines = append(b.lines, line)
+		slots := make([]int, 0, len(b.worn))
+		for slot, entry := range b.worn {
+			if entry != 0 {
+				slots = append(slots, slot)
+			}
+		}
+		sort.Ints(slots)
+		out := []string{"gear-begin #T"}
+		for _, slot := range slots {
+			out = append(out, fmt.Sprintf("gear bot=%s slot=%d item=%d ilvl=40 score=0 res=0,0,0,0,0,0 #T", f[2], slot, b.worn[slot]))
+		}
+		return append(out, fmt.Sprintf("gear-end count=%d records=%d bots=1 target=%s #T", len(slots), len(slots), f[2]))
 	case "unequip":
 		b.lines = append(b.lines, line)
 		if len(f) != 5 || f[3] != "guid" || b.refuseUnequip {

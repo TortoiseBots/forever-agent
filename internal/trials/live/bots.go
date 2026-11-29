@@ -76,9 +76,14 @@ type Provisioner struct {
 	// Trial names the trial whose gives this provisioner records, so a
 	// pending grant record can say which trial sent the give that never
 	// answered. It is evidence only, never part of a match. Repeat is the
-	// repeat index of that trial, carried the same way.
+	// repeat index of that trial, carried the same way. Run names the run
+	// that writes the records: the teardown's settleItem retires only its
+	// own run's records, so a record from an earlier run is never settled by
+	// this one. Empty in a bare provisioner means the records carry no run
+	// stamp (the tests' direct use); the runner always sets it.
 	Trial  string
 	Repeat int
+	Run    string
 
 	// Baseline and OnBench are the run baseline of the slots file's
 	// characters (baseline.go): a give on such a character resets to the run
@@ -985,9 +990,10 @@ func specOverlay(over any, class, spec string, base []any) []any {
 // ensureBotGear covers the trial's `bot_items` row: the consumable luggage
 // AND the `blue` kit read-back. Trial items (e.g. Sweet Nectar) are luggage,
 // granted by free-text additem and proved to exist by typed `ItemScan`
-// (exists=yes). The `blue` kit is scanned the same way and each scannable
-// piece is worn through typed `Equip replace`; the row is ok ONLY when the
-// scans prove every expected id and every equip answers `equipped`. The
+// (exists=yes). The `blue` kit is scanned the same way, then each piece's give
+// must put its own instance on the body (the server's gear read proves it; no
+// `.tb equip`, which would create a copy no grant names); the row is ok ONLY
+// when the scans prove every expected id and every give's copy is worn. The
 // overlay carries no kit for the other classes, so a spec that wants worn
 // gear returns ok=false with a SKIPPED reason: a required row that is SKIPPED
 // makes the trial SKIPPED, never PASS.
@@ -1001,7 +1007,10 @@ func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name stri
 	// unit of that id is the bench's because the give only went out with a
 	// zero baseline. A copy no record names is never touched: not the hire's
 	// own stack, not a copy that merged. A clear that cannot be proved fails
-	// this row closed instead of giving into bags it cannot certify.
+	// this row closed instead of giving into bags it cannot certify. A
+	// slots-file character's earlier-run records are handled by its run start
+	// (items.go's benchStart), which runs before every give and stops on a
+	// leftover it cannot prove; this clear is the non-slot rule's.
 	clearEv, clearOK := p.ClearGiven(ctx, name)
 	if !clearOK {
 		p.Ledger.Add(map[string]any{"kind": "items_clear_failed", "bot": name, "evidence": clearEv})
@@ -1013,12 +1022,32 @@ func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name stri
 		}
 		return rowOf("bot_items", false, itemIDs(spec.Items), "leftover trial items not cleared: "+clearEv), nil
 	}
+	var kit []botKitItem
 	if spec.Gear != "" {
-		kit := botGearKit(spec.Class, spec.Gear, spec.Level)
+		kit = botGearKit(spec.Class, spec.Gear, spec.Level)
 		if len(kit) == 0 {
 			return rowOf("bot_items", false, kitSummary(spec),
 				"SKIPPED needs=bot_items: no "+spec.Gear+" kit for "+spec.Class+" level "+itoa(spec.Level)+" in the Forever overlay (nothing scanned or equipped)"), nil
 		}
+	}
+	// The run start reads the run baseline of every item id this setup will
+	// give, in one pass and before any give of the run (items.go's benchStart):
+	// a loot or a use between two gives must not become the baseline.
+	if p.isBench(name) {
+		ids := make([]uint32, 0, len(spec.Items)+len(kit))
+		for _, id := range itemIDs(spec.Items) {
+			if id != 0 { // an unknown name is reported by its own give
+				ids = append(ids, id)
+			}
+		}
+		for _, item := range kit {
+			ids = append(ids, item.Entry)
+		}
+		if err := p.benchStart(ctx, name, ids); err != nil {
+			return rowOf("bot_items", false, ids, "SKIPPED needs=bot_items: "+err.Error()), nil
+		}
+	}
+	if kit != nil {
 		return p.wearKit(ctx, spec, name, kit)
 	}
 	for _, item := range spec.Items {
@@ -1062,9 +1091,11 @@ var botKitProficiencies = map[string][]uint32{
 	"rogue":   {9077},
 }
 
-// wearKit grants, scans and wears one bot kit: every piece must scan as
-// existing and equippable and every equip must answer "equipped", else the
-// row is a failed read-back (the core's own refusal is the evidence).
+// wearKit gives and wears one bot kit: every piece must scan as existing and
+// equippable, the give must put that copy on the body (the server's own gear
+// read says so), and no `.tb equip` is sent. A piece the give could not put on
+// makes the row SKIPPED needs=bot_items: the module cannot equip a named
+// instance, and a copy no grant names is never created.
 func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, kit []botKitItem) (map[string]any, error) {
 	ids := make([]uint32, 0, len(kit))
 	for _, item := range kit {
@@ -1076,12 +1107,43 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 		cancel()
 		p.Ledger.Add(map[string]any{"kind": "kit_proficiency", "bot": name, "spells": spells, "reply": learnSummary(rep, err)})
 	}
+	equipped := 0
+	// The core's `.tb additem` already equips the piece when its slot is free
+	// (StoreNewItemInBestSlots). The module's `.tb equip ... replace` takes an
+	// item id, not an instance: on a piece already worn it stores and swaps in
+	// a SECOND copy no grant names, and it cannot put a named bag instance on
+	// either. So each give is followed by the server's own gear read, and the
+	// piece counts only when that read shows a slot the give filled with it.
+	// A gear read that fails is kept for the row's evidence and does not stop
+	// the gives themselves: a give whose answer names no copy is a fatal stop
+	// that must not be hidden behind a read the module does not answer.
+	before, gearErr := p.wornSlots(ctx, name)
 	for _, item := range kit {
-		lines, err := p.giveItem(ctx, name, item.Name, item.Entry, 1)
-		if err != nil {
-			return p.giveFailedRow(ctx, name, item.Name, ids, err, lines), grantFailure(err)
+		lines, gerr := p.giveItem(ctx, name, item.Name, item.Entry, 1)
+		if gerr != nil {
+			return p.giveFailedRow(ctx, name, item.Name, ids, gerr, lines), grantFailure(gerr)
 		}
+		if gearErr != nil {
+			continue
+		}
+		after, serr := p.wornSlots(ctx, name)
+		if serr != nil {
+			gearErr = serr
+			continue
+		}
+		if countWorn(after, item.Entry) <= countWorn(before, item.Entry) {
+			// The give's copy went to the bags (its slot was taken), and the
+			// module cannot put that named instance on: nothing is moved
+			// rather than create an unrecorded copy.
+			return rowOf("bot_items", false, ids, fmt.Sprintf(
+				"SKIPPED needs=bot_items: item %d (%s) was given but the module did not put it on (its slot is taken, so the give stored it in the bags), and its `.tb equip` takes an item id and would create a copy no grant names: nothing was equipped",
+				item.Entry, item.Name)), nil
+		}
+		equipped++
+		before = after
 	}
+	// The read-only scan proves the kit is what the server holds and can
+	// equip; a refusal here is the core's own answer.
 	tctx, cancel := p.ctxOf(ctx)
 	rep, err := p.TB.ItemScan(tctx, name, ids...)
 	cancel()
@@ -1102,30 +1164,54 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 			return rowOf("bot_items", false, ids, fmt.Sprintf(".tb itemscan %s: item %d (%s) cannot be equipped", name, item.Entry, item.Name)), nil
 		}
 	}
-	equipped := 0
-	for _, item := range kit {
-		// A give whose slot was free is already equipped by the core's
-		// `.tb additem` (StoreNewItemInBestSlots equips when it can). The
-		// module's `.tb equip ... replace` does not detect the same item on
-		// the body: it stores and swaps in a second copy, so one kit piece
-		// can read 2. A bench character's teardown resets the item id by
-		// count for that reason (items.go).
-		tctx, cancel := p.ctxOf(ctx)
-		eq, err := p.TB.Equip(tctx, name, item.Entry, true)
-		cancel()
-		p.Ledger.Add(map[string]any{"kind": "equip", "bot": name, "item": item.Entry, "reply": eq.Result + " " + eq.Why})
-		if err != nil {
-			return rowOf("bot_items", false, ids, fmt.Sprintf(".tb equip %s %d: %s", name, item.Entry, tbErrText(err, nil))), nil
-		}
-		if !strings.EqualFold(eq.Result, "equipped") {
-			return rowOf("bot_items", false, ids, fmt.Sprintf(".tb equip %s %d (%s): %s %s", name, item.Entry, item.Name, eq.Result, eq.Why)), nil
-		}
-		equipped++
-		// The grant is the instance GUID: a worn piece keeps the same GUID,
-		// so the clear finds it in the server's instance list (worn, with
-		// its slot) and unequips exactly that copy.
+	if gearErr != nil {
+		return rowOf("bot_items", false, ids, ".tb gear "+name+" show: "+tbErrText(gearErr, nil)), nil
 	}
-	return rowOf("bot_items", true, ids, fmt.Sprintf("%s kit: %d piece(s) scanned exists and equipped", spec.Gear, equipped)), nil
+	return rowOf("bot_items", true, ids, fmt.Sprintf("%s kit: %d piece(s) scanned exists and worn by the give's own instance (no equip sent)", spec.Gear, equipped)), nil
+}
+
+// wornSlots reads the server's own occupied equipment slots for a character:
+// `.tb gear <character> show`, slot -> item id. It is the fresh read the kit
+// uses to prove which copy a give put on, never the client's equipment
+// snapshot (which keeps its old rows after a server-side move).
+func (p *Provisioner) wornSlots(ctx context.Context, name string) (map[int]uint32, error) {
+	tctx, cancel := p.ctxOf(ctx)
+	defer cancel()
+	rep, err := p.TB.GearShow(tctx, name)
+	if p.Ledger != nil {
+		p.Ledger.Add(map[string]any{"kind": "gear", "bot": name, "reply": gearSummary(rep, err)})
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[int]uint32, len(rep.Slots))
+	for _, slot := range rep.Slots {
+		out[slot.Slot] = slot.Item
+	}
+	return out, nil
+}
+
+// countWorn is how many occupied slots hold item.
+func countWorn(slots map[int]uint32, item uint32) int {
+	n := 0
+	for _, have := range slots {
+		if have == item {
+			n++
+		}
+	}
+	return n
+}
+
+// gearSummary renders a gear read for the ledger.
+func gearSummary(rep tbcmd.GearReport, err error) string {
+	if err != nil {
+		return err.Error()
+	}
+	parts := make([]string, 0, len(rep.Slots))
+	for _, slot := range rep.Slots {
+		parts = append(parts, fmt.Sprintf("%d=%d", slot.Slot, slot.Item))
+	}
+	return strings.Join(parts, " ")
 }
 
 // botKitItem is one piece of a bot gear kit.

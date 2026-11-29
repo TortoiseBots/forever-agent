@@ -640,8 +640,11 @@ func TestWornGrantIsUnequippedAndRemovedWithTheItem(t *testing.T) {
 	if _, err := prov.giveItem(context.Background(), "Bheal", "Whitemane's Chapeau", 7720, 1); err != nil {
 		t.Fatal(err)
 	}
-	if eq, err := prov.TB.Equip(context.Background(), "Bheal", 7720, true); err != nil || eq.Result != "equipped" {
-		t.Fatalf("equip failed: %v %+v", err, eq)
+	// `.tb additem` equipped the piece when its slot was free: the give's
+	// instance is the worn copy, and no `.tb equip` (which would create an
+	// unrecorded second copy) is sent.
+	if got := bags.wornAt(0); got != 7720 {
+		t.Fatalf("the give must leave its instance worn, slot0=%d", got)
 	}
 	granted := readGrants(t, prov.GrantPath)
 	if len(granted) != 1 {
@@ -695,8 +698,8 @@ func TestSetupClearsWornLeftoversBeforeItGivesNewGear(t *testing.T) {
 	if _, err := prov.giveItem(context.Background(), "Bheal", "given item", first, 1); err != nil {
 		t.Fatal(err)
 	}
-	if eq, err := prov.TB.Equip(context.Background(), "Bheal", first, true); err != nil || eq.Result != "equipped" {
-		t.Fatalf("equip failed: %v %+v", err, eq)
+	if got := bags.wornAt(0); got != first {
+		t.Fatalf("the earlier trial's give must leave its piece worn, slot0=%d", got)
 	}
 	start := len(bags.lines)
 	row, gerr := prov.ensureBotGear(context.Background(), BotSpec{Class: "priest", Gear: "blue", Level: 40}, "Bheal")
@@ -777,9 +780,8 @@ func TestWornGrantWithoutInstanceUnequipIsLeftWorn(t *testing.T) {
 	if _, err := prov.giveItem(context.Background(), "Bheal", "Whitemane's Chapeau", 7720, 1); err != nil {
 		t.Fatal(err)
 	}
-	if eq, err := prov.TB.Equip(context.Background(), "Bheal", 7720, true); err != nil || eq.Result != "equipped" {
-		t.Fatalf("equip failed: %v %+v", err, eq)
-	}
+	// The give's own instance is worn: `.tb additem` equipped it when its
+	// slot was free.
 	bags.refuseUnequip = true
 	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
 	if ok || !strings.Contains(ev, "unequip by instance refused") {
@@ -810,9 +812,8 @@ func TestReplacementInTheSlotIsNeverUnequipped(t *testing.T) {
 	if _, err := prov.giveItem(context.Background(), "Bheal", "Whitemane's Chapeau", 7720, 1); err != nil {
 		t.Fatal(err)
 	}
-	if eq, err := prov.TB.Equip(context.Background(), "Bheal", 7720, true); err != nil || eq.Result != "equipped" {
-		t.Fatalf("equip failed: %v %+v", err, eq)
-	}
+	// The give's own instance is worn: `.tb additem` equipped it when its
+	// slot was free.
 	recorded := readGrants(t, prov.GrantPath)[0].GUID
 	bags.swapBeforeUnequip = true
 	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
@@ -1147,23 +1148,36 @@ func TestClearKeepsANonzeroRunBaseline(t *testing.T) {
 	}
 }
 
-// A kit piece the give created can read 2 after the equip: `.tb additem`
-// equips one copy, and the following `.tb equip ... replace` stores and swaps
-// in a second one. The bench-character clear resets the item id to the run
-// baseline (0), so both copies go.
+// A kit piece the give created and the module put on is one instance worn in
+// its slot: `.tb additem` equips it, and no `.tb equip ... replace` may add a
+// second, unrecorded copy. The bench clear takes the recorded worn instance
+// off by its GUID and removes its one unit, so the item id returns to the run
+// baseline (0).
 func TestClearResetsADoubleKitPieceToTheRunBaseline(t *testing.T) {
 	prov, _, bags := bagProv(t)
 	benchGrants(prov, "Bheal")
+	bags.itemSlot[9420] = 0
 	if _, err := prov.giveItem(context.Background(), "Bheal", "Adventurer's Pith Helmet", 9420, 1); err != nil {
 		t.Fatal(err)
 	}
-	bags.loot(9420, 1) // the `.tb equip replace` copy
-	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
-	if !ok {
-		t.Fatalf("a kit piece read as 2 must reset to the run baseline: %q", ev)
+	if got := bags.wornAt(0); got != 9420 {
+		t.Fatalf("the give's piece must be worn, slot0=%d", got)
 	}
 	if got := bags.count(9420); got != 0 {
-		t.Fatalf("both copies must be gone, bags=%d", got)
+		t.Fatalf("a worn give must not stack a bag copy, bags=%d", got)
+	}
+	if got := bags.seen(".tb equip"); len(got) != 0 {
+		t.Fatalf("no equip may create a second copy: %v", got)
+	}
+	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+	if !ok {
+		t.Fatalf("a worn kit piece must reset to the run baseline: %q", ev)
+	}
+	if got := bags.wornAt(0); got != 0 {
+		t.Fatalf("the worn piece must be off the body, slot0=%d", got)
+	}
+	if ids := bagGUIDs(bags, 9420); len(ids) != 0 {
+		t.Fatalf("the recorded instance must be gone: %v", ids)
 	}
 }
 
@@ -1230,5 +1244,205 @@ func TestClearResetsAnItemWhoseRecordedInstanceIsGone(t *testing.T) {
 	}
 	if got := bags.count(9420); got != 0 {
 		t.Fatalf("the item id must reset, bags=%d", got)
+	}
+}
+
+// seedEarlierGrant writes one give's record as an earlier run left it: no run
+// stamp, so no run of this process can call it its own.
+func seedEarlierGrant(t *testing.T, path string, rec map[string]any) {
+	t.Helper()
+	list := []any{}
+	if raw, err := os.ReadFile(path); err == nil {
+		if err := json.Unmarshal(raw, &list); err != nil {
+			t.Fatalf("the seeded journal is not a JSON list: %v", err)
+		}
+	}
+	list = append(list, rec)
+	raw, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A killed run's leftovers are cleared at the next run's start, before its
+// first give: the strict rule removes exactly the units the earlier give
+// proves (baseline + units now), and those records are retired. The give then
+// lands on the cleaned bags, never on top of the earlier run's stack.
+func TestBenchStartClearsALeftoverGiveFromAnEarlierRun(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	benchGrants(prov, "Bheal")
+	prov.Run = "run-b"
+	bags.set(1708, 20)
+	seedEarlierGrant(t, prov.GrantPath, map[string]any{
+		"server": "test2", "character": "Bheal", "item": 1708, "guid": "1",
+		"units": 20, "baseline": 0, "grant": 7001})
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 20); err != nil {
+		t.Fatalf("the give must start on bags the earlier run's units were cleared from: %v", err)
+	}
+	if got := bags.count(1708); got != 20 {
+		t.Fatalf("the earlier run's 20 units must be gone before the give: bags=%d want the give's 20", got)
+	}
+	left := readGrants(t, prov.GrantPath)
+	if len(left) != 1 || left[0].Units != 20 {
+		t.Fatalf("only this give's record may stay: %+v", left)
+	}
+}
+
+// An earlier run's give whose units the strict rule cannot prove (a pending
+// record and a stack already carried) stops the run's start: the give never
+// goes out and no count is taken as the run baseline.
+func TestBenchStartStopsOnAPollutedBaseline(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	benchGrants(prov, "Bheal")
+	prov.Run = "run-b"
+	bags.set(1708, 5)
+	seedEarlierGrant(t, prov.GrantPath, map[string]any{
+		"server": "test2", "character": "Bheal", "item": 1708,
+		"units": 5, "baseline": 0, "grant": 7002, "pending": true})
+	_, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 20)
+	if err == nil || !strings.Contains(err.Error(), "polluted baseline: Bheal item 1708") {
+		t.Fatalf("an unproven leftover must stop the give: %v", err)
+	}
+	if got := bags.seen(".tb additem"); len(got) != 0 {
+		t.Fatalf("nothing may be given into a polluted baseline: %v", got)
+	}
+	if got := bags.count(1708); got != 5 {
+		t.Fatalf("a polluted baseline is read, never taken: bags=%d want 5", got)
+	}
+	pending, perr := prov.grants().pendingFor("test2", "Bheal")
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if len(pending) != 1 {
+		t.Fatalf("the earlier run's unproven record must stay for a human: %+v", pending)
+	}
+	row, gerr := prov.ensureBotGear(context.Background(), BotSpec{Class: "priest",
+		Items: []TrialItem{{Name: "Sweet Nectar", Count: 20}}}, "Bheal")
+	if gerr != nil {
+		t.Fatalf("a polluted baseline is a SKIP, not a stop of the sweep: %v", gerr)
+	}
+	if row == nil || skippedIn(rowEvidence(row)) != "bot_items" {
+		t.Fatalf("the trial that needs the character must SKIP needs=bot_items: %v", row)
+	}
+}
+
+// The run baseline is one read per character at the run's start, not a read at
+// each item id's first give: units of an item that arrive between trials do
+// not become the bench's baseline.
+func TestBenchBaselineIsTakenAtRunStartNotAtEachGivesFirst(t *testing.T) {
+	prov, s, bags := bagProv(t)
+	benchGrants(prov, "Bheal")
+	// The run start reads every id the trial will give, before its first give.
+	if err := prov.benchStart(context.Background(), "Bheal", []uint32{9420, 1708}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Adventurer's Pith Helmet", 9420, 1); err != nil {
+		t.Fatal(err)
+	}
+	bags.loot(1708, 3) // a loot of an item whose first give comes later
+	next := levelProv(s)
+	next.Server, next.GrantPath = prov.Server, prov.GrantPath
+	next.Baseline, next.OnBench = prov.Baseline, prov.OnBench
+	if _, err := next.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 20); err != nil {
+		t.Fatal(err)
+	}
+	if got := bags.count(1708); got != 23 {
+		t.Fatalf("the give must land on the looted units, bags=%d", got)
+	}
+	ev, ok := next.ClearGiven(context.Background(), "Bheal")
+	if !ok {
+		t.Fatalf("the run baseline must reset the given id: %q", ev)
+	}
+	if got := bags.count(1708); got != 0 {
+		t.Fatalf("the looted 3 units are not the bench's baseline: bags=%d want 0", got)
+	}
+}
+
+// The clear of this run never retires an earlier run's record: settleItem acts
+// only on the grants and pending records this run wrote.
+func TestSettleItemKeepsAnEarlierRunsRecords(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	benchGrants(prov, "Bheal")
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 20); err != nil {
+		t.Fatal(err)
+	}
+	seedEarlierGrant(t, prov.GrantPath, map[string]any{
+		"server": "test2", "character": "Bheal", "item": 1708, "guid": "99",
+		"units": 5, "baseline": 0, "grant": 7003, "run": "earlier-run"})
+	if _, ok := prov.ClearGiven(context.Background(), "Bheal"); !ok {
+		t.Fatalf("this run's give must clear")
+	}
+	if got := bags.count(1708); got != 0 {
+		t.Fatalf("this run's 20 units must be gone, bags=%d", got)
+	}
+	left := readGrants(t, prov.GrantPath)
+	if len(left) != 1 {
+		t.Fatalf("the earlier run's record must stay and this run's must retire: %+v", left)
+	}
+	raw, err := os.ReadFile(prov.GrantPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || strOf(rows[0]["run"]) != "earlier-run" {
+		t.Fatalf("the earlier run's record must stay and this run's must retire: %s", raw)
+	}
+}
+
+// The give's own instance is the worn one when the module's `.tb additem`
+// equipped it: wearKit proves that with the server's gear read and sends no
+// `.tb equip`, which would store and swap in an unrecorded second copy.
+func TestWearKitKeepsThePieceTheGivePutOn(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	bags.itemSlot[9420] = 0
+	kit := []botKitItem{{Entry: 9420, Name: "Adventurer's Pith Helmet", Slot: "head"}}
+	row, err := prov.wearKit(context.Background(), BotSpec{Class: "priest", Gear: "blue", Level: 40}, "Bheal", kit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row == nil || !rowOK(row) {
+		t.Fatalf("a piece the give put on must pass the kit row: %v", row)
+	}
+	if got := bags.seen(".tb equip"); len(got) != 0 {
+		t.Fatalf("no equip may create a second copy: %v", got)
+	}
+	if got := bags.wornAt(0); got != 9420 {
+		t.Fatalf("the give's instance must stay worn, slot0=%d", got)
+	}
+	if got := bags.count(9420); got != 0 {
+		t.Fatalf("a worn give must not leave a bag copy, bags=%d", got)
+	}
+}
+
+// A give whose slot is taken stores its copy in the bags, and the module has
+// no way to put that named instance on (its `.tb equip` takes an item id and
+// creates a new copy): the kit row is SKIPPED, never a pass on an unrecorded
+// copy.
+func TestWearKitSkipsAPieceTheGiveCouldNotWear(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	bags.itemSlot[9420] = 0
+	bags.setWorn(0, 5555) // another piece holds the slot
+	kit := []botKitItem{{Entry: 9420, Name: "Adventurer's Pith Helmet", Slot: "head"}}
+	row, err := prov.wearKit(context.Background(), BotSpec{Class: "priest", Gear: "blue", Level: 40}, "Bheal", kit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row == nil || rowOK(row) {
+		t.Fatalf("a piece the give could not put on must not pass: %v", row)
+	}
+	if got := skippedIn(rowEvidence(row)); got != "bot_items" {
+		t.Fatalf("the module gap is SKIPPED needs=bot_items, got %q (%v)", got, row)
+	}
+	if got := bags.seen(".tb equip"); len(got) != 0 {
+		t.Fatalf("no equip may create an unrecorded copy: %v", got)
+	}
+	if got := bags.wornAt(0); got != 5555 {
+		t.Fatalf("the piece in the slot must be untouched, slot0=%d", got)
 	}
 }
