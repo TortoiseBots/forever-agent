@@ -114,9 +114,12 @@ func TestReadyCheckFinishBeforeTheStart(t *testing.T) {
 	s.party.Index = 0
 	s.party.Order = []wire.GUID{readyTestInitiator}
 	s.party.Members[readyTestInitiator] = &party.Member{GUID: readyTestInitiator, Name: "Leader", Connected: true}
-	s.fightSender = &talkFake{t: t, send: func(uint32, []byte) error { return nil }}
-	s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckCompleted, Payload: []byte{0x00, 0x03, 0x80, 0x22, 0x11, 0x08}}}
-	s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayload()}}
+	s.fightSender = &talkFake{t: t, send: func(uint32, []byte) error {
+		// The core's packets follow the request: the finish ends the one-member check, then the start goes out.
+		s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckCompleted, Payload: []byte{0x00, 0x03, 0x80, 0x22, 0x11, 0x08}}}
+		s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayload()}}
+		return nil
+	}}
 	start, err := s.readyCheck(context.Background())
 	if err != nil {
 		t.Fatalf("readyCheck: %v", err)
@@ -170,9 +173,10 @@ func TestReadyCheckSendsTheLeaderStart(t *testing.T) {
 	var sent []byte
 	s.fightSender = &talkFake{t: t, send: func(core uint32, payload []byte) error {
 		sentCore, sent = core, append([]byte(nil), payload...)
+		// The core's broadcast start follows the request.
+		s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayloadAt(1)}}
 		return nil
 	}}
-	s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayloadAt(1)}}
 	if _, err := s.readyCheck(context.Background()); err != nil {
 		t.Fatalf("readyCheck: %v", err)
 	}
@@ -223,10 +227,13 @@ func TestReadyCheckLateStartIsNotConfirmed(t *testing.T) {
 	old := groupConfirmWait
 	groupConfirmWait = 30 * time.Millisecond
 	t.Cleanup(func() { groupConfirmWait = old })
-	s.fightSender = &talkFake{t: t, send: func(uint32, []byte) error { return nil }}
-
 	offlineResp := []byte{0x03, 0x80, 0x22, 0x11, 0x08, 0x03, 0x80, 0x22, 0x22, 0x08, 0x00}
-	s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckResponse, Payload: offlineResp}}
+	s.fightSender = &talkFake{t: t, send: func(uint32, []byte) error {
+		// The offline member's answer is the check's pre-run: it follows the request.
+		s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckResponse, Payload: offlineResp}}
+		return nil
+	}}
+
 	if _, err := s.readyCheck(context.Background()); err == nil {
 		t.Fatal("readyCheck succeeded without a start")
 	}
@@ -242,6 +249,58 @@ func TestReadyCheckLateStartIsNotConfirmed(t *testing.T) {
 	}
 	if !rc.Active || rc.Complete {
 		t.Fatalf("the late start = %+v, want a running check", rc)
+	}
+}
+
+// TestReadyCheckHandlesTheQueuedStartBeforeTheNextRequest: a packet waits in the session's event queue until a wait
+// takes it, so a start can reach the socket and stay unseen while the party looks quiet. The call handles what the
+// readers already delivered before it arms its request, so the queued start is the timed-out request's check and the
+// new request is not confirmed by it after the quiet boundary retired that request.
+func TestReadyCheckHandlesTheQueuedStartBeforeTheNextRequest(t *testing.T) {
+	s := newSession(Options{Logf: func(string, ...any) {}}, &Report{Counts: make(map[string]int)}, context.Background())
+	defer s.pumpCancel()
+	s.initChat()
+	peer := wire.GUID{Low: 0x2222, High: 0x0800000000000000}
+	s.party.SelfGUID = readyTestInitiator
+	s.party.InParty = true
+	s.party.RosterValid = true
+	s.party.LeaderGUID = readyTestInitiator
+	s.party.PartyGUID = readyTestParty
+	s.party.Index = 0
+	s.party.Order = []wire.GUID{readyTestInitiator, peer}
+	s.party.Members[readyTestInitiator] = &party.Member{GUID: readyTestInitiator, Name: "Leader", Connected: true}
+	s.party.Members[peer] = &party.Member{GUID: peer, Name: "Mate", Connected: true}
+	old := groupConfirmWait
+	groupConfirmWait = 30 * time.Millisecond
+	t.Cleanup(func() { groupConfirmWait = old })
+	sent := 0
+	s.fightSender = &talkFake{t: t, send: func(uint32, []byte) error {
+		sent++
+		return nil
+	}}
+
+	// The first request's wait ends with no start, so the party's quiet period starts.
+	if _, err := s.readyCheck(context.Background()); err == nil {
+		t.Fatal("the first request was confirmed without a start")
+	}
+	// Its start reaches the socket afterwards and waits in the queue, unhandled.
+	s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayload()}}
+	// The party stays quiet past the model's five-second window.
+	time.Sleep(6 * time.Second)
+
+	// The second request must not be confirmed by the start the queue still holds: it is the first request's.
+	if _, err := s.readyCheck(context.Background()); err == nil {
+		t.Fatal("the second request was confirmed by the first request's queued start")
+	}
+	if sent != 2 {
+		t.Fatalf("sent %d packet(s), want 2", sent)
+	}
+	rc := s.party.ReadyCheckOf(readyTestParty)
+	if rc == nil || !rc.Active {
+		t.Fatalf("the queued start was not handled: %+v", rc)
+	}
+	if rc.Requested != 0 {
+		t.Fatalf("the queued start confirmed a request: requested=%d", rc.Requested)
 	}
 }
 
@@ -371,11 +430,12 @@ func TestReadyCheckUnseenFinishDoesNotCompleteTheNewCheck(t *testing.T) {
 	old := groupConfirmWait
 	groupConfirmWait = 30 * time.Millisecond
 	t.Cleanup(func() { groupConfirmWait = old })
-	s.fightSender = &talkFake{t: t, send: func(uint32, []byte) error { return nil }}
-
-	// The joined check's finish, then the start of the check the request produces.
-	s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckCompleted, Payload: []byte{0x00, 0x03, 0x80, 0x22, 0x11, 0x08}}}
-	s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayload()}}
+	s.fightSender = &talkFake{t: t, send: func(uint32, []byte) error {
+		// The joined check's finish, then the start of the check the request produces.
+		s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckCompleted, Payload: []byte{0x00, 0x03, 0x80, 0x22, 0x11, 0x08}}}
+		s.events <- event{side: sideInstance, p: worldconn.Packet{Core: wire.SMSGReadyCheckStarted, Payload: readyStartedPayload()}}
+		return nil
+	}}
 	rc, err := s.readyCheck(context.Background())
 	if err != nil {
 		t.Fatalf("readyCheck: %v", err)

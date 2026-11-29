@@ -21,8 +21,8 @@ const MaxReadyChecks = 4
 const MaxReadyChains = 4
 
 // readyIdleWindow is how long the party must stay quiet -- no check of it running, no request of it armed -- before
-// the ready-check chain retires the requests whose start it never saw. The core decides a request when it processes
-// it and emits an accepted request's start at once, on the session's own connection, so no start a retired request
+// the ready-check chain retires the requests whose start it never saw. The core decides a request on its next world
+// tick and emits an accepted request's start at once, on the session's own connection, so no start a retired request
 // produced can still be on its way after that long; the window is the five seconds the session gives a start before
 // it reports the check unconfirmed.
 const readyIdleWindow = 5 * time.Second
@@ -251,10 +251,14 @@ type pendingRoster struct {
 // runs and no request of it is armed; quiet begins when the last of those ends (a caller's wait ended, or a check's
 // finish ended the instance) and a start or an armed request breaks it. Once the party has been quiet for
 // readyIdleWindow, no start a request sent before that boundary produced can still be on its way: the core decides a
-// request when it receives it and emits an accepted one's start at once, on this session's own connection, so only a
-// stalled connection could hold one longer -- and such a connection delivers the next request no better. The next
-// BeginReadyCheck retires every request whose start the model has not seen, with the held pre-run packets, and arms
-// its own. A party change drops the chain with its candidates (dropReadyChains) and needs no boundary.
+// request on its next world tick and emits an accepted one's start at once, on this session's own connection, so
+// only a stalled connection or a stalled world tick could hold one longer -- and such a connection delivers the next
+// request no better. The session handles every packet its readers already delivered before it arms a request, so a
+// start waiting in the session's queue never counts as a quiet party. A world tick stalled longer than the caller's
+// wait plus this window is the known limit: its start can arrive after the boundary and be read as the next request's
+// confirmation; the check reported is still a real check of the same party. The next BeginReadyCheck retires every
+// request whose start the model has not seen, with the held pre-run packets, and arms its own. A party change drops
+// the chain with its candidates (dropReadyChains) and needs no boundary.
 type readyChain struct {
 	party    wire.GUID
 	index    int8                 // the party index the requests named (the roster's group category)
@@ -670,6 +674,13 @@ func (s *State) ApplyKicked(reason uint8) {
 	s.Stale = nil
 	s.Members = make(map[wire.GUID]*Member, MaxPartyMembers)
 	s.Order = nil
+	if rc := s.ReadyCheckOf(s.PartyGUID); rc != nil {
+		// The kicked character is no longer a member, so the check of this group can have no further answer or
+		// finish for it. A re-invite to the same group (its GUID is unchanged) must not inherit a running check.
+		rc.Active = false
+	}
+	// The requests this client sent to the group it was kicked from can never be answered by a start of that group.
+	s.dropReadyChains(s.PartyGUID)
 	s.clearMarks()
 	s.addEvent(Event{Kind: EventKicked, Text: fmt.Sprintf("kicked (reason %d)", reason)})
 }
@@ -758,15 +769,33 @@ func (s *State) BeginReadyCheck(index uint8) (uint64, error) {
 	return s.readySeq, nil
 }
 
-// CancelReadyCheck retires the request with the given sequence number: its wait ended without a start, or its send
-// failed. The request stays pending, because a start it produced may still be on the way; it is settled by the next
-// start of its party or by the party's quiet boundary (see RECOVERY in the model above), and until then it is one
-// more request a start might answer. With no check of the party running, the caller's retirement starts the party's
-// quiet period.
+// CancelReadyCheck retires the request with the given sequence number: its wait ended without a start. The request
+// stays pending, because a start it produced may still be on the way; it is settled by the next start of its party or
+// by the party's quiet boundary (see RECOVERY in the model above), and until then it is one more request a start
+// might answer. With no check of the party running, the caller's retirement starts the party's quiet period.
 func (s *State) CancelReadyCheck(seq uint64) {
 	for _, c := range s.readyChains {
 		if c.armed == seq {
 			c.armed = 0
+			if c.pending > 0 && !s.readyCheckRunning(c.party) && c.quiet.IsZero() {
+				c.quiet = s.clock()
+			}
+			return
+		}
+	}
+}
+
+// DropReadyCheck forgets the request with the given sequence number because nothing was written: its send failed
+// before the core could see it, so no start can ever answer it and it must not stay a candidate a later start might
+// be read as. Unlike a retired request it leaves its party's chain at once. The party can be quiet again after the
+// drop, so with other requests still unaccounted for the quiet period starts here (see RECOVERY in the model above).
+func (s *State) DropReadyCheck(seq uint64) {
+	for _, c := range s.readyChains {
+		if c.armed == seq {
+			c.armed = 0
+			if c.pending > 0 {
+				c.pending--
+			}
 			if c.pending > 0 && !s.readyCheckRunning(c.party) && c.quiet.IsZero() {
 				c.quiet = s.clock()
 			}

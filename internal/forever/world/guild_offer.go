@@ -11,6 +11,7 @@ package world
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -51,7 +52,7 @@ func (s *session) guildInvite(ctx context.Context, name string) error {
 		answer = r
 		return true
 	}); err != nil {
-		if strings.Contains(err.Error(), "did not confirm") {
+		if errors.Is(err, errGuildUnconfirmed) {
 			return fmt.Errorf("%w; the invitee may have ignored the invite (the core sends nothing)", err)
 		}
 		return err

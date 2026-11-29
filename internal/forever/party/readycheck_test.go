@@ -430,6 +430,9 @@ func TestApplyReadyCheckBoundsToTheRoster(t *testing.T) {
 //	finish LABEL       an SMSG_READY_CHECK_COMPLETED
 //	idle DURATION      the party's check stream stays silent that long (the table's clock advances; the session is
 //	                   idle when no check of the party runs and no request of it is armed)
+//	drop LABEL         the request's send failed before anything was written (DropReadyCheck)
+//	kick               an SMSG_GROUP_UNINVITE of this character (ApplyKicked)
+//	roster             a valid roster of the same party after the kick (a re-invite)
 //
 // The Codex cases of rounds 2-7 are named rows: codex-r2 (an old finish must not erase the retry),
 // codex-r3 (a silently refused request then the retry's start; an unseen finish must not complete the next check),
@@ -733,6 +736,32 @@ func TestReadyCheckOrdering(t *testing.T) {
 			},
 		},
 		{
+			name:   "kick-drops-the-running-check-and-the-chain",
+			online: true,
+			// A kick leaves no member behind: the check of that group can never end for this character, and a
+			// re-invite to the same group must not inherit it as running. The dropped chain leaves no candidate, so
+			// the next request is confirmed by its own start.
+			events: []string{"start i1", "begin old", "timeout old", "kick", "roster", "idle 6s", "begin new", "start new"},
+			want: want{
+				confirmed: []string{"new"},
+				checks: map[string]checkWant{
+					"i1":  {active: false},
+					"new": {active: true},
+				},
+			},
+		},
+		{
+			name:   "a-failed-send-leaves-no-candidate",
+			online: true,
+			// The request never reached the core, so nothing can answer it and it must not count as a candidate: the
+			// next request is confirmed by its own start without waiting out a quiet window.
+			events: []string{"begin old", "drop old", "begin new", "start new"},
+			want: want{
+				confirmed: []string{"new"},
+				checks:    map[string]checkWant{"new": {active: true}},
+			},
+		},
+		{
 			name:   "foreign-start-does-not-consume-the-request",
 			online: true,
 			events: []string{"begin old", "fstart i1", "start old"},
@@ -841,6 +870,18 @@ func TestReadyCheckOrdering(t *testing.T) {
 					})
 				case "finish":
 					s.ApplyReadyCheckCompleted(ReadyCheckCompleted{Index: 0, PartyGUID: readyPartyGUID})
+				case "drop":
+					q, ok := seq[f[1]]
+					if !ok || q == 0 {
+						t.Fatalf("%s: no request %q", ev, f[1])
+					}
+					s.DropReadyCheck(q)
+				case "kick":
+					s.ApplyKicked(0)
+				case "roster":
+					// A re-invite to the same group: the roster makes BeginReadyCheck applicable again.
+					s.RosterValid = true
+					s.InParty = true
 				case "idle":
 					d, err := time.ParseDuration(f[1])
 					if err != nil {

@@ -22,8 +22,18 @@ import (
 // and is reported as unconfirmed rather than confirmed by a start that may belong to the older request (see the
 // party model's one rule). A request the core refused is retired once the party has been quiet for five seconds, so a
 // call sent after that pause is confirmed by its own start (see the model's recovery boundary).
+//
+// Every packet the readers already delivered is handled before the request is armed. The model's quiet period is a
+// wall-clock measure of what the model has seen, and a packet waiting in the event queue has not been seen: a start
+// waiting there would otherwise be read after this request is armed, with nothing left to tell it from the start this
+// request produces.
 func (s *session) readyCheck(ctx context.Context) (*party.ReadyCheck, error) {
 	const what = "ready_check"
+	// The drain comes first: a queued roster may be what makes this character the leader, or may end the group, and
+	// a start or a finish in the queue changes the state BeginReadyCheck must read.
+	if err := s.handleQueued(ctx); err != nil {
+		return nil, err
+	}
 	if err := s.raidLeaderRank(what); err != nil {
 		return nil, err
 	}
@@ -35,7 +45,9 @@ func (s *session) readyCheck(ctx context.Context) (*party.ReadyCheck, error) {
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	if err := s.Send(wire.CMSGDoReadyCheck, party.BuildDoReadyCheck(index)); err != nil {
-		s.party.CancelReadyCheck(seq)
+		// Nothing reached the core, so no start can answer this request: it leaves the chain instead of staying a
+		// candidate a later request's start might be read as.
+		s.party.DropReadyCheck(seq)
 		return nil, err
 	}
 	s.opts.logf("party: sent a ready check for %d member(s) (index %d)", len(s.party.Members), index)
@@ -51,4 +63,20 @@ func (s *session) readyCheck(ctx context.Context) (*party.ReadyCheck, error) {
 		return nil, err
 	}
 	return s.party.ReadyCheckOf(partyGUID), nil
+}
+
+// handleQueued handles every packet the readers already delivered, without waiting for a new one. A wait applies the
+// queue one packet at a time, so a packet the readers posted before a call is invisible to the model until some wait
+// takes it; handling the queue first keeps the model's order the wire's order.
+func (s *session) handleQueued(ctx context.Context) error {
+	for {
+		select {
+		case ev := <-s.events:
+			if err := s.handle(ctx, ev); err != nil {
+				return err
+			}
+		default:
+			return nil
+		}
+	}
 }

@@ -145,9 +145,15 @@ it within 5s (...)` instead of a success. The older request stays a candidate, s
 start is reported the same way; only when the starts account for every other request is one confirmed, and when two
 accepted starts straddle a retry the second start is the retry's. A request the core refused without an answer leaves
 such a candidate too: once the party has been quiet for five seconds (no check of it running and no request of it
-waiting), the next `ready_check` retires it and is confirmed by its own start. A finish ends the
-check it names and never clears a request by itself: a check asked for right after a running one ended keeps its start
-even when that earlier check's finish was still in flight. A finish the character saw for a check it never started stays
+waiting), the next `ready_check` retires it and is confirmed by its own start. Before a request is armed the session
+handles every packet the server already delivered, so a start waiting in its queue settles the request it belongs to
+and never confirms the next one. A server whose world tick stalls longer than the caller's wait plus those five
+seconds is the known limit: its start can arrive after the boundary and be read as the next request's, although the
+check reported is still a real check of the same party. A kick, a leave and a destroyed group end that group's check
+in the session and drop its outstanding requests, so a re-invite to the same group starts from none. A request whose
+send failed reached no server and leaves no candidate. A finish ends the check it names and never clears a request by
+itself: a check asked for right after a running one ended keeps its start even when that earlier check's finish was
+still in flight. A finish the character saw for a check it never started stays
 an event unless the group's own state explains it: the core only ends a check before its start when no other member
 is online, so with another member online that finish never completes the next check. Checks are keyed by party, so a
 home check and an instance check reported to the same member at once never replace each other.
@@ -207,8 +213,8 @@ as the playing character and answers the core's guild command result for `GUILD_
 `ERR_GUILD_COMMAND_SUCCESS` (`0`) is the invite; another result is an error naming the number (`guild_invite: the
 server refused it: result 11 for command 1`). The character must be in a guild (`guild_invite: not in a guild`). The
 command result is also a `guild` `result` event. An invitee who ignores the inviter gets nothing from the core, so
-`guild_invite` times out (`guild_invite: the server did not confirm it within 5s (...); the invitee may have ignored
-the invite (the core sends nothing)`), the same as a lost packet.
+`guild_invite` times out (`guild_invite: the server did not confirm it within 5s (...): the readback did not come;
+the invitee may have ignored the invite (the core sends nothing)`), the same as a lost packet.
 
 `offer_charter` sends `CMSG_OFFER_PETITION` (the core's `0x3D0289`, wire `0x3E028C`) with the charter item's packed
 GUID and the target player's packed GUID. `item` names a charter in the inventory; without it the call uses the only
@@ -353,6 +359,6 @@ refused group command gets no answer)`.
   still be the one that started the check; a call sent after the party has been quiet for five seconds (no check
   running, no request waiting) retires that request first.
 - `accept_guild_invite: no pending guild invite`.
-- `guild_invite: the server did not confirm it within 5s (...); the invitee may have ignored the invite (the core sends
-  nothing)`.
+- `guild_invite: the server did not confirm it within 5s (...): the readback did not come; the invitee may have
+  ignored the invite (the core sends nothing)`.
 - `leave_group: not in a group`; `no valid party roster (...)` when the roster lost an update.
