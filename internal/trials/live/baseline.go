@@ -3,8 +3,9 @@ package live
 // baseline.go: the run baseline of a bench character's carried items.
 //
 // The bench characters named in the slots file (the slot's character, its
-// other characters and the `forever` block's player) are bench-owned accounts
-// on a test server: whatever they carry is bench property. A give on such a
+// other characters, the `forever` block's player and every character of its
+// `bot_pool`) are bench-owned accounts on a test server: whatever they carry
+// is bench property. A give on such a
 // character is therefore not proved by "the bags held none of it": the
 // teardown puts every item id the run gave back to the count the character
 // carried before the run's first give to it (the run baseline). Each id's

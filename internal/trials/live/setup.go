@@ -169,10 +169,14 @@ func (s *LiveSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) 
 	r.GrantPath = grants
 	r.SessionPath = s.sessionPathOf(r)
 	player := s.playerOr(r)
+	if reason, blocked := r.Blocked.Reason(player); blocked {
+		return nil, &skippedTrial{needs: "bot_items",
+			why: "character " + player + " is blocked by an earlier trial's teardown: " + reason + "; the trial does not start"}
+	}
 	prov := &Provisioner{Client: s.clientOr(r), TB: tb, Guard: r.Guard, Ledger: s.ledgerOr(r),
 		Player: player, Pool: s.Pool, Timeout: s.Timeout, Server: s.Server, GrantPath: grants,
 		Account: s.accountOf(r), SessionPath: r.SessionPath, CharGUIDs: map[string]string{}, Trial: r.TrialID, Repeat: r.Index,
-		Baseline: r.RunBaseline, OnBench: r.OnBench, Run: r.Run}
+		Baseline: r.RunBaseline, OnBench: r.OnBench, Run: r.Run, Blocked: r.Blocked}
 	// The hires are known to the repeat the moment they log in: a setup that
 	// fails or is SKIPPED later still gets them logged out and cleared, and
 	// the guid joins the registry as soon as the party roster proves it. The

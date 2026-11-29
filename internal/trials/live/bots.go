@@ -91,6 +91,9 @@ type Provisioner struct {
 	// safe.
 	Baseline *RunBaseline
 	OnBench  func(string) bool
+	// Blocked is the sweep's per-character block set (blocked.go): a
+	// character an earlier teardown left dirty gets no give and SKIPs.
+	Blocked *BlockedCharacters
 
 	// CharGUIDs maps a hire's lower-case name to the character GUID the
 	// setup read, so a grant records the character beyond its name.
@@ -998,6 +1001,10 @@ func specOverlay(over any, class, spec string, base []any) []any {
 // gear returns ok=false with a SKIPPED reason: a required row that is SKIPPED
 // makes the trial SKIPPED, never PASS.
 func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name string) (map[string]any, error) {
+	if reason, blocked := p.Blocked.Reason(name); blocked {
+		return nil, &skippedTrial{needs: "bot_items",
+			why: "character " + name + " is blocked by an earlier trial's teardown: " + reason + "; nothing is given on it"}
+	}
 	if spec.Gear == "" && len(spec.Items) == 0 {
 		return nil, nil
 	}
@@ -1091,11 +1098,15 @@ var botKitProficiencies = map[string][]uint32{
 	"rogue":   {9077},
 }
 
-// wearKit gives and wears one bot kit: every piece must scan as existing and
-// equippable, the give must put that copy on the body (the server's own gear
-// read says so), and no `.tb equip` is sent. A piece the give could not put on
-// makes the row SKIPPED needs=bot_items: the module cannot equip a named
-// instance, and a copy no grant names is never created.
+// wearKit gives and wears one bot kit by INSTANCE: each give's own copy is
+// the piece that goes on. A give whose slot was free is already worn by the
+// give (the server's own `.tb gear show` names that instance); a give whose
+// slot was taken stays in the bags and is worn with `.tb equip <bot> guid
+// <guid>`, which the module answers with the piece it displaced (the hire's
+// own). Both facts are recorded on the grant, so the teardown can take the
+// bench's copy off by that instance and put the hire's piece back before the
+// run baseline removes the bench's units. No `.tb equip ... replace` is sent:
+// it would create a second copy no grant names.
 func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, kit []botKitItem) (map[string]any, error) {
 	ids := make([]uint32, 0, len(kit))
 	for _, item := range kit {
@@ -1107,40 +1118,88 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 		cancel()
 		p.Ledger.Add(map[string]any{"kind": "kit_proficiency", "bot": name, "spells": spells, "reply": learnSummary(rep, err)})
 	}
-	equipped := 0
-	// The core's `.tb additem` already equips the piece when its slot is free
-	// (StoreNewItemInBestSlots). The module's `.tb equip ... replace` takes an
-	// item id, not an instance: on a piece already worn it stores and swaps in
-	// a SECOND copy no grant names, and it cannot put a named bag instance on
-	// either. So each give is followed by the server's own gear read, and the
-	// piece counts only when that read shows a slot the give filled with it.
-	// A gear read that fails is kept for the row's evidence and does not stop
-	// the gives themselves: a give whose answer names no copy is a fatal stop
-	// that must not be hidden behind a read the module does not answer.
-	before, gearErr := p.wornSlots(ctx, name)
+	equipped, equippedByGive, equippedByCommand := 0, 0, 0
 	for _, item := range kit {
 		lines, gerr := p.giveItem(ctx, name, item.Name, item.Entry, 1)
 		if gerr != nil {
 			return p.giveFailedRow(ctx, name, item.Name, ids, gerr, lines), grantFailure(gerr)
 		}
-		if gearErr != nil {
-			continue
-		}
-		after, serr := p.wornSlots(ctx, name)
-		if serr != nil {
-			gearErr = serr
-			continue
-		}
-		if countWorn(after, item.Entry) <= countWorn(before, item.Entry) {
-			// The give's copy went to the bags (its slot was taken), and the
-			// module cannot put that named instance on: nothing is moved
-			// rather than create an unrecorded copy.
+		created := p.grantedInstances(name, item.Entry)
+		if len(created) != 1 {
+			// An instance whose GUID no record names cannot be worn by
+			// instance, and a copy by entry is a second copy no grant names.
 			return rowOf("bot_items", false, ids, fmt.Sprintf(
-				"SKIPPED needs=bot_items: item %d (%s) was given but the module did not put it on (its slot is taken, so the give stored it in the bags), and its `.tb equip` takes an item id and would create a copy no grant names: nothing was equipped",
-				item.Entry, item.Name)), nil
+				"SKIPPED needs=bot_items: item %d (%s): the give named %d item instance(s), so the bench cannot pick its own copy to wear by instance",
+				item.Entry, item.Name, len(created))), nil
+		}
+		guid := created[0].GUID
+		slots, serr := p.gearSlots(ctx, name)
+		if serr != nil {
+			return rowOf("bot_items", false, ids, ".tb gear "+name+" show: "+tbErrText(serr, nil)), nil
+		}
+		if _, worn := wornSlotByGUID(slots, guid); worn {
+			if merr := p.grants().markKit(p.Server, name, item.Entry, guid, true, "", ""); merr != nil {
+				return nil, fmt.Errorf("item %d (%s): the worn instance %s cannot be recorded for the teardown: %w", item.Entry, item.Name, guid, merr)
+			}
+			equipped++
+			equippedByGive++
+			continue
+		}
+		// The give's copy is in the bags (its slot was taken): wear exactly
+		// that instance. The module names the piece it displaced.
+		eres, eerr := p.TB.EquipItemInstance(ctx, name, guid)
+		p.Ledger.Add(map[string]any{"kind": "equip_instance", "bot": name, "item_id": item.Entry,
+			"item_guid": guid, "result": eres.Result, "why": eres.Why, "worn": eres.Worn,
+			"displaced": eres.Displaced, "error": errText(eerr)})
+		if eerr != nil {
+			return rowOf("bot_items", false, ids, fmt.Sprintf(
+				"SKIPPED needs=bot_items: item %d (%s): .tb equip %s guid %s refused: %s; the give's copy stays in the bags",
+				item.Entry, item.Name, name, guid, tbErrText(eerr, nil))), nil
+		}
+		if eres.Result != "equipped" {
+			why := eres.Why
+			if why == "" {
+				why = "no reason"
+			}
+			return rowOf("bot_items", false, ids, fmt.Sprintf(
+				"SKIPPED needs=bot_items: item %d (%s): .tb equip %s guid %s refused (%s); the give's copy stays in the bags",
+				item.Entry, item.Name, name, guid, why)), nil
+		}
+		if eres.HasWorn && eres.Worn != guid {
+			return rowOf("bot_items", false, ids, fmt.Sprintf(
+				"UNVERIFIED: item %d (%s): .tb equip %s guid %s answered worn=%s, not the give's instance",
+				item.Entry, item.Name, name, guid, eres.Worn)), nil
+		}
+		displaced, offhand := "", ""
+		if eres.HasDisplaced {
+			displaced = eres.Displaced
+		}
+		if displaced == "" && eres.HasSlot {
+			// The module did not name a displaced piece; the gear read
+			// taken just before the move still names the instance in that
+			// slot (the hire's own), so it is not lost.
+			if old, ok := slots[eres.Slot]; ok && old.GUID != "" && old.GUID != guid {
+				displaced = old.GUID
+			}
+		}
+		if eres.HasDisplacedOffhand {
+			offhand = eres.DisplacedOffhand
+		}
+		if merr := p.grants().markKit(p.Server, name, item.Entry, guid, true, displaced, offhand); merr != nil {
+			return nil, fmt.Errorf("item %d (%s): the worn instance %s (displaced %s) cannot be recorded for the teardown: %w",
+				item.Entry, item.Name, guid, displaced, merr)
+		}
+		after, aerr := p.gearSlots(ctx, name)
+		if aerr != nil {
+			return rowOf("bot_items", false, ids, ".tb gear "+name+" show: "+tbErrText(aerr, nil)), nil
+		}
+		if _, worn := wornSlotByGUID(after, guid); !worn {
+			return rowOf("bot_items", false, ids, fmt.Sprintf(
+				"UNVERIFIED: item %d (%s): .tb equip %s guid %s answered equipped, but the gear read does not show that instance worn",
+				item.Entry, item.Name, name, guid)), nil
 		}
 		equipped++
-		before = after
+		equippedByCommand++
 	}
 	// The read-only scan proves the kit is what the server holds and can
 	// equip; a refusal here is the core's own answer.
@@ -1164,17 +1223,16 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 			return rowOf("bot_items", false, ids, fmt.Sprintf(".tb itemscan %s: item %d (%s) cannot be equipped", name, item.Entry, item.Name)), nil
 		}
 	}
-	if gearErr != nil {
-		return rowOf("bot_items", false, ids, ".tb gear "+name+" show: "+tbErrText(gearErr, nil)), nil
-	}
-	return rowOf("bot_items", true, ids, fmt.Sprintf("%s kit: %d piece(s) scanned exists and worn by the give's own instance (no equip sent)", spec.Gear, equipped)), nil
+	return rowOf("bot_items", true, ids, fmt.Sprintf("%s kit: %d piece(s) scanned exists and worn by the give's own instance (%d by the give, %d by .tb equip guid)",
+		spec.Gear, equipped, equippedByGive, equippedByCommand)), nil
 }
 
-// wornSlots reads the server's own occupied equipment slots for a character:
-// `.tb gear <character> show`, slot -> item id. It is the fresh read the kit
-// uses to prove which copy a give put on, never the client's equipment
-// snapshot (which keeps its old rows after a server-side move).
-func (p *Provisioner) wornSlots(ctx context.Context, name string) (map[int]uint32, error) {
+// gearSlots reads the server's own occupied equipment slots for a character:
+// `.tb gear <character> show`, slot -> the item and its instance GUID. It is
+// the fresh read the kit uses to prove which copy a give put on, never the
+// client's equipment snapshot (which keeps its old rows after a server-side
+// move).
+func (p *Provisioner) gearSlots(ctx context.Context, name string) (map[int]tbcmd.GearSlot, error) {
 	tctx, cancel := p.ctxOf(ctx)
 	defer cancel()
 	rep, err := p.TB.GearShow(tctx, name)
@@ -1184,22 +1242,24 @@ func (p *Provisioner) wornSlots(ctx context.Context, name string) (map[int]uint3
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[int]uint32, len(rep.Slots))
+	out := make(map[int]tbcmd.GearSlot, len(rep.Slots))
 	for _, slot := range rep.Slots {
-		out[slot.Slot] = slot.Item
+		out[slot.Slot] = slot
 	}
 	return out, nil
 }
 
-// countWorn is how many occupied slots hold item.
-func countWorn(slots map[int]uint32, item uint32) int {
-	n := 0
-	for _, have := range slots {
-		if have == item {
-			n++
+// wornSlotByGUID reports the slot that wears that instance.
+func wornSlotByGUID(slots map[int]tbcmd.GearSlot, guid string) (int, bool) {
+	if strings.TrimSpace(guid) == "" {
+		return 0, false
+	}
+	for slot, s := range slots {
+		if strings.EqualFold(s.GUID, guid) {
+			return slot, true
 		}
 	}
-	return n
+	return 0, false
 }
 
 // gearSummary renders a gear read for the ledger.

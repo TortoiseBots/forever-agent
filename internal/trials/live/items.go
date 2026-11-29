@@ -106,6 +106,14 @@ type ItemGrant struct {
 	// was never recorded, so no copy may be deleted on its word.
 	PendingRef uint64 `json:"pending_ref,omitempty"`
 	Pending    bool   `json:"pending,omitempty"`
+	// Worn is set when this give's own instance was put on the character
+	// (by the give itself or by `.tb equip guid`); the teardown takes it off
+	// by this GUID. Displaced is the instance of the piece the bench's copy
+	// pushed into the bags (the hire's own), re-equipped at the teardown;
+	// DisplacedOffhand is a second piece a two-hander released.
+	Worn             bool   `json:"worn,omitempty"`
+	Displaced        string `json:"displaced,omitempty"`
+	DisplacedOffhand string `json:"displaced_offhand,omitempty"`
 }
 
 // sameGrant reports whether two records are the same stored grant. A pending
@@ -644,6 +652,68 @@ func (p *Provisioner) grants() *grantFile {
 	return p.grantLog
 }
 
+// markKit records the kit state of one give's own instance: whether it is
+// worn, and the piece it displaced (bagged) when it was put on. A record that
+// cannot be written leaves the in-memory copy changed, which is what this
+// run's teardown reads; the error is still returned so the caller can fail
+// closed.
+func (g *grantFile) markKit(server, character string, item uint32, guid string, worn bool, displaced, offhand string) error {
+	if strings.TrimSpace(guid) == "" {
+		return fmt.Errorf("the kit record needs the worn instance's GUID")
+	}
+	apply := func(rec *ItemGrant) bool {
+		if !strings.EqualFold(rec.Server, server) || !strings.EqualFold(rec.Character, character) ||
+			rec.Item != item || !strings.EqualFold(rec.GUID, guid) {
+			return false
+		}
+		rec.Worn = worn
+		rec.Displaced = displaced
+		rec.DisplacedOffhand = offhand
+		return true
+	}
+	grantMu.Lock()
+	defer grantMu.Unlock()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	list, err := g.load()
+	if err != nil {
+		return err
+	}
+	found := false
+	for i := range list {
+		if apply(&list[i]) {
+			found = true
+		}
+	}
+	for i := range g.live {
+		if apply(&g.live[i]) {
+			found = true
+		}
+	}
+	if !found {
+		return fmt.Errorf("no grant of item %d instance %s on %s is recorded", item, guid, character)
+	}
+	return g.store(list)
+}
+
+// grantedInstances lists this give's instances of item on character: the
+// records this run, trial and repeat wrote. It is how the kit finds the copy
+// its own give created when the answer's created= list is not on hand.
+func (p *Provisioner) grantedInstances(character string, item uint32) []ItemGrant {
+	grants, err := p.grants().forCharacter(p.Server, character)
+	if err != nil {
+		return nil
+	}
+	run := p.runID()
+	var out []ItemGrant
+	for _, g := range grants {
+		if g.Item == item && g.Run == run && g.Trial == p.Trial && g.Repeat == p.Repeat {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
 // setCharGUID remembers a hire's character GUID once the setup read it, so
 // every grant of that character records the character beyond its name.
 func (p *Provisioner) setCharGUID(name, guid string) {
@@ -1096,6 +1166,17 @@ func (p *Provisioner) clearEarlierRun(ctx context.Context, character string) ([]
 			unproven = append(unproven, item)
 		}
 	}
+	// An earlier run's kit piece is taken off and its displaced piece put
+	// back before any count is read: the run baseline is then the hire's own
+	// gear, not the bench's kit.
+	if ok, rnotes := p.restoreKitWear(ctx, character); !ok {
+		for _, g := range grants {
+			if g.Worn || strings.TrimSpace(g.Displaced) != "" || strings.TrimSpace(g.DisplacedOffhand) != "" {
+				mark(g.Item)
+			}
+		}
+		notes = append(notes, rnotes...)
+	}
 	// This run's own records are not an earlier run's: a start runs first, so
 	// a record stamped with this run can only come from a caller that gave
 	// before its start (never in the runner).
@@ -1367,6 +1448,144 @@ func grantStampOf(v any) string {
 	return strings.TrimSpace(s)
 }
 
+// restoreKitWear puts the hire's own gear back before any item reset: every
+// recorded kit instance the run wears is taken off by its own GUID, then the
+// piece it displaced (recorded from the module's answer, never inferred) is
+// worn again by its GUID. Each step clears its mark in the journal only after
+// the server confirmed it, so a retry after a partial failure never acts on a
+// piece twice. A piece already worn or already in the bags is the state
+// wanted; anything else is reported and leaves the character blocked.
+func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (bool, []string) {
+	grants, err := p.grants().forCharacter(p.Server, character)
+	if err != nil {
+		return false, []string{"item grants unreadable: " + err.Error()}
+	}
+	var kit []ItemGrant
+	for _, g := range grants {
+		if g.Worn || strings.TrimSpace(g.Displaced) != "" || strings.TrimSpace(g.DisplacedOffhand) != "" {
+			kit = append(kit, g)
+		}
+	}
+	if len(kit) == 0 {
+		return true, nil
+	}
+	sort.Slice(kit, func(i, j int) bool { return kit[i].GUID < kit[j].GUID })
+	ok := true
+	var notes []string
+	for _, g := range kit {
+		worn, displaced, offhand := g.Worn, g.Displaced, g.DisplacedOffhand
+		if worn {
+			tctx, cancel := p.ctxOf(ctx)
+			ures, ulines, uerr := p.TB.UnequipItemInstance(tctx, character, g.GUID)
+			cancel()
+			if p.Ledger != nil {
+				p.Ledger.Add(map[string]any{"kind": "kit_restore", "bot": character, "item_id": g.Item,
+					"item_guid": g.GUID, "step": "unequip", "result": ures.Result, "why": ures.Why,
+					"reply": firstLines(ulines), "error": errText(uerr)})
+			}
+			moved := false
+			switch {
+			case uerr != nil:
+				notes = append(notes, fmt.Sprintf("item %d (instance %s): the bench's worn copy cannot be unequipped: %s", g.Item, g.GUID, tbErrText(uerr, ulines)))
+			case ures.Moved():
+				moved = true
+			case ures.Why == "not-worn":
+				moved = true // already in the bags: the state wanted
+			case ures.Why == "no-such-item":
+				moved = true // the copy is gone; nothing left to take off
+				notes = append(notes, fmt.Sprintf("item %d (instance %s): the bench's copy is no longer on the character", g.Item, g.GUID))
+			default:
+				why := ures.Why
+				if why == "" {
+					why = "no reason"
+				}
+				notes = append(notes, fmt.Sprintf("item %d (instance %s): the module did not take the bench's copy off (%s); left in place", g.Item, g.GUID, why))
+			}
+			if !moved {
+				ok = false
+				continue
+			}
+			if merr := p.grants().markKit(p.Server, character, g.Item, g.GUID, false, displaced, offhand); merr != nil {
+				notes = append(notes, fmt.Sprintf("item %d (instance %s): the unequip held but its record cannot be cleared (%s)", g.Item, g.GUID, merr))
+			}
+		}
+		if displaced != "" {
+			if p.worns(ctx, character, displaced) {
+				// already back on (a retry after the journal write failed)
+			} else {
+				tctx, cancel := p.ctxOf(ctx)
+				eres, eerr := p.TB.EquipItemInstance(tctx, character, displaced)
+				cancel()
+				if p.Ledger != nil {
+					p.Ledger.Add(map[string]any{"kind": "kit_restore", "bot": character, "item_id": g.Item,
+						"item_guid": displaced, "step": "equip_displaced", "result": eres.Result, "why": eres.Why,
+						"error": errText(eerr)})
+				}
+				if eerr != nil || eres.Result != "equipped" {
+					why := ""
+					if eerr != nil {
+						why = tbErrText(eerr, nil)
+					} else if eres.Why != "" {
+						why = eres.Why
+					} else {
+						why = "no reason"
+					}
+					notes = append(notes, fmt.Sprintf("item %d: the displaced piece %s cannot be worn again: %s", g.Item, displaced, why))
+					ok = false
+					// The next piece is still restored; the failure keeps
+					// only this record's mark.
+					continue
+				}
+			}
+			if merr := p.grants().markKit(p.Server, character, g.Item, g.GUID, false, "", offhand); merr != nil {
+				notes = append(notes, fmt.Sprintf("item %d (instance %s): the displaced piece is worn but its record cannot be cleared (%s)", g.Item, g.GUID, merr))
+			}
+			displaced = ""
+		}
+		if offhand != "" {
+			if !p.worns(ctx, character, offhand) {
+				tctx, cancel := p.ctxOf(ctx)
+				eres, eerr := p.TB.EquipItemInstance(tctx, character, offhand)
+				cancel()
+				if p.Ledger != nil {
+					p.Ledger.Add(map[string]any{"kind": "kit_restore", "bot": character, "item_id": g.Item,
+						"item_guid": offhand, "step": "equip_offhand", "result": eres.Result, "why": eres.Why,
+						"error": errText(eerr)})
+				}
+				if eerr != nil || eres.Result != "equipped" {
+					why := ""
+					if eerr != nil {
+						why = tbErrText(eerr, nil)
+					} else if eres.Why != "" {
+						why = eres.Why
+					} else {
+						why = "no reason"
+					}
+					notes = append(notes, fmt.Sprintf("item %d: the displaced off-hand %s cannot be worn again: %s", g.Item, offhand, why))
+					ok = false
+					continue
+				}
+			}
+			if merr := p.grants().markKit(p.Server, character, g.Item, g.GUID, false, "", ""); merr != nil {
+				notes = append(notes, fmt.Sprintf("item %d (instance %s): the off-hand is worn but its record cannot be cleared (%s)", g.Item, g.GUID, merr))
+			}
+		}
+	}
+	return ok, notes
+}
+
+// worns reports whether the character wears that instance now, from the
+// module's read-only gear read. An unreadable read answers false: the caller
+// then tries the equip and reports its own refusal.
+func (p *Provisioner) worns(ctx context.Context, character, guid string) bool {
+	slots, err := p.gearSlots(ctx, character)
+	if err != nil {
+		return false
+	}
+	_, ok := wornSlotByGUID(slots, guid)
+	return ok
+}
+
 // ClearGiven clears the items a trial gave character and reports one line; ok
 // is false when any item could not be proved handled.
 //
@@ -1379,9 +1598,9 @@ func grantStampOf(v any) string {
 // first, then removes (count - baseline) units with the module's id-based
 // `.tb removeitem`; it never goes below the baseline and never acts on an item
 // id the run did not give. The run baseline replaces the exact-count rule: a
-// used stack (20 given, 9 left) and a kit piece the module equipped twice (one
-// give, two copies: `.tb additem` equips one, the following `.tb equip ...
-// replace` stores and swaps in a second) both return to the baseline.
+// used stack (20 given, 9 left) and a kit piece whose give displaced the
+// hire's own piece (one bench copy worn, one own copy bagged) both return to
+// the baseline; the kit restore runs first (restoreKitWear).
 //
 // A character outside the slots file keeps the exact-count rule: each grant
 // names one instance the module's own answer said the give created, and the
@@ -1399,8 +1618,14 @@ func grantStampOf(v any) string {
 // kept is recorded from that answer and cleared; one whose item is still
 // carried and has no kept answer stays and blocks the clear.
 func (p *Provisioner) ClearGiven(ctx context.Context, character string) (string, bool) {
+	// The hire's own gear goes back before any count changes: the bench's
+	// worn copy off by its instance, the piece it displaced back on.
+	restored, restoreNotes := p.restoreKitWear(ctx, character)
+	if !restored {
+		return formatClearSummary(0, restoreNotes), false
+	}
 	if p.isBench(character) {
-		return p.clearBench(ctx, character)
+		return p.clearBench(ctx, character, restoreNotes)
 	}
 	pending, perr := p.grants().pendingFor(p.Server, character)
 	if perr != nil {
@@ -1411,7 +1636,7 @@ func (p *Provisioner) ClearGiven(ctx context.Context, character string) (string,
 		return "item grants unreadable: " + err.Error(), false
 	}
 	allOK := true
-	var notes []string
+	notes := append([]string{}, restoreNotes...)
 	if len(pending) > 0 {
 		// A pending record says a give was sent and never answered. When the
 		// character no longer carries any unit of its item, there is nothing
@@ -1567,10 +1792,10 @@ func (p *Provisioner) ClearGiven(ctx context.Context, character string) (string,
 // run baseline (see ClearGiven's rule). Only the baseline store's Given set is
 // touched: an item id the run did not give, and a character outside the slots
 // file (ClearGiven sends those to the exact-count rule), is never acted on.
-func (p *Provisioner) clearBench(ctx context.Context, character string) (string, bool) {
+func (p *Provisioner) clearBench(ctx context.Context, character string, restoreNotes []string) (string, bool) {
 	given := p.runBaseline().Given(character)
 	if len(given) == 0 {
-		return formatClearSummary(0, nil), true
+		return formatClearSummary(0, restoreNotes), true
 	}
 	ids := make([]uint32, 0, len(given))
 	for item := range given {
@@ -1579,7 +1804,7 @@ func (p *Provisioner) clearBench(ctx context.Context, character string) (string,
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	allOK := true
 	cleared, removed := 0, 0
-	var notes []string
+	notes := append([]string{}, restoreNotes...)
 	for _, item := range ids {
 		baseline := given[item]
 		now, note, ok := p.itemCount(ctx, character, item)

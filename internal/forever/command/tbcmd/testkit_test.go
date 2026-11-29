@@ -115,6 +115,65 @@ func TestTestkitEquip(t *testing.T) {
 	}
 }
 
+// The instance form of `.tb equip`: exactly that bag copy goes on, and the
+// module names the piece it displaced (the bot's own) and the worn instance.
+func TestTestkitEquipByInstance(t *testing.T) {
+	r := &fakeRunner{script: func(line string, o command.Options) (*command.Reply, error) {
+		if !strings.HasPrefix(line, ".tb equip Bheal guid 123") {
+			t.Fatalf("equip line = %q", line)
+		}
+		return reply(o, "equip-begin #T",
+			"equip bot=Bheal guid=123 item=9420 name=Pith%20Helmet result=equipped slot=0 why= worn=123 displaced=99 displaced_bag=255 displaced_slot=23 #T",
+			"equip-end bot=Bheal count=1 records=1 #T"), nil
+	}}
+	c := NewClient(r)
+	rep, err := c.EquipItemInstance(context.Background(), "Bheal", "123")
+	if err != nil {
+		t.Fatalf("EquipItemInstance: %v", err)
+	}
+	if rep.Result != "equipped" || rep.GUID != "123" || rep.Worn != "123" || rep.Displaced != "99" {
+		t.Fatalf("EquipItemInstance: %+v", rep)
+	}
+	if !rep.HasDisplacedPos || rep.DisplacedBag != 255 || rep.DisplacedSlot != 23 {
+		t.Fatalf("the displaced piece's bag position is lost: %+v", rep)
+	}
+	// A no-such-item refusal carries no item= (the module does not know one).
+	r2 := &fakeRunner{script: func(line string, o command.Options) (*command.Reply, error) {
+		return reply(o, "equip-begin #T",
+			"equip bot=Bheal guid=123 result=refused why=no-such-item #T",
+			"equip-end bot=Bheal count=1 records=1 #T"), nil
+	}}
+	c2 := NewClient(r2)
+	rep2, err := c2.EquipItemInstance(context.Background(), "Bheal", "123")
+	if err != nil {
+		t.Fatalf("a refusal is a record: %v", err)
+	}
+	if rep2.Result != "refused" || rep2.Why != "no-such-item" || rep2.HasItem {
+		t.Fatalf("refused instance equip: %+v", rep2)
+	}
+}
+
+// `.tb gear <character> show` names each worn piece's instance GUID, the same
+// counter `.tb additem` prints in created=.
+func TestTestkitGearShowNamesTheWornInstance(t *testing.T) {
+	r := &fakeRunner{script: func(line string, o command.Options) (*command.Reply, error) {
+		if !strings.HasPrefix(line, ".tb gear Bheal show") {
+			t.Fatalf("gear line = %q", line)
+		}
+		return reply(o, "gear-begin #T",
+			"gear bot=Bheal slot=0 item=9420 guid=123 ilvl=40 score=0 res=0,0,0,0,0,0 #T",
+			"gear-end count=1 records=1 target=Bheal bots=1 #T"), nil
+	}}
+	c := NewClient(r)
+	rep, err := c.GearShow(context.Background(), "Bheal")
+	if err != nil {
+		t.Fatalf("GearShow: %v", err)
+	}
+	if len(rep.Slots) != 1 || rep.Slots[0].GUID != "123" {
+		t.Fatalf("the worn instance must be read: %+v", rep.Slots)
+	}
+}
+
 func TestTestkitItemScan(t *testing.T) {
 	r := &fakeRunner{script: func(line string, o command.Options) (*command.Reply, error) {
 		if !strings.HasPrefix(line, ".tb itemscan Bheal 8120 999999") {

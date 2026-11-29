@@ -294,6 +294,9 @@ func RunSweep(ctx context.Context, base string, plan []SweepTrial, repeats int,
 	}
 	rows := make([]SweepRow, 0, len(plan))
 	stopped := ""
+	// One block set for the whole sweep: a teardown failure blocks only the
+	// characters it left dirty (blocked.go), never the trials using another.
+	blocked := NewBlockedCharacters()
 	for _, st := range plan {
 		card := joinPath(st.ID, "card.md")
 		if stopped == "" && ctx.Err() != nil {
@@ -306,16 +309,36 @@ func RunSweep(ctx context.Context, base string, plan []SweepTrial, repeats int,
 		}
 		dir := joinPath(base, st.ID)
 		runner := newRunner(dir)
+		runner.Blocked = blocked
 		arg := st.Arg
 		if arg == "" {
 			arg = st.ID
 		}
 		if _, err := runner.RunTrial(ctx, arg, repeats); err != nil {
-			logf("trials sweep: " + st.ID + ": " + err.Error())
-			rows = append(rows, SweepRow{Trial: st, Verdict: "INVALID", Reason: trimLen(err.Error(), 200), Card: card})
 			var d *Disconnected
 			var td *TeardownUnproven
 			var ug *UnrecordedGrant
+			// A trial that was scored keeps its verdict when only its
+			// teardown failed: the fight is the trial's, the dirty character
+			// is the next trial's problem (blocked above).
+			if errors.As(err, &td) && td.Cause == nil && !errors.As(err, &d) && !errors.As(err, &ug) {
+				logf("trials sweep: " + st.ID + ": verdict kept, teardown not proven: " + err.Error())
+				if _, serr := ScoreCard(dir); serr != nil {
+					logf("trials sweep: " + st.ID + ": score: " + serr.Error())
+					rows = append(rows, SweepRow{Trial: st, Verdict: "INVALID", Reason: trimLen(serr.Error(), 200), Card: card})
+					continue
+				}
+				verdict, reason := TrialResult(dir, st.ID)
+				rows = append(rows, SweepRow{Trial: st, Verdict: verdict, Reason: reason, Card: card})
+				if len(td.Blocked) == 0 {
+					// Nothing was named, so no later trial can be told to
+					// skip: stop rather than start one on a dirty slot.
+					stopped = "teardown of " + st.ID + " not proven"
+				}
+				continue
+			}
+			logf("trials sweep: " + st.ID + ": " + err.Error())
+			rows = append(rows, SweepRow{Trial: st, Verdict: "INVALID", Reason: trimLen(err.Error(), 200), Card: card})
 			switch {
 			case errors.As(err, &d):
 				stopped = "session lost after " + st.ID

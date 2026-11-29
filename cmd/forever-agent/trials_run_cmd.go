@@ -152,6 +152,17 @@ func trialsRunCommand(ctx context.Context, sf *live.SlotsFile, store *slots.Stor
 				fmt.Fprintf(stderr, "trials run: %v\n", terr)
 				return finish(5)
 			}
+			// A finished trial keeps its verdict when only its teardown
+			// failed: the characters it left dirty are blocked for their next
+			// trials (blocked.go), which skip with the reason, and the run
+			// goes on. A teardown problem that names no character still stops
+			// the run: no later trial can be told to skip it.
+			var td *live.TeardownUnproven
+			if errors.As(terr, &td) && td.Cause == nil && len(td.Blocked) > 0 {
+				fmt.Fprintf(stderr, "trials run: %v (verdict kept; the characters it left dirty skip their next trial)\n", terr)
+				ids = append(ids, trial)
+				continue
+			}
 			fmt.Fprintf(stderr, "trials run: %v\n", terr)
 			return finish(1)
 		}

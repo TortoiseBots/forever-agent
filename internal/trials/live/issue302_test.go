@@ -1,0 +1,276 @@
+package live
+
+// issue302_test.go: the bench-round-3 fixes on the live item path.
+//
+// A kit piece the give stored in the bags (its slot was taken) is worn by
+// that very instance; the piece it displaced is recorded and put back at the
+// teardown before the run baseline removes the bench's units. A character the
+// slots file names in its bot pool is bench property, so a partly used stack
+// is reset instead of refused. A finished fight's verdict survives a failed
+// teardown, and the failure blocks only the character it left dirty.
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pjerra/forever-agent/internal/slots"
+)
+
+// itemGUID is the fake model's instance GUID low part of the first copy of
+// item (worn or bagged).
+func itemGUID(t *testing.T, b *bagModel, item uint32) string {
+	t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, it := range b.items {
+		if it.item == item {
+			return it.guid
+		}
+	}
+	t.Fatalf("the fake holds no instance of item %d", item)
+	return ""
+}
+
+// lineAt is the index of the first recorded line with prefix, or -1.
+func lineAt(b *bagModel, prefix string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for i, l := range b.lines {
+		if strings.HasPrefix(l, prefix) {
+			return i
+		}
+	}
+	return -1
+}
+
+// Item 1: a give whose slot is taken leaves its copy in the bags; the kit
+// wears exactly that instance with `.tb equip <bot> guid <guid>` and records
+// the bot's own displaced piece, never a `.tb equip ... replace` (which would
+// create a second copy no grant names).
+func TestWearKitEquipsTheGivesCopyWhenTheSlotIsTaken(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	bags.itemSlot[9420] = 0
+	bags.setWorn(0, 5555)
+	own := itemGUID(t, bags, 5555)
+	kit := []botKitItem{{Entry: 9420, Name: "Adventurer's Pith Helmet", Slot: "head"}}
+	row, err := prov.wearKit(context.Background(), BotSpec{Class: "priest", Gear: "blue", Level: 40}, "Bheal", kit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row == nil || !rowOK(row) {
+		t.Fatalf("a piece the module can wear by instance must pass the kit row: %v", row)
+	}
+	if got := bags.seen(".tb equip Bheal guid"); len(got) != 1 {
+		t.Fatalf("the give's own instance must be worn by guid: %v", bags.seen(".tb equip"))
+	}
+	if strings.Contains(strings.Join(bags.seen(".tb equip"), " "), "replace") {
+		t.Fatalf("a `.tb equip ... replace` creates a copy no grant names: %v", bags.seen(".tb equip"))
+	}
+	if got := bags.wornAt(0); got != 9420 {
+		t.Fatalf("the give's copy must be worn, slot0=%d", got)
+	}
+	grants, gerr := prov.grants().forCharacter("test2", "Bheal")
+	if gerr != nil {
+		t.Fatal(gerr)
+	}
+	if len(grants) != 1 || !grants[0].Worn {
+		t.Fatalf("the worn copy must be recorded as worn: %+v", grants)
+	}
+	if grants[0].GUID != itemGUID(t, bags, 9420) || grants[0].Displaced != own {
+		t.Fatalf("the record must name the worn instance and the displaced piece: %+v (own %s)", grants[0], own)
+	}
+}
+
+// Item 2: the teardown takes the bench's worn copy off by its recorded
+// instance, re-equips the recorded displaced piece, and only then resets the
+// run baseline (which removes the bench's units and never the bot's own
+// piece).
+func TestTeardownRestoresTheDisplacedPieceBeforeTheBaselineReset(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	prov.OnBench = func(name string) bool { return strings.EqualFold(name, "Bheal") }
+	prov.Baseline = NewRunBaseline()
+	prov.Baseline.Prime("Bheal", map[uint32]int{9420: 0})
+	bags.itemSlot[9420] = 0
+	bags.setWorn(0, 5555)
+	own := itemGUID(t, bags, 5555)
+	kit := []botKitItem{{Entry: 9420, Name: "Adventurer's Pith Helmet", Slot: "head"}}
+	row, err := prov.wearKit(context.Background(), BotSpec{Class: "priest", Gear: "blue", Level: 40}, "Bheal", kit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row == nil || !rowOK(row) {
+		t.Fatalf("setup must wear the kit: %v", row)
+	}
+	bench := itemGUID(t, bags, 9420)
+	if got := bags.wornAt(0); got != 9420 {
+		t.Fatalf("the bench's copy must be worn before the teardown, slot0=%d", got)
+	}
+	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+	if !ok {
+		t.Fatalf("the teardown must restore the bench character: %s", ev)
+	}
+	if got := bags.wornAt(0); got != 5555 {
+		t.Fatalf("the bot's own displaced piece must be worn again, slot0=%d (%s)", got, ev)
+	}
+	if got := bags.count(9420); got != 0 {
+		t.Fatalf("the bench's kit copy must be gone, bags=%d (%s)", got, ev)
+	}
+	if got := bags.count(5555); got != 0 {
+		t.Fatalf("the bot's own piece must be worn, not duplicated in the bags: bags=%d (%s)", got, ev)
+	}
+	if pos := lineAt(bags, ".tb equip Bheal guid "+own); pos < 0 {
+		t.Fatalf("the displaced piece must be re-equipped by its instance: %v", bags.seen(".tb equip"))
+	} else if rm := lineAt(bags, ".tb removeitem"); rm >= 0 && rm < pos {
+		t.Fatalf("the baseline reset ran before the displaced piece was put back: %v", bags.lines)
+	}
+	if pos := lineAt(bags, ".tb unequip Bheal guid "+bench); pos < 0 {
+		t.Fatalf("the bench's worn copy must be taken off by its instance: %v", bags.seen(".tb unequip"))
+	}
+}
+
+// Item 3a: the hire pool's characters live in the slots file's bot_pool
+// block; they are bench-owned accounts, not another player's characters.
+func TestBenchCharactersNamesTheBotPool(t *testing.T) {
+	sf := &SlotsFile{
+		Servers: []slots.Server{{Name: "test2", Slots: []slots.Slot{{ID: "1", Character: "Atank"}}}},
+		Forever: map[string]ServerExt{"test2": {Player: "Atank", BotPool: map[string][]string{
+			"priest": {"Bheal"}, "warrior": {"Bnwar", "Bntank"},
+		}}},
+	}
+	got := sf.BenchCharacters("test2")
+	for _, want := range []string{"atank", "bheal", "bnwar", "bntank"} {
+		if !got[want] {
+			t.Fatalf("a character the slots file names must be on the bench: %q not in %v", want, got)
+		}
+	}
+}
+
+// Item 3b: the live case (a pool hire given 20, carried 19). The pool bot is
+// bench property, so the teardown resets the used stack to its run baseline
+// instead of refusing it on a count that no longer equals the give.
+func TestUsedConsumableOnAPoolBotResetsToTheRunBaseline(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	sf := &SlotsFile{
+		Servers: []slots.Server{{Name: "test2", Slots: []slots.Slot{{ID: "1", Character: "Atank"}}}},
+		Forever: map[string]ServerExt{"test2": {Player: "Atank", BotPool: map[string][]string{"priest": {"Bheal"}}}},
+	}
+	bench := sf.BenchCharacters("test2")
+	prov.OnBench = func(name string) bool { return bench[strings.ToLower(strings.TrimSpace(name))] }
+	prov.Baseline = NewRunBaseline()
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 20); err != nil {
+		t.Fatal(err)
+	}
+	bags.consume(1708, 1)
+	if got := bags.count(1708); got != 19 {
+		t.Fatalf("the hire must have used one unit, bags=%d", got)
+	}
+	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+	if !ok {
+		t.Fatalf("a partly used stack on a bench character must reset, got %q", ev)
+	}
+	if got := bags.count(1708); got != 0 {
+		t.Fatalf("the used stack must be back at its run baseline, bags=%d (%s)", got, ev)
+	}
+}
+
+// Item 4b: a character an earlier teardown left dirty gets no give and SKIPs
+// with the reason; another character is provisioned as usual.
+func TestABlockedCharacterIsSkippedAndAnotherStillRuns(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	prov.Blocked = NewBlockedCharacters()
+	prov.Blocked.Block("Bheal", "items not cleared: item 9420: unequip refused")
+	spec := BotSpec{Items: []TrialItem{{Name: "Sweet Nectar", Count: 1}}}
+	_, err := prov.ensureBotGear(context.Background(), spec, "Bheal")
+	if needs, ok := IsSkipped(err); !ok || needs != "bot_items" {
+		t.Fatalf("a blocked character must SKIP needs=bot_items, got %v", err)
+	} else if !strings.Contains(err.Error(), "blocked by an earlier trial's teardown") {
+		t.Fatalf("the block must name its reason: %v", err)
+	}
+	if got := bags.count(1708); got != 0 {
+		t.Fatalf("nothing may be given on a blocked character, bags=%d", got)
+	}
+	row, err := prov.ensureBotGear(context.Background(), spec, "Cmage")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row == nil || !rowOK(row) {
+		t.Fatalf("another character must still be provisioned: %v", row)
+	}
+	if got := bags.count(1708); got != 1 {
+		t.Fatalf("the other character must get its item, bags=%d", got)
+	}
+}
+
+// teardownFailSetup is a live setup that finishes (setup ok, no situation) and
+// leaves one hire with a grant the module then refuses to remove: the trial is
+// scored, its teardown fails.
+type teardownFailSetup struct{}
+
+func (teardownFailSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) {
+	path := filepath.Join(r.Dir, "grants.json")
+	r.GrantPath = path
+	r.noteHire("Bheal", "0x0000000000000002")
+	grants := []ItemGrant{{Server: r.Server, Character: "Bheal", Item: 1708, GUID: "1",
+		Units: 1, Baseline: 0, Run: r.Run, Trial: r.TrialID, Repeat: r.Index}}
+	raw, _ := json.Marshal(grants)
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "bot_name": "Bheal", "extra_names": []any{},
+		"guids": map[string]any{"player": "", "bot": "0x0000000000000002", "pet": nil,
+			"mobs": []any{}, "marked": nil},
+		"checks": []any{}}, nil
+}
+
+// Item 4a: a trial whose fight finished and scored keeps its verdict when its
+// teardown then fails, and the sweep goes on to the next trial instead of
+// stopping.
+func TestRunSweepKeepsAScoredVerdictWhenTheTeardownFails(t *testing.T) {
+	s, f := newSetupFake(t)
+	f.status = map[string]any{"state": "in_world", "guid": ""}
+	s.tbFn = func(line string) []string {
+		switch {
+		case strings.HasPrefix(line, ".tb itemscan Bheal 1708"):
+			return []string{"itemscan-begin #T",
+				"itemscan bot=Bheal item=1708 exists=yes name=Item class=0:5 inv=1 req=0 quality=1 ilvl=5 canequip=no why= #T",
+				"itemscan-end bot=Bheal count=1 records=1 exist=1 canequip=0 #T"}
+		case strings.HasPrefix(line, ".tb removeitem Bheal 1708"):
+			return []string{"TortoiseBots: Bheal: the removal was refused."}
+		case strings.HasPrefix(line, ".tb unequip Bheal guid"):
+			return []string{"unequip-begin #T", "unequip bot=Bheal guid=1 item=1708 result=refused why=not-worn #T", "unequip-end bot=Bheal count=1 records=1 #T"}
+		}
+		return nil
+	}
+	base := t.TempDir()
+	plan := []SweepTrial{}
+	for _, id := range []string{"sw-td-1", "sw-td-2"} {
+		if err := writeTrialFile(filepath.Join(base, id), sweepTrialDoc(id, ">= 0")); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, SweepTrial{ID: id, Arg: trialFilePath(filepath.Join(base, id), id)})
+	}
+	rows := RunSweep(context.Background(), base, plan, 1, func(dir string) *Runner {
+		if strings.HasSuffix(dir, "sw-td-1") {
+			r := &Runner{Out: dir, Server: "test2", Client: NewClient(f.rpc()),
+				Ledger: NewLedger(filepath.Join(dir, "ledger.jsonl")), Setup: teardownFailSetup{},
+				TeardownPoll: time.Millisecond, TeardownTimeout: 2 * time.Second, LogoutWait: 5 * time.Millisecond}
+			r.tbRunner = s.runner
+			return r
+		}
+		return sweepFakeRunner(t, f, dir)
+	}, nil)
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want 2", len(rows))
+	}
+	if rows[0].Verdict != "PASS" {
+		t.Fatalf("a finished fight's verdict must survive its failed teardown: %+v", rows[0])
+	}
+	if rows[1].Verdict != "PASS" || strings.Contains(rows[1].Reason, "not run") {
+		t.Fatalf("the sweep must go on after a teardown-only failure: %+v", rows[1])
+	}
+}

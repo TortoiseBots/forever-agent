@@ -1419,30 +1419,3 @@ func TestWearKitKeepsThePieceTheGivePutOn(t *testing.T) {
 		t.Fatalf("a worn give must not leave a bag copy, bags=%d", got)
 	}
 }
-
-// A give whose slot is taken stores its copy in the bags, and the module has
-// no way to put that named instance on (its `.tb equip` takes an item id and
-// creates a new copy): the kit row is SKIPPED, never a pass on an unrecorded
-// copy.
-func TestWearKitSkipsAPieceTheGiveCouldNotWear(t *testing.T) {
-	prov, _, bags := bagProv(t)
-	bags.itemSlot[9420] = 0
-	bags.setWorn(0, 5555) // another piece holds the slot
-	kit := []botKitItem{{Entry: 9420, Name: "Adventurer's Pith Helmet", Slot: "head"}}
-	row, err := prov.wearKit(context.Background(), BotSpec{Class: "priest", Gear: "blue", Level: 40}, "Bheal", kit)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if row == nil || rowOK(row) {
-		t.Fatalf("a piece the give could not put on must not pass: %v", row)
-	}
-	if got := skippedIn(rowEvidence(row)); got != "bot_items" {
-		t.Fatalf("the module gap is SKIPPED needs=bot_items, got %q (%v)", got, row)
-	}
-	if got := bags.seen(".tb equip"); len(got) != 0 {
-		t.Fatalf("no equip may create an unrecorded copy: %v", got)
-	}
-	if got := bags.wornAt(0); got != 5555 {
-		t.Fatalf("the piece in the slot must be untouched, slot0=%d", got)
-	}
-}

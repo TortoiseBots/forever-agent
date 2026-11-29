@@ -95,6 +95,10 @@ type Repeat struct {
 	OnBench     func(string) bool
 	Run         string
 
+	// Blocked is the sweep's set of characters an earlier teardown left
+	// dirty: a block stops only the trials that would use that character.
+	Blocked *BlockedCharacters
+
 	// Server is the test server's name (item grants are per server).
 	Server string
 
@@ -153,9 +157,12 @@ type Runner struct {
 	// Bench names the slot characters of this server (the slots file), whose
 	// carried items are bench property: the teardown resets every item id the
 	// run gave them to the run baseline (baseline.go). Baseline is that
-	// baseline, one per run; nil is created on first use.
+	// baseline, one per run; nil is created on first use. Blocked is the
+	// sweep's per-character block set (blocked.go); nil is created on first
+	// use.
 	Bench    map[string]bool
 	Baseline *RunBaseline
+	Blocked  *BlockedCharacters
 
 	started    string
 	runID      string
@@ -299,6 +306,7 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 	r.trialHires = nil
 	tornDown := false
 	var unproven []string
+	var teardownBlocked map[string]string
 	teardownTrial := func() {
 		if tornDown {
 			return
@@ -307,7 +315,10 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 		if rep := r.lastRep; rep != nil && rep.TrialID == id {
 			tctx, cancel := r.teardownCtx(ctx)
 			defer cancel()
-			unproven = r.trialTeardown(tctx, rep, id)
+			unproven, teardownBlocked = r.trialTeardownWith(tctx, rep, id)
+			for name, why := range teardownBlocked {
+				r.blockedOf().Block(name, why)
+			}
 			if len(unproven) > 0 {
 				r.noteTeardownUnproven(id, unproven)
 			}
@@ -347,7 +358,7 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 		}
 		doc := map[string]any{"trial": id, "verdict": "SKIPPED", "needs": skipNeeds}
 		if len(unproven) > 0 {
-			return doc, &TeardownUnproven{Trial: id, Problems: unproven}
+			return doc, &TeardownUnproven{Trial: id, Problems: unproven, Blocked: teardownBlocked}
 		}
 		return doc, nil
 	}
@@ -362,7 +373,7 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 			r.logf("%s: RUN.json after an aborted trial: %v", id, werr)
 		}
 		if len(unproven) > 0 {
-			return nil, &TeardownUnproven{Trial: id, Problems: unproven, Cause: trialErr}
+			return nil, &TeardownUnproven{Trial: id, Problems: unproven, Blocked: teardownBlocked, Cause: trialErr}
 		}
 		return nil, trialErr
 	}
@@ -380,9 +391,10 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 		return nil, err
 	}
 	if len(unproven) > 0 {
-		// The trial was scored, but the slot is not provably clean: the caller
-		// (a sweep) must not start another trial on it.
-		return doc, &TeardownUnproven{Trial: id, Problems: unproven}
+		// The trial was scored, but the slot is not provably clean: the
+		// verdict stays and the caller blocks the characters named in
+		// Blocked for their next trial (a sweep runs the others).
+		return doc, &TeardownUnproven{Trial: id, Problems: unproven, Blocked: teardownBlocked}
 	}
 	return doc, nil
 }
@@ -394,7 +406,11 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 type TeardownUnproven struct {
 	Trial    string
 	Problems []string
-	Cause    error
+	// Blocked names the characters this teardown left dirty (name -> why);
+	// a sweep keeps the trial's verdict and runs on, skipping the trials
+	// that would use one of them.
+	Blocked map[string]string
+	Cause   error
 }
 
 func (e *TeardownUnproven) Error() string {
@@ -463,7 +479,8 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 	rep := &Repeat{Index: index, Dir: repDir, Trial: trial, TrialID: id,
 		Client: r.Client, Marks: marks, Ledger: r.Ledger,
 		TrialHires: &r.trialHires, Account: r.Account,
-		RunBaseline: r.baselineOf(), OnBench: r.onBench, Run: r.runIDOf()}
+		RunBaseline: r.baselineOf(), OnBench: r.onBench, Run: r.runIDOf(),
+		Blocked: r.blockedOf()}
 	collect := NewCollector(r.Client, repDir, marks, &rep.Guids, r.Ledger)
 	guard := NewGuard(r.Client, GuardOptions{Ledger: r.Ledger, Marks: marks,
 		PlayerGUID: playerGUID, DryRun: r.dry(), Abort: r.Abort,
@@ -728,6 +745,15 @@ func (r *Runner) baselineOf() *RunBaseline {
 		r.Baseline = NewRunBaseline()
 	}
 	return r.Baseline
+}
+
+// blockedOf returns the per-character block set of this run, creating it on
+// first use. A sweep shares one set across its per-trial runners.
+func (r *Runner) blockedOf() *BlockedCharacters {
+	if r.Blocked == nil {
+		r.Blocked = NewBlockedCharacters()
+	}
+	return r.Blocked
 }
 
 // runIDOf names this runner's run: the stamp its grant records carry, so a
