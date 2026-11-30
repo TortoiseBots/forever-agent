@@ -4,7 +4,7 @@ title: Trials
 description: "Run the behaviour test bench: hire a bot into a scripted fight, score each specified behaviour, and read the card."
 tags: [testing, trials, behaviour, verdicts]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-29T19:12:00Z }
+generated: { by: forever-agent docs, at: 2026-11-30T08:20:00Z }
 sources:
   - id: trials-cmd
     resource: cmd/forever-agent/trials_cmd.go
@@ -14,6 +14,8 @@ sources:
     resource: cmd/forever-agent/trials_sweep_cmd.go
   - id: trials-cleanup
     resource: cmd/forever-agent/trials_cleanup_cmd.go
+  - id: trials-leftovers
+    resource: cmd/forever-agent/trials_leftovers_cmd.go
   - id: trials-datacheck
     resource: cmd/forever-agent/trials_datacheck_cmd.go
   - id: score
@@ -67,6 +69,7 @@ The bench lives in `forever-agent trials` and is a Go port of the Python trials 
 | `trials validate` | schema-check trial files (default: the embedded set) |
 | `trials sweep` | class sweep: tanks first, one run folder and card per trial, plus `sweep.md` |
 | `trials cleanup` | replay a run's ledger: kill its summons, clear auras, free bots, release leases |
+| `trials leftovers` | read-only: list the bench items a bench character still holds, by item id and instance GUID |
 | `trials forever-data-check` | ask the live server every spell, item and mob entry the trials name |
 | `trials realism` | judge a bot snapshot against the player data, per bot and per spec and level band, with a baseline's before/after |
 
@@ -168,7 +171,7 @@ A kit piece that cannot go on because the hire already wears its own two-handed 
 
 Player tier gear (`player_gear`) learns the kit's proficiencies and then gives every missing piece through the GM's `.additem` (which stores through `CanStoreNewItem`/`StoreNewItem` into the bags and never equips, so the piece's slot may be empty or taken) and puts that give's own instance on through the serve's own equip call (the item and the destination slot are named, so no unrelated worn slot is touched), and proves the result with the test kit's read-only `.tb gear <character> show`: the module reports the item in every occupied equipment slot from the server's own player, and that — never the client's `equipment` snapshot — is the proof. This core answers an equipment change with an `ActivePlayerData` block this client does not decode, so after any move the snapshot keeps its old rows and marks only the client's own move `pending`: an empty snapshot row never proves a slot empty, and a snapshot row never proves the bench's move landed. A piece the gear read already shows in its slot needs no move. A piece the character already carries (in its bags, or in the slot) is worn as it is: the kit gives only at a zero baseline through the GM's own `.additem`, which selects the bench's own character first (the core gives the item to the selected player or self, so a hire left selected by an earlier line would take the piece), and the instance the inventory read names for that give is recorded; a copy the bench did not create is never removed, and a copy it cannot move fails the row closed instead of being replaced. The give happens while the kit piece's slot is still occupied, because the core's own `.additem` equips a piece whose slot is free (and an item on the body has no instance the bench can name); an empty slot with no copy the character carries fails the row closed, never a guess. A slot that holds another piece is emptied first by that piece's own instance GUID (`.tb unequip <character> guid <instance>`, checked against the slot at the moment of the move), and the move is recorded.
 
-The bench's own server-side item moves on the player (`.tb unequip <character> guid`, `.tb removeitem`, the GM's `.additem`) are announced to the serve before they are sent (`expect_item_change`), so the `ActivePlayerData` update each command produces is that move's own and the client's inventory is not marked stale for it; every read the bench acts on is still the server's own (the gear read, `.tb itemscan`). An undecodable update the bench did not announce still stops the setup `UNVERIFIED: inventory is stale (...)`.
+The bench's own server-side item moves on the player (`.tb unequip <character> guid`, `.tb removeitem`, the GM's `.additem`) are announced to the serve before they are sent (`expect_item_change`), so the `ActivePlayerData` update each command produces is that move's own and the client's inventory is not marked stale for it; every read the bench acts on is still the server's own (the gear read, `.tb itemscan`). The bench's own equipment moves (the serve's targeted `equip` into an exact slot) are never confirmed by this core's answer block either, but they no longer fill the client's 64-move bound: once a move's confirmation window closes with no slots naming what it touched, its items stay unknown and its slot pending for the session while the request itself is retired, so a long sweep's many equips do not make every later setup read stale. An undecodable update the bench did not announce still stops the setup `UNVERIFIED: inventory is stale (...)`, and the reason the tracker records is carried in the row.
 
 The record (`player-gear-<server>-<character>.json` beside the item grants) is an undo list, not a snapshot: one entry per move (a piece given into the bags at a zero baseline with the units it sent, the kit piece put on a slot, the piece taken off, the off-hand a two-hander displaced), oldest first, plus the instance the bench last saw in each slot. At the end of each trial the teardown undoes the moves newest first: a kit piece is taken off by its own instance GUID (`.tb unequip <character> guid <instance>`), a given copy is removed by exactly the units the give sent and only while the bags hold exactly them (a changed count is left in place and reported), a copy the bench did not create is only moved back, and the player's own worn pieces are put back on. Every undo is proved by a fresh gear read. A two-hander releases the off-hand into the bags, and the teardown takes the two-hander off before putting that off-hand back. A move that cannot be proved undone stays in the record for the next run and the trial's teardown is reported unproven. The teardown names the record by the player's name the setup used when the live status read fails, and a record that holds moves is reported as not restored even when the session's own character cannot be read at all — a character the bench changed is never reported clean. A give whose answer was lost leaves its unit recorded without an instance; the row's retry pins the instance the bags then show on that same move, so the teardown still removes exactly the copy the give created.
 
@@ -288,6 +291,24 @@ forever-agent trials cleanup --slots F ./runs/2026-11-24-paladin
 ```
 
 Cleanup replays the run's `ledger.jsonl`: it kills every summon it logged (through the GM guard), clears auras, frees bots and releases the slot leases the ledger holds. A missing serve is not fatal — its rows report the skip. Pass `--slots` when the leases must be released. Exit `0` when nothing is left over, `1` when a row could not be completed.
+
+## Listing what is left on a bench character
+
+```sh
+forever-agent trials leftovers --server S --slots F [--dir SERVE] [--state-dir DIR] [--json] [CHARACTER...]
+```
+
+The run-start gate stops a give on a bench character whose bags hold a copy no record proves, and the lead cleans that character by hand. `trials leftovers` is the READ-ONLY answer to "what is there to clean": it changes nothing on the server and never logs a character in. Without `CHARACTER` it lists every bench character of `--slots`: each slot's character and its other characters, the `forever` block's player and every character of its `bot_pool`.
+
+It reads three sources:
+
+- the character's item grant journal (`character-grants-<server>-<character>.json`): every item id and instance GUID the bench gave, with the units, the baseline, and the trial and run that gave it; a pending record (a give sent with a lost answer) is its own row with its grant id;
+- the player gear record (`player-gear-<server>-<character>.json`): every equipment move the bench made on the player, with the slot, item id, instance GUID and move kind;
+- with `--dir`, the serve's own `inv` dump of the character it runs (every held item: item id, instance GUID, container and slot, count), the module's read-only `.tb gear <character> show` for every named character (each worn slot with its item id and instance GUID), and `.tb itemscan <character> <ids>` for the carried counts of the journal's item ids.
+
+Each row is one line: `leftover character=<name> source=<journal|pending|player_gear|inventory|worn|carried|note> ...`, keys from the row's own source (`guid=`, `slot=`, `container=`, `count=`, `units=`, `baseline=`, `grant=`, `inv=`, `trial=`, `run=`, `live=`), plus `note` rows naming a read that failed or cannot be made. Free text is percent-encoded like the module's reply grammar. A journal instance the live reads prove is marked `live=worn` (with its slot), `live=bag` (the serve's dump holds it), or `live=absent` (a successful worn-slot read does not name it and, for the character the serve runs, its dump does not hold it). `--json` writes the rows and notes as one JSON object instead.
+
+A bot's bags have no read-out on this tree: `inv` answers for the character the serve runs, and the module's gear read names worn slots only. A bag copy on a bot that no journal record names therefore cannot be listed; the row says so instead of guessing. An unreadable journal exits `1` (a listing never reads a failed read as "nothing left"); a failed live read is a `note` row.
 
 # Checking the server's data
 

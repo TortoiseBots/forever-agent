@@ -110,6 +110,11 @@ destroy, split, use or open of either waits for confirmation, then refuses.
   the inventory). At most 64 requests are unconfirmed at once; the oldest expired one is dropped to make room and
   marks the inventory stale. Known limit: a request that moves nothing (destroy, split, use, open) is never "confirmed" and is only dropped this
   way, so the 65th item request of one session, with no relog or map change between, marks the inventory stale.
+  An equipment move's request (`items.Req.Equip`) is the exception: its answer block is not decoded, so it can never
+  be confirmed, and after `ConfirmWindow` it is retired into the unknown-item and pending-slot overlays instead of
+  holding a move slot for the whole session. A long session of equips (the trial bench's player kit and teardowns)
+  therefore keeps the inventory usable; the retired items stay unknown and their slots pending until the next own
+  create, exactly as before.
 
 ## The act steps
 
