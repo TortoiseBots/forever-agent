@@ -209,6 +209,73 @@ func TestForeverFirstAddAndPatrolRoles(t *testing.T) {
 	}
 }
 
+// TestForeverNoSpawnLeavesTheBossRowOut: no_spawn says the boss has no creature spawn row (a script summons him), so his own
+// unit row is left out; the boss row itself waits at his point for the summon.
+func TestForeverNoSpawnLeavesTheBossRowOut(t *testing.T) {
+	p := &dungeon.Plan{
+		Version: 1, Name: "summoned", Status: "live-checked", Map: 1,
+		Entrance: dungeon.Point{},
+		Legs: []dungeon.Leg{{
+			Name: "a", To: dungeon.Point{X: 1},
+			Boss: &dungeon.Boss{Entry: 4, Position: dungeon.Point{X: 5}, NoSpawn: "the script summons him"},
+		}},
+	}
+	rep, err := BuildForever(p, Options{Source: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Units) != 0 {
+		t.Fatalf("unit rows %+v, want none: the boss has no spawn row and no first adds", rep.Units)
+	}
+	if len(rep.Bosses) != 1 || rep.Bosses[0].Entry != 4 {
+		t.Fatalf("boss rows %+v, want the boss row 4", rep.Bosses)
+	}
+}
+
+// TestForeverNoSpawnWithFirstAddsIsRefused: the module's boss search reads every matched unit on the step and accepts a loaded
+// non-own corpse without matching its entry, so a first add's corpse could mark the summoned boss dead and advance the run.
+// Until the search matches the boss entry through its spawn data, the export refuses the combination.
+func TestForeverNoSpawnWithFirstAddsIsRefused(t *testing.T) {
+	p := &dungeon.Plan{
+		Version: 1, Name: "summoned", Status: "live-checked", Map: 1,
+		Entrance: dungeon.Point{},
+		Legs: []dungeon.Leg{{
+			Name: "a", To: dungeon.Point{X: 1},
+			Boss: &dungeon.Boss{Entry: 4, Position: dungeon.Point{X: 5}, NoSpawn: "the script summons him", First: []uint32{6}},
+		}},
+	}
+	_, err := BuildForever(p, Options{Source: "test"})
+	if err == nil || !strings.Contains(err.Error(), "cannot be combined with first adds on the boss step") {
+		t.Fatalf("err = %v, want the no_spawn + first-adds refusal", err)
+	}
+}
+
+// TestBuildChecksNoSpawnBoss: the shared boss builder runs the same check the plan loader does, so a caller that constructs
+// a plan and calls Build directly cannot emit a boss step with first adds on a summoned boss, or a blank reason.
+func TestBuildChecksNoSpawnBoss(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		noSpawn string
+		first   []uint32
+		want    string
+	}{
+		{"reason with first adds", "the script summons him", []uint32{6}, "cannot be combined with first adds on the boss step"},
+		{"whitespace-only reason", "  ", nil, "required to be non-empty"},
+	} {
+		p := &dungeon.Plan{
+			Version: 1, Name: "summoned", Status: "live-checked", Map: 1,
+			Entrance: dungeon.Point{},
+			Legs: []dungeon.Leg{{
+				Name: "a", To: dungeon.Point{X: 1},
+				Boss: &dungeon.Boss{Entry: 4, Position: dungeon.Point{X: 5}, NoSpawn: c.noSpawn, First: c.first},
+			}},
+		}
+		if _, err := Build(p, Options{Source: "test"}); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want %q", c.name, err, c.want)
+		}
+	}
+}
+
 // Each field the Forever format cannot carry is refused by its JSON path.
 func TestForeverRefusals(t *testing.T) {
 	base := func() *dungeon.Plan {
@@ -226,18 +293,9 @@ func TestForeverRefusals(t *testing.T) {
 		plan  func(*dungeon.Plan)
 		field string
 	}{
-		{"gossip step", func(p *dungeon.Plan) {
-			p.Legs[0].Steps = []dungeon.Step{{Gossip: &dungeon.Gossip{NPC: 1}}}
-		}, "legs[0].steps[0].gossip"},
-		{"use_item step", func(p *dungeon.Plan) {
-			p.Legs[0].Steps = []dungeon.Step{{UseItem: &dungeon.UseItem{Entry: 9}}}
-		}, "legs[0].steps[0].use_item"},
 		{"unit wait", func(p *dungeon.Plan) {
 			p.Legs[0].Steps = []dungeon.Step{{WaitFor: &dungeon.WaitFor{Unit: &dungeon.UnitWait{Entries: []uint32{9}, State: dungeon.UnitSeen}, TimeoutS: 30}}}
 		}, "legs[0].steps[0].wait_for"},
-		{"pull hold", func(p *dungeon.Plan) {
-			p.Legs[0].PullGroups = []dungeon.PullGroup{{Entries: []uint32{2}, Positions: []dungeon.Point{{X: 2}}, Hold: &dungeon.Hold{Data: 1}}}
-		}, "legs[0].pull_groups[0].hold"},
 		{"boss loot", func(p *dungeon.Plan) {
 			p.Legs[0].Boss.LootItem = &dungeon.ItemRef{Entry: 2}
 		}, "legs[0].boss.loot_item"},

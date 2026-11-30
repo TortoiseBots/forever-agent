@@ -102,6 +102,11 @@ const (
 	// FlagProofCreature marks an open_proof row whose proof entry is a creature (alive), not a spawned game object
 	// (DungeonPlanPolicy.h kPlanFlagProofCreature, the next free bit: 1024 is the module's pull-only no-defer flag).
 	FlagProofCreature = 2048
+	// FlagEscortNpc marks a units hold of an escort's wave (a plan's hold.escort_npc): the run leader reads the event's start NPC
+	// (the gossip row before it) around the lead bot, and dead or gone for 10 s it stops the event with a named reason and goes back
+	// to the gossip (DungeonPlanPolicy.h kPlanFlagEscortNpc = 65536; DungeonRunPolicy.h kEscortNpcGoneMs, EventFailed). The loader
+	// refuses it on any other kind, and on a hold done by instance data, an object or a value.
+	FlagEscortNpc = 65536
 	// EncounterDone is the encounter state DONE: a hold's param.
 	EncounterDone = 3
 )
@@ -741,6 +746,9 @@ func (b *builder) pull(gi int, g dungeon.PullGroup) error {
 // with h.Object — when that game object near the spot is in h.State. A move row straight before it to the same spot is left out: the hold walks there itself, and a ritual followed straight by its hold keeps the
 // event's first fight (it starts with the ritual's cast) in the hold.
 func (b *builder) hold(h *dungeon.Hold, entries []uint32, comment string) error {
+	if h.EscortNPC && (h.Data != 0 || h.Object != nil || h.Value != nil || h.SkipIfDeadOfGossip || h.ResetToGossip) {
+		return fmt.Errorf("hold: escort_npc is for a units hold: it takes no instance data, object, value, skip_if_dead_of_gossip or reset_to_gossip")
+	}
 	if n := len(b.rows.Steps); n > 0 {
 		prev := b.rows.Steps[n-1]
 		if prev.Leg == b.outLeg && prev.Kind == KindMove && dist3(dungeon.Point{X: prev.X, Y: prev.Y, Z: prev.Z}, h.Spot) <= 1 {
@@ -796,6 +804,12 @@ func (b *builder) hold(h *dungeon.Hold, entries []uint32, comment string) error 
 			flags = FlagResetToGossip
 			text += "; goes back to its gossip when the script resets it"
 		}
+		if h.EscortNPC {
+			// The event's start NPC (the gossip row before it) must stay alive: the run leader reads him around the lead bot and
+			// stops the event with a named reason when he is dead or gone, or when the gossip did not start the escort.
+			flags = FlagEscortNpc
+			text += "; the event's NPC must stay alive"
+		}
 	}
 	b.add(StepRow{Kind: KindHold, Entry: entry, X: h.Spot.X, Y: h.Spot.Y, Z: h.Spot.Z, Radius: h.Radius, Param: param,
 		Flags: flags, TimeoutS: h.TimeoutS, Entries: entries, Comment: clip(text, MaxComment)})
@@ -804,6 +818,9 @@ func (b *builder) hold(h *dungeon.Hold, entries []uint32, comment string) error 
 }
 
 func (b *builder) boss(bs *dungeon.Boss) error {
+	if err := dungeon.CheckNoSpawnBoss(bs); err != nil {
+		return fmt.Errorf("boss %d: %v", bs.Entry, err)
+	}
 	if bs.StandPull && len(bs.Approach) == 0 {
 		return fmt.Errorf("boss %d: a stand_pull boss needs an approach point (its stand)", bs.Entry)
 	}
@@ -1072,9 +1089,13 @@ func nameOr(a, b string) string {
 
 // Validate checks rows the way the module's loader would, so that a row it would skip is a refusal here.
 func Validate(r Rows) error {
+	sawGossip := false
 	for i, s := range r.Steps {
 		where := fmt.Sprintf("plan %s leg %d step %d (%s)", s.Plan, s.Leg, s.Seq, s.Kind)
 		bad := func(format string, a ...any) error { return fmt.Errorf("%s: %s", where, fmt.Sprintf(format, a...)) }
+		if s.Kind == KindGossip {
+			sawGossip = true
+		}
 		if s.Radius < 0 || s.Radius > MaxRadius {
 			return bad("radius %.1f is outside 0-%d", s.Radius, MaxRadius)
 		}
@@ -1198,6 +1219,23 @@ func Validate(r Rows) error {
 		}
 		if s.Flags&FlagResetToGossip != 0 && s.Kind != KindHold {
 			return bad("the reset-to-gossip flag is for a hold row that goes back to its gossip on a reset (the loader refuses it on a %s)", s.Kind)
+		}
+		if s.Flags&FlagEscortNpc != 0 {
+			// The module reads the flag on a units hold only (DungeonPlanPolicy.h NormalizePlanStep: no done flag, no entry or param),
+			// and it finds the event's NPC through the gossip row before it (EventGossipStartStep): without that row the hold waits on
+			// units but never reads the NPC, and the event stalls at its timeout.
+			if s.Kind != KindHold {
+				return bad("the escort-npc flag is for a hold row (the loader refuses it on a %s)", s.Kind)
+			}
+			if !sawGossip {
+				return bad("the escort-npc hold needs the gossip row that starts its event before it in the plan")
+			}
+			if s.Flags&(FlagDoneData|FlagDoneObject|FlagEncounter|FlagDeadGossipOk|FlagResetToGossip) != 0 {
+				return bad("the escort-npc flag is for a units hold: it carries no done flag, no dead-gossip flag and no reset-to-gossip flag")
+			}
+			if s.Entry != 0 || s.Param != 0 || len(s.Entries) == 0 {
+				return bad("the escort-npc hold carries no entry or param, and needs its entries")
+			}
 		}
 		if s.Flags&FlagProofCreature != 0 && s.Kind != KindOpenProof {
 			return bad("flag %d (the proof is a creature) is for an open_proof row (the loader refuses it on a %s)", FlagProofCreature, s.Kind)

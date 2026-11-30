@@ -2,8 +2,8 @@
   "version": 1,
   "name": "wailing_caverns-extra",
   "kind": "dungeon",
-  "status": "draft (the Disciple of Naralex event of Wailing Caverns, written offline from script_waypoint 3678 and the escort script, machine-checked, never walked and never run live; the return from Verdan is the live-probed hop pair (no GM needed, 3 of 3 on 2026-10-22), the rest of the event is not run live, and the plan is not exported to the run leader; not for running before that)",
-  "forever_status": "refused (2026-11-25: plan-export --forever refuses 17 fields (15 unit waits, the return gossip and legs[11].boss.hold); the module's plan table has no row for any of them)",
+  "status": "draft (the Disciple of Naralex event of Wailing Caverns, written offline from script_waypoint 3678 and the escort script, machine-checked, never walked and never run live; the return from Verdan is the live-probed hop pair (no GM needed, 3 of 3 on 2026-10-22), the rest of the event is not run live; not for running before that, and its rows need --allow-draft)",
+  "forever_status": "exported (2026-11-30, #314: plan-export --forever --allow-draft writes 12 legs, 25 steps (17 move, 1 gate hold, 1 gossip, 4 escort holds, 1 boss, 1 wait_clear), no unit row and the Mutanus boss row; the fifteen unit waits are the agent driver's and are left out with their agent_only reasons; plan-check --forever takes 42 points on the Forever map-43 tiles, 0 failing walk hops (16 planned, 9 exempt, 2 check_skip) and 3 pack-spread warnings, and its 30 lints have 3 failures: the 205-yd return row and two edge stands; not run live)",
   "map": 43,
   "entrance": {"x": -158.441, "y": 131.601, "z": -74.2552},
   "entrance_trigger": 228,
@@ -16,15 +16,15 @@
     "z": 21.5403
   },
   "notes": [
-    "Naralex event: the return from Verdan is a live-probed hop pair, no GM: the navmesh on map 43 has two disconnected parts and the only join is the one-way Serpentis-foot jump, probed partial in both directions, so the first leg walks to the ramp lip (-287.5 5 -63.6, an exact waypoint) and jumps down to the foot (-293.3 0.5 -58, move_hop_exact; the live probe of 2026-10-22, r9-19z26 slot 1, landed the lead on the foot 3 of 3 from three lip starts) and walks on from there; the Naralex event is meant to run as its own segment starting at the Disciple. This file is that segment: its legs are the former legs 12-20 of dungeons/wailing_caverns.json, which was cut back to the mapped walk to Verdan (legs 0-11, exported to the TortoiseBots run leader) so that no run of the base plan needs a GM; the return of the return_gossip leg (the hop pair) stays only here, because the event as a whole is a draft nobody has walked. The plan-export tool refuses this file (the steps below are not run leader steps); the file is loaded and checked by the dungeon tests (shape, steps, waits, follow stretches, navmesh) so that it cannot rot.",
-    "The Disciple of Naralex event of Wailing Caverns, as plan legs (the gossip at menu 202 option 0, the escort's stops of script_waypoint 3678, the summoned waves, Mutanus held by instance data 4 reading DONE). Mapped offline (world database export of map 43, src/scripts/dungeons/wailing_caverns/wailing_caverns.cpp and instance_wailing_caverns.cpp, script_waypoint 3678, gossip_menu 201/202); not walked live.",
+    "Naralex event: the return from Verdan is a live-probed hop pair, no GM: the navmesh on map 43 has two disconnected parts and the only join is the one-way Serpentis-foot jump, probed partial in both directions, so the first leg walks to the ramp lip (-287.5 5 -63.6, an exact waypoint) and jumps down to the foot (-293.3 0.5 -58, move_hop_exact; the live probe of 2026-10-22, r9-19z26 slot 1, landed the lead on the foot 3 of 3 from three lip starts) and walks on from there; the Naralex event is meant to run as its own segment starting at the Disciple. This file is that segment: its legs are the former legs 12-20 of dungeons/wailing_caverns.json, which was cut back to the mapped walk to Verdan (legs 0-11, exported to the TortoiseBots run leader) so that no run of the base plan needs a GM; the return of the return_gossip leg (the hop pair) stays only here, because the event as a whole is a draft nobody has walked. Since #314 the plan exports: the Disciple's gate is a hold on instance data 4 reading SPECIAL (4), the gossip and each wave hold are the module's rows, the unit waits are the agent driver's own (left out with their agent_only reasons), and Mutanus is a boss row at his summon point. The file is loaded and checked by the dungeon tests (shape, steps, waits, follow stretches, navmesh) so that it cannot rot.",
+    "The Disciple of Naralex event of Wailing Caverns, as plan legs (the gossip at menu 202 option 0, the escort's stops of script_waypoint 3678, the summoned waves, Mutanus the Devourer as a boss row at his summon point; the Disciple's gate is a hold on instance data 4 reading SPECIAL, 4, the state the instance sets once the four Fanglords are dead). Mapped offline (world database export of map 43, src/scripts/dungeons/wailing_caverns/wailing_caverns.cpp and instance_wailing_caverns.cpp, script_waypoint 3678, gossip_menu 201/202); not walked live.",
     "WHEN: after the four Fanglords (3671, 3669, 3670, 3673; Verdan and Skum are not needed) are dead. instance_wailing_caverns.cpp then sets the Disciple's default gossip menu to 202 and he yells (YELL_AFTER_GOSSIP). Before that his menu is 201 (text 698, gossip script 201 casts Mark of the Wild 5232 on the player). WHERE: the Disciple of Naralex (3678, faction 35, npc_flags 1, level 20, 1429 hp) stands at -134.965 125.402 -78.0945, 24 yd from the entrance point. The way back from Verdan is the hop of dungeons/wailing_caverns.json taken the other way: the party walks to the ramp lip (its landing -287.5 5.0 -63.6, an exact waypoint) and jumps down to the foot (-293.3 0.5 -58.0, move_hop_exact), then walks the 1713 yd to the Disciple. A plain move from the ramp back to the foot stopped 5.0 yd short (the probe of 2026-10-18, tests/wc-hop-probe-2), and the navmesh of map 43 has two parts with the one-way jump as the only join (a plan from Verdan's room to the Disciple's stand is partial: the nearest reachable point is 81 yd short; the reverse is partial too), but the direct step from the lip to the foot worked: the live probe of 2026-10-22 (r9-19z26 slot 1, probe.log) landed the lead exactly on the foot (-293.30 0.50 -58.40, 0.0 yd) within 3 s on 3 of 3 tries from the lip starts (-287.5 5.0), (-286.8 5.6) and (-288.0 5.9), with no fall and no death, the followers taking the lead's line (three within 1.5 yd after 6-9 s); the foot to lip hop worked 3 of 3 too. Limits of that proof: only the lip area was probed (not the whole upper part), a `cmd move` moves the lead and the followers take its line, and the exact-hop stationary proof was emulated by hand, so the driver's own run of the pair is still to be watched. The plan therefore needs no GM, but it does need the party on the upper part of the cave (the ramp, Serpentis, Verdan) when it starts: it is the segment after the verdan leg of the base plan; a party standing anywhere in the lower part cannot reach the lip on foot. The alternatives were a gm_cross at the Disciple's stand (a GM moves the party; this was the leg's first version) and the game's own shortcut, the waterfall hole behind Verdan (a drop into the river near the entrance, and the walk from the river). The leg's target is the stand of the gossip (-134 128.5), not the Disciple's spawn point.",
-    "ESCORT RULE (core ScriptedEscortAI.cpp lines 226-234 and 303-312): while the Disciple is out of combat the escort FAILS when every member of the group is more than 100 yd from him. A walking NPC is slower than bots, so the follow legs stop at points of his road no more than 80 yd apart in a straight line (the stretch from one stop to the next, the stand counting as the first stop) and every stop waits for the Disciple seen within 8 to 9 yd of it before the party goes on: the party is then at most 80 + 9 yd ahead of him. A test pins the longest stretch and the vias of each follow leg to 80 yd.",
+    "ESCORT RULE (core ScriptedEscortAI.cpp:212 and the Disciple's Start(false, ObjectGuid::Empty) at classic_wailing_caverns.cpp:450): the out-of-range failure needs a player guid and an escorting state, and the Disciple is started with an empty guid, so the party may stand at the next stop while he walks. The agent's driver still paces itself: the follow legs stop at points of his road no more than 80 yd apart in a straight line and wait for him within 8 to 9 yd of each stop (a test pins the longest stretch), and those waits carry an agent_only reason because the module's rows need none: its escort holds (escort_npc) read the Disciple alive around the lead bot and fight each wave where it arrives.",
     "STEP 2, the escort (31 script_waypoints, 3678 walks at speed_walk 1 and is attacked by what is summoned; if he dies his summons vanish (JustDied) and the escort is over; the script does not say whether it can be started again; Wowhead says it cannot until the instance resets and the four Fanglords are killed again): the party must stay with him and kill what comes. Stops: waypoint 0 at his spot (he says SAY_CAST_MARK and casts Mark of the Wild 5232 on every living player within 30 yd, 5 s); waypoint 7 (-102.4 232.8 -91.5): two Deviate Ravagers (3636, 'raptors') are summoned at -67.9 214.4 -93.5 and -69.8 211.3 -93.5 and run at him, then he talks 5 s; waypoint 15 (-54 276.2 -92.8): Serpentine Cleansing (6270, a 15 s cast, he is rooted and does not react to attacks while it runs) and three Deviate Vipers (5755) summoned at -52.9 269.8, -58.5 279.8 and -49.6 278.2 (z -92.8) after the cast; waypoint 26 (52.2 208.7 -89.5): a 3 s stop, SAY_BEFORE_CHAMBER; waypoint 30 (114.6 236.9 -96.0, facing Naralex 3679 at 115.4 240.0 -94.0): the ritual. He casts Sleep (1090) on one of his attackers every 30 s and drinks a potion (8141) below 80 percent hp.",
     "STEP 3, the ritual at waypoint 30 (timers from the script, in seconds after he arrives): +1 SAY_BEFORE_RITUAL, +3 Naralex's Awakening 6271 (the Disciple is stunned by his own spell), +7 Naralex's emote, +12 three Deviate Moccasins (5762, level 20-21) summoned at Position[7..9] (123.8 271.9, 151.9 234.3, 127.6 200.8; z about -102), +52 seven Nightmare Ectoplasm (5763, level 20-21, faction 14, mechanic_immune_mask 64, immune to roots) at Position[3..9] (142.7 254.0, 140.5 219.8, 92.2 261.9, 100.3 268.6, 123.8 271.9, 151.9 234.3, 127.6 200.8), +92 Naralex speaks again, +102 Mutanus the Devourer (3654, level 22, 7944 hp, faction 270, EventAI 1720974-6) is summoned at Position[3] = 142.7 254.0 -102.2. Mutanus's spells: Naralex's Nightmare 7967 (interruptible), Terrify 7399, Thundercrack 8150; he has a school immunity mask of 32 (shadow). The summoned creatures run to the Disciple and attack him when they have no victim: the tank holds them, the others stay near him. When Mutanus dies (TYPE_MUTANUS DONE) every hostile of the instance that is alive or has no loot is despawned, and the script sets TYPE_DISCIPLE DONE: Naralex wakes, they speak (about 20 s) and fly away along 5 points, despawning (respawn 12 h). The loot (Mutanus drops the Glowing Shard, which starts a quest) stays on his corpse.",
     "WOWHEAD (read with tools/wowhead/wh.py: the strategy guide 7843, the npc pages of Mutanus 3654 and the Disciple 3678 and their comments; data, the script wins): the escort is optional and unlocks when all four Fanglords are dead; protect the Disciple at all costs, if he dies or the group wipes the event fails and cannot be repeated until the instance resets; Mutanus is a group-composition check: Thundercrack (8150) hits everything near him hard (melee suffer, bring ranged and a second healer for it), Terrify (7399), and Naralex's Nightmare (7967, a shadow sleep: 'makes others evil and asleep', interruptible, see the tactics of the boss) are his spells; Mutanus is immune to shadow damage (a comment; his school_immune_mask 32 agrees); fight the waves with area damage (Arcane Explosion, totems, Frost Nova and Polymorph for the swarm) and keep the AoE damage dealers alive; clear the mobs on the way to Naralex's room beforehand; a comment counts five Nightmare Ectoplasm where the script summons seven, another that killing the slimes too fast can keep Mutanus from spawning (the script has a plain timer) and another that killing the waves too fast stalls Naralex's spell animation on a later realm, so let the Disciple be hit first: unverified. His loot includes the Glowing Shard, which starts a quest.",
-    "WHAT THE DRIVER CANNOT DO YET: (1) there is no step that walks WITH the escort NPC: the follow legs walk ahead to each of his stops and wait_for.unit pins the party there until he arrives (state seen, radius 8 to 9 yd round the stop), which is an approximation, not a walk at his side; (2) nothing waits for a summon inside a leg: the wave pulls sit in the legs after the waits, so a wave the script summons late is pulled only when its own leg's pull runs (the ritual waves ride the waits of the legs before); the wave waits use the state `dead`, which passes on a corpse in view or a kill the run saw, because the summons despawn when they die and a `gone` wait (which needs a living unit seen first) could never pass after the pull has run; (3) summoned waves (the vipers, Moccasins, ectoplasm and Mutanus have no spawn rows) are modelled as pull groups and waits at the summon positions: the driver fights what the feed shows there; (4) the Disciple must live: no step marks an NPC as one to protect (the waits' fail_texts are the only witness); (5) a boss with several possible spawn spots (Lady Anacondra) and a way down by falling (the shortcut behind Verdan) have no step either, see the main plan.",
-    "Forever check (2026-11-25, issue #223 batch 4, ForeverCore world DB, tools/dungeongen/export-forever.sh map 43: 320 normal spawns): plan-export --forever refuses 17 fields: the fifteen unit waits (legs[0].steps[0], legs[1].steps[0], legs[2].steps[0], legs[3].steps[0], legs[4].steps[0] and [1], legs[5].steps[0], legs[6].steps[0], legs[7].steps[0], legs[8].steps[0] and [1], legs[9].steps[0] and [1], legs[10].steps[0] and [1]), the return gossip at legs[0].steps[1] and legs[11].boss.hold. The module's plan table has no row for a unit wait, a gossip or a hold, so no run-leader rows are written and plan-probe and trash-check have no migration to read. plan-check --forever takes all 38 points on the Forever map-43 tiles (2 hops exempted by check_skip) with 3 pack-spread warnings; its lints are skipped because the exporter refused the plan. The plan keeps its steps: it is the Naralex event's return, with its live-probed hop pair."
+    "WHAT THE AGENT'S DRIVER CANNOT DO YET (the module's rows now carry the event: the gate hold, the gossip, the four escort holds and the Mutanus boss row): (1) there is no step that walks WITH the escort NPC: the follow legs walk ahead to each of his stops and wait_for.unit pins the party there until he arrives (state seen, radius 8 to 9 yd round the stop), which is an approximation, not a walk at his side (the core would not fail him at distance, but the driver still paces itself); (2) nothing waits for a summon inside a leg: the wave pulls sit in the legs after the waits, so a wave the script summons late is pulled only when its own leg's pull runs (the ritual waves ride the waits of the legs before); the wave waits use the state `dead`, which passes on a corpse in view or a kill the run saw, because the summons despawn when they die and a `gone` wait (which needs a living unit seen first) could never pass after the pull has run; (3) summoned waves (the vipers, Moccasins, ectoplasm and Mutanus have no spawn rows) are modelled as pull groups and waits at the summon positions: the driver fights what the feed shows there, while the module's escort holds fight the same waves; (4) the driver marks no NPC as one to protect (the waits' fail_texts are the only witness; the module's escort_npc flag is that witness on its side); (5) a boss with several possible spawn spots (Lady Anacondra) and a way down by falling (the shortcut behind Verdan) have no step either, see the main plan.",
+    "Forever check (2026-11-30, #314, ForeverCore world DB, tools/dungeongen/export-forever.sh map 43: 320 normal spawns): plan-export --forever --allow-draft writes 12 legs and 25 steps (17 move, 1 gate hold on instance data 4 = 4, 1 gossip 3678, 4 escort holds with kPlanFlagEscortNpc 65536, 1 boss 3654 with wait_s 300, 1 wait_clear), with no unit rows (the waves are summoned and no_spawn leaves Mutanus without a row) and the Mutanus boss rank row. The fifteen unit waits are the agent driver's own: the core's out-of-range escort check is off for the Disciple (ScriptedEscortAI.cpp:212 needs a player guid and the script starts him with ObjectGuid::Empty), so the run leader needs no arrival wait, and each wave hold ends on its units; every wait carries an agent_only reason and is left out with a note. plan-check --forever on the Forever map-43 tiles: 42 points, 0 failing walk hops (16 planned, 9 exempt: 2 check_skip and 7 inside the 2 yd arrival radius), 3 pack-spread warnings and 30 lint findings, 3 of which fail: the 205.3 yd return row (the run leader walks it, the lint's cap is 140 yd), the lip and foot edge stands (0.1 to 2.0 yd from a mesh edge) and the ravager stop's Deviate Ravager spawn 5.4 yd away inside its aggro. The plan is a draft and was never run live; plan-export needs --allow-draft until the event has had its walk."
   ],
   "legs": [
     {
@@ -57,7 +57,14 @@
               "state": "seen"
             },
             "timeout_s": 60,
-            "fail_text": "the Disciple of Naralex is not at his stand (-134.965 125.402 -78.0945): he is dead, or the party stands in the wrong place"
+            "fail_text": "the Disciple of Naralex is not at his stand (-134.965 125.402 -78.0945): he is dead, or the party stands in the wrong place",
+            "hold": {
+              "instance_data": 4,
+              "value": 4,
+              "spot": {"x": -134, "y": 128.5, "z": -78.1},
+              "radius": 50,
+              "timeout_s": 60
+            }
           }
         },
         {
@@ -93,7 +100,8 @@
               "state": "seen"
             },
             "timeout_s": 240,
-            "fail_text": "the Disciple did not reach the escort road's point 5 (script_waypoint 3678 point 5, -108.6 195.4 -80.6) within 240 s: he pauses when he is attacked until the fight is over, and he is lost if he dies."
+            "fail_text": "the Disciple did not reach the escort road's point 5 (script_waypoint 3678 point 5, -108.6 195.4 -80.6) within 240 s: he pauses when he is attacked until the fight is over, and he is lost if he dies.",
+            "agent_only": "the party may stand at the next stop while the Disciple walks: the core's out-of-range escort check is off for him (ScriptedEscortAI.cpp:212 needs a player guid and the script starts him with ObjectGuid::Empty), so the module's rows need no wait for his arrival"
           }
         }
       ],
@@ -115,7 +123,8 @@
               "state": "seen"
             },
             "timeout_s": 240,
-            "fail_text": "the Disciple did not reach the escort's first stop (script_waypoint 3678 point 7, -102.4 232.8 -91.5) within 240 s: he pauses when he is attacked until the fight is over, and he is lost if he dies."
+            "fail_text": "the Disciple did not reach the escort's first stop (script_waypoint 3678 point 7, -102.4 232.8 -91.5) within 240 s: he pauses when he is attacked until the fight is over, and he is lost if he dies.",
+            "agent_only": "the party may stand at the stop while the Disciple walks (the core's out-of-range escort check is off for him: ScriptedEscortAI.cpp:212 needs a player guid and the script starts him with ObjectGuid::Empty)"
           }
         }
       ],
@@ -133,7 +142,13 @@
             {"x": -102.4, "y": 232.8, "z": -91.5},
             {"x": -69.8, "y": 211.3, "z": -93.5}
           ],
-          "radius": 25
+          "radius": 25,
+          "hold": {
+            "spot": {"x": -102.4, "y": 232.8, "z": -91.5},
+            "radius": 40,
+            "timeout_s": 240,
+            "escort_npc": true
+          }
         }
       ],
       "skip": [3678, 3679],
@@ -147,12 +162,13 @@
               "state": "dead"
             },
             "timeout_s": 180,
-            "fail_text": "the summoned Deviate Ravagers (3636) are still alive 180 s after the pull (they run at the Disciple, who stands at the party's stop); a road Ravager that respawned near the stop (guids 26220, 26224) is pulled and dies with them."
+            "fail_text": "the summoned Deviate Ravagers (3636) are still alive 180 s after the pull (they run at the Disciple, who stands at the party's stop); a road Ravager that respawned near the stop (guids 26220, 26224) is pulled and dies with them.",
+            "agent_only": "the group's escort hold covers the kill (it ends when the wave's units are dead)"
           }
         }
       ],
       "notes": [
-        "EVENT LEG 3: the ravager fight. The two summoned Ravagers have no spawn rows: the group's positions are the party's stop (the summons run at the Disciple, who stands at it) and the southern summon point; radius 25 keeps the road's own static Ravagers (guids 26220 and 26224 at the stop, 26216 and 26223 near the summon point) in the same pack, so the pull fights whatever of the entry stands in range - a respawned road Ravager is pulled and dies with the summons. When the summons are dead the Disciple says SAY_AFTER_1ST_TRASH and walks on 5 s later."
+        "EVENT LEG 3: the ravager fight. The two summoned Ravagers have no spawn rows: the group's positions are the party's stop (the summons run at the Disciple, who stands at it) and the southern summon point; radius 25 keeps the road's own static Ravagers (guids 26220 and 26224 at the stop, 26216 and 26223 near the summon point) in the same pack, so the pull fights whatever of the entry stands in range - a respawned road Ravager is pulled and dies with the summons. The base plan takes those statics on its route (anacondra_a pull groups 2 and 3, one-based: two in group 2 and one in group 3; a test over the exported base rows pins every static 3636 within the hold's radius to a pull row), but a respawn before this segment runs puts them back, and today's module counts every 3636 in the hold's radius: docs/forever/ESCORT-HOLD-SUMMONS.md is the module change that makes an escort hold count only the scripted summons, and until it lands the hold can end on a static killed while the Disciple is still walking. When the summons are dead the Disciple says SAY_AFTER_1ST_TRASH and walks on 5 s later."
       ]
     },
     {
@@ -173,7 +189,8 @@
               "state": "seen"
             },
             "timeout_s": 240,
-            "fail_text": "the Disciple did not reach the second stop (script_waypoint 3678 point 15, -54 276.2 -92.8, Lady Anacondra's spot 4) within 240 s."
+            "fail_text": "the Disciple did not reach the second stop (script_waypoint 3678 point 15, -54 276.2 -92.8, Lady Anacondra's spot 4) within 240 s.",
+            "agent_only": "the party may stand at the stop while the Disciple walks (the core's out-of-range escort check is off for him: ScriptedEscortAI.cpp:212 needs a player guid and the script starts him with ObjectGuid::Empty)"
           }
         },
         {
@@ -185,12 +202,13 @@
               "state": "hostile"
             },
             "timeout_s": 90,
-            "fail_text": "the three Deviate Vipers (5755) did not appear within 90 s of the Disciple's stop: he casts Serpentine Cleansing 6270 for 15 s (rooted, he reacts to nothing) and the vipers are summoned when the cast ends."
+            "fail_text": "the three Deviate Vipers (5755) did not appear within 90 s of the Disciple's stop: he casts Serpentine Cleansing 6270 for 15 s (rooted, he reacts to nothing) and the vipers are summoned when the cast ends.",
+            "agent_only": "the module's escort hold on the viper pack waits for the wave itself"
           }
         }
       ],
       "notes": [
-        "EVENT LEG 4: the party follows the escort road east (points 8-14; the via points are points 11 and 13) to the second stop, waypoint 15, Lady Anacondra's own spot 4 (guid 1177978, a member of cobrahn_a's pull group 1: dead since). The wait checks his arrival, then the vipers: he casts Serpentine Cleansing 6270 (15 s, rooted, UNIT_STAT_ROOT: he reacts to no attack while it runs) and three Deviate Vipers (5755) are summoned at (-52.9 269.8), (-58.5 279.8) and (-49.6 278.2) (z -92.8) when the cast ends; they run at him. When neither he nor the player who started the event is in combat he says SAY_AFTER_CIRCLE and walks on. The static Vipers (5755) stand only in Cobrahn's room (y 377-493), 100 yd and more from this stop, so no spawn row of the entry can fire the wait early."
+        "EVENT LEG 4: the party follows the escort road east (points 8-14; the via points are points 11 and 13) to the second stop, waypoint 15, Lady Anacondra's own spot 4 (guid 1177978, a member of cobrahn_a's pull group 2 (one-based): dead since). The wait checks his arrival, then the vipers: he casts Serpentine Cleansing 6270 (15 s, rooted, UNIT_STAT_ROOT: he reacts to no attack while it runs) and three Deviate Vipers (5755) are summoned at (-52.9 269.8), (-58.5 279.8) and (-49.6 278.2) (z -92.8) when the cast ends; they run at him. When neither he nor the player who started the event is in combat he says SAY_AFTER_CIRCLE and walks on. The static Vipers (5755) stand only in Cobrahn's room (y 377-493), 100 yd and more from this stop, so no spawn row of the entry can fire the wait early."
       ]
     },
     {
@@ -204,7 +222,13 @@
             {"x": -58.5, "y": 279.8, "z": -92.8},
             {"x": -49.6, "y": 278.2, "z": -92.8}
           ],
-          "radius": 25
+          "radius": 25,
+          "hold": {
+            "spot": {"x": -54, "y": 276.2, "z": -92.8},
+            "radius": 40,
+            "timeout_s": 240,
+            "escort_npc": true
+          }
         }
       ],
       "skip": [3678, 3679],
@@ -218,7 +242,8 @@
               "state": "dead"
             },
             "timeout_s": 180,
-            "fail_text": "the three summoned Deviate Vipers (5755) are still alive 180 s after the pull (they run at the Disciple, who stands at the party's stop)."
+            "fail_text": "the three summoned Deviate Vipers (5755) are still alive 180 s after the pull (they run at the Disciple, who stands at the party's stop).",
+            "agent_only": "the group's escort hold covers the kill (it ends when the wave's units are dead)"
           }
         }
       ],
@@ -244,7 +269,8 @@
               "state": "seen"
             },
             "timeout_s": 300,
-            "fail_text": "the Disciple did not reach the road's point 22 (script_waypoint 3678 point 22, 10.3 279.2 -85.8) within 300 s."
+            "fail_text": "the Disciple did not reach the road's point 22 (script_waypoint 3678 point 22, 10.3 279.2 -85.8) within 300 s.",
+            "agent_only": "the party may stand at the stop while the Disciple walks (the core's out-of-range escort check is off for him: ScriptedEscortAI.cpp:212 needs a player guid and the script starts him with ObjectGuid::Empty)"
           }
         }
       ],
@@ -269,7 +295,8 @@
               "state": "seen"
             },
             "timeout_s": 300,
-            "fail_text": "the Disciple did not reach the road's point 25 (script_waypoint 3678 point 25, 43.3 233 -87.6) within 300 s."
+            "fail_text": "the Disciple did not reach the road's point 25 (script_waypoint 3678 point 25, 43.3 233 -87.6) within 300 s.",
+            "agent_only": "the party may stand at the stop while the Disciple walks (the core's out-of-range escort check is off for him: ScriptedEscortAI.cpp:212 needs a player guid and the script starts him with ObjectGuid::Empty)"
           }
         }
       ],
@@ -295,7 +322,8 @@
               "state": "seen"
             },
             "timeout_s": 300,
-            "fail_text": "the Disciple did not reach the ritual stop (script_waypoint 3678 point 30, 114.6 236.9 -96, facing Naralex 3679 at 115.4 240.0 -94.0) within 300 s; the road has the 3 s stop at waypoint 26 (52.2 208.7 -89.5)."
+            "fail_text": "the Disciple did not reach the ritual stop (script_waypoint 3678 point 30, 114.6 236.9 -96, facing Naralex 3679 at 115.4 240.0 -94.0) within 300 s; the road has the 3 s stop at waypoint 26 (52.2 208.7 -89.5).",
+            "agent_only": "the party may stand at the stop while the Disciple walks (the core's out-of-range escort check is off for him: ScriptedEscortAI.cpp:212 needs a player guid and the script starts him with ObjectGuid::Empty)"
           }
         },
         {
@@ -307,7 +335,8 @@
               "state": "hostile"
             },
             "timeout_s": 120,
-            "fail_text": "the three Deviate Moccasins (5762) did not appear: the ritual's own summons come 12 s after the Disciple arrives (SAY_BEFORE_RITUAL, Naralex's Awakening 6271 which stuns him, the Moccasins at Position[7..9])."
+            "fail_text": "the three Deviate Moccasins (5762) did not appear: the ritual's own summons come 12 s after the Disciple arrives (SAY_BEFORE_RITUAL, Naralex's Awakening 6271 which stuns him, the Moccasins at Position[7..9]).",
+            "agent_only": "the module's escort hold on the moccasin pack waits for the wave itself"
           }
         }
       ],
@@ -326,7 +355,13 @@
             {"x": 151.9, "y": 234.3, "z": -102.5},
             {"x": 127.6, "y": 200.8, "z": -101.8}
           ],
-          "radius": 25
+          "radius": 25,
+          "hold": {
+            "spot": {"x": 114.6, "y": 236.9, "z": -96},
+            "radius": 40,
+            "timeout_s": 300,
+            "escort_npc": true
+          }
         }
       ],
       "skip": [3678, 3679],
@@ -340,7 +375,8 @@
               "state": "dead"
             },
             "timeout_s": 180,
-            "fail_text": "the three summoned Deviate Moccasins (5762) are still alive 180 s after the pull; they walk to the Disciple and attack him."
+            "fail_text": "the three summoned Deviate Moccasins (5762) are still alive 180 s after the pull; they walk to the Disciple and attack him.",
+            "agent_only": "the group's escort hold covers the kill (it ends when the wave's units are dead)"
           }
         },
         {
@@ -352,7 +388,8 @@
               "state": "hostile"
             },
             "timeout_s": 120,
-            "fail_text": "the seven Nightmare Ectoplasm (5763) did not appear within 120 s: the script summons them 40 s after the Moccasins (the timer runs whatever the party killed)."
+            "fail_text": "the seven Nightmare Ectoplasm (5763) did not appear within 120 s: the script summons them 40 s after the Moccasins (the timer runs whatever the party killed).",
+            "agent_only": "the module's escort hold on the ectoplasm pack waits for the wave itself"
           }
         }
       ],
@@ -375,7 +412,13 @@
             {"x": 151.9, "y": 234.3, "z": -102.5},
             {"x": 127.6, "y": 200.8, "z": -101.8}
           ],
-          "radius": 25
+          "radius": 25,
+          "hold": {
+            "spot": {"x": 114.6, "y": 236.9, "z": -96},
+            "radius": 40,
+            "timeout_s": 300,
+            "escort_npc": true
+          }
         }
       ],
       "skip": [3678, 3679],
@@ -389,7 +432,8 @@
               "state": "dead"
             },
             "timeout_s": 300,
-            "fail_text": "the seven Nightmare Ectoplasm (5763) are still alive 300 s after the pull; they are mechanic_immune_mask 64 (immune to roots and snares) and walk at the Disciple."
+            "fail_text": "the seven Nightmare Ectoplasm (5763) are still alive 300 s after the pull; they are mechanic_immune_mask 64 (immune to roots and snares) and walk at the Disciple.",
+            "agent_only": "the group's escort hold covers the kill (it ends when the wave's units are dead)"
           }
         },
         {
@@ -401,7 +445,8 @@
               "state": "seen"
             },
             "timeout_s": 240,
-            "fail_text": "Mutanus the Devourer (3654) did not appear within 240 s of the last wave: the script summons him 102 s after the Disciple arrives at the ritual stop, 10 s after Naralex speaks (SAY_BEFORE_MUTANUS)."
+            "fail_text": "Mutanus the Devourer (3654) did not appear within 240 s of the last wave: the script summons him 102 s after the Disciple arrives at the ritual stop, 10 s after Naralex speaks (SAY_BEFORE_MUTANUS).",
+            "agent_only": "the mutanus boss row waits for him at his point (wait_s 300) and reads his kill"
           }
         }
       ],
@@ -416,12 +461,8 @@
       "boss": {
         "entry": 3654,
         "position": {"x": 142.7, "y": 254, "z": -102.2},
-        "hold": {
-          "instance_data": 4,
-          "spot": {"x": 114.6, "y": 236.9, "z": -96},
-          "radius": 50,
-          "timeout_s": 600
-        }
+        "wait_s": 300,
+        "no_spawn": "the Disciple's ritual summons him at this point (script Position[3]); the map has no creature spawn row of 3654, so no unit row stands for him and the boss row waits at the point for the summon"
       },
       "after_boss": [
         {

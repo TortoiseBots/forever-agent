@@ -4,7 +4,7 @@ title: Plan tools
 description: Check, lint, probe, stage, export, scout and compare a dungeon plan offline, before it costs a run.
 tags: [dungeons, tools, checks, export]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-29T12:00:00Z }
+generated: { by: forever-agent docs, at: 2026-11-30T14:00:00Z }
 sources:
   - id: plan-check
     resource: cmd/forever-agent/plan_check_cmd.go
@@ -265,7 +265,7 @@ forever-agent plan-export --forever --report [--dir dungeons] [--last-leg NAME] 
 | `--rev` | the plan folder's `git rev-parse` | The forever-agent commit named in `ai_dungeon_plan.source`. |
 | `--stamp` | now, UTC | The migration's timestamp. |
 | `--force` | off | Replace an existing file; never edit a migration that is applied. |
-| `--forever` | off | Write the rows a ForeverCore server module reads (its own object entries from `alt_entries`, one unit row per pack member), and refuse a plan field the format cannot carry. |
+| `--forever` | off | Write the rows a ForeverCore server module reads (its own object entries from `alt_entries`, one unit row per pack member), and refuse a plan field the format cannot carry. The row kinds are the module's: `move`, `move_direct`, `move_hop_exact`, `pull`, `boss`, `loot`, `open`, `open_proof`, `use_on`, `use_item`, `wait_object`, `wait_clear`, `rest`, `ritual`, `gossip` and `hold`. A step's `hold`, a pull group's `hold` and a boss's `hold` become the `hold` row (with `escort_npc` as the module's escort flag 65536), a boss's `no_spawn` leaves out his own unit row (the script summons him) and refuses `first` adds on the same step (the module's boss search accepts any corpse on the step), and a unit `wait_for` is left out with a note only when the plan gives an `agent_only` reason; a unit wait with neither is refused. |
 | `--last-leg` | none | With `--forever`: write that leg and the ones before it and leave the rest out; a name the plan does not hold is refused. A raid plan needs it, and every leg the selection writes must carry `forever_checked`: a leg a Forever check has not remapped may name spawns the server does not have. |
 | `--report` | off | With `--forever`: print one record per plan file (exported, or refused and why) and write nothing; it cannot be combined with `--out`. |
 
