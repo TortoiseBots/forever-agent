@@ -389,6 +389,32 @@ func TestListLeftoversRefusesJournalsThatKeepChanging(t *testing.T) {
 	}
 }
 
+// TestListLeftoversRefusesARestorationStateChangingBetweenPasses proves the stability check covers the
+// restoration state the merge refuses: two passes that differ only in the worn flag or the undo order are not a
+// quiet journal, so the listing is refused instead of accepting one of the two states.
+func TestListLeftoversRefusesARestorationStateChangingBetweenPasses(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "character-grants-srv-Bnpri.json")
+	rec := ItemGrant{Server: "srv", Character: "Bnpri", Item: 7720, GUID: "12345", Units: 1, Baseline: 0,
+		Worn: true, EquipSlot: 1, Seq: 1}
+	file := &grantFile{path: target}
+	if err := file.store([]ItemGrant{rec}); err != nil {
+		t.Fatalf("write the journal: %v", err)
+	}
+	leftoverBetweenPasses = func(int) {
+		rec.Worn = !rec.Worn
+		rec.Seq++
+		if err := file.store([]ItemGrant{rec}); err != nil {
+			t.Fatalf("change the restoration state between the reads: %v", err)
+		}
+	}
+	t.Cleanup(func() { leftoverBetweenPasses = nil })
+	rows, err := ListLeftovers(context.Background(), "bnpri", LeftoverOptions{Server: "srv", StateDir: dir})
+	if !errors.Is(err, ErrListingIncomplete) {
+		t.Fatalf("err %v (rows %+v), want ErrListingIncomplete", err, rows)
+	}
+}
+
 // TestListLeftoversSeesAGiveAnsweredInsideAPass proves a give sent between the listing's passes and answered after
 // the next pass's confirmed read is never reported as nothing left: a pass derives its confirmed grants and its
 // unresolved pending records from ONE journal read, so an answer cannot fall between two reads and leave an
@@ -443,28 +469,70 @@ func TestListLeftoversSeesAGiveAnsweredInsideAPass(t *testing.T) {
 // different valid GUID spellings list it once: the merge uses the live matcher's instance identity (the GUID's
 // counter), not the GUID text.
 func TestListLeftoversMergesOneInstanceAcrossGuidSpellings(t *testing.T) {
-	dir := t.TempDir()
-	dec := ItemGrant{Server: "srv", Character: "Bnpri", Item: 7720, GUID: "12345", Units: 1, Baseline: 0}
-	hex := dec
+	base := ItemGrant{Server: "srv", Character: "Bnpri", Item: 7720, GUID: "12345", Units: 1, Baseline: 0}
+	hex := base
 	hex.GUID = "0x00000000000000000000000000003039"
-	if err := (&grantFile{path: filepath.Join(dir, "character-grants-srv-Bnpri.json")}).add([]ItemGrant{dec}); err != nil {
-		t.Fatalf("write the character's journal: %v", err)
-	}
-	if err := (&grantFile{path: filepath.Join(dir, "items-grants-srv-Aplayer.json")}).add([]ItemGrant{hex}); err != nil {
-		t.Fatalf("write the older journal: %v", err)
-	}
-	rows, err := ListLeftovers(context.Background(), "bnpri", LeftoverOptions{Server: "srv", StateDir: dir})
-	if err != nil {
-		t.Fatalf("ListLeftovers: %v", err)
-	}
-	journal := 0
-	for _, row := range rows {
-		if row.Source == "journal" && row.Item == 7720 {
-			journal++
+	writeCopies := func(t *testing.T, character, older ItemGrant) string {
+		t.Helper()
+		dir := t.TempDir()
+		if err := (&grantFile{path: filepath.Join(dir, "character-grants-srv-Bnpri.json")}).add([]ItemGrant{character}); err != nil {
+			t.Fatalf("write the character's journal: %v", err)
 		}
+		if err := (&grantFile{path: filepath.Join(dir, "items-grants-srv-Aplayer.json")}).add([]ItemGrant{older}); err != nil {
+			t.Fatalf("write the older journal: %v", err)
+		}
+		return dir
 	}
-	if journal != 1 {
-		t.Fatalf("journal rows %d, want 1 (one instance in two GUID spellings); rows %+v", journal, rows)
+	t.Run("one instance lists once", func(t *testing.T) {
+		dir := writeCopies(t, base, hex)
+		rows, err := ListLeftovers(context.Background(), "bnpri", LeftoverOptions{Server: "srv", StateDir: dir})
+		if err != nil {
+			t.Fatalf("ListLeftovers: %v", err)
+		}
+		journal := 0
+		for _, row := range rows {
+			if row.Source == "journal" && row.Item == 7720 {
+				journal++
+			}
+		}
+		if journal != 1 {
+			t.Fatalf("journal rows %d, want 1 (one instance in two GUID spellings); rows %+v", journal, rows)
+		}
+	})
+	// The same two spellings with a copy that carries a different restoration state are the conflict adoption
+	// refuses (TestConflictingLegacyRestoreStateFailsClosed): keeping one of them would hide which gear the clear
+	// must restore, so the listing is incomplete whichever journal is read first.
+	cases := []struct {
+		name   string
+		mutate func(*ItemGrant)
+	}{
+		{"displaced state", func(g *ItemGrant) {
+			g.Worn, g.EquipSlot = true, 1
+			g.Displaced, g.DisplacedOffhand = "0x11", "0x12"
+			g.Seq = 7
+		}},
+		{"give link", func(g *ItemGrant) { g.PendingRef = 777 }},
+	}
+	for _, tc := range cases {
+		for _, decimalFirst := range []bool{true, false} {
+			name := tc.name + ", decimal copy in the character's journal"
+			if !decimalFirst {
+				name = tc.name + ", hexadecimal copy in the character's journal"
+			}
+			t.Run(name, func(t *testing.T) {
+				kit := hex
+				tc.mutate(&kit)
+				character, older := base, kit
+				if !decimalFirst {
+					character, older = kit, base
+				}
+				dir := writeCopies(t, character, older)
+				rows, err := ListLeftovers(context.Background(), "bnpri", LeftoverOptions{Server: "srv", StateDir: dir})
+				if !errors.Is(err, ErrListingIncomplete) {
+					t.Fatalf("err %v (rows %+v), want ErrListingIncomplete", err, rows)
+				}
+			})
+		}
 	}
 }
 

@@ -492,10 +492,11 @@ func sameLeftoverInstance(a, b leftoverInstance) bool {
 // hold, one row per instance: a record whose GUID is another spelling of an
 // instance already held is that instance, never a second grant. Records of one
 // instance that disagree on the item id, the units or the baseline cannot be
-// told what the clear would delete, and two non-empty but different trials or
-// runs cannot be told which run left it, so either disagreement refuses the
-// pass as incomplete. A missing trial or run (a legacy record) takes the
-// present attribution.
+// told what the clear would delete; a copy that carries a different restoration
+// state would hide what the teardown must undo, and two non-empty but different
+// trials or runs cannot be told which run left it, so either disagreement
+// refuses the pass as incomplete. A missing trial or run (a legacy record) takes
+// the present attribution.
 func mergeLeftoverGrants(have, add []ItemGrant) ([]ItemGrant, error) {
 	for _, rec := range add {
 		key := leftoverInstanceOf(rec)
@@ -509,6 +510,12 @@ func mergeLeftoverGrants(have, add []ItemGrant) ([]ItemGrant, error) {
 			if old.Item != rec.Item || old.Units != rec.Units || old.Baseline != rec.Baseline {
 				return have, fmt.Errorf("%w: instance %s is recorded as item %d (%d unit(s), baseline %d) and item %d (%d unit(s), baseline %d)",
 					ErrListingIncomplete, rec.GUID, old.Item, old.Units, old.Baseline, rec.Item, rec.Units, rec.Baseline)
+			}
+			if !sameRestoreState(old, rec) {
+				return have, fmt.Errorf("%w: instance %s is recorded with different restoration state (worn %t/%t, equip slot %d/%d, equip pending %t/%t, displaced %q/%q, displaced offhand %q/%q, seq %d/%d, grant %d/%d, pending ref %d/%d)",
+					ErrListingIncomplete, rec.GUID, old.Worn, rec.Worn, old.EquipSlot, rec.EquipSlot,
+					old.EquipPending, rec.EquipPending, old.Displaced, rec.Displaced, old.DisplacedOffhand,
+					rec.DisplacedOffhand, old.Seq, rec.Seq, old.Grant, rec.Grant, old.PendingRef, rec.PendingRef)
 			}
 			if old.Trial != "" && rec.Trial != "" && old.Trial != rec.Trial {
 				return have, fmt.Errorf("%w: instance %s is attributed to trial %q and %q",
@@ -536,7 +543,9 @@ func mergeLeftoverGrants(have, add []ItemGrant) ([]ItemGrant, error) {
 // leftoverStableKey is a pass's record set in an order-independent form: equal keys mean the two passes saw the
 // same instances, field for field, whatever GUID spelling each journal used. A confirmed record is keyed by the
 // instance identity the merge and the live matcher use, not by the GUID text. Each free-text field is quoted, so a
-// separator inside a trial or a run cannot make two different record sets compare equal.
+// separator inside a trial or a run cannot make two different record sets compare equal. The restoration state is
+// part of the key: the merge refuses two copies that disagree on it, so a pass that changed it between reads is not
+// a quiet pass either.
 func leftoverStableKey(p leftoverPass) string {
 	keys := make([]string, 0, len(p.grants)+len(p.pending))
 	for _, g := range p.grants {
@@ -546,7 +555,11 @@ func leftoverStableKey(p leftoverPass) string {
 			id = "item=" + strconv.FormatUint(uint64(inst.item), 10) + "|guid=" + strconv.Quote(inst.guid)
 		}
 		keys = append(keys, "g|"+id+"|"+strconv.FormatUint(uint64(g.Item), 10)+"|"+strconv.Itoa(g.Units)+
-			"|"+strconv.Itoa(g.Baseline)+"|"+strconv.Quote(g.Trial)+"|"+strconv.Quote(g.Run))
+			"|"+strconv.Itoa(g.Baseline)+"|"+strconv.Quote(g.Trial)+"|"+strconv.Quote(g.Run)+
+			"|"+strconv.FormatBool(g.Worn)+"|"+strconv.Itoa(g.EquipSlot)+"|"+strconv.FormatBool(g.EquipPending)+
+			"|"+strconv.Quote(g.Displaced)+"|"+strconv.Quote(g.DisplacedOffhand)+
+			"|"+strconv.FormatUint(g.Seq, 10)+"|"+strconv.FormatUint(g.Grant, 10)+
+			"|"+strconv.FormatUint(g.PendingRef, 10))
 	}
 	for _, q := range p.pending {
 		keys = append(keys, "p|"+strconv.FormatUint(q.Grant, 10)+"|"+strconv.FormatUint(uint64(q.Item), 10)+
