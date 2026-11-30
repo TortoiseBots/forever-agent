@@ -130,6 +130,54 @@ func TestListLeftoversFailsOnUnreadableJournal(t *testing.T) {
 	}
 }
 
+// TestListLeftoversReadsTheOlderJournalBeforeItsAdoption proves a state dir the current release has not migrated
+// yet is still listed: the character's own journal does not exist, the older release's slot-keyed file holds its
+// records, and the listing names them (with a note naming the older file) instead of reporting nothing left.
+func TestListLeftoversReadsTheOlderJournalBeforeItsAdoption(t *testing.T) {
+	dir := t.TempDir()
+	legacy := &grantFile{path: filepath.Join(dir, "items-grants-srv-Aplayer.json")}
+	if err := legacy.add([]ItemGrant{
+		{Server: "srv", Character: "Bnpri", Item: 7720, GUID: "12345", Units: 1, Baseline: 0},
+		{Server: "srv", Character: "Dru", Item: 7000, GUID: "999", Units: 1, Baseline: 0},
+	}); err != nil {
+		t.Fatalf("write the older journal: %v", err)
+	}
+	rows, err := ListLeftovers(context.Background(), "bnpri", LeftoverOptions{Server: "srv", StateDir: dir})
+	if err != nil {
+		t.Fatalf("ListLeftovers: %v", err)
+	}
+	var journal int
+	noted := false
+	for _, row := range rows {
+		switch row.Source {
+		case "journal":
+			journal++
+			if row.Item != 7720 || row.GUID != "12345" || row.Units != 1 {
+				t.Fatalf("older journal row %+v", row)
+			}
+		case "note":
+			if strings.Contains(row.Text, "older item grant journal") {
+				noted = true
+			}
+		}
+	}
+	if journal != 1 || !noted {
+		t.Fatalf("journal rows %d, note %v; rows %+v", journal, noted, rows)
+	}
+}
+
+// TestListLeftoversFailsOnUnreadableOlderJournal proves an older journal that cannot be read fails the listing the
+// same way the character's own does: its leftovers cannot be proved absent.
+func TestListLeftoversFailsOnUnreadableOlderJournal(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeFileTest(filepath.Join(dir, "items-grants-srv-Aplayer.json"), "not json"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ListLeftovers(context.Background(), "bnpri", LeftoverOptions{Server: "srv", StateDir: dir}); err == nil {
+		t.Fatal("an unreadable older journal was read as nothing left")
+	}
+}
+
 func TestListLeftoversReadsTheServesOwnDump(t *testing.T) {
 	dir := t.TempDir()
 	writeLeftoverRecords(t, dir, "srv", "agentone")

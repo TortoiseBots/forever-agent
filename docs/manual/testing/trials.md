@@ -302,7 +302,7 @@ The run-start gate stops a give on a bench character whose bags hold a copy no r
 
 It reads three sources:
 
-- the character's item grant journal (`character-grants-<server>-<character>.json`): every item id and instance GUID the bench gave, with the units, the baseline, and the trial and run that gave it; a pending record (a give sent with a lost answer) is its own row with its grant id;
+- the character's item grant journal (`character-grants-<server>-<character>.json`): every item id and instance GUID the bench gave, with the units, the baseline, and the trial and run that gave it; a pending record (a give sent with a lost answer) is its own row with its grant id; a character whose own journal does not exist yet (no run since the journal key became the character) is listed from the older release's slot-keyed journal (`items-grants-<server>-<key>.json`) where its records still are, with a note naming that file — the listing never reads a missing journal as a clean character, and an older journal that cannot be read exits `1`;
 - the player gear record (`player-gear-<server>-<character>.json`): every equipment move the bench made on the player, with the slot, item id, instance GUID and move kind;
 - with `--dir`, the serve's own `inv` dump of the character it runs (every held item: item id, instance GUID, container and slot, count), the module's read-only `.tb gear <character> show` for every named character (each worn slot with its item id and instance GUID), and `.tb itemscan <character> <ids>` for the carried counts of the journal's item ids.
 

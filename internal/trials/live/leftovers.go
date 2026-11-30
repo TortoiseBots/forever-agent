@@ -126,14 +126,37 @@ func ListLeftovers(ctx context.Context, character string, o LeftoverOptions) ([]
 		return nil, fmt.Errorf("leftovers: an empty character name")
 	}
 	rows := []LeftoverRow{}
-	journal := &grantFile{path: leftoverGrantPath(o, name)}
-	grants, err := journal.forCharacter(o.Server, name)
-	if err != nil {
-		return rows, fmt.Errorf("%s: item grants unreadable: %w", name, err)
+	journals := []*grantFile{{path: leftoverGrantPath(o, name)}}
+	// The character's own journal is written by the first run since the journal key became the character. Until
+	// then the older release's slot-keyed journal still holds this character's records, and a listing that reads
+	// only the missing file would call the character clean while its items are unrecorded. The run start moves
+	// those records (adoptLegacyJournal); this listing reads them where they are and names the file.
+	if _, serr := os.Stat(journals[0].path); os.IsNotExist(serr) {
+		legacy, lerr := legacyLeftoverJournals(leftoverStateDir(o), o.Server, name)
+		if lerr != nil {
+			return rows, fmt.Errorf("%s: item grants unreadable: %w", name, lerr)
+		}
+		if len(legacy) > 0 {
+			rows = append(rows, LeftoverRow{Character: name, Source: "note",
+				Text: "the bench records of this character are still in an older item grant journal the next run start moves: " +
+					strings.Join(legacy, ", ")})
+			for _, path := range legacy {
+				journals = append(journals, &grantFile{path: path})
+			}
+		}
 	}
-	pending, err := journal.pendingFor(o.Server, name)
-	if err != nil {
-		return rows, fmt.Errorf("%s: item grants unreadable: %w", name, err)
+	var grants, pending []ItemGrant
+	for _, journal := range journals {
+		got, err := journal.forCharacter(o.Server, name)
+		if err != nil {
+			return rows, fmt.Errorf("%s: item grants unreadable: %w", name, err)
+		}
+		grants = append(grants, got...)
+		wait, err := journal.pendingFor(o.Server, name)
+		if err != nil {
+			return rows, fmt.Errorf("%s: item grants unreadable: %w", name, err)
+		}
+		pending = append(pending, wait...)
 	}
 	for _, g := range grants {
 		rows = append(rows, LeftoverRow{Character: name, Source: "journal", Item: g.Item, GUID: g.GUID,
@@ -271,6 +294,36 @@ func ListLeftovers(ctx context.Context, character string, o LeftoverOptions) ([]
 		}
 	}
 	return rows, nil
+}
+
+// legacyLeftoverJournals is the read-only half of the run start's adoption (adoptLegacyJournal): the older
+// release's items-grants-<server>-*.json journals that hold records for this character. The character's own
+// journal is what adoption writes into, so its prefix is never read here. A file that cannot be read is an error:
+// its leftovers cannot be proved absent, and a listing must never read a failed read as "nothing left".
+func legacyLeftoverJournals(dir, server, character string) ([]string, error) {
+	entries, derr := os.ReadDir(dir)
+	if derr != nil && !os.IsNotExist(derr) {
+		return nil, fmt.Errorf("the state dir cannot be listed, so the older item grant journals cannot be ruled out: %w", derr)
+	}
+	prefix := "items-grants-" + safeName(server) + "-"
+	var out []string
+	for _, entry := range entries {
+		if name := entry.Name(); !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		list, err := (&grantFile{path: path}).load()
+		if err != nil {
+			return nil, fmt.Errorf("an older item grant journal cannot be read, so its leftovers cannot be proved absent: %w", err)
+		}
+		for _, rec := range list {
+			if strings.EqualFold(rec.Server, server) && strings.EqualFold(rec.Character, character) {
+				out = append(out, path)
+				break
+			}
+		}
+	}
+	return out, nil
 }
 
 // instanceCounter is an item instance's counter: the low 10 hex digits
