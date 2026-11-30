@@ -535,21 +535,22 @@ func mergeLeftoverGrants(have, add []ItemGrant) ([]ItemGrant, error) {
 
 // leftoverStableKey is a pass's record set in an order-independent form: equal keys mean the two passes saw the
 // same instances, field for field, whatever GUID spelling each journal used. A confirmed record is keyed by the
-// instance identity the merge and the live matcher use, not by the GUID text.
+// instance identity the merge and the live matcher use, not by the GUID text. Each free-text field is quoted, so a
+// separator inside a trial or a run cannot make two different record sets compare equal.
 func leftoverStableKey(p leftoverPass) string {
 	keys := make([]string, 0, len(p.grants)+len(p.pending))
 	for _, g := range p.grants {
 		inst := leftoverInstanceOf(g)
 		id := "counter=" + strconv.FormatUint(inst.counter, 10)
 		if !inst.byCounter {
-			id = "item=" + strconv.FormatUint(uint64(inst.item), 10) + "|guid=" + inst.guid
+			id = "item=" + strconv.FormatUint(uint64(inst.item), 10) + "|guid=" + strconv.Quote(inst.guid)
 		}
 		keys = append(keys, "g|"+id+"|"+strconv.FormatUint(uint64(g.Item), 10)+"|"+strconv.Itoa(g.Units)+
-			"|"+strconv.Itoa(g.Baseline)+"|"+g.Trial+"|"+g.Run)
+			"|"+strconv.Itoa(g.Baseline)+"|"+strconv.Quote(g.Trial)+"|"+strconv.Quote(g.Run))
 	}
 	for _, q := range p.pending {
 		keys = append(keys, "p|"+strconv.FormatUint(q.Grant, 10)+"|"+strconv.FormatUint(uint64(q.Item), 10)+
-			"|"+strconv.Itoa(q.Units)+"|"+strconv.Itoa(q.Baseline)+"|"+q.Trial+"|"+q.Run)
+			"|"+strconv.Itoa(q.Units)+"|"+strconv.Itoa(q.Baseline)+"|"+strconv.Quote(q.Trial)+"|"+strconv.Quote(q.Run))
 	}
 	sort.Strings(keys)
 	return strings.Join(keys, "\n")

@@ -318,3 +318,65 @@ func TestUnreadableJournalSkipsTheItemStep(t *testing.T) {
 		t.Fatalf("the SKIP must name the unreadable journal: %q", ev)
 	}
 }
+
+// TestConflictingLegacyCopiesFailClosed: two older journals hold one item
+// instance with different non-empty trials, so adopting one as the record of
+// the other would misattribute the item and hide the disagreement from the
+// leftovers listing. Adoption leaves both journals untouched and fails the
+// character's journal closed.
+func TestConflictingLegacyCopiesFailClosed(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	first := legacyGrantPathFor("test2", "Aplayer")
+	second := legacyGrantPathFor("test2", "Bplayer")
+	base := ItemGrant{Server: "test2", Character: "Dru", Item: 9420,
+		GUID: "00000000000000000000000000000009", Units: 1, Baseline: 0, Trial: "t1", Run: "r1"}
+	other := base
+	other.Trial, other.Run = "t2", "r2"
+	if err := (&grantFile{path: first}).add([]ItemGrant{base}); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&grantFile{path: second}).add([]ItemGrant{other}); err != nil {
+		t.Fatal(err)
+	}
+	prov := &Provisioner{Server: "test2", Player: "Bplayer", GrantPerCharacter: true}
+	if _, err := prov.grantsFor("Dru").forCharacter("test2", "Dru"); err == nil {
+		t.Fatal("conflicting older copies of one instance must not be adopted as one")
+	}
+	if _, serr := os.Stat(GrantPathFor("test2", "Dru")); !os.IsNotExist(serr) {
+		t.Fatalf("a conflicting adoption must not create the journal, stat err=%v", serr)
+	}
+	for _, path := range []string{first, second} {
+		left, lerr := (&grantFile{path: path}).forCharacter("test2", "Dru")
+		if lerr != nil || len(left) != 1 {
+			t.Fatalf("the older journal must keep its copy: %v %+v", lerr, left)
+		}
+	}
+}
+
+// TestAdoptionKeepsThePresentAttribution: the older journals' two copies of
+// one instance name the same item, units and baseline, but only one names the
+// trial and run. Adoption persists the present attribution instead of keeping
+// the copy that read first and dropping the other.
+func TestAdoptionKeepsThePresentAttribution(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	first := legacyGrantPathFor("test2", "Aplayer")
+	second := legacyGrantPathFor("test2", "Bplayer")
+	bare := ItemGrant{Server: "test2", Character: "Dru", Item: 9420,
+		GUID: "00000000000000000000000000000009", Units: 1, Baseline: 0}
+	named := bare
+	named.Trial, named.Run = "t1", "r1"
+	if err := (&grantFile{path: first}).add([]ItemGrant{bare}); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&grantFile{path: second}).add([]ItemGrant{named}); err != nil {
+		t.Fatal(err)
+	}
+	prov := &Provisioner{Server: "test2", Player: "Bplayer", GrantPerCharacter: true}
+	got, err := prov.grantsFor("Dru").forCharacter("test2", "Dru")
+	if err != nil {
+		t.Fatalf("the upgrade must adopt the records: %v", err)
+	}
+	if len(got) != 1 || got[0].Trial != "t1" || got[0].Run != "r1" {
+		t.Fatalf("the adopted record must keep the present attribution: %+v", got)
+	}
+}

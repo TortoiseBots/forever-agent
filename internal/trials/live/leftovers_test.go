@@ -833,3 +833,16 @@ func TestListLeftoversDoesNotTrustAServeSlotOverTheGearRead(t *testing.T) {
 func writeFileTest(path, content string) error {
 	return os.WriteFile(path, []byte(content), 0o644)
 }
+
+// TestLeftoverStableKeyDistinguishesAttributions proves the pass key separates trials and runs that contain the
+// key's own separators: two record sets that differ only in where a "|" falls must not compare equal and hide a
+// changed attribution between two passes.
+func TestLeftoverStableKeyDistinguishesAttributions(t *testing.T) {
+	mk := func(trial, run string) leftoverPass {
+		return leftoverPass{grants: []ItemGrant{{Item: 7720, GUID: "12345", Units: 1, Baseline: 0,
+			Trial: trial, Run: run}}}
+	}
+	if leftoverStableKey(mk("a|b", "c")) == leftoverStableKey(mk("a", "b|c")) {
+		t.Fatal("two different attributions produced the same stability key")
+	}
+}
