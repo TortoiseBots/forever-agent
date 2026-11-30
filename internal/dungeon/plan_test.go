@@ -117,6 +117,7 @@ func TestParseErrors(t *testing.T) {
 		{"boss radius negative", leg(`{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},"radius":-1}}`), "legs[1].boss.radius: -1 is outside 0-100 yards"},
 		{"boss skip_unreachable blank", leg(`{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},"skip_unreachable":"  "}}`), "legs[1].boss.skip_unreachable: required to be non-empty"},
 		{"boss no_spawn blank", leg(`{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},"no_spawn":"  "}}`), "legs[1].boss.no_spawn: required to be non-empty"},
+		{"boss no_spawn with first add", leg(`{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},"no_spawn":"the script summons him","first":[6]}}`), "legs[1].boss.no_spawn: cannot be combined with first adds on the boss step"},
 		{"skip also pulled", leg(`{"to":{"x":0,"y":0,"z":0},"skip":[1],"pull_groups":[{"entries":[1],"positions":[{"x":0,"y":0,"z":0}]}]}`), "legs[1].skip[0]: 1 is also in pull_groups[0].entries"},
 		{"leave no entry", leg(`{"to":{"x":0,"y":0,"z":0},"leave":[{"at":{"x":5,"y":5,"z":0},"why":"island"}],"pull_groups":[{"entries":[5],"positions":[{"x":0,"y":0,"z":0}]}]}`), "legs[1].leave[0].entry: required"},
 		{"leave no why", leg(`{"to":{"x":0,"y":0,"z":0},"leave":[{"entry":9,"at":{"x":5,"y":5,"z":0}}],"pull_groups":[{"entries":[5],"positions":[{"x":0,"y":0,"z":0}]}]}`), "legs[1].leave[0].why: required"},
@@ -177,6 +178,19 @@ func TestParseErrors(t *testing.T) {
 	lines := strings.Split(err.Error(), "\n")
 	if len(lines) != 2 || !strings.HasPrefix(lines[0], "bad.json: legs[0].boss.entry: ") || !strings.HasPrefix(lines[1], "bad.json: legs[1].to: ") {
 		t.Fatalf("%q", lines)
+	}
+}
+
+// TestBossNoSpawnEmptyString: an explicit empty no_spawn is the same as leaving the field out, so a plan from a tool that
+// writes every field parses; a whitespace-only one is refused (TestParseErrors).
+func TestBossNoSpawnEmptyString(t *testing.T) {
+	const plan = `{"version":1,"name":"t","map":1,"entrance":{"x":0,"y":0,"z":0},"legs":[{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},"no_spawn":""}}]}`
+	p, err := Parse("t.json", []byte(plan))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Legs[0].Boss.NoSpawn != "" {
+		t.Fatalf("no_spawn %q, want empty", p.Legs[0].Boss.NoSpawn)
 	}
 }
 

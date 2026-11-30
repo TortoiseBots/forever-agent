@@ -415,7 +415,7 @@ func classifyPlan(c *classifier, p *dungeon.Plan, opt Options) {
 				c.carried(bf + ".skip_unreachable")
 			}
 			if strings.TrimSpace(b.NoSpawn) != "" {
-				c.carried(bf + ".no_spawn (no unit row of his own; the script summons him, his first adds keep theirs)")
+				c.carried(bf + ".no_spawn (no unit row of his own; the script summons him)")
 			}
 			if b.Tactics != nil {
 				c.dropped(bf+".tactics", bw, "no tactic rows in this format; the module's own boss handling applies")
@@ -559,8 +559,13 @@ func buildUnitRows(p *dungeon.Plan, res Result) ([]UnitRow, error) {
 			if b == nil {
 				continue
 			}
+			// A summoned boss cannot keep static adds on his step: the module's boss search accepts any corpse on the step,
+			// so a first add's corpse would advance the run as if the boss died.
+			if strings.TrimSpace(b.NoSpawn) != "" && len(b.First) > 0 {
+				return nil, fmt.Errorf("plan %s: boss %d has no_spawn and first adds on one step: the module's boss search accepts any corpse on the step; until it matches the boss entry through its spawn data, a summoned boss cannot keep static adds on its step", p.Name, b.Entry)
+			}
 			// A boss the plan says stands on the map gets his own unit row. With no_spawn (a script summons him) only that
-			// row is left out: his first adds still stand on the map, so their rows stay and remain their spawn checks.
+			// row is left out.
 			if strings.TrimSpace(b.NoSpawn) == "" {
 				add(s.Plan, s, 0, b.Entry, b.Position, UnitBoss)
 			}

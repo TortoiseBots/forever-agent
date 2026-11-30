@@ -209,10 +209,33 @@ func TestForeverFirstAddAndPatrolRoles(t *testing.T) {
 	}
 }
 
-// TestForeverNoSpawnLeavesOnlyTheBossRowOut: no_spawn says the boss has no creature spawn row (a script summons him), so his own
-// unit row is left out. A first add still has spawn rows on the map, and its unit row is what the module's plan check reads them
-// against: dropping it would let a step whose adds are missing pass the check.
-func TestForeverNoSpawnLeavesOnlyTheBossRowOut(t *testing.T) {
+// TestForeverNoSpawnLeavesTheBossRowOut: no_spawn says the boss has no creature spawn row (a script summons him), so his own
+// unit row is left out; the boss row itself waits at his point for the summon.
+func TestForeverNoSpawnLeavesTheBossRowOut(t *testing.T) {
+	p := &dungeon.Plan{
+		Version: 1, Name: "summoned", Status: "live-checked", Map: 1,
+		Entrance: dungeon.Point{},
+		Legs: []dungeon.Leg{{
+			Name: "a", To: dungeon.Point{X: 1},
+			Boss: &dungeon.Boss{Entry: 4, Position: dungeon.Point{X: 5}, NoSpawn: "the script summons him"},
+		}},
+	}
+	rep, err := BuildForever(p, Options{Source: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Units) != 0 {
+		t.Fatalf("unit rows %+v, want none: the boss has no spawn row and no first adds", rep.Units)
+	}
+	if len(rep.Bosses) != 1 || rep.Bosses[0].Entry != 4 {
+		t.Fatalf("boss rows %+v, want the boss row 4", rep.Bosses)
+	}
+}
+
+// TestForeverNoSpawnWithFirstAddsIsRefused: the module's boss search reads every matched unit on the step and accepts a loaded
+// non-own corpse without matching its entry, so a first add's corpse could mark the summoned boss dead and advance the run.
+// Until the search matches the boss entry through its spawn data, the export refuses the combination.
+func TestForeverNoSpawnWithFirstAddsIsRefused(t *testing.T) {
 	p := &dungeon.Plan{
 		Version: 1, Name: "summoned", Status: "live-checked", Map: 1,
 		Entrance: dungeon.Point{},
@@ -221,16 +244,10 @@ func TestForeverNoSpawnLeavesOnlyTheBossRowOut(t *testing.T) {
 			Boss: &dungeon.Boss{Entry: 4, Position: dungeon.Point{X: 5}, NoSpawn: "the script summons him", First: []uint32{6}},
 		}},
 	}
-	rep, err := BuildForever(p, Options{Source: "test"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rep.Units) != 1 {
-		t.Fatalf("unit rows %+v, want the first add's row only (the boss's own row is left out)", rep.Units)
-	}
-	u := rep.Units[0]
-	if u.Entry != 6 || u.Role != UnitFirst || u.Idx != 1 || u.X != 5 {
-		t.Errorf("unit row %+v, want the first add 6 at the boss's point", u)
+	_, err := BuildForever(p, Options{Source: "test"})
+	if err == nil || !strings.Contains(err.Error(), "no_spawn and first adds on one step") ||
+		!strings.Contains(err.Error(), "the module's boss search accepts any corpse on the step") {
+		t.Fatalf("err = %v, want the no_spawn + first-adds refusal", err)
 	}
 }
 

@@ -604,8 +604,9 @@ type Boss struct {
 	// NoSpawn says the boss has no creature spawn row on this map: a script summons him at Position (Wailing Caverns'
 	// Mutanus 3654, summoned by the Disciple's ritual). plan-export --forever leaves out the boss's own unit row (the module's
 	// plan check has no spawn to match him against), while the boss row stays: the run finds him by entry around the point.
-	// A `first` add keeps its unit row: it still has spawn rows, and the check reads them against those. The text is the
-	// reason a reader needs; a blank one is refused.
+	// `first` adds on the same leg are refused: the module's boss search accepts any corpse on the step, so until it matches
+	// the boss entry through its spawn data, a summoned boss cannot keep static adds on his step. The text is the reason a
+	// reader needs; a blank one is refused, while an explicit empty string is the same as leaving the field out.
 	NoSpawn string `json:"no_spawn,omitempty"`
 }
 
@@ -1797,9 +1798,13 @@ func (c *checker) leg(path string, r *rawLeg) Leg {
 			c.fail(bp+".wait_s", "%d s is outside 1-%d (omit it for the run leader's 60 s)", r.Boss.WaitS, MaxTimeoutS)
 		}
 		b.WaitS = r.Boss.WaitS
+		// An explicit empty string is the same as leaving no_spawn out; a whitespace-only one is refused.
 		b.NoSpawn = strings.TrimSpace(r.Boss.NoSpawn)
 		if r.Boss.NoSpawn != "" && b.NoSpawn == "" {
 			c.fail(bp+".no_spawn", "required to be non-empty when set (why the boss has no creature spawn row on the map)")
+		}
+		if b.NoSpawn != "" && len(b.First) > 0 {
+			c.fail(bp+".no_spawn", "cannot be combined with first adds on the boss step: the module's boss search accepts any corpse on the step; until it matches the boss entry through its spawn data, a summoned boss cannot keep static adds on its step")
 		}
 		b.Approach = c.approach(bp+".approach", r.Boss.Approach)
 		b.Hold = c.hold(bp+".hold", r.Boss.Hold, true, true)

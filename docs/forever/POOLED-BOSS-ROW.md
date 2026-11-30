@@ -40,6 +40,11 @@ sees). The run then reaches `DungeonRunPolicy.h`, boss step, "not found" and **p
 which only covers "alive elsewhere" and "out of reach", not "no evidence". A 60 s (or `wait_s`) pause per row on three
 resets of four is exactly what #307 removed the row for.
 
+The same loose candidate list is why `plan-export --forever` refuses a boss with `no_spawn` and `first` adds on one step:
+the step's candidates are its unit rows' spawns, and a dead static add matches "any corpse" whether it is the boss or not.
+The refusal lifts when the boss search takes the boss entry's own spawn rows as its candidates (edit 1 below) and matches
+a non-own corpse by that entry through its spawn data, so a first add's spawn is never a candidate.
+
 ## The change the module needs (two edits in the boss search; no plan data)
 
 ### 1. The search reads every spawn of the entry on the map, not the step's rows
