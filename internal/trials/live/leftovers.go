@@ -327,9 +327,10 @@ func ListLeftovers(ctx context.Context, character string, o LeftoverOptions) ([]
 	return rows, nil
 }
 
-// ErrListingIncomplete reports a listing whose journals kept changing while they were read: the rows it would
-// print are not "what is left", so a caller must not clean from them.
-var ErrListingIncomplete = errors.New("the item grant journals kept changing while they were read")
+// ErrListingIncomplete reports a listing the journals cannot prove: they kept changing while they were read, or
+// two records of one item instance disagree. The rows it would print are not "what is left", so a caller must not
+// clean from them.
+var ErrListingIncomplete = errors.New("the item grant journals do not prove one stable listing")
 
 // leftoverReads bounds one listing: two consecutive passes with the same records prove the journals were quiet
 // long enough to list, and a state still changing on the third read is refused.
@@ -338,6 +339,10 @@ const leftoverReads = 3
 // leftoverBetweenPasses is nil outside tests: it runs after a pass that was not yet proved stable, so a test can
 // move a journal between the listing's reads.
 var leftoverBetweenPasses func(pass int)
+
+// leftoverAfterGrantRead is nil outside tests: it runs inside a pass, after a journal's one read and before the
+// pass's record set is merged, so a test can move a give between a read and the read that would have to see it.
+var leftoverAfterGrantRead func()
 
 // leftoverPass is one read of both journal namespaces, merged by record identity.
 type leftoverPass struct {
@@ -369,12 +374,13 @@ func readStableLeftovers(o LeftoverOptions, name string) (leftoverPass, error) {
 			leftoverBetweenPasses(pass)
 		}
 	}
-	return last, ErrListingIncomplete
+	return last, fmt.Errorf("%w: they still changed after %d reads", ErrListingIncomplete, leftoverReads)
 }
 
 // readLeftoverPass resolves the character's journal path afresh (an adoption may have written it under another
 // spelling), reads it together with every older journal that holds records for the character, and merges them: a
-// record an adoption copied into both namespaces is one record (sameGrant), never two rows.
+// record an adoption copied into both namespaces is one record (mergeLeftoverGrants), never two rows, and its
+// different GUID spellings are one instance.
 func readLeftoverPass(o LeftoverOptions, name string) (leftoverPass, error) {
 	var out leftoverPass
 	paths, err := leftoverGrantPaths(o, name)
@@ -400,23 +406,29 @@ func readLeftoverPass(o LeftoverOptions, name string) (leftoverPass, error) {
 	return out, nil
 }
 
-// addLeftoverGrants reads one journal file's records of the character into the pass, keeping each record once.
+// addLeftoverGrants reads one journal file's records of the character into the
+// pass from ONE read: the confirmed grants and the unresolved pending records
+// come from the same snapshot, so a give that resolves while the listing reads
+// can never be seen as neither (its pending record removed after the confirmed
+// read, its confirmed records written after that read).
 func addLeftoverGrants(out *leftoverPass, path, server, name string) error {
 	file := &grantFile{path: path}
-	got, err := file.forCharacter(server, name)
+	got, wait, err := file.snapshotFor(server, name)
 	if err != nil {
 		return err
 	}
-	wait, err := file.pendingFor(server, name)
-	if err != nil {
+	if leftoverAfterGrantRead != nil {
+		leftoverAfterGrantRead()
+	}
+	if out.grants, err = mergeLeftoverGrants(out.grants, got); err != nil {
 		return err
 	}
-	out.grants = appendUniqueLeftover(out.grants, got)
 	out.pending = appendUniqueLeftover(out.pending, wait)
 	return nil
 }
 
-// appendUniqueLeftover appends the records the pass does not already hold; sameGrant names a record.
+// appendUniqueLeftover appends the pending records the pass does not already hold; sameGrant names one by its
+// grant id.
 func appendUniqueLeftover(have, add []ItemGrant) []ItemGrant {
 	for _, rec := range add {
 		known := false
@@ -433,13 +445,74 @@ func appendUniqueLeftover(have, add []ItemGrant) []ItemGrant {
 	return have
 }
 
+// leftoverInstance is one confirmed record's identity: the low 40 bits of its
+// GUID (instanceCounter), the same identity the live matcher compares a journal
+// record with an inventory instance by, so a decimal and a full hexadecimal
+// spelling of one GUID are one identity. A GUID that names no counter keeps its
+// lower-cased text and item id, so it is only equal to the same record.
+type leftoverInstance struct {
+	counter   uint64
+	byCounter bool
+	item      uint32
+	guid      string
+}
+
+// leftoverInstanceOf is the identity of one confirmed record.
+func leftoverInstanceOf(rec ItemGrant) leftoverInstance {
+	if counter, ok := instanceCounter(rec.GUID); ok {
+		return leftoverInstance{counter: counter, byCounter: true}
+	}
+	return leftoverInstance{item: rec.Item, guid: strings.ToLower(strings.TrimSpace(rec.GUID))}
+}
+
+// sameLeftoverInstance reports whether two confirmed records name one instance.
+func sameLeftoverInstance(a, b leftoverInstance) bool {
+	if a.byCounter || b.byCounter {
+		return a.byCounter && b.byCounter && a.counter == b.counter
+	}
+	return a.item == b.item && a.guid == b.guid
+}
+
+// mergeLeftoverGrants appends the confirmed grants the pass does not already
+// hold, one row per instance: a record whose GUID is another spelling of an
+// instance already held is that instance, never a second grant. Records of one
+// instance that disagree on the item id, the units or the baseline cannot be
+// told what the clear would delete, so the pass is refused as incomplete.
+func mergeLeftoverGrants(have, add []ItemGrant) ([]ItemGrant, error) {
+	for _, rec := range add {
+		key := leftoverInstanceOf(rec)
+		known := false
+		for _, old := range have {
+			if !sameLeftoverInstance(leftoverInstanceOf(old), key) {
+				continue
+			}
+			known = true
+			if old.Item != rec.Item || old.Units != rec.Units || old.Baseline != rec.Baseline {
+				return have, fmt.Errorf("%w: instance %s is recorded as item %d (%d unit(s), baseline %d) and item %d (%d unit(s), baseline %d)",
+					ErrListingIncomplete, rec.GUID, old.Item, old.Units, old.Baseline, rec.Item, rec.Units, rec.Baseline)
+			}
+			break
+		}
+		if !known {
+			have = append(have, rec)
+		}
+	}
+	return have, nil
+}
+
 // leftoverStableKey is a pass's record set in an order-independent form: equal keys mean the two passes saw the
-// same records, field for field.
+// same instances, field for field, whatever GUID spelling each journal used. A confirmed record is keyed by the
+// instance identity the merge and the live matcher use, not by the GUID text.
 func leftoverStableKey(p leftoverPass) string {
 	keys := make([]string, 0, len(p.grants)+len(p.pending))
 	for _, g := range p.grants {
-		keys = append(keys, "g|"+strconv.FormatUint(uint64(g.Item), 10)+"|"+strings.ToLower(g.GUID)+
-			"|"+strconv.Itoa(g.Units)+"|"+strconv.Itoa(g.Baseline)+"|"+g.Trial+"|"+g.Run)
+		inst := leftoverInstanceOf(g)
+		id := "counter=" + strconv.FormatUint(inst.counter, 10)
+		if !inst.byCounter {
+			id = "item=" + strconv.FormatUint(uint64(inst.item), 10) + "|guid=" + inst.guid
+		}
+		keys = append(keys, "g|"+id+"|"+strconv.FormatUint(uint64(g.Item), 10)+"|"+strconv.Itoa(g.Units)+
+			"|"+strconv.Itoa(g.Baseline)+"|"+g.Trial+"|"+g.Run)
 	}
 	for _, q := range p.pending {
 		keys = append(keys, "p|"+strconv.FormatUint(q.Grant, 10)+"|"+strconv.FormatUint(uint64(q.Item), 10)+

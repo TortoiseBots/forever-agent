@@ -450,23 +450,8 @@ func (g *grantFile) resolvedRefs(list []ItemGrant) map[uint64]bool {
 // Those bags hold copies no grant names, so no give may go there again before
 // a human resolves the record.
 func (g *grantFile) pendingFor(server, character string) ([]ItemGrant, error) {
-	grantMu.Lock()
-	defer grantMu.Unlock()
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	list, err := g.load()
-	if err != nil {
-		return nil, err
-	}
-	refs := g.resolvedRefs(list)
-	var out []ItemGrant
-	for _, rec := range list {
-		if rec.Pending && !refs[rec.Grant] &&
-			strings.EqualFold(rec.Server, server) && strings.EqualFold(rec.Character, character) {
-			out = append(out, rec)
-		}
-	}
-	return out, nil
+	_, pending, err := g.snapshotFor(server, character)
+	return pending, err
 }
 
 // beginPending writes the record of a give BEFORE `.tb additem` is sent: the
@@ -645,13 +630,26 @@ func (g *grantFile) retire(settled []ItemGrant) error {
 // an unreadable file as "nothing to clear", so the error is returned, not
 // swallowed.
 func (g *grantFile) forCharacter(server, character string) ([]ItemGrant, error) {
+	confirmed, _, err := g.snapshotFor(server, character)
+	return confirmed, err
+}
+
+// snapshotFor lists one character's confirmed grants and its unresolved
+// pending records from ONE read of the journal, the file's and the ones this
+// process confirmed but could not write. Two reads would each be valid yet
+// miss a give the server answered between them — the confirmed read before its
+// records were written, the pending read after its pending record was removed
+// — so a caller that compares record sets would see an occupied journal as an
+// unchanged, empty one. The clear must never read an unreadable file as
+// "nothing to clear", so the error is returned, not swallowed.
+func (g *grantFile) snapshotFor(server, character string) (confirmed, pending []ItemGrant, err error) {
 	grantMu.Lock()
 	defer grantMu.Unlock()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	list, err := g.load()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, rec := range g.live {
 		known := false
@@ -665,16 +663,20 @@ func (g *grantFile) forCharacter(server, character string) ([]ItemGrant, error) 
 			list = append(list, rec)
 		}
 	}
-	var out []ItemGrant
+	refs := g.resolvedRefs(list)
 	for _, rec := range list {
-		if rec.Pending {
+		if !strings.EqualFold(rec.Server, server) || !strings.EqualFold(rec.Character, character) {
 			continue
 		}
-		if strings.EqualFold(rec.Server, server) && strings.EqualFold(rec.Character, character) {
-			out = append(out, rec)
+		if rec.Pending {
+			if !refs[rec.Grant] {
+				pending = append(pending, rec)
+			}
+			continue
 		}
+		confirmed = append(confirmed, rec)
 	}
-	return out, nil
+	return confirmed, pending, nil
 }
 
 func (p *Provisioner) initFiles() {

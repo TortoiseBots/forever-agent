@@ -74,16 +74,17 @@ func trialsLeftoversCmd(ctx context.Context, args []string, stdout, stderr io.Wr
 		notes = append(notes, "the state directory "+*stateDir+" does not exist")
 	}
 	var rows []live.LeftoverRow
-	incomplete := 0
+	var incompleteErrs []error
 	for _, name := range names {
 		got, err := live.ListLeftovers(ctx, name, opts)
 		if err != nil {
 			fmt.Fprintf(stderr, "trials leftovers: %v\n", err)
-			incomplete++
+			incompleteErrs = append(incompleteErrs, err)
 			continue
 		}
 		rows = append(rows, got...)
 	}
+	incomplete := len(incompleteErrs)
 	if *asJSON {
 		out := map[string]any{"rows": rows, "notes": notes}
 		if incomplete > 0 {
@@ -96,16 +97,26 @@ func trialsLeftoversCmd(ctx context.Context, args []string, stdout, stderr io.Wr
 		}
 		fmt.Fprintln(stdout, string(raw))
 	} else {
+		// A partial listing is never a clean-up list: the header and the failed characters' status lines stand in
+		// for the normal summary, so a reader cannot take the rows above them for "what is left".
+		if incomplete > 0 {
+			fmt.Fprintln(stdout, "INCOMPLETE: do not clean up from this listing")
+			for _, err := range incompleteErrs {
+				fmt.Fprintf(stdout, "leftovers: INCOMPLETE: %v\n", err)
+			}
+		}
 		for _, note := range notes {
 			fmt.Fprintln(stdout, "leftovers: "+note)
 		}
 		for _, row := range rows {
 			fmt.Fprintln(stdout, live.LeftoverLine(row))
 		}
-		fmt.Fprintf(stdout, "leftovers: %d character(s), %d row(s)\n", len(names)-incomplete, len(rows))
+		if incomplete == 0 {
+			fmt.Fprintf(stdout, "leftovers: %d character(s), %d row(s)\n", len(names), len(rows))
+		}
 	}
 	if incomplete > 0 {
-		fmt.Fprintf(stderr, "leftovers: INCOMPLETE: %d character(s) could not be listed to a stable state; do not clean from this listing\n",
+		fmt.Fprintf(stderr, "leftovers: INCOMPLETE: %d character(s) could not be listed; do not clean from this listing\n",
 			incomplete)
 		return 1
 	}
