@@ -150,6 +150,11 @@ type grantFile struct {
 	// their GUIDs are known, so the teardown must still be able to delete
 	// exactly them; the file is retried by the next clean write.
 	live []ItemGrant
+	// unproven is set when an older release's journal could not be read or
+	// its records could not be moved into this one: the records may still be
+	// there, so this journal cannot prove that an earlier run left nothing.
+	// Every read and write fails closed until a human resolves it.
+	unproven error
 }
 
 // journalProbe marks the record the write check stores and reads back. It is
@@ -186,23 +191,29 @@ func newRunID() string {
 	return fmt.Sprintf("%d-%d", time.Now().UnixNano(), runSeq.Add(1))
 }
 
+// safeName is one path component of a journal's name: a name the state dir
+// cannot hold as a file name is folded to underscores.
+func safeName(in string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '/' || r == '\\' || r == 0 || r == ':' {
+			return '_'
+		}
+		return r
+	}, in)
+}
+
 // GrantPathFor is the item grant journal of one bench character on one
-// server: <state dir>/items-grants-<server>-<character>.json, beside the
+// server: <state dir>/character-grants-<server>-<character>.json, beside the
 // arena locks. The key is the CHARACTER the items are on, not the slot player
 // running the trial: a pool bot is shared by every slot player of the server,
 // so its records must be visible to any of their next run starts (items.go).
 // The server is in the name: the same character name on two servers must not
-// share grants.
+// share grants. The prefix differs from the older release's
+// items-grants-<server>-<key>.json on purpose: no file that older release
+// wrote can be mistaken for a character's own journal, so an emptied one is
+// never read as "already migrated" (adoptLegacyJournal).
 func GrantPathFor(server, character string) string {
-	safe := func(in string) string {
-		return strings.Map(func(r rune) rune {
-			if r == '/' || r == '\\' || r == 0 || r == ':' {
-				return '_'
-			}
-			return r
-		}, in)
-	}
-	return filepath.Join(ArenaStateDir(), "items-grants-"+safe(server)+"-"+safe(character)+".json")
+	return filepath.Join(ArenaStateDir(), "character-grants-"+safeName(server)+"-"+safeName(character)+".json")
 }
 
 // load reads the grant file. A missing file is no grants; an unreadable file,
@@ -210,6 +221,9 @@ func GrantPathFor(server, character string) string {
 // list: an empty list would read as "nothing was ever given" and a clear
 // could not report the copies it leaves behind.
 func (g *grantFile) load() ([]ItemGrant, error) {
+	if g.unproven != nil {
+		return nil, g.unproven
+	}
 	if g.path == "" {
 		return append([]ItemGrant(nil), g.mem...), nil
 	}
@@ -263,12 +277,10 @@ func (g *grantFile) store(list []ItemGrant) error {
 		g.mem = append([]ItemGrant(nil), list...)
 		return nil
 	}
-	if len(list) == 0 {
-		if err := os.Remove(g.path); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-		return nil
-	}
+	// An emptied journal stays as an empty list instead of being removed: the
+	// file's existence is what says this key's older-release journal was
+	// adopted, and a copy an older file failed to drop must never be imported
+	// a second time (adoptLegacyJournal).
 	if err := os.MkdirAll(filepath.Dir(g.path), 0o755); err != nil {
 		return err
 	}
@@ -286,13 +298,12 @@ func (g *grantFile) store(list []ItemGrant) error {
 // is only the trial's to take back when its GUIDs were recorded, so no give
 // may happen without a durable place to put them.
 //
-// The rule (Forever #278): the check writes a probe record and reads it back.
-// Storing the loaded list again would pass on an empty journal without
-// writing anything (store only removes a missing file), so a directory that
-// cannot be written went unnoticed until after the server had mutated the
-// inventory. The probe is stored through the same temporary file and rename
-// add() uses, read back from the file, and then removed again; an empty
-// journal counts as written only after that round trip.
+// The rule (Forever #278): the check writes a probe record and reads it back,
+// so a directory that cannot be written does not go unnoticed until after the
+// server had mutated the inventory. The probe is stored through the same
+// temporary file and rename add() uses, read back from the file, and then
+// removed again; an empty journal counts as written only after that round
+// trip.
 func (g *grantFile) writable() error {
 	if g.path == "" {
 		return nil // in memory: the grant lives as long as this process
@@ -686,7 +697,9 @@ func (p *Provisioner) grants() *grantFile {
 // kit/pending records on it must be visible to the next player's run start
 // instead of being adopted as that run's baseline (items.go, rule 3). A
 // provisioner with GrantPath set keeps one file for every character (the
-// tests' and a caller's pinned journal).
+// tests' and a caller's pinned journal). An older release's journal is adopted
+// the first time the character's is opened; when that fails the journal stays
+// unproven and every read of it fails closed.
 func (p *Provisioner) grantsFor(character string) *grantFile {
 	if !p.GrantPerCharacter {
 		return p.grants()
@@ -705,7 +718,7 @@ func (p *Provisioner) grantsFor(character string) *grantFile {
 	}
 	g := &grantFile{path: GrantPathFor(p.Server, character)}
 	if _, serr := os.Stat(g.path); os.IsNotExist(serr) {
-		p.adoptLegacyJournal(character)
+		g.unproven = p.adoptLegacyJournal(character)
 	}
 	p.grantLogs[key] = g
 	return g
@@ -716,33 +729,48 @@ func (p *Provisioner) grantsFor(character string) *grantFile {
 // the character (a pool bot must be visible to every slot player of the
 // server), a crashed run's records for a hire sat in the slot player's file;
 // without the move, the hire's new journal reads empty and the leftovers are
-// adopted as the next run's baseline. The move is add-then-remove, so a crash
-// between the two leaves a duplicate (which the journal's own add dedups)
-// instead of a lost record; it only runs the first time the character's
-// journal is opened.
-func (p *Provisioner) adoptLegacyJournal(character string) {
+// adopted as the next run's baseline. Every older file is read before any
+// record is moved and the records move in one write, so the move is
+// add-then-remove without a half-moved journal in between: a crash after the
+// write leaves a duplicate (which the journal's own add dedups) instead of a
+// lost record, and nothing is written when a file cannot be read. An older
+// journal that cannot be read, whose records cannot be moved, or from which
+// the moved records cannot be removed returns an error: its records may still
+// be there, so the character's journal must fail closed instead of reading
+// empty (grantFile.unproven). A copy left behind that way is never imported a
+// second time: the character's journal keeps existing after it is emptied
+// (store), and its name is not one the older release wrote. It only runs the
+// first time the character's journal is opened.
+func (p *Provisioner) adoptLegacyJournal(character string) error {
 	target := filepath.Clean(GrantPathFor(p.Server, character))
-	safe := func(in string) string {
-		return strings.Map(func(r rune) rune {
-			if r == '/' || r == '\\' || r == 0 || r == ':' {
-				return '_'
-			}
-			return r
-		}, in)
+	// Only the older release's namespace is read: the character's own journal
+	// has a different prefix, so no legacy file is ever a target (GrantPathFor).
+	// The state dir may deny listing while it still allows exact-name access,
+	// and filepath.Glob would read that as "no older journals"; only a missing
+	// directory is an empty set, any other listing error fails closed.
+	entries, derr := os.ReadDir(ArenaStateDir())
+	if derr != nil && !os.IsNotExist(derr) {
+		return fmt.Errorf("the state dir cannot be listed, so the older item grant journals cannot be ruled out: %w", derr)
 	}
-	matches, err := filepath.Glob(filepath.Join(ArenaStateDir(), "items-grants-"+safe(p.Server)+"-*.json"))
-	if err != nil {
-		return
-	}
-	for _, path := range matches {
-		if filepath.Clean(path) == target {
-			continue
+	prefix := "items-grants-" + safeName(p.Server) + "-"
+	var matches []string
+	for _, entry := range entries {
+		if name := entry.Name(); strings.HasPrefix(name, prefix) && strings.HasSuffix(name, ".json") {
+			matches = append(matches, filepath.Join(ArenaStateDir(), name))
 		}
+	}
+	type move struct {
+		path string
+		kept []ItemGrant
+	}
+	var moves []move
+	var records []ItemGrant
+	for _, path := range matches {
 		src := &grantFile{path: path}
 		list, lerr := src.load()
 		if lerr != nil {
 			p.migrationNote(character, path, "unreadable", lerr)
-			continue
+			return fmt.Errorf("an older item grant journal cannot be read, so its leftovers cannot be proved absent: %w", lerr)
 		}
 		var moved, kept []ItemGrant
 		for _, rec := range list {
@@ -755,14 +783,28 @@ func (p *Provisioner) adoptLegacyJournal(character string) {
 		if len(moved) == 0 {
 			continue
 		}
-		if aerr := (&grantFile{path: target}).add(moved); aerr != nil {
-			p.migrationNote(character, path, "not moved", aerr)
-			continue
+		moves = append(moves, move{path: path, kept: kept})
+		records = append(records, moved...)
+	}
+	if len(records) == 0 {
+		return nil
+	}
+	if aerr := (&grantFile{path: target}).add(records); aerr != nil {
+		for _, m := range moves {
+			p.migrationNote(character, m.path, "not moved", aerr)
 		}
-		if serr := src.store(kept); serr != nil {
-			p.migrationNote(character, path, "moved but not removed from the older journal", serr)
+		return fmt.Errorf("the records of an older item grant journal cannot be moved into %s: %w", target, aerr)
+	}
+	var cleanup error
+	for _, m := range moves {
+		if serr := (&grantFile{path: m.path}).store(m.kept); serr != nil {
+			p.migrationNote(character, m.path, "moved but not removed from the older journal", serr)
+			if cleanup == nil {
+				cleanup = fmt.Errorf("the records of an older item grant journal were moved but cannot be removed from it: %w", serr)
+			}
 		}
 	}
+	return cleanup
 }
 
 func (p *Provisioner) migrationNote(character, path, what string, err error) {
@@ -1072,6 +1114,15 @@ func describePending(grants []ItemGrant) string {
 // pendingGrantIn reports whether evidence names an unresolved pending grant.
 func pendingGrantIn(evidence string) bool {
 	return strings.Contains(evidence, "unresolved pending grant")
+}
+
+// grantsUnreadable reports the clear's own "the journal cannot be read"
+// failure: an unreadable or unproven grant journal (ClearGiven and
+// restoreKitWear prefix it). The bench cannot prove what the character
+// carries, so the item row is a SKIP for the needs system, never a setup
+// failure.
+func grantsUnreadable(evidence string) bool {
+	return strings.HasPrefix(evidence, "item grants unreadable: ")
 }
 
 // giveItem sends one `.tb additem` and records the item instances the

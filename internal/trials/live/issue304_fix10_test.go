@@ -339,7 +339,7 @@ func TestEarlierRemovalWithALostAnswerIsNeverClaimedTwice(t *testing.T) {
 // move there, so the leftovers are cleared instead of becoming a baseline.
 func TestLegacyJournalIsAdoptedByTheCharactersJournal(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	legacy := GrantPathFor("test2", "Aplayer")
+	legacy := legacyGrantPathFor("test2", "Aplayer")
 	rec := ItemGrant{Server: "test2", Character: "Dru", Item: 9420,
 		GUID: "00000000000000000000000000000009", Units: 1, Baseline: 0, Grant: 9001,
 		Worn: true, EquipSlot: 1}

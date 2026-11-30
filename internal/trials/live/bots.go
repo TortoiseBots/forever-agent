@@ -696,11 +696,14 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 				return out, rows, gerr
 			} else if r != nil && !rowOK(r) {
 				ev := rowEvidence(r)
-				if skippedIn(ev) == "bot_items" {
+				if skippedIn(ev) == "bot_items" && overlayKitSkip(ev) {
 					// The overlay carries no such kit (no Forever item
 					// source): a SKIP, not a missing hire. Presence is the
 					// hire; the main hire's bot_items row is a SKIP too, and
-					// a trial that does not list it still runs.
+					// a trial that does not list it still runs. Every other
+					// bot_items SKIP refused an item step (an unproven run
+					// baseline, a pending grant, a blocked character), so the
+					// hire is not present for scoring.
 					presentEv = append(presentEv, fmt.Sprintf("extra%d gear: %s", i+1, ev))
 				} else {
 					presentOK = false
@@ -730,6 +733,15 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 	out.ExtraSlots = slots
 	guids["extras"] = guidsList(guidList)
 	return out, rows, nil
+}
+
+// overlayKitSkip reports the only bot_items SKIP an extra may keep its seat
+// for: the Forever overlay has no kit for its class, so it carries its own
+// gear. Any other bot_items SKIP (an unproven run baseline, a pending grant, a
+// blocked character) means the bench cannot account for what the character
+// carries, so the hire must not fight and score.
+func overlayKitSkip(evidence string) bool {
+	return strings.Contains(evidence, " in the Forever overlay (nothing scanned or equipped)")
 }
 
 // hired tells the caller the hire's name the moment it is online.
@@ -1270,25 +1282,27 @@ func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name stri
 	clearEv, clearOK := p.ClearGiven(ctx, name)
 	if !clearOK {
 		p.Ledger.Add(map[string]any{"kind": "items_clear_failed", "bot": name, "evidence": clearEv})
-		if pendingGrantIn(clearEv) {
-			// An earlier give there was never recorded: the bench cannot say
-			// which copies it created, so it gives nothing more into those
-			// bags and leaves them to a human.
+		if pendingGrantIn(clearEv) || grantsUnreadable(clearEv) {
+			// An earlier give there was never recorded, or the journal that
+			// records them cannot be read: the bench cannot say what the
+			// character carries, so it gives nothing more into those bags and
+			// leaves them to a human. Both are SKIPs, not setup failures.
 			return rowOf("bot_items", false, itemIDs(spec.Items), "SKIPPED needs=bot_items: "+clearEv), nil
 		}
 		return rowOf("bot_items", false, itemIDs(spec.Items), "leftover trial items not cleared: "+clearEv), nil
 	}
 	var kit []botKitItem
+	missingKit := false
 	if spec.Gear != "" {
 		kit = botGearKit(spec.Class, spec.Gear, spec.Level)
-		if len(kit) == 0 {
-			return rowOf("bot_items", false, kitSummary(spec),
-				"SKIPPED needs=bot_items: no "+spec.Gear+" kit for "+spec.Class+" level "+itoa(spec.Level)+" in the Forever overlay (nothing scanned or equipped)"), nil
-		}
+		missingKit = len(kit) == 0
 	}
 	// The run start reads the run baseline of every item id this setup will
 	// give, in one pass and before any give of the run (items.go's benchStart):
-	// a loot or a use between two gives must not become the baseline.
+	// a loot or a use between two gives must not become the baseline. It also
+	// runs when the overlay has no kit: an earlier run's record on a bench
+	// character must be proved clean before this row may pass, or the hire
+	// would score while its bags hold items the bench cannot account for.
 	if p.isBench(name) {
 		ids := make([]uint32, 0, len(spec.Items)+len(kit))
 		for _, id := range itemIDs(spec.Items) {
@@ -1302,6 +1316,10 @@ func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name stri
 		if err := p.benchStart(ctx, name, ids); err != nil {
 			return rowOf("bot_items", false, ids, "SKIPPED needs=bot_items: "+err.Error()), nil
 		}
+	}
+	if missingKit {
+		return rowOf("bot_items", false, kitSummary(spec),
+			"SKIPPED needs=bot_items: no "+spec.Gear+" kit for "+spec.Class+" level "+itoa(spec.Level)+" in the Forever overlay (nothing scanned or equipped)"), nil
 	}
 	if kit != nil {
 		return p.wearKit(ctx, spec, name, kit)
