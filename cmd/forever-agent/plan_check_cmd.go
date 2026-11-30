@@ -264,11 +264,7 @@ func planLints(p *dungeon.Plan, planner *navmesh.Planner, dir, spawnDir string, 
 		return nil, fmt.Sprintf("lints skipped: the exporter refused the plan: %v", err), nil
 	}
 	start := lintsStart(p, res, planner, fromLeg, fromGroup)
-	fs, note, err := lintResult(res, planner, dir, spawnDir, p, forever, start)
-	if err != nil {
-		return nil, note, err
-	}
-	return fromStartFindings(fs, start), note, nil
+	return lintResult(res, planner, dir, spawnDir, p, forever, start)
 }
 
 // lintsStart is where a run started with --from-leg/--from-pull-group begins: its first checked row and the point the
@@ -297,23 +293,6 @@ func lintsStart(p *dungeon.Plan, res planexport.Result, planner *navmesh.Planner
 		return &planlint.Start{Row: len(res.Rows.Steps), Point: spot}
 	}
 	return nil
-}
-
-// fromStartFindings drops the findings of the rows a run started with --from-leg/--from-pull-group does not walk: the
-// legs before fromLeg only place the party, and with a pull group the leg's own via points and `to` and the groups
-// before it do too (dungeon.CheckOptions says the same of the plan check). The other findings keep their row numbers.
-func fromStartFindings(fs []planlint.Finding, start *planlint.Start) []planlint.Finding {
-	if start == nil {
-		return fs
-	}
-	out := make([]planlint.Finding, 0, len(fs))
-	for _, f := range fs {
-		if f.Step-1 < start.Row {
-			continue
-		}
-		out = append(out, f)
-	}
-	return out
 }
 
 // lintResult lints already built rows (an export's steps). p is the plan behind them (nil for a migration: the row's own

@@ -372,8 +372,8 @@ func TestCheckWalkPointsFromAGroupWithNoStandChecksTheRest(t *testing.T) {
 			Boss: &dungeon.Boss{Entry: 2, Position: dungeon.Point{X: 0, Y: 100, Z: 0}},
 		}},
 	}
-	if got := ForeverWalkPoints(p); len(got) != 2 {
-		t.Fatalf("walk points %v, want the to and the boss (the group's stand is not emitted)", got)
+	if got := ForeverWalkPoints(p); len(got) != 3 {
+		t.Fatalf("walk points %v, want the to, the group's stand candidate (not walked) and the boss", got)
 	}
 	group := 0
 	check, err := CheckWalkPointsAt(p, walkPlanner(t, walkGap()), 0, &group)
@@ -385,10 +385,10 @@ func TestCheckWalkPointsFromAGroupWithNoStandChecksTheRest(t *testing.T) {
 	}
 }
 
-// TestCheckWalkPointsFromAGroupWhoseStandTheFullPlanSkips: the full-plan walk emits no stand for group 2 because its own
-// cursor (group 1's approach) already stands inside the look's standoff of group 2's pack. A run placed at group 2
-// starts at the leg's to, far from the pack: the run computes a stand there and walks to it, so the check must plan
-// that hop too (two hops here: the gather spot to the stand, then the boss).
+// TestCheckWalkPointsFromAGroupWhoseStandTheFullPlanSkips: the full-plan walk walks nowhere for group 2 because its own
+// cursor (group 1's approach) already stands inside the look's standoff of group 2's pack, so the group carries its stand
+// candidate unwalked. A run placed at group 2 starts at the leg's to, far from the pack: the run computes a stand there
+// and walks to it, so the check must plan that hop too (two hops here: the gather spot to the stand, then the boss).
 func TestCheckWalkPointsFromAGroupWhoseStandTheFullPlanSkips(t *testing.T) {
 	p := &dungeon.Plan{
 		Name:     "skippedstand",
@@ -405,10 +405,14 @@ func TestCheckWalkPointsFromAGroupWhoseStandTheFullPlanSkips(t *testing.T) {
 			Boss: &dungeon.Boss{Entry: 3, Position: dungeon.Point{X: 0, Y: 200, Z: 0}},
 		}},
 	}
+	candidate := false
 	for _, w := range ForeverWalkPoints(p) {
 		if w.Part == "pull group 2 stand" {
-			t.Fatalf("the full plan emits group 2's stand; the test needs one the full-run cursor makes unnecessary")
+			candidate = true
 		}
+	}
+	if !candidate {
+		t.Fatalf("the full plan keeps no stand candidate for group 2")
 	}
 	group := 1
 	check, err := CheckWalkPointsAt(p, walkPlanner(t, walkFloor()), 0, &group)
@@ -420,6 +424,37 @@ func TestCheckWalkPointsFromAGroupWhoseStandTheFullPlanSkips(t *testing.T) {
 	}
 	if check.Planned != 2 {
 		t.Fatalf("%d hops planned, want the gather spot to the stand and the stand to the boss", check.Planned)
+	}
+}
+
+// TestCheckWalkPointsChecksALaterGroupStandTheFullRunSkips: the full run walks nowhere for group 2 (group 1's stand
+// stands within the look's standoff of its pack), but a run placed at group 1 ends its first hop 21 yd off the pack's
+// line and still needs a stand for group 2. The candidate must stay in the list so that hop is planned; before the fix
+// no point existed for group 2 and the partial check planned one hop fewer than the live run walks.
+func TestCheckWalkPointsChecksALaterGroupStandTheFullRunSkips(t *testing.T) {
+	p := &dungeon.Plan{
+		Name:     "laterstand",
+		Map:      43,
+		Entrance: dungeon.Point{X: 0, Y: 0, Z: 0},
+		Legs: []dungeon.Leg{{
+			Name: "one",
+			To:   dungeon.Point{X: 0, Y: 0, Z: 0},
+			PullGroups: []dungeon.PullGroup{
+				{Entries: []uint32{1}, Positions: []dungeon.Point{{X: 0, Y: 102, Z: 0}}},
+				{Entries: []uint32{2}, Positions: []dungeon.Point{{X: 0, Y: 60, Z: 0}}},
+			},
+		}},
+	}
+	group := 0
+	check, err := CheckWalkPointsAt(p, &bendRouter{}, 0, &group)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(check.Issues) != 0 {
+		t.Fatalf("issues %v, want none on complete routes", check.Issues)
+	}
+	if check.Planned != 2 {
+		t.Fatalf("%d hops planned, want the gather spot to group 1's stand and that stand to group 2's", check.Planned)
 	}
 }
 

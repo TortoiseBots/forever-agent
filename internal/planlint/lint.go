@@ -146,7 +146,10 @@ func Lint(rows planexport.Rows, nav Nav, opt Options) ([]Finding, error) {
 	c.bosses = bossRows(c.steps)
 	c.start = opt.Start
 	var out []Finding
-	for i, s := range c.steps {
+	// A run placed inside the plan begins at its start row: the rows before it are not the run's, and a navmesh read an
+	// earlier leg needs must not abort the check of the part the run walks.
+	for i := start; i < len(c.steps); i++ {
+		s := c.steps[i]
 		if moveKind(s.Kind) {
 			p := pointOf(s)
 			f, err := c.point(i, s, p)

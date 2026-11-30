@@ -1,6 +1,7 @@
 package planlint
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -169,6 +170,48 @@ func TestLintStandLeavesOutOnlyItsOwnPack(t *testing.T) {
 	// The move at (0, 0) is the stand for the pull at (50, 0) listing entry 11; the other pack of that entry stands 10
 	// yd from the stand and 40 yd from the pull's point, so the pull's reach does not take it.
 	wantOnly(t, lintOne(t, rowsOf(move(0, 0, 0), pull(50, 0, 0, 11)), fakeNav{}, w), LintAggro)
+}
+
+// TestLintStartSkipsTheRowsBeforeIt: a run placed inside the plan starts at its start row, so a navmesh read only a
+// skipped row needs cannot abort the check of the part the run walks. The skipped row stands where the mesh answers an
+// error; the start row's stand is inside the guard's aggro and is reported.
+func TestLintStartSkipsTheRowsBeforeIt(t *testing.T) {
+	w := worldOf(worldspawn.Spawn{GUID: 1, Entry: 11, Name: "guard", LevelMax: 60, DetectionYd: 20, Faction: 14,
+		Pos: dungeon.Point{X: 10, Y: 0, Z: 0}})
+	rows := rowsOf(move(10, 0, 0), move(0, 0, 0), pull(50, 0, 0, 999))
+	nav := fakeNav{floors: func(x, y, lo, hi float32) ([]navmesh.Floor, error) {
+		if x == 10 {
+			return nil, errors.New("corrupt tile")
+		}
+		return nil, nil
+	}}
+	fs, err := Lint(rows, nav, Options{Map: 1, Level: 60, World: w, Start: &Start{Row: 1, Point: dungeon.Point{X: 0, Y: 0, Z: 0}}})
+	if err != nil {
+		t.Fatalf("the check read a row before its start: %v", err)
+	}
+	wantOnly(t, fs, LintAggro)
+}
+
+// TestLintStartCountsOnlyThePullsTheRunMakes: a run placed inside the plan starts at its start row, so a spawn the skipped
+// pull row would have owned is not counted as already pulled. The retained pull owns it and its two bodies exceed the
+// row's own ceiling; with the whole plan's rows the pull owns nothing and the joiner lint stays silent.
+func TestLintStartCountsOnlyThePullsTheRunMakes(t *testing.T) {
+	w := worldOf(
+		worldspawn.Spawn{GUID: 1, Entry: 11, Name: "a", LevelMax: 60, DetectionYd: 20, Faction: 14, Pos: dungeon.Point{X: 0, Y: 25, Z: 0}},
+		worldspawn.Spawn{GUID: 2, Entry: 11, Name: "b", LevelMax: 60, DetectionYd: 20, Faction: 14, Pos: dungeon.Point{X: 0, Y: 26, Z: 0}},
+	)
+	row := func(x, y float32, item uint32) planexport.StepRow {
+		return planexport.StepRow{Kind: planexport.KindPull, X: x, Y: y, Z: 0, Radius: 30, Entries: []uint32{11}, Item: item}
+	}
+	rows := rowsOf(row(1, 0, 0), move(0, 1, 0), row(1, 50, 1))
+	fs, err := Lint(rows, fakeNav{}, Options{Map: 1, Level: 60, World: w, Start: &Start{Row: 1, Point: dungeon.Point{X: 0, Y: 1, Z: 0}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOnly(t, fs, LintJoiners)
+	if fs[0].Severity != SeverityError {
+		t.Fatalf("finding %v, want an error: the bodies are over the row's 1", fs[0])
+	}
 }
 
 // A point 2 yd from a patrol lane whose patroller no row pulls.

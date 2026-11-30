@@ -411,8 +411,26 @@ func (c *checker) checkRiverBelow(i int, s planexport.StepRow) []Finding {
 	return nil
 }
 
-// pullRows converts the export rows to the estimator's rows (the scout's and plan-check's joiner geometry).
-func (c *checker) pullRows() []PullRow { return PullRowsOf(c.steps) }
+// pullRows converts the rows the run walks to the estimator's rows (the scout's and plan-check's joiner geometry). A run
+// placed inside the plan starts at its start row: the rows before it pulled nothing, and the party starts at the start
+// point, not on a row the run never visits.
+func (c *checker) pullRows() []PullRow {
+	start := 0
+	if c.start != nil {
+		start = c.start.Row
+	}
+	rows := PullRowsOf(c.steps[start:])
+	if c.start != nil {
+		for i := range rows {
+			if rows[i].Kind == "" {
+				continue // an unpositioned row
+			}
+			rows[i].Walk = []dungeon.Point{c.start.Point, rows[i].Party}
+			break
+		}
+	}
+	return rows
+}
 
 // PullRowsOf converts export rows to the estimator's rows: the party point of a stand pull is its stand (the move row right
 // before it), the walk into a row is the straight segment from the previous party point.
