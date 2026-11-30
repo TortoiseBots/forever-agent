@@ -140,6 +140,18 @@ func sameGrant(a, b ItemGrant) bool {
 		a.Item == b.Item && strings.EqualFold(a.GUID, b.GUID)
 }
 
+// sameRestoreState reports whether two stored copies of one instance carry the
+// same restoration state: every field restoreKitWear reads to undo the kit move
+// (worn, slot, displaced pieces, pending equip, undo order) plus the pending
+// grant the clear counts the give by. Adoption keeps one copy, so a difference
+// here must be a conflict; folding it away would leave the character's own gear
+// displaced or let the clear delete units the bench never gave.
+func sameRestoreState(a, b ItemGrant) bool {
+	return a.Worn == b.Worn && a.EquipSlot == b.EquipSlot && a.EquipPending == b.EquipPending &&
+		a.Displaced == b.Displaced && a.DisplacedOffhand == b.DisplacedOffhand &&
+		a.Seq == b.Seq && a.Grant == b.Grant && a.PendingRef == b.PendingRef
+}
+
 // grantFile is the item grants of one player's trials on one server.
 type grantFile struct {
 	path string
@@ -474,9 +486,10 @@ func (g *grantFile) beginPending(rec ItemGrant) error {
 // confirmed one by its GUID's counter), and a missing trial or run takes the
 // present attribution of the other copy, so the move does not erase what the
 // listing would report. A record that disagrees with the stored one on the
-// item id, the units, the baseline or a non-empty trial or run is not adopted:
-// it is returned and nothing is written, so both journals keep every record
-// and the caller can fail the reading closed instead of hiding the conflict.
+// item id, the units, the baseline, a non-empty trial or run, or the kit's
+// restoration state (sameRestoreState) is not adopted: it is returned and
+// nothing is written, so both journals keep every record and the caller can
+// fail the reading closed instead of hiding the conflict.
 func (g *grantFile) adopt(records []ItemGrant) (conflicts []ItemGrant, err error) {
 	if len(records) == 0 {
 		return nil, nil
@@ -511,7 +524,8 @@ func (g *grantFile) adopt(records []ItemGrant) (conflicts []ItemGrant, err error
 			known = true
 			if have.Item != rec.Item || have.Units != rec.Units || have.Baseline != rec.Baseline ||
 				(have.Trial != "" && rec.Trial != "" && have.Trial != rec.Trial) ||
-				(have.Run != "" && rec.Run != "" && have.Run != rec.Run) {
+				(have.Run != "" && rec.Run != "" && have.Run != rec.Run) ||
+				!sameRestoreState(have, rec) {
 				conflicts = append(conflicts, rec)
 				break
 			}

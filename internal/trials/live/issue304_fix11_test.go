@@ -380,3 +380,94 @@ func TestAdoptionKeepsThePresentAttribution(t *testing.T) {
 		t.Fatalf("the adopted record must keep the present attribution: %+v", got)
 	}
 }
+
+// TestConflictingLegacyRestoreStateFailsClosed: two older journals name one
+// instance under two GUID spellings and agree on the give, but only one copy
+// carries the kit's restoration state or the give link the clear counts by.
+// Adoption keeping the first copy would erase that data (the character's own
+// gear stays displaced, or the give is counted twice), so the disagreement is
+// a conflict like an item or baseline mismatch: both journals keep every record
+// and the character's journal fails closed.
+func TestConflictingLegacyRestoreStateFailsClosed(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*ItemGrant)
+	}{
+		{"displaced state", func(g *ItemGrant) {
+			g.Worn, g.EquipSlot = true, 1
+			g.Displaced, g.DisplacedOffhand = "0x11", "0x12"
+			g.Seq = 7
+		}},
+		{"give link", func(g *ItemGrant) { g.PendingRef = 777 }},
+	}
+	for _, tc := range cases {
+		for _, kitFirst := range []bool{true, false} {
+			name := tc.name + ", kit copy in the first journal"
+			if !kitFirst {
+				name = tc.name + ", kit copy in the second journal"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Setenv("XDG_STATE_HOME", t.TempDir())
+				first := legacyGrantPathFor("test2", "Aplayer")
+				second := legacyGrantPathFor("test2", "Bplayer")
+				plain := ItemGrant{Server: "test2", Character: "Dru", Item: 9420,
+					GUID: "9", Units: 1, Baseline: 0, Trial: "t1", Run: "r1"}
+				kit := plain
+				kit.GUID = "0x9"
+				tc.mutate(&kit)
+				a, b := plain, kit
+				if kitFirst {
+					a, b = kit, plain
+				}
+				if err := (&grantFile{path: first}).add([]ItemGrant{a}); err != nil {
+					t.Fatal(err)
+				}
+				if err := (&grantFile{path: second}).add([]ItemGrant{b}); err != nil {
+					t.Fatal(err)
+				}
+				prov := &Provisioner{Server: "test2", Player: "Bplayer", GrantPerCharacter: true}
+				if _, err := prov.grantsFor("Dru").forCharacter("test2", "Dru"); err == nil {
+					t.Fatal("copies that disagree on the restore state must not be adopted as one")
+				}
+				if _, serr := os.Stat(GrantPathFor("test2", "Dru")); !os.IsNotExist(serr) {
+					t.Fatalf("a conflicting adoption must not create the journal, stat err=%v", serr)
+				}
+				for _, path := range []string{first, second} {
+					left, lerr := (&grantFile{path: path}).forCharacter("test2", "Dru")
+					if lerr != nil || len(left) != 1 {
+						t.Fatalf("the older journal must keep its copy: %v %+v", lerr, left)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestAdoptionCollapsesIdenticalRestoreState: the same instance under two
+// spellings with the same restoration state is one record, and adoption keeps
+// its worn, slot, displaced and order data.
+func TestAdoptionCollapsesIdenticalRestoreState(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	first := legacyGrantPathFor("test2", "Aplayer")
+	second := legacyGrantPathFor("test2", "Bplayer")
+	a := ItemGrant{Server: "test2", Character: "Dru", Item: 9420, GUID: "9",
+		Units: 1, Baseline: 0, Trial: "t1", Run: "r1",
+		Worn: true, EquipSlot: 2, Displaced: "0x11", DisplacedOffhand: "0x12", Seq: 7}
+	b := a
+	b.GUID = "0x9"
+	if err := (&grantFile{path: first}).add([]ItemGrant{a}); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&grantFile{path: second}).add([]ItemGrant{b}); err != nil {
+		t.Fatal(err)
+	}
+	prov := &Provisioner{Server: "test2", Player: "Bplayer", GrantPerCharacter: true}
+	got, err := prov.grantsFor("Dru").forCharacter("test2", "Dru")
+	if err != nil {
+		t.Fatalf("one instance with one restoration state must be adopted: %v", err)
+	}
+	if len(got) != 1 || !got[0].Worn || got[0].EquipSlot != 2 || got[0].Displaced != "0x11" ||
+		got[0].DisplacedOffhand != "0x12" || got[0].Seq != 7 {
+		t.Fatalf("the adopted record must keep its restoration state: %+v", got)
+	}
+}
