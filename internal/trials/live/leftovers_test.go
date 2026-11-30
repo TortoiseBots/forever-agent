@@ -179,6 +179,30 @@ func TestListLeftoversFailsOnUnreadableOlderJournal(t *testing.T) {
 	}
 }
 
+// TestListLeftoversReadsALegacyJournalUnderAnotherServerSpelling proves an older release's journal is found when its
+// file name spells the server in another case: the records compare the server case-insensitively, so a
+// case-sensitive name prefix would report nothing left for a character whose only record is there.
+func TestListLeftoversReadsALegacyJournalUnderAnotherServerSpelling(t *testing.T) {
+	dir := t.TempDir()
+	rec := ItemGrant{Server: "srv", Character: "Bnpri", Item: 7720, GUID: "12345", Units: 1, Baseline: 0}
+	if err := (&grantFile{path: filepath.Join(dir, "items-grants-SRV-Aplayer.json")}).add([]ItemGrant{rec}); err != nil {
+		t.Fatalf("write the older journal: %v", err)
+	}
+	rows, err := ListLeftovers(context.Background(), "bnpri", LeftoverOptions{Server: "srv", StateDir: dir})
+	if err != nil {
+		t.Fatalf("ListLeftovers: %v", err)
+	}
+	journal := 0
+	for _, row := range rows {
+		if row.Source == "journal" && row.Item == 7720 {
+			journal++
+		}
+	}
+	if journal != 1 {
+		t.Fatalf("journal rows %d, want 1; rows %+v", journal, rows)
+	}
+}
+
 // adoptionBetweenReads writes one record into target after the listing's first pass and removes it from the older
 // journal then, the way a run start's adoption does (the new journal is written first, the old record removed
 // last). The record is the same in both files.
@@ -641,6 +665,48 @@ func TestListLeftoversDoesNotProveAbsenceFromAGuidlessGearRead(t *testing.T) {
 	}
 	if journal != 2 || notes != 1 {
 		t.Fatalf("journal rows %d, notes %d; rows %+v", journal, notes, rows)
+	}
+}
+
+// TestListLeftoversDoesNotTrustAServeSlotOverTheGearRead proves a complete `.tb gear show` is authoritative for
+// worn slots: an instance the serve's dump still shows in an equipment slot (the tracker keeps an old row after a
+// server-side move) but the gear read does not name is live=unknown, never live=worn, with a note naming the
+// disagreement.
+func TestListLeftoversDoesNotTrustAServeSlotOverTheGearRead(t *testing.T) {
+	dir := t.TempDir()
+	writeLeftoverRecords(t, dir, "srv", "Agentone")
+	rpc := leftoverRPC{answers: map[string]any{
+		"inv": map[string]any{"known": true, "stale": false, "items": []map[string]any{
+			{"guid": "0x00000000000000000000000000003039", "container": 255, "slot": 15, "entry": 7720, "count": 1, "placed": true, "unconfirmed": false},
+		}},
+	}}
+	tb := tbcmd.NewClient(gearRunner{lines: []string{
+		"gear-begin #T",
+		"gear bot=Agentone slot=4 item=9404 guid=34567 ilvl=40 score=0 res=0,0,0,0,0,0 #T",
+		"gear-end count=1 records=1 target=Agentone bots=1 #T",
+	}})
+	rows, err := ListLeftovers(context.Background(), "Agentone", LeftoverOptions{Server: "srv", StateDir: dir,
+		Client: NewClient(rpc), TB: tb, Self: "Agentone"})
+	if err != nil {
+		t.Fatalf("ListLeftovers: %v", err)
+	}
+	found, notes := false, 0
+	for _, row := range rows {
+		if row.Source == "journal" && row.Item == 7720 {
+			found = true
+			if row.Live != "unknown" {
+				t.Fatalf("an instance the gear read does not name but the dump still equips is %q, want unknown: %+v", row.Live, row)
+			}
+			if row.Slot != nil {
+				t.Fatalf("an instance with a disagreed place carries slot %d, want none: %+v", *row.Slot, row)
+			}
+		}
+		if row.Source == "note" && strings.Contains(row.Text, "disagree") {
+			notes++
+		}
+	}
+	if !found || notes != 1 {
+		t.Fatalf("found %v, notes %d; rows %+v", found, notes, rows)
 	}
 }
 

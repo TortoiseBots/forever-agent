@@ -277,6 +277,7 @@ func ListLeftovers(ctx context.Context, character string, o LeftoverOptions) ([]
 		}
 	}
 	// Resolve each journal instance from the live reads, where they prove it.
+	gearDisagreements := 0
 	for i := range rows {
 		if rows[i].Source != "journal" || rows[i].GUID == "" {
 			continue
@@ -316,13 +317,26 @@ func ListLeftovers(ctx context.Context, character string, o LeftoverOptions) ([]
 			case unknownAt:
 				rows[i].Live = "unknown"
 			case wornAt >= 0:
-				rows[i].Live, rows[i].Slot = "worn", new(wornAt)
+				if gearRead {
+					// The worn-slot read names every worn instance and does not name this one, yet the serve's
+					// inventory still places it in an equipment slot: the two reads disagree (the serve keeps an
+					// old row after a server-side move), so neither worn nor bag is proved.
+					rows[i].Live = "unknown"
+					gearDisagreements++
+				} else {
+					rows[i].Live, rows[i].Slot = "worn", new(wornAt)
+				}
 			case foundBag:
 				rows[i].Live = "bag"
 			case gearRead:
 				rows[i].Live = "absent"
 			}
 		}
+	}
+	if gearDisagreements > 0 {
+		rows = append(rows, LeftoverRow{Character: name, Source: "note",
+			Text: fmt.Sprintf("the module's worn-slot read and the serve's inventory disagree on %d instance(s) "+
+				"in an equipment slot; their place is not reported", gearDisagreements)})
 	}
 	return rows, nil
 }
@@ -531,10 +545,14 @@ func legacyLeftoverJournals(dir, server, character string) ([]string, error) {
 	if derr != nil && !os.IsNotExist(derr) {
 		return nil, fmt.Errorf("the state dir cannot be listed, so the older item grant journals cannot be ruled out: %w", derr)
 	}
-	prefix := "items-grants-" + safeName(server) + "-"
+	// The server is compared case-insensitively in the records and by the callers, and a config may spell it another
+	// way than the older release that wrote the file name; the prefix is matched the same way, or a case-sensitive
+	// filesystem would silently skip the only journal that holds this character's records.
+	prefix := strings.ToLower("items-grants-" + safeName(server) + "-")
 	var out []string
 	for _, entry := range entries {
-		if name := entry.Name(); !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".json") {
+		name := entry.Name()
+		if !strings.HasPrefix(strings.ToLower(name), prefix) || !strings.HasSuffix(name, ".json") {
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
