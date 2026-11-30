@@ -204,9 +204,9 @@ The boss holds `entry` and `position`. Extras: `first` (entries to kill before t
 (what the encounter turns into or summons), `team`, `loot_item` (the item the leader must take from the corpse),
 `companions_loot`, `tactics` (a player's extra rules for the fight), `needs_walk`, `radius` (search radius for a
 patrolling boss, default 30), `stand_pull`, `approach`, `hold`, `wait_s` (how long to wait at the point for a
-patrolling boss, 1-600), `skip_unreachable` (why the boss may stand out of reach), `no_spawn` (why the boss has no
-creature spawn row on the map: `plan-export --forever` then writes no unit row for him, and the boss row waits at his
-point for the summon), `summon_open_step` (the 1-based
+patrolling boss, 1-600), `skip_unreachable` (why the boss may stand out of reach), `no_spawn` (a non-blank reason the boss has no
+creature spawn row on the map: `plan-export --forever` then leaves out only his own unit row — a `first` add keeps
+its row — and the boss row waits at his point for the summon), `summon_open_step` (the 1-based
 `steps` place of the `use_object` that summons the boss, for raid walks).
 
 A boss with several spawn spots (a spawn pool, one up per reset) is a member of the pack at every spot and gets no boss

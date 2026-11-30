@@ -602,9 +602,10 @@ type Boss struct {
 	// and plan-export do not carry it (the rows have no field for it).
 	SummonOpenStep int `json:"summon_open_step,omitempty"`
 	// NoSpawn says the boss has no creature spawn row on this map: a script summons him at Position (Wailing Caverns'
-	// Mutanus 3654, summoned by the Disciple's ritual). plan-export --forever writes no unit row for him (the module's plan
-	// check has no spawn to match, and a step whose only row is optional is short), while the boss row stays: the run finds
-	// him by entry around the point. The text is the reason a reader needs.
+	// Mutanus 3654, summoned by the Disciple's ritual). plan-export --forever leaves out the boss's own unit row (the module's
+	// plan check has no spawn to match him against), while the boss row stays: the run finds him by entry around the point.
+	// A `first` add keeps its unit row: it still has spawn rows, and the check reads them against those. The text is the
+	// reason a reader needs; a blank one is refused.
 	NoSpawn string `json:"no_spawn,omitempty"`
 }
 
@@ -1796,7 +1797,10 @@ func (c *checker) leg(path string, r *rawLeg) Leg {
 			c.fail(bp+".wait_s", "%d s is outside 1-%d (omit it for the run leader's 60 s)", r.Boss.WaitS, MaxTimeoutS)
 		}
 		b.WaitS = r.Boss.WaitS
-		b.NoSpawn = r.Boss.NoSpawn
+		b.NoSpawn = strings.TrimSpace(r.Boss.NoSpawn)
+		if r.Boss.NoSpawn != "" && b.NoSpawn == "" {
+			c.fail(bp+".no_spawn", "required to be non-empty when set (why the boss has no creature spawn row on the map)")
+		}
 		b.Approach = c.approach(bp+".approach", r.Boss.Approach)
 		b.Hold = c.hold(bp+".hold", r.Boss.Hold, true, true)
 		if b.Hold != nil && b.LootItem != nil {

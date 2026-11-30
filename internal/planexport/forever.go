@@ -414,8 +414,8 @@ func classifyPlan(c *classifier, p *dungeon.Plan, opt Options) {
 			if b.SkipUnreachable != "" {
 				c.carried(bf + ".skip_unreachable")
 			}
-			if b.NoSpawn != "" {
-				c.carried(bf + ".no_spawn (no boss unit row; the script summons him)")
+			if strings.TrimSpace(b.NoSpawn) != "" {
+				c.carried(bf + ".no_spawn (no unit row of his own; the script summons him, his first adds keep theirs)")
 			}
 			if b.Tactics != nil {
 				c.dropped(bf+".tactics", bw, "no tactic rows in this format; the module's own boss handling applies")
@@ -559,10 +559,11 @@ func buildUnitRows(p *dungeon.Plan, res Result) ([]UnitRow, error) {
 			if b == nil {
 				continue
 			}
-			if b.NoSpawn != "" {
-				continue // a script summons him: there is no spawn row to match (and a step whose only row is optional is short)
+			// A boss the plan says stands on the map gets his own unit row. With no_spawn (a script summons him) only that
+			// row is left out: his first adds still stand on the map, so their rows stay and remain their spawn checks.
+			if strings.TrimSpace(b.NoSpawn) == "" {
+				add(s.Plan, s, 0, b.Entry, b.Position, UnitBoss)
 			}
-			add(s.Plan, s, 0, b.Entry, b.Position, UnitBoss)
 			for j, e := range b.First {
 				// A first add has no position of its own in the plan: its row stands at the boss's point, where the module's
 				// search finds the nearest spawn of that entry.

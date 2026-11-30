@@ -116,6 +116,7 @@ func TestParseErrors(t *testing.T) {
 		{"boss radius past 100", leg(`{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},"radius":101}}`), "legs[1].boss.radius: 101 is outside 0-100 yards"},
 		{"boss radius negative", leg(`{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},"radius":-1}}`), "legs[1].boss.radius: -1 is outside 0-100 yards"},
 		{"boss skip_unreachable blank", leg(`{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},"skip_unreachable":"  "}}`), "legs[1].boss.skip_unreachable: required to be non-empty"},
+		{"boss no_spawn blank", leg(`{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},"no_spawn":"  "}}`), "legs[1].boss.no_spawn: required to be non-empty"},
 		{"skip also pulled", leg(`{"to":{"x":0,"y":0,"z":0},"skip":[1],"pull_groups":[{"entries":[1],"positions":[{"x":0,"y":0,"z":0}]}]}`), "legs[1].skip[0]: 1 is also in pull_groups[0].entries"},
 		{"leave no entry", leg(`{"to":{"x":0,"y":0,"z":0},"leave":[{"at":{"x":5,"y":5,"z":0},"why":"island"}],"pull_groups":[{"entries":[5],"positions":[{"x":0,"y":0,"z":0}]}]}`), "legs[1].leave[0].entry: required"},
 		{"leave no why", leg(`{"to":{"x":0,"y":0,"z":0},"leave":[{"entry":9,"at":{"x":5,"y":5,"z":0}}],"pull_groups":[{"entries":[5],"positions":[{"x":0,"y":0,"z":0}]}]}`), "legs[1].leave[0].why: required"},

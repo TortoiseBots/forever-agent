@@ -719,68 +719,6 @@ func TestNaralexWaveWaitsNeedNoSighting(t *testing.T) {
 	}
 }
 
-// TestNaralexWaveHoldsStaticUnitsArePulledByTheBasePlan: an escort hold ends when every unit of its entries within its radius is dead
-// after one was seen awake, so a static spawn of a wave entry that is still alive at the event could be fought and killed before the
-// scripted wave arrives and end the hold early. In a full run the base plan has already killed them: the ravager stop's two Ravagers
-// (-105.5 228.7 and -107.0 240.2) are anacondra_a's group 1 and the two beside the summon point (-67.4 214.5 and -67.9 203.8) stand
-// inside that group's radius; the viper stop's static Ravager, Anacondra and Druids belong to cobrahn_a's group 1. Pin every static
-// spawn of a hold's entries inside its radius to a base-plan pull row (the row's point is the group's centroid, its radius the
-// group's), so a later plan edit cannot leave one alive for the event.
-func TestNaralexWaveHoldsStaticUnitsArePulledByTheBasePlan(t *testing.T) {
-	extra := loadPlan(t, wailingExtra)
-	base := loadPlan(t, wailingPlan)
-	spawns := wcSpawns(t)
-	centroid := func(g PullGroup) Point {
-		var c Point
-		for _, p := range g.Positions {
-			c.X += p.X / float32(len(g.Positions))
-			c.Y += p.Y / float32(len(g.Positions))
-			c.Z += p.Z / float32(len(g.Positions))
-		}
-		return c
-	}
-	holds := 0
-	for _, l := range extra.Legs {
-		for _, g := range l.PullGroups {
-			if g.Hold == nil || !g.Hold.EscortNPC {
-				continue
-			}
-			holds++
-			for _, s := range spawns {
-				if !slices.Contains(g.Entries, s.entry) || dist3(s.pos, g.Hold.Spot) > float64(g.Hold.Radius) {
-					continue
-				}
-				covered := false
-				for _, bl := range base.Legs {
-					for _, bg := range bl.PullGroups {
-						if !slices.Contains(bg.Entries, s.entry) || len(bg.Positions) == 0 {
-							continue
-						}
-						radius := bg.Radius
-						if radius <= 0 {
-							c := centroid(bg)
-							far := 0.0
-							for _, p := range bg.Positions {
-								far = math.Max(far, dist3(p, c))
-							}
-							radius = float32(far + 3.5)
-						}
-						if dist3(s.pos, centroid(bg)) <= float64(radius) {
-							covered = true
-						}
-					}
-				}
-				if !covered {
-					t.Errorf("%s: static %d at %v is %.1f yd from the hold's spot and no base pull takes it: the party could kill it before the wave spawns and end the hold early", l.Name, s.entry, s.pos, dist3(s.pos, g.Hold.Spot))
-				}
-			}
-		}
-	}
-	if holds != 4 {
-		t.Fatalf("%d escort holds, want 4", holds)
-	}
-}
-
 // The agent driver paces itself along the escort road: each follow leg is a stop of the party at a point of the road with a wait for the
 // Disciple seen within the stop's radius, and the straight line from one stop to the next (the stand is the first stop) and from a stop to
 // every via point after it stays within 80 yd, so the party is never more than 80 + 9 yd ahead of him. The core's own out-of-range check

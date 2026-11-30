@@ -1,6 +1,11 @@
 package planexport
 
 import (
+	"encoding/csv"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -203,5 +208,144 @@ func TestNaralexReturnHopRows(t *testing.T) {
 	}
 	if s[2].Kind != KindMove || s[2].Flags != 0 || s[2].X != -134 || s[2].Y != 128.5 {
 		t.Errorf("step 2 %+v, want the plain move to the gossip's stand -134 128.5", s[2])
+	}
+}
+
+// wcForeverSpawn is one creature spawn row of the ForeverCore map export.
+type wcForeverSpawn struct {
+	entry uint32
+	pos   dungeon.Point
+}
+
+// wcForeverSpawns reads the creature spawns of the ForeverCore export in dir.
+func wcForeverSpawns(t *testing.T, dir string) []wcForeverSpawn {
+	t.Helper()
+	f, err := os.Open(filepath.Join(dir, "creatures.tsv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	r := csv.NewReader(f)
+	r.Comma, r.LazyQuotes = '\t', true
+	recs, err := r.ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	col := map[string]int{}
+	for i, h := range recs[0] {
+		col[h] = i
+	}
+	var out []wcForeverSpawn
+	for _, rec := range recs[1:] {
+		e, _ := strconv.ParseUint(rec[col["entry"]], 10, 32)
+		x, _ := strconv.ParseFloat(rec[col["x"]], 32)
+		y, _ := strconv.ParseFloat(rec[col["y"]], 32)
+		z, _ := strconv.ParseFloat(rec[col["z"]], 32)
+		out = append(out, wcForeverSpawn{uint32(e), dungeon.Point{X: float32(x), Y: float32(y), Z: float32(z)}})
+	}
+	return out
+}
+
+// TestNaralexWaveHoldsStaticUnitsArePulledByTheBasePlan: an escort hold ends when every unit of its entries within its radius is dead
+// after one was seen awake, so a static spawn of a wave entry that is still alive at the event could be fought and killed before the
+// scripted wave arrives and end the hold early. In a full run the base plan has already killed them, and the rows the run leader
+// reads prove it: every static spawn of a hold's entries inside the hold's radius lies within a pull row of the base export (the
+// row's point is the group's gather point, its radius the group's). The spawns are the ForeverCore map export's (the run's own
+// data), not another server's. The first hold's three static Ravagers are pinned to their rows: anacondra_a's pull groups 2 and 3
+// (one-based, as `pull group N` names them), two in group 2 and one in group 3.
+func TestNaralexWaveHoldsStaticUnitsArePulledByTheBasePlan(t *testing.T) {
+	extra, err := dungeon.Load("../../dungeons/wailing_caverns-extra.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := dungeon.Load("../../dungeons/wailing_caverns.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spawns := wcForeverSpawns(t, "../../tools/dungeongen/testdata/map43-forever")
+	// The base export, not the plan: the rows the run leader checks its pull against.
+	res, err := Build(base, Options{Source: "test", DropCompanionsLoot: true})
+	if err != nil {
+		t.Fatalf("the base export: %v", err)
+	}
+	if res.Cut != "" {
+		t.Fatalf("the base export is cut: %s", res.Cut)
+	}
+	type pullRow struct {
+		leg     string
+		group   int // one-based
+		center  dungeon.Point
+		radius  float64
+		entries []uint32
+	}
+	var pulls []pullRow
+	for i, o := range res.Origins {
+		s := res.Rows.Steps[i]
+		if o.Part != "pull" || s.Kind != KindPull {
+			continue
+		}
+		if o.Leg < 0 || o.Leg >= len(base.Legs) {
+			t.Fatalf("pull row %d/%d names plan leg %d", s.Leg, s.Seq, o.Leg)
+		}
+		pulls = append(pulls, pullRow{leg: base.Legs[o.Leg].Name, group: o.Group + 1,
+			center: dungeon.Point{X: s.X, Y: s.Y, Z: s.Z}, radius: float64(s.Radius), entries: s.Entries})
+	}
+	covers := func(sp wcForeverSpawn, h *dungeon.Hold) []pullRow {
+		var out []pullRow
+		for _, pr := range pulls {
+			if slices.Contains(pr.entries, sp.entry) && dist3(sp.pos, pr.center) <= pr.radius {
+				out = append(out, pr)
+			}
+		}
+		return out
+	}
+	type groupKey struct {
+		leg   string
+		group int
+	}
+	holds := 0
+	for _, l := range extra.Legs {
+		for _, g := range l.PullGroups {
+			if g.Hold == nil || !g.Hold.EscortNPC {
+				continue
+			}
+			holds++
+			inside := 0
+			firstCover := map[groupKey]int{}
+			for _, sp := range spawns {
+				if !slices.Contains(g.Entries, sp.entry) || dist3(sp.pos, g.Hold.Spot) > float64(g.Hold.Radius) {
+					continue
+				}
+				inside++
+				cs := covers(sp, g.Hold)
+				if len(cs) == 0 {
+					t.Errorf("%s: static %d at %v is %.1f yd from the hold's spot and no exported base pull row takes it: the party could kill it before the wave spawns and end the hold early", l.Name, sp.entry, sp.pos, dist3(sp.pos, g.Hold.Spot))
+				}
+				if l.Name == "ravager_pack" {
+					for _, c := range cs {
+						firstCover[groupKey{c.leg, c.group}]++
+					}
+				}
+			}
+			if l.Name != "ravager_pack" {
+				continue
+			}
+			if inside != 3 {
+				t.Errorf("%s: %d static spawns of the hold's entries inside its %.0f-yd radius, want 3 (the three road Ravagers)", l.Name, inside, g.Hold.Radius)
+			}
+			want := map[groupKey]int{{"anacondra_a", 2}: 2, {"anacondra_a", 3}: 1}
+			if len(firstCover) != len(want) {
+				t.Errorf("%s: the statics are covered by %v, want two in anacondra_a pull group 2 and one in group 3", l.Name, firstCover)
+				continue
+			}
+			for k, n := range want {
+				if firstCover[k] != n {
+					t.Errorf("%s: %d of the statics in %s pull group %d, want %d", l.Name, firstCover[k], k.leg, k.group, n)
+				}
+			}
+		}
+	}
+	if holds != 4 {
+		t.Fatalf("%d escort holds, want 4", holds)
 	}
 }

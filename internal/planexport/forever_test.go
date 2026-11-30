@@ -209,6 +209,31 @@ func TestForeverFirstAddAndPatrolRoles(t *testing.T) {
 	}
 }
 
+// TestForeverNoSpawnLeavesOnlyTheBossRowOut: no_spawn says the boss has no creature spawn row (a script summons him), so his own
+// unit row is left out. A first add still has spawn rows on the map, and its unit row is what the module's plan check reads them
+// against: dropping it would let a step whose adds are missing pass the check.
+func TestForeverNoSpawnLeavesOnlyTheBossRowOut(t *testing.T) {
+	p := &dungeon.Plan{
+		Version: 1, Name: "summoned", Status: "live-checked", Map: 1,
+		Entrance: dungeon.Point{},
+		Legs: []dungeon.Leg{{
+			Name: "a", To: dungeon.Point{X: 1},
+			Boss: &dungeon.Boss{Entry: 4, Position: dungeon.Point{X: 5}, NoSpawn: "the script summons him", First: []uint32{6}},
+		}},
+	}
+	rep, err := BuildForever(p, Options{Source: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Units) != 1 {
+		t.Fatalf("unit rows %+v, want the first add's row only (the boss's own row is left out)", rep.Units)
+	}
+	u := rep.Units[0]
+	if u.Entry != 6 || u.Role != UnitFirst || u.Idx != 1 || u.X != 5 {
+		t.Errorf("unit row %+v, want the first add 6 at the boss's point", u)
+	}
+}
+
 // Each field the Forever format cannot carry is refused by its JSON path.
 func TestForeverRefusals(t *testing.T) {
 	base := func() *dungeon.Plan {
