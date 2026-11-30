@@ -37,19 +37,132 @@ func TestWailingCavernsExportNeedsNoGMFlagAndNoCut(t *testing.T) {
 	}
 }
 
-// TestWailingCavernsExtraPlanIsNotExported: the Naralex event holds unit waits and a gossip step the run leader has none of, so plan-export
-// refuses the extra plan at its first leg (return_gossip: nothing before it could be exported either), with or without --gm-cross-direct.
-// The return from Verdan is the hop pair now, not a gm_cross: the refusal is the unit wait of the leg's steps, and no gm_cross is named.
-func TestWailingCavernsExtraPlanIsNotExported(t *testing.T) {
+// TestWailingCavernsExtraEscortHoldNeedsItsGossip: the module reads an escort hold's NPC through the gossip row before it
+// (EventGossipStartStep); a plan whose escort hold has no gossip before it would load and then sit in the hold until its timeout.
+// The export refuses that row sequence.
+func TestWailingCavernsExtraEscortHoldNeedsItsGossip(t *testing.T) {
 	p, err := dungeon.Load("../../dungeons/wailing_caverns-extra.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, gmDirect := range []bool{false, true} {
-		_, err = Build(p, Options{Source: "test", DropCompanionsLoot: true, GMCrossDirect: gmDirect})
-		if err == nil || !strings.Contains(err.Error(), "leg 0 (return_gossip)") || !strings.Contains(err.Error(), "wait_for.unit") || strings.Contains(err.Error(), "gm_cross") {
-			t.Fatalf("GMCrossDirect=%v: %v, want the unit wait of return_gossip refused and no gm_cross named", gmDirect, err)
+	var steps []dungeon.Step
+	for _, st := range p.Legs[0].Steps {
+		if st.Gossip == nil {
+			steps = append(steps, st)
 		}
+	}
+	if len(steps) != 1 || len(p.Legs[0].Steps) != 2 {
+		t.Fatalf("leg 0 has %d steps; want the presence hold and the gossip", len(p.Legs[0].Steps))
+	}
+	p.Legs[0].Steps = steps // the gate hold stays, the gossip goes
+	_, err = BuildForever(p, Options{Source: "test"})
+	if err == nil || !strings.Contains(err.Error(), "escort-npc hold needs the gossip row") {
+		t.Fatalf("%v, want the escort hold refused for its missing gossip", err)
+	}
+}
+
+// TestWailingCavernsExtraPlanExportsTheEvent: the Naralex event needs the module's hold and gossip rows, which this format carries
+// since #314: the Disciple's gate is a hold on instance data 4 reading SPECIAL (4, the state the instance sets once the four
+// Fanglords die), the gossip is a gossip row (the module counts the menu from 1: the plan's option 0 is its param 1), each wave
+// is a units hold with the escort flag (65536: the run reads the Disciple around the lead bot and stops the event if he is dead or
+// gone), and Mutanus is a boss row at his summon point with no unit row (no_spawn). The event's unit waits are the agent driver's
+// own: each carries the reason the run leader needs no row for it and is left out with a note.
+func TestWailingCavernsExtraPlanExportsTheEvent(t *testing.T) {
+	p, err := dungeon.Load("../../dungeons/wailing_caverns-extra.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := BuildForever(p, Options{Source: "test"})
+	if err != nil {
+		t.Fatalf("refused %v: %v", rep.Refused, err)
+	}
+	if len(rep.Refused) != 0 {
+		t.Fatalf("the event exports with no refused field: %v", rep.Refused)
+	}
+	if len(rep.Rows.Legs) != 12 || len(rep.Rows.Legs[0].Name) == 0 {
+		t.Fatalf("%d legs, want the event's 12", len(rep.Rows.Legs))
+	}
+	if len(rep.Bosses) != 1 || rep.Bosses[0].Entry != 3654 || rep.Bosses[0].Map != 43 {
+		t.Fatalf("boss rows %+v, want Mutanus 3654 on map 43", rep.Bosses)
+	}
+	// No unit rows: the event's packs are summoned (no spawn row), and the boss says so in no_spawn.
+	if len(rep.Units) != 0 {
+		t.Fatalf("%d unit rows, want none: every wave is summoned and Mutanus has no_spawn", len(rep.Units))
+	}
+	gate, gossip, boss, clear := -1, -1, -1, -1
+	escort := map[uint32]StepRow{}
+	for i, s := range rep.Rows.Steps {
+		switch {
+		case s.Kind == KindHold && s.Flags&FlagDoneData != 0:
+			if gate >= 0 {
+				t.Fatalf("a second instance-data hold at %d/%d", s.Leg, s.Seq)
+			}
+			gate = i
+			if s.Entry != 4 || s.Param != 4 || s.Flags != FlagDoneData {
+				t.Errorf("the gate hold %+v, want instance data 4 = 4 with flag %d", s, FlagDoneData)
+			}
+		case s.Kind == KindGossip:
+			gossip = i
+			if s.Entry != 3678 || s.Param != 1 {
+				t.Errorf("the gossip row %+v, want the Disciple 3678 with the module's option 1", s)
+			}
+		case s.Kind == KindHold && s.Flags&FlagEscortNpc != 0:
+			if len(s.Entries) == 0 {
+				t.Errorf("escort hold %d/%d carries no entries", s.Leg, s.Seq)
+			}
+			for _, e := range s.Entries {
+				escort[e] = s
+			}
+		case s.Kind == KindBoss:
+			boss = i
+			if s.Entry != 3654 || s.TimeoutS != 300 {
+				t.Errorf("the boss row %+v, want Mutanus 3654 with wait_s 300", s)
+			}
+		case s.Kind == KindWaitClear:
+			clear = i
+		case s.Kind == KindPull:
+			t.Errorf("step %d/%d is a pull row: the waves are units holds, not pulls", s.Leg, s.Seq)
+		}
+	}
+	if gate < 0 || gossip < 0 || boss < 0 || clear < 0 {
+		t.Fatalf("gate %d, gossip %d, boss %d, wait_clear %d: all four rows are needed", gate, gossip, boss, clear)
+	}
+	if gate >= gossip {
+		t.Errorf("the gate hold (row %d) comes after the gossip row (%d): the gossip needs the four Fanglords dead", gate, gossip)
+	}
+	if boss <= gossip {
+		t.Errorf("the boss row (row %d) comes before the gossip (%d)", boss, gossip)
+	}
+	for _, e := range []uint32{3636, 5755, 5762, 5763} {
+		s, ok := escort[e]
+		if !ok {
+			t.Errorf("no escort hold lists the wave entry %d", e)
+			continue
+		}
+		want := 240
+		if e == 5762 || e == 5763 {
+			want = 300
+		}
+		if s.TimeoutS != want || s.Radius != 40 {
+			t.Errorf("escort hold of %d: %+v, want timeout %d and radius 40", e, s, want)
+		}
+	}
+	dropped := 0
+	for _, d := range rep.Dropped {
+		if strings.Contains(d.Field, ".wait_for") && strings.Contains(d.Why, "needs no row for it") {
+			dropped++
+		}
+	}
+	if dropped != 14 {
+		t.Errorf("%d unit waits left out with the reason, want 14", dropped)
+	}
+	// The rows read back from the migration.
+	back, err := ParseForever(WriteForeverSQL([]ForeverReport{rep}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := EqualForever([]ForeverReport{rep}, back); err != nil {
+		t.Fatalf("the export does not read back: %v", err)
 	}
 }
 

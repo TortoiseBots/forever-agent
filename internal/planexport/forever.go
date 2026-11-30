@@ -382,7 +382,7 @@ func classifyPlan(c *classifier, p *dungeon.Plan, opt Options) {
 				c.dropped(gf+".needs_walk", gw, "the position is exported as given")
 			}
 			if g.Hold != nil {
-				c.refused(gf+".hold", gw, "no hold rows in this format")
+				c.carried(gf + ".hold (a hold row, not a pull; the group's entries are its units)")
 			}
 			if g.Patrol != nil {
 				c.carried(gf + ".patrol (unit rows)")
@@ -414,6 +414,9 @@ func classifyPlan(c *classifier, p *dungeon.Plan, opt Options) {
 			if b.SkipUnreachable != "" {
 				c.carried(bf + ".skip_unreachable")
 			}
+			if b.NoSpawn != "" {
+				c.carried(bf + ".no_spawn (no boss unit row; the script summons him)")
+			}
 			if b.Tactics != nil {
 				c.dropped(bf+".tactics", bw, "no tactic rows in this format; the module's own boss handling applies")
 			}
@@ -433,7 +436,7 @@ func classifyPlan(c *classifier, p *dungeon.Plan, opt Options) {
 				c.refused(bf+".summon_open_step", bw, "no column: the open step is a row of the leg, and the plan's step number is not in any row")
 			}
 			if b.Hold != nil {
-				c.refused(bf+".hold", bw, "no hold rows in this format")
+				c.carried(bf + ".hold (the fight's row is the hold)")
 			}
 		}
 	}
@@ -485,25 +488,32 @@ func avoidInsideText(p *dungeon.Plan, b dungeon.AvoidBox) string {
 
 // classifyStep names what the Forever rows do with one plan step: an object-backed step becomes the module's object row (a
 // use_object an open, an open_proof or a use_on row; a loot_object a loot row; a wait_for on a game object a wait_object row; a
-// hostiles-gone wait a wait_clear row), and every other kind the module's plan table has no row for is refused.
+// hostiles-gone wait a wait_clear row), a gossip a gossip row, a step with a hold its hold row, and a unit wait the plan marks
+// agent_only is left out with a note (the run leader needs no row for it). Every other kind the module's plan table has no row for
+// is refused.
 func classifyStep(c *classifier, field, where string, st dungeon.Step) {
 	switch {
 	case st.UseObject != nil:
 		c.carried(field + ".use_object")
+	case st.WaitFor != nil && st.WaitFor.Hold != nil:
+		// The wait's run leader form: the hold row replaces the wait (a unit wait has no row of its own).
+		c.carried(field + ".wait_for.hold")
 	case st.WaitFor != nil && (st.WaitFor.GameObject != nil || st.WaitFor.HostilesGone != nil):
 		c.carried(field + ".wait_for")
 	case st.LootObject != nil:
 		c.carried(field + ".loot_object")
+	case st.WaitFor != nil && st.WaitFor.AgentOnly != "":
+		// The plan says why the run leader needs no row for this unit wait (an earlier or a later row covers it): left out.
+		c.dropped(field+".wait_for", where, "left out: the plan says the run leader needs no row for it ("+st.WaitFor.AgentOnly+")")
 	case st.WaitFor != nil:
-		// A wait_for with a hold is a hold row, and a unit wait has no row at all: the module's plan table carries neither yet, so
-		// the run would go on without the wait.
-		c.refused(field+".wait_for", where, "only a wait_for on a game object or for no hostiles is a wait row (wait_object, wait_clear); a hold or unit wait has no row in this format")
+		// A unit wait with no hold and no reason: the run would go on without it.
+		c.refused(field+".wait_for", where, "only a wait_for on a game object or for no hostiles is a wait row (wait_object, wait_clear), and a unit wait needs a hold or an agent_only reason; a unit wait has no row of its own in this format")
 	case st.UseItem != nil:
 		c.refused(field+".use_item", where, "no item rows in this format")
 	case st.Ritual != nil:
 		c.refused(field+".ritual", where, "no ritual rows in this format")
 	case st.Gossip != nil:
-		c.refused(field+".gossip", where, "no gossip rows in this format")
+		c.carried(field + ".gossip")
 	case st.AreaTrigger != nil:
 		c.refused(field+".area_trigger", where, "no area-trigger rows in this format")
 	}
@@ -548,6 +558,9 @@ func buildUnitRows(p *dungeon.Plan, res Result) ([]UnitRow, error) {
 			b := l.Boss
 			if b == nil {
 				continue
+			}
+			if b.NoSpawn != "" {
+				continue // a script summons him: there is no spawn row to match (and a step whose only row is optional is short)
 			}
 			add(s.Plan, s, 0, b.Entry, b.Position, UnitBoss)
 			for j, e := range b.First {

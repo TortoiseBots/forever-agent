@@ -226,18 +226,9 @@ func TestForeverRefusals(t *testing.T) {
 		plan  func(*dungeon.Plan)
 		field string
 	}{
-		{"gossip step", func(p *dungeon.Plan) {
-			p.Legs[0].Steps = []dungeon.Step{{Gossip: &dungeon.Gossip{NPC: 1}}}
-		}, "legs[0].steps[0].gossip"},
-		{"use_item step", func(p *dungeon.Plan) {
-			p.Legs[0].Steps = []dungeon.Step{{UseItem: &dungeon.UseItem{Entry: 9}}}
-		}, "legs[0].steps[0].use_item"},
 		{"unit wait", func(p *dungeon.Plan) {
 			p.Legs[0].Steps = []dungeon.Step{{WaitFor: &dungeon.WaitFor{Unit: &dungeon.UnitWait{Entries: []uint32{9}, State: dungeon.UnitSeen}, TimeoutS: 30}}}
 		}, "legs[0].steps[0].wait_for"},
-		{"pull hold", func(p *dungeon.Plan) {
-			p.Legs[0].PullGroups = []dungeon.PullGroup{{Entries: []uint32{2}, Positions: []dungeon.Point{{X: 2}}, Hold: &dungeon.Hold{Data: 1}}}
-		}, "legs[0].pull_groups[0].hold"},
 		{"boss loot", func(p *dungeon.Plan) {
 			p.Legs[0].Boss.LootItem = &dungeon.ItemRef{Entry: 2}
 		}, "legs[0].boss.loot_item"},

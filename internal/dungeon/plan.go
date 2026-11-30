@@ -461,7 +461,7 @@ type Hold struct {
 	// Object, when set, makes the hold's done condition a game object state instead of an instance data value: plan-export
 	// writes entry Object.Entry, param the state's index (0 ready, 1 active, 2 active_alt) and flag 16 (done by object), and
 	// the run leader reads that object near the hold's spot. Data stays 0 then. A hold with neither Object nor a Data value is
-	// refused. The first user is Dire Maul West's five crystals: each is used when its four Mana Remnants die, and the hold
+	// refused, except a units hold on a boss or an escort hold (EscortNPC). The first user is Dire Maul West's five crystals: each is used when its four Mana Remnants die, and the hold
 	// fights them and ends when the crystal reads active - the crystals spawn ready (tw_world_gameobject.sql state 0) and the
 	// script's DoUseDoorOrButton leaves that state as it is counted, so `active` is the done sign (r39s2 slotC waited for
 	// `ready` for 4 x 120 s on a crystal that was already active; r40 slot6 passed all five holds at once on `active`). The
@@ -497,6 +497,12 @@ type Hold struct {
 	// hold done by its units takes it (dungeons/zulfarrak.json's farraki_arena hold: farraki_arena.cpp ResetArena makes Razjal,
 	// Kath'zen and Juthza friendly and restores the gossip on a wipe or an evade).
 	ResetToGossip bool `json:"reset_to_gossip,omitempty"`
+	// EscortNPC marks the hold of an escort's wave: a units hold (no instance data, object or value) that the run leader fights
+	// out while the event's start NPC stays alive (plan-export flag 65536, TortoiseBots kPlanFlagEscortNpc). The hold must be
+	// in a leg whose earlier gossip row names that NPC (Naralex's Disciple 3678: the run reads the NPC around the lead bot and
+	// ends the event with a named reason when he is dead or gone, or when the gossip did not start the escort). A pull group's
+	// hold still lists the wave's entries; the flag only adds the NPC check.
+	EscortNPC bool `json:"escort_npc,omitempty"`
 }
 
 // The limits of a Hold and of Approach.
@@ -595,6 +601,11 @@ type Boss struct {
 	// without mmaps and 185 with), so a row number would break on the next export. Only raid-walk reads it; the driver
 	// and plan-export do not carry it (the rows have no field for it).
 	SummonOpenStep int `json:"summon_open_step,omitempty"`
+	// NoSpawn says the boss has no creature spawn row on this map: a script summons him at Position (Wailing Caverns'
+	// Mutanus 3654, summoned by the Disciple's ritual). plan-export --forever writes no unit row for him (the module's plan
+	// check has no spawn to match, and a step whose only row is optional is short), while the boss row stays: the run finds
+	// him by entry around the point. The text is the reason a reader needs.
+	NoSpawn string `json:"no_spawn,omitempty"`
 }
 
 // The two teams a Team field can name. The driver learns the leader's from its race (session.Team).
@@ -1047,6 +1058,8 @@ type rawHold struct {
 	SkipIfDeadOfGossip bool `json:"skip_if_dead_of_gossip"`
 	// ResetToGossip is Hold.ResetToGossip.
 	ResetToGossip bool `json:"reset_to_gossip"`
+	// EscortNPC is Hold.EscortNPC.
+	EscortNPC bool `json:"escort_npc"`
 }
 
 type rawPatrol struct {
@@ -1083,6 +1096,8 @@ type rawBoss struct {
 	SkipUnreachable string `json:"skip_unreachable"`
 	// SummonOpenStep is Boss.SummonOpenStep.
 	SummonOpenStep int `json:"summon_open_step"`
+	// NoSpawn is Boss.NoSpawn.
+	NoSpawn string `json:"no_spawn"`
 }
 
 type rawStep struct {
@@ -1781,6 +1796,7 @@ func (c *checker) leg(path string, r *rawLeg) Leg {
 			c.fail(bp+".wait_s", "%d s is outside 1-%d (omit it for the run leader's 60 s)", r.Boss.WaitS, MaxTimeoutS)
 		}
 		b.WaitS = r.Boss.WaitS
+		b.NoSpawn = r.Boss.NoSpawn
 		b.Approach = c.approach(bp+".approach", r.Boss.Approach)
 		b.Hold = c.hold(bp+".hold", r.Boss.Hold, true, true)
 		if b.Hold != nil && b.LootItem != nil {
@@ -1966,7 +1982,7 @@ func (c *checker) hold(path string, r *rawHold, valueAllowed, unitsAllowed bool)
 	if r == nil {
 		return nil
 	}
-	h := &Hold{Data: r.Data, Radius: r.Radius, TimeoutS: r.TimeoutS, Entries: r.Entries, Value: r.Value, SkipIfDeadOfGossip: r.SkipIfDeadOfGossip, ResetToGossip: r.ResetToGossip}
+	h := &Hold{Data: r.Data, Radius: r.Radius, TimeoutS: r.TimeoutS, Entries: r.Entries, Value: r.Value, SkipIfDeadOfGossip: r.SkipIfDeadOfGossip, ResetToGossip: r.ResetToGossip, EscortNPC: r.EscortNPC}
 	h.Spot = c.point(path+".spot", r.Spot)
 	if r.Object != nil {
 		h.State = r.State
@@ -1994,8 +2010,8 @@ func (c *checker) hold(path string, r *rawHold, valueAllowed, unitsAllowed bool)
 		switch {
 		case r.Data == 0 && r.Value != nil:
 			c.fail(path+".instance_data", "required with a value (the value is of that instance data)")
-		case r.Data == 0 && !unitsAllowed:
-			c.fail(path+".instance_data", "required (the index of the event's instance data, 1 or more); only a boss's hold may leave it out (done by its units), or give object and state")
+		case r.Data == 0 && !unitsAllowed && !r.EscortNPC:
+			c.fail(path+".instance_data", "required (the index of the event's instance data, 1 or more); only a boss's hold may leave it out (done by its units), an escort hold (escort_npc), or give object and state")
 		}
 		if r.SkipIfDeadOfGossip && (!unitsAllowed || r.Data != 0) {
 			c.fail(path+".skip_if_dead_of_gossip", "only a boss's hold done by its units (instance_data left out) takes it: a hold done by instance data ends by that data")
@@ -2005,6 +2021,9 @@ func (c *checker) hold(path string, r *rawHold, valueAllowed, unitsAllowed bool)
 		}
 		if r.ResetToGossip && r.SkipIfDeadOfGossip {
 			c.fail(path+".reset_to_gossip", "cannot be combined with skip_if_dead_of_gossip: a starting NPC already dead starts no event to reset")
+		}
+		if r.EscortNPC && (r.Data != 0 || r.Object != nil || r.Value != nil || r.SkipIfDeadOfGossip || r.ResetToGossip) {
+			c.fail(path+".escort_npc", "is for a units hold of an escort's wave: it takes no instance_data, object, value, skip_if_dead_of_gossip or reset_to_gossip")
 		}
 	}
 	if r.Radius <= 0 || r.Radius > 100 {

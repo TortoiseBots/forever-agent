@@ -719,10 +719,73 @@ func TestNaralexWaveWaitsNeedNoSighting(t *testing.T) {
 	}
 }
 
-// The escort fails when every member of the group is more than 100 yd from the Disciple while he is out of combat (core
-// ScriptedEscortAI.cpp:226-234 and 303-312), and bots run ahead of a walking NPC. Each follow leg is a stop of the party at a point of
-// the escort road with a wait for the Disciple seen within the stop's radius; the straight line from one stop to the next (the stand is
-// the first stop) and from a stop to every via point after it stays within 80 yd, so the party is never more than 80 + 9 yd ahead of him.
+// TestNaralexWaveHoldsStaticUnitsArePulledByTheBasePlan: an escort hold ends when every unit of its entries within its radius is dead
+// after one was seen awake, so a static spawn of a wave entry that is still alive at the event could be fought and killed before the
+// scripted wave arrives and end the hold early. In a full run the base plan has already killed them: the ravager stop's two Ravagers
+// (-105.5 228.7 and -107.0 240.2) are anacondra_a's group 1 and the two beside the summon point (-67.4 214.5 and -67.9 203.8) stand
+// inside that group's radius; the viper stop's static Ravager, Anacondra and Druids belong to cobrahn_a's group 1. Pin every static
+// spawn of a hold's entries inside its radius to a base-plan pull row (the row's point is the group's centroid, its radius the
+// group's), so a later plan edit cannot leave one alive for the event.
+func TestNaralexWaveHoldsStaticUnitsArePulledByTheBasePlan(t *testing.T) {
+	extra := loadPlan(t, wailingExtra)
+	base := loadPlan(t, wailingPlan)
+	spawns := wcSpawns(t)
+	centroid := func(g PullGroup) Point {
+		var c Point
+		for _, p := range g.Positions {
+			c.X += p.X / float32(len(g.Positions))
+			c.Y += p.Y / float32(len(g.Positions))
+			c.Z += p.Z / float32(len(g.Positions))
+		}
+		return c
+	}
+	holds := 0
+	for _, l := range extra.Legs {
+		for _, g := range l.PullGroups {
+			if g.Hold == nil || !g.Hold.EscortNPC {
+				continue
+			}
+			holds++
+			for _, s := range spawns {
+				if !slices.Contains(g.Entries, s.entry) || dist3(s.pos, g.Hold.Spot) > float64(g.Hold.Radius) {
+					continue
+				}
+				covered := false
+				for _, bl := range base.Legs {
+					for _, bg := range bl.PullGroups {
+						if !slices.Contains(bg.Entries, s.entry) || len(bg.Positions) == 0 {
+							continue
+						}
+						radius := bg.Radius
+						if radius <= 0 {
+							c := centroid(bg)
+							far := 0.0
+							for _, p := range bg.Positions {
+								far = math.Max(far, dist3(p, c))
+							}
+							radius = float32(far + 3.5)
+						}
+						if dist3(s.pos, centroid(bg)) <= float64(radius) {
+							covered = true
+						}
+					}
+				}
+				if !covered {
+					t.Errorf("%s: static %d at %v is %.1f yd from the hold's spot and no base pull takes it: the party could kill it before the wave spawns and end the hold early", l.Name, s.entry, s.pos, dist3(s.pos, g.Hold.Spot))
+				}
+			}
+		}
+	}
+	if holds != 4 {
+		t.Fatalf("%d escort holds, want 4", holds)
+	}
+}
+
+// The agent driver paces itself along the escort road: each follow leg is a stop of the party at a point of the road with a wait for the
+// Disciple seen within the stop's radius, and the straight line from one stop to the next (the stand is the first stop) and from a stop to
+// every via point after it stays within 80 yd, so the party is never more than 80 + 9 yd ahead of him. The core's own out-of-range check
+// is off for this NPC (ScriptedEscortAI.cpp:212 needs a player guid; the script starts him with ObjectGuid::Empty), and those waits carry
+// an agent_only reason because the module's rows use the escort holds instead.
 func TestNaralexFollowStretches(t *testing.T) {
 	p := loadPlan(t, wailingExtra)
 	const maxStretch = 80.0
@@ -762,15 +825,16 @@ func TestNaralexFollowStretches(t *testing.T) {
 	t.Logf("longest stretch %.1f yd", longest)
 	// The rule is written down in the plan notes (a reader of the plan must find why the roads are split).
 	notes := strings.Join(p.Notes, "\n")
-	for _, want := range []string{"ScriptedEscortAI.cpp lines 226-234 and 303-312", "100 yd", "80 yd"} {
+	for _, want := range []string{"ScriptedEscortAI.cpp:212", "ObjectGuid::Empty", "80 yd", "agent_only"} {
 		if !strings.Contains(notes, want) {
 			t.Errorf("the plan notes lack the escort rule (%q)", want)
 		}
 	}
 }
 
-// escortWalkMax is the longest straight-line distance a point of a follow leg's walk may be from the stop before it: the core fails the
-// escort at 100 yd from the Disciple, who stands within 9 yd of that stop.
+// escortWalkMax is the longest straight-line distance a point of a follow leg's walk may be from the stop before it: the agent driver paces
+// itself by the stops (the core's own out-of-range check is off for the Disciple, who is started with an empty player guid), and the walk
+// between two stops stays under this bound so a late stop never leaves the party far from him.
 const escortWalkMax = 90.0
 
 // The route is one complete navmesh walk from the entrance to Verdan: every plain waypoint is reached by a complete path from the one before,
@@ -820,9 +884,9 @@ func TestWailingCavernsOnNavmesh(t *testing.T) {
 				if d := math.Hypot(float64(end[0]-w.X), float64(end[1]-w.Y)); d > 2.5 || math.Abs(float64(end[2]-w.Z)) > 4 {
 					t.Errorf("%s legs[%d] waypoint %d: the path ends %.1f yd (z %.1f) from %v", p.Name, i, j, d, end[2]-w.Z, w)
 				}
-				// The escort rule (ScriptedEscortAI.cpp:226-234, 303-312): the party runs ahead of the Disciple, who waits for it
-				// within the follow stop's radius (9 yd at most), so no point of the walk from one stop to the next may be 90 yd or
-				// more from the stop it leaves (100 yd is the core's limit).
+				// The agent driver's pacing: the party runs ahead of the Disciple and waits for him within the follow stop's
+				// radius (9 yd at most), so no point of the walk from one stop to the next may be 90 yd or more from the stop
+				// it leaves.
 				if strings.HasPrefix(l.Name, "follow_") {
 					for _, q := range path.Points {
 						if d := math.Hypot(float64(q[0]-stop.X), float64(q[1]-stop.Y)); d > escortWalkMax {
@@ -891,11 +955,11 @@ func naralexLeg(t *testing.T, p *Plan, name string) *Leg {
 	return nil
 }
 
-// The Naralex event's steps (the legs of wailing_caverns-extra.json): the return by gm_cross and the gossip start, the escort's
-// follow waits at the Disciple's stops (script_waypoint 3678), the wave pulls at the summon points (wailing_caverns.cpp
-// Position[10][3]; no spawn rows: the testdata export has none of these entries), and Mutanus's fight held by the event's
-// own instance data. The DB facts were read on 2026-10-20 through export.sh 43 and read-only SELECTs (menu 202 option 0,
-// 32 script_waypoint rows, no ai_boss_tactic rows for 3654, Mutanus EventAI 1720974-6 set data 5 to 1/3/0).
+// The Naralex event's steps (the legs of wailing_caverns-extra.json): the return by the live-probed hop pair, the gate hold and the
+// gossip start, the escort's follow waits at the Disciple's stops (script_waypoint 3678), the wave pulls at the summon points
+// (wailing_caverns.cpp Position[10][3]; no spawn rows: the testdata export has none of these entries), and Mutanus's boss row at
+// his summon point. The DB facts were read on 2026-10-20 through export.sh 43 and read-only SELECTs (menu 202 option 0,
+// 32 script_waypoint rows, no ai_boss_tactic rows for 3654).
 func TestNaralexEventSteps(t *testing.T) {
 	p := loadPlan(t, wailingExtra)
 	if len(p.Legs) != 12 || p.Legs[0].Name != "return_gossip" || p.Legs[11].Name != "mutanus" {
@@ -950,6 +1014,15 @@ func TestNaralexEventSteps(t *testing.T) {
 		g.Stand == nil || dist3(*g.Stand, stand) > 5 || g.RetryS != 45 {
 		t.Errorf("return_gossip step 1: %+v, want menu 202 option 0 by the tank, stand within 5 yd, retry_s 45", g)
 	}
+	// The gate the module reads: instance data 4 (TYPE_DISCIPLE) reads SPECIAL (4) only once the four Fanglords are dead
+	// (classic_instance_wailing_caverns.cpp), and the Disciple's menu 202 opens then; the hold replaces the presence wait in
+	// the exported rows.
+	if w.Hold == nil || w.Hold.Data != 4 || w.Hold.Value == nil || *w.Hold.Value != 4 || w.Hold.Radius != 50 || w.Hold.TimeoutS != 60 {
+		t.Errorf("return_gossip step 0 hold %+v, want instance data 4 = 4 (SPECIAL) at the stand, radius 50, ceiling 60", w.Hold)
+	}
+	if len(w.AgentOnly) != 0 {
+		t.Errorf("return_gossip step 0 agent_only %q: the hold is its row", w.AgentOnly)
+	}
 
 	// The follow legs wait for the Disciple at the script waypoints 5, 7, 15, 22, 25, 30 (the long roads are split, see
 	// TestNaralexFollowStretches); the wave legs pull the summons at the summon points and wait for them dead.
@@ -997,24 +1070,25 @@ func TestNaralexEventSteps(t *testing.T) {
 
 	// The wave legs: the pulls at the summon points, then the waits that end them.
 	waves := []struct {
-		leg    string
-		entry  uint32
-		radius float32
-		deadR  float32
-		spots  []Point
-		stops  []Point
-		extra  []uint32
+		leg         string
+		entry       uint32
+		radius      float32
+		deadR       float32
+		holdTimeout int
+		spots       []Point
+		stops       []Point
+		extra       []uint32
 	}{
-		{"ravager_pack", 3636, 25, 40, []Point{
+		{"ravager_pack", 3636, 25, 40, 240, []Point{
 			Point{X: -102.4, Y: 232.8, Z: -91.5}, // the party's stop: the summons run at the Disciple, who stands at it
 			Point{X: -69.8, Y: 211.3, Z: -93.5},  // the southern summon point (the first spawn is 3.6 yd from it)
 		}, nil, nil},
-		{"viper_pack", 5755, 25, 40, []Point{
+		{"viper_pack", 5755, 25, 40, 240, []Point{
 			Point{X: -52.9, Y: 269.8, Z: -92.8},
 			Point{X: -58.5, Y: 279.8, Z: -92.8},
 			Point{X: -49.6, Y: 278.2, Z: -92.8},
 		}, nil, []uint32{3671, 3840, 3840, 3636}}, // Anacondra's spot 4 pack, whose spawn rows stand in the stop's radius
-		{"ritual_moccus", 5762, 25, 40, []Point{
+		{"ritual_moccus", 5762, 25, 40, 300, []Point{
 			Point{X: 123.8, Y: 271.9, Z: -102.4},
 			Point{X: 151.9, Y: 234.3, Z: -102.5},
 			Point{X: 127.6, Y: 200.8, Z: -101.8},
@@ -1062,6 +1136,13 @@ func TestNaralexEventSteps(t *testing.T) {
 				t.Errorf("%s: no pull position at the summon point %v", wv.leg, spot)
 			}
 		}
+		// The module reads the wave as a units hold with the escort flag: the run fights it out at the stop while the Disciple
+		// stays alive. The agent's own driver ignores the hold and pulls the group as written, so the dead wait stays for it.
+		if grp.Hold == nil || !grp.Hold.EscortNPC || grp.Hold.Radius != 40 || grp.Hold.TimeoutS != wv.holdTimeout {
+			t.Errorf("%s: hold %+v, want an escort hold (escort_npc, radius 40, ceiling %d)", wv.leg, grp.Hold, wv.holdTimeout)
+		} else if distAt(grp.Hold.Spot, l.To, 0.1) == false {
+			t.Errorf("%s: hold spot %v is not the leg's stop %v", wv.leg, grp.Hold.Spot, l.To)
+		}
 		// The wave's end is the state "dead": the pull has run before the steps (stepper.go), so a "gone" wait would never
 		// have seen the wave alive (TestNaralexWaveWaitsNeedNoSighting).
 		var dead *WaitFor
@@ -1075,6 +1156,9 @@ func TestNaralexEventSteps(t *testing.T) {
 		}
 		if !slices.Contains(dead.Unit.Entries, wv.entry) || dead.Unit.Radius != wv.deadR {
 			t.Errorf("%s: dead wait %+v, want entry %d within %.0f yd", wv.leg, dead.Unit, wv.entry, wv.deadR)
+		}
+		if dead.AgentOnly == "" {
+			t.Errorf("%s: the dead wait carries no agent_only reason although the module's escort hold covers it", wv.leg)
 		}
 	}
 
@@ -1111,10 +1195,14 @@ func TestNaralexEventSteps(t *testing.T) {
 	if mutWait == nil || !slices.Contains(mutWait.Unit.Entries, 3654) {
 		t.Fatalf("ritual_ecto: no wait for Mutanus (3654) to appear before the boss leg")
 	}
+	if ecto.Hold == nil || !ecto.Hold.EscortNPC || ecto.Hold.Radius != 40 || ecto.Hold.TimeoutS != 300 {
+		t.Errorf("ritual_ecto: hold %+v, want an escort hold (escort_npc, radius 40, ceiling 300)", ecto.Hold)
+	}
 
-	// Mutanus's leg: the boss at the summon point, no tactics (ai_boss_tactic has no rows for him on map 43), and the
-	// hold that ends the event by the instance data the script sets: TYPE_DISCIPLE (4) reads DONE (3) only when Mutanus
-	// is dead (EventAI 1720976 sets data 5 DONE, the instance script copies it to data 4).
+	// Mutanus's leg: the boss at the summon point, no tactics (ai_boss_tactic has no rows for him on map 43), no unit row
+	// (no_spawn: the ritual summons him), and the boss row's own wait for the summon. The event's gate is the Disciple's
+	// instance data 4 = SPECIAL before the gossip (return_gossip step 0), not a trailing hold: Mutanus's smart_script sets
+	// boss state 4, not instance data 5, so no data 4 = DONE can be waited on.
 	l = naralexLeg(t, p, "mutanus")
 	if l.Boss == nil || l.Boss.Entry != 3654 || distAt(l.Boss.Position, Point{X: 142.7, Y: 254.0, Z: -102.2}, 0.1) == false {
 		t.Fatalf("mutanus: boss %+v, want 3654 at the summon point", l.Boss)
@@ -1122,9 +1210,11 @@ func TestNaralexEventSteps(t *testing.T) {
 	if l.Boss.Tactics != nil {
 		t.Errorf("mutanus: boss tactics %+v: ai_boss_tactic has no rows for him (2026-10-20 read-only query), so none are set", l.Boss.Tactics)
 	}
-	h := l.Boss.Hold
-	if h == nil || h.Data != 4 || h.Radius != 50 || h.TimeoutS != 600 || distAt(h.Spot, Point{X: 114.6, Y: 236.9, Z: -96}, 0.1) == false {
-		t.Errorf("mutanus: hold %+v, want instance data 4 (TYPE_DISCIPLE) done at the ritual stop, radius 50, ceiling 600", h)
+	if l.Boss.Hold != nil {
+		t.Errorf("mutanus: boss hold %+v: the gate is the Disciple's data 4 = SPECIAL before the gossip, and the boss row waits for the summon itself", l.Boss.Hold)
+	}
+	if l.Boss.WaitS != 300 || l.Boss.NoSpawn == "" {
+		t.Errorf("mutanus: wait_s %d no_spawn %q, want a 300 s wait at the summon point and no_spawn naming the summon", l.Boss.WaitS, l.Boss.NoSpawn)
 	}
 	if len(l.AfterBoss) != 1 || l.AfterBoss[0].WaitFor == nil || l.AfterBoss[0].WaitFor.HostilesGone == nil {
 		t.Errorf("mutanus: after_boss %+v, want one hostiles_gone wait", l.AfterBoss)
