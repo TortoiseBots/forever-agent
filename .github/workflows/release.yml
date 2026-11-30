@@ -1,0 +1,30 @@
+name: Release
+
+# Manual release; the steps live in TortoiseBots/gh-workflows.
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        type: choice
+        description: Release increment
+        options: [patch, minor, major, custom]
+        default: patch
+      custom_version:
+        description: Custom version (X.Y.Z or X.Y.Z-beta), used instead of the bump when filled in
+        required: false
+        default: ""
+
+concurrency:
+  group: release
+
+jobs:
+  release:
+    if: github.actor == 'Sagiroth'
+    permissions:
+      contents: write
+    uses: TortoiseBots/gh-workflows/.github/workflows/release.yml@main
+    with:
+      name: forever-agent
+      bump: ${{ inputs.bump }}
+      custom_version: ${{ inputs.custom_version }}
+    secrets: inherit
