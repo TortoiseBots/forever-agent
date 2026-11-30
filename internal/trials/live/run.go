@@ -547,10 +547,19 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 				if !strings.HasPrefix(why, "SKIPPED needs=") {
 					why = "SKIPPED needs=" + needs + ": " + why
 				}
-				setupDoc = map[string]any{"ok": false, "checks": []any{},
-					"invalid_reason": why,
-					"bot_name":       nil, "extra_names": []any{},
-					"guids": map[string]any{"player": nil, "bot": nil, "pet": nil, "mobs": []any{}, "marked": nil}}
+				// A setup that read rows before the gap keeps them (the
+				// extras' rows, the player's): the partial document is the
+				// repeat's evidence, with the skip reason as its verdict. Only
+				// a setup that returned nothing gets the bare document.
+				if doc == nil {
+					doc = map[string]any{"ok": false, "checks": []any{},
+						"invalid_reason": why,
+						"bot_name":       nil, "extra_names": []any{},
+						"guids": map[string]any{"player": nil, "bot": nil, "pet": nil, "mobs": []any{}, "marked": nil}}
+				}
+				setupDoc = doc
+				setupDoc["ok"] = false
+				setupDoc["invalid_reason"] = why
 				setupDoc["skipped"] = map[string]any{"needs": needs}
 				if werr := r.writeSetup(repDir, setupDoc); werr != nil {
 					return werr

@@ -43,6 +43,9 @@ func extrasSetup(t *testing.T, polluted bool) *setupFake {
 		"role bot=Dru role=dps seq=7 status=queued "+tok,
 		"role-end role=dps target=Dru count=1 records=1 queued=1 "+tok)
 	partyN(s, 4, "Atank", "Dru")
+	// The module roster proves the extra grouped; a fixture that means to
+	// fail extra_bots_in_group drops this script.
+	s.scriptTB(".tb party Atank", hireRoster("Atank", "Dru")...)
 	if polluted {
 		journal := GrantPathFor("test2", "Dru")
 		if err := os.MkdirAll(filepath.Dir(journal), 0o755); err != nil {

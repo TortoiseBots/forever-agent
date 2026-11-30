@@ -294,6 +294,18 @@ func (s *LiveSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) 
 		}
 	}
 	var extraNames []any
+	// skipped keeps the rows read so far in the setup document a SKIPPED
+	// trial records: the runner persists this partial document (with the
+	// skip reason) instead of an empty one, so the evidence that named the
+	// gap — and the other extras' rows — survive in setup.json.
+	skipped := func() map[string]any {
+		return map[string]any{
+			"ok": false, "invalid_reason": "",
+			"bot_name": botCtx.HireName, "extra_names": extraNames,
+			"guids": guids, "checks": checks,
+			"config": map[string]any{"critical": 20, "low": 50, "medium": 70, "ok": false, "source": "default"},
+		}
+	}
 	if hasExtras(trial) {
 		exCtx, exRows, err := prov.ProvisionExtras(ctx, trial, guids, s.PreviousExtras)
 		if err != nil {
@@ -303,24 +315,37 @@ func (s *LiveSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) 
 		for _, n := range exCtx.ExtraNames {
 			extraNames = append(extraNames, n)
 		}
+		// Every row the provisioning wrote (present, role, in_group) joins
+		// the document, listed or not: a failed or SKIPPED one can never be
+		// dropped and let the repeat score on an extra the bench could not
+		// put in place or configure.
+		extraChecks := make([]any, 0, len(exRows))
 		for _, row := range exRows {
-			// The presence row always joins the document: a failed one means
-			// the extra is not in the fight, so the setup is INVALID whatever
-			// setup_checks lists (a blocking SKIP is answered below, before
-			// the failure). Dropping it would score the repeat on an extra
-			// the bench could not put in place.
-			if wanted[strOf(row["id"])] || strOf(row["id"]) == "extra_bots_present" {
-				checks = append(checks, retryOnce(func() map[string]any { return row }))
-			}
+			extraChecks = append(extraChecks, retryOnce(func() map[string]any { return row }))
 		}
+		checks = append(checks, extraChecks...)
 		// A blocking item SKIP the extras found (an unproven baseline, a
 		// refused item step) ends the trial whatever setup_checks lists:
 		// the row is not the only carrier, so an unlisted extra_bots_present
 		// cannot drop it and let the trial score on an inventory the bench
 		// cannot account for. The benign missing-overlay-kit SKIP leaves
 		// Skip nil and the hire present.
-		if skip := exCtx.Skip; skip != nil {
-			return nil, &skippedTrial{needs: skip.Needs, why: skip.Why}
+		if skip := exCtx.Skip; skip != nil && !exCtx.PlainFail {
+			return skipped(), &skippedTrial{needs: skip.Needs, why: skip.Why}
+		}
+		// One gate over all the extras' rows, the main-bot setup's shape
+		// (skippedNeed above): a row naming a SKIPPED need ends the trial
+		// SKIPPED with it, whatever setup_checks lists. Any ordinary failure
+		// among the rows is the verdict instead (INVALID, never SKIPPED), so
+		// a skip cannot hide a missing, unowned or ungrouped extra, or a
+		// role or talent step that failed for a reason the server did not
+		// name as a gap: the provisioning reports that per step
+		// (BotContext.PlainFail), never by re-reading the aggregate rows'
+		// evidence.
+		if !exCtx.PlainFail {
+			if skip := skippedNeed(extraChecks); skip != "" {
+				return skipped(), &skippedTrial{needs: skip, why: skipEvidence(extraChecks, skip)}
+			}
 		}
 	}
 	// Player gear / off-hand rows (each retried once on failure).
@@ -335,20 +360,7 @@ func (s *LiveSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) 
 	if consoleCheck != nil {
 		checks = append(checks, consoleCheck)
 	}
-	ok := true
-	invalid := ""
-	for _, c := range checks {
-		m, _ := c.(map[string]any)
-		if m == nil || strOf(m["id"]) == "config_read" {
-			continue
-		}
-		if !boolOf(m["ok"]) {
-			ok = false
-			if invalid == "" {
-				invalid = checkEvidence(m)
-			}
-		}
-	}
+	ok, invalid := setupVerdict(checks)
 	doc := map[string]any{
 		"ok": ok, "invalid_reason": invalid,
 		"bot_name": botCtx.HireName, "extra_names": extraNames,
@@ -489,6 +501,36 @@ func skipEvidence(checks []any, needs string) string {
 		}
 	}
 	return "SKIPPED needs=" + needs
+}
+
+// setupVerdict folds the setup rows into the document's ok flag and its
+// invalid_reason. The first ordinary failure is the reason: a row that only
+// names a capability SKIP never supplies it while an ordinary failure exists,
+// because the extras' aggregate rows name both a SKIP and an ordinary failure
+// and the failure is the verdict (the trial is INVALID, never SKIPPED, then).
+func setupVerdict(checks []any) (bool, string) {
+	ok := true
+	invalid, plain := "", ""
+	for _, c := range checks {
+		m, _ := c.(map[string]any)
+		if m == nil || strOf(m["id"]) == "config_read" {
+			continue
+		}
+		if boolOf(m["ok"]) {
+			continue
+		}
+		ok = false
+		if invalid == "" {
+			invalid = checkEvidence(m)
+		}
+		if plain == "" && skippedIn(strOf(m["evidence"])) == "" {
+			plain = checkEvidence(m)
+		}
+	}
+	if plain != "" {
+		invalid = plain
+	}
+	return ok, invalid
 }
 
 func hasExtras(trial map[string]any) bool {

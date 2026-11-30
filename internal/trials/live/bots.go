@@ -372,6 +372,13 @@ type BotContext struct {
 	// setup_checks does not list extra_bots_present. It is nil for the
 	// benign "the overlay has no kit" SKIP, which leaves the extra present.
 	Skip *SkipNeed
+	// PlainFail reports an ordinary failure among the extras' steps (a
+	// missing or unowned hire, a refused login, an ungrouped extra, or a
+	// role/talent step that failed without naming a capability SKIP): the
+	// setup ends the trial INVALID then, and a SKIP never hides it. The
+	// extras' rows aggregate several steps' evidence, so the setup reads
+	// this per-step outcome instead of re-parsing the rows.
+	PlainFail bool
 }
 
 // SkipNeed is a capability SKIP the provisioning found: the check that
@@ -582,7 +589,17 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 	var capSkip *skippedTrial
 	var presentEv []string
 	roleOK := true
+	// rolePlain marks an ordinary role-side failure (a talent or role step
+	// that failed without naming a capability SKIP). The role row keeps every
+	// step's evidence joined, so the setup cannot tell a SKIP from an
+	// ordinary failure by reading it; this flag carries the distinction.
+	rolePlain := false
 	var roleEv []string
+	// skipSlot marks an extra the walk could not place for a capability
+	// reason (an unowned reuse, a blocked character, a foreign session): its
+	// empty name in the party roster is that SKIP's consequence, not an
+	// ordinary group failure.
+	skipSlot := map[int]bool{}
 	for i, e := range rawExtras {
 		spec := botSpecOf(e)
 		prev := ""
@@ -624,6 +641,7 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 				}
 				presentOK = false
 				presentEv = append(presentEv, fmt.Sprintf("extra%d: SKIPPED needs=extra_bots_present: %s (%s)", i+1, skip, why))
+				skipSlot[i] = true
 				if capSkip == nil {
 					capSkip = &skippedTrial{needs: "extra_bots_present", why: skip}
 				}
@@ -639,6 +657,7 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 			why := fmt.Sprintf("extra%d: character %s is blocked by an earlier trial's teardown: %s; the trial does not start", i+1, name, reason)
 			presentOK = false
 			presentEv = append(presentEv, fmt.Sprintf("extra%d: SKIPPED needs=extra_bots_present: %s", i+1, why))
+			skipSlot[i] = true
 			if capSkip == nil {
 				capSkip = &skippedTrial{needs: "extra_bots_present", why: why}
 			}
@@ -658,6 +677,7 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 				why := fmt.Sprintf("extra%d: .tb login %s: the character is online in a session this bench did not start (%s); the setup ends only a session its own record and the module's live binding agree it started, so the pool bot is left alone", i+1, name, res.foreign)
 				presentOK = false
 				presentEv = append(presentEv, fmt.Sprintf("extra%d: SKIPPED needs=extra_bots_present: %s", i+1, why))
+				skipSlot[i] = true
 				if capSkip == nil {
 					capSkip = &skippedTrial{needs: "extra_bots_present", why: why}
 				}
@@ -744,11 +764,17 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 		}
 		if r := p.ensureTalents(ctx, spec, name); r != nil && !rowOK(r) {
 			roleOK = false
+			if skippedIn(rowEvidence(r)) == "" {
+				rolePlain = true
+			}
 			roleEv = append(roleEv, fmt.Sprintf("extra%d talents: %s", i+1, rowEvidence(r)))
 		}
 		if r := p.ensureRole(ctx, spec, name); r != nil {
 			if !rowOK(r) {
 				roleOK = false
+				if skippedIn(rowEvidence(r)) == "" {
+					rolePlain = true
+				}
 			}
 			roleEv = append(roleEv, fmt.Sprintf("extra%d %s: %s", i+1, name, rowEvidence(r)))
 		}
@@ -796,13 +822,23 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 	rows = append(rows, rowOf("extra_bots_role", roleOK, specRoles(rawExtras), strings.Join(roleEv, "; ")))
 	grouped, members := p.partyGrouped(ctx, names)
 	missing := []string{}
-	for _, n := range names {
+	plainMissing := false
+	for i, n := range names {
 		if n == "" || !hasName(members, n) {
 			missing = append(missing, n)
+			if !skipSlot[i] {
+				plainMissing = true
+			}
 		}
 	}
 	rows = append(rows, rowOf("extra_bots_in_group", grouped && len(missing) == 0, len(members),
 		"in_group="+boolWord(grouped)+", members="+strings.Join(members, ", ")+missingSuffix(missing)))
+	// PlainFail is the per-step outcome the setup's SKIP gate reads: any
+	// ordinary failure keeps the trial INVALID, and the aggregate rows'
+	// evidence (which may also name a SKIP) cannot turn it into a SKIP. A
+	// slot left empty by a capability SKIP is that SKIP's consequence, not an
+	// ordinary group failure beside it.
+	out.PlainFail = plainFail || rolePlain || plainMissing
 	out.ExtraNames = compactNames(names)
 	slots := make([]any, len(names))
 	for i, n := range names {
@@ -812,10 +848,11 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 	}
 	out.ExtraSlots = slots
 	guids["extras"] = guidsList(guidList)
-	// A collected capability SKIP is the verdict unless a plain presence
-	// failure elsewhere names a cause it does not (then the failed presence
-	// row is the verdict and both reasons stay in it).
-	if capSkip != nil && !plainFail {
+	// A collected capability SKIP is the verdict unless an ordinary failure
+	// elsewhere names a cause it does not (then that failure is the verdict
+	// and both reasons stay in the rows). The setup's gate reads the same
+	// PlainFail, so a SKIP never hides an ordinary role or group failure.
+	if capSkip != nil && !out.PlainFail {
 		return out, rows, capSkip
 	}
 	return out, rows, nil
