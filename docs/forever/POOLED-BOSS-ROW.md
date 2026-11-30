@@ -107,6 +107,11 @@ the pool cases:
 * a `BossSpawns` stub that returns **four** spawns of the step's entry, one `isOwn`, each not loaded, its grid not loaded
   and `respawnPending` true (the corpse already despawned): `f.bossSearchDead` (and `bossSearchOwnDead` with the own
   spawn among them);
+* a run-policy test, not only the facts: exactly **one** non-own spawn dead and gone (`respawnPending`), the own spawn a
+  never-spawned pool member (not loaded, no respawn time) and the other two the same. `DungeonRunPolicy.h` handles
+  `bossSearchOwnDead` before `bossSearchDead`, so a facts-only case with every spawn dead can pass while the policy
+  still ignores the non-own one: assert the step advances (the run records the boss as killed), with no corpse mark
+  stored (`bossSearchCorpseGuid` 0) and a note that says the body is gone;
 * the same four with no respawn time (never-spawned pool members): neither `bossSearchDead` nor `bossSearchAlive`, and
   `bossSearchUnloaded` only for a row whose grid is not loaded;
 * the same four with the pool's up spawn loaded and alive: `bossSearchAlive` at its point;

@@ -247,12 +247,13 @@ func wcForeverSpawns(t *testing.T, dir string) []wcForeverSpawn {
 }
 
 // TestNaralexWaveHoldsStaticUnitsArePulledByTheBasePlan: an escort hold ends when every unit of its entries within its radius is dead
-// after one was seen awake, so a static spawn of a wave entry that is still alive at the event could be fought and killed before the
-// scripted wave arrives and end the hold early. In a full run the base plan has already killed them, and the rows the run leader
-// reads prove it: every static spawn of a hold's entries inside the hold's radius lies within a pull row of the base export (the
-// row's point is the group's gather point, its radius the group's). The spawns are the ForeverCore map export's (the run's own
-// data), not another server's. The first hold's three static Ravagers are pinned to their rows: anacondra_a's pull groups 2 and 3
-// (one-based, as `pull group N` names them), two in group 2 and one in group 3.
+// after one was seen awake, so a static spawn of a wave entry could be fought and killed before the scripted wave arrives. The base
+// plan takes those statics on its route, and this test pins that: every static spawn of a hold's entries inside the hold's radius
+// lies within a pull row of the base export (the row's point is the group's gather point, its radius the group's). It does not
+// claim they are still dead when the separate event segment runs: a respawn before it is the module gap
+// docs/forever/ESCORT-HOLD-SUMMONS.md names. The spawns are the ForeverCore map export's (the run's own data), not another
+// server's. The first hold's three static Ravagers are pinned to their rows: anacondra_a's pull groups 2 and 3 (one-based, as
+// `pull group N` names them), two in group 2 and one in group 3.
 func TestNaralexWaveHoldsStaticUnitsArePulledByTheBasePlan(t *testing.T) {
 	extra, err := dungeon.Load("../../dungeons/wailing_caverns-extra.json")
 	if err != nil {
