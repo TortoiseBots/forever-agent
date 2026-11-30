@@ -635,9 +635,14 @@ func (c *checker) targetSpawns(i int) map[uint64]bool {
 	return out
 }
 
-// pulledEntry says a pull or boss row at or before step lists one of the entries.
+// pulledEntry says a pull or boss row at or before step lists one of the entries. A run placed inside the plan begins at
+// its start row: a skipped row's pull did not happen, so the patrol is still alive.
 func (c *checker) pulledEntry(entries []uint32, step int) bool {
-	for k := 0; k < len(c.steps) && k < step; k++ {
+	start := 0
+	if c.start != nil {
+		start = c.start.Row
+	}
+	for k := start; k < len(c.steps) && k < step; k++ {
 		s := c.steps[k]
 		if s.Kind != planexport.KindPull && s.Kind != planexport.KindBoss {
 			continue

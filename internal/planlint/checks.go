@@ -216,11 +216,11 @@ func (c *checker) checkArrival(i int, s planexport.StepRow) []Finding {
 	if !ok || !moveKind(s.Kind) {
 		return nil
 	}
-	prev := c.prev(i)
-	if prev < 0 {
+	from, _, ok := c.hopFrom(i)
+	if !ok {
 		return nil
 	}
-	sp, err := pn.ServerPath(c.opt.Map, v3(pointOf(c.steps[prev])), v3(pointOf(s)))
+	sp, err := pn.ServerPath(c.opt.Map, v3(from), v3(pointOf(s)))
 	if err != nil {
 		return nil
 	}
@@ -234,25 +234,39 @@ func (c *checker) checkArrival(i int, s planexport.StepRow) []Finding {
 	return nil
 }
 
+// hopFrom is the point row i is walked from: the positioned row before it, or, for the first row a run placed inside the
+// plan checks, the point the party is placed on. The second result is the row before i as the no-hop rules read it (a
+// move row at the start point for the first row).
+func (c *checker) hopFrom(i int) (dungeon.Point, planexport.StepRow, bool) {
+	if prev := c.prev(i); prev >= 0 {
+		return pointOf(c.steps[prev]), c.steps[prev], true
+	}
+	if c.start != nil && i == c.start.Row {
+		p := c.start.Point
+		return p, planexport.StepRow{Kind: planexport.KindMove, X: p.X, Y: p.Y, Z: p.Z}, true
+	}
+	return dungeon.Point{}, planexport.StepRow{}, false
+}
+
 // checkReach: the server's query must not answer NOPATH, unreachable or off-mesh (planprobe's pull/boss tolerance kept).
 func (c *checker) checkReach(i int, s planexport.StepRow) []Finding {
 	pn, ok := c.nav.(PathNav)
 	if !ok {
 		return nil
 	}
-	prev := c.prev(i)
-	if prev < 0 {
+	from, before, ok := c.hopFrom(i)
+	if !ok {
 		return nil
 	}
-	if noHop(s, c.steps[prev]) {
+	if noHop(s, before) {
 		return nil // the row's point is where the module does its work, not a hop: see noHop
 	}
-	from, to := v3(pointOf(c.steps[prev])), v3(pointOf(s))
-	sp, err := pn.ServerPath(c.opt.Map, from, to)
+	from3, to := v3(from), v3(pointOf(s))
+	sp, err := pn.ServerPath(c.opt.Map, from3, to)
 	if err != nil {
 		return nil
 	}
-	verdict := navmesh.ServerMoveVerdict(sp, from, to, 0)
+	verdict := navmesh.ServerMoveVerdict(sp, from3, to, 0)
 	end := dist3(point3(sp.ActualEnd), pointOf(s))
 	pullLike := s.Kind == planexport.KindPull || s.Kind == planexport.KindBoss
 	var detail string

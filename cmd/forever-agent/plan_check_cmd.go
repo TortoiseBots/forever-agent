@@ -341,9 +341,14 @@ func lintRows(rows planexport.Rows, origins []planexport.RowOrigin, planner *nav
 		// An empty object list fails at CheckObjects: a creature-only spawn
 		// file must not approve a plan with doors and levers unchecked. When
 		// the plan has no object-backed step the check adds no finding and
-		// the note says the object lint skipped for lack of game objects.
+		// the note says the object lint skipped for lack of game objects. A
+		// run started inside the plan does not open the objects before it.
+		fromRow := 0
+		if start != nil {
+			fromRow = start.Row
+		}
 		n := len(fs)
-		fs = append(fs, planlint.CheckObjects(rows, origins, p, world, foreverServer)...)
+		fs = append(fs, planlint.CheckObjects(rows, origins, p, world, foreverServer, fromRow)...)
 		if len(world.Objects) == 0 {
 			if len(fs) == n {
 				note += "; object lint skipped: the spawn list holds no game objects"

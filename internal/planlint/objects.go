@@ -24,12 +24,15 @@ const LintObjects = "objects"
 // object-backed step against a spawn list with no game objects fails every
 // such step, so an old or broken creature-only export cannot approve doors
 // and levers unchecked; a plan with no object-backed step still passes.
-func CheckObjects(rows planexport.Rows, origins []planexport.RowOrigin, p *dungeon.Plan, w *worldspawn.World, server string) []Finding {
+// fromRow is the first row the run walks (0: the whole plan); the object
+// rows before a run that starts inside the plan are not its.
+func CheckObjects(rows planexport.Rows, origins []planexport.RowOrigin, p *dungeon.Plan, w *worldspawn.World, server string, fromRow int) []Finding {
 	if p == nil || w == nil {
 		return nil
 	}
 	var out []Finding
-	for i, s := range rows.Steps {
+	for i := max(fromRow, 0); i < len(rows.Steps); i++ {
+		s := rows.Steps[i]
 		switch s.Kind {
 		case planexport.KindOpen, planexport.KindOpenProof, planexport.KindUseOn, planexport.KindLoot, planexport.KindWaitObject:
 		default:

@@ -62,7 +62,7 @@ func buildPlan(t *testing.T, name string) (*dungeon.Plan, planexport.Result) {
 func TestPlanCheckForeverDeadminesObjects(t *testing.T) {
 	p, res := buildPlan(t, "deadmines")
 	w := foreverWorld(t, deadminesForeverSpawns, 36)
-	if fs := planlint.CheckObjects(res.Rows, res.Origins, p, w, foreverServer); len(fs) != 0 {
+	if fs := planlint.CheckObjects(res.Rows, res.Origins, p, w, foreverServer, 0); len(fs) != 0 {
 		t.Fatalf("findings %v, want none", fs)
 	}
 }
@@ -81,7 +81,7 @@ func TestPlanCheckForeverDeadminesMissingDoors(t *testing.T) {
 		_ = rows
 	}
 	w := foreverWorld(t, strings.Join(kept, "\n"), 36)
-	fs := planlint.CheckObjects(res.Rows, res.Origins, p, w, foreverServer)
+	fs := planlint.CheckObjects(res.Rows, res.Origins, p, w, foreverServer, 0)
 	if len(fs) != 2 {
 		t.Fatalf("findings %v, want the two missing doors", fs)
 	}
@@ -92,6 +92,57 @@ func TestPlanCheckForeverDeadminesMissingDoors(t *testing.T) {
 		if !strings.Contains(f.Detail, "16400") && !strings.Contains(f.Detail, "16399") {
 			t.Fatalf("finding %+v names no forever entry", f)
 		}
+	}
+}
+
+// TestLintRowsFromARowSkipsTheEarlierObjects: the object pass honours the run's start too. One Heavy Door's object is gone
+// (the first use_object row fails on the whole plan); a run that starts at the last object row never opens it.
+func TestLintRowsFromARowSkipsTheEarlierObjects(t *testing.T) {
+	p, res := buildPlan(t, "deadmines")
+	var kept []string
+	for _, line := range strings.Split(deadminesForeverSpawns, "\n") {
+		if strings.HasPrefix(line, "30026183\t") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	path := filepath.Join(t.TempDir(), "spawns.tsv")
+	if err := os.WriteFile(path, []byte(strings.Join(kept, "\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mesh := navfixture.WriteForeverDir(t, 36, []navfixture.Poly{navfixture.Square(-800, -800, 0, 0, 0)}, nil)
+	pl := navmesh.NewForeverPlanner(mesh, nil)
+	t.Cleanup(pl.Close)
+	objects := func(start *planlint.Start) int {
+		t.Helper()
+		fs, _, err := lintRows(res.Rows, res.Origins, pl, "", path, p, true, start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, f := range fs {
+			if f.Lint == planlint.LintObjects {
+				n++
+			}
+		}
+		return n
+	}
+	if n := objects(nil); n == 0 {
+		t.Fatalf("no objects findings on the whole plan, want the missing door's rows")
+	}
+	last := -1
+	for i, s := range res.Rows.Steps {
+		switch s.Kind {
+		case planexport.KindOpen, planexport.KindOpenProof, planexport.KindUseOn, planexport.KindLoot, planexport.KindWaitObject:
+			last = i
+		}
+	}
+	if last < 0 {
+		t.Fatal("the plan has no object row")
+	}
+	row := res.Rows.Steps[last]
+	if n := objects(&planlint.Start{Row: last, Point: dungeon.Point{X: row.X, Y: row.Y, Z: row.Z}}); n != 0 {
+		t.Fatalf("%d objects findings from the last object row, want none: the missing door is before the start", n)
 	}
 }
 
