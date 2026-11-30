@@ -350,7 +350,24 @@ func RunSweep(ctx context.Context, base string, plan []SweepTrial, repeats int,
 				continue
 			}
 			logf("trials sweep: " + st.ID + ": " + err.Error())
-			rows = append(rows, SweepRow{Trial: st, Verdict: "INVALID", Reason: trimLen(err.Error(), 200), Card: card})
+			// A trial that failed on its own (a scoring or report error, an
+			// aborted repeat) is INVALID, never scored: but a teardown that
+			// ran on the way out and could not be proven still belongs in
+			// the row, and the characters it named are blocked for their
+			// next trial, so the sweep runs the trials that use another one
+			// (trials.md: a trial whose card cannot be scored is INVALID and
+			// its row still carries not proven; only a teardown that named
+			// no character stops the sweep).
+			row := SweepRow{Trial: st, Verdict: "INVALID", Reason: trimLen(err.Error(), 200), Card: card}
+			if errors.As(err, &td) {
+				row.Teardown = "not proven: " + trimLen(err.Error(), 200)
+			}
+			rows = append(rows, row)
+			if row.Teardown != "" && !errors.As(err, &d) && !errors.As(err, &ug) && len(td.Blocked) > 0 {
+				// The dirty characters are blocked for their next trials
+				// (blocked above), so the trials using another one still run.
+				continue
+			}
 			switch {
 			case errors.As(err, &d):
 				stopped = "session lost after " + st.ID
