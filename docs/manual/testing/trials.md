@@ -4,7 +4,7 @@ title: Trials
 description: "Run the behaviour test bench: hire a bot into a scripted fight, score each specified behaviour, and read the card."
 tags: [testing, trials, behaviour, verdicts]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-30T08:20:00Z }
+generated: { by: forever-agent docs, at: 2026-11-30T09:05:00Z }
 sources:
   - id: trials-cmd
     resource: cmd/forever-agent/trials_cmd.go
@@ -306,7 +306,7 @@ It reads three sources:
 - the player gear record (`player-gear-<server>-<character>.json`): every equipment move the bench made on the player, with the slot, item id, instance GUID and move kind;
 - with `--dir`, the serve's own `inv` dump of the character it runs (every held item: item id, instance GUID, container and slot, count), the module's read-only `.tb gear <character> show` for every named character (each worn slot with its item id and instance GUID), and `.tb itemscan <character> <ids>` for the carried counts of the journal's item ids.
 
-Each row is one line: `leftover character=<name> source=<journal|pending|player_gear|inventory|worn|carried|note> ...`, keys from the row's own source (`guid=`, `slot=`, `container=`, `count=`, `units=`, `baseline=`, `grant=`, `inv=`, `trial=`, `run=`, `live=`), plus `note` rows naming a read that failed or cannot be made. Free text is percent-encoded like the module's reply grammar. A journal instance the live reads prove is marked `live=worn` (with its slot), `live=bag` (the serve's dump holds it), or `live=absent` (a successful worn-slot read does not name it and, for the character the serve runs, its dump does not hold it). `--json` writes the rows and notes as one JSON object instead.
+Each row is one line: `leftover character=<name> source=<journal|pending|player_gear|inventory|worn|carried|note> ...`, keys from the row's own source (`guid=`, `slot=`, `container=`, `count=`, `units=`, `baseline=`, `grant=`, `inv=`, `trial=`, `run=`, `live=`), plus `note` rows naming a read that failed or cannot be made. Free text is percent-encoded like the module's reply grammar. A journal instance the live reads prove is marked `live=worn` (the row then carries its `slot=`, slot 0 included), `live=bag` (the serve's dump places it outside the equipment slots), `live=unknown` (the serve's dump holds it but cannot place it — an own move the server has not confirmed, so neither worn nor bag is proven), or `live=absent` (a successful worn-slot read does not name it and, for the character the serve runs, its dump does not hold it). `--json` writes the rows and notes as one JSON object instead; a row without a slot has no `slot` field.
 
 A bot's bags have no read-out on this tree: `inv` answers for the character the serve runs, and the module's gear read names worn slots only. A bag copy on a bot that no journal record names therefore cannot be listed; the row says so instead of guessing. An unreadable journal exits `1` (a listing never reads a failed read as "nothing left"); a failed live read is a `note` row.
 

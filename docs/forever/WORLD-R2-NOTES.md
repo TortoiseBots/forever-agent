@@ -114,7 +114,13 @@ destroy, split, use or open of either waits for confirmation, then refuses.
   be confirmed, and after `ConfirmWindow` it is retired into the unknown-item and pending-slot overlays instead of
   holding a move slot for the whole session. A long session of equips (the trial bench's player kit and teardowns)
   therefore keeps the inventory usable; the retired items stay unknown and their slots pending until the next own
-  create, exactly as before.
+  create, exactly as before. A store out of an equipment slot and a destroy of a worn item are such requests too (the
+  core unequips and clears the slot through the same block); every other request the bench sends leaves a worn item
+  where it is or refuses it outright (the vendor, bank, auction and mail steps never name a worn item).
+  The overlay is bounded, and it is the only thing that keeps a retired item from looking confirmed again: a request
+  whose items do not fit is not retired at all — it stays live, its own verdicts keep its items unknown, and the
+  inventory is marked stale. `State` keeps answering `MoveUnconfirmed` for a retired request after the move list
+  dropped it (prune after `moveKeep`, or `Begin` making room), for the most recent `maxMoves` such requests.
 
 ## The act steps
 

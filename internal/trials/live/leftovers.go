@@ -64,7 +64,7 @@ type LeftoverRow struct {
 	Run         string `json:"run,omitempty"`
 	Kind        string `json:"kind,omitempty"`
 	Container   int    `json:"container,omitempty"`
-	Slot        int    `json:"slot,omitempty"`
+	Slot        *int   `json:"slot,omitempty"`
 	Count       uint32 `json:"count,omitempty"`
 	Placed      *bool  `json:"placed,omitempty"`
 	Unconfirmed bool   `json:"unconfirmed,omitempty"`
@@ -149,7 +149,7 @@ func ListLeftovers(ctx context.Context, character string, o LeftoverOptions) ([]
 	}
 	for _, mv := range gear.Moves {
 		rows = append(rows, LeftoverRow{Character: name, Source: "player_gear", Item: uint32(mv.Entry),
-			GUID: mv.GUID, Kind: mv.Kind, Slot: mv.Slot, Units: mv.Units, Baseline: mv.Baseline})
+			GUID: mv.GUID, Kind: mv.Kind, Slot: new(mv.Slot), Units: mv.Units, Baseline: mv.Baseline})
 	}
 	if len(grants) == 0 && len(pending) == 0 && len(gear.Moves) == 0 {
 		rows = append(rows, LeftoverRow{Character: name, Source: "note",
@@ -174,7 +174,7 @@ func ListLeftovers(ctx context.Context, character string, o LeftoverOptions) ([]
 					worn[key] = slot.Slot
 				}
 				rows = append(rows, LeftoverRow{Character: name, Source: "worn", Item: slot.Item,
-					GUID: slot.GUID, Slot: slot.Slot})
+					GUID: slot.GUID, Slot: new(slot.Slot)})
 			}
 			if len(rep.Slots) == 0 {
 				rows = append(rows, LeftoverRow{Character: name, Source: "note",
@@ -199,7 +199,7 @@ func ListLeftovers(ctx context.Context, character string, o LeftoverOptions) ([]
 			for _, it := range snap.Items {
 				placed := it.Placed
 				rows = append(rows, LeftoverRow{Character: name, Source: "inventory", Item: uint32(it.Entry),
-					GUID: it.GUID, Container: it.Container, Slot: it.Slot, Count: it.Count,
+					GUID: it.GUID, Container: it.Container, Slot: new(it.Slot), Count: it.Count,
 					Placed: &placed, Unconfirmed: it.Unconfirmed})
 			}
 		}
@@ -236,12 +236,12 @@ func ListLeftovers(ctx context.Context, character string, o LeftoverOptions) ([]
 		key, keyOK := instanceCounter(rows[i].GUID)
 		if keyOK {
 			if slot, ok := worn[key]; ok {
-				rows[i].Live, rows[i].Slot = "worn", slot
+				rows[i].Live, rows[i].Slot = "worn", new(slot)
 				continue
 			}
 		}
 		if inv != nil {
-			wornAt, foundBag := -1, false
+			wornAt, foundBag, unknownAt := -1, false, false
 			if keyOK {
 				for _, it := range inv.Items {
 					if k, ok := instanceCounter(it.GUID); !ok || k != key {
@@ -249,16 +249,22 @@ func ListLeftovers(ctx context.Context, character string, o LeftoverOptions) ([]
 					}
 					if slot, worn := wornSlot(it); worn {
 						wornAt = slot
-					} else {
+					} else if it.Placed {
 						foundBag = true
+					} else {
+						// The dump holds the instance but cannot place it (an own move the server has not
+						// confirmed): whether it is worn or in a bag is not known, and a bag would be a guess.
+						unknownAt = true
 					}
 				}
 			}
 			switch {
 			case wornAt >= 0:
-				rows[i].Live, rows[i].Slot = "worn", wornAt
+				rows[i].Live, rows[i].Slot = "worn", new(wornAt)
 			case foundBag:
 				rows[i].Live = "bag"
+			case unknownAt:
+				rows[i].Live = "unknown"
 			case gearRead:
 				rows[i].Live = "absent"
 			}
@@ -348,21 +354,18 @@ func LeftoverLine(row LeftoverRow) string {
 	}
 	add("guid", row.GUID)
 	add("kind", row.Kind)
-	if row.Source == "inventory" || row.Source == "worn" {
-		add("slot", strconv.Itoa(row.Slot))
-		if row.Source == "inventory" {
-			add("container", strconv.Itoa(row.Container))
-			if row.Placed != nil {
-				add("placed", yesNo(*row.Placed))
-			}
-			add("count", strconv.FormatUint(uint64(row.Count), 10))
-			add("unconfirmed", yesNo(row.Unconfirmed))
+	if row.Slot != nil {
+		add("slot", strconv.Itoa(*row.Slot))
+	}
+	if row.Source == "inventory" {
+		add("container", strconv.Itoa(row.Container))
+		if row.Placed != nil {
+			add("placed", yesNo(*row.Placed))
 		}
+		add("count", strconv.FormatUint(uint64(row.Count), 10))
+		add("unconfirmed", yesNo(row.Unconfirmed))
 	}
 	if row.Source == "journal" || row.Source == "pending" || row.Source == "player_gear" {
-		if row.Source == "player_gear" {
-			add("slot", strconv.Itoa(row.Slot))
-		}
 		if row.Source == "pending" {
 			add("grant", strconv.FormatUint(row.Grant, 10))
 		}

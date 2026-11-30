@@ -14,6 +14,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pjerra/forever-agent/internal/forever/command"
+	"github.com/pjerra/forever-agent/internal/forever/command/tbcmd"
 )
 
 // leftoverRPC answers the serve calls a listing makes from one canned value per
@@ -85,7 +88,7 @@ func TestListLeftoversReadsTheBenchRecords(t *testing.T) {
 			}
 		case "player_gear":
 			gear++
-			if row.Item != 9404 || row.GUID != "34567" || row.Kind != "equipped" || row.Slot != 4 {
+			if row.Item != 9404 || row.GUID != "34567" || row.Kind != "equipped" || row.Slot == nil || *row.Slot != 4 {
 				t.Fatalf("player gear row %+v", row)
 			}
 		}
@@ -147,12 +150,12 @@ func TestListLeftoversReadsTheServesOwnDump(t *testing.T) {
 		case row.Source == "inventory":
 			inInventory++
 			if strings.EqualFold(row.GUID, "0x0000000000000000000000000001869F") &&
-				(row.Container != 30 || row.Slot != 3 || row.Count != 5 || row.Placed == nil || !*row.Placed) {
+				(row.Container != 30 || row.Slot == nil || *row.Slot != 3 || row.Count != 5 || row.Placed == nil || !*row.Placed) {
 				t.Fatalf("inventory row %+v", row)
 			}
 		case row.Source == "journal" && row.Item == 7720:
-			if row.Live != "worn" || row.Slot != 15 {
-				t.Fatalf("a journal instance the serve's dump names in an equipment slot is %q at %d, want worn at 15", row.Live, row.Slot)
+			if row.Live != "worn" || row.Slot == nil || *row.Slot != 15 {
+				t.Fatalf("a journal instance the serve's dump names in an equipment slot is %q at %v, want worn at 15", row.Live, row.Slot)
 			}
 		}
 	}
@@ -193,6 +196,61 @@ func TestLeftoverNamesUsesTheSlotsFile(t *testing.T) {
 	}
 	if got := LeftoverNames(sf, "srv", []string{"bnmag"}); len(got) != 1 || got[0] != "bnmag" {
 		t.Fatalf("named set %v", got)
+	}
+}
+
+// TestLeftoverLineWritesAWornJournalRowsSlot proves the documented form holds for a journal instance the live reads
+// place on an equipment slot: the row carries slot=, including slot 0, and the JSON row keeps it too.
+func TestLeftoverLineWritesAWornJournalRowsSlot(t *testing.T) {
+	slot := 0
+	row := LeftoverRow{Character: "bnpri", Source: "journal", Item: 9404, GUID: "34567", Live: "worn", Slot: &slot}
+	want := "leftover character=bnpri source=journal item=9404 guid=34567 slot=0 units=0 baseline=0 live=worn"
+	if got := LeftoverLine(row); got != want {
+		t.Fatalf("line %q, want %q", got, want)
+	}
+	raw, err := json.Marshal(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"slot":0`) {
+		t.Fatalf("the JSON row lost its slot 0: %s", raw)
+	}
+}
+
+// failingTB is a module client whose reads never answer: a listing's gear read fails while its serve read succeeds.
+type failingTB struct{}
+
+func (failingTB) Run(context.Context, string, command.Options) (*command.Reply, error) {
+	return nil, errors.New("the module did not answer")
+}
+
+// TestListLeftoversReportsAnUnplacedDumpRowAsUnknown proves a journal instance the serve's dump holds without a slot
+// (an unconfirmed own move) is never reported live=bag: whether it is worn or in a bag is not known.
+func TestListLeftoversReportsAnUnplacedDumpRowAsUnknown(t *testing.T) {
+	dir := t.TempDir()
+	writeLeftoverRecords(t, dir, "srv", "agentone")
+	rpc := leftoverRPC{answers: map[string]any{
+		"inv": map[string]any{"known": true, "stale": false, "items": []map[string]any{
+			{"guid": "0x00000000000000000000000000003039", "container": 255, "slot": 255, "entry": 7720, "count": 1, "placed": false, "unconfirmed": true},
+		}},
+	}}
+	rows, err := ListLeftovers(context.Background(), "Agentone", LeftoverOptions{Server: "srv", StateDir: dir,
+		Client: NewClient(rpc), TB: tbcmd.NewClient(failingTB{}), Self: "Agentone"})
+	if err != nil {
+		t.Fatalf("ListLeftovers: %v", err)
+	}
+	found := false
+	for _, row := range rows {
+		if row.Source != "journal" || row.Item != 7720 {
+			continue
+		}
+		found = true
+		if row.Live != "unknown" {
+			t.Fatalf("a dump row with no slot is %q, want unknown: %+v", row.Live, row)
+		}
+	}
+	if !found {
+		t.Fatalf("rows %+v, want the journal row of item 7720", rows)
 	}
 }
 

@@ -153,6 +153,11 @@ type Tracker struct {
 	// such a request touched, so a reader that must not trust a pending slot keeps refusing it for the session.
 	unknown      map[wire.GUID]bool
 	pendingEquip map[int]bool
+	// dropped holds the sequences of the retired equipment requests the move list no longer holds (prune after
+	// moveKeep, or Begin making room): their items are still unknown for the session, so State must keep reporting
+	// them unconfirmed instead of "confirmed long ago". It keeps the most recent maxMoves, the most a reader can
+	// still be waiting on.
+	dropped []uint64
 	// expects holds the times of server-side item commands this client announced (ExpectOwnItemMove): the
 	// ActivePlayerData update one produces is that command's own and must not mark the inventory stale.
 	expects []time.Time
@@ -177,6 +182,7 @@ func (t *Tracker) Reset() {
 	t.bagEvents = nil
 	t.failure = nil
 	t.stale = ""
+	t.dropped = nil
 	t.expects = nil
 }
 
@@ -285,6 +291,9 @@ func (t *Tracker) prune(now time.Time) {
 	kept := t.moves[:0]
 	for _, m := range t.moves {
 		if !m.live() && now.Sub(m.at) >= moveKeep {
+			if m.retired {
+				t.rememberDropped(m.seq)
+			}
 			continue
 		}
 		kept = append(kept, m)
@@ -299,7 +308,21 @@ func (t *Tracker) prune(now time.Time) {
 // touched is unknown, because the block that would name its slots is one this client does not decode, and every
 // equipment slot it named stays pending for the session. The move stops being live, so prune drops it moveKeep
 // later and a session of equips never fills the move list.
+//
+// The overlay is bounded, and it is the only thing that keeps a retired item from looking placed and confirmed
+// again: a request that does not fit is therefore not retired at all. It stays live, its own verdicts keep its items
+// unknown, and the inventory is marked stale, which refuses every by-slot step.
 func (t *Tracker) retire(m *move) {
+	missing := 0
+	for g := range m.guids {
+		if !t.unknown[g] {
+			missing++
+		}
+	}
+	if len(t.unknown)+missing > maxPlacements {
+		t.markStale("too many equipment moves left items unknown")
+		return
+	}
 	m.retired = true
 	if t.unknown == nil {
 		t.unknown = map[wire.GUID]bool{}
@@ -318,10 +341,6 @@ func (t *Tracker) retire(m *move) {
 		t.pendingEquip[slot] = true
 	}
 	for g := range m.guids {
-		if len(t.unknown) >= maxPlacements {
-			t.markStale("too many equipment moves left items unknown")
-			return
-		}
 		t.unknown[g] = true
 	}
 }
@@ -473,6 +492,9 @@ func (t *Tracker) Begin(at time.Time, r Req) (uint64, error) {
 		dropped := false
 		for n, m := range t.moves {
 			if !m.live() {
+				if m.retired {
+					t.rememberDropped(m.seq)
+				}
 				t.moves = append(t.moves[:n], t.moves[n+1:]...)
 				dropped = true
 				break
@@ -770,6 +792,15 @@ func addEquipSlot(seen map[int]bool, pos Pos) {
 	}
 }
 
+// rememberDropped records one retired equipment request the move list no longer holds, keeping the most recent
+// maxMoves.
+func (t *Tracker) rememberDropped(seq uint64) {
+	if len(t.dropped) >= maxMoves {
+		t.dropped = t.dropped[1:]
+	}
+	t.dropped = append(t.dropped, seq)
+}
+
 // State reports where one request stands, and the refusal when it was refused.
 func (t *Tracker) State(seq uint64, now time.Time) (MoveState, *ChangeFailure) {
 	t.mu.Lock()
@@ -791,6 +822,11 @@ func (t *Tracker) State(seq uint64, now time.Time) (MoveState, *ChangeFailure) {
 			return MoveConfirmed, nil
 		}
 		return MoveUnconfirmed, nil
+	}
+	for _, s := range t.dropped {
+		if s == seq {
+			return MoveUnconfirmed, nil // dropped after retirement: its items are still unknown
+		}
 	}
 	return MoveConfirmed, nil // pruned: it finished long ago
 }

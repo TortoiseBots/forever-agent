@@ -444,7 +444,11 @@ func (s *session) actStore(ctx context.Context, a *actState, step ActStep) error
 	}
 	src := items.Pos{Container: it.Container, Slot: it.Slot}
 	payload := items.BuildAutoStoreBagItem(src, bag)
-	req := items.Req{Asked: []wire.GUID{it.GUID}, Touch: []wire.GUID{it.GUID}, Slots: []items.Pos{src}}
+	// A store of a worn item unequips it: the core answers that like any other equipment change (a block this client
+	// does not decode), so the request is an equipment one and is retired after its window instead of filling the
+	// move bound for the session.
+	req := items.Req{Asked: []wire.GUID{it.GUID}, Touch: []wire.GUID{it.GUID}, Slots: []items.Pos{src},
+		Equip: equipPos(src)}
 	seq, err := s.actSendItem(wire.CMSGAutoStoreBagItem, payload, req)
 	if err != nil {
 		return err
@@ -647,8 +651,12 @@ func (s *session) actDestroy(ctx context.Context, a *actState, step ActStep) err
 	if count != 0 && count < it.Count {
 		want = it.Count - count
 	}
-	payload := items.BuildDestroyItem(items.Pos{Container: it.Container, Slot: it.Slot}, count)
-	seq, err := s.actSendItem(wire.CMSGDestroyItem, payload, items.Req{Asked: []wire.GUID{it.GUID}})
+	src := items.Pos{Container: it.Container, Slot: it.Slot}
+	payload := items.BuildDestroyItem(src, count)
+	// Destroying a worn item clears its equipment slot, and the core answers that change with the same block this
+	// client does not decode: such a request is an equipment one and is retired after its window.
+	seq, err := s.actSendItem(wire.CMSGDestroyItem, payload, items.Req{Asked: []wire.GUID{it.GUID},
+		Equip: equipPos(src)})
 	if err != nil {
 		return err
 	}
