@@ -126,37 +126,60 @@ func ListLeftovers(ctx context.Context, character string, o LeftoverOptions) ([]
 		return nil, fmt.Errorf("leftovers: an empty character name")
 	}
 	rows := []LeftoverRow{}
-	journals := []*grantFile{{path: leftoverGrantPath(o, name)}}
+	target := &grantFile{path: leftoverGrantPath(o, name)}
+	read := func(g *grantFile) ([]ItemGrant, []ItemGrant, error) {
+		got, err := g.forCharacter(o.Server, name)
+		if err != nil {
+			return nil, nil, err
+		}
+		wait, err := g.pendingFor(o.Server, name)
+		if err != nil {
+			return nil, nil, err
+		}
+		return got, wait, nil
+	}
+	grants, pending, err := read(target)
+	if err != nil {
+		return rows, fmt.Errorf("%s: item grants unreadable: %w", name, err)
+	}
 	// The character's own journal is written by the first run since the journal key became the character. Until
 	// then the older release's slot-keyed journal still holds this character's records, and a listing that reads
-	// only the missing file would call the character clean while its items are unrecorded. The run start moves
-	// those records (adoptLegacyJournal); this listing reads them where they are and names the file.
-	if _, serr := os.Stat(journals[0].path); os.IsNotExist(serr) {
-		legacy, lerr := legacyLeftoverJournals(leftoverStateDir(o), o.Server, name)
-		if lerr != nil {
-			return rows, fmt.Errorf("%s: item grants unreadable: %w", name, lerr)
-		}
-		if len(legacy) > 0 {
-			rows = append(rows, LeftoverRow{Character: name, Source: "note",
-				Text: "the bench records of this character are still in an older item grant journal the next run start moves: " +
-					strings.Join(legacy, ", ")})
-			for _, path := range legacy {
-				journals = append(journals, &grantFile{path: path})
+	// only the missing file would call the character clean while its items are unrecorded.
+	//
+	// A run start's adoption writes the character's journal BEFORE it removes the records from the older file.
+	// The older files are therefore read first and the character's journal is read again after them: whichever
+	// side of the move the two reads fall on, every record is in one of them. When the re-read finds records, the
+	// adoption has run and they are that same set, so only the re-read is listed (a record is never listed twice).
+	if len(grants)+len(pending) == 0 {
+		if _, serr := os.Stat(target.path); os.IsNotExist(serr) {
+			legacy, lerr := legacyLeftoverJournals(leftoverStateDir(o), o.Server, name)
+			if lerr != nil {
+				return rows, fmt.Errorf("%s: item grants unreadable: %w", name, lerr)
+			}
+			if len(legacy) > 0 {
+				var oldGrants, oldPending []ItemGrant
+				for _, path := range legacy {
+					got, wait, rerr := read(&grantFile{path: path})
+					if rerr != nil {
+						return rows, fmt.Errorf("%s: item grants unreadable: %w", name, rerr)
+					}
+					oldGrants = append(oldGrants, got...)
+					oldPending = append(oldPending, wait...)
+				}
+				later, laterPending, rerr := read(target)
+				if rerr != nil {
+					return rows, fmt.Errorf("%s: item grants unreadable: %w", name, rerr)
+				}
+				if len(later)+len(laterPending) > 0 {
+					grants, pending = later, laterPending
+				} else {
+					grants, pending = oldGrants, oldPending
+					rows = append(rows, LeftoverRow{Character: name, Source: "note",
+						Text: "the bench records of this character are still in an older item grant journal the next run start moves: " +
+							strings.Join(legacy, ", ")})
+				}
 			}
 		}
-	}
-	var grants, pending []ItemGrant
-	for _, journal := range journals {
-		got, err := journal.forCharacter(o.Server, name)
-		if err != nil {
-			return rows, fmt.Errorf("%s: item grants unreadable: %w", name, err)
-		}
-		grants = append(grants, got...)
-		wait, err := journal.pendingFor(o.Server, name)
-		if err != nil {
-			return rows, fmt.Errorf("%s: item grants unreadable: %w", name, err)
-		}
-		pending = append(pending, wait...)
 	}
 	for _, g := range grants {
 		rows = append(rows, LeftoverRow{Character: name, Source: "journal", Item: g.Item, GUID: g.GUID,
@@ -191,10 +214,17 @@ func ListLeftovers(ctx context.Context, character string, o LeftoverOptions) ([]
 			rows = append(rows, LeftoverRow{Character: name, Source: "note",
 				Text: "the module's gear read failed: " + trimReason(gerr.Error())})
 		} else {
+			// An older module answers each worn slot without the instance GUID. That reply still names the item in
+			// the slot, but it cannot prove that a grant's own instance is not the worn one: only a reply that names
+			// every worn instance makes an instance's absence a fact.
 			gearRead = true
+			unproved := 0
 			for _, slot := range rep.Slots {
 				if key, ok := instanceCounter(slot.GUID); ok {
 					worn[key] = slot.Slot
+				} else {
+					gearRead = false
+					unproved++
 				}
 				rows = append(rows, LeftoverRow{Character: name, Source: "worn", Item: slot.Item,
 					GUID: slot.GUID, Slot: new(slot.Slot)})
@@ -202,6 +232,11 @@ func ListLeftovers(ctx context.Context, character string, o LeftoverOptions) ([]
 			if len(rep.Slots) == 0 {
 				rows = append(rows, LeftoverRow{Character: name, Source: "note",
 					Text: "the module's gear read reports no worn item"})
+			}
+			if unproved > 0 {
+				rows = append(rows, LeftoverRow{Character: name, Source: "note",
+					Text: fmt.Sprintf("the module's gear read names no instance GUID for %d worn slot(s), "+
+						"so an instance it does not name is not reported absent", unproved)})
 			}
 		}
 	}

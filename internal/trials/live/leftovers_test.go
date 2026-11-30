@@ -302,6 +302,60 @@ func TestListLeftoversReportsAnUnplacedDumpRowAsUnknown(t *testing.T) {
 	}
 }
 
+// gearRunner answers the module's `.tb gear show` with the given wire lines, filling in the run's token.
+type gearRunner struct{ lines []string }
+
+func (g gearRunner) Run(_ context.Context, _ string, o command.Options) (*command.Reply, error) {
+	rep := &command.Reply{Token: o.Token, Complete: true}
+	for _, raw := range g.lines {
+		raw = strings.ReplaceAll(raw, "#T", "#"+o.Token)
+		ln := command.ParseReplyLine(raw)
+		rep.Raw = append(rep.Raw, raw)
+		rep.Lines = append(rep.Lines, ln)
+		if command.IsEndKind(ln.Kind) {
+			rep.End = ln.Kind
+			rep.RawEnd = raw
+		}
+	}
+	return rep, nil
+}
+
+// TestListLeftoversDoesNotProveAbsenceFromAGuidlessGearRead proves a worn-slot read that names no instance GUID (an
+// older module's answer) never turns a grant's instance into live=absent: it could be the worn one, so the row
+// stays unmarked and a note names the limitation.
+func TestListLeftoversDoesNotProveAbsenceFromAGuidlessGearRead(t *testing.T) {
+	dir := t.TempDir()
+	writeLeftoverRecords(t, dir, "srv", "Agentone")
+	rpc := leftoverRPC{answers: map[string]any{
+		"inv": map[string]any{"known": true, "stale": false, "items": []map[string]any{}},
+	}}
+	tb := tbcmd.NewClient(gearRunner{lines: []string{
+		"gear-begin #T",
+		"gear bot=Agentone slot=4 item=7720 ilvl=40 score=0 res=0,0,0,0,0,0 #T",
+		"gear-end count=1 records=1 target=Agentone bots=1 #T",
+	}})
+	rows, err := ListLeftovers(context.Background(), "Agentone", LeftoverOptions{Server: "srv", StateDir: dir,
+		Client: NewClient(rpc), TB: tb, Self: "Agentone"})
+	if err != nil {
+		t.Fatalf("ListLeftovers: %v", err)
+	}
+	journal, notes := 0, 0
+	for _, row := range rows {
+		if row.Source == "journal" {
+			journal++
+			if row.Live != "" {
+				t.Fatalf("a gear read without instance GUIDs claims %q for %+v", row.Live, row)
+			}
+		}
+		if row.Source == "note" && strings.Contains(row.Text, "instance GUID") {
+			notes++
+		}
+	}
+	if journal != 2 || notes != 1 {
+		t.Fatalf("journal rows %d, notes %d; rows %+v", journal, notes, rows)
+	}
+}
+
 // writeFileTest writes a test file.
 func writeFileTest(path, content string) error {
 	return os.WriteFile(path, []byte(content), 0o644)
