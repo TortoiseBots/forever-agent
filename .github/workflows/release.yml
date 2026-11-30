@@ -1,145 +1,30 @@
 name: Release
 
-# Manual release: tags the current main, publishes a GitHub release and posts
-# it to the project's Discord channel.
+# Manual release; the steps live in TortoiseBots/gh-workflows.
 on:
   workflow_dispatch:
     inputs:
       bump:
         type: choice
-        description: 'Release increment type'
-        options:
-          - 'patch (bug fixes, small tweaks: 0.0.X)'
-          - 'minor (new features: 0.X.0)'
-          - 'major (breaking changes: X.0.0)'
-          - 'custom (specify custom version below)'
-        default: 'patch (bug fixes, small tweaks: 0.0.X)'
+        description: Release increment
+        options: [patch, minor, major, custom]
+        default: patch
       custom_version:
-        description: 'Custom version, used instead of the bump when filled in (e.g. 1.2.0 or 0.3.0-beta)'
+        description: Custom version (X.Y.Z or X.Y.Z-beta), used instead of the bump when filled in
         required: false
-        default: ''
-
-permissions:
-  contents: write
+        default: ""
 
 concurrency:
   group: release
-  cancel-in-progress: false
 
 jobs:
   release:
-    runs-on: ubuntu-latest
     if: github.actor == 'Sagiroth'
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          fetch-depth: 0
-
-      - name: Compute version
-        id: version
-        env:
-          BUMP: ${{ inputs.bump }}
-          CUSTOM_VER: ${{ inputs.custom_version }}
-        run: |
-          python3 - << 'EOF'
-          import os, re, subprocess
-
-          tags = subprocess.run(["git", "tag", "--list", "v*", "--sort=-v:refname"],
-                                capture_output=True, text=True, check=True).stdout.split()
-          last = next((t for t in tags if re.fullmatch(r"v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?", t)), "v0.0.0")
-          maj, min_, pat = map(int, re.match(r"v(\d+)\.(\d+)\.(\d+)", last).groups())
-
-          bump = os.environ["BUMP"]
-          custom = os.environ.get("CUSTOM_VER", "").strip().lstrip("v")
-          if custom or bump.startswith("custom"):
-              if not re.fullmatch(r"\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?", custom):
-                  raise SystemExit(f"custom version must be X.Y.Z or X.Y.Z-suffix, got '{custom}'")
-              target = custom
-          elif bump.startswith("major"):
-              target = f"{maj + 1}.0.0"
-          elif bump.startswith("minor"):
-              target = f"{maj}.{min_ + 1}.0"
-          else:
-              target = f"{maj}.{min_}.{pat + 1}"
-
-          if f"v{target}" in tags:
-              raise SystemExit(f"tag v{target} already exists")
-          print(f"Release version: {target} (last tag {last})")
-          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-              f.write(f"version={target}\ntag=v{target}\n")
-              f.write(f"prerelease={'true' if '-' in target else 'false'}\n")
-          EOF
-
-      # Notes come from the CHANGELOG.md section for this version when there is
-      # one, otherwise from GitHub's list of merged pull requests.
-      - name: Create GitHub release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ steps.version.outputs.version }}
-          TAG: ${{ steps.version.outputs.tag }}
-          PRERELEASE: ${{ steps.version.outputs.prerelease }}
-        run: |
-          python3 - << 'EOF'
-          import os, pathlib
-          version = os.environ["VERSION"]
-          path = pathlib.Path("CHANGELOG.md")
-          out, inside = [], False
-          if path.exists():
-              for line in path.read_text(encoding="utf-8").splitlines():
-                  if line.startswith("## "):
-                      if inside:
-                          break
-                      inside = line[3:].strip().lstrip("v").split(" ")[0] == version
-                      continue
-                  if inside:
-                      out.append(line)
-          text = "\n".join(out).strip()
-          if text:
-              pathlib.Path("/tmp/release_notes.md").write_text(text + "\n", encoding="utf-8")
-          EOF
-          NOTES=(--generate-notes)
-          [ -f /tmp/release_notes.md ] && NOTES=(--notes-file /tmp/release_notes.md)
-          FLAGS=(--latest)
-          [ "$PRERELEASE" = "true" ] && FLAGS=(--prerelease)
-          gh release create "$TAG" \
-            --repo "${{ github.repository }}" \
-            --target "$(git rev-parse HEAD)" \
-            --title "forever-agent $VERSION" \
-            "${NOTES[@]}" "${FLAGS[@]}"
-
-      - name: Post the release to Discord
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          VERSION: ${{ steps.version.outputs.version }}
-          TAG: ${{ steps.version.outputs.tag }}
-          REPO: ${{ github.repository }}
-        run: |
-          if [ -z "$DISCORD_WEBHOOK_URL" ]; then
-            echo "No DISCORD_WEBHOOK_URL secret, skipping the Discord post"; exit 0
-          fi
-          gh release view "$TAG" --repo "$REPO" --json body --jq .body > /tmp/discord_notes.md
-          python3 - << 'EOF'
-          import json, os, urllib.request
-          version, tag, repo = os.environ["VERSION"], os.environ["TAG"], os.environ["REPO"]
-          notes = open("/tmp/discord_notes.md", encoding="utf-8").read().strip()
-          release_url = f"https://github.com/{repo}/releases/tag/{tag}"
-          if len(notes) > 3900:
-              notes = notes[:3900].rsplit("\n", 1)[0] + f"\n\n[Full list on GitHub]({release_url})"
-          embed = {
-              "title": f"forever-agent {version}",
-              "url": release_url,
-              "description": notes,
-              "color": 0x2ECC71,
-              "footer": {"text": repo},
-          }
-          req = urllib.request.Request(
-              os.environ["DISCORD_WEBHOOK_URL"].split("?")[0],
-              data=json.dumps({"username": "forever-agent Releases", "embeds": [embed]}).encode(),
-              headers={"Content-Type": "application/json", "User-Agent": "forever-agent-Release-Notifier/1.0"},
-          )
-          urllib.request.urlopen(req, timeout=15)
-          print(f"Posted {tag} to Discord")
-          EOF
+    permissions:
+      contents: write
+    uses: TortoiseBots/gh-workflows/.github/workflows/release.yml@main
+    with:
+      name: forever-agent
+      bump: ${{ inputs.bump }}
+      custom_version: ${{ inputs.custom_version }}
+    secrets: inherit
