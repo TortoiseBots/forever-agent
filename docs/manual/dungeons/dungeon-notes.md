@@ -4,7 +4,7 @@ title: Dungeon notes
 description: What the five oldest hand-written plans contain, how far each has been checked, and the facts a first run should know.
 tags: [dungeons, plans, notes]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-24T21:50:00Z }
+generated: { by: forever-agent docs, at: 2026-11-30T12:20:00Z }
 sources:
   - id: plans-md
     resource: docs/PLANS.md
@@ -34,7 +34,7 @@ how far it has been checked, so a first run knows what to expect. The generated 
 | Ragefire Chasm | 389 | mapped, not live-checked | exported | 13-18 | 9 | 50 | 4 | 6 | 800 |
 | Zul'Farrak | 209 | live-checked | todo | 44-48 | 20 | 67 | 11 | 2 | 2700 |
 | Uldaman | 70 | live-checked | todo | 41-45 | 14 | 65 | 8 | 0 | 2850 |
-| Wailing Caverns | 43 | mapped, not live-checked | todo | 18-23 | 13 | 87 | 6 | 8 | 850 |
+| Wailing Caverns | 43 | mapped, not live-checked | exported | 18-23 | 13 | 89 | 6 | 8 | 850 |
 | The Deadmines | 36 | draft, not mapped | todo | 18-22 | 15 | 126 | 6 | 40 | 1200 |
 
 `status` is the route's own check; `forever_status` says whether the plan has been exported for a ForeverCore server.
@@ -67,11 +67,15 @@ west-to-east hole crossing has no link in the mesh.
 
 # Wailing Caverns
 
-Map 43, entrance trigger 228, thirteen legs, six bosses, 87 pull groups and eight measured patrol loops.
-`tank_min_hp` 850. The route was walked GM-invisibly (401 walk calls, nothing attacked), so it is `mapped`, not
-`live-checked`. The Serpentis ramp is a direct step with `check_skip`; Kresh is one neutral-river group; critters and
-rares are skipped. The return after Naralex is the least proven part: the plan's notes call it a draft and it cuts at
-the return gossip.
+Map 43, entrance trigger 228, thirteen legs, six bosses, 89 pull groups and eight measured patrol loops.
+`tank_min_hp` 850. The route was walked GM-invisibly (401 walk calls, nothing attacked), and the one full bot-led run
+needed the hop's recovery, so the plan stays `mapped`. That run (2026-11-30) killed all six bosses with 0 deaths and
+one restart: the Serpentis ramp is a direct step with `check_skip` (the run's pause names it `kind=move_direct`; the
+plan's exported row is `move_hop_exact`), and the run leader refused it because the module does not yet walk a direct
+step's followers along the lead bot's line. Until it does, a run from the lower cave stops here: place the party on the
+ramp side, note the server step number in the refusal, and restart at the next server step (the first step after the
+exported `move_hop_exact` row). Kresh is one neutral-river group; critters and rares are skipped. The return after
+Naralex is the least proven part: the plan's notes call it a draft and it cuts at the return gossip.
 
 # The Deadmines
 
