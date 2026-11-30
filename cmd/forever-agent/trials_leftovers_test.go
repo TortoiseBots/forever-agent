@@ -42,3 +42,36 @@ func TestTrialsLeftoversCommandNeedsAServer(t *testing.T) {
 		t.Fatalf("stderr %q", errb.String())
 	}
 }
+
+// TestTrialsLeftoversCommandReportsAnIncompleteListing proves a character whose journals cannot be listed is
+// reported as INCOMPLETE and the command exits non-zero, so no one cleans from a partial listing.
+func TestTrialsLeftoversCommandReportsAnIncompleteListing(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "character-grants-srv-Bnpri.json"), []byte("not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	code := trialsCmd(context.Background(), []string{"leftovers", "--server", "srv", "--state-dir", dir, "bnpri"}, &out, &errb)
+	if code == exitOK {
+		t.Fatalf("exit %d, want non-zero", code)
+	}
+	if !strings.Contains(errb.String(), "INCOMPLETE") {
+		t.Fatalf("stderr %q, want the INCOMPLETE marker", errb.String())
+	}
+}
+
+// TestTrialsLeftoversCommandRefusesAServeOfAnotherServer proves the live reads are never attached to a serve whose
+// slot.json names another server than the records' --server: a same-name character on another realm would mark
+// this realm's instances from the wrong world.
+func TestTrialsLeftoversCommandRefusesAServeOfAnotherServer(t *testing.T) {
+	dir := rpcCLITestDir(t, 45678, rpcCLITestToken(t))
+	var out, errb bytes.Buffer
+	code := trialsCmd(context.Background(), []string{"leftovers", "--server", "other", "--state-dir", t.TempDir(),
+		"--dir", dir, "Gbmage"}, &out, &errb)
+	if code != exitUsage {
+		t.Fatalf("exit %d, want %d (stderr %q)", code, exitUsage, errb.String())
+	}
+	if !strings.Contains(errb.String(), `serves server "test1"`) {
+		t.Fatalf("stderr %q, want the daemon's server named", errb.String())
+	}
+}

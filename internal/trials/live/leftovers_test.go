@@ -11,6 +11,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -178,6 +179,143 @@ func TestListLeftoversFailsOnUnreadableOlderJournal(t *testing.T) {
 	}
 }
 
+// adoptionBetweenReads writes one record into target after the listing's first pass and removes it from the older
+// journal then, the way a run start's adoption does (the new journal is written first, the old record removed
+// last). The record is the same in both files.
+func adoptionBetweenReads(t *testing.T, dir, target string) {
+	t.Helper()
+	legacy := &grantFile{path: filepath.Join(dir, "items-grants-srv-Aplayer.json")}
+	rec := ItemGrant{Server: "srv", Character: "Bnpri", Item: 7720, GUID: "12345", Units: 1, Baseline: 0}
+	if err := legacy.add([]ItemGrant{rec}); err != nil {
+		t.Fatalf("write the older journal: %v", err)
+	}
+	leftoverBetweenPasses = func(pass int) {
+		if pass != 1 {
+			return
+		}
+		if err := (&grantFile{path: target}).add([]ItemGrant{rec}); err != nil {
+			t.Fatalf("the adoption's write: %v", err)
+		}
+		if err := legacy.store(nil); err != nil {
+			t.Fatalf("the adoption's cleanup: %v", err)
+		}
+	}
+	t.Cleanup(func() { leftoverBetweenPasses = nil })
+}
+
+// assertOneJournalRow lists the character and fails unless the older journal's record is listed exactly once.
+func assertOneJournalRow(t *testing.T, dir string) {
+	t.Helper()
+	rows, err := ListLeftovers(context.Background(), "bnpri", LeftoverOptions{Server: "srv", StateDir: dir})
+	if err != nil {
+		t.Fatalf("ListLeftovers: %v", err)
+	}
+	journal := 0
+	for _, row := range rows {
+		if row.Source == "journal" && row.Item == 7720 {
+			journal++
+		}
+	}
+	if journal != 1 {
+		t.Fatalf("journal rows %d, want 1; rows %+v", journal, rows)
+	}
+}
+
+// TestListLeftoversFollowsAnAdoptionBetweenItsReads proves a record an adoption moves between the listing's reads
+// is still listed: the older file is emptied while the character's journal is written.
+func TestListLeftoversFollowsAnAdoptionBetweenItsReads(t *testing.T) {
+	dir := t.TempDir()
+	adoptionBetweenReads(t, dir, filepath.Join(dir, "character-grants-srv-bnpri.json"))
+	assertOneJournalRow(t, dir)
+}
+
+// TestListLeftoversFollowsAnAdoptionUnderAnotherSpelling proves the listing resolves the character's journal again
+// each pass: the adoption writes it under the slots file's spelling while the caller spelled the name in another
+// case, and the record is still listed once.
+func TestListLeftoversFollowsAnAdoptionUnderAnotherSpelling(t *testing.T) {
+	dir := t.TempDir()
+	adoptionBetweenReads(t, dir, filepath.Join(dir, "character-grants-srv-Bnpri.json"))
+	assertOneJournalRow(t, dir)
+}
+
+// TestListLeftoversReadsAnEmptiedJournalBesideAPopulatedSpelling proves an emptied journal under the caller's
+// spelling does not shadow a populated copy under another spelling: every copy is read and the populated one's
+// record is listed, with a note naming them.
+func TestListLeftoversReadsAnEmptiedJournalBesideAPopulatedSpelling(t *testing.T) {
+	dir := t.TempDir()
+	if err := (&grantFile{path: filepath.Join(dir, "character-grants-srv-bnpri.json")}).store(nil); err != nil {
+		t.Fatalf("write the emptied journal: %v", err)
+	}
+	rec := ItemGrant{Server: "srv", Character: "Bnpri", Item: 7720, GUID: "12345", Units: 1, Baseline: 0}
+	if err := (&grantFile{path: filepath.Join(dir, "character-grants-srv-Bnpri.json")}).add([]ItemGrant{rec}); err != nil {
+		t.Fatalf("write the populated journal: %v", err)
+	}
+	rows, err := ListLeftovers(context.Background(), "bnpri", LeftoverOptions{Server: "srv", StateDir: dir})
+	if err != nil {
+		t.Fatalf("ListLeftovers: %v", err)
+	}
+	journal, noted := 0, false
+	for _, row := range rows {
+		if row.Source == "journal" && row.Item == 7720 {
+			journal++
+		}
+		if row.Source == "note" && strings.Contains(row.Text, "more than one spelling") {
+			noted = true
+		}
+	}
+	if journal != 1 || !noted {
+		t.Fatalf("journal rows %d, note %v; rows %+v", journal, noted, rows)
+	}
+}
+
+// TestListLeftoversListsARecordInBothJournalsOnce proves an interrupted adoption that left a record in both
+// journals is one row, not two.
+func TestListLeftoversListsARecordInBothJournalsOnce(t *testing.T) {
+	dir := t.TempDir()
+	rec := ItemGrant{Server: "srv", Character: "Bnpri", Item: 7720, GUID: "12345", Units: 1, Baseline: 0}
+	if err := (&grantFile{path: filepath.Join(dir, "character-grants-srv-Bnpri.json")}).add([]ItemGrant{rec}); err != nil {
+		t.Fatalf("write the character's journal: %v", err)
+	}
+	if err := (&grantFile{path: filepath.Join(dir, "items-grants-srv-Aplayer.json")}).add([]ItemGrant{rec}); err != nil {
+		t.Fatalf("write the older journal: %v", err)
+	}
+	rows, err := ListLeftovers(context.Background(), "Bnpri", LeftoverOptions{Server: "srv", StateDir: dir})
+	if err != nil {
+		t.Fatalf("ListLeftovers: %v", err)
+	}
+	journal := 0
+	for _, row := range rows {
+		if row.Source == "journal" && row.Item == 7720 {
+			journal++
+		}
+	}
+	if journal != 1 {
+		t.Fatalf("journal rows %d, want 1; rows %+v", journal, rows)
+	}
+}
+
+// TestListLeftoversRefusesJournalsThatKeepChanging proves a listing whose journals change on every read is refused
+// with ErrListingIncomplete instead of presenting a moving state as the leftovers.
+func TestListLeftoversRefusesJournalsThatKeepChanging(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "character-grants-srv-Bnpri.json")
+	leftoverBetweenPasses = func(pass int) {
+		rec := ItemGrant{Server: "srv", Character: "Bnpri", Item: uint32(8000 + pass),
+			GUID: strconv.Itoa(50000 + pass), Units: 1, Baseline: 0}
+		if err := (&grantFile{path: target}).add([]ItemGrant{rec}); err != nil {
+			t.Fatalf("a write between the reads: %v", err)
+		}
+	}
+	t.Cleanup(func() { leftoverBetweenPasses = nil })
+	rows, err := ListLeftovers(context.Background(), "Bnpri", LeftoverOptions{Server: "srv", StateDir: dir})
+	if !errors.Is(err, ErrListingIncomplete) {
+		t.Fatalf("err %v, want ErrListingIncomplete", err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("rows %+v, want none from an incomplete listing", rows)
+	}
+}
+
 func TestListLeftoversReadsTheServesOwnDump(t *testing.T) {
 	dir := t.TempDir()
 	writeLeftoverRecords(t, dir, "srv", "agentone")
@@ -295,6 +433,39 @@ func TestListLeftoversReportsAnUnplacedDumpRowAsUnknown(t *testing.T) {
 		found = true
 		if row.Live != "unknown" {
 			t.Fatalf("a dump row with no slot is %q, want unknown: %+v", row.Live, row)
+		}
+	}
+	if !found {
+		t.Fatalf("rows %+v, want the journal row of item 7720", rows)
+	}
+}
+
+// TestListLeftoversTreatsAnUnconfirmedDumpRowAsUnknown proves the tracker's predicted destination (placed and still
+// awaiting the server's confirmation) is never reported as worn or in a bag: the server has not applied the move.
+func TestListLeftoversTreatsAnUnconfirmedDumpRowAsUnknown(t *testing.T) {
+	dir := t.TempDir()
+	writeLeftoverRecords(t, dir, "srv", "agentone")
+	rpc := leftoverRPC{answers: map[string]any{
+		"inv": map[string]any{"known": true, "stale": false, "items": []map[string]any{
+			{"guid": "0x00000000000000000000000000003039", "container": 255, "slot": 15, "entry": 7720, "count": 1, "placed": true, "unconfirmed": true},
+		}},
+	}}
+	rows, err := ListLeftovers(context.Background(), "Agentone", LeftoverOptions{Server: "srv", StateDir: dir,
+		Client: NewClient(rpc), TB: tbcmd.NewClient(failingTB{}), Self: "Agentone"})
+	if err != nil {
+		t.Fatalf("ListLeftovers: %v", err)
+	}
+	found := false
+	for _, row := range rows {
+		if row.Source != "journal" || row.Item != 7720 {
+			continue
+		}
+		found = true
+		if row.Live != "unknown" {
+			t.Fatalf("a dump row awaiting confirmation is %q, want unknown: %+v", row.Live, row)
+		}
+		if row.Slot != nil {
+			t.Fatalf("a dump row awaiting confirmation carries slot %d, want none: %+v", *row.Slot, row)
 		}
 	}
 	if !found {

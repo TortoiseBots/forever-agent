@@ -26,6 +26,7 @@ package live
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -82,11 +83,31 @@ func leftoverStateDir(o LeftoverOptions) string {
 	return ArenaStateDir()
 }
 
-// leftoverGrantPath is GrantPathFor with the options' state dir, resolved to
-// the spelling the file really has (the records are named after the character
-// as the slots file spells it, and a caller may name it in any case).
-func leftoverGrantPath(o LeftoverOptions, character string) string {
-	return leftoverRecordPath(leftoverStateDir(o), "character-grants-", o.Server, character)
+// leftoverGrantPaths is every grant journal of the character in the state dir, whatever its spelling. The journal
+// is named after the character as its writer spelled it, and an emptied journal stays on disk as the adoption's
+// marker, so an exact-name file with no records must not shadow a populated copy written under another spelling:
+// every case-insensitive match is read (merged by record identity), and more than one is reported.
+func leftoverGrantPaths(o LeftoverOptions, character string) ([]string, error) {
+	dir := leftoverStateDir(o)
+	want := "character-grants-" + safeName(o.Server) + "-" + safeName(character) + ".json"
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return []string{filepath.Join(dir, want)}, nil
+		}
+		return nil, fmt.Errorf("the state dir cannot be listed, so the character's grant journal cannot be resolved: %w", err)
+	}
+	var out []string
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.EqualFold(entry.Name(), want) {
+			out = append(out, filepath.Join(dir, entry.Name()))
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, filepath.Join(dir, want))
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 // leftoverGearPath is playerGearPath with the options' state dir, resolved the
@@ -126,60 +147,29 @@ func ListLeftovers(ctx context.Context, character string, o LeftoverOptions) ([]
 		return nil, fmt.Errorf("leftovers: an empty character name")
 	}
 	rows := []LeftoverRow{}
-	target := &grantFile{path: leftoverGrantPath(o, name)}
-	read := func(g *grantFile) ([]ItemGrant, []ItemGrant, error) {
-		got, err := g.forCharacter(o.Server, name)
-		if err != nil {
-			return nil, nil, err
-		}
-		wait, err := g.pendingFor(o.Server, name)
-		if err != nil {
-			return nil, nil, err
-		}
-		return got, wait, nil
-	}
-	grants, pending, err := read(target)
+	// A run start's adoption of an older journal moves records from the older file into the character's own
+	// journal (written first, removed from the older file last), and each file is named by the spelling its writer
+	// used. One read can therefore see neither copy (the move between its two reads) and can miss a file the
+	// adoption wrote under another spelling. Every pass resolves the character's journal again and reads both
+	// namespaces; only two consecutive passes with the same records are listed, and a state that keeps changing is
+	// refused instead of guessed.
+	pass, err := readStableLeftovers(o, name)
 	if err != nil {
+		if errors.Is(err, ErrListingIncomplete) {
+			return rows, fmt.Errorf("%s: %w", name, err)
+		}
 		return rows, fmt.Errorf("%s: item grants unreadable: %w", name, err)
 	}
-	// The character's own journal is written by the first run since the journal key became the character. Until
-	// then the older release's slot-keyed journal still holds this character's records, and a listing that reads
-	// only the missing file would call the character clean while its items are unrecorded.
-	//
-	// A run start's adoption writes the character's journal BEFORE it removes the records from the older file.
-	// The older files are therefore read first and the character's journal is read again after them: whichever
-	// side of the move the two reads fall on, every record is in one of them. When the re-read finds records, the
-	// adoption has run and they are that same set, so only the re-read is listed (a record is never listed twice).
-	if len(grants)+len(pending) == 0 {
-		if _, serr := os.Stat(target.path); os.IsNotExist(serr) {
-			legacy, lerr := legacyLeftoverJournals(leftoverStateDir(o), o.Server, name)
-			if lerr != nil {
-				return rows, fmt.Errorf("%s: item grants unreadable: %w", name, lerr)
-			}
-			if len(legacy) > 0 {
-				var oldGrants, oldPending []ItemGrant
-				for _, path := range legacy {
-					got, wait, rerr := read(&grantFile{path: path})
-					if rerr != nil {
-						return rows, fmt.Errorf("%s: item grants unreadable: %w", name, rerr)
-					}
-					oldGrants = append(oldGrants, got...)
-					oldPending = append(oldPending, wait...)
-				}
-				later, laterPending, rerr := read(target)
-				if rerr != nil {
-					return rows, fmt.Errorf("%s: item grants unreadable: %w", name, rerr)
-				}
-				if len(later)+len(laterPending) > 0 {
-					grants, pending = later, laterPending
-				} else {
-					grants, pending = oldGrants, oldPending
-					rows = append(rows, LeftoverRow{Character: name, Source: "note",
-						Text: "the bench records of this character are still in an older item grant journal the next run start moves: " +
-							strings.Join(legacy, ", ")})
-				}
-			}
-		}
+	grants, pending := pass.grants, pass.pending
+	if len(pass.grantFiles) > 1 {
+		rows = append(rows, LeftoverRow{Character: name, Source: "note",
+			Text: "the character's grant journal exists under more than one spelling; every copy was read: " +
+				strings.Join(pass.grantFiles, ", ")})
+	}
+	if len(pass.legacy) > 0 {
+		rows = append(rows, LeftoverRow{Character: name, Source: "note",
+			Text: "the bench records of this character are still in an older item grant journal the next run start moves: " +
+				strings.Join(pass.legacy, ", ")})
 	}
 	for _, g := range grants {
 		rows = append(rows, LeftoverRow{Character: name, Source: "journal", Item: g.Item, GUID: g.GUID,
@@ -305,6 +295,12 @@ func ListLeftovers(ctx context.Context, character string, o LeftoverOptions) ([]
 					if k, ok := instanceCounter(it.GUID); !ok || k != key {
 						continue
 					}
+					if it.Unconfirmed {
+						// The tracker's own move is still awaiting the server's confirmation: its slot is the
+						// predicted destination, not a server fact, so neither worn nor bag is proved.
+						unknownAt = true
+						continue
+					}
 					if slot, worn := wornSlot(it); worn {
 						wornAt = slot
 					} else if it.Placed {
@@ -317,18 +313,140 @@ func ListLeftovers(ctx context.Context, character string, o LeftoverOptions) ([]
 				}
 			}
 			switch {
+			case unknownAt:
+				rows[i].Live = "unknown"
 			case wornAt >= 0:
 				rows[i].Live, rows[i].Slot = "worn", new(wornAt)
 			case foundBag:
 				rows[i].Live = "bag"
-			case unknownAt:
-				rows[i].Live = "unknown"
 			case gearRead:
 				rows[i].Live = "absent"
 			}
 		}
 	}
 	return rows, nil
+}
+
+// ErrListingIncomplete reports a listing whose journals kept changing while they were read: the rows it would
+// print are not "what is left", so a caller must not clean from them.
+var ErrListingIncomplete = errors.New("the item grant journals kept changing while they were read")
+
+// leftoverReads bounds one listing: two consecutive passes with the same records prove the journals were quiet
+// long enough to list, and a state still changing on the third read is refused.
+const leftoverReads = 3
+
+// leftoverBetweenPasses is nil outside tests: it runs after a pass that was not yet proved stable, so a test can
+// move a journal between the listing's reads.
+var leftoverBetweenPasses func(pass int)
+
+// leftoverPass is one read of both journal namespaces, merged by record identity.
+type leftoverPass struct {
+	grants  []ItemGrant
+	pending []ItemGrant
+	// legacy names the older release's journals that hold records for the character.
+	legacy []string
+	// grantFiles names every spelling of the character's own journal that was read.
+	grantFiles []string
+}
+
+// readStableLeftovers reads both namespaces until two consecutive passes see the same records, at most
+// leftoverReads times. A pass that cannot be read is an error; journals still changing when the reads run out are
+// ErrListingIncomplete, because a listing must never present a moving state as the leftovers.
+func readStableLeftovers(o LeftoverOptions, name string) (leftoverPass, error) {
+	var last leftoverPass
+	prev := ""
+	for pass := 1; pass <= leftoverReads; pass++ {
+		got, err := readLeftoverPass(o, name)
+		if err != nil {
+			return got, err
+		}
+		key := leftoverStableKey(got)
+		if pass > 1 && key == prev {
+			return got, nil
+		}
+		last, prev = got, key
+		if leftoverBetweenPasses != nil {
+			leftoverBetweenPasses(pass)
+		}
+	}
+	return last, ErrListingIncomplete
+}
+
+// readLeftoverPass resolves the character's journal path afresh (an adoption may have written it under another
+// spelling), reads it together with every older journal that holds records for the character, and merges them: a
+// record an adoption copied into both namespaces is one record (sameGrant), never two rows.
+func readLeftoverPass(o LeftoverOptions, name string) (leftoverPass, error) {
+	var out leftoverPass
+	paths, err := leftoverGrantPaths(o, name)
+	if err != nil {
+		return out, err
+	}
+	out.grantFiles = paths
+	for _, path := range paths {
+		if err := addLeftoverGrants(&out, path, o.Server, name); err != nil {
+			return out, err
+		}
+	}
+	legacy, err := legacyLeftoverJournals(leftoverStateDir(o), o.Server, name)
+	if err != nil {
+		return out, err
+	}
+	out.legacy = legacy
+	for _, path := range legacy {
+		if err := addLeftoverGrants(&out, path, o.Server, name); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}
+
+// addLeftoverGrants reads one journal file's records of the character into the pass, keeping each record once.
+func addLeftoverGrants(out *leftoverPass, path, server, name string) error {
+	file := &grantFile{path: path}
+	got, err := file.forCharacter(server, name)
+	if err != nil {
+		return err
+	}
+	wait, err := file.pendingFor(server, name)
+	if err != nil {
+		return err
+	}
+	out.grants = appendUniqueLeftover(out.grants, got)
+	out.pending = appendUniqueLeftover(out.pending, wait)
+	return nil
+}
+
+// appendUniqueLeftover appends the records the pass does not already hold; sameGrant names a record.
+func appendUniqueLeftover(have, add []ItemGrant) []ItemGrant {
+	for _, rec := range add {
+		known := false
+		for _, old := range have {
+			if sameGrant(old, rec) {
+				known = true
+				break
+			}
+		}
+		if !known {
+			have = append(have, rec)
+		}
+	}
+	return have
+}
+
+// leftoverStableKey is a pass's record set in an order-independent form: equal keys mean the two passes saw the
+// same records, field for field.
+func leftoverStableKey(p leftoverPass) string {
+	keys := make([]string, 0, len(p.grants)+len(p.pending))
+	for _, g := range p.grants {
+		keys = append(keys, "g|"+strconv.FormatUint(uint64(g.Item), 10)+"|"+strings.ToLower(g.GUID)+
+			"|"+strconv.Itoa(g.Units)+"|"+strconv.Itoa(g.Baseline)+"|"+g.Trial+"|"+g.Run)
+	}
+	for _, q := range p.pending {
+		keys = append(keys, "p|"+strconv.FormatUint(q.Grant, 10)+"|"+strconv.FormatUint(uint64(q.Item), 10)+
+			"|"+strconv.Itoa(q.Units)+"|"+strconv.Itoa(q.Baseline)+"|"+q.Trial+"|"+q.Run)
+	}
+	sort.Strings(keys)
+	return strings.Join(keys, "\n")
 }
 
 // legacyLeftoverJournals is the read-only half of the run start's adoption (adoptLegacyJournal): the older

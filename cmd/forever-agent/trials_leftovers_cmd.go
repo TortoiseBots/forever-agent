@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/pjerra/forever-agent/internal/forever/command/tbcmd"
 	"github.com/pjerra/forever-agent/internal/trials/live"
@@ -54,6 +55,14 @@ func trialsLeftoversCmd(ctx context.Context, args []string, stdout, stderr io.Wr
 			fmt.Fprintf(stderr, "trials leftovers: %v\n", err)
 			return 1
 		}
+		// The journals are keyed by --server; the daemon serves the server in its own slot.json. Live reads from
+		// another server would mark this server's journal instances worn, bagged or absent from the wrong realm,
+		// so a mismatch is refused before any read.
+		if !strings.EqualFold(c.manifest.Server, *server) {
+			fmt.Fprintf(stderr, "trials leftovers: the serve dir serves server %q, the records are keyed by %q; pass the same --server\n",
+				c.manifest.Server, *server)
+			return exitUsage
+		}
 		client := live.NewClient(slotRPC{c})
 		if st, serr := client.StatusOf(ctx); serr == nil {
 			opts.Self = st.Character
@@ -65,18 +74,22 @@ func trialsLeftoversCmd(ctx context.Context, args []string, stdout, stderr io.Wr
 		notes = append(notes, "the state directory "+*stateDir+" does not exist")
 	}
 	var rows []live.LeftoverRow
-	unreadable := 0
+	incomplete := 0
 	for _, name := range names {
 		got, err := live.ListLeftovers(ctx, name, opts)
 		if err != nil {
 			fmt.Fprintf(stderr, "trials leftovers: %v\n", err)
-			unreadable++
+			incomplete++
 			continue
 		}
 		rows = append(rows, got...)
 	}
 	if *asJSON {
-		raw, err := json.MarshalIndent(map[string]any{"rows": rows, "notes": notes}, "", "  ")
+		out := map[string]any{"rows": rows, "notes": notes}
+		if incomplete > 0 {
+			out["incomplete"] = true
+		}
+		raw, err := json.MarshalIndent(out, "", "  ")
 		if err != nil {
 			fmt.Fprintf(stderr, "trials leftovers: %v\n", err)
 			return 1
@@ -89,9 +102,11 @@ func trialsLeftoversCmd(ctx context.Context, args []string, stdout, stderr io.Wr
 		for _, row := range rows {
 			fmt.Fprintln(stdout, live.LeftoverLine(row))
 		}
-		fmt.Fprintf(stdout, "leftovers: %d character(s), %d row(s)\n", len(names)-unreadable, len(rows))
+		fmt.Fprintf(stdout, "leftovers: %d character(s), %d row(s)\n", len(names)-incomplete, len(rows))
 	}
-	if unreadable > 0 {
+	if incomplete > 0 {
+		fmt.Fprintf(stderr, "leftovers: INCOMPLETE: %d character(s) could not be listed to a stable state; do not clean from this listing\n",
+			incomplete)
 		return 1
 	}
 	return exitOK
