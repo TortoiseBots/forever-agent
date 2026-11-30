@@ -315,6 +315,56 @@ func TestPlanCheckForeverFromPullGroupStartsTheLints(t *testing.T) {
 	}
 }
 
+// TestPlanCheckForeverFromPullGroupOnASkippedLegStartsAtTheNextRows: the exporter leaves a skip_export leg out. A check
+// started at one of its pull groups must not fall silent: the lints resume at the first exported row after it, and the
+// note names the resume. The later leg's stand is inside a hostile's aggro, so the resumed lint reports it.
+func TestPlanCheckForeverFromPullGroupOnASkippedLegStartsAtTheNextRows(t *testing.T) {
+	dir := t.TempDir()
+	plan := `{"version": 1, "name": "skipstart", "map": 43,
+  "entrance": {"x": 70, "y": 50, "z": 0},
+  "legs": [
+    {"name": "skipped", "skip_export": true, "to": {"x": 70, "y": 50, "z": 0},
+      "pull_groups": [{"entries": [9], "positions": [{"x": 30, "y": 50, "z": 0}], "radius": 5}]},
+    {"name": "later", "to": {"x": 70, "y": 50, "z": 0},
+      "pull_groups": [{"entries": [2], "positions": [{"x": 88, "y": 50, "z": 0}], "radius": 5,
+        "approach": [{"x": 75, "y": 55, "z": 0}]}]}]}`
+	if err := os.WriteFile(filepath.Join(dir, "skipstart.json"), []byte(plan), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	spawns := filepath.Join(dir, "spawns.tsv")
+	if err := os.WriteFile(spawns, []byte("guid\tentry\tx\ty\tz\tmovetype\n1\t3\t78\t55\t0\t0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mmaps := navfixture.WriteForeverDir(t, 43, []navfixture.Poly{navfixture.Square(0, 0, 100, 100, 0)}, nil)
+	var out, errOut bytes.Buffer
+	code := planCheckCmd([]string{"--dir", dir, "--mmaps", mmaps, "--forever", "--spawns", spawns,
+		"--from-leg", "0", "--from-pull-group", "0", "--json", "skipstart"}, &out, &errOut)
+	if code != exitPlanCheck {
+		t.Fatalf("exit %d, want %d\n%s%s", code, exitPlanCheck, out.String(), errOut.String())
+	}
+	var reps []planCheckReport
+	if err := json.Unmarshal(out.Bytes(), &reps); err != nil {
+		t.Fatalf("the report is not JSON: %v\n%s", err, out.String())
+	}
+	if len(reps) != 1 {
+		t.Fatalf("%d reports, want one", len(reps))
+	}
+	var aggro []planlint.Finding
+	for _, f := range reps[0].Lints {
+		if f.Lint == planlint.LintAggro {
+			aggro = append(aggro, f)
+		}
+	}
+	if len(aggro) != 1 || aggro[0].Point != (dungeon.Point{X: 75, Y: 55, Z: 0}) {
+		t.Fatalf("aggro findings %v, want the later leg's stand", aggro)
+	}
+	for _, want := range []string{"the lints start at leg 1 (later)", "pull group 1 of leg 0 (skipped) has no exported rows"} {
+		if !strings.Contains(reps[0].LintNote, want) {
+			t.Fatalf("lint note %q does not say %q", reps[0].LintNote, want)
+		}
+	}
+}
+
 // TestLintsStartNilPlanner: the start of a --from-pull-group check with no planner (no tiles to plan the gather spot on)
 // still answers the group's start on the straight line, instead of dereferencing the nil router.
 func TestLintsStartNilPlanner(t *testing.T) {
@@ -336,7 +386,7 @@ func TestLintsStartNilPlanner(t *testing.T) {
 		t.Fatal(err)
 	}
 	group := 0
-	start := lintsStart(p, res, nil, 0, &group)
+	start, _ := lintsStart(p, res, nil, 0, &group)
 	if start == nil || start.Row != 1 {
 		t.Fatalf("start %+v, want row 1 (the group's approach)", start)
 	}

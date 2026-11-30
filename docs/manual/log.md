@@ -3,6 +3,7 @@
 ## 2026-11-30
 
 * **Update**: [plan-check](dungeons/plan-tools.md#plan-check)'s `aggro` lint on a stand leaves out only the spawns the next pull or boss row takes: its entries within the row's reach, a boss row's own entry with the module's 30 yd default radius, and their linked groups. A pack of the same entry outside that reach is another pack, and its aggro at the stand is reported; a pull row that lists a boss entry still leaves that boss out wherever it stands, because the pull takes it from its script aggro. The default full run on `wailing_caverns` reports one more aggro finding: `pythas_a`'s pull group 1 approach 11 yd from an unpulled Deviate Crocolisk of the pull's own entry.
+* **Update**: [plan-check](dungeons/plan-tools.md#plan-check) with `--from-leg`/`--from-pull-group` starts the run leader's own approach pass at the group's gather spot and resumes at the first exported row when the start element has no rows (an optional or `skip_export` leg, a group the export leaves out), with the `lints:` note naming the resume, instead of checking the skipped part or checking nothing.
 
 ## 2026-11-29
 

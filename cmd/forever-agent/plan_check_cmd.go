@@ -263,36 +263,86 @@ func planLints(p *dungeon.Plan, planner *navmesh.Planner, dir, spawnDir string, 
 	if err != nil {
 		return nil, fmt.Sprintf("lints skipped: the exporter refused the plan: %v", err), nil
 	}
-	start := lintsStart(p, res, planner, fromLeg, fromGroup)
-	return lintResult(res, planner, dir, spawnDir, p, forever, start)
+	start, startNote := lintsStart(p, res, planner, fromLeg, fromGroup)
+	fs, note, err := lintResult(res, planner, dir, spawnDir, p, forever, start)
+	if err != nil {
+		return nil, note, err
+	}
+	if startNote != "" {
+		if note != "" {
+			note = startNote + "; " + note
+		} else {
+			note = startNote
+		}
+	}
+	return fs, note, nil
 }
 
 // lintsStart is where a run started with --from-leg/--from-pull-group begins: its first checked row and the point the
-// party is placed on (the leg's start or the group's gather spot; nil for the whole plan).
-func lintsStart(p *dungeon.Plan, res planexport.Result, planner *navmesh.Planner, fromLeg int, fromGroup *int) *planlint.Start {
+// party is placed on (the leg's start or the group's gather spot; nil for the whole plan). The note says when the start
+// element has no exported rows (an optional or skip_export leg, a group the export leaves out) and the lints resume at the
+// first row the plan exports after it.
+func lintsStart(p *dungeon.Plan, res planexport.Result, planner *navmesh.Planner, fromLeg int, fromGroup *int) (*planlint.Start, string) {
+	var gatherPath func(from, to dungeon.Point) []dungeon.Point
+	if planner != nil {
+		gatherPath = planexport.WalkGatherPath(planner, p.Map)
+	}
 	switch {
 	case fromGroup != nil:
-		var gatherPath func(from, to dungeon.Point) []dungeon.Point
-		if planner != nil {
-			gatherPath = planexport.WalkGatherPath(planner, p.Map)
-		}
 		spot, _ := p.GatherSpot(fromLeg, *fromGroup, gatherPath)
 		for i, o := range res.Origins {
 			if o.Leg == fromLeg && o.Group == *fromGroup && (o.Part == "approach" || o.Part == "pull" || o.Part == "hold") {
-				return &planlint.Start{Row: i, Point: spot}
+				return &planlint.Start{Row: i, Point: spot}, ""
 			}
 		}
-		return &planlint.Start{Row: len(res.Rows.Steps), Point: spot}
+		// The starting leg, or the group, has no exported rows: the run still walks what the plan exports after it, so
+		// start at the first row at or after the group instead of checking nothing.
+		for i, o := range res.Origins {
+			if beforeRunGroup(o, fromLeg, *fromGroup) {
+				continue
+			}
+			note := fmt.Sprintf("the lints start at leg %d (%s): pull group %d of leg %d (%s) has no exported rows",
+				o.Leg, legName(p, o.Leg), *fromGroup+1, fromLeg, legName(p, fromLeg))
+			return &planlint.Start{Row: i, Point: spot}, note
+		}
+		return &planlint.Start{Row: len(res.Rows.Steps), Point: spot}, ""
 	case fromLeg > 0:
 		spot, _ := p.LegStart(fromLeg)
 		for i, o := range res.Origins {
 			if o.Leg >= fromLeg {
-				return &planlint.Start{Row: i, Point: spot}
+				if o.Leg > fromLeg {
+					return &planlint.Start{Row: i, Point: spot}, fmt.Sprintf("the lints start at leg %d (%s): leg %d (%s) has no exported rows",
+						o.Leg, legName(p, o.Leg), fromLeg, legName(p, fromLeg))
+				}
+				return &planlint.Start{Row: i, Point: spot}, ""
 			}
 		}
-		return &planlint.Start{Row: len(res.Rows.Steps), Point: spot}
+		return &planlint.Start{Row: len(res.Rows.Steps), Point: spot}, ""
 	}
-	return nil
+	return nil, ""
+}
+
+// beforeRunGroup says an origin row comes before pull group `group` of leg `leg` in the plan's row order: an earlier leg,
+// the leg's own via and `to` rows, or an earlier group.
+func beforeRunGroup(o planexport.RowOrigin, leg, group int) bool {
+	if o.Leg != leg {
+		return o.Leg < leg
+	}
+	switch o.Part {
+	case "via", "to", "cut":
+		return true
+	case "approach", "pull", "hold":
+		return o.Group < group
+	}
+	return false // a step, a boss or a chest stands after the leg's groups
+}
+
+// legName is a plan leg's name for a note ("" when the index has no leg).
+func legName(p *dungeon.Plan, leg int) string {
+	if leg < 0 || leg >= len(p.Legs) {
+		return ""
+	}
+	return p.Legs[leg].Name
 }
 
 // lintResult lints already built rows (an export's steps). p is the plan behind them (nil for a migration: the row's own

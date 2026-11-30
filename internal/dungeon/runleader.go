@@ -87,16 +87,35 @@ func (p *Plan) runLeaderWalk(from int, move func(RunLeaderPoint), fight func(leg
 
 // RunLeaderReach lists, as warnings (reason WarnRunLeaderHop), every pack (its row's centre) and boss of the plan from leg `from` on that
 // stands more than RunLeaderReachYd from the run leader's last move row before it.
-func (p *Plan) RunLeaderReach(from int) []PlanIssue {
+func (p *Plan) RunLeaderReach(from int) []PlanIssue { return p.RunLeaderReachAt(from, nil) }
+
+// RunLeaderReachAt is RunLeaderReach for a run that starts at pull group `fromGroup` of leg `from` (nil: the whole leg):
+// the party is placed at that group's gather spot, and the leg's own walk and the earlier groups' points were not walked.
+// The gather spot is the straight line's, as this pass measures plan points, not routes.
+func (p *Plan) RunLeaderReachAt(from int, fromGroup *int) []PlanIssue {
 	var out []PlanIssue
 	last, have := p.Entrance, from == 0
-	if from > 0 {
+	startGroup := 0
+	switch {
+	case fromGroup != nil:
+		startGroup = *fromGroup + 1
+		last, _ = p.GatherSpot(from, *fromGroup, nil)
+		have = true
+	case from > 0:
 		last, _ = p.LegStart(from)
 		have = true
 	}
-	p.runLeaderWalk(from, func(m RunLeaderPoint) { last, have = m.Point, true }, func(li int, part string, at Point, group int, team string) {
+	p.runLeaderWalk(from, func(m RunLeaderPoint) {
+		if m.Leg == from && beforeRunStart(m.Part, startGroup) {
+			return
+		}
+		last, have = m.Point, true
+	}, func(li int, part string, at Point, group int, team string) {
 		if !have {
 			return
+		}
+		if li == from && group > 0 && group < startGroup {
+			return // a group before the run's start was not fought
 		}
 		d := dist3(last, at)
 		if d <= RunLeaderReachYd {
