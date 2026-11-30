@@ -37,6 +37,11 @@ const (
 	// ConfirmWindow is how long, from the request, the server may take to confirm a move with slots before the
 	// items it touched are "unknown": the client's guess never outlives it.
 	ConfirmWindow = 2 * time.Second
+	// ExpectedMoveWindow is how long a server-side item command the agent announced (the test kit's `.tb unequip
+	// guid`, `.tb removeitem`, the GM's `.additem`: ExpectOwnItemMove) may take to produce its ActivePlayerData
+	// update. The command crosses the chat queue before the world runs it, so the window is wider than
+	// ConfirmWindow; an update with nothing announced stays stale.
+	ExpectedMoveWindow = 5 * time.Second
 	// placementTTL is how long a push placement may live: a push result can arrive before the item's own create
 	// block, and a placement nobody ever confirms must not live for the whole session.
 	placementTTL = time.Minute
@@ -129,6 +134,9 @@ type Tracker struct {
 	self    wire.GUID
 	failure *ChangeFailure
 	stale   string
+	// expects holds the times of server-side item commands this client announced (ExpectOwnItemMove): the
+	// ActivePlayerData update one produces is that command's own and must not mark the inventory stale.
+	expects []time.Time
 }
 
 // NewTracker returns an empty tracker: the first Sync reads the login snapshot.
@@ -147,6 +155,7 @@ func (t *Tracker) Reset() {
 	t.bagEvents = nil
 	t.failure = nil
 	t.stale = ""
+	t.expects = nil
 }
 
 // Sync returns the inventory now: the model's snapshot with the overlays applied.
@@ -553,8 +562,8 @@ func (t *Tracker) named(at time.Time, pos Pos, g wire.GUID) {
 // ServerUndecoded records an own-block update the client could not read. When the update names inventory slots next
 // to fields the decoder lacks (slotsLost), the slots are lost and the inventory is stale. An update that sat behind
 // an equipment change (an ActivePlayerData update the client never reached) is attributed to an unconfirmed own move
-// when there is one, and otherwise also marks the inventory stale, because a change the client did not ask for may
-// have moved items.
+// or to a server-side item command the agent announced (ExpectOwnItemMove) when there is one, and otherwise also
+// marks the inventory stale, because a change the client did not ask for may have moved items.
 func (t *Tracker) ServerUndecoded(at time.Time, slotsLost bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -567,7 +576,46 @@ func (t *Tracker) ServerUndecoded(at time.Time, slotsLost bool) {
 			return
 		}
 	}
+	if t.expectedMove(at) {
+		return
+	}
 	t.markStale("a server update the client could not read (it came behind a PlayerData update) arrived with no move of its own to explain it")
+}
+
+// ExpectOwnItemMove announces a server-side item command this client is about to send on its own character (the test
+// kit's `.tb unequip <character> guid`, `.tb removeitem`, the GM's `.additem`): the ActivePlayerData update the
+// command produces is that command's own, so it is explained and never marks the inventory stale. The announcement
+// lives ExpectedMoveWindow from at; an update with nothing announced is stale as before. The caller announces before
+// it sends: the window starts at the announcement, never at an update the tracker could not attribute.
+func (t *Tracker) ExpectOwnItemMove(at time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.pruneExpects(at)
+	if len(t.expects) >= maxMoves {
+		t.expects = t.expects[1:]
+	}
+	t.expects = append(t.expects, at)
+}
+
+// expectedMove reports whether an announced server-side item command covers at.
+func (t *Tracker) expectedMove(at time.Time) bool {
+	for _, e := range t.expects {
+		if !at.Before(e) && at.Before(e.Add(ExpectedMoveWindow)) {
+			return true
+		}
+	}
+	return false
+}
+
+// pruneExpects drops the announcements whose window ended before at.
+func (t *Tracker) pruneExpects(at time.Time) {
+	keep := t.expects[:0]
+	for _, e := range t.expects {
+		if at.Before(e.Add(ExpectedMoveWindow)) {
+			keep = append(keep, e)
+		}
+	}
+	t.expects = keep
 }
 
 // MarkStale marks the inventory stale with a reason; the first reason stays until the next own create.

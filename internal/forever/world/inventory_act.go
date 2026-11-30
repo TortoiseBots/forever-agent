@@ -31,6 +31,13 @@ func (s *session) tracker() *items.Tracker {
 	return s.inv
 }
 
+// expectOwnItemMove announces a server-side item command the agent is about to send on this character (the test
+// kit's `.tb unequip guid`, `.tb removeitem`, the GM's `.additem`): the ActivePlayerData update the command produces
+// is explained, so this client's inventory is not marked stale by the bench's own move (Tracker.ExpectOwnItemMove).
+func (s *session) expectOwnItemMove() {
+	s.tracker().ExpectOwnItemMove(s.transport().Now())
+}
+
 // maxBagIndex is the largest bag the game has (36 slots): a position inside a bag is an index below it.
 const maxBagIndex = 36
 
