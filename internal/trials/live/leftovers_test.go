@@ -203,6 +203,55 @@ func TestListLeftoversReadsALegacyJournalUnderAnotherServerSpelling(t *testing.T
 	}
 }
 
+// TestListLeftoversKeepsALegacyRecordMovedAfterItsSnapshot proves discovery and the merge of an older journal are
+// one snapshot: an adoption that moves the record out of the older file after the pass read it can no longer leave
+// both copies out of the pass, which an earlier empty pass would have accepted as an empty listing.
+func TestListLeftoversKeepsALegacyRecordMovedAfterItsSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	legacyPath := filepath.Join(dir, "items-grants-srv-Aplayer.json")
+	target := filepath.Join(dir, "character-grants-srv-Bnpri.json")
+	legacy := &grantFile{path: legacyPath}
+	rec := ItemGrant{Server: "srv", Character: "Bnpri", Item: 7720, GUID: "12345", Units: 1, Baseline: 0}
+	leftoverBetweenPasses = func(pass int) {
+		if pass != 1 {
+			return
+		}
+		if err := legacy.add([]ItemGrant{rec}); err != nil {
+			t.Fatalf("an older writer's record between the passes: %v", err)
+		}
+	}
+	leftoverAfterJournalRead = func(path string) {
+		if path != legacyPath {
+			return
+		}
+		// The adoption finishes after this pass read the older journal: the character's journal is written first,
+		// the older record removed last.
+		if err := (&grantFile{path: target}).add([]ItemGrant{rec}); err != nil {
+			t.Fatalf("the adoption's write: %v", err)
+		}
+		if err := legacy.store(nil); err != nil {
+			t.Fatalf("the adoption's cleanup: %v", err)
+		}
+	}
+	t.Cleanup(func() {
+		leftoverBetweenPasses = nil
+		leftoverAfterJournalRead = nil
+	})
+	rows, err := ListLeftovers(context.Background(), "bnpri", LeftoverOptions{Server: "srv", StateDir: dir})
+	if err != nil {
+		t.Fatalf("ListLeftovers: %v", err)
+	}
+	journal := 0
+	for _, row := range rows {
+		if row.Source == "journal" && row.Item == 7720 {
+			journal++
+		}
+	}
+	if journal != 1 {
+		t.Fatalf("journal rows %d, want 1; rows %+v", journal, rows)
+	}
+}
+
 // adoptionBetweenReads writes one record into target after the listing's first pass and removes it from the older
 // journal then, the way a run start's adoption does (the new journal is written first, the old record removed
 // last). The record is the same in both files.
@@ -358,7 +407,7 @@ func TestListLeftoversSeesAGiveAnsweredInsideAPass(t *testing.T) {
 			t.Fatalf("the give's pending write: %v", err)
 		}
 	}
-	leftoverAfterGrantRead = func() {
+	leftoverAfterJournalRead = func(string) {
 		file := &grantFile{path: target}
 		wait, err := file.pendingFor("srv", "Bnpri")
 		if err != nil {
@@ -373,7 +422,7 @@ func TestListLeftoversSeesAGiveAnsweredInsideAPass(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		leftoverBetweenPasses = nil
-		leftoverAfterGrantRead = nil
+		leftoverAfterJournalRead = nil
 	})
 	rows, err := ListLeftovers(context.Background(), "bnpri", LeftoverOptions{Server: "srv", StateDir: dir})
 	if errors.Is(err, ErrListingIncomplete) {
@@ -454,6 +503,76 @@ func TestListLeftoversRefusesOneInstanceWithDisagreeingRecords(t *testing.T) {
 				t.Fatalf("err %v (rows %+v), want ErrListingIncomplete", err, rows)
 			}
 		})
+	}
+}
+
+// TestListLeftoversRefusesOneInstanceWithConflictingAttribution proves two records of one instance (one in decimal
+// and one in full hexadecimal GUID) that name different non-empty trials or runs are refused as incomplete: the
+// merge must not silently attribute the instance to whichever record it read first.
+func TestListLeftoversRefusesOneInstanceWithConflictingAttribution(t *testing.T) {
+	base := ItemGrant{Server: "srv", Character: "Bnpri", Item: 7720, GUID: "12345", Units: 1, Baseline: 0,
+		Trial: "t1", Run: "r1"}
+	trial := base
+	trial.Trial = "t2"
+	run := base
+	run.Run = "r2"
+	cases := []struct {
+		name string
+		rec  ItemGrant
+	}{
+		{"trial", trial},
+		{"run", run},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := (&grantFile{path: filepath.Join(dir, "character-grants-srv-Bnpri.json")}).add([]ItemGrant{base}); err != nil {
+				t.Fatalf("write the character's journal: %v", err)
+			}
+			other := tc.rec
+			other.GUID = "0x00000000000000000000000000003039"
+			if err := (&grantFile{path: filepath.Join(dir, "items-grants-srv-Aplayer.json")}).add([]ItemGrant{other}); err != nil {
+				t.Fatalf("write the older journal: %v", err)
+			}
+			rows, err := ListLeftovers(context.Background(), "bnpri", LeftoverOptions{Server: "srv", StateDir: dir})
+			if !errors.Is(err, ErrListingIncomplete) {
+				t.Fatalf("err %v (rows %+v), want ErrListingIncomplete", err, rows)
+			}
+		})
+	}
+}
+
+// TestListLeftoversKeepsThePresentAttribution proves a missing (legacy) trial or run merges with the present one:
+// the record that names them wins, so the listing does not lose the attribution to whichever file it read first.
+func TestListLeftoversKeepsThePresentAttribution(t *testing.T) {
+	dir := t.TempDir()
+	bare := ItemGrant{Server: "srv", Character: "Bnpri", Item: 7720, GUID: "12345", Units: 1, Baseline: 0}
+	named := bare
+	named.GUID = "0x00000000000000000000000000003039"
+	named.Trial, named.Run = "t1", "r1"
+	// The character's journal is read first and names no trial or run; the older journal's copy names them.
+	if err := (&grantFile{path: filepath.Join(dir, "character-grants-srv-Bnpri.json")}).add([]ItemGrant{bare}); err != nil {
+		t.Fatalf("write the character's journal: %v", err)
+	}
+	if err := (&grantFile{path: filepath.Join(dir, "items-grants-srv-Aplayer.json")}).add([]ItemGrant{named}); err != nil {
+		t.Fatalf("write the older journal: %v", err)
+	}
+	rows, err := ListLeftovers(context.Background(), "bnpri", LeftoverOptions{Server: "srv", StateDir: dir})
+	if err != nil {
+		t.Fatalf("ListLeftovers: %v", err)
+	}
+	journal := 0
+	for _, row := range rows {
+		if row.Source != "journal" || row.Item != 7720 {
+			continue
+		}
+		journal++
+		if row.Trial != "t1" || row.Run != "r1" {
+			t.Fatalf("row %+v, want the present trial and run", row)
+		}
+	}
+	if journal != 1 {
+		t.Fatalf("journal rows %d, want 1; rows %+v", journal, rows)
 	}
 }
 

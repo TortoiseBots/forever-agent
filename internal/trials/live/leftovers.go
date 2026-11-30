@@ -354,9 +354,9 @@ const leftoverReads = 3
 // move a journal between the listing's reads.
 var leftoverBetweenPasses func(pass int)
 
-// leftoverAfterGrantRead is nil outside tests: it runs inside a pass, after a journal's one read and before the
-// pass's record set is merged, so a test can move a give between a read and the read that would have to see it.
-var leftoverAfterGrantRead func()
+// leftoverAfterJournalRead is nil outside tests: it runs inside a pass right after a journal's one read and before
+// the read's records are merged, so a test can move a give between a read and the read that would have to see it.
+var leftoverAfterJournalRead func(path string)
 
 // leftoverPass is one read of both journal namespaces, merged by record identity.
 type leftoverPass struct {
@@ -407,15 +407,16 @@ func readLeftoverPass(o LeftoverOptions, name string) (leftoverPass, error) {
 			return out, err
 		}
 	}
-	legacy, err := legacyLeftoverJournals(leftoverStateDir(o), o.Server, name)
+	legacy, err := legacyLeftoverJournals(o, name)
 	if err != nil {
 		return out, err
 	}
-	out.legacy = legacy
-	for _, path := range legacy {
-		if err := addLeftoverGrants(&out, path, o.Server, name); err != nil {
+	for _, journal := range legacy {
+		out.legacy = append(out.legacy, journal.path)
+		if out.grants, err = mergeLeftoverGrants(out.grants, journal.grants); err != nil {
 			return out, err
 		}
+		out.pending = appendUniqueLeftover(out.pending, journal.pending)
 	}
 	return out, nil
 }
@@ -431,8 +432,8 @@ func addLeftoverGrants(out *leftoverPass, path, server, name string) error {
 	if err != nil {
 		return err
 	}
-	if leftoverAfterGrantRead != nil {
-		leftoverAfterGrantRead()
+	if leftoverAfterJournalRead != nil {
+		leftoverAfterJournalRead(path)
 	}
 	if out.grants, err = mergeLeftoverGrants(out.grants, got); err != nil {
 		return err
@@ -491,12 +492,16 @@ func sameLeftoverInstance(a, b leftoverInstance) bool {
 // hold, one row per instance: a record whose GUID is another spelling of an
 // instance already held is that instance, never a second grant. Records of one
 // instance that disagree on the item id, the units or the baseline cannot be
-// told what the clear would delete, so the pass is refused as incomplete.
+// told what the clear would delete, and two non-empty but different trials or
+// runs cannot be told which run left it, so either disagreement refuses the
+// pass as incomplete. A missing trial or run (a legacy record) takes the
+// present attribution.
 func mergeLeftoverGrants(have, add []ItemGrant) ([]ItemGrant, error) {
 	for _, rec := range add {
 		key := leftoverInstanceOf(rec)
 		known := false
-		for _, old := range have {
+		for i := range have {
+			old := have[i]
 			if !sameLeftoverInstance(leftoverInstanceOf(old), key) {
 				continue
 			}
@@ -504,6 +509,20 @@ func mergeLeftoverGrants(have, add []ItemGrant) ([]ItemGrant, error) {
 			if old.Item != rec.Item || old.Units != rec.Units || old.Baseline != rec.Baseline {
 				return have, fmt.Errorf("%w: instance %s is recorded as item %d (%d unit(s), baseline %d) and item %d (%d unit(s), baseline %d)",
 					ErrListingIncomplete, rec.GUID, old.Item, old.Units, old.Baseline, rec.Item, rec.Units, rec.Baseline)
+			}
+			if old.Trial != "" && rec.Trial != "" && old.Trial != rec.Trial {
+				return have, fmt.Errorf("%w: instance %s is attributed to trial %q and %q",
+					ErrListingIncomplete, rec.GUID, old.Trial, rec.Trial)
+			}
+			if old.Run != "" && rec.Run != "" && old.Run != rec.Run {
+				return have, fmt.Errorf("%w: instance %s is attributed to run %q and %q",
+					ErrListingIncomplete, rec.GUID, old.Run, rec.Run)
+			}
+			if old.Trial == "" {
+				have[i].Trial = rec.Trial
+			}
+			if old.Run == "" {
+				have[i].Run = rec.Run
 			}
 			break
 		}
@@ -536,11 +555,23 @@ func leftoverStableKey(p leftoverPass) string {
 	return strings.Join(keys, "\n")
 }
 
+// legacyLeftoverJournal is one older release's journal that holds records for the character, with the records one
+// read of it named: discovery and the merge see the same snapshot, so an adoption that moves a record between two
+// reads of the file cannot leave both copies out of the pass.
+type legacyLeftoverJournal struct {
+	path    string
+	grants  []ItemGrant
+	pending []ItemGrant
+}
+
 // legacyLeftoverJournals is the read-only half of the run start's adoption (adoptLegacyJournal): the older
 // release's items-grants-<server>-*.json journals that hold records for this character. The character's own
-// journal is what adoption writes into, so its prefix is never read here. A file that cannot be read is an error:
-// its leftovers cannot be proved absent, and a listing must never read a failed read as "nothing left".
-func legacyLeftoverJournals(dir, server, character string) ([]string, error) {
+// journal is what adoption writes into, so its prefix is never read here. Each candidate is read ONCE and its
+// confirmed and unresolved pending records are returned with its path, so a file discovery names cannot lose the
+// records a second read no longer finds. A file that cannot be read is an error: its leftovers cannot be proved
+// absent, and a listing must never read a failed read as "nothing left".
+func legacyLeftoverJournals(o LeftoverOptions, character string) ([]legacyLeftoverJournal, error) {
+	dir := leftoverStateDir(o)
 	entries, derr := os.ReadDir(dir)
 	if derr != nil && !os.IsNotExist(derr) {
 		return nil, fmt.Errorf("the state dir cannot be listed, so the older item grant journals cannot be ruled out: %w", derr)
@@ -548,24 +579,25 @@ func legacyLeftoverJournals(dir, server, character string) ([]string, error) {
 	// The server is compared case-insensitively in the records and by the callers, and a config may spell it another
 	// way than the older release that wrote the file name; the prefix is matched the same way, or a case-sensitive
 	// filesystem would silently skip the only journal that holds this character's records.
-	prefix := strings.ToLower("items-grants-" + safeName(server) + "-")
-	var out []string
+	prefix := strings.ToLower("items-grants-" + safeName(o.Server) + "-")
+	var out []legacyLeftoverJournal
 	for _, entry := range entries {
 		name := entry.Name()
 		if !strings.HasPrefix(strings.ToLower(name), prefix) || !strings.HasSuffix(name, ".json") {
 			continue
 		}
-		path := filepath.Join(dir, entry.Name())
-		list, err := (&grantFile{path: path}).load()
+		path := filepath.Join(dir, name)
+		grants, pending, err := (&grantFile{path: path}).snapshotFor(o.Server, character)
 		if err != nil {
 			return nil, fmt.Errorf("an older item grant journal cannot be read, so its leftovers cannot be proved absent: %w", err)
 		}
-		for _, rec := range list {
-			if strings.EqualFold(rec.Server, server) && strings.EqualFold(rec.Character, character) {
-				out = append(out, path)
-				break
-			}
+		if leftoverAfterJournalRead != nil {
+			leftoverAfterJournalRead(path)
 		}
+		if len(grants) == 0 && len(pending) == 0 {
+			continue
+		}
+		out = append(out, legacyLeftoverJournal{path: path, grants: grants, pending: pending})
 	}
 	return out, nil
 }
