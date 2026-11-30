@@ -67,14 +67,15 @@ west-to-east hole crossing has no link in the mesh.
 
 # Wailing Caverns
 
-Map 43, entrance trigger 228, thirteen legs, six bosses, 87 pull groups and eight measured patrol loops.
+Map 43, entrance trigger 228, thirteen legs, six bosses, 89 pull groups and eight measured patrol loops.
 `tank_min_hp` 850. The route was walked GM-invisibly (401 walk calls, nothing attacked), and the one full bot-led run
 needed the hop's recovery, so the plan stays `mapped`. That run (2026-11-30) killed all six bosses with 0 deaths and
 one restart: the Serpentis ramp is a direct step with `check_skip`, and the run leader refused it because the module
 does not yet walk a direct step's followers along the lead bot's line (the plan exports the hop as `move_hop_exact`,
 launched from an exact foot). Until it does, a run from the lower cave stops here: place the party on the ramp side
-and resume at the first step after the hop. Kresh is one neutral-river group; critters and rares are skipped. The
-return after Naralex is the least proven part: the plan's notes call it a draft and it cuts at the return gossip.
+and resume at the first step after the run's own `move_hop_exact` row. Kresh is one neutral-river group; critters and
+rares are skipped. The return after Naralex is the least proven part: the plan's notes call it a draft and it cuts at
+the return gossip.
 
 # The Deadmines
 
