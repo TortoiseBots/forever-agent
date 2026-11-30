@@ -27,4 +27,6 @@ jobs:
       name: forever-agent
       bump: ${{ inputs.bump }}
       custom_version: ${{ inputs.custom_version }}
+      discord_thread_id: ${{ vars.DISCORD_RELEASES_THREAD_ID }}
+      discord_changelog_thread_id: ${{ vars.DISCORD_CHANGELOG_THREAD_ID }}
     secrets: inherit
