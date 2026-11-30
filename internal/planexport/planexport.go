@@ -818,6 +818,9 @@ func (b *builder) hold(h *dungeon.Hold, entries []uint32, comment string) error 
 }
 
 func (b *builder) boss(bs *dungeon.Boss) error {
+	if err := dungeon.CheckNoSpawnBoss(bs); err != nil {
+		return fmt.Errorf("boss %d: %v", bs.Entry, err)
+	}
 	if bs.StandPull && len(bs.Approach) == 0 {
 		return fmt.Errorf("boss %d: a stand_pull boss needs an approach point (its stand)", bs.Entry)
 	}

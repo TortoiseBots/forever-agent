@@ -610,6 +610,24 @@ type Boss struct {
 	NoSpawn string `json:"no_spawn,omitempty"`
 }
 
+// CheckNoSpawnBoss reports what is wrong with a boss's NoSpawn reason and first adds, or nil. NoSpawn is read as the plan
+// wrote it: an empty value is the field left out, a value that trims to nothing is a blank reason. A boss the script summons
+// cannot keep first adds on his step, because the module's boss search accepts any corpse on the step; until it matches the
+// boss entry through its spawn data, a static add's corpse would end the step as if the boss died. The plan loader and the
+// shared export builder both call this, so a constructed plan cannot emit a pair the loader would refuse.
+func CheckNoSpawnBoss(b *Boss) error {
+	if b == nil || b.NoSpawn == "" {
+		return nil
+	}
+	if strings.TrimSpace(b.NoSpawn) == "" {
+		return errors.New("required to be non-empty when set (why the boss has no creature spawn row on the map)")
+	}
+	if len(b.First) > 0 {
+		return errors.New("cannot be combined with first adds on the boss step: the module's boss search accepts any corpse on the step; until it matches the boss entry through its spawn data, a summoned boss cannot keep static adds on its step")
+	}
+	return nil
+}
+
 // The two teams a Team field can name. The driver learns the leader's from its race (session.Team).
 const (
 	TeamAlliance = "alliance"
@@ -1798,13 +1816,11 @@ func (c *checker) leg(path string, r *rawLeg) Leg {
 			c.fail(bp+".wait_s", "%d s is outside 1-%d (omit it for the run leader's 60 s)", r.Boss.WaitS, MaxTimeoutS)
 		}
 		b.WaitS = r.Boss.WaitS
-		// An explicit empty string is the same as leaving no_spawn out; a whitespace-only one is refused.
+		// An explicit empty string is the same as leaving no_spawn out; a whitespace-only one is refused, as is a first add
+		// on a boss the script summons (CheckNoSpawnBoss reads the reason before the trim).
 		b.NoSpawn = strings.TrimSpace(r.Boss.NoSpawn)
-		if r.Boss.NoSpawn != "" && b.NoSpawn == "" {
-			c.fail(bp+".no_spawn", "required to be non-empty when set (why the boss has no creature spawn row on the map)")
-		}
-		if b.NoSpawn != "" && len(b.First) > 0 {
-			c.fail(bp+".no_spawn", "cannot be combined with first adds on the boss step: the module's boss search accepts any corpse on the step; until it matches the boss entry through its spawn data, a summoned boss cannot keep static adds on its step")
+		if err := CheckNoSpawnBoss(&Boss{NoSpawn: r.Boss.NoSpawn, First: b.First}); err != nil {
+			c.fail(bp+".no_spawn", "%v", err)
 		}
 		b.Approach = c.approach(bp+".approach", r.Boss.Approach)
 		b.Hold = c.hold(bp+".hold", r.Boss.Hold, true, true)

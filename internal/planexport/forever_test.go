@@ -245,9 +245,34 @@ func TestForeverNoSpawnWithFirstAddsIsRefused(t *testing.T) {
 		}},
 	}
 	_, err := BuildForever(p, Options{Source: "test"})
-	if err == nil || !strings.Contains(err.Error(), "no_spawn and first adds on one step") ||
-		!strings.Contains(err.Error(), "the module's boss search accepts any corpse on the step") {
+	if err == nil || !strings.Contains(err.Error(), "cannot be combined with first adds on the boss step") {
 		t.Fatalf("err = %v, want the no_spawn + first-adds refusal", err)
+	}
+}
+
+// TestBuildChecksNoSpawnBoss: the shared boss builder runs the same check the plan loader does, so a caller that constructs
+// a plan and calls Build directly cannot emit a boss step with first adds on a summoned boss, or a blank reason.
+func TestBuildChecksNoSpawnBoss(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		noSpawn string
+		first   []uint32
+		want    string
+	}{
+		{"reason with first adds", "the script summons him", []uint32{6}, "cannot be combined with first adds on the boss step"},
+		{"whitespace-only reason", "  ", nil, "required to be non-empty"},
+	} {
+		p := &dungeon.Plan{
+			Version: 1, Name: "summoned", Status: "live-checked", Map: 1,
+			Entrance: dungeon.Point{},
+			Legs: []dungeon.Leg{{
+				Name: "a", To: dungeon.Point{X: 1},
+				Boss: &dungeon.Boss{Entry: 4, Position: dungeon.Point{X: 5}, NoSpawn: c.noSpawn, First: c.first},
+			}},
+		}
+		if _, err := Build(p, Options{Source: "test"}); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want %q", c.name, err, c.want)
+		}
 	}
 }
 

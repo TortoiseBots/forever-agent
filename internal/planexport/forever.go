@@ -559,10 +559,10 @@ func buildUnitRows(p *dungeon.Plan, res Result) ([]UnitRow, error) {
 			if b == nil {
 				continue
 			}
-			// A summoned boss cannot keep static adds on his step: the module's boss search accepts any corpse on the step,
-			// so a first add's corpse would advance the run as if the boss died.
-			if strings.TrimSpace(b.NoSpawn) != "" && len(b.First) > 0 {
-				return nil, fmt.Errorf("plan %s: boss %d has no_spawn and first adds on one step: the module's boss search accepts any corpse on the step; until it matches the boss entry through its spawn data, a summoned boss cannot keep static adds on its step", p.Name, b.Entry)
+			// A summoned boss cannot keep static adds on his step: the shared check covers it before Build emits any boss row,
+			// and again here for a caller that reaches the unit rows with a constructed boss.
+			if err := dungeon.CheckNoSpawnBoss(b); err != nil {
+				return nil, fmt.Errorf("plan %s: boss %d: %v", p.Name, b.Entry, err)
 			}
 			// A boss the plan says stands on the map gets his own unit row. With no_spawn (a script summons him) only that
 			// row is left out.
