@@ -128,3 +128,61 @@ func liveStand(t *testing.T, p *dungeon.Plan, from dungeon.Point, g dungeon.Pull
 	}
 	return stand
 }
+
+// TestForeverWailingCavernsSerpentisHopIsTheOnlyJoin pins the reason the Serpentis leg cannot be walked by followers: the
+// Forever tiles are two parts and the route across the hop is partial in both directions. A plan row cannot repair that,
+// so the leg carries the reason in its notes and the run must start on the ramp side.
+func TestForeverWailingCavernsSerpentisHopIsTheOnlyJoin(t *testing.T) {
+	pl := wailingCavernsPlanner(t)
+	p, err := dungeon.Load("../../dungeons/wailing_caverns.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var foot, lip dungeon.Point
+	found := false
+	for _, l := range p.Legs {
+		if l.Name != "serpentis" {
+			continue
+		}
+		via := l.Via
+		if len(via) < 2 || !via[0].Exact || !via[1].Direct {
+			t.Fatalf("serpentis via = %+v, want the exact foot then the direct landing", via)
+		}
+		foot, lip, found = via[0].Point, via[1].Point, true
+	}
+	if !found {
+		t.Fatal("no serpentis leg")
+	}
+	for _, d := range [][2]dungeon.Point{{foot, lip}, {lip, foot}} {
+		route, err := pl.PathTo(p.Map, navmesh.Vec3{d[0].X, d[0].Y, d[0].Z}, navmesh.Vec3{d[1].X, d[1].Y, d[1].Z})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if route.Kind == navmesh.RouteComplete {
+			t.Errorf("the walk %.1f %.1f %.1f -> %.1f %.1f %.1f completes: a walkable route across the hop appeared, so the leg can lose its jump",
+				d[0].X, d[0].Y, d[0].Z, d[1].X, d[1].Y, d[1].Z)
+		}
+	}
+}
+
+// TestForeverWailingCavernsExtraWalkPointsOnTheMesh: the Naralex event's own legs (the return to the Disciple, the three
+// escort stretches and Mutanus) walk a complete route from the ramp's foot on the Forever tiles. The plan check exempts
+// only the hop pair at the lip and points inside the arrival radius.
+func TestForeverWailingCavernsExtraWalkPointsOnTheMesh(t *testing.T) {
+	pl := wailingCavernsPlanner(t)
+	p, err := dungeon.Load("../../dungeons/wailing_caverns-extra.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check, err := CheckWalkPoints(p, pl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, is := range check.Issues {
+		t.Errorf("walk point %s: %s", is.Label(p.Name), is.Reason)
+	}
+	if len(check.Issues) == 0 {
+		t.Logf("%d walk points of %s complete the client's route on map %d: %d hops planned, %d exempt",
+			len(ForeverWalkPoints(p)), p.Name, p.Map, check.Planned, len(check.Exempt))
+	}
+}

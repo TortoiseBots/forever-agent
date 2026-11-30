@@ -12,6 +12,7 @@ package live
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -651,6 +652,75 @@ func TestRunSweepReportsTheTeardownWhenTheScoreFails(t *testing.T) {
 	}
 	if rows[1].Verdict != "SKIPPED" || !strings.Contains(rows[1].Reason, "sweep stopped") {
 		t.Fatalf("an unattributed dirty teardown must stop the sweep: %+v", rows[1])
+	}
+	if SweepExit(rows, len(plan)) == 0 {
+		t.Fatal("a sweep with an unproven teardown must not exit 0")
+	}
+}
+
+// errAfterGrantSetup provisions the hire and its grant exactly as the
+// teardown-failing setup does, then ends the repeat with a plain error: the
+// trial fails on its own and its teardown is also unproven (trialFailure's
+// Cause path, not a scored trial whose teardown failed).
+type errAfterGrantSetup struct{}
+
+func (errAfterGrantSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) {
+	if _, err := (teardownFailSetup{}).Run(ctx, r); err != nil {
+		return nil, err
+	}
+	return nil, errors.New("the repeat aborted after its setup")
+}
+
+// A trial that fails on its own and whose teardown is also not proven is
+// INVALID with the teardown in its row (the manual promises both), and only a
+// teardown that named no character stops the sweep: the named character is
+// blocked, so the trials using another one still run.
+func TestRunSweepReportsAFailedTrialsTeardownAndRunsOn(t *testing.T) {
+	s, f := newSetupFake(t)
+	f.status = map[string]any{"state": "in_world", "guid": ""}
+	s.tbFn = func(line string) []string {
+		switch {
+		case strings.HasPrefix(line, ".tb itemscan Bheal 1708"):
+			return []string{"itemscan-begin #T",
+				"itemscan bot=Bheal item=1708 exists=yes name=Item class=0:5 inv=1 req=0 quality=1 ilvl=5 canequip=no why= #T",
+				"itemscan-end bot=Bheal count=1 records=1 exist=1 canequip=0 #T"}
+		case strings.HasPrefix(line, ".tb removeitem Bheal 1708"):
+			return []string{"TortoiseBots: Bheal: the removal was refused."}
+		}
+		return nil
+	}
+	base := t.TempDir()
+	plan := []SweepTrial{}
+	for _, id := range []string{"sw-ft-1", "sw-ft-2"} {
+		if err := writeTrialFile(filepath.Join(base, id), sweepTrialDoc(id, ">= 0")); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, SweepTrial{ID: id, Arg: trialFilePath(filepath.Join(base, id), id)})
+	}
+	rows := RunSweep(context.Background(), base, plan, 1, func(dir string) *Runner {
+		if strings.HasSuffix(dir, "sw-ft-1") {
+			r := &Runner{Out: dir, Server: "test2", Client: NewClient(f.rpc()),
+				Ledger: NewLedger(filepath.Join(dir, "ledger.jsonl")), Setup: errAfterGrantSetup{},
+				TeardownPoll: time.Millisecond, TeardownTimeout: 2 * time.Second, LogoutWait: 5 * time.Millisecond}
+			r.tbRunner = s.runner
+			return r
+		}
+		return sweepFakeRunner(t, f, dir)
+	}, nil)
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want 2", len(rows))
+	}
+	if rows[0].Verdict != "INVALID" {
+		t.Fatalf("a trial that failed on its own is INVALID: %+v", rows[0])
+	}
+	if !strings.Contains(rows[0].Teardown, "not proven:") {
+		t.Fatalf("the row must carry the unproven teardown: %+v", rows[0])
+	}
+	if got := SweepTeardowns(rows); got != 1 {
+		t.Fatalf("the sweep must count the unproven teardown, got %d (%+v)", got, rows)
+	}
+	if rows[1].Verdict == "SKIPPED" && strings.Contains(rows[1].Reason, "sweep stopped") {
+		t.Fatalf("a teardown that named a character must not stop the sweep: %+v", rows[1])
 	}
 	if SweepExit(rows, len(plan)) == 0 {
 		t.Fatal("a sweep with an unproven teardown must not exit 0")

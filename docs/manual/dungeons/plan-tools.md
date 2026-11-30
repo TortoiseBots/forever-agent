@@ -107,7 +107,11 @@ The lints are counted by name: `water`, `off-floor`, `edge`, `ledge`, `short hop
 `reach`, `hop_len`, `arrival`, `climb_anchor`, `joiners`, `objects`. `joiners` is the pull-size estimate: bodies
 outside the target pack (three or more is an error) and a body count over the row's ceiling (8 for a raid, 6 for a
 party, or the plan's `pull_ceiling`). `objects` needs a world export with game objects: a spawn list that holds none
-says so instead of approving a plan whose doors were never checked.
+says so instead of approving a plan whose doors were never checked. `aggro` on a stand leaves out only what the next
+pull or boss row takes: its entries within the row's reach, a boss row's own entry with the module's 30 yd default
+radius, and their linked groups. A spawn of the same entry outside that reach is another pack of the entry, so its
+aggro still counts at the stand; a pull row that lists a boss entry leaves that boss out wherever it stands, because
+the pull takes it from its script aggro.
 
 With `--forever` the check also walks the plan the way the live player-led run does: from the plan's `entrance` (where
 the run enters) to each walk point in order, one route per hop with the call the live walker makes (`PathTo`: the
@@ -120,6 +124,13 @@ hop whose route is not `complete` fails the check with `walk points the run's ow
 there with `walk:none` (no polygon in either box) or `walk:partial` (the point more than 7 yd from the mesh, the
 client's `FAR_FROM_POLY` rule, or no corridor to it), and the line names the route's own reason. Give such a pull group
 an `approach` point on the floor instead: the run then stands where the plan says.
+
+When `--from-leg` (and with it `--from-pull-group`) starts the check inside the plan, the walk and the lints start there
+too: the party is placed at that leg's start (or at the pull group's gather spot), the first checked row is measured from
+that point rather than from the row before it, and the legs, or the groups and the leg's own walk before it, are neither
+walked nor linted, exactly as the driver starts a run there. A start element the export leaves out (an optional or
+`skip_export` leg, a group with no rows) resumes the lints at the first exported row after it, and the `lints:` note names
+the resume.
 
 The check does not path the hops the run does not path, and says so: an `exact`/plain hop the plan marks `check_skip`
 (the plan's reason is printed), a `direct` waypoint (the run walks a straight line), a `gm_cross` (a GM move, nothing is
