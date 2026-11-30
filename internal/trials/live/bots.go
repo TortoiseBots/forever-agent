@@ -367,6 +367,18 @@ type BotContext struct {
 	HireGUID   string
 	ExtraNames []string
 	ExtraSlots []any
+	// Skip is the extras' blocking capability SKIP (an item step the bench
+	// cannot prove): the setup ends the trial SKIPPED with it even when
+	// setup_checks does not list extra_bots_present. It is nil for the
+	// benign "the overlay has no kit" SKIP, which leaves the extra present.
+	Skip *SkipNeed
+}
+
+// SkipNeed is a capability SKIP the provisioning found: the check that
+// cannot be done here and the row evidence naming it.
+type SkipNeed struct {
+	Needs string
+	Why   string
 }
 
 // Provision hires and provisions the trial's main bot: pool login, engine
@@ -559,6 +571,15 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 	names := []string{}
 	guidList := []string{}
 	presentOK := true
+	// plainFail marks a presence failure the SKIP does not name (a missing
+	// pool bot, a refused login, an unreadable state): the trial is INVALID
+	// then, never SKIPPED, so the real cause stays in the setup report.
+	plainFail := false
+	// capSkip is a capability SKIP found while walking the extras (an
+	// unowned reuse, a blocked character, a foreign session). It is returned
+	// after the whole list is walked, so a plain presence failure on another
+	// extra stays the verdict.
+	var capSkip *skippedTrial
 	var presentEv []string
 	roleOK := true
 	var roleEv []string
@@ -580,6 +601,7 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 			}
 			if candidate == "" {
 				presentOK = false
+				plainFail = true
 				presentEv = append(presentEv, fmt.Sprintf("extra%d: no pool bot for class %s", i+1, spec.Class))
 				names = append(names, "")
 				guidList = append(guidList, "")
@@ -600,9 +622,14 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 				if p.Ledger != nil {
 					p.Ledger.Add(map[string]any{"kind": "reuse_unowned", "bot": name, "extra": i + 1, "why": why})
 				}
-				rows = append(rows, rowOf("extra_bots_present", false, nil,
-					"SKIPPED needs=extra_bots_present: "+skip+" ("+why+")"))
-				return out, rows, &skippedTrial{needs: "extra_bots_present", why: skip}
+				presentOK = false
+				presentEv = append(presentEv, fmt.Sprintf("extra%d: SKIPPED needs=extra_bots_present: %s (%s)", i+1, skip, why))
+				if capSkip == nil {
+					capSkip = &skippedTrial{needs: "extra_bots_present", why: skip}
+				}
+				names = append(names, "")
+				guidList = append(guidList, "")
+				continue
 			}
 		}
 		// A character an earlier teardown left dirty does not fight, with or
@@ -610,7 +637,14 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 		// before anything is given, and the trial that needs it SKIPs.
 		if reason, blocked := p.Blocked.Reason(name); blocked {
 			why := fmt.Sprintf("extra%d: character %s is blocked by an earlier trial's teardown: %s; the trial does not start", i+1, name, reason)
-			return out, rows, &skippedTrial{needs: "extra_bots_present", why: why}
+			presentOK = false
+			presentEv = append(presentEv, fmt.Sprintf("extra%d: SKIPPED needs=extra_bots_present: %s", i+1, why))
+			if capSkip == nil {
+				capSkip = &skippedTrial{needs: "extra_bots_present", why: why}
+			}
+			names = append(names, "")
+			guidList = append(guidList, "")
+			continue
 		}
 		if reuse {
 			presentEv = append(presentEv, fmt.Sprintf("extra%d: reused hire %s", i+1, name))
@@ -622,12 +656,18 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 				// setup must not run the fight rows on a trial that cannot
 				// provision its extra (setup.go's skippedNeed reads it).
 				why := fmt.Sprintf("extra%d: .tb login %s: the character is online in a session this bench did not start (%s); the setup ends only a session its own record and the module's live binding agree it started, so the pool bot is left alone", i+1, name, res.foreign)
-				rows = append(rows, rowOf("extra_bots_present", false, nil,
-					"SKIPPED needs=extra_bots_present: "+why))
-				return out, rows, &skippedTrial{needs: "extra_bots_present", why: why}
+				presentOK = false
+				presentEv = append(presentEv, fmt.Sprintf("extra%d: SKIPPED needs=extra_bots_present: %s", i+1, why))
+				if capSkip == nil {
+					capSkip = &skippedTrial{needs: "extra_bots_present", why: why}
+				}
+				names = append(names, "")
+				guidList = append(guidList, "")
+				continue
 			}
 			if alreadyLoggedIn(res.lines) {
 				presentOK = false
+				plainFail = true
 				presentEv = append(presentEv, fmt.Sprintf("extra%d: .tb login %s: still online in a session this trial did not start; ending it did not free the pool bot (%s)", i+1, name, res.leftover))
 				names = append(names, "")
 				guidList = append(guidList, "")
@@ -635,6 +675,7 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 			}
 			if res.err != nil {
 				presentOK = false
+				plainFail = true
 				presentEv = append(presentEv, fmt.Sprintf("extra%d: .tb login %s: %s", i+1, name, tbErrText(res.err, res.lines)))
 				names = append(names, "")
 				guidList = append(guidList, "")
@@ -644,20 +685,39 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 			presentEv = append(presentEv, fmt.Sprintf("extra%d: .tb login %s", i+1, name))
 		}
 		p.hiredExtra(name)
-		guid := p.partyGUIDOf(ctx, name)
+		// The login is asynchronous: the hire appears in the party roster a
+		// moment later, the same reason the main hire's identity loop waits.
+		// A one-shot read that landed before the roster update would fail a
+		// hire that is online (the presence row is always fatal now).
+		rctx, rcancel := context.WithTimeout(ctx, p.timeoutOf())
+		guid := p.partyGUIDOf(rctx, name)
+		for guid == "" && rctx.Err() == nil {
+			sleepCtx(rctx, time.Second)
+			if rctx.Err() != nil {
+				break
+			}
+			guid = p.partyGUIDOf(rctx, name)
+		}
+		rcancel()
 		if guid == "" {
 			// The session's server identity is readable from its unit row
 			// even when the party check fails: record it, so the teardown can
 			// prove this login (sessions.go, rule 1). An unreadable guid
 			// proves nothing: it is not recorded, and it never overwrites the
-			// record of an owned reuse with empty (Provision's rule).
-			if unit := p.unitGUIDOf(ctx, name); unit != "" {
+			// record of an owned reuse with empty (Provision's rule). The
+			// roster was just polled under its own deadline; the fallback
+			// gets a small budget and reads the units model only, so a stalled
+			// roster endpoint is not asked again with a fresh timeout.
+			uctx, uc := context.WithTimeout(ctx, 5*time.Second)
+			if unit := p.unitGUIDOfName(uctx, name); unit != "" {
 				p.setCharGUID(name, unit)
 				p.recordSession(name)
 			}
+			uc()
 		}
 		if name != "" && (guid == "" || guid == out.HireGUID || hasGUID(guidList, guid)) {
 			presentOK = false
+			plainFail = true
 			presentEv = append(presentEv, fmt.Sprintf("extra%d %s has no distinct party guid (%s)", i+1, name, guidOrNone(guid)))
 			names = append(names, "")
 			guidList = append(guidList, "")
@@ -673,11 +733,13 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 		// fresh login is the bench's own session.
 		if row := p.ensureAwake(ctx, name); row != nil && !rowOK(row) {
 			presentOK = false
+			plainFail = true
 			presentEv = append(presentEv, fmt.Sprintf("extra%d state: %s", i+1, rowEvidence(row)))
 		}
 		p.engineOn(ctx, name)
 		if r := p.ensureLevel(ctx, spec, name); r != nil && !rowOK(r) {
 			presentOK = false
+			plainFail = true
 			presentEv = append(presentEv, fmt.Sprintf("extra%d level: %s", i+1, rowEvidence(r)))
 		}
 		if r := p.ensureTalents(ctx, spec, name); r != nil && !rowOK(r) {
@@ -707,10 +769,28 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 					presentEv = append(presentEv, fmt.Sprintf("extra%d gear: %s", i+1, ev))
 				} else {
 					presentOK = false
-					presentEv = append(presentEv, fmt.Sprintf("extra%d items: %s", i+1, ev))
+					if skippedIn(ev) == "" {
+						plainFail = true
+					}
+					line := fmt.Sprintf("extra%d items: %s", i+1, ev)
+					presentEv = append(presentEv, line)
+					// A blocking item SKIP ends the trial whatever the
+					// setup's check list says; the plain failures beside it
+					// stay failures (reviewer round 12: the aggregate row's
+					// evidence must not turn another extra's missing hire
+					// into a skip).
+					if needs := skippedIn(ev); needs != "" && out.Skip == nil {
+						out.Skip = &SkipNeed{Needs: needs, Why: line}
+					}
 				}
 			}
 		}
+	}
+	// A plain presence failure beside a blocking SKIP is the verdict: the
+	// trial cannot start for a reason the SKIP does not name (and the
+	// presence row keeps both).
+	if plainFail {
+		out.Skip = nil
 	}
 	rows = append(rows, rowOf("extra_bots_present", presentOK, compactNames(names), strings.Join(presentEv, "; ")))
 	rows = append(rows, rowOf("extra_bots_role", roleOK, specRoles(rawExtras), strings.Join(roleEv, "; ")))
@@ -732,6 +812,12 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 	}
 	out.ExtraSlots = slots
 	guids["extras"] = guidsList(guidList)
+	// A collected capability SKIP is the verdict unless a plain presence
+	// failure elsewhere names a cause it does not (then the failed presence
+	// row is the verdict and both reasons stay in it).
+	if capSkip != nil && !plainFail {
+		return out, rows, capSkip
+	}
 	return out, rows, nil
 }
 
@@ -819,6 +905,13 @@ func (p *Provisioner) unitGUIDOf(ctx context.Context, name string) string {
 	if g := p.partyGUIDOf(ctx, name); g != "" {
 		return g
 	}
+	return p.unitGUIDOfName(ctx, name)
+}
+
+// unitGUIDOfName reads the character's guid from the units model only: a
+// caller that just polled the party roster does not ask it again (each roster
+// call would spend a fresh timeout).
+func (p *Provisioner) unitGUIDOfName(ctx context.Context, name string) string {
 	tctx, cancel := p.ctxOf(ctx)
 	defer cancel()
 	units, err := p.Client.Units(tctx, 60)
