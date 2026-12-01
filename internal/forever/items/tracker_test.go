@@ -646,6 +646,16 @@ func TestTrackerPushIntoTheKeyRingKeepsItOutOfItems(t *testing.T) {
 	if rows := inv.Find(1234); len(rows) != 1 || rows[0].Placed() {
 		t.Fatalf("the key whose own container is a bag is %+v", rows)
 	}
+	// The same item's own container returns to the character with no decoded slot: the spent kind must not come
+	// back and hide it from the carried rows.
+	apply(t, w, itemCreate(key, 1234, 1, 0, 0, selfGUID, selfGUID))
+	inv = tr.Sync(w, selfGUID, again.Add(6*time.Second))
+	if keys = inv.Keyring(); len(keys) != 0 {
+		t.Fatalf("a spent key-ring kind came back: %+v", keys)
+	}
+	if rows := inv.Find(1234); len(rows) != 1 || rows[0].Placed() {
+		t.Fatalf("the key back in the character's own container is %+v", rows)
+	}
 }
 
 // TestTrackerPlacementAgreementAndReset proves a bag placement for an item the item's own block says the character

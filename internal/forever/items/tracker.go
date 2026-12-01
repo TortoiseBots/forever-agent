@@ -404,7 +404,9 @@ func (t *Tracker) apply(inv *Inventory, now time.Time) {
 	}
 	rows := inv.Items[:0]
 	for _, it := range inv.Items {
-		if !it.Placed() {
+		// placed is the snapshot's own word, taken before a push placement fills the row.
+		placed := it.Placed()
+		if !placed {
 			// A placement fills a row the snapshot cannot place; a row the snapshot places is the server's word.
 			if pl, ok := t.placements[it.GUID]; ok && t.placementAgrees(it, pl.pos) {
 				it.Container, it.Slot = pl.pos.Container, pl.pos.Slot
@@ -423,11 +425,17 @@ func (t *Tracker) apply(inv *Inventory, now time.Time) {
 				it.Location = locationAt(it.Container, it.Slot)
 			}
 		}
-		if !it.Placed() {
-			if pos, ok := t.keyring[it.GUID]; ok && t.placementAgrees(it, pos) {
+		if pos, ok := t.keyring[it.GUID]; ok {
+			switch {
+			case placed || !t.placementAgrees(it, pos):
+				// The snapshot's own slot, or the item's own container, contradicts the kind the push named: the
+				// push's word is spent, and a later move back to the character must not put the key in the key ring
+				// again.
+				delete(t.keyring, it.GUID)
+				delete(t.placements, it.GUID)
+			case !it.Placed():
 				// The push named the key ring and the placement's slot guess has expired: the key stays a key-ring
-				// row with an unknown slot instead of returning to the carried rows, unless its own container says
-				// it moved elsewhere.
+				// row with an unknown slot instead of returning to the carried rows.
 				it.Location = LocationKeyring
 			}
 		}
