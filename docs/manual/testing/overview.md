@@ -4,7 +4,7 @@ title: How a run is judged
 description: The four ways the agent turns a recording or a test run into a verdict, and which one answers which question.
 tags: [testing, overview, verdicts, traces, trials]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-24T20:35:15Z }
+generated: { by: forever-agent docs, at: 2026-11-29T10:12:39Z }
 sources:
   - id: tracecheck
     resource: internal/tracecheck/tracecheck.go
@@ -64,8 +64,8 @@ The rule behind every judge is the same: **unknown stays unknown**. A check whos
 | `trace-score` | no check failed | `11` a check failed, `2` usage |
 | `bughunt` | the hunt ran (hits are not an error) | `2` usage, bad input or an unreadable rule input |
 | `trials score` | no FAIL and no INVALID | `1` any FAIL, `3` any INVALID (no FAIL), `1` a scoring error |
-| `trials run` | every trial ran and the run scored | `1` run or score error, `5` disconnected, `15` slot refused |
-| `trials sweep` | every planned trial ran and PASSed | `1` otherwise |
+| `trials run` | every trial ran, the run scored and every teardown was proven | `1` run or score error or a teardown that was not proven, `5` disconnected, `15` slot refused |
+| `trials sweep` | every planned trial ran, PASSed and its teardown was proven | `1` otherwise |
 | `forever spell-score` | no member failed | `1` a member failed, `2` usage or load error |
 | `fight-score` | always, warnings never fail | `2` usage |
 | `scenario run` | every check passed | `14` a check failed, `15` the run errored |

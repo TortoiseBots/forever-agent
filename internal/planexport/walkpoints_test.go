@@ -352,3 +352,162 @@ func TestCheckWalkPointsMarksTheUnplannedHops(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckWalkPointsFromAGroupWithNoStandChecksTheRest: a pull group whose stand the run does not emit (the leg's to
+// stands inside the look's standoff, so the run stays where it is) has no walk point of its own. A run placed at that
+// group must still be checked from the next point on: the boss here stands over the gap, and its hop fails. Before the
+// fix the label the check waited for never appeared, so every point after the start was skipped and the check passed.
+func TestCheckWalkPointsFromAGroupWithNoStandChecksTheRest(t *testing.T) {
+	p := &dungeon.Plan{
+		Name:     "nostand",
+		Map:      43,
+		Entrance: dungeon.Point{X: 0, Y: 0, Z: 0},
+		Legs: []dungeon.Leg{{
+			Name: "one",
+			To:   dungeon.Point{X: 0, Y: 0, Z: 0},
+			PullGroups: []dungeon.PullGroup{{
+				Entries:   []uint32{1},
+				Positions: []dungeon.Point{{X: 0, Y: 5, Z: 0}},
+			}},
+			Boss: &dungeon.Boss{Entry: 2, Position: dungeon.Point{X: 0, Y: 100, Z: 0}},
+		}},
+	}
+	if got := ForeverWalkPoints(p); len(got) != 3 {
+		t.Fatalf("walk points %v, want the to, the group's stand candidate (not walked) and the boss", got)
+	}
+	group := 0
+	check, err := CheckWalkPointsAt(p, walkPlanner(t, walkGap()), 0, &group)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(check.Issues) != 1 || check.Issues[0].Part != "boss" {
+		t.Fatalf("issues %v want the boss hop from the gather spot to fail: the check skipped every point after the start", check.Issues)
+	}
+}
+
+// TestCheckWalkPointsFromAGroupWhoseStandTheFullPlanSkips: the full-plan walk walks nowhere for group 2 because its own
+// cursor (group 1's approach) already stands inside the look's standoff of group 2's pack, so the group carries its stand
+// candidate unwalked. A run placed at group 2 starts at the leg's to, far from the pack: the run computes a stand there
+// and walks to it, so the check must plan that hop too (two hops here: the gather spot to the stand, then the boss).
+func TestCheckWalkPointsFromAGroupWhoseStandTheFullPlanSkips(t *testing.T) {
+	p := &dungeon.Plan{
+		Name:     "skippedstand",
+		Map:      43,
+		Entrance: dungeon.Point{X: 0, Y: 0, Z: 0},
+		Legs: []dungeon.Leg{{
+			Name: "one",
+			To:   dungeon.Point{X: 0, Y: 0, Z: 0},
+			PullGroups: []dungeon.PullGroup{
+				{Entries: []uint32{1}, Positions: []dungeon.Point{{X: 0, Y: 100, Z: 0}},
+					Approach: []dungeon.Point{{X: 0, Y: 95, Z: 0}}},
+				{Entries: []uint32{2}, Positions: []dungeon.Point{{X: 0, Y: 102, Z: 0}}},
+			},
+			Boss: &dungeon.Boss{Entry: 3, Position: dungeon.Point{X: 0, Y: 200, Z: 0}},
+		}},
+	}
+	candidate := false
+	for _, w := range ForeverWalkPoints(p) {
+		if w.Part == "pull group 2 stand" {
+			candidate = true
+		}
+	}
+	if !candidate {
+		t.Fatalf("the full plan keeps no stand candidate for group 2")
+	}
+	group := 1
+	check, err := CheckWalkPointsAt(p, walkPlanner(t, walkFloor()), 0, &group)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(check.Issues) != 0 {
+		t.Fatalf("issues %v, want none on a flat floor", check.Issues)
+	}
+	if check.Planned != 2 {
+		t.Fatalf("%d hops planned, want the gather spot to the stand and the stand to the boss", check.Planned)
+	}
+}
+
+// TestCheckWalkPointsChecksALaterGroupStandTheFullRunSkips: the full run walks nowhere for group 2 (group 1's stand
+// stands within the look's standoff of its pack), but a run placed at group 1 ends its first hop 21 yd off the pack's
+// line and still needs a stand for group 2. The candidate must stay in the list so that hop is planned; before the fix
+// no point existed for group 2 and the partial check planned one hop fewer than the live run walks.
+func TestCheckWalkPointsChecksALaterGroupStandTheFullRunSkips(t *testing.T) {
+	p := &dungeon.Plan{
+		Name:     "laterstand",
+		Map:      43,
+		Entrance: dungeon.Point{X: 0, Y: 0, Z: 0},
+		Legs: []dungeon.Leg{{
+			Name: "one",
+			To:   dungeon.Point{X: 0, Y: 0, Z: 0},
+			PullGroups: []dungeon.PullGroup{
+				{Entries: []uint32{1}, Positions: []dungeon.Point{{X: 0, Y: 102, Z: 0}}},
+				{Entries: []uint32{2}, Positions: []dungeon.Point{{X: 0, Y: 60, Z: 0}}},
+			},
+		}},
+	}
+	group := 0
+	check, err := CheckWalkPointsAt(p, &bendRouter{}, 0, &group)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(check.Issues) != 0 {
+		t.Fatalf("issues %v, want none on complete routes", check.Issues)
+	}
+	if check.Planned != 2 {
+		t.Fatalf("%d hops planned, want the gather spot to group 1's stand and that stand to group 2's", check.Planned)
+	}
+}
+
+// bendRouter answers every path with a route that bends 40 yd aside of the straight line: the gather path is longer, so
+// its standoff point is not the straight line's.
+type bendRouter struct{ calls []navmesh.Vec3 }
+
+func (r *bendRouter) PathTo(_ uint32, from, to navmesh.Vec3) (navmesh.Route, error) {
+	r.calls = append(r.calls, from)
+	return navmesh.Route{Kind: navmesh.RouteComplete, Start: from, End: to,
+		Points: []navmesh.Vec3{from, {from[0] + 40, from[1], from[2]}, to}}, nil
+}
+
+// TestCheckWalkPointsGathersOnTheRunsPath: the commander brings the party to the gather spot along its own route, not
+// the straight line (dungeon.GatherSpot's path). The first hop must start where that route puts the party: here the bend
+// moves the gather spot 20 yd aside of the straight line's.
+func TestCheckWalkPointsGathersOnTheRunsPath(t *testing.T) {
+	p := &dungeon.Plan{
+		Name:     "bend",
+		Map:      43,
+		Entrance: dungeon.Point{X: 0, Y: 0, Z: 0},
+		Legs: []dungeon.Leg{{
+			Name: "one",
+			To:   dungeon.Point{X: 0, Y: 0, Z: 0},
+			PullGroups: []dungeon.PullGroup{{
+				Entries:   []uint32{1},
+				Positions: []dungeon.Point{{X: 0, Y: 102, Z: 0}},
+			}},
+		}},
+	}
+	nav := &bendRouter{}
+	group := 0
+	check, err := CheckWalkPointsAt(p, nav, 0, &group)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nav.calls) == 0 {
+		t.Fatal("no path was asked for")
+	}
+	if from := nav.calls[len(nav.calls)-1]; from[0] < 5 {
+		t.Fatalf("the first hop starts at %.1f %.1f, the straight line's gather spot; want the route's", from[0], from[1])
+	}
+	if check.Planned != 1 {
+		t.Fatalf("%d hops planned, want the gather spot to the stand on a complete route", check.Planned)
+	}
+}
+
+// TestWalkGatherPathNilRouter: a nil router (a check that has no tiles to plan the gather spot on) answers no path, so
+// GatherSpot falls back to the straight line, instead of dereferencing it.
+func TestWalkGatherPathNilRouter(t *testing.T) {
+	var nav WalkRouter
+	got := WalkGatherPath(nav, 43)(dungeon.Point{X: 1}, dungeon.Point{X: 2})
+	if got != nil {
+		t.Fatalf("points %v, want none", got)
+	}
+}

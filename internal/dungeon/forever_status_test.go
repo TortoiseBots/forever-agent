@@ -186,10 +186,10 @@ func TestSharedPlansKeepTurtleContent(t *testing.T) {
 			}
 		}
 		// A plan with Turtle-only units cannot be cleared for Forever, so it says refused. Wailing Caverns has no such
-		// unit, and its three core spawn rows and the off-tiles point were re-placed in the #301 plan round, so it is
-		// the one plan here that is exported.
+		// unit, and its three core spawn rows and the off-tiles point were re-placed in the #301 plan round; the Naralex
+		// event (#314) has none either and exports since gossip and hold rows are carried. Those two are the exported ones.
 		want := ForeverRefused
-		if tc.plan == "wailing_caverns" {
+		if tc.plan == "wailing_caverns" || tc.plan == "wailing_caverns-extra" {
 			want = ForeverExported
 		}
 		if word, _, _ := strings.Cut(p.ForeverStatus, " "); word != want {
@@ -308,7 +308,7 @@ func TestBatchPlansKeepTheirContent(t *testing.T) {
 		{"stratholme_undead", 6, 0, 83, 286,
 			"6b21f869f6494ddd306614c78e24716e50fdc716d0870fc4c3ba2774811536dc"},
 		{"wailing_caverns-extra", 12, 17, 4, 22,
-			"5e62bd85437907f971198bdeaedccbd6a88d61e11f619a3b039af27db57eff5c"},
+			"9147159aee2ea17bdd53381c4a4a2bfb2683299b097c78977d72a3b19e3c067a"},
 	}
 	for _, tc := range tests {
 		path := filepath.Join(plansDir, tc.plan+".json")

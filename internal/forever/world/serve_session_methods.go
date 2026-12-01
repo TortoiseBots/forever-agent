@@ -727,6 +727,12 @@ func registerServeMethods(srv *rpc.Server, st *serveState) {
 		}
 		return commandResult(p.Line, rep), nil
 	}))
+	// expect_item_change announces a server-side item command the agent is about to send on this character (a
+	// `.tb` test-kit move, a GM `.additem`): its ActivePlayerData update is the bench's own and is not marked stale.
+	srv.Register("expect_item_change", serveCallTyped(st, func(s *session, _ context.Context, _ serveEmpty) (serveEmpty, error) {
+		s.expectOwnItemMove()
+		return serveEmpty{}, nil
+	}))
 	srv.Register("commander", serveCallTyped(st, func(s *session, ctx context.Context, p serveCommanderParams) (ServeCommander, error) {
 		return s.serveCommander(ctx, st, p)
 	}))

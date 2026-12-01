@@ -22,10 +22,12 @@ package live
 // the bench did not create is never removed: only a "given" move's units are,
 // and only while the bags hold exactly them.
 //
-// A kit piece is given while its slot is still occupied: the core's own
-// additem equips a piece whose slot is free, and an item on the body has no
-// instance the bench can name. An empty slot with no copy the character
-// carries is therefore a fail-closed row, never a guess.
+// A kit piece is given through the GM's `.additem`, which stores through
+// CanStoreNewItem and StoreNewItem and never equips (cs_misc.cpp
+// HandleAddItemCommand): the piece lands in the bags with a placed instance
+// the inventory read names, whatever its slot holds, and the serve's equip
+// puts exactly that instance on. An empty slot is therefore given into like a
+// taken one.
 //
 // The record also remembers the instance the bench last saw in each slot
 // (`known`). A later run of the same session cannot read it from the snapshot
@@ -179,6 +181,19 @@ func (st *playerGearState) addMove(mv playerGearMove) {
 	st.Moves = append(st.Moves, mv)
 }
 
+// givenMove finds this bench's unresolved "given" move of one kit piece: a
+// give whose answer was lost left the move without its instance, and only
+// that instance lets the teardown remove the copy (playergear.go).
+func (st playerGearState) givenMove(slot int, entry int64) (int, bool) {
+	for i := len(st.Moves) - 1; i >= 0; i-- {
+		mv := st.Moves[i]
+		if mv.Kind == "given" && mv.Slot == slot && mv.Entry == entry && strings.TrimSpace(mv.GUID) == "" {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
 // insertMoveAt puts a move before another one: a two-hander that displaces the
 // off-hand must be undone after the off-hand is put back, i.e. the
 // displacement has to come first in the list.
@@ -245,6 +260,17 @@ func (io *playerGearIO) timeoutVal() time.Duration {
 
 func (io *playerGearIO) ctxOf(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, io.timeoutVal())
+}
+
+// expectOwnItemMove tells the serve that the command about to go out changes this character's own items on the
+// server (the `.tb` move or the GM `.additem`): its ActivePlayerData update is that command's own, so the client must
+// not mark its inventory stale for it (Client.ExpectItemChange). Best effort: an older serve has no such method, and
+// every read the bench acts on is the server's own.
+func (io *playerGearIO) expectOwnItemMove(ctx context.Context) {
+	if io.Client == nil {
+		return
+	}
+	_ = io.Client.ExpectItemChange(ctx)
 }
 
 func (io *playerGearIO) log(row map[string]any) {
@@ -470,6 +496,7 @@ func (io *playerGearIO) unequip(ctx context.Context, p playerGearPiece) (bool, s
 		return false, "", fmt.Errorf("item %d has no recorded instance", p.Entry)
 	}
 	tctx, cancel := io.ctxOf(ctx)
+	io.expectOwnItemMove(tctx)
 	res, _, err := io.TB.UnequipItemInstance(tctx, io.Player, p.GUID)
 	cancel()
 	io.log(map[string]any{"kind": "unequip", "player": io.Player, "item_id": p.Entry,
@@ -502,6 +529,7 @@ func (io *playerGearIO) give(ctx context.Context, guard *Guard, self string, ent
 		return "", fmt.Errorf("no GM guard or player guid to give item %d", entry)
 	}
 	gctx, cancel := io.ctxOf(ctx)
+	io.expectOwnItemMove(gctx)
 	err := guard.Send(gctx, "additem", TargetSelf, self, fmt.Sprint(entry), "1")
 	cancel()
 	io.log(map[string]any{"kind": "additem", "player": io.Player, "item_id": entry, "count": 1, "error": errText(err)})
@@ -564,6 +592,7 @@ func (io *playerGearIO) removeUnits(ctx context.Context, entry int64, units int,
 		return 0, fmt.Errorf("the bags hold %d unit(s) of item %d but not the instance %s the give created; left in place", have, entry, canonGUID(guid))
 	}
 	tctx, cancel := io.ctxOf(ctx)
+	io.expectOwnItemMove(tctx)
 	res, _, rerr := io.TB.RemoveItemByID(tctx, io.Player, uint32(entry), uint32(units))
 	cancel()
 	io.log(map[string]any{"kind": "removeitem", "player": io.Player, "item_id": entry,
@@ -644,6 +673,20 @@ func (io *playerGearIO) undoMove(ctx context.Context, st *playerGearState, mv pl
 	default:
 		return fmt.Errorf("unknown player gear move %q on slot %d", mv.Kind, mv.Slot)
 	}
+}
+
+// playerGearRecorded reports whether the gear record names at least one move
+// the bench made (an unreadable record counts: fail closed, the verdict says
+// the character may be changed).
+func playerGearRecorded(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	st, err := loadPlayerGear(path)
+	if err != nil {
+		return true
+	}
+	return len(st.Moves) > 0
 }
 
 // restorePlayerGear undoes every move this bench recorded on the player's

@@ -241,7 +241,7 @@ func (s *sessionFile) forSession(server, account, character string) (BenchSessio
 
 // sessions is the provisioner's session file (in memory when no path).
 func (p *Provisioner) sessions() *sessionFile {
-	p.grants() // the same once initialises both files
+	p.initFiles() // the same once initialises both files
 	return p.sessionLog
 }
 

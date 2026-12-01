@@ -105,7 +105,7 @@ func planCheckCmd(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "plan-check: %s: %v\n", n, err)
 			return exitUsage
 		}
-		lints, note, err := planLints(p, planner, *dir, *spawns, *floorAware, *approachHops, *forever)
+		lints, note, err := planLints(p, planner, *dir, *spawns, *floorAware, *approachHops, *forever, *from, opt.FromPullGroup)
 		if err != nil {
 			fmt.Fprintf(stderr, "plan-check: %s: %v\n", n, err)
 			return exitUsage
@@ -114,10 +114,11 @@ func planCheckCmd(args []string, stdout, stderr io.Writer) int {
 		// A Forever-exported plan is run by a player-led run that computes the stand for a pull group the plan gives no
 		// approach point for; the plan cannot show that point, so its walk is checked here with the run's own route (the
 		// same planner.PathTo the live walker calls, one hop after another: the first live Wailing Caverns run stopped on
-		// such a stand, 2026-11-29).
+		// such a stand, 2026-11-29). A --from-leg/--from-pull-group run only places the party before that point, so the
+		// legs and groups behind it are not walked or judged either.
 		var walk planexport.WalkCheck
 		if *forever {
-			if walk, err = planexport.CheckWalkPoints(p, planner); err != nil {
+			if walk, err = planexport.CheckWalkPointsAt(p, planner, *from, opt.FromPullGroup); err != nil {
 				fmt.Fprintf(stderr, "plan-check: %s: %v\n", n, err)
 				return exitUsage
 			}
@@ -252,7 +253,7 @@ func lintCountsText(c map[string]int) string {
 
 // planLints builds the plan's rows as plan-export writes them and lints them. A plan the exporter refuses is not a check
 // failure: the note says why the lints did not run.
-func planLints(p *dungeon.Plan, planner *navmesh.Planner, dir, spawnDir string, floorAware, approachHops, forever bool) ([]planlint.Finding, string, error) {
+func planLints(p *dungeon.Plan, planner *navmesh.Planner, dir, spawnDir string, floorAware, approachHops, forever bool, fromLeg int, fromGroup *int) ([]planlint.Finding, string, error) {
 	planner.SetAvoid(p.Map, dungeon.NavBoxes(p.Avoid))
 	opt := planexport.Options{Source: "plan-check", Cut: cutWith(planner, floorAware), ApproachHops: approachHops}
 	if forever {
@@ -262,13 +263,92 @@ func planLints(p *dungeon.Plan, planner *navmesh.Planner, dir, spawnDir string, 
 	if err != nil {
 		return nil, fmt.Sprintf("lints skipped: the exporter refused the plan: %v", err), nil
 	}
-	return lintResult(res, planner, dir, spawnDir, p, forever)
+	start, startNote := lintsStart(p, res, planner, fromLeg, fromGroup)
+	fs, note, err := lintResult(res, planner, dir, spawnDir, p, forever, start)
+	if err != nil {
+		return nil, note, err
+	}
+	if startNote != "" {
+		if note != "" {
+			note = startNote + "; " + note
+		} else {
+			note = startNote
+		}
+	}
+	return fs, note, nil
+}
+
+// lintsStart is where a run started with --from-leg/--from-pull-group begins: its first checked row and the point the
+// party is placed on (the leg's start or the group's gather spot; nil for the whole plan). The note says when the start
+// element has no exported rows (an optional or skip_export leg, a group the export leaves out) and the lints resume at the
+// first row the plan exports after it.
+func lintsStart(p *dungeon.Plan, res planexport.Result, planner *navmesh.Planner, fromLeg int, fromGroup *int) (*planlint.Start, string) {
+	var gatherPath func(from, to dungeon.Point) []dungeon.Point
+	if planner != nil {
+		gatherPath = planexport.WalkGatherPath(planner, p.Map)
+	}
+	switch {
+	case fromGroup != nil:
+		spot, _ := p.GatherSpot(fromLeg, *fromGroup, gatherPath)
+		for i, o := range res.Origins {
+			if o.Leg == fromLeg && o.Group == *fromGroup && (o.Part == "approach" || o.Part == "pull" || o.Part == "hold") {
+				return &planlint.Start{Row: i, Point: spot}, ""
+			}
+		}
+		// The starting leg, or the group, has no exported rows: the run still walks what the plan exports after it, so
+		// start at the first row at or after the group instead of checking nothing.
+		for i, o := range res.Origins {
+			if beforeRunGroup(o, fromLeg, *fromGroup) {
+				continue
+			}
+			note := fmt.Sprintf("the lints start at leg %d (%s): pull group %d of leg %d (%s) has no exported rows",
+				o.Leg, legName(p, o.Leg), *fromGroup+1, fromLeg, legName(p, fromLeg))
+			return &planlint.Start{Row: i, Point: spot}, note
+		}
+		return &planlint.Start{Row: len(res.Rows.Steps), Point: spot}, ""
+	case fromLeg > 0:
+		spot, _ := p.LegStart(fromLeg)
+		for i, o := range res.Origins {
+			if o.Leg >= fromLeg {
+				if o.Leg > fromLeg {
+					return &planlint.Start{Row: i, Point: spot}, fmt.Sprintf("the lints start at leg %d (%s): leg %d (%s) has no exported rows",
+						o.Leg, legName(p, o.Leg), fromLeg, legName(p, fromLeg))
+				}
+				return &planlint.Start{Row: i, Point: spot}, ""
+			}
+		}
+		return &planlint.Start{Row: len(res.Rows.Steps), Point: spot}, ""
+	}
+	return nil, ""
+}
+
+// beforeRunGroup says an origin row comes before pull group `group` of leg `leg` in the plan's row order: an earlier leg,
+// the leg's own via and `to` rows, or an earlier group.
+func beforeRunGroup(o planexport.RowOrigin, leg, group int) bool {
+	if o.Leg != leg {
+		return o.Leg < leg
+	}
+	switch o.Part {
+	case "via", "to", "cut":
+		return true
+	case "approach", "pull", "hold":
+		return o.Group < group
+	}
+	return false // a step, a boss or a chest stands after the leg's groups
+}
+
+// legName is a plan leg's name for a note ("" when the index has no leg).
+func legName(p *dungeon.Plan, leg int) string {
+	if leg < 0 || leg >= len(p.Legs) {
+		return ""
+	}
+	return p.Legs[leg].Name
 }
 
 // lintResult lints already built rows (an export's steps). p is the plan behind them (nil for a migration: the row's own
 // pull rules stand in); origins names each row's plan element, for the object lint's entry lookup.
-func lintResult(res planexport.Result, planner *navmesh.Planner, dir, spawnDir string, p *dungeon.Plan, forever bool) ([]planlint.Finding, string, error) {
-	return lintRows(res.Rows, res.Origins, planner, dir, spawnDir, p, forever)
+func lintResult(res planexport.Result, planner *navmesh.Planner, dir, spawnDir string, p *dungeon.Plan, forever bool, start *planlint.Start) ([]planlint.Finding, string, error) {
+	return lintRows(res.Rows, res.Origins, planner, dir, spawnDir, p, forever, start)
 }
 
 // foreverNav is a v16 planner as the plan check takes it. It does not offer ServerQuerier: a ForeverCore tile set cannot
@@ -291,7 +371,7 @@ const foreverServer = planexport.ServerForever
 
 // lintRows lints already built rows (an export's steps). p is the plan behind them (nil for a migration: the row's own
 // pull rules stand in); origins names each row's plan element, for the object lint's entry lookup (nil for a migration).
-func lintRows(rows planexport.Rows, origins []planexport.RowOrigin, planner *navmesh.Planner, dir, spawnDir string, p *dungeon.Plan, forever bool) ([]planlint.Finding, string, error) {
+func lintRows(rows planexport.Rows, origins []planexport.RowOrigin, planner *navmesh.Planner, dir, spawnDir string, p *dungeon.Plan, forever bool, start *planlint.Start) ([]planlint.Finding, string, error) {
 	var world *worldspawn.World
 	var note string
 	if forever {
@@ -299,7 +379,7 @@ func lintRows(rows planexport.Rows, origins []planexport.RowOrigin, planner *nav
 	} else {
 		world, note = worldForLints(dir, spawnDir, rows.Plan.Map)
 	}
-	opt := planlint.Options{Map: rows.Plan.Map, Level: 60, World: world}
+	opt := planlint.Options{Map: rows.Plan.Map, Level: 60, World: world, Start: start}
 	if p != nil {
 		opt.Raid, opt.KillFirst, opt.PullCeiling = p.IsRaid(), p.KillFirst, p.PullCeiling
 	}
@@ -311,9 +391,14 @@ func lintRows(rows planexport.Rows, origins []planexport.RowOrigin, planner *nav
 		// An empty object list fails at CheckObjects: a creature-only spawn
 		// file must not approve a plan with doors and levers unchecked. When
 		// the plan has no object-backed step the check adds no finding and
-		// the note says the object lint skipped for lack of game objects.
+		// the note says the object lint skipped for lack of game objects. A
+		// run started inside the plan does not open the objects before it.
+		fromRow := 0
+		if start != nil {
+			fromRow = start.Row
+		}
 		n := len(fs)
-		fs = append(fs, planlint.CheckObjects(rows, origins, p, world, foreverServer)...)
+		fs = append(fs, planlint.CheckObjects(rows, origins, p, world, foreverServer, fromRow)...)
 		if len(world.Objects) == 0 {
 			if len(fs) == n {
 				note += "; object lint skipped: the spawn list holds no game objects"
@@ -429,7 +514,7 @@ func planLintCmd(sqlFile, planName, spawns, dir string, planner *navmesh.Planner
 			return exitUsage
 		}
 	}
-	fs, note, err := lintRows(r, nil, planner, dir, spawns, nil, forever)
+	fs, note, err := lintRows(r, nil, planner, dir, spawns, nil, forever, nil)
 	if err != nil {
 		fmt.Fprintf(stderr, "plan-check: %v\n", err)
 		return exitUsage

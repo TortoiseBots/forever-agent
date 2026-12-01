@@ -93,6 +93,19 @@ func TestAfterBossRowsExempt(t *testing.T) {
 	}
 }
 
+// A boss row's own entry is its target, and a boss row with no radius takes
+// the module's DefaultBossRad: the move row the party stands on 25 yd from
+// Ossirian (inside 30 + 3) does not count his aggro at the stand, though the
+// row's Entries name only his first adds.
+func TestBossRowEntryIsATarget(t *testing.T) {
+	w := bossWorld()
+	b := bossStep(15339)
+	rows := rowsOf(move(100, 0, 0), move(25, 0, 0), b)
+	if fs := lintOne(t, rows, fakeNav{}, w); len(fs) != 0 {
+		t.Fatalf("boss-row stand findings %v, want none", fs)
+	}
+}
+
 // The stand of a pull row that lists the boss entry (a boss pulled with its
 // adds) is exempt.
 func TestBossPullStandExempt(t *testing.T) {
