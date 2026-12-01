@@ -1100,6 +1100,13 @@ func TestServeDeathPairsTheCorpsePointWithItsMap(t *testing.T) {
 	if strings.Contains(string(raw), "corpse_map") || strings.Contains(string(raw), "corpse_x") {
 		t.Fatalf("an unknown corpse emitted a point: %s", raw)
 	}
+	// A revival clears the live corpse: the historical point stays in the report, never in the RPC.
+	f.revive()
+	f.s.observeSelf(f.now)
+	out = f.s.serveDeath()
+	if out.Phase != "alive" || out.CorpseMap != nil || out.CorpseX != nil || out.CorpseY != nil || out.CorpseZ != nil {
+		t.Fatalf("death_status after the revival = %+v, want no corpse point", out)
+	}
 }
 
 // TestOfferAccepted: a resurrection offer arrives, AcceptResurrect answers 0 and the character comes back.

@@ -2093,7 +2093,7 @@ func (s *session) serveDeath() ServeDeath {
 	out := ServeDeath{
 		Phase: r.Phase, Released: r.Released,
 	}
-	if r.HasCorpse {
+	if d := s.deathState(); d.hasCorpse {
 		corpseMap, corpseX, corpseY, corpseZ := r.Corpse.ShowMapID, r.Corpse.X, r.Corpse.Y, r.Corpse.Z
 		out.CorpseMap, out.CorpseX, out.CorpseY, out.CorpseZ = &corpseMap, &corpseX, &corpseY, &corpseZ
 	}

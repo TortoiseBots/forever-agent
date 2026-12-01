@@ -43,7 +43,7 @@ sends a packet.
 | `resurrect` | bool | A live resurrection offer is waiting for an answer (an expired offer is not one). |
 | `resurrect_offer` | object | The offer behind `resurrect`, omitted when there is none: `caster` (GUID of the caster), `name` (the caster's name when the server sent one; a creature's), `sickness` (accepting costs resurrection sickness, a spirit healer), `timer` (the server's ten-second countdown applies), `expires_in_ms` (how long the offer is still answerable). |
 | `reclaim_in_ms` | number | Milliseconds until the corpse may be reclaimed; omitted when there is no limit. |
-| `corpse_map`, `corpse_x`, `corpse_y`, `corpse_z` | number | The map and position the ghost walks to (a dungeon corpse's entrance on the map the client shows), when the client knows it. |
+| `corpse_map`, `corpse_x`, `corpse_y`, `corpse_z` | number | The map and position the ghost walks to (a dungeon corpse's entrance on the map the client shows), when the client knows it and the death is current: a revival clears the point. |
 
 ```json
 {"dead": true, "ghost": false, "phase": "dead", "released": false,
