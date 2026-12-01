@@ -52,7 +52,7 @@ really has 35-50), the bank 63+ and the buyback 72-83, and the key ring 112-143 
 not known yet).
 
 `keyring` lists the key ring (slots 112-143) as rows of the same shape; those items are not in `items` and never
-count as backpack rows. A key-ring row's `location` is `keyring`, a `items` row's is `carried` (or `none` for an
+count as backpack rows. A key-ring row's `location` is `keyring`, an `items` row's is `carried` (or `none` for an
 item with no known position), so a reader need not guess from slot ranges whether a row is a key.
 
 `stale` means the client lost an inventory change it could not decode: positions may be wrong until the next login

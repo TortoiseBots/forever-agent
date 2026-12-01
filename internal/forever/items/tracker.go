@@ -413,6 +413,12 @@ func (t *Tracker) apply(inv *Inventory, now time.Time) {
 				it.Location = locationAt(it.Container, it.Slot)
 			}
 		}
+		if it.Location == LocationKeyring {
+			// A gain the push named in the key ring belongs there, not in the carried rows: the next own create
+			// places it the same way, and the inv answer must not show it in items meanwhile.
+			inv.keyring = append(inv.keyring, it)
+			continue
+		}
 		rows = append(rows, it)
 	}
 	inv.Items = rows
