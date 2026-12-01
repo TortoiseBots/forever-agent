@@ -177,6 +177,26 @@ func TestServeBuyIntoABagSlot(t *testing.T) {
 	}
 }
 
+// TestServeBuyRefusesAStaleBagSlot: a carried bag's GUID comes from the client's inventory mapping, which an update
+// the client could not read leaves wrong. A stale mapping names no bag worth purchasing into, so the buy is refused
+// before the purchase packet (the server resolves the GUID it is given, so a wrong one could charge the character
+// and fill a bag in another slot).
+func TestServeBuyRefusesAStaleBagSlot(t *testing.T) {
+	v := newVendorWorld(t, npc.NPCFlagVendor)
+	bag, slot := int(items.FirstBagSlot), 3
+	p := vendorParams()
+	p.ItemEntry = testI32(117)
+	p.Bag, p.Slot = &bag, &slot
+	v.s.inv.MarkStale("a server update could not be read")
+	res, err := v.s.serveBuy(context.Background(), p)
+	if err == nil || !strings.Contains(err.Error(), "stale") {
+		t.Fatalf("a stale bag mapping answered %+v %v", res, err)
+	}
+	if n := v.clientSends(wire.CMSGBuyItem); n != 0 {
+		t.Fatalf("a purchase went out for a stale bag mapping (%d)", n)
+	}
+}
+
 func TestServeBuyRefusesBadParamsBeforeAnySend(t *testing.T) {
 	v := newVendorWorld(t, npc.NPCFlagVendor)
 	zero, bag, emptyBag, backpackSlot := 0, int(items.FirstBagSlot), int(items.FirstBagSlot)+1, 34

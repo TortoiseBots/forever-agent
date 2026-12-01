@@ -209,7 +209,12 @@ func (s *session) serveBuy(parent context.Context, p serveNPCParams) (ServeNPCRe
 		return ServeNPCResult{}, errors.New("buy: the character's own create has not arrived yet")
 	}
 	// The destination is resolved before the list is read: a bag this character does not carry is refused while no
-	// packet has gone out.
+	// packet has gone out. A carried bag's GUID is the inventory's mapping, so a stale inventory is refused first.
+	if carriedBag(p.Bag) {
+		if err := staleRefusal("buy", before); err != nil {
+			return ServeNPCResult{}, err
+		}
+	}
 	_, destSlot, err := buyDestination(before, s.selfGUID(), p.Bag, p.Slot)
 	if err != nil {
 		return ServeNPCResult{}, fmt.Errorf("buy: %w", err)

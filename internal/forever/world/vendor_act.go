@@ -306,6 +306,12 @@ func buyDestination(inv items.Inventory, self wire.GUID, bag, slot *int) (wire.G
 	return container, uint32(*slot), nil
 }
 
+// carriedBag reports whether a destination names a carried bag (30-33): its container GUID comes from the
+// inventory's bag mapping, unlike the backpack, whose container is the character itself.
+func carriedBag(bag *int) bool {
+	return bag != nil && *bag >= int(items.FirstBagSlot) && *bag < int(items.FirstBagSlot+items.BagSlots)
+}
+
 // buyStepDestination reads a buy step's bag= and slot= arguments.
 func buyStepDestination(step ActStep) (bag, slot *int, err error) {
 	parse := func(key string) (*int, error) {
@@ -379,6 +385,13 @@ func (s *session) actBuy(ctx context.Context, a *actState, step ActStep) error {
 		return s.actFail(a, step, err)
 	}
 	before := s.inventoryNow()
+	// The fresh read is the one the list read left behind: a carried bag's GUID is this inventory's mapping, so a
+	// stale one is refused here, right before the purchase goes out (the destination resolved below).
+	if carriedBag(bag) {
+		if err := staleRefusal("buy", before); err != nil {
+			return s.actFail(a, step, err)
+		}
+	}
 	container, destSlot, err := buyDestination(before, self, bag, slot)
 	if err != nil {
 		return s.actFail(a, step, fmt.Errorf("buy: %w", err))

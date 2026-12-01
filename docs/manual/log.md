@@ -1,5 +1,11 @@
 # Directory Update Log
 
+## 2026-12-01
+
+* **Fix**: [`use_object`](player-actions/quests-and-loot.md#use_object) ties a character's self-cast to the object: it counts only for the object types whose use makes the player cast on itself (trap, goober, ritual, spellcaster, meeting stone, gathering node), and a self-cast that arrives while the character already had a cast in flight stays unconfirmed. A self-cast during another object's silent use no longer reports `ok: true`.
+* **Update**: [`use_object`](player-actions/quests-and-loot.md#use_object) reports a camera object's `SMSG_TRIGGER_CINEMATIC` as the `cinematic` outcome with `event.data.cinematic_id` instead of waiting out the budget and answering `none`; the event log's [kinds](daemon/events-and-logs.md#event_log) list it, and the row has no source because the packet names no object.
+* **Fix**: `buy` in [Vendors and gossip](player-actions/vendors-and-gossip.md#buy) refuses a carried `bag` destination while the inventory is stale and sends no purchase, because the bag's container GUID comes from a mapping the client could not keep current and the server would store the purchase in the bag that GUID names.
+
 ## 2026-11-30
 
 * **Fix**: `forever-agent trials leftovers` in [trials](testing/trials.md) refuses the listing as incomplete when two records of one instance agree on the give but carry a different restoration state (worn, equip slot, equip pending, displaced pieces, undo order, or the grant and pending link), the conflict adoption already fails closed on, so the two copies can no longer show as one normal row that looks safe to clean up.

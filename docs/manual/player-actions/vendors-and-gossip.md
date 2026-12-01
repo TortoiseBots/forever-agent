@@ -4,7 +4,7 @@ title: Vendors and gossip
 description: Open a vendor, buy and sell items, and read and choose the options of an NPC's gossip menu.
 tags: [player-actions, vendors, gossip, npc]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-29T12:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T10:00:00Z }
 sources:
   - id: npc-methods
     resource: internal/forever/world/serve_npc_methods.go
@@ -82,8 +82,11 @@ GUID to its bag slot, `ItemHandler.cpp:589-593`). The server tries the named slo
 free place when that slot cannot take the whole quantity (a full slot, or a stack that fills up), so the slot is a
 preference, not a guarantee, and the success answer still says only that the inventory holds more of the item. A bag
 this character does not carry, a slot outside the ranges above, and `bag` without `slot` are refused before any
-packet, as RPC errors. The list is read first when this vendor's list is not cached. A refusal is `ok: false` with a
-`vendor_buy_failed` event carrying the server's reason (no money, full bags, sold out).
+packet, as RPC errors. A `bag` destination is also refused while the inventory is stale (a server change the client
+could not read), and no purchase is sent: the bag's container GUID comes from that mapping, which may name a bag the
+server has since moved to another slot, and the server would store the purchase in the bag that GUID names. The list
+is read first when this vendor's list is not cached. A refusal is `ok: false` with a `vendor_buy_failed` event
+carrying the server's reason (no money, full bags, sold out).
 
 # sell
 

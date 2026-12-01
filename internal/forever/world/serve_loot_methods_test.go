@@ -30,6 +30,7 @@ var (
 	lootDoor    = wire.GUID{Low: 0xB002, High: uint64(objects.TypeGameObject) << 58}
 	lootFarObj  = wire.GUID{Low: 0xB003, High: uint64(objects.TypeGameObject) << 58}
 	lootUnsel   = wire.GUID{Low: 0xB004, High: uint64(objects.TypeGameObject) << 58}
+	lootCamera  = wire.GUID{Low: 0xB005, High: uint64(objects.TypeGameObject) << 58}
 	lootIDA     = wire.GUID{Low: 0x900A, High: 15 << 58}
 	lootIDB     = wire.GUID{Low: 0x900B, High: 15 << 58}
 	lootIDChest = wire.GUID{Low: 0x900C, High: 15 << 58}
@@ -593,40 +594,42 @@ func TestServeUseObjectAnswersWiderSet(t *testing.T) {
 	ctx := context.Background()
 	cases := []struct {
 		name   string
+		goType int8
 		answer func(l *lootWorld, obj wire.GUID)
 		want   string
 	}{
-		{"gossip", func(l *lootWorld, obj wire.GUID) {
+		{name: "gossip", answer: func(l *lootWorld, obj wire.GUID) {
 			l.deliverNPC(wire.SMSGGossipMessage, buildGossipMessage(obj, 42, 1, npc.GossipOptionVendor, "hi"))
-		}, events.KindGossip},
-		{"vendor list", func(l *lootWorld, obj wire.GUID) {
+		}, want: events.KindGossip},
+		{name: "vendor list", answer: func(l *lootWorld, obj wire.GUID) {
 			l.deliverVendor(wire.SMSGVendorInventory, vendorListPayload(obj, nil))
-		}, events.KindVendorList},
-		{"trainer list", func(l *lootWorld, obj wire.GUID) {
+		}, want: events.KindVendorList},
+		{name: "trainer list", answer: func(l *lootWorld, obj wire.GUID) {
 			l.deliverTrainer(wire.SMSGTrainerList, trainerListPayload(obj, 1, nil))
-		}, events.KindTrainerList},
-		{"quest list", func(l *lootWorld, obj wire.GUID) {
+		}, want: events.KindTrainerList},
+		{name: "quest list", answer: func(l *lootWorld, obj wire.GUID) {
 			l.deliverNPC(wire.SMSGQuestGiverQuestList, questListFor(obj, "Greetings."))
-		}, events.KindQuestList},
-		{"quest details", func(l *lootWorld, obj wire.GUID) {
+		}, want: events.KindQuestList},
+		{name: "quest details", answer: func(l *lootWorld, obj wire.GUID) {
 			l.deliverQuest(wire.SMSGQuestGiverQuestDetails, questDetailsFrom(obj, 1001, 0, 0, "Quest"))
-		}, events.KindQuestDetails},
-		{"object casts", func(l *lootWorld, obj wire.GUID) {
+		}, want: events.KindQuestDetails},
+		{name: "object casts", answer: func(l *lootWorld, obj wire.GUID) {
 			l.server(wire.SMSGSpellStart, buildSpellStart(obj, obj, combat.CastGUID(0, 772, 1), 772, 0, combat.SpellTarget{Unit: itemSelf}))
-		}, events.KindSpellStart},
-		{"player casts at the object", func(l *lootWorld, obj wire.GUID) {
+		}, want: events.KindSpellStart},
+		{name: "player casts at the object", answer: func(l *lootWorld, obj wire.GUID) {
 			l.server(wire.SMSGSpellGo, buildSpellGo(itemSelf, itemSelf, combat.CastGUID(0, 772, 2), 772, 0, combat.SpellTarget{Unit: obj}))
-		}, events.KindSpellGo},
+		}, want: events.KindSpellGo},
 		// A spellcaster object and a trap with playerCast make the character cast the spell on itself
-		// (GameObject.cpp:2849-2853, :3240-3269), so the source and target are both the character.
-		{"player casts it on itself", func(l *lootWorld, obj wire.GUID) {
+		// (GameObject.cpp:2849-2853, :3240-3269), so the source and target are both the character. Only those
+		// object types can, so the test uses one instead of a door (see TestServeUseObjectLeavesAStaleSelfCastUnconfirmed).
+		{name: "player casts it on itself", goType: 22, answer: func(l *lootWorld, obj wire.GUID) {
 			l.server(wire.SMSGSpellGo, buildSpellGo(itemSelf, itemSelf, combat.CastGUID(0, 772, 4), 772, 0, combat.SpellTarget{Unit: itemSelf}))
-		}, events.KindSpellGo},
+		}, want: events.KindSpellGo},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			l := newLootWorld(t)
-			l.place(fakeGameObjectCreate(fakePacked(lootDoor), 0, 1, 0, 0, 17153, 0, 0))
+			l.place(fakeGameObjectCreate(fakePacked(lootDoor), 0, 1, 0, 0, 17153, 0, tc.goType))
 			l.owners[lootDoor] = &lootOwnerDef{use: func() { tc.answer(l, lootDoor) }}
 			res, err := l.s.serveUseObject(ctx, serveUseObjectParams{GUID: GUID(lootDoor)})
 			if err != nil || !res.OK || res.Outcome != tc.want || res.Event == nil || res.Event.Kind != tc.want {
@@ -648,6 +651,70 @@ func TestServeUseObjectIgnoresAnUnrelatedSpell(t *testing.T) {
 	if err != nil || res.OK || res.Outcome != "none" || res.Event != nil {
 		t.Fatalf("another unit's spell answered %+v %v", res, err)
 	}
+}
+
+// TestServeUseObjectLeavesAStaleSelfCastUnconfirmed: a self-cast confirms a use only when the object is one whose
+// use makes the character cast on itself and the character had no cast of its own in flight when the use went out.
+// A cast that was already running when the use went out, or a self-cast during a door use, is not the object's
+// answer (GameObject.cpp:2848-2853, :3240-3269, :3630-3652).
+func TestServeUseObjectLeavesAStaleSelfCastUnconfirmed(t *testing.T) {
+	castID := combat.CastGUID(0, 772, 5)
+	cases := []struct {
+		name   string
+		goType int8
+	}{
+		{name: "silent door use", goType: 0},
+		{name: "spellcaster use with a cast in flight", goType: 22},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLootWorld(t)
+			l.place(fakeGameObjectCreate(fakePacked(lootDoor), 0, 1, 0, 0, 17153, 0, tc.goType))
+			// The character's own cast was already in flight when the use went out.
+			l.server(wire.SMSGSpellStart, buildSpellStart(itemSelf, itemSelf, castID, 772, 1500, combat.SpellTarget{Unit: itemSelf}))
+			l.s.fight.castOpen, l.s.fight.castSpell = true, 772
+			l.owners[lootDoor] = &lootOwnerDef{use: func() {
+				l.server(wire.SMSGSpellGo, buildSpellGo(itemSelf, itemSelf, castID, 772, 0, combat.SpellTarget{Unit: itemSelf}))
+			}}
+			res, err := l.s.serveUseObject(context.Background(), serveUseObjectParams{GUID: GUID(lootDoor), WaitMS: 30})
+			if err != nil || res.OK || res.Outcome != "none" || res.Event != nil {
+				t.Fatalf("a stale self-cast answered %+v %v", res, err)
+			}
+		})
+	}
+}
+
+// TestServeUseObjectCinematic: a camera object (type 13) answers with SMSG_TRIGGER_CINEMATIC and no object update
+// (GameObject.cpp:3023-3042). The packet is the whole answer, so the use reports the cinematic outcome and its id
+// instead of waiting out the budget and reporting silence.
+func TestServeUseObjectCinematic(t *testing.T) {
+	l := newLootWorld(t)
+	l.place(fakeGameObjectCreate(fakePacked(lootCamera), 0, 1, 0, 0, 17600, 0, 13))
+	l.owners[lootCamera] = &lootOwnerDef{use: func() {
+		l.server(wire.SMSGTriggerCinematic, buildTriggerCinematic(41))
+	}}
+	res, err := l.s.serveUseObject(context.Background(), serveUseObjectParams{GUID: GUID(lootCamera)})
+	if err != nil || !res.OK || res.Outcome != events.KindCinematic {
+		t.Fatalf("camera: %+v %v", res, err)
+	}
+	if res.Event == nil || res.Event.Kind != events.KindCinematic {
+		t.Fatalf("camera event %+v", res.Event)
+	}
+	if got := res.Event.Data["cinematic_id"]; got != uint32(41) {
+		t.Fatalf("cinematic id %v", got)
+	}
+	if res.Object.GUID != GUID(lootCamera) || res.Object.State != 0 {
+		t.Fatalf("the camera changed: %+v", res.Object)
+	}
+}
+
+// buildTriggerCinematic is SMSG_TRIGGER_CINEMATIC: the cinematic id and the conversation GUID
+// (MiscPackets.cpp:187-193).
+func buildTriggerCinematic(id uint32) []byte {
+	w := wire.NewWriter()
+	w.WriteU32(id)
+	wire.WritePackedGUID(w, wire.GUID{})
+	return w.Bytes()
 }
 
 func TestServeUseObjectNoAnswerHintsTheDistance(t *testing.T) {

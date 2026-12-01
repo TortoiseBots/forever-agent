@@ -192,7 +192,7 @@ func GOUsable(typ int8, flags uint32) bool {
 
 // ServeUseObjectResult is use_object's answer. Outcome is the answering event's kind (loot_open, loot_error, gossip,
 // quest_list, quest_details, quest_request_items, quest_offer_reward, vendor_list, trainer_list, spell_start,
-// spell_go), "state_changed" or "none".
+// spell_go, cinematic), "state_changed" or "none".
 // Ritual says the object is a summoning ritual (game object type 18): a use that answers "none" there is the
 // ritual waiting for its other users, not a failed use (GameObject.cpp:3195-3235).
 type ServeUseObjectResult struct {
@@ -729,31 +729,86 @@ func (s *session) useAnswersNow() useAnswerState {
 	}
 }
 
-// useAnswered reports whether something after since answers a use of object: an event the object answered (a menu, a
-// quest list, a vendor or trainer list, a spell it cast or the player cast), or a vendor list or quest panel this use
-// opened. A player's spell counts when it names the object as its target or itself as both (a game object whose use
-// makes the player cast the spell, a trap's player cast, a spellcaster object), so a cast from another unit in the
-// window does not. A state change stays the caller's own check.
-func (s *session) useAnswered(since uint64, object wire.GUID, before useAnswerState) bool {
-	return s.useAnswerEvent(since, object) != nil || s.useAnswerPanel(before, object) != ""
+// useAnswerRule is what ties a use's answer to the object: the object's GUID and type, and whether the character
+// already had a cast of its own in flight when the use went out. A self-cast is evidence only for the object types
+// whose use makes the player cast on itself, and a cast that was already running when the use went out may be its
+// own go, so it is left unconfirmed.
+type useAnswerRule struct {
+	object   wire.GUID
+	goType   int8
+	castOpen bool
 }
 
-// useAnswerKind reports whether an event kind answers a use of a game object. The spells are matched by their GUIDs,
-// the rest by their source.
-func useAnswerKind(kind string) bool {
-	switch kind {
-	case events.KindLootOpen, events.KindLootError, events.KindGossip,
-		events.KindQuestList, events.KindVendorList, events.KindTrainerList,
-		events.KindSpellStart, events.KindSpellGo:
+// The game object types the use matcher reads (SharedDefines.h:3165-3215).
+const (
+	// goTypeTrap's playerCast makes the user cast the spell on itself (GameObject.cpp:2852).
+	goTypeTrap int8 = 6
+	// goTypeGoober's playerCast casts on the user; without it the object casts (GameObject.cpp:3017-3019).
+	goTypeGoober int8 = 10
+	// goTypeCamera's use sends SMSG_TRIGGER_CINEMATIC and returns, changing no state (GameObject.cpp:3023-3042).
+	goTypeCamera int8 = 13
+	// goTypeSpellCaster leaves the default caster, the user, so the player casts on itself (GameObject.cpp:2693,
+	// :3240-3268, :3648-3652).
+	goTypeSpellCaster int8 = 22
+	// goTypeMeetingStone's accepted use leaves the default caster too (GameObject.cpp:3273-3300).
+	goTypeMeetingStone int8 = 23
+	// goTypeGatheringNode's spell is cast by the default caster, the user (GameObject.cpp:3557-3602).
+	goTypeGatheringNode int8 = 50
+)
+
+// selfCastOpen reports whether the character has a cast of its own in flight: the fight's pending Cast, or the
+// model's record of the character's own SMSG_SPELL_START. Its go would arrive in the use window like a self-cast
+// the object's use made, which is why the rule reads a self-cast as ambiguous then.
+func (s *session) selfCastOpen() bool {
+	if s.fight != nil && s.fight.castOpen {
+		return true
+	}
+	if s.world == nil {
+		return false
+	}
+	if cs, ok := s.world.Combat(s.selfGUID()); ok && cs.Cast != nil {
 		return true
 	}
 	return false
 }
 
-// useAnswerEvent is the first event after since that answers a use of object, or nil.
-func (s *session) useAnswerEvent(since uint64, object wire.GUID) *Event {
+// selfCastAnswersUse reports whether a use of this object type makes the character cast a spell on itself: a trap's
+// playerCast, a goober's playerCast, a ritual's anim spell (GameObject.cpp:3188), a spellcaster, a meeting stone and
+// a gathering node's spell. For any other type a self-cast in the window belongs to something else (a pending cast,
+// a proc), not to this use.
+func selfCastAnswersUse(goType int8) bool {
+	switch goType {
+	case goTypeTrap, goTypeGoober, goTypeRitual, goTypeSpellCaster, goTypeMeetingStone, goTypeGatheringNode:
+		return true
+	}
+	return false
+}
+
+// useAnswered reports whether something after since answers a use of the object: an event the object answered (a
+// menu, a quest list, a vendor or trainer list, a spell it cast or the player cast, a camera's cinematic), or a
+// vendor list or quest panel this use opened. A player's spell at the object counts; a self-cast counts only for the
+// object types whose use makes the player cast on itself, and only when the character had no cast in flight
+// (useAnswerRule). A state change stays the caller's own check.
+func (s *session) useAnswered(since uint64, rule useAnswerRule, before useAnswerState) bool {
+	return s.useAnswerEvent(since, rule) != nil || s.useAnswerPanel(before, rule.object) != ""
+}
+
+// useAnswerKind reports whether an event kind answers a use of a game object. The spells are matched by their GUIDs,
+// the rest by their source; a cinematic carries no source.
+func useAnswerKind(kind string) bool {
+	switch kind {
+	case events.KindLootOpen, events.KindLootError, events.KindGossip,
+		events.KindQuestList, events.KindVendorList, events.KindTrainerList,
+		events.KindSpellStart, events.KindSpellGo, events.KindCinematic:
+		return true
+	}
+	return false
+}
+
+// useAnswerEvent is the first event after since that answers a use of the object, or nil.
+func (s *session) useAnswerEvent(since uint64, rule useAnswerRule) *Event {
 	log := s.EventLog()
-	obj, self := eventGUID(object), eventGUID(s.selfGUID())
+	obj, self := eventGUID(rule.object), eventGUID(s.selfGUID())
 	for {
 		rows, next, _, more := log.Since(since, EventPageMax)
 		for i := range rows {
@@ -764,7 +819,16 @@ func (s *session) useAnswerEvent(since uint64, object wire.GUID) *Event {
 			var answers bool
 			switch e.Kind {
 			case events.KindSpellStart, events.KindSpellGo:
-				answers = e.SourceGUID == obj || (e.SourceGUID == self && (e.TargetGUID == obj || e.TargetGUID == self))
+				switch {
+				case e.SourceGUID == obj, e.SourceGUID == self && e.TargetGUID == obj:
+					answers = true
+				case e.SourceGUID == self && e.TargetGUID == self:
+					answers = selfCastAnswersUse(rule.goType) && !rule.castOpen
+				}
+			case events.KindCinematic:
+				// Only a camera object's use sends one (GameObject.cpp:3035); the packet names no object, so any
+				// other use of a cinematic in the window would be guessed at.
+				answers = rule.goType == goTypeCamera
 			default:
 				answers = e.SourceGUID == obj
 			}
@@ -862,6 +926,8 @@ func (s *session) serveUseObject(parent context.Context, p serveUseObjectParams)
 	s.report.Loot = LootReport{}
 	before, seen := s.gameObjectNow(obj.GUID), obj.Info.HasGameObject
 	beforeAnswers := s.useAnswersNow()
+	// The rule is taken before the use goes out: a cast already in flight then is not this use's answer.
+	rule := useAnswerRule{object: obj.GUID, goType: obj.Info.GOType, castOpen: s.selfCastOpen()}
 	link := s.transport()
 	if err := link.Send(wire.CMSGGameObjUse, loot.BuildGameObjUse(obj.GUID)); err != nil {
 		return res, fmt.Errorf("world: CMSG_GAME_OBJ_USE: %w", err)
@@ -874,7 +940,7 @@ func (s *session) serveUseObject(parent context.Context, p serveUseObjectParams)
 	answered := func() bool {
 		return s.loot.window != nil || s.loot.refusal != nil ||
 			stateChangedFrom(before, seen, s.gameObjectNow(obj.GUID)) ||
-			s.useAnswered(res.Since, obj.GUID, beforeAnswers)
+			s.useAnswered(res.Since, rule, beforeAnswers)
 	}
 	// The wait is the call's own budget, on the caller's context: running out of it is the answer "none", not an error.
 	if _, err := s.lootWait(parent, "the object's answer", time.Until(deadline), answered); err != nil {
@@ -894,7 +960,7 @@ func (s *session) serveUseObject(parent context.Context, p serveUseObjectParams)
 		res.Outcome = events.KindLootError
 		res.Event = s.lootFailed(obj.GUID, map[string]any{"reason": s.loot.refusal.Failure}, "loot refused: "+loot.ErrorName(s.loot.refusal.Failure))
 	default:
-		if ev := s.useAnswerEvent(res.Since, obj.GUID); ev != nil {
+		if ev := s.useAnswerEvent(res.Since, rule); ev != nil {
 			res.Outcome, res.OK, res.Event = ev.Kind, true, ev
 		} else if ev := s.useAnswerPanelEvent(beforeAnswers, obj.GUID); ev != nil {
 			res.Outcome, res.OK, res.Event = ev.Kind, true, ev

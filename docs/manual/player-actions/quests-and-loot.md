@@ -4,7 +4,7 @@ title: Quests and loot
 description: Take, share, hand in and abandon quests, answer shared quests, read the quest log, loot corpses, chests and game objects including group rolls, and run the quest-share, loot and object checks live.
 tags: [player-actions, quests, loot, gameobjects, rolls]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-29T12:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T10:00:00Z }
 sources:
   - id: quest-methods
     resource: internal/forever/world/serve_quest_methods.go
@@ -217,14 +217,22 @@ A door or lever answers `ok: true` with no window and a state change event.
 | `gossip` | The object answered with a menu. |
 | `quest_list`, `quest_details`, `quest_request_items`, `quest_offer_reward` | A quest giver's list, or one of its panels. |
 | `vendor_list` / `trainer_list` | The object opened a vendor's or a trainer's list. |
-| `spell_start` / `spell_go` | The object cast a spell, or the character cast one at the object or on itself (a game object whose use makes the player cast, a spellcaster object or a trap's player cast). |
+| `spell_start` / `spell_go` | The object cast a spell, or the character cast one at the object or on itself (a game object whose use makes the player cast: a trap's or goober's player cast, a spellcaster object, a ritual's anim spell, or a meeting stone's or gathering node's spell). |
+| `cinematic` | A camera object (type 13) started a cinematic; `event.data.cinematic_id` names it. |
 | `none` | Nothing came back within `wait_ms` (default 4000 ms). |
 
-The gossip, quest, vendor, trainer and spell outcomes name the object as the event's source (a spell may instead be
-the character's own cast, at the object or on itself), so a menu or spell from another unit in the window is not
-taken for the object's answer. An object's own cast also counts when it is the object's reaction in the window
-rather than this use's (a trap firing on its own); the event's `source` and `target` say which unit the spell
-touched. A loot window and a state change are the session's own evidence.
+The gossip, quest, vendor, trainer and spell outcomes name the object as the event's source, so a menu or spell
+from another unit in the window is not taken for the object's answer. A spell may instead be the character's own:
+a cast at the object counts, and a self-cast counts only for the object types whose use makes the player cast on
+itself (trap, goober, ritual, spellcaster, meeting stone and gathering node). A self-cast that arrives while the
+character already had a cast in flight is left unconfirmed, because it may be that cast's go rather than the
+object's. An object's own cast also counts when it is the object's reaction in the window rather than this use's (a
+trap firing on its own); the event's `source` and `target` say which unit the spell touched. A loot window and a
+state change are the session's own evidence.
+
+A cinematic packet names no object, so its event row has no source and the `cinematic` outcome is counted only for a
+camera object. The client does not play the cinematic and sends no completion packet; the event records the id and
+the use reports it.
 
 When the outcome is `none`, `hint` says why it may have failed: the object is too far (this call never walks) or it
 is locked. A summoning ritual (object type 18) answers `none` on purpose when it waits for its other users; the
