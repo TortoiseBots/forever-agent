@@ -394,7 +394,7 @@ func checkPlanRec(p *Plan, nav Navmesh, opt CheckOptions, look lookFunc, rec *ro
 	for _, g := range p.KeyGaps(opt.FromLeg) {
 		c.res.Issues = append(c.res.Issues, PlanIssue{Leg: g.Leg, LegName: g.LegName, Part: g.Path, Point: g.At, Reason: "key", Detail: g.Why})
 	}
-	if err := c.runLeader(opt.FromLeg); err != nil {
+	if err := c.runLeader(opt.FromLeg, opt.FromPullGroup); err != nil {
 		return nil, err
 	}
 	// A pull group spread wider than one stand can see, of mobs the world data does not link, is a warning, not a
@@ -406,18 +406,27 @@ func checkPlanRec(p *Plan, nav Navmesh, opt CheckOptions, look lookFunc, rec *ro
 // runLeader checks the points only the TortoiseBots run leader walks (a pull group's or a boss's approach points, a hold's spot): each
 // must be walked to from the run leader's point before it, as checkLeg walks a via point. It also warns of every pack or boss the run
 // leader would walk toward in navmesh hops of its own (Plan.RunLeaderReach), in PlanCheck.RunLeader.
-func (c *planChecker) runLeader(from int) error {
+func (c *planChecker) runLeader(from int, fromGroup *int) error {
 	// The run leader's walk is its own: a look at the end of the legs that could not see its
 	// pack must not put the run leader at its next approach point without walking there.
 	c.anchorNext = false
 	prev := c.p.Entrance
-	if from > 0 {
+	startGroup := 0 // 1-based: the starting leg's points before this group are not the run's
+	switch {
+	case fromGroup != nil:
+		startGroup = *fromGroup + 1
+		// The commander's own move puts the party at the group's gather spot (RemoteDriver.startPoint).
+		prev, _ = c.p.GatherSpot(from, *fromGroup, c.planPoints)
+	case from > 0:
 		prev, _ = c.p.LegStart(from)
 	}
 	var err error
 	c.p.runLeaderWalk(from, func(m RunLeaderPoint) {
 		if err != nil {
 			return
+		}
+		if m.Leg == from && beforeRunStart(m.Part, startGroup) {
+			return // a skipped part of the starting leg: the run never leaves the gather spot for it
 		}
 		if !strings.Contains(m.Part, "approach") && !strings.Contains(m.Part, "hold spot") {
 			// Checked by checkLeg already: the approach pass starts from where
@@ -454,13 +463,32 @@ func (c *planChecker) runLeader(from int) error {
 		// fight. The fight callback's part names the pack ("pull group");
 		// record the pack's centre under the pull-group key the plan check
 		// uses, so the next approach measures from the fight.
+		if li == from && group > 0 && group < startGroup {
+			return // a group before the run's start was not fought
+		}
 		end := RunLeaderPoint{Leg: li, Part: fmt.Sprintf("pull group %d", group), Point: at}
 		if group > 0 {
 			c.ends[endKey(end.Leg, end.Part)] = end.Point
 		}
 	})
-	c.res.RunLeader = append(c.res.RunLeader, c.p.RunLeaderReach(from)...)
+	c.res.RunLeader = append(c.res.RunLeader, c.p.RunLeaderReachAt(from, fromGroup)...)
 	return nil
+}
+
+// beforeRunStart says a run-leader point of the starting leg comes before pull group `startGroup` (1-based): the leg's via
+// points and `to`, and the earlier groups' approach and hold points. The starting group's own points are kept.
+func beforeRunStart(part string, startGroup int) bool {
+	if startGroup <= 0 {
+		return false
+	}
+	if strings.HasPrefix(part, "via ") || part == "to" {
+		return true
+	}
+	var g int
+	if _, err := fmt.Sscanf(part, "pull group %d", &g); err == nil && g < startGroup {
+		return true
+	}
+	return false
 }
 
 // lookFunc finds where the lead bot stands to look at a pack: LookPoint's signature.

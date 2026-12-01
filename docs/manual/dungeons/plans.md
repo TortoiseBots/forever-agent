@@ -4,7 +4,7 @@ title: Dungeon plans
 description: What a dungeon plan file is, every field it can carry, and what its status and forever_status mean.
 tags: [dungeons, plans, reference, format]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-29T22:50:00Z }
+generated: { by: forever-agent docs, at: 2026-11-30T14:00:00Z }
 sources:
   - id: plan-go
     resource: internal/dungeon/plan.go
@@ -101,12 +101,13 @@ prints the whole value, free text included.
 
 The check runs in batches (issue #223); a plan's own `forever_status` and `notes` carry the numbers, and
 `docs/forever/PLAN-STATUS.md` is the one table of every plan's status. Of the classic
-dungeons, `stormwind_stockade`, `ragefire_chasm` and `wailing_caverns` are `exported`, and `deadmines`,
+dungeons, `stormwind_stockade`, `ragefire_chasm`, `wailing_caverns` and the Naralex event
+(`wailing_caverns-extra`) are `exported`, and `deadmines`,
 `shadowfang_keep`, `blackfathom_deeps`, `gnomeregan`, `razorfen_kraul`, the four Scarlet Monastery wings
 (`scarlet_graveyard`, `scarlet_library`, `scarlet_armory`, `scarlet_cathedral`), `razorfen_downs`, `uldaman`,
 `sunken_temple`, `zulfarrak`, `maraudon_purple`, `maraudon_orange`, `lower_blackrock_spire`, `blackrock_depths`,
-`scholomance`, the three Dire Maul wings (`dire_maul_east`, `dire_maul_north`, `dire_maul_west`), `stratholme_live`,
-`stratholme_undead` and `wailing_caverns-extra` are `refused`, each with the field, the spawns or
+`scholomance`, the three Dire Maul wings (`dire_maul_east`, `dire_maul_north`, `dire_maul_west`), `stratholme_live` and
+`stratholme_undead` are `refused`, each with the field, the spawns or
 the segments its value names. The seven raids `blackwing_lair`, `molten_core`, `naxxramas`, `onyxias_lair`,
 `ruins_of_ahnqiraj`, `temple_of_ahnqiraj` and `upper_blackrock_spire` are `refused` too, and `plan-export --forever`
 shows why: it refuses each draft, and with `--allow-draft` it refuses the raid because no leg is remapped for
@@ -183,7 +184,7 @@ A step holds exactly one of these keys:
 | Key | What it does |
 |---|---|
 | `use_object` | Uses a game object: `entry`, `near`, `range` (default 8 yd), `spawn` (exact object guid), `alt_entries` (the entry another server uses for the object at the same position, keyed by server name; `plan-check --forever` reads the `forever` entry and every other reader keeps `entry`), `stand`, `requires_item`, `via_item` (use the item on the object), `proof`. |
-| `wait_for` | Waits for `gameobject` (`state` `ready`, `active`, `active_alt`, plus `gone_ok`), `hostiles_gone` (`radius`, optional `center`) or `unit` (`entries`, `near`, `radius` default 50 yd, `state` `seen`/`hostile`/`dead`/`gone`). `timeout_s` default 60, at most 600 (a hold's at most 1800); `fail_text` says why it matters. |
+| `wait_for` | Waits for `gameobject` (`state` `ready`, `active`, `active_alt`, plus `gone_ok`), `hostiles_gone` (`radius`, optional `center`) or `unit` (`entries`, `near`, `radius` default 50 yd, `state` `seen`/`hostile`/`dead`/`gone`). `timeout_s` default 60, at most 600 (a hold's at most 1800); `fail_text` says why it matters; `agent_only` says why the bot module's run leader needs no row for this unit wait (the wait is left out of `plan-export --forever` with that reason); `hold` is the wait's `hold` row for the bot module (see below). |
 | `loot_object` | Opens a chest or node and takes the contents: `entry`/`near`, `stand`, `expect_item`, `batch`. A batch is 3-6 chests within 15 yd of each other. |
 | `use_item` | Uses an item from the leader's bags: `entry`, `name`, `requires_item` (a reagent the use consumes), `expect_item`. |
 | `ritual` | Several bots use a summoning object together: `entry`, `position` (also as `[x,y,z]`), `participants` 2-5, `stand`. |
@@ -193,7 +194,11 @@ A step holds exactly one of these keys:
 A `hold` block (on a pull group, a boss or inside a `wait_for`) is a scripted event the run leader fights out on one
 spot: `instance_data` (the value's index), `object` plus `state` (done by a game object instead), `value` (the exact
 instance-data value), `spot`, `radius` 1-100 yd, `timeout_s` up to 1800, `entries`, `skip_if_dead_of_gossip`,
-`reset_to_gossip`. A boss's hold may leave `instance_data` out (the event ends when its units are dead).
+`reset_to_gossip`, `escort_npc`. A boss's hold may leave `instance_data` out (the event ends when its units are dead).
+`escort_npc` marks a units hold of an escort's wave (no instance data, object or value): the run leader reads the event's
+start NPC (the gossip row before the hold) around the lead bot, and dead or gone for 10 seconds it stops the event and
+goes back to the gossip. Wailing Caverns' Naralex event is its user: the Disciple's gate is a `wait_for` with a data-4
+hold, each summoned wave is a pull group whose `hold` carries the flag, and Mutanus is the boss row at his summon point.
 
 # Boss and rest
 
@@ -201,8 +206,17 @@ The boss holds `entry` and `position`. Extras: `first` (entries to kill before t
 (what the encounter turns into or summons), `team`, `loot_item` (the item the leader must take from the corpse),
 `companions_loot`, `tactics` (a player's extra rules for the fight), `needs_walk`, `radius` (search radius for a
 patrolling boss, default 30), `stand_pull`, `approach`, `hold`, `wait_s` (how long to wait at the point for a
-patrolling boss, 1-600), `skip_unreachable` (why the boss may stand out of reach), `summon_open_step` (the 1-based
+patrolling boss, 1-600), `skip_unreachable` (why the boss may stand out of reach), `no_spawn` (a non-blank reason the boss has no
+creature spawn row on the map: `plan-export --forever` then leaves out his own unit row and the boss row waits at his
+point for the summon; an explicit empty string is the same as leaving it out, and a `first` add on the same leg is
+refused — the module's boss search accepts any corpse on the step, so a static add's corpse would end the step as if
+the boss died; the refusal lifts when the search matches the boss entry through its spawn data), `summon_open_step` (the 1-based
 `steps` place of the `use_object` that summons the boss, for raid walks).
+
+A boss with several spawn spots (a spawn pool, one up per reset) is a member of the pack at every spot and gets no boss
+row of its own: a boss row stands at one point, so on the resets the pool puts the boss at another spot the party walks
+to an empty point and spends the row's `wait_s` there before the row's own search settles it. The pack at whichever spot
+is up pulls and kills it; the run's boss list does not record its kill.
 
 A leg's `rest` overrides the rest gates: `health` (default 90 percent), `healer_mana` (50), `mana` (35), `max_s`
 (60 s), and the walking-rest floors `walk_yd` (60 yd), `walk_health` (70), `walk_healer_mana` (40), `walk_mana` (25).

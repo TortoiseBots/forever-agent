@@ -161,26 +161,30 @@ func matchGlob(pattern, s string) (bool, error) {
 	return rec(pattern, s), nil
 }
 
-// SweepRow is one sweep.md row.
+// SweepRow is one sweep.md row. Teardown carries the reason a finished
+// trial's teardown could not prove its characters clean; the verdict stays
+// the fight's, and the failure is shown beside it and fails the sweep's exit.
 type SweepRow struct {
-	Trial   SweepTrial
-	Verdict string
-	Reason  string
-	Card    string
+	Trial    SweepTrial
+	Verdict  string
+	Reason   string
+	Teardown string
+	Card     string
 }
 
 // SweepMarkdown renders sweep.md: the order, one row per trial with its
-// verdict and card path, and the trials the class flag skipped.
+// verdict, teardown state and card path, and the trials the class flag skipped.
 func SweepMarkdown(rows []SweepRow, skipped []SweepSkip) string {
 	var b strings.Builder
 	b.WriteString("# Trials sweep\n\n")
 	b.WriteString("Tanks first, then the rest, each group by trial id; one repeat and one card per trial.\n\n")
-	b.WriteString("| # | trial | class | role | situation | verdict | notes | card |\n")
-	b.WriteString("|---|---|---|---|---|---|---|---|\n")
+	b.WriteString("| # | trial | class | role | situation | verdict | notes | teardown | card |\n")
+	b.WriteString("|---|---|---|---|---|---|---|---|---|\n")
 	for i, row := range rows {
-		fmt.Fprintf(&b, "| %d | %s | %s | %s | %s | %s | %s | %s |\n",
+		fmt.Fprintf(&b, "| %d | %s | %s | %s | %s | %s | %s | %s | %s |\n",
 			i+1, row.Trial.ID, orDash(row.Trial.Class), orDash(row.Trial.Role),
-			orDash(row.Trial.Situation), orDash(row.Verdict), mdCell(row.Reason), row.Card)
+			orDash(row.Trial.Situation), orDash(row.Verdict), mdCell(row.Reason),
+			mdCell(row.Teardown), row.Card)
 	}
 	if len(skipped) > 0 {
 		b.WriteString("\nSkipped by the class flag:\n\n")
@@ -294,6 +298,9 @@ func RunSweep(ctx context.Context, base string, plan []SweepTrial, repeats int,
 	}
 	rows := make([]SweepRow, 0, len(plan))
 	stopped := ""
+	// One block set for the whole sweep: a teardown failure blocks only the
+	// characters it left dirty (blocked.go), never the trials using another.
+	blocked := NewBlockedCharacters()
 	for _, st := range plan {
 		card := joinPath(st.ID, "card.md")
 		if stopped == "" && ctx.Err() != nil {
@@ -306,16 +313,61 @@ func RunSweep(ctx context.Context, base string, plan []SweepTrial, repeats int,
 		}
 		dir := joinPath(base, st.ID)
 		runner := newRunner(dir)
+		runner.Blocked = blocked
 		arg := st.Arg
 		if arg == "" {
 			arg = st.ID
 		}
 		if _, err := runner.RunTrial(ctx, arg, repeats); err != nil {
-			logf("trials sweep: " + st.ID + ": " + err.Error())
-			rows = append(rows, SweepRow{Trial: st, Verdict: "INVALID", Reason: trimLen(err.Error(), 200), Card: card})
 			var d *Disconnected
 			var td *TeardownUnproven
 			var ug *UnrecordedGrant
+			// A trial that was scored keeps its verdict when only its
+			// teardown failed: the fight is the trial's, the dirty character
+			// is the next trial's problem (blocked above).
+			if errors.As(err, &td) && td.Cause == nil && !errors.As(err, &d) && !errors.As(err, &ug) {
+				logf("trials sweep: " + st.ID + ": verdict kept, teardown not proven: " + err.Error())
+				if _, serr := ScoreCard(dir); serr != nil {
+					logf("trials sweep: " + st.ID + ": score: " + serr.Error())
+					rows = append(rows, SweepRow{Trial: st, Verdict: "INVALID", Reason: trimLen(serr.Error(), 200),
+						Teardown: "not proven: " + trimLen(err.Error(), 200), Card: card})
+					if len(td.Blocked) == 0 {
+						// The score failed, but the teardown result still
+						// stands: nothing was named, so no later trial may
+						// start on a slot this teardown left dirty.
+						stopped = "teardown of " + st.ID + " not proven"
+					}
+					continue
+				}
+				verdict, reason := TrialResult(dir, st.ID)
+				rows = append(rows, SweepRow{Trial: st, Verdict: verdict, Reason: reason,
+					Teardown: "not proven: " + trimLen(err.Error(), 200), Card: card})
+				if len(td.Blocked) == 0 {
+					// Nothing was named, so no later trial can be told to
+					// skip: stop rather than start one on a dirty slot.
+					stopped = "teardown of " + st.ID + " not proven"
+				}
+				continue
+			}
+			logf("trials sweep: " + st.ID + ": " + err.Error())
+			// A trial that failed on its own (a scoring or report error, an
+			// aborted repeat) is INVALID, never scored: but a teardown that
+			// ran on the way out and could not be proven still belongs in
+			// the row, and the characters it named are blocked for their
+			// next trial, so the sweep runs the trials that use another one
+			// (trials.md: a trial whose card cannot be scored is INVALID and
+			// its row still carries not proven; only a teardown that named
+			// no character stops the sweep).
+			row := SweepRow{Trial: st, Verdict: "INVALID", Reason: trimLen(err.Error(), 200), Card: card}
+			if errors.As(err, &td) {
+				row.Teardown = "not proven: " + trimLen(err.Error(), 200)
+			}
+			rows = append(rows, row)
+			if row.Teardown != "" && !errors.As(err, &d) && !errors.As(err, &ug) && len(td.Blocked) > 0 {
+				// The dirty characters are blocked for their next trials
+				// (blocked above), so the trials using another one still run.
+				continue
+			}
 			switch {
 			case errors.As(err, &d):
 				stopped = "session lost after " + st.ID
@@ -350,19 +402,33 @@ func SweepCounts(rows []SweepRow) map[string]int {
 	return counts
 }
 
-// SweepExit is the sweep's exit code: 0 only when every planned trial ran and
-// PASSed. A FAIL, an INVALID, an INCONCLUSIVE, a SKIPPED or an unrun trial all
-// fail the sweep: none of them is a PASS.
+// SweepExit is the sweep's exit code: 0 only when every planned trial ran,
+// PASSed and left its characters provably clean. A FAIL, an INVALID, an
+// INCONCLUSIVE, a SKIPPED or an unrun trial all fail the sweep, and so does a
+// trial whose teardown could not be proven even when its fight scored: none
+// of them is a clean PASS.
 func SweepExit(rows []SweepRow, planned int) int {
 	if len(rows) != planned {
 		return 1
 	}
 	for _, row := range rows {
-		if row.Verdict != "PASS" {
+		if row.Verdict != "PASS" || row.Teardown != "" {
 			return 1
 		}
 	}
 	return 0
+}
+
+// SweepTeardowns counts the rows whose teardown could not be proven, for the
+// summary line beside the verdict counts.
+func SweepTeardowns(rows []SweepRow) int {
+	n := 0
+	for _, row := range rows {
+		if row.Teardown != "" {
+			n++
+		}
+	}
+	return n
 }
 
 // mdCell keeps a table cell on one line and makes a pipe safe.

@@ -1,0 +1,16 @@
+name: Issue alert
+
+# Posts issues to the project's Discord Issues thread; the steps live in TortoiseBots/gh-workflows.
+on:
+  issues:
+    types: [opened, closed, reopened]
+
+jobs:
+  alert:
+    permissions:
+      issues: write
+    uses: TortoiseBots/gh-workflows/.github/workflows/issue-alert.yml@main
+    with:
+      name: forever-agent
+      discord_thread_id: ${{ vars.DISCORD_ISSUES_THREAD_ID }}
+    secrets: inherit

@@ -39,6 +39,12 @@ type WalkPoint struct {
 	Part string
 	// Point is where the party stands.
 	Point dungeon.Point
+	// Group is the 1-based pull group the point belongs to (its number in Part), 0 when it belongs to no pull group:
+	// a check started at a pull group takes the points from its own group on.
+	Group int
+	// AfterGroups marks a point the run walks after the leg's pull groups: a step's stand and the boss (its approach
+	// points and its position). A check started at a pull group whose own points the run does not walk starts here.
+	AfterGroups bool
 	// Stand marks the point a pull group is fought from: the plan's last approach point, or, when the plan gives none,
 	// the stand the run computes.
 	Stand bool
@@ -115,25 +121,30 @@ func ForeverWalkPoints(p *dungeon.Plan) []WalkPoint {
 			part := fmt.Sprintf("pull group %d", gi+1)
 			if len(g.Approach) > 0 {
 				for ai, a := range g.Approach {
-					add(WalkPoint{Leg: li, Part: fmt.Sprintf("%s approach %d", part, ai+1), Point: a,
+					add(WalkPoint{Leg: li, Group: gi + 1, Part: fmt.Sprintf("%s approach %d", part, ai+1), Point: a,
 						Stand: ai == len(g.Approach)-1, Hop: WalkPath})
 				}
 				continue
 			}
 			centre := dungeon.PackCentre(*g)
-			if st, ok := dungeon.DefaultLookPoint(cur, centre); ok {
-				add(WalkPoint{Leg: li, Part: part + " stand", Point: st, Stand: true, Computed: true, Pack: centre, Hop: WalkPath})
+			st, ok := dungeon.DefaultLookPoint(cur, centre)
+			if !ok {
+				// The party already stands inside the look's standoff: the full run stays where it is, but a run placed
+				// elsewhere may still need the stand. Keep the candidate; the check recomputes it from where the party
+				// really stands and plans the hop only when the look point is still needed.
+				st = cur
 			}
+			add(WalkPoint{Leg: li, Group: gi + 1, Part: part + " stand", Point: st, Stand: true, Computed: true, Pack: centre, Hop: WalkPath})
 		}
 		walkStepStands(&out, &cur, li, l.Steps, "steps")
 		if b := l.Boss; b != nil && !b.NeedsWalk {
 			for ai, a := range b.Approach {
-				add(WalkPoint{Leg: li, Part: fmt.Sprintf("boss approach %d", ai+1), Point: a,
+				add(WalkPoint{Leg: li, AfterGroups: true, Part: fmt.Sprintf("boss approach %d", ai+1), Point: a,
 					Stand: ai == len(b.Approach)-1, Hop: WalkPath})
 			}
 			// playRun.boss walks the boss's own position after its approach points (play_fight.go:2980): the run stands
 			// there, so the position must be on the mesh too.
-			add(WalkPoint{Leg: li, Part: "boss", Point: b.Position, Hop: WalkPath})
+			add(WalkPoint{Leg: li, AfterGroups: true, Part: "boss", Point: b.Position, Hop: WalkPath})
 		}
 		walkStepStands(&out, &cur, li, l.AfterBoss, "after_boss")
 	}
@@ -165,7 +176,7 @@ func walkStepStands(out *[]WalkPoint, cur *dungeon.Point, leg int, steps []dunge
 		if stand == nil {
 			continue
 		}
-		*out = append(*out, WalkPoint{Leg: leg, Part: label, Point: *stand})
+		*out = append(*out, WalkPoint{Leg: leg, AfterGroups: true, Part: label, Point: *stand})
 		*cur = *stand
 	}
 }
@@ -247,9 +258,67 @@ func exemptReason(w WalkPoint) string {
 // point was within FAR_FROM_POLY of a polygon, and no route between them was ever asked for. The route from the point
 // before is the one the live walk takes.
 func CheckWalkPoints(p *dungeon.Plan, nav WalkRouter) (WalkCheck, error) {
+	return CheckWalkPointsFrom(p, nav, 0)
+}
+
+// CheckWalkPointsFrom is CheckWalkPoints for a run that starts inside the plan: fromLeg 0 is the whole plan, and fromLeg
+// N (> 0) is a run the driver starts at Plan.LegStart(N), with the legs before it only placing the party and no walk
+// point of theirs reported (the same start the plan check uses: dungeon.CheckOptions.FromLeg).
+func CheckWalkPointsFrom(p *dungeon.Plan, nav WalkRouter, fromLeg int) (WalkCheck, error) {
+	return CheckWalkPointsAt(p, nav, fromLeg, nil)
+}
+
+// WalkGatherPath is the path a run plans to a gather spot (dungeon.GatherSpot's path argument): the run's own route,
+// or the straight line when its route has no complete path there. The walk check, the plan check's start and the lint
+// start use it, so a party placed mid-plan is measured from the point the commander actually brings it to.
+func WalkGatherPath(nav WalkRouter, mapID uint32) func(from, to dungeon.Point) []dungeon.Point {
+	return func(from, to dungeon.Point) []dungeon.Point {
+		if nav == nil {
+			return nil // no router: GatherSpot falls back to the straight line
+		}
+		route, err := nav.PathTo(mapID, walkVec(from), walkVec(to))
+		if err != nil || route.Kind != navmesh.RouteComplete || len(route.Points) < 2 {
+			return nil
+		}
+		pts := make([]dungeon.Point, 0, len(route.Points))
+		for _, v := range route.Points {
+			pts = append(pts, walkPointOf(v))
+		}
+		return pts
+	}
+}
+
+// CheckWalkPointsAt is CheckWalkPointsFrom with a pull group: fromGroup (nil for the leg's own walk) starts the run at
+// Plan.GatherSpot(fromLeg, *fromGroup), where the commander's own move puts the party, and the leg's via points, `to` and
+// the groups before it are not walked (dungeon.CheckOptions.FromPullGroup). A group whose stand the full-plan walk does
+// not walk (the party already stands inside the look's standoff) keeps its candidate point, so the check walks the stand
+// the run computes there from the gather spot.
+func CheckWalkPointsAt(p *dungeon.Plan, nav WalkRouter, fromLeg int, fromGroup *int) (WalkCheck, error) {
 	var out WalkCheck
 	cur := walkVec(p.Entrance)
-	for _, w := range ForeverWalkPoints(p) {
+	// gatherPath is the route the commander's own move plans to the gather spot (dungeon.GatherSpot's path): the
+	// straight line only when the run's route has no complete path there.
+	gatherPath := WalkGatherPath(nav, p.Map)
+	switch {
+	case fromGroup != nil:
+		spot, _ := p.GatherSpot(fromLeg, *fromGroup, gatherPath)
+		cur = walkVec(spot)
+	case fromLeg > 0:
+		start, _ := p.LegStart(fromLeg)
+		cur = walkVec(start)
+	}
+	points := ForeverWalkPoints(p)
+	start := len(points)
+	for i, w := range points {
+		if w.Leg < fromLeg {
+			continue
+		}
+		if fromGroup == nil || w.Leg > fromLeg || w.Group >= *fromGroup+1 || w.AfterGroups {
+			start = i
+			break
+		}
+	}
+	for _, w := range points[start:] {
 		at := walkVec(w.Point)
 		if w.Computed {
 			st, ok := dungeon.DefaultLookPoint(walkPointOf(cur), w.Pack)

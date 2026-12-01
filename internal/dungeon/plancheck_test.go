@@ -170,6 +170,33 @@ func TestPlanCheckFromPullGroup(t *testing.T) {
 	}
 }
 
+// TestPlanCheckFromPullGroupSkipsTheEarlierRunLeaderPoints: a run started at a pull group does not send the run leader to
+// the earlier groups' approach points, so an approach point off the mesh before the start is not a failure and the reach
+// warnings are measured from the gather spot, not from the skipped leg walk.
+func TestPlanCheckFromPullGroupSkipsTheEarlierRunLeaderPoints(t *testing.T) {
+	leg := Leg{Name: "a", To: Point{5, 0, 0}, PullGroups: []PullGroup{
+		{Entries: []uint32{1}, Positions: []Point{{10, 30, 0}}, Approach: []Point{{20, 0, 0}}},
+		{Entries: []uint32{1}, Positions: []Point{{10, 90, 0}}, Approach: []Point{{10, 70, 0}}},
+	}}
+	one := 1
+	res, err := CheckPlanWith(&Plan{Name: "t", Map: 1, Legs: []Leg{leg}},
+		fakeNav{off: map[Point]bool{{20, 0, 0}: true}}, CheckOptions{FromPullGroup: &one})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, is := range res.Issues {
+		if is.Part == "run leader pull group 1 approach 0" {
+			t.Fatalf("the skipped group's approach is still checked: %+v", is)
+		}
+	}
+	if !res.OK() {
+		t.Fatalf("issues %v, want the started run clean", res.Issues)
+	}
+	if len(res.RunLeader) != 0 {
+		t.Fatalf("run-leader warnings %v, want none: the gather spot is 20 yd from the group", res.RunLeader)
+	}
+}
+
 // A start the plan does not have is an error, not an empty pass.
 func TestPlanCheckRefusesABadStart(t *testing.T) {
 	plan := &Plan{Name: "t", Map: 1, Legs: []Leg{{Name: "a", To: Point{5, 0, 0}, PullGroups: []PullGroup{pg(10, 30)}}, {Name: "b", To: Point{9, 0, 0}}}}

@@ -57,6 +57,12 @@ type Provisioner struct {
 	// Timeout bounds one provisioning step; 0 means 20 s.
 	Timeout time.Duration
 
+	// CombatWait bounds the wait for a hire still in combat before its
+	// equipment is touched (0 means 20 s); CombatPoll is one read interval
+	// (0 means 1 s).
+	CombatWait time.Duration
+	CombatPoll time.Duration
+
 	// LogoutWait and LogoutPoll bound the wait for a leftover session (a
 	// pool bot found already online) to leave the party roster; 0 means 20 s
 	// and 500 ms.
@@ -66,13 +72,18 @@ type Provisioner struct {
 	// Server names the test server the grants belong to (a character name
 	// may exist on two servers); GrantPath is the item grant file of the
 	// items this trial gives (see items.go); empty keeps the grants in
-	// memory only. Account is the slot's game account and SessionPath the
+	// memory only. GrantPerCharacter keys the journal by the character the
+	// items are on instead (GrantPathFor(server, character)): a pool bot is
+	// shared by every slot player of the server, so its leftover records
+	// must be visible to any of them, never hidden under the slot player's
+	// name. Account is the slot's game account and SessionPath the
 	// file of the sessions the bench started (see sessions.go): the setup
 	// ends a leftover session only when both name it.
-	Server      string
-	GrantPath   string
-	Account     string
-	SessionPath string
+	Server            string
+	GrantPath         string
+	GrantPerCharacter bool
+	Account           string
+	SessionPath       string
 	// Trial names the trial whose gives this provisioner records, so a
 	// pending grant record can say which trial sent the give that never
 	// answered. It is evidence only, never part of a match. Repeat is the
@@ -91,6 +102,9 @@ type Provisioner struct {
 	// safe.
 	Baseline *RunBaseline
 	OnBench  func(string) bool
+	// Blocked is the sweep's per-character block set (blocked.go): a
+	// character an earlier teardown left dirty gets no give and SKIPs.
+	Blocked *BlockedCharacters
 
 	// CharGUIDs maps a hire's lower-case name to the character GUID the
 	// setup read, so a grant records the character beyond its name.
@@ -107,6 +121,10 @@ type Provisioner struct {
 	markOnce   sync.Once
 	grantLog   *grantFile
 	sessionLog *sessionFile
+	// grantLogs is the per-character journals of GrantPerCharacter mode,
+	// keyed by the lower-case character; grantMu guards the map.
+	grantLogs map[string]*grantFile
+	grantMu   sync.Mutex
 }
 
 // BotSpec is trial["bot"] (or one extra_bots entry): what to provision.
@@ -219,7 +237,7 @@ func (p *Provisioner) loginPoolBot(ctx context.Context, name string) loginOutcom
 		}
 		return out
 	}
-	owned, why := p.ownsSession(ctx, name, "")
+	owned, why := p.ownsSession(ctx, name, p.Player)
 	if !owned {
 		out.foreign = why
 		return out
@@ -250,7 +268,7 @@ func (p *Provisioner) endLeftoverSession(ctx context.Context, name string) (stri
 		// The record and the module's live binding proved the login before
 		// this call; re-read them now, because `.tb logout` acts on whatever
 		// session holds the character at the moment of the send.
-		if owned, why := p.ownsSession(ctx, name, ""); !owned {
+		if owned, why := p.ownsSession(ctx, name, p.Player); !owned {
 			leftAlone := "left alone: the bench's proof of the login cannot be shown again immediately before the logout (" +
 				why + "); no logout sent"
 			notes = append(notes, leftAlone)
@@ -349,6 +367,25 @@ type BotContext struct {
 	HireGUID   string
 	ExtraNames []string
 	ExtraSlots []any
+	// Skip is the extras' blocking capability SKIP (an item step the bench
+	// cannot prove): the setup ends the trial SKIPPED with it even when
+	// setup_checks does not list extra_bots_present. It is nil for the
+	// benign "the overlay has no kit" SKIP, which leaves the extra present.
+	Skip *SkipNeed
+	// PlainFail reports an ordinary failure among the extras' steps (a
+	// missing or unowned hire, a refused login, an ungrouped extra, or a
+	// role/talent step that failed without naming a capability SKIP): the
+	// setup ends the trial INVALID then, and a SKIP never hides it. The
+	// extras' rows aggregate several steps' evidence, so the setup reads
+	// this per-step outcome instead of re-parsing the rows.
+	PlainFail bool
+}
+
+// SkipNeed is a capability SKIP the provisioning found: the check that
+// cannot be done here and the row evidence naming it.
+type SkipNeed struct {
+	Needs string
+	Why   string
 }
 
 // Provision hires and provisions the trial's main bot: pool login, engine
@@ -364,18 +401,46 @@ func (p *Provisioner) Provision(ctx context.Context, trial map[string]any, guids
 	if pool == nil {
 		pool = p.defaultD5
 	}
-	name := ""
+	name, reuse := "", false
 	if previous != "" && p.partyHas(ctx, previous) {
-		name = previous
-		p.hired(name)
-		rows = append(rows, rowOf("bot_present", true, previous, "reused hire "+previous+" from the previous repeat"))
+		name, reuse = previous, true
 	} else {
-		candidate := pool(spec.Class)
-		if candidate == "" {
+		name = pool(spec.Class)
+		if name == "" {
 			rows = append(rows, rowOf("bot_present", false, nil, "no pool bot for class "+spec.Class))
 			return out, rows, nil
 		}
-		name = candidate
+	}
+	// Ownership is decided once, here, before a single provisioning command.
+	// A party-reused character belongs to the bench only when this process
+	// started that session and can still prove it (ownsSession: its own
+	// record, the server's GUID and the module's live binding). The slots
+	// file and bot_pool name characters the bench may log in, not sessions it
+	// started, so a reused character with no such record is another login:
+	// nothing is hired, recorded, revived, healed or cleared on it, and the
+	// trial SKIPs.
+	if reuse {
+		if owned, why := p.benchOwned(ctx, name); !owned {
+			skip := reusedUnowned(spec.Role)
+			if p.Ledger != nil {
+				p.Ledger.Add(map[string]any{"kind": "reuse_unowned", "bot": name, "why": why})
+			}
+			rows = append(rows, rowOf("bot_present", false, nil, "SKIPPED needs=bot_present: "+skip+" ("+why+")"))
+			return out, rows, &skippedTrial{needs: "bot_present", why: skip}
+		}
+	}
+	// A character an earlier teardown left dirty is not logged in, revived,
+	// levelled or given anything: the trial that needs it SKIPs with the
+	// reason, before the first mutation on that character.
+	if reason, blocked := p.Blocked.Reason(name); blocked {
+		why := "character " + name + " is blocked by an earlier trial's teardown: " + reason + "; the trial does not start"
+		rows = append(rows, rowOf("bot_present", false, nil, "SKIPPED needs=bot_present: "+why))
+		return out, rows, &skippedTrial{needs: "bot_present", why: why}
+	}
+	if reuse {
+		p.hired(name)
+		rows = append(rows, rowOf("bot_present", true, previous, "reused hire "+previous+" from the previous repeat"))
+	} else {
 		res := p.loginPoolBot(ctx, name)
 		if res.foreign != "" {
 			rows = append(rows, rowOf("bot_present", false, nil, "SKIPPED needs=bot_present: .tb login "+name+
@@ -445,13 +510,18 @@ func (p *Provisioner) Provision(ctx context.Context, trial map[string]any, guids
 	out.HireGUID = guid
 	guids["bot"] = guid
 	p.setCharGUID(name, guid)
-	// The server's identity for this login is known now: the record written
-	// at login carries the character GUID the roster named, so a later proof
-	// can require the server to show that same GUID (sessions.go, rule 1).
-	p.recordSession(name)
+	// The server's identity for this login is known now: the record carries
+	// the character GUID the roster named, so a later proof can require the
+	// server to show that same GUID (sessions.go, rule 1). An unreadable guid
+	// keeps the identity the login wrote rather than overwriting it empty.
+	if guid != "" {
+		p.recordSession(name)
+	}
 
 	// The pool bot is reused across runs and may be left dead: revive it and
-	// refill it before anything is measured, proved by `.tb state`.
+	// refill it before anything is measured, proved by `.tb state`. Only a
+	// bench-owned character reaches here: a reuse passed the gate above and a
+	// fresh login is the bench's own session.
 	if row := p.ensureAlive(ctx, name); row != nil {
 		rows = append(rows, row)
 		if !rowOK(row) {
@@ -508,19 +578,37 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 	names := []string{}
 	guidList := []string{}
 	presentOK := true
+	// plainFail marks a presence failure the SKIP does not name (a missing
+	// pool bot, a refused login, an unreadable state): the trial is INVALID
+	// then, never SKIPPED, so the real cause stays in the setup report.
+	plainFail := false
+	// capSkip is a capability SKIP found while walking the extras (an
+	// unowned reuse, a blocked character, a foreign session). It is returned
+	// after the whole list is walked, so a plain presence failure on another
+	// extra stays the verdict.
+	var capSkip *skippedTrial
 	var presentEv []string
 	roleOK := true
+	// rolePlain marks an ordinary role-side failure (a talent or role step
+	// that failed without naming a capability SKIP). The role row keeps every
+	// step's evidence joined, so the setup cannot tell a SKIP from an
+	// ordinary failure by reading it; this flag carries the distinction.
+	rolePlain := false
 	var roleEv []string
+	// skipSlot marks an extra the walk could not place for a capability
+	// reason (an unowned reuse, a blocked character, a foreign session): its
+	// empty name in the party roster is that SKIP's consequence, not an
+	// ordinary group failure.
+	skipSlot := map[int]bool{}
 	for i, e := range rawExtras {
 		spec := botSpecOf(e)
 		prev := ""
 		if i < len(previous) {
 			prev = previous[i]
 		}
-		name := ""
+		name, reuse := "", false
 		if prev != "" && p.partyHas(ctx, prev) {
-			name = prev
-			presentEv = append(presentEv, fmt.Sprintf("extra%d: reused hire %s", i+1, name))
+			name, reuse = prev, true
 		} else {
 			candidate := ""
 			if p.D5Name != nil {
@@ -530,22 +618,76 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 			}
 			if candidate == "" {
 				presentOK = false
+				plainFail = true
 				presentEv = append(presentEv, fmt.Sprintf("extra%d: no pool bot for class %s", i+1, spec.Class))
 				names = append(names, "")
 				guidList = append(guidList, "")
 				continue
 			}
 			name = candidate
+		}
+		// Ownership is decided once, here, before a single provisioning
+		// command: a reused extra belongs to the bench only when this process
+		// started that session and can still prove it (ownsSession). A
+		// slots-file or bot_pool name proves nothing about the session online
+		// now, so an extra with no such record is another login: nothing is
+		// hired, recorded, revived, healed or cleared on it, and the trial
+		// SKIPs.
+		if reuse {
+			if owned, why := p.benchOwned(ctx, name); !owned {
+				skip := fmt.Sprintf("extra%d: %s", i+1, reusedUnowned(spec.Role))
+				if p.Ledger != nil {
+					p.Ledger.Add(map[string]any{"kind": "reuse_unowned", "bot": name, "extra": i + 1, "why": why})
+				}
+				presentOK = false
+				presentEv = append(presentEv, fmt.Sprintf("extra%d: SKIPPED needs=extra_bots_present: %s (%s)", i+1, skip, why))
+				skipSlot[i] = true
+				if capSkip == nil {
+					capSkip = &skippedTrial{needs: "extra_bots_present", why: skip}
+				}
+				names = append(names, "")
+				guidList = append(guidList, "")
+				continue
+			}
+		}
+		// A character an earlier teardown left dirty does not fight, with or
+		// without a kit: the check is on the selection, before the login and
+		// before anything is given, and the trial that needs it SKIPs.
+		if reason, blocked := p.Blocked.Reason(name); blocked {
+			why := fmt.Sprintf("extra%d: character %s is blocked by an earlier trial's teardown: %s; the trial does not start", i+1, name, reason)
+			presentOK = false
+			presentEv = append(presentEv, fmt.Sprintf("extra%d: SKIPPED needs=extra_bots_present: %s", i+1, why))
+			skipSlot[i] = true
+			if capSkip == nil {
+				capSkip = &skippedTrial{needs: "extra_bots_present", why: why}
+			}
+			names = append(names, "")
+			guidList = append(guidList, "")
+			continue
+		}
+		if reuse {
+			presentEv = append(presentEv, fmt.Sprintf("extra%d: reused hire %s", i+1, name))
+		} else {
 			res := p.loginPoolBot(ctx, name)
 			if res.foreign != "" {
+				// An extra's session this bench did not start is an
+				// environment SKIP, like the main hire's unowned reuse: the
+				// setup must not run the fight rows on a trial that cannot
+				// provision its extra (setup.go's skippedNeed reads it).
+				why := fmt.Sprintf("extra%d: .tb login %s: the character is online in a session this bench did not start (%s); the setup ends only a session its own record and the module's live binding agree it started, so the pool bot is left alone", i+1, name, res.foreign)
 				presentOK = false
-				presentEv = append(presentEv, fmt.Sprintf("extra%d: SKIPPED needs=extra_bots_present: .tb login %s: the character is online in a session this bench did not start (%s); the setup ends only a session its own record and the module's live binding agree it started, so the pool bot is left alone", i+1, name, res.foreign))
+				presentEv = append(presentEv, fmt.Sprintf("extra%d: SKIPPED needs=extra_bots_present: %s", i+1, why))
+				skipSlot[i] = true
+				if capSkip == nil {
+					capSkip = &skippedTrial{needs: "extra_bots_present", why: why}
+				}
 				names = append(names, "")
 				guidList = append(guidList, "")
 				continue
 			}
 			if alreadyLoggedIn(res.lines) {
 				presentOK = false
+				plainFail = true
 				presentEv = append(presentEv, fmt.Sprintf("extra%d: .tb login %s: still online in a session this trial did not start; ending it did not free the pool bot (%s)", i+1, name, res.leftover))
 				names = append(names, "")
 				guidList = append(guidList, "")
@@ -553,6 +695,7 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 			}
 			if res.err != nil {
 				presentOK = false
+				plainFail = true
 				presentEv = append(presentEv, fmt.Sprintf("extra%d: .tb login %s: %s", i+1, name, tbErrText(res.err, res.lines)))
 				names = append(names, "")
 				guidList = append(guidList, "")
@@ -562,16 +705,39 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 			presentEv = append(presentEv, fmt.Sprintf("extra%d: .tb login %s", i+1, name))
 		}
 		p.hiredExtra(name)
-		guid := p.partyGUIDOf(ctx, name)
+		// The login is asynchronous: the hire appears in the party roster a
+		// moment later, the same reason the main hire's identity loop waits.
+		// A one-shot read that landed before the roster update would fail a
+		// hire that is online (the presence row is always fatal now).
+		rctx, rcancel := context.WithTimeout(ctx, p.timeoutOf())
+		guid := p.partyGUIDOf(rctx, name)
+		for guid == "" && rctx.Err() == nil {
+			sleepCtx(rctx, time.Second)
+			if rctx.Err() != nil {
+				break
+			}
+			guid = p.partyGUIDOf(rctx, name)
+		}
+		rcancel()
 		if guid == "" {
 			// The session's server identity is readable from its unit row
 			// even when the party check fails: record it, so the teardown can
-			// prove this login (sessions.go, rule 1).
-			p.setCharGUID(name, p.unitGUIDOf(ctx, name))
-			p.recordSession(name)
+			// prove this login (sessions.go, rule 1). An unreadable guid
+			// proves nothing: it is not recorded, and it never overwrites the
+			// record of an owned reuse with empty (Provision's rule). The
+			// roster was just polled under its own deadline; the fallback
+			// gets a small budget and reads the units model only, so a stalled
+			// roster endpoint is not asked again with a fresh timeout.
+			uctx, uc := context.WithTimeout(ctx, 5*time.Second)
+			if unit := p.unitGUIDOfName(uctx, name); unit != "" {
+				p.setCharGUID(name, unit)
+				p.recordSession(name)
+			}
+			uc()
 		}
 		if name != "" && (guid == "" || guid == out.HireGUID || hasGUID(guidList, guid)) {
 			presentOK = false
+			plainFail = true
 			presentEv = append(presentEv, fmt.Sprintf("extra%d %s has no distinct party guid (%s)", i+1, name, guidOrNone(guid)))
 			names = append(names, "")
 			guidList = append(guidList, "")
@@ -581,18 +747,34 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 		guidList = append(guidList, guid)
 		p.setCharGUID(name, guid)
 		p.recordSession(name)
+		// An extra the previous trial left dead is revived before anything
+		// else: a corpse cannot fight (the AFTER-8 "caster dead" rows). Only a
+		// bench-owned extra reaches here: a reuse passed the gate above and a
+		// fresh login is the bench's own session.
+		if row := p.ensureAwake(ctx, name); row != nil && !rowOK(row) {
+			presentOK = false
+			plainFail = true
+			presentEv = append(presentEv, fmt.Sprintf("extra%d state: %s", i+1, rowEvidence(row)))
+		}
 		p.engineOn(ctx, name)
 		if r := p.ensureLevel(ctx, spec, name); r != nil && !rowOK(r) {
 			presentOK = false
+			plainFail = true
 			presentEv = append(presentEv, fmt.Sprintf("extra%d level: %s", i+1, rowEvidence(r)))
 		}
 		if r := p.ensureTalents(ctx, spec, name); r != nil && !rowOK(r) {
 			roleOK = false
+			if skippedIn(rowEvidence(r)) == "" {
+				rolePlain = true
+			}
 			roleEv = append(roleEv, fmt.Sprintf("extra%d talents: %s", i+1, rowEvidence(r)))
 		}
 		if r := p.ensureRole(ctx, spec, name); r != nil {
 			if !rowOK(r) {
 				roleOK = false
+				if skippedIn(rowEvidence(r)) == "" {
+					rolePlain = true
+				}
 			}
 			roleEv = append(roleEv, fmt.Sprintf("extra%d %s: %s", i+1, name, rowEvidence(r)))
 		}
@@ -602,30 +784,61 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 				return out, rows, gerr
 			} else if r != nil && !rowOK(r) {
 				ev := rowEvidence(r)
-				if skippedIn(ev) == "bot_items" {
+				if skippedIn(ev) == "bot_items" && overlayKitSkip(ev) {
 					// The overlay carries no such kit (no Forever item
 					// source): a SKIP, not a missing hire. Presence is the
 					// hire; the main hire's bot_items row is a SKIP too, and
-					// a trial that does not list it still runs.
+					// a trial that does not list it still runs. Every other
+					// bot_items SKIP refused an item step (an unproven run
+					// baseline, a pending grant, a blocked character), so the
+					// hire is not present for scoring.
 					presentEv = append(presentEv, fmt.Sprintf("extra%d gear: %s", i+1, ev))
 				} else {
 					presentOK = false
-					presentEv = append(presentEv, fmt.Sprintf("extra%d items: %s", i+1, ev))
+					if skippedIn(ev) == "" {
+						plainFail = true
+					}
+					line := fmt.Sprintf("extra%d items: %s", i+1, ev)
+					presentEv = append(presentEv, line)
+					// A blocking item SKIP ends the trial whatever the
+					// setup's check list says; the plain failures beside it
+					// stay failures (reviewer round 12: the aggregate row's
+					// evidence must not turn another extra's missing hire
+					// into a skip).
+					if needs := skippedIn(ev); needs != "" && out.Skip == nil {
+						out.Skip = &SkipNeed{Needs: needs, Why: line}
+					}
 				}
 			}
 		}
+	}
+	// A plain presence failure beside a blocking SKIP is the verdict: the
+	// trial cannot start for a reason the SKIP does not name (and the
+	// presence row keeps both).
+	if plainFail {
+		out.Skip = nil
 	}
 	rows = append(rows, rowOf("extra_bots_present", presentOK, compactNames(names), strings.Join(presentEv, "; ")))
 	rows = append(rows, rowOf("extra_bots_role", roleOK, specRoles(rawExtras), strings.Join(roleEv, "; ")))
 	grouped, members := p.partyGrouped(ctx, names)
 	missing := []string{}
-	for _, n := range names {
+	plainMissing := false
+	for i, n := range names {
 		if n == "" || !hasName(members, n) {
 			missing = append(missing, n)
+			if !skipSlot[i] {
+				plainMissing = true
+			}
 		}
 	}
 	rows = append(rows, rowOf("extra_bots_in_group", grouped && len(missing) == 0, len(members),
 		"in_group="+boolWord(grouped)+", members="+strings.Join(members, ", ")+missingSuffix(missing)))
+	// PlainFail is the per-step outcome the setup's SKIP gate reads: any
+	// ordinary failure keeps the trial INVALID, and the aggregate rows'
+	// evidence (which may also name a SKIP) cannot turn it into a SKIP. A
+	// slot left empty by a capability SKIP is that SKIP's consequence, not an
+	// ordinary group failure beside it.
+	out.PlainFail = plainFail || rolePlain || plainMissing
 	out.ExtraNames = compactNames(names)
 	slots := make([]any, len(names))
 	for i, n := range names {
@@ -635,7 +848,23 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 	}
 	out.ExtraSlots = slots
 	guids["extras"] = guidsList(guidList)
+	// A collected capability SKIP is the verdict unless an ordinary failure
+	// elsewhere names a cause it does not (then that failure is the verdict
+	// and both reasons stay in the rows). The setup's gate reads the same
+	// PlainFail, so a SKIP never hides an ordinary role or group failure.
+	if capSkip != nil && !out.PlainFail {
+		return out, rows, capSkip
+	}
 	return out, rows, nil
+}
+
+// overlayKitSkip reports the only bot_items SKIP an extra may keep its seat
+// for: the Forever overlay has no kit for its class, so it carries its own
+// gear. Any other bot_items SKIP (an unproven run baseline, a pending grant, a
+// blocked character) means the bench cannot account for what the character
+// carries, so the hire must not fight and score.
+func overlayKitSkip(evidence string) bool {
+	return strings.Contains(evidence, " in the Forever overlay (nothing scanned or equipped)")
 }
 
 // hired tells the caller the hire's name the moment it is online.
@@ -713,6 +942,13 @@ func (p *Provisioner) unitGUIDOf(ctx context.Context, name string) string {
 	if g := p.partyGUIDOf(ctx, name); g != "" {
 		return g
 	}
+	return p.unitGUIDOfName(ctx, name)
+}
+
+// unitGUIDOfName reads the character's guid from the units model only: a
+// caller that just polled the party roster does not ask it again (each roster
+// call would spend a fresh timeout).
+func (p *Provisioner) unitGUIDOfName(ctx context.Context, name string) string {
 	tctx, cancel := p.ctxOf(ctx)
 	defer cancel()
 	units, err := p.Client.Units(tctx, 60)
@@ -729,13 +965,16 @@ func (p *Provisioner) unitGUIDOf(ctx context.Context, name string) string {
 
 // ensureAlive revives a dead hire and refills it to full health, proved by
 // `.tb state` (life alive, hp full). A hire that cannot be revived fails the
-// repeat: nothing heals from a corpse. A nil row means it was alive.
+// repeat: nothing heals from a corpse. A nil row means it was alive. Only the
+// state's dead flag is death: a live character at 1 health is alive, and
+// `.tb revive` does not raise a live character (the player's side reads the
+// same rule, setup.go's ensurePlayerReady).
 func (p *Provisioner) ensureAlive(ctx context.Context, name string) map[string]any {
 	dead := false
 	if bots, err := p.TB.State(ctx, name); err == nil {
 		for _, b := range bots {
 			if strings.EqualFold(b.Name, name) {
-				dead = b.State == "dead" || b.HP <= 1
+				dead = b.State == "dead"
 			}
 		}
 	}
@@ -764,13 +1003,154 @@ func (p *Provisioner) ensureAlive(ctx context.Context, name string) map[string]a
 	}
 	for _, b := range bots {
 		if strings.EqualFold(b.Name, name) {
-			if b.State == "dead" || b.HP <= 1 {
+			if b.State == "dead" {
 				return rowOf("bot_present", false, name, name+" is still dead after .tb revive")
 			}
 			return nil
 		}
 	}
 	return rowOf("bot_present", false, name, ".tb state lists no "+name)
+}
+
+// benchOwned is the one ownership gate for a party-reused character: it
+// reports whether the session online under name now is one THIS bench process
+// started, proved by its own session record and the module's live binding to
+// that login (ownsSession). A slots-file or bot_pool name proves nothing about
+// the session online now: the bench logs those names in and records each login
+// it starts, so only that record (with the server's GUID and the module's
+// binding still shown) makes the session the bench's to provision, revive,
+// heal or clear. The record must also name the bench's own player as the
+// login's master: a record of another player's session is not this bench's.
+// The caller decides once, before any provisioning command, and touches
+// nothing on a character the gate refuses.
+func (p *Provisioner) benchOwned(ctx context.Context, name string) (bool, string) {
+	return p.ownsSession(ctx, name, p.Player)
+}
+
+// reusedUnowned is the SKIP reason of a reused party character the bench does
+// not own. role names the hire (the party role the trial needs); an empty
+// role reads as "the hire".
+func reusedUnowned(role string) string {
+	if strings.TrimSpace(role) == "" {
+		role = "the hire"
+	}
+	return "needs a bench-owned bot: " + role + " is a reused character the bench does not own"
+}
+
+// ensureAwake revives a dead hire and proves it alive, without changing a
+// live one. It is the kit's own precondition (a corpse refuses every equip:
+// EQUIP_ERR_PLAYER_DEAD, 2 of the AFTER-8 rows) and runs where the previous
+// trial's fight can have left the character. An unreadable state is no proof
+// of death: nothing is changed then, and the equip itself answers the core's
+// refusal. Only the state's dead flag is death (a live character at 1 health
+// is alive and `.tb revive` does not raise it). A character that stays dead
+// after `.tb revive` fails the row, and a cancelled context ends the wait
+// instead of polling `.tb state` until the deadline.
+func (p *Provisioner) ensureAwake(ctx context.Context, name string) map[string]any {
+	readState := func() ([]tbcmd.BotState, error) {
+		sctx, cancel := p.ctxOf(ctx)
+		defer cancel()
+		return p.TB.State(sctx, name)
+	}
+	bots, err := readState()
+	if err != nil {
+		if p.Ledger != nil {
+			p.Ledger.Add(map[string]any{"kind": "revive_check", "bot": name, "error": errText(err)})
+		}
+		return nil
+	}
+	dead := false
+	for _, b := range bots {
+		if strings.EqualFold(b.Name, name) && b.State == "dead" {
+			dead = true
+		}
+	}
+	if !dead {
+		return nil
+	}
+	tctx, cancel := p.ctxOf(ctx)
+	rep, rerr := p.TB.Revive(tctx, name)
+	cancel()
+	if p.Ledger != nil {
+		p.Ledger.Add(map[string]any{"kind": "revive", "bot": name, "reply": fmt.Sprint(rep), "error": errText(rerr)})
+	}
+	if rerr != nil {
+		return rowOf("bot_present", false, name, ".tb revive "+name+": "+rerr.Error()+"; the character stays dead and cannot wear its kit")
+	}
+	deadline := time.Now().Add(p.combatWaitOf())
+	for {
+		if cerr := ctx.Err(); cerr != nil {
+			return rowOf("bot_present", false, name, "the revive of "+name+" cannot be proved alive: "+cerr.Error())
+		}
+		alive, read := false, false
+		if bots, err := readState(); err == nil {
+			for _, b := range bots {
+				if strings.EqualFold(b.Name, name) {
+					read = true
+					alive = b.State != "dead"
+					break
+				}
+			}
+		}
+		if read && alive {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return rowOf("bot_present", false, name, name+" is still dead after .tb revive")
+		}
+		sleepCtx(ctx, p.combatPollOf())
+	}
+}
+
+// waitOutOfCombatFor waits (bounded) until the hire is out of combat, proved
+// by the serve's own unit row: the core refuses an armor or shield change in
+// a fight (EQUIP_ERR_NOT_IN_COMBAT, 2 of the AFTER-8 rows). A guid or unit row
+// that cannot be read is no proof of a fight: nothing is waited out then, and
+// the equipment call itself reports the server's refusal.
+func (p *Provisioner) waitOutOfCombatFor(ctx context.Context, name string) string {
+	guid := p.charGUID(name)
+	if guid == "" {
+		guid = p.partyGUIDOf(ctx, name)
+	}
+	if guid == "" {
+		guid = p.unitGUIDOf(ctx, name)
+	}
+	if guid == "" || p.Client == nil {
+		return ""
+	}
+	deadline := time.Now().Add(p.combatWaitOf())
+	for {
+		tctx, cancel := p.ctxOf(ctx)
+		u, err := p.Client.Unit(tctx, guid)
+		cancel()
+		if err != nil {
+			return ""
+		}
+		if !u.InCombat {
+			return ""
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Sprintf("%s (%s) is still in combat after %s; nothing is equipped while a bench character fights",
+				name, guid, p.combatWaitOf())
+		}
+		sleepCtx(ctx, p.combatPollOf())
+	}
+}
+
+// combatWaitOf is the bounded wait for a hire's state; 0 means 20 s.
+func (p *Provisioner) combatWaitOf() time.Duration {
+	if p.CombatWait > 0 {
+		return p.CombatWait
+	}
+	return 20 * time.Second
+}
+
+// combatPollOf is one wait read interval; 0 means 1 s.
+func (p *Provisioner) combatPollOf() time.Duration {
+	if p.CombatPoll > 0 {
+		return p.CombatPoll
+	}
+	return time.Second
 }
 
 // engineOn runs `.tb engine <bot> on` and proves engine=yes in `State`.
@@ -998,8 +1378,26 @@ func specOverlay(over any, class, spec string, base []any) []any {
 // gear returns ok=false with a SKIPPED reason: a required row that is SKIPPED
 // makes the trial SKIPPED, never PASS.
 func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name string) (map[string]any, error) {
+	if reason, blocked := p.Blocked.Reason(name); blocked {
+		return nil, &skippedTrial{needs: "bot_items",
+			why: "character " + name + " is blocked by an earlier trial's teardown: " + reason + "; nothing is given on it"}
+	}
 	if spec.Gear == "" && len(spec.Items) == 0 {
 		return nil, nil
+	}
+	// A character the previous trial left dead or fighting cannot wear
+	// anything: the core refuses an equip on a corpse (EQUIP_ERR_PLAYER_DEAD)
+	// and an armor or shield in a fight (EQUIP_ERR_NOT_IN_COMBAT). Revive it
+	// and wait the fight out before the first give, so the kit is not given
+	// into a body that cannot wear it (AFTER-8: 2 + 2 SKIPPED rows). The
+	// ownership gate at the top of Provision/ProvisionExtras already refused
+	// another party's login before this step, so this character is the
+	// bench's own.
+	if row := p.ensureAwake(ctx, name); row != nil {
+		return rowOf("bot_items", false, nil, rowEvidence(row)), nil
+	}
+	if why := p.waitOutOfCombatFor(ctx, name); why != "" {
+		return rowOf("bot_items", false, nil, why), nil
 	}
 	// What an earlier trial (or a killed run) left behind is taken back
 	// before the new items go in, but only the item instances those trials'
@@ -1014,25 +1412,27 @@ func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name stri
 	clearEv, clearOK := p.ClearGiven(ctx, name)
 	if !clearOK {
 		p.Ledger.Add(map[string]any{"kind": "items_clear_failed", "bot": name, "evidence": clearEv})
-		if pendingGrantIn(clearEv) {
-			// An earlier give there was never recorded: the bench cannot say
-			// which copies it created, so it gives nothing more into those
-			// bags and leaves them to a human.
+		if pendingGrantIn(clearEv) || grantsUnreadable(clearEv) {
+			// An earlier give there was never recorded, or the journal that
+			// records them cannot be read: the bench cannot say what the
+			// character carries, so it gives nothing more into those bags and
+			// leaves them to a human. Both are SKIPs, not setup failures.
 			return rowOf("bot_items", false, itemIDs(spec.Items), "SKIPPED needs=bot_items: "+clearEv), nil
 		}
 		return rowOf("bot_items", false, itemIDs(spec.Items), "leftover trial items not cleared: "+clearEv), nil
 	}
 	var kit []botKitItem
+	missingKit := false
 	if spec.Gear != "" {
 		kit = botGearKit(spec.Class, spec.Gear, spec.Level)
-		if len(kit) == 0 {
-			return rowOf("bot_items", false, kitSummary(spec),
-				"SKIPPED needs=bot_items: no "+spec.Gear+" kit for "+spec.Class+" level "+itoa(spec.Level)+" in the Forever overlay (nothing scanned or equipped)"), nil
-		}
+		missingKit = len(kit) == 0
 	}
 	// The run start reads the run baseline of every item id this setup will
 	// give, in one pass and before any give of the run (items.go's benchStart):
-	// a loot or a use between two gives must not become the baseline.
+	// a loot or a use between two gives must not become the baseline. It also
+	// runs when the overlay has no kit: an earlier run's record on a bench
+	// character must be proved clean before this row may pass, or the hire
+	// would score while its bags hold items the bench cannot account for.
 	if p.isBench(name) {
 		ids := make([]uint32, 0, len(spec.Items)+len(kit))
 		for _, id := range itemIDs(spec.Items) {
@@ -1046,6 +1446,10 @@ func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name stri
 		if err := p.benchStart(ctx, name, ids); err != nil {
 			return rowOf("bot_items", false, ids, "SKIPPED needs=bot_items: "+err.Error()), nil
 		}
+	}
+	if missingKit {
+		return rowOf("bot_items", false, kitSummary(spec),
+			"SKIPPED needs=bot_items: no "+spec.Gear+" kit for "+spec.Class+" level "+itoa(spec.Level)+" in the Forever overlay (nothing scanned or equipped)"), nil
 	}
 	if kit != nil {
 		return p.wearKit(ctx, spec, name, kit)
@@ -1091,11 +1495,15 @@ var botKitProficiencies = map[string][]uint32{
 	"rogue":   {9077},
 }
 
-// wearKit gives and wears one bot kit: every piece must scan as existing and
-// equippable, the give must put that copy on the body (the server's own gear
-// read says so), and no `.tb equip` is sent. A piece the give could not put on
-// makes the row SKIPPED needs=bot_items: the module cannot equip a named
-// instance, and a copy no grant names is never created.
+// wearKit gives and wears one bot kit by INSTANCE: each give's own copy is
+// the piece that goes on. A give whose slot was free is already worn by the
+// give (the server's own `.tb gear show` names that instance); a give whose
+// slot was taken stays in the bags and is worn with `.tb equip <bot> guid
+// <guid>`, which the module answers with the piece it displaced (the hire's
+// own). Both facts are recorded on the grant, so the teardown can take the
+// bench's copy off by that instance and put the hire's piece back before the
+// run baseline removes the bench's units. No `.tb equip ... replace` is sent:
+// it would create a second copy no grant names.
 func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, kit []botKitItem) (map[string]any, error) {
 	ids := make([]uint32, 0, len(kit))
 	for _, item := range kit {
@@ -1107,40 +1515,129 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 		cancel()
 		p.Ledger.Add(map[string]any{"kind": "kit_proficiency", "bot": name, "spells": spells, "reply": learnSummary(rep, err)})
 	}
-	equipped := 0
-	// The core's `.tb additem` already equips the piece when its slot is free
-	// (StoreNewItemInBestSlots). The module's `.tb equip ... replace` takes an
-	// item id, not an instance: on a piece already worn it stores and swaps in
-	// a SECOND copy no grant names, and it cannot put a named bag instance on
-	// either. So each give is followed by the server's own gear read, and the
-	// piece counts only when that read shows a slot the give filled with it.
-	// A gear read that fails is kept for the row's evidence and does not stop
-	// the gives themselves: a give whose answer names no copy is a fatal stop
-	// that must not be hidden behind a read the module does not answer.
-	before, gearErr := p.wornSlots(ctx, name)
+	equipped, equippedByGive, equippedByCommand := 0, 0, 0
 	for _, item := range kit {
 		lines, gerr := p.giveItem(ctx, name, item.Name, item.Entry, 1)
 		if gerr != nil {
 			return p.giveFailedRow(ctx, name, item.Name, ids, gerr, lines), grantFailure(gerr)
 		}
-		if gearErr != nil {
-			continue
-		}
-		after, serr := p.wornSlots(ctx, name)
-		if serr != nil {
-			gearErr = serr
-			continue
-		}
-		if countWorn(after, item.Entry) <= countWorn(before, item.Entry) {
-			// The give's copy went to the bags (its slot was taken), and the
-			// module cannot put that named instance on: nothing is moved
-			// rather than create an unrecorded copy.
+		created := p.grantedInstances(name, item.Entry)
+		if len(created) != 1 {
+			// An instance whose GUID no record names cannot be worn by
+			// instance, and a copy by entry is a second copy no grant names.
 			return rowOf("bot_items", false, ids, fmt.Sprintf(
-				"SKIPPED needs=bot_items: item %d (%s) was given but the module did not put it on (its slot is taken, so the give stored it in the bags), and its `.tb equip` takes an item id and would create a copy no grant names: nothing was equipped",
-				item.Entry, item.Name)), nil
+				"SKIPPED needs=bot_items: item %d (%s): the give named %d item instance(s), so the bench cannot pick its own copy to wear by instance",
+				item.Entry, item.Name, len(created))), nil
+		}
+		guid := created[0].GUID
+		slots, serr := p.gearSlots(ctx, name)
+		if serr != nil {
+			return rowOf("bot_items", false, ids, ".tb gear "+name+" show: "+tbErrText(serr, nil)), nil
+		}
+		if wslot, worn := wornSlotByGUID(slots, guid); worn {
+			if merr := p.grantsFor(name).markKit(p.Server, name, item.Entry, guid, true, wslot, "", ""); merr != nil {
+				return nil, fmt.Errorf("item %d (%s): the worn instance %s cannot be recorded for the teardown: %w", item.Entry, item.Name, guid, merr)
+			}
+			equipped++
+			equippedByGive++
+			continue
+		}
+		// The give's copy is in the bags (its slot was taken): wear exactly
+		// that instance. The module names the piece it displaced, but the
+		// server moves before the answer exists: the restore record (the
+		// slot and the piece it will push into the bags) is written BEFORE
+		// the send, so a lost answer cannot lose the hire's own piece.
+		slot := kitSlotIndex(item.Slot)
+		preDisplaced, preOffhand := "", ""
+		if slot >= 0 {
+			if old, ok := slots[slot]; ok && old.GUID != "" && !strings.EqualFold(old.GUID, guid) {
+				preDisplaced = old.GUID
+			}
+		}
+		if isTwoHandSlot(item.Slot) {
+			if old, ok := slots[16]; ok && old.GUID != "" && !strings.EqualFold(old.GUID, guid) {
+				preOffhand = old.GUID
+			}
+		}
+		if merr := p.grantsFor(name).markKitPending(p.Server, name, item.Entry, guid, slot, preDisplaced, preOffhand); merr != nil {
+			return nil, fmt.Errorf("item %d (%s): the equip of instance %s (displacing %s) cannot be recorded before the send: %w",
+				item.Entry, item.Name, guid, preDisplaced, merr)
+		}
+		eres, eerr := p.TB.EquipItemInstance(ctx, name, guid)
+		p.Ledger.Add(map[string]any{"kind": "equip_instance", "bot": name, "item_id": item.Entry,
+			"item_guid": guid, "result": eres.Result, "why": eres.Why, "worn": eres.Worn,
+			"displaced": eres.Displaced, "error": errText(eerr)})
+		if eerr != nil {
+			// No answer: the pending record stays, and the teardown resolves
+			// it from a fresh gear read (restoreKitWear).
+			return rowOf("bot_items", false, ids, fmt.Sprintf(
+				"SKIPPED needs=bot_items: item %d (%s): .tb equip %s guid %s refused: %s; the give's copy stays in the bags",
+				item.Entry, item.Name, name, guid, tbErrText(eerr, nil))), nil
+		}
+		if eres.Result != "equipped" {
+			// The module answered that it moved nothing: the pending record
+			// must not make the teardown restore a piece nothing displaced.
+			if merr := p.grantsFor(name).markKit(p.Server, name, item.Entry, guid, false, -1, "", ""); merr != nil {
+				return nil, fmt.Errorf("item %d (%s): the refused equip of instance %s cannot be cleared from the restore record: %w",
+					item.Entry, item.Name, guid, merr)
+			}
+			why := eres.Why
+			if why == "" {
+				why = "no reason"
+			}
+			if why == "EQUIP_ERR_2HANDED_EQUIPPED" {
+				// The core refuses an off-hand piece while a two-handed
+				// weapon is worn (Player::_CanEquipItem, IsTwoHandUsed). The
+				// kit names no one-handed pairing to go with its shield, and
+				// the bench never takes off a piece it did not give, so this
+				// is a kit-data problem with a stable reason, not a missing
+				// server capability (the AFTER-8 tank-paladin row).
+				return rowOf("bot_items", false, ids, fmt.Sprintf(
+					"kit data: item %d (%s) cannot be worn in slot %d while the character's own two-handed weapon is equipped (EQUIP_ERR_2HANDED_EQUIPPED); the kit names no one-handed pairing and the bench never takes off a piece it did not give",
+					item.Entry, item.Name, slot)), nil
+			}
+			return rowOf("bot_items", false, ids, fmt.Sprintf(
+				"SKIPPED needs=bot_items: item %d (%s): .tb equip %s guid %s refused (%s); the give's copy stays in the bags",
+				item.Entry, item.Name, name, guid, why)), nil
+		}
+		if eres.HasWorn && eres.Worn != guid {
+			return rowOf("bot_items", false, ids, fmt.Sprintf(
+				"UNVERIFIED: item %d (%s): .tb equip %s guid %s answered worn=%s, not the give's instance",
+				item.Entry, item.Name, name, guid, eres.Worn)), nil
+		}
+		displaced, offhand := preDisplaced, preOffhand
+		if eres.HasDisplaced {
+			displaced = eres.Displaced
+		}
+		if displaced == "" && eres.HasSlot {
+			// The module did not name a displaced piece; the gear read
+			// taken just before the move still names the instance in that
+			// slot (the hire's own), so it is not lost.
+			if old, ok := slots[eres.Slot]; ok && old.GUID != "" && old.GUID != guid {
+				displaced = old.GUID
+			}
+		}
+		if eres.HasDisplacedOffhand {
+			offhand = eres.DisplacedOffhand
+		}
+		if eres.HasSlot {
+			slot = eres.Slot
+		}
+		if merr := p.grantsFor(name).markKit(p.Server, name, item.Entry, guid, true, slot, displaced, offhand); merr != nil {
+			return nil, fmt.Errorf("item %d (%s): the worn instance %s (displaced %s) cannot be recorded for the teardown: %w",
+				item.Entry, item.Name, guid, displaced, merr)
+		}
+		after, aerr := p.gearSlots(ctx, name)
+		if aerr != nil {
+			return rowOf("bot_items", false, ids, ".tb gear "+name+" show: "+tbErrText(aerr, nil)), nil
+		}
+		if _, worn := wornSlotByGUID(after, guid); !worn {
+			return rowOf("bot_items", false, ids, fmt.Sprintf(
+				"UNVERIFIED: item %d (%s): .tb equip %s guid %s answered equipped, but the gear read does not show that instance worn",
+				item.Entry, item.Name, name, guid)), nil
 		}
 		equipped++
-		before = after
+		equippedByCommand++
 	}
 	// The read-only scan proves the kit is what the server holds and can
 	// equip; a refusal here is the core's own answer.
@@ -1164,17 +1661,16 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 			return rowOf("bot_items", false, ids, fmt.Sprintf(".tb itemscan %s: item %d (%s) cannot be equipped", name, item.Entry, item.Name)), nil
 		}
 	}
-	if gearErr != nil {
-		return rowOf("bot_items", false, ids, ".tb gear "+name+" show: "+tbErrText(gearErr, nil)), nil
-	}
-	return rowOf("bot_items", true, ids, fmt.Sprintf("%s kit: %d piece(s) scanned exists and worn by the give's own instance (no equip sent)", spec.Gear, equipped)), nil
+	return rowOf("bot_items", true, ids, fmt.Sprintf("%s kit: %d piece(s) scanned exists and worn by the give's own instance (%d by the give, %d by .tb equip guid)",
+		spec.Gear, equipped, equippedByGive, equippedByCommand)), nil
 }
 
-// wornSlots reads the server's own occupied equipment slots for a character:
-// `.tb gear <character> show`, slot -> item id. It is the fresh read the kit
-// uses to prove which copy a give put on, never the client's equipment
-// snapshot (which keeps its old rows after a server-side move).
-func (p *Provisioner) wornSlots(ctx context.Context, name string) (map[int]uint32, error) {
+// gearSlots reads the server's own occupied equipment slots for a character:
+// `.tb gear <character> show`, slot -> the item and its instance GUID. It is
+// the fresh read the kit uses to prove which copy a give put on, never the
+// client's equipment snapshot (which keeps its old rows after a server-side
+// move).
+func (p *Provisioner) gearSlots(ctx context.Context, name string) (map[int]tbcmd.GearSlot, error) {
 	tctx, cancel := p.ctxOf(ctx)
 	defer cancel()
 	rep, err := p.TB.GearShow(tctx, name)
@@ -1184,22 +1680,24 @@ func (p *Provisioner) wornSlots(ctx context.Context, name string) (map[int]uint3
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[int]uint32, len(rep.Slots))
+	out := make(map[int]tbcmd.GearSlot, len(rep.Slots))
 	for _, slot := range rep.Slots {
-		out[slot.Slot] = slot.Item
+		out[slot.Slot] = slot
 	}
 	return out, nil
 }
 
-// countWorn is how many occupied slots hold item.
-func countWorn(slots map[int]uint32, item uint32) int {
-	n := 0
-	for _, have := range slots {
-		if have == item {
-			n++
+// wornSlotByGUID reports the slot that wears that instance.
+func wornSlotByGUID(slots map[int]tbcmd.GearSlot, guid string) (int, bool) {
+	if strings.TrimSpace(guid) == "" {
+		return 0, false
+	}
+	for slot, s := range slots {
+		if strings.EqualFold(s.GUID, guid) {
+			return slot, true
 		}
 	}
-	return n
+	return 0, false
 }
 
 // gearSummary renders a gear read for the ledger.

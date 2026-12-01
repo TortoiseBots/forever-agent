@@ -21,6 +21,8 @@ const trialsUsage = "usage: forever-agent trials <command> [args]\n" +
 	"  compare <run dir> --baseline <dir> before/after table with Fisher's exact p (reads both card.json)\n" +
 	"  validate [files...]                validate trial files (default: the embedded set)\n" +
 	"  run --slots F --server S [--slot ID|--any] [--repeats N] --out DIR [--dry SCRIPT] TRIAL...\n" +
+	"  leftovers --server S [--slots F] [--dir SERVE] [--state-dir DIR] [--json] [CHARACTER...]\n" +
+	"                                     read-only: the bench items a bench character still holds (records, live dump)\n" +
 	"  cleanup <run dir>                  replay the ledger: kill summons, clear auras, free bots\n" +
 	"  sweep --classes LIST --slots F --server S [--repeats N] --out DIR [TRIAL...]\n" +
 	"                                     class sweep, tanks first, one card each plus sweep.md\n" +
@@ -50,6 +52,8 @@ func trialsCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		return trialsValidate(args[1:], stdout, stderr)
 	case "run":
 		return trialsRunCmd(ctx, args[1:], stdout, stderr)
+	case "leftovers":
+		return trialsLeftoversCmd(ctx, args[1:], stdout, stderr)
 	case "cleanup":
 		return trialsCleanupCmd(args[1:], stdout, stderr)
 	case "sweep":

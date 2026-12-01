@@ -115,6 +115,65 @@ func TestTestkitEquip(t *testing.T) {
 	}
 }
 
+// The instance form of `.tb equip`: exactly that bag copy goes on, and the
+// module names the piece it displaced (the bot's own) and the worn instance.
+func TestTestkitEquipByInstance(t *testing.T) {
+	r := &fakeRunner{script: func(line string, o command.Options) (*command.Reply, error) {
+		if !strings.HasPrefix(line, ".tb equip Bheal guid 123") {
+			t.Fatalf("equip line = %q", line)
+		}
+		return reply(o, "equip-begin #T",
+			"equip bot=Bheal guid=123 item=9420 name=Pith%20Helmet result=equipped slot=0 why= worn=123 displaced=99 displaced_bag=255 displaced_slot=23 #T",
+			"equip-end bot=Bheal count=1 records=1 #T"), nil
+	}}
+	c := NewClient(r)
+	rep, err := c.EquipItemInstance(context.Background(), "Bheal", "123")
+	if err != nil {
+		t.Fatalf("EquipItemInstance: %v", err)
+	}
+	if rep.Result != "equipped" || rep.GUID != "123" || rep.Worn != "123" || rep.Displaced != "99" {
+		t.Fatalf("EquipItemInstance: %+v", rep)
+	}
+	if !rep.HasDisplacedPos || rep.DisplacedBag != 255 || rep.DisplacedSlot != 23 {
+		t.Fatalf("the displaced piece's bag position is lost: %+v", rep)
+	}
+	// A no-such-item refusal carries no item= (the module does not know one).
+	r2 := &fakeRunner{script: func(line string, o command.Options) (*command.Reply, error) {
+		return reply(o, "equip-begin #T",
+			"equip bot=Bheal guid=123 result=refused why=no-such-item #T",
+			"equip-end bot=Bheal count=1 records=1 #T"), nil
+	}}
+	c2 := NewClient(r2)
+	rep2, err := c2.EquipItemInstance(context.Background(), "Bheal", "123")
+	if err != nil {
+		t.Fatalf("a refusal is a record: %v", err)
+	}
+	if rep2.Result != "refused" || rep2.Why != "no-such-item" || rep2.HasItem {
+		t.Fatalf("refused instance equip: %+v", rep2)
+	}
+}
+
+// `.tb gear <character> show` names each worn piece's instance GUID, the same
+// counter `.tb additem` prints in created=.
+func TestTestkitGearShowNamesTheWornInstance(t *testing.T) {
+	r := &fakeRunner{script: func(line string, o command.Options) (*command.Reply, error) {
+		if !strings.HasPrefix(line, ".tb gear Bheal show") {
+			t.Fatalf("gear line = %q", line)
+		}
+		return reply(o, "gear-begin #T",
+			"gear bot=Bheal slot=0 item=9420 guid=123 ilvl=40 score=0 res=0,0,0,0,0,0 #T",
+			"gear-end count=1 records=1 target=Bheal bots=1 #T"), nil
+	}}
+	c := NewClient(r)
+	rep, err := c.GearShow(context.Background(), "Bheal")
+	if err != nil {
+		t.Fatalf("GearShow: %v", err)
+	}
+	if len(rep.Slots) != 1 || rep.Slots[0].GUID != "123" {
+		t.Fatalf("the worn instance must be read: %+v", rep.Slots)
+	}
+}
+
 func TestTestkitItemScan(t *testing.T) {
 	r := &fakeRunner{script: func(line string, o command.Options) (*command.Reply, error) {
 		if !strings.HasPrefix(line, ".tb itemscan Bheal 8120 999999") {
@@ -167,6 +226,47 @@ func TestTestkitGearShow(t *testing.T) {
 		"gear-end count=1 records=1 target=Other bots=1 #T")
 	if _, err := NewClient(r2).GearShow(context.Background(), "Bheal"); err == nil {
 		t.Fatal("a gear read for another character must be refused")
+	}
+}
+
+// `.tb gear <character> show` answers one `verb=avg` summary record after the
+// slot records (the equipment metric of #26). The 2026-11-29 sweep's setup read
+// the module's real answer, the parser required a slot= on every record, and
+// every trial failed at player_gear with "gear has no slot=". This is that
+// answer's shape (the character name is the test's).
+func TestTestkitGearShowReadsTheRealAnswer(t *testing.T) {
+	r := &fakeRunner{script: func(line string, o command.Options) (*command.Reply, error) {
+		if line != ".tb gear Bheal show" {
+			t.Fatalf("gear line = %q", line)
+		}
+		return reply(o, "gear-begin #T",
+			"gear bot=Bheal slot=0 item=17734 ilvl=53 score=3 res=0,0,10,0,0,0 #T",
+			"gear bot=Bheal slot=2 item=13066 ilvl=51 score=84 res=0,0,0,0,0,0 #T",
+			"gear bot=Bheal slot=3 item=38 ilvl=1 score=0 res=0,0,0,0,0,0 #T",
+			"gear bot=Bheal slot=4 item=11678 ilvl=55 score=99 res=0,0,0,0,5,0 #T",
+			"gear bot=Bheal slot=5 item=11703 ilvl=55 score=36 res=0,0,0,0,0,0 #T",
+			"gear bot=Bheal slot=6 item=17711 ilvl=54 score=96 res=0,0,10,0,0,0 #T",
+			"gear bot=Bheal slot=7 item=12555 ilvl=55 score=103 res=0,0,0,0,0,0 #T",
+			"gear bot=Bheal slot=8 item=12550 ilvl=53 score=56 res=0,0,0,0,0,0 #T",
+			"gear bot=Bheal slot=9 item=8314 ilvl=53 score=77 res=0,0,0,0,0,0 #T",
+			"gear bot=Bheal slot=14 item=12552 ilvl=55 score=48 res=0,0,0,0,6,0 #T",
+			"gear bot=Bheal slot=15 item=11702 ilvl=55 score=1064 res=0,0,0,0,0,0 #T",
+			"gear bot=Bheal slot=16 item=11631 ilvl=52 score=37 res=0,0,0,0,0,0 #T",
+			"gear bot=Bheal verb=avg level=40 avg_ilvl10=537 slots=11 #T",
+			"gear-end count=13 records=13 bots=1 target=Bheal #T"), nil
+	}}
+	rep, err := NewClient(r).GearShow(context.Background(), "Bheal")
+	if err != nil {
+		t.Fatalf("GearShow: %v", err)
+	}
+	if rep.Bots != 1 || len(rep.Slots) != 12 {
+		t.Fatalf("GearShow: %+v", rep)
+	}
+	if rep.Slots[0].Slot != 0 || rep.Slots[0].Item != 17734 || rep.Slots[11].Slot != 16 || rep.Slots[11].Ilvl != 52 {
+		t.Fatalf("GearShow slots: %+v", rep.Slots)
+	}
+	if rep.Avg == nil || rep.Avg.Level != 40 || rep.Avg.AvgIlvlX10 != 537 || rep.Avg.Slots != 11 {
+		t.Fatalf("the verb=avg record must be read: %+v", rep.Avg)
 	}
 }
 

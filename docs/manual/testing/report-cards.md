@@ -4,7 +4,7 @@ title: Report cards
 description: "Read the two report cards: the trials card for a behaviour run and the dungeon-run card with its verdict, legs and flags."
 tags: [testing, report-cards, trials, dungeon]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-24T20:35:15Z }
+generated: { by: forever-agent docs, at: 2026-11-29T10:12:39Z }
 sources:
   - id: trials-report
     resource: internal/trials/report/report.go
@@ -101,7 +101,7 @@ After the table, every `FAIL` or surprise prints its rule id and source, then up
 
 ## The sweep sheet
 
-`trials sweep` writes `sweep.md` over all its trials: the planned order, each trial's verdict and card path, and the trials the class filter skipped with the reason. Exit `0` only when every planned trial ran and PASSed; see [trials](trials.md).
+`trials sweep` writes `sweep.md` over all its trials: the planned order, each trial's verdict, teardown state and card path, and the trials the class filter skipped with the reason. Exit `0` only when every planned trial ran, PASSed and its teardown was proven; a scored trial whose teardown was not proven keeps its verdict but shows `not proven: <reason>` in the `teardown` column and fails the exit. See [trials](trials.md).
 
 # The dungeon-run card
 
