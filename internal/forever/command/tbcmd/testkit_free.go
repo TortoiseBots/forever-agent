@@ -2,6 +2,7 @@ package tbcmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -503,6 +504,171 @@ func (c *Client) RemoveItemByID(ctx context.Context, character string, item uint
 		return RemoveItemResult{}, raws, &TestkitRefused{Cmd: "removeitem", Text: joined}
 	}
 	return RemoveItemResult{}, raws, fmt.Errorf("%w: .tb %s: no removeitem record in the answer", ErrBadReport, line)
+}
+
+// ErrRemoveItemInstanceUnsupported reports a module whose `.tb removeitem` has
+// no guid form: the server read the word "guid" as the item id and answered
+// its typed error record, or the command itself is unknown (a usage line or
+// "unknown command"), so the module predates the instance form. A caller falls
+// back to the id form and must not claim a teardown proved.
+var ErrRemoveItemInstanceUnsupported = errors.New("tbcmd: .tb removeitem guid is not supported by the module")
+
+// RemoveInstanceResult is the module's `removeitem guid` answer: the instance
+// it destroyed, the item it was, how many units went with it, how many the
+// character still carries and where the instance lay (worn or bags).
+type RemoveInstanceResult struct {
+	Bot     string
+	GUID    string // the module's low-part form
+	Item    uint32
+	Removed int
+	Left    int
+	HasLeft bool
+	From    string // worn, bags; empty when the module named neither
+}
+
+// RemoveItemInstance sends `.tb removeitem <character> guid <item guid>`, the
+// module's instance form (TB-COMMANDS.md): it destroys that one instance
+// wherever it lies, worn or in the bags, so the bot's own re-equip poll has no
+// window to undo the unequip (the id form removes from the bags only, and a
+// piece it just unequipped is put straight back on by the bot's AI). It
+// answers `removeitem bot=<name> guid=<low part> item=<id> removed=<n>
+// [left=<n>] [from=<worn|bags>]`. The answer must name the asked character and
+// instance; it is not the proof, the caller reads the carried count and the
+// gear back. A module without the form answers its typed error record
+// (`error code=bad-id cmd=removeitem msg=guid`), the id form's usage line or
+// "unknown command": that is ErrRemoveItemInstanceUnsupported, never a
+// removal.
+func (c *Client) RemoveItemInstance(ctx context.Context, character, guid string) (RemoveInstanceResult, []string, error) {
+	setup, err := setupName("removeitem", character)
+	if err != nil {
+		return RemoveInstanceResult{}, nil, err
+	}
+	want, err := ItemInstanceGUID(guid)
+	if err != nil {
+		return RemoveInstanceResult{}, nil, fmt.Errorf("tbcmd: removeitem: %w", err)
+	}
+	line := ".tb removeitem " + setup + " guid " + want
+	// The unfiltered answer: a module without the instance form refuses the
+	// command itself (its typed error record, or "usage: .tb removeitem
+	// <character> <item id> [count]"), and that line names no character, so a
+	// subject filter would drop the one line this call has to read.
+	raws, rep, err := c.freeTextLines(ctx, line)
+	if err != nil {
+		text := err.Error() + "\n" + strings.Join(raws, "\n")
+		if removeItemGuidUnsupported(text) {
+			return RemoveInstanceResult{}, raws, fmt.Errorf("%w: %s", ErrRemoveItemInstanceUnsupported, text)
+		}
+		if strings.Contains(strings.ToLower(text), "no-such-item") {
+			return RemoveInstanceResult{}, raws, &TestkitRefused{Cmd: "removeitem", Text: text}
+		}
+		return RemoveInstanceResult{}, raws, err
+	}
+	joined := removeItemLines(raws)
+	if res, ok, perr := parseRemoveItemInstance(raws); ok {
+		if perr != nil {
+			return RemoveInstanceResult{}, raws, perr
+		}
+		got, gerr := ItemInstanceGUID(res.GUID)
+		if !strings.EqualFold(res.Bot, setup) || gerr != nil || got != want {
+			return res, raws, fmt.Errorf("%w: removeitem guid answered for %q guid %q, asked for %q guid %s",
+				ErrBadReport, res.Bot, res.GUID, setup, want)
+		}
+		return res, raws, nil
+	}
+	if removeItemGuidUnsupported(joined) {
+		return RemoveInstanceResult{}, raws, fmt.Errorf("%w: %s", ErrRemoveItemInstanceUnsupported, joined)
+	}
+	if strings.Contains(strings.ToLower(joined), "no-such-item") {
+		// The module does not hold the instance: a refusal the caller reads as
+		// "there is nothing left to destroy", never as a transport failure.
+		return RemoveInstanceResult{}, raws, &TestkitRefused{Cmd: "removeitem", Text: joined}
+	}
+	if rep != nil && rep.Refusal != nil {
+		return RemoveInstanceResult{}, raws, &TestkitRefused{Cmd: "removeitem", Text: firstNonEmpty(namedOnly(raws, character), rep.RefusalText)}
+	}
+	if looksLikeRefusal(joined) {
+		return RemoveInstanceResult{}, raws, &TestkitRefused{Cmd: "removeitem", Text: joined}
+	}
+	return RemoveInstanceResult{}, raws, fmt.Errorf("%w: .tb %s: no removeitem record in the answer", ErrBadReport, line)
+}
+
+// removeItemLines keeps the answer lines that can be this command's: a
+// removeitem record, the module's typed error record for it, a usage line, an
+// unknown-command answer, or the module's own refusal (which names the removal
+// or a missing instance).
+func removeItemLines(raws []string) string {
+	var keep []string
+	for _, l := range raws {
+		low := strings.ToLower(l)
+		if strings.Contains(low, "removeitem") || strings.Contains(low, "unknown command") ||
+			strings.Contains(low, "no-such-item") || strings.Contains(low, "removal") {
+			keep = append(keep, l)
+		}
+	}
+	return strings.Join(keep, "\n")
+}
+
+// removeItemGuidUnsupported reports a module that does not know the guid form:
+// it read "guid" as an item id and answered its typed error record (`error
+// code=bad-id cmd=removeitem msg=guid`; ParseId fails on the word), or it does
+// not know the command (the id form's usage line or an unknown-command
+// answer). The word-level match is the same kind the refusal matcher uses.
+func removeItemGuidUnsupported(text string) bool {
+	lower := strings.ToLower(text)
+	if strings.Contains(lower, "usage:") || strings.Contains(lower, "unknown command") {
+		return true
+	}
+	return strings.Contains(lower, "code=bad-id") && strings.Contains(lower, "cmd=removeitem") &&
+		strings.Contains(lower, "msg=guid")
+}
+
+// parseRemoveItemInstance finds the module's `removeitem bot= guid= item=
+// removed=` record. ok is false when no line starts with the record word; err
+// is set when the record is there but a key is missing or not a number. left=
+// and from= are the module's read-back and are kept when present.
+func parseRemoveItemInstance(raws []string) (RemoveInstanceResult, bool, error) {
+	for _, raw := range raws {
+		fields := strings.Fields(raw)
+		at := -1
+		for i, f := range fields {
+			if f == "removeitem" {
+				at = i
+				break
+			}
+		}
+		if at < 0 {
+			continue
+		}
+		kv := map[string]string{}
+		for _, f := range fields[at+1:] {
+			if strings.HasPrefix(f, "#") {
+				continue
+			}
+			if k, v, found := strings.Cut(f, "="); found {
+				kv[k] = v
+			}
+		}
+		if _, has := kv["guid"]; !has {
+			continue // the id form's record, not this call's answer
+		}
+		var res RemoveInstanceResult
+		res.Bot, res.GUID, res.From = kv["bot"], kv["guid"], kv["from"]
+		item, ierr := strconv.ParseUint(kv["item"], 10, 32)
+		removed, rerr := strconv.Atoi(kv["removed"])
+		if res.Bot == "" || res.GUID == "" || ierr != nil || item == 0 || rerr != nil || removed < 0 {
+			return res, true, fmt.Errorf("%w: removeitem guid record needs bot=, guid=, item= and removed= (0 or more): %q", ErrBadReport, raw)
+		}
+		res.Item, res.Removed = uint32(item), removed
+		if v, has := kv["left"]; has {
+			left, lerr := strconv.Atoi(v)
+			if lerr != nil || left < 0 {
+				return res, true, fmt.Errorf("%w: removeitem left= is not a count: %q", ErrBadReport, raw)
+			}
+			res.Left, res.HasLeft = left, true
+		}
+		return res, true, nil
+	}
+	return RemoveInstanceResult{}, false, nil
 }
 
 // parseRemoveItem finds the `removeitem bot= item= removed= left=` line. ok is
