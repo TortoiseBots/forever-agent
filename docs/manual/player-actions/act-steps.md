@@ -4,7 +4,7 @@ title: Scripted actions with act
 description: Drive the character through a list of scripted steps - talk, buy, quest, loot, train, fly, mail and the rest - with forever act or the act method.
 tags: [player-actions, act, scripting, steps]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-25T02:05:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T10:00:00Z }
 sources:
   - id: act
     resource: internal/forever/world/act.go
@@ -132,7 +132,7 @@ counts; `destroy` the count left; `use` whether the server cast the spell.
 | Step | Arguments | What it does |
 |---|---|---|
 | `vendor` | - | Opens the current vendor and prints its rows (`vendor item muid 3: entry 2589, 13 copper for 5, stock 4`). |
-| `buy` | `entry=` or `muid=`, `n=` (default 1) | Buys, waiting for the server's answer and the item in the inventory. |
+| `buy` | `entry=` or `muid=`, `n=` (default 1), `bag=`, `slot=` | Buys, waiting for the server's answer and the item in the inventory. `bag=255` (the default) with `slot=35-62` buys into the backpack, `bag=30-33` with `slot=0-98` into that bag; the server tries that slot first and may place the rest elsewhere when it cannot hold it all. A carried `bag=` destination fails while the inventory is stale, and no purchase is sent. |
 | `sell` | `slot=` or `entry=`, `n=` (0: whole stack), `force=1` | Sells. Worn items are refused; a quest item needs `force=1`. |
 | `sell-junk` | - | Sells every poor-quality item the vendor takes and counts what left. |
 | `buyback` | `slot=72-83` | Buys one item back from the vendor's buyback slots. |

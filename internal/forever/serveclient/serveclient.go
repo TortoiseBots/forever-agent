@@ -155,47 +155,49 @@ func (g *GUID) UnmarshalJSON(b []byte) error {
 
 // Status is the status method's result, field for field what serve encodes.
 type Status struct {
-	Character        string    `json:"character,omitempty"`
-	Team             string    `json:"team,omitempty"`
-	GUID             GUID      `json:"guid"`
-	Level            int32     `json:"level,omitempty"`
-	Map              uint32    `json:"map"`
-	X                float32   `json:"x"`
-	Y                float32   `json:"y"`
-	Z                float32   `json:"z"`
-	O                float32   `json:"o"`
-	Target           GUID      `json:"target,omitempty"`
-	Health           int64     `json:"health"`
-	MaxHealth        int64     `json:"max_health"`
-	Power            int32     `json:"power"`
-	MaxPower         int32     `json:"max_power"`
-	PowerType        uint8     `json:"power_type,omitempty"`
-	InCombat         bool      `json:"in_combat"`
-	Falling          bool      `json:"falling"`
-	FallMS           int64     `json:"fall_ms,omitempty"`
-	FallLandZ        float32   `json:"fall_land_z,omitempty"`
-	ZUnknown         bool      `json:"z_unknown"`
-	TeleportSeq      uint64    `json:"teleport_seq"`
-	LatencyMS        uint32    `json:"latency_ms"`
-	Dead             bool      `json:"dead"`
-	Ghost            bool      `json:"ghost"`
-	OnTaxi           bool      `json:"on_taxi"`
-	ServerPackets    int       `json:"server_packets"`
-	ParseErrors      int       `json:"parse_errors"`
-	MonoMS           int64     `json:"mono_ms"`
-	BaseTime         time.Time `json:"base_time"`
-	WallOffsetMS     int64     `json:"wall_offset_ms"`
-	ComboPoints      uint8     `json:"combo_points"`
-	ComboTarget      GUID      `json:"combo_target,omitzero"`
-	GCDMS            int64     `json:"gcd_ms"`
-	Guild            GUID      `json:"guild,omitzero"`
-	GuildName        string    `json:"guild_name,omitempty"`
-	State            string    `json:"state"`
-	Error            string    `json:"error,omitempty"`
-	ReconnectAttempt int       `json:"reconnect_attempt,omitempty"`
-	ReconnectLimit   int       `json:"reconnect_limit,omitempty"`
-	Locale           string    `json:"locale"`
-	Addon            string    `json:"addon"`
+	Character        string         `json:"character,omitempty"`
+	Team             string         `json:"team,omitempty"`
+	GUID             GUID           `json:"guid"`
+	Level            int32          `json:"level,omitempty"`
+	Map              uint32         `json:"map"`
+	X                float32        `json:"x"`
+	Y                float32        `json:"y"`
+	Z                float32        `json:"z"`
+	O                float32        `json:"o"`
+	Target           GUID           `json:"target,omitempty"`
+	Health           int64          `json:"health"`
+	MaxHealth        int64          `json:"max_health"`
+	Power            int32          `json:"power"`
+	MaxPower         int32          `json:"max_power"`
+	PowerType        uint8          `json:"power_type,omitempty"`
+	InCombat         bool           `json:"in_combat"`
+	Falling          bool           `json:"falling"`
+	FallMS           int64          `json:"fall_ms,omitempty"`
+	FallLandZ        float32        `json:"fall_land_z,omitempty"`
+	ZUnknown         bool           `json:"z_unknown"`
+	TeleportSeq      uint64         `json:"teleport_seq"`
+	LatencyMS        uint32         `json:"latency_ms"`
+	Dead             bool           `json:"dead"`
+	Ghost            bool           `json:"ghost"`
+	OnTaxi           bool           `json:"on_taxi"`
+	ServerPackets    int            `json:"server_packets"`
+	ParseErrors      int            `json:"parse_errors"`
+	UnknownOpcodes   map[string]int `json:"unknown_opcodes"`
+	LastSeq          uint64         `json:"last_seq"`
+	MonoMS           int64          `json:"mono_ms"`
+	BaseTime         time.Time      `json:"base_time"`
+	WallOffsetMS     int64          `json:"wall_offset_ms"`
+	ComboPoints      uint8          `json:"combo_points"`
+	ComboTarget      GUID           `json:"combo_target,omitzero"`
+	GCDMS            int64          `json:"gcd_ms"`
+	Guild            GUID           `json:"guild,omitzero"`
+	GuildName        string         `json:"guild_name,omitempty"`
+	State            string         `json:"state"`
+	Error            string         `json:"error,omitempty"`
+	ReconnectAttempt int            `json:"reconnect_attempt,omitempty"`
+	ReconnectLimit   int            `json:"reconnect_limit,omitempty"`
+	Locale           string         `json:"locale"`
+	Addon            string         `json:"addon"`
 }
 
 // Aura is one aura a unit holds: the spell, the caster's guid, the stack
@@ -1266,7 +1268,7 @@ func (c *Client) Events(ctx context.Context, since, limit, waitMS int) (EventsPa
 	return page, err
 }
 
-// EventLog drains one event_log page: wait_ms up to 2000, limit up to 1000.
+// EventLog drains one event_log page: wait_ms up to 25000, limit up to 1000.
 func (c *Client) EventLog(ctx context.Context, since uint64, limit, waitMS int) (EventLogPage, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 1000
@@ -1274,8 +1276,8 @@ func (c *Client) EventLog(ctx context.Context, since uint64, limit, waitMS int) 
 	if waitMS < 0 {
 		waitMS = 0
 	}
-	if waitMS > 2000 {
-		waitMS = 2000
+	if waitMS > 25000 {
+		waitMS = 25000
 	}
 	var page EventLogPage
 	err := c.call(ctx, "event_log", map[string]any{"since": since, "limit": limit, "wait_ms": waitMS},

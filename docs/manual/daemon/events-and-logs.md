@@ -4,7 +4,7 @@ title: Events and logs
 description: Read the combat log, the session's ordered event stream and the chat log, with cursors and long-poll waits.
 tags: [daemon, events, logs, combat, chat]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-24T20:35:07Z }
+generated: { by: forever-agent docs, at: 2026-12-01T10:00:00Z }
 sources:
   - id: combatlog
     resource: internal/forever/world/combatlog.go
@@ -101,22 +101,28 @@ when you want one seq axis instead of joining `chat_log` with `events`.
 | Parameter | Type | Default | Meaning |
 |---|---|---|---|
 | `since` | uint | `0` | Return events with a `seq` above this. |
+| `kinds` | array of string | every kind | Keep only these `kind` values (see the table below); empty or absent keeps every kind. A kind the log never writes matches nothing rather than being refused. |
+| `party_only` | bool | `false` | Keep only rows `party` flagged: the player, a party member or one of their pets is involved. |
 | `limit` | int | `1000` | Page size; `0` or above 1,000 means 1,000. Negative is refused. |
-| `wait_ms` | int | `0` | Long-poll for the next event. `0` to `2000`. |
+| `wait_ms` | int | `0` | Long-poll for the next matching event. `0` to `25000`. |
 
 The result:
 
 | Field | Meaning |
 |---|---|
-| `events` | The events, oldest first. |
-| `next` | The seq to pass as `since` next time. |
-| `more` | Another page follows. |
+| `events` | The matching events, oldest first. |
+| `next` | The seq to pass as `since` next time: the last row the read examined, filtered or not, so rows the filter skipped are never read again and no row falls into a hole. |
+| `more` | Another page follows (the limit was reached before the ring's end). |
 | `dropped` | Events that fell out of the ring above `since`. |
 | `epoch` | The log's life: a daemon restart is a new log with a new epoch. |
 | `reset` | The cursor was above the log's seq (a restart): the page starts at the beginning of the new log. |
 
 An event row: `seq`, `time`, `mono_ms`, `kind`, `source`, `source_guid`, `target`, `target_guid`, `spell_id`,
 `amount`, `crit`, `party`, `text`, `data`. A GUID is `0x` plus 32 hex digits; a zero one is absent.
+
+A filtered read scans past rows its filter rejects instead of spending the page limit on them, so a tail of one
+kind (`kinds: ["chat"]`) or of party rows keeps up without pulling the whole stream. When nothing matches, `next`
+still advances to the ring's end, so the next poll does not re-scan the ring.
 
 `kind` values, by family:
 
@@ -133,6 +139,7 @@ An event row: `seq`, `time`, `mono_ms`, `kind`, `source`, `source_guid`, `target
 | `channel_notify` | Channel join, leave, kick and password answers. |
 | `gossip`, `gossip_complete` | An NPC's menu, and its close. |
 | `gameobject` | A game object changed: `data.change` is `state`, `flags`, `dyn_flags`, `animation`, `reset`, `spawn` or `destroyed`. |
+| `cinematic` | A camera object's use started a cinematic (SMSG_TRIGGER_CINEMATIC): `data.cinematic_id`. The packet names no object, so the row has no source. |
 | `vendor_list`, `vendor_buy`, `vendor_buy_failed`, `vendor_sell`, `vendor_sell_failed` | Vendor lists and purchases. |
 | `trainer_list`, `trainer_trained`, `trainer_failed`, `spell_learned`, `spell_removed`, `spell_superseded` | Trainer and spellbook changes. |
 | `cooldown_start`, `cooldown_end`, `cooldown_clear`, `combo_points` | The agent's own spell cooldowns and combo points. |
@@ -217,7 +224,7 @@ done
 
 | Symptom | Cause and fix |
 |---|---|
-| `events: limit must not be negative` / `wait_ms must be 0 to 2000` | Fix the parameter; `event_log` has the same bounds. |
+| `events: limit must not be negative` / `wait_ms must be 0 to 2000` | Fix the parameter; `event_log` has the same limit bound and its own wait bound of 25 s (`wait_ms must be 0 to 25000`). |
 | `dropped` is above zero | Your cursor fell out of the ring. Continue from `oldest` (or with the returned `next`) and accept the hole. |
 | `event_log` answers `reset: true` | The daemon restarted since your cursor. Continue from the page's `next`. |
 | `chat_log: wait_ms must be 0 to 25000` | Bound the wait; prefer `event_log` for long waits. |

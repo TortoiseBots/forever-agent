@@ -1232,12 +1232,21 @@ func TestAddonHostFailedStartTakesItsPrefixesOff(t *testing.T) {
 	if !slices.Contains(held, "TINY") || !slices.Contains(held, "HELD") {
 		t.Fatalf("the session held %v before the refusal; want its own HELD and the load's TINY", held)
 	}
-	reg, unreg := hook.registration()
-	if !slices.Equal(reg, []string{"HELD"}) {
-		t.Fatalf("after the refused start the session holds %v; want only its own HELD", reg)
-	}
-	if unreg == 0 {
-		t.Fatal("the refused start never unregistered the add-on's prefix")
+	// The cleanup's two packets go out on the loop, but the fake reads them on its own goroutine: wait for the
+	// final list instead of reading it the moment the RPC answers.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		reg, unreg := hook.registration()
+		if slices.Equal(reg, []string{"HELD"}) {
+			if unreg == 0 {
+				t.Fatal("the refused start never unregistered the add-on's prefix")
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after the refused start the session holds %v; want only its own HELD", reg)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	a.stop(t)
 	f.wait(t)

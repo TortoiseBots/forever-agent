@@ -2410,6 +2410,9 @@ func (s *session) handle(ctx context.Context, ev event) error {
 			// negative entry so the name round stops asking every round.
 			s.world.SetGameObjectName(g)
 		}
+	// A camera object's use answers with SMSG_TRIGGER_CINEMATIC and no object update (GameObject.cpp:3023-3042).
+	case wire.SMSGTriggerCinematic:
+		return s.handleCinematic(p)
 	case wire.SMSGChat, wire.SMSGPrintNotification, wire.SMSGMotd, wire.SMSGChatServerMessage,
 		wire.SMSGChatPlayerNotFound, wire.SMSGChatPlayerAmbiguous, wire.SMSGChatRestricted,
 		wire.SMSGEmote, wire.SMSGTextEmote:

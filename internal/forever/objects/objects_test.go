@@ -771,6 +771,7 @@ func TestWorldModelMergesEveryDecodedField(t *testing.T) {
 		{"max power", unitValuesBody(150, func(v *wire.Buffer) { v.WriteI32(88) }), func(i Info) any { return i.MaxPower[0] }, int32(88)},
 		// GameObjectData, by its Classic bits.
 		{"go display id", gameObjectValuesBody(4, func(v *wire.Buffer) { v.WriteI32(176231) }), func(i Info) any { return i.GODisplayID }, int32(176231)},
+		{"go created by", gameObjectValuesBody(10, wantGUID(createdBy)), func(i Info) any { return i.GOCreatedBy }, createdBy},
 		{"go flags", gameObjectValuesBody(12, func(v *wire.Buffer) { v.WriteU32(0x20) }), func(i Info) any { return i.GOFlags }, uint32(0x20)},
 		{"go faction", gameObjectValuesBody(15, func(v *wire.Buffer) { v.WriteI32(35) }), func(i Info) any { return i.GOFaction }, int32(35)},
 		{"go state", gameObjectValuesBody(17, func(v *wire.Buffer) { v.WriteU8(1) }), func(i Info) any { return i.GOState }, int8(1)},

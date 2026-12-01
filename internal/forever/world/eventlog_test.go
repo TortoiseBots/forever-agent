@@ -7,6 +7,10 @@ import (
 	"encoding/json"
 	"testing"
 	"time"
+
+	"github.com/pjerra/forever-agent/internal/forever/objects"
+	"github.com/pjerra/forever-agent/internal/forever/party"
+	"github.com/pjerra/forever-agent/internal/forever/wire"
 )
 
 // TestEventLogPagingMoreDropped: a page is at most the limit, next is the last row read, more says another page
@@ -55,6 +59,69 @@ func TestEventLogPagingMoreDropped(t *testing.T) {
 	}
 	if next != events[len(events)-1].Seq {
 		t.Fatalf("next %d, last event %d", next, events[len(events)-1].Seq)
+	}
+}
+
+// TestEventLogFilteredRead: a filter skips rows without spending the page limit, next still passes the skipped rows
+// (so a tail never leaves a hole), and more says rows remain after the last one examined.
+func TestEventLogFilteredRead(t *testing.T) {
+	var log EventLog
+	for i := range 6 {
+		kind := "chat"
+		if i%2 == 1 {
+			kind = "party"
+		}
+		log.Append(Event{Kind: kind, Party: i < 4})
+	}
+	r := log.ReadFilter(0, 1, EventFilter{Kinds: []string{"chat"}})
+	if len(r.Rows) != 1 || r.Rows[0].Seq != 1 || r.Next != 1 || !r.More {
+		t.Fatalf("first filtered page: %d row(s) next=%d more=%v", len(r.Rows), r.Next, r.More)
+	}
+	// Continuing at next reads the next chat row, not the party rows in between.
+	r = log.ReadFilter(r.Next, 1, EventFilter{Kinds: []string{"chat"}})
+	if len(r.Rows) != 1 || r.Rows[0].Seq != 3 || r.Next != 3 || !r.More {
+		t.Fatalf("second filtered page: %d row(s) next=%d more=%v", len(r.Rows), r.Next, r.More)
+	}
+	// Two filters at once, and a page that reaches the end without hitting the limit.
+	r = log.ReadFilter(0, 10, EventFilter{Kinds: []string{"party"}, PartyOnly: true})
+	if len(r.Rows) != 2 || r.Rows[0].Seq != 2 || r.Rows[1].Seq != 4 || r.Next != 6 || r.More {
+		t.Fatalf("party-only party page: %+v", r.Rows)
+	}
+	// A kind the log never writes matches nothing, and the cursor still advances to the ring's end so a tail does
+	// not re-scan the whole ring on every poll.
+	r = log.ReadFilter(0, 10, EventFilter{Kinds: []string{"no_such_kind"}})
+	if len(r.Rows) != 0 || r.Next != 6 || r.More {
+		t.Fatalf("an unknown kind: %d row(s) next=%d more=%v", len(r.Rows), r.Next, r.More)
+	}
+}
+
+// TestEventLogPartyOnlyKeepsAnOwnedUnitsCombat: party_only keeps a row whose side is a unit owned by the player or a
+// party member (a pet or guardian), the owner rule the pet layer runs on.
+func TestEventLogPartyOnlyKeepsAnOwnedUnitsCombat(t *testing.T) {
+	f := newDeathWorld(t)
+	member := wire.GUID{Low: 0x7A1, High: uint64(objects.TypePlayer) << 58}
+	f.s.party = &party.State{RosterValid: true, Members: map[wire.GUID]*party.Member{member: {}}}
+	hostile := wire.GUID{Low: 0x7B1, High: uint64(objects.TypeUnit) << 58}
+	own := func(pet, by wire.GUID) {
+		info := objects.Info{Type: objects.TypeUnit, HasObject: true, HasUnit: true, SummonedBy: by}
+		info.Complete()
+		f.world.Apply(&objects.Update{Blocks: []objects.WorldFragment{{
+			GUID: pet, ObjectType: objects.TypeUnit, Info: info, ValuesComplete: true,
+		}}}, f.now)
+	}
+	selfPet := wire.GUID{Low: 0x701, High: uint64(objects.TypeUnit) << 58}
+	memberPet := wire.GUID{Low: 0x702, High: uint64(objects.TypeUnit) << 58}
+	own(selfPet, f.self)
+	own(memberPet, member)
+	for _, pet := range []wire.GUID{selfPet, memberPet} {
+		row := newCombatRow("melee", f.now, 0, 7)
+		row.Source = CombatActor{Name: "pet", GUID: eventGUID(pet)}
+		row.Target = CombatActor{Name: "mob", GUID: eventGUID(hostile)}
+		f.s.eventCombat(row, f.now, pet, hostile)
+	}
+	read := f.s.EventLog().ReadFilter(0, 10, EventFilter{PartyOnly: true})
+	if len(read.Rows) != 2 || !read.Rows[0].Party || !read.Rows[1].Party {
+		t.Fatalf("party_only kept %d row(s): %+v", len(read.Rows), read.Rows)
 	}
 }
 
