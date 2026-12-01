@@ -214,10 +214,12 @@ step, so a static add's corpse would end the step as if the boss died; the refus
 boss entry through its spawn data), `summon_open_step` (the 1-based `steps` place of the `use_object` that summons
 the boss, for raid walks).
 
-A boss with several spawn spots (a spawn pool, one up per reset) is a member of the pack at every spot and gets no boss
-row of its own: a boss row stands at one point, so on the resets the pool puts the boss at another spot the party walks
-to an empty point and spends the row's `wait_s` there before the row's own search settles it. The pack at whichever spot
-is up pulls and kills it; the run's boss list does not record its kill.
+A boss with several spawn spots (a spawn pool, one up per reset) carries a boss row at one of them and stays a member
+of the pack at every spot. The pack at whichever spot is up pulls and kills it, `kill_first` focuses it, and the boss
+row (after its `wait_s`, which can be short because the fight is over) records the kill: the run leader's instance
+search reads every spawn row of the boss entry on its map, so it finds the corpse or the dead-and-gone spawn at
+whichever spot the pool put the boss. A boss found alive at another spot stops the row with `boss N is alive at ...`,
+as any boss away from its row does, and `skip_unreachable` does not cover that case.
 
 A leg's `rest` overrides the rest gates: `health` (default 90 percent), `healer_mana` (50), `mana` (35), `max_s`
 (60 s), and the walking-rest floors `walk_yd` (60 yd), `walk_health` (70), `walk_healer_mana` (40), `walk_mana` (25).

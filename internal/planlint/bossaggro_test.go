@@ -63,6 +63,23 @@ func TestBossAggroUsesScriptRangeForMoam(t *testing.T) {
 	}
 }
 
+// A pooled boss has one spawn per spot: the boss_aggro rule judges the row's own spawn (the nearest to its point), not
+// another pool member's, so a path point beside a spot the row does not stand at is not that fight's aggro.
+func TestBossAggroUsesTheRowsOwnPoolSpawn(t *testing.T) {
+	w := worldOf(
+		worldspawn.Spawn{GUID: 1, Entry: 6001, Name: "pooled", LevelMax: 63, DetectionYd: 20, Faction: 16, Pos: dungeon.Point{X: 1000, Y: 0, Z: 0}},
+		worldspawn.Spawn{GUID: 2, Entry: 6001, Name: "pooled", LevelMax: 63, DetectionYd: 20, Faction: 16, Pos: dungeon.Point{X: 0, Y: 0, Z: 0}},
+	)
+	b := bossStep(6001) // at 0 0 0: the row's own spawn is GUID 2; the lower GUID (1) stands 1000 yd away
+	if n := countLint(t, rowsOf(move(900, 0, 0), move(1009, 0, 0), move(950, 0, 0), b), w, LintBossAggro); n != 0 {
+		t.Fatalf("a path point 9 yd from another pool spawn gives %d boss_aggro findings, want none", n)
+	}
+	// A path point beside the row's own spawn still flags (it stands closer than the approach).
+	if n := countLint(t, rowsOf(move(100, 0, 0), move(9, 0, 0), move(60, 0, 0), b), w, LintBossAggro); n != 1 {
+		t.Fatalf("a path point 9 yd from the row's own spawn gives %d boss_aggro findings, want one", n)
+	}
+}
+
 func countLint(t *testing.T, rows planexport.Rows, w *worldspawn.World, lint string) int {
 	t.Helper()
 	n := 0
