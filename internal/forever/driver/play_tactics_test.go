@@ -1,0 +1,523 @@
+package driver
+
+import (
+	"context"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pjerra/forever-agent/internal/dungeon"
+	"github.com/pjerra/forever-agent/internal/forever/party"
+	"github.com/pjerra/forever-agent/internal/forever/wire"
+	"github.com/pjerra/forever-agent/internal/foreverspells"
+	"github.com/pjerra/forever-agent/internal/navmesh"
+	"github.com/pjerra/forever-agent/internal/tactics"
+	"github.com/pjerra/forever-agent/internal/trace"
+)
+
+// The player run's in-fight rules (SPEC #312 phase 1): the whole-fight kill order, the Moon mark, the boss tactics'
+// order, and the leader's move out of a boss cast. Hand-made plans and scripted units: no real plan's entries.
+
+// tacticsPackPlan is one leg of one pack and no boss: the fight ends with the pack, so a test reads its marks only.
+func tacticsPackPlan(killFirst, ccPriority, ccAlways, noCC, entries []uint32, positions []dungeon.Point) *dungeon.Plan {
+	return &dungeon.Plan{
+		Version: 1, Name: "test_tactics_pack", Map: 400,
+		Entrance:        dungeon.Point{X: 10},
+		EntranceTrigger: 900,
+		Portal:          &dungeon.Portal{Map: 1, Point: dungeon.Point{X: 100}},
+		KillFirst:       killFirst,
+		CCPriority:      ccPriority,
+		CCAlways:        ccAlways,
+		NoCC:            noCC,
+		Legs: []dungeon.Leg{{
+			Name: "one",
+			To:   dungeon.Point{X: 70},
+			PullGroups: []dungeon.PullGroup{{
+				Entries: entries, Positions: positions,
+			}},
+		}},
+	}
+}
+
+// tacticsBossPlan is one leg with one boss and no packs.
+func tacticsBossPlan() *dungeon.Plan {
+	return &dungeon.Plan{
+		Version: 1, Name: "test_tactics_boss", Map: 400,
+		Entrance:        dungeon.Point{X: 10},
+		EntranceTrigger: 900,
+		Portal:          &dungeon.Portal{Map: 1, Point: dungeon.Point{X: 100}},
+		Legs: []dungeon.Leg{{
+			Name: "one",
+			To:   dungeon.Point{X: 60},
+			Boss: &dungeon.Boss{Entry: 200, Position: dungeon.Point{X: 60}},
+		}},
+	}
+}
+
+// moonMarks are the Moon marks the fake saw.
+func moonMarks(f *PlayFake) []party.MarkEntry {
+	var out []party.MarkEntry
+	for _, m := range f.Marks {
+		if m.Mark == party.MarkMoon {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// marksOn are the marks (whatever the icon) set on one target.
+func marksOn(f *PlayFake, target wire.GUID) []party.MarkEntry {
+	var out []party.MarkEntry
+	for _, m := range f.Marks {
+		if m.Target == target {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// TestPlayKillOrderHoldsAfterFirstDeath: the skull goes to the next kill_first unit after the first dies, not to the
+// nearest unit of the pack.
+func TestPlayKillOrderHoldsAfterFirstDeath(t *testing.T) {
+	nearer, first, second := fightGUID(1), fightGUID(2), fightGUID(3)
+	plan := tacticsPackPlan([]uint32{11319, 11320}, nil, nil, nil,
+		[]uint32{11321, 11319, 11320},
+		[]dungeon.Point{{X: 40, Y: 0}, {X: 40, Y: 4}, {X: 40, Y: 8}})
+	plan.Legs[0].To = dungeon.Point{X: 20}
+	rig := newPlayFightRig(t, plan, func(f *PlayFake) {
+		f.AddUnit(Unit{GUID: nearer, Entry: 11321, Pos: Vec3{40, 0, 0}, HP: 3000, MaxHP: 3000})
+		f.AddUnit(Unit{GUID: first, Entry: 11319, Pos: Vec3{40, 4, 0}, HP: 2000, MaxHP: 2000})
+		f.AddUnit(Unit{GUID: second, Entry: 11320, Pos: Vec3{40, 8, 0}, HP: 3000, MaxHP: 3000})
+	})
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "clear" {
+		t.Fatalf("stop = %q; want clear", res.Stop)
+	}
+	skulls := []wire.GUID{}
+	for _, m := range rig.fake.Marks {
+		if m.Mark == party.MarkSkull {
+			skulls = append(skulls, m.Target)
+		}
+	}
+	want := []wire.GUID{first, second}
+	if len(skulls) < 2 || !slices.Equal(skulls[:2], want) {
+		t.Fatalf("skulls = %v; want %v (the kill order, not the nearest unit)", skulls, want)
+	}
+}
+
+// TestPlayMoonMarkedWithCCClass: with a mage in the party a cc_always pack member is marked Moon once and never the
+// skull or cross; with no mage or rogue no Moon is set and one cc_no_class event is written for the whole run.
+func TestPlayMoonMarkedWithCCClass(t *testing.T) {
+	skull, cross, always := fightGUID(1), fightGUID(2), fightGUID(3)
+	plan := tacticsPackPlan([]uint32{11319}, nil, []uint32{11322}, nil,
+		[]uint32{11319, 11320, 11322},
+		[]dungeon.Point{{X: 40, Y: 0}, {X: 40, Y: 2}, {X: 55, Y: 0}})
+	plan.Legs[0].To = dungeon.Point{X: 20}
+	rig := newPlayFightRig(t, plan, func(f *PlayFake) {
+		f.SetBotClass("Botthree", "Mage")
+		f.AddUnit(Unit{GUID: skull, Entry: 11319, Pos: Vec3{40, 0, 0}})
+		f.AddUnit(Unit{GUID: cross, Entry: 11320, Pos: Vec3{40, 2, 0}})
+		f.AddUnit(Unit{GUID: always, Entry: 11322, Pos: Vec3{55, 0, 0}})
+	})
+	rig.cfg.Out = t.TempDir()
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "clear" {
+		t.Fatalf("stop = %q; want clear", res.Stop)
+	}
+	moon := moonMarks(rig.fake)
+	if len(moon) != 1 || moon[0].Target != always {
+		t.Fatalf("moon marks = %v; want one on the cc_always unit %v", moon, always)
+	}
+	for _, m := range marksOn(rig.fake, always) {
+		if m.Mark == party.MarkSkull || m.Mark == party.MarkCross {
+			t.Fatalf("the Moon unit was marked %v; want neither skull nor cross", m.Mark)
+		}
+	}
+	if n := playEventCount(t, rig, "cc_mark"); n != 1 {
+		t.Fatalf("cc_mark events = %d; want 1", n)
+	}
+	if n := playEventCount(t, rig, "cc_no_class"); n != 0 {
+		t.Fatalf("cc_no_class events = %d; want none with a mage", n)
+	}
+}
+
+// TestPlayMoonNeedsCCClass: no mage or rogue in the party means no Moon at all, and exactly one cc_no_class event over
+// two pulls.
+func TestPlayMoonNeedsCCClass(t *testing.T) {
+	plan := tacticsPackPlan([]uint32{11319}, nil, []uint32{11322}, nil, nil, nil)
+	plan.Legs[0].PullGroups = []dungeon.PullGroup{
+		{Entries: []uint32{11319, 11320, 11322}, Positions: []dungeon.Point{{X: 40, Y: 0}, {X: 40, Y: 2}, {X: 55, Y: 0}}},
+		{Entries: []uint32{11319, 11320, 11322}, Positions: []dungeon.Point{{X: 100, Y: 0}, {X: 100, Y: 2}, {X: 115, Y: 0}}},
+	}
+	plan.Legs[0].To = dungeon.Point{X: 20}
+	rig := newPlayFightRig(t, plan, func(f *PlayFake) {
+		f.SpawnPacks()
+	})
+	rig.cfg.Out = t.TempDir()
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "clear" {
+		t.Fatalf("stop = %q; want clear", res.Stop)
+	}
+	if moon := moonMarks(rig.fake); len(moon) != 0 {
+		t.Fatalf("moon marks = %v; want none without a mage or rogue", moon)
+	}
+	if n := playEventCount(t, rig, "cc_no_class"); n != 1 {
+		t.Fatalf("cc_no_class events = %d; want exactly one for the run", n)
+	}
+}
+
+// TestPlayMoonOnlyAtBigPack: a cc_priority entry is not crowded-controlled in a four-unit pack, and is in a five-unit
+// one (the lowest-index entry).
+func TestPlayMoonOnlyAtBigPack(t *testing.T) {
+	cases := []struct {
+		name  string
+		extra uint32
+		want  bool
+	}{
+		{"four", 0, false},
+		{"five", 11325, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			entries := []uint32{11319, 11320, 11322, 11323}
+			positions := []dungeon.Point{{X: 40, Y: 0}, {X: 40, Y: 1}, {X: 50, Y: 0}, {X: 50, Y: 2}}
+			if c.extra != 0 {
+				entries = append(entries, c.extra)
+				positions = append(positions, dungeon.Point{X: 50, Y: 4})
+			}
+			plan := tacticsPackPlan([]uint32{11319}, []uint32{11322, 11323}, nil, nil, entries, positions)
+			plan.Legs[0].To = dungeon.Point{X: 20}
+			rig := newPlayFightRig(t, plan, func(f *PlayFake) {
+				f.SetBotClass("Botfour", "Rogue")
+				f.SpawnPacks()
+			})
+			res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+			if res.Stop != "clear" {
+				t.Fatalf("stop = %q; want clear", res.Stop)
+			}
+			moon := moonMarks(rig.fake)
+			if !c.want {
+				if len(moon) != 0 {
+					t.Fatalf("moon marks = %v; want none in a four-unit pack", moon)
+				}
+				return
+			}
+			if len(moon) != 1 {
+				t.Fatalf("moon marks = %v; want one", moon)
+			}
+			if u, ok := rig.fake.UnitOf(11322); !ok || moon[0].Target != u.GUID {
+				t.Fatalf("moon target = %v; want the lowest-index cc_priority unit", moon[0].Target)
+			}
+		})
+	}
+}
+
+// TestPlayMoonExclusions: a no_cc entry, a leg's boss entry, a kill_first entry not also cc_always, and an owned unit
+// are never the Moon, even when a cc_priority list names them in a big pack.
+func TestPlayMoonExclusions(t *testing.T) {
+	skull := Unit{GUID: fightGUID(90), Entry: 1000}
+	cross := Unit{GUID: fightGUID(91), Entry: 1001}
+	filler := func(n uint64) Unit { return Unit{GUID: fightGUID(n), Entry: 1100 + uint32(n)} }
+	cases := []struct {
+		name  string
+		mut   func(*dungeon.Plan)
+		extra func(*Unit)
+		list  []uint32
+	}{
+		{"no_cc", func(p *dungeon.Plan) { p.NoCC = []uint32{1201} }, nil, []uint32{1201}},
+		{"boss_entry", func(p *dungeon.Plan) {
+			p.Legs[0].Boss = &dungeon.Boss{Entry: 1202, Position: dungeon.Point{X: 60}}
+		}, nil, []uint32{1202}},
+		{"kill_first", func(p *dungeon.Plan) { p.KillFirst = []uint32{1203} }, nil, []uint32{1203}},
+		{"owned", func(p *dungeon.Plan) {}, func(u *Unit) { u.Owner = wire.GUID{Low: 0x200} }, []uint32{1204}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			plan := tacticsPackPlan(nil, nil, nil, nil,
+				[]uint32{1000, 1001, 1201, 1202, 1203, 1204},
+				[]dungeon.Point{{X: 40, Y: 0}, {X: 40, Y: 1}, {X: 50, Y: 0}, {X: 50, Y: 1}, {X: 50, Y: 2}, {X: 50, Y: 3}})
+			c.mut(plan)
+			plan.CCPriority = c.list
+			route := mustPlayRoute(t, plan)
+			cand := Unit{GUID: fightGUID(92), Entry: c.list[0], Pos: Vec3{50, 0, 0}}
+			if c.extra != nil {
+				c.extra(&cand)
+			}
+			members := []Unit{skull, cross, cand, filler(1), filler(2), filler(3)}
+			p := &playRun{route: route}
+			if u, _, ok := p.pickMoon(members, skull, cross, nil); ok {
+				t.Fatalf("picked %+v; want no Moon (the only candidate is excluded)", u)
+			}
+		})
+	}
+}
+
+// TestPlayMoonDiesLast: after the skull dies the next skull is another unit, and the Moon unit becomes the skull only
+// when it is the last of the pull.
+func TestPlayMoonDiesLast(t *testing.T) {
+	skull, other, moonUnit := fightGUID(1), fightGUID(2), fightGUID(3)
+	plan := tacticsPackPlan([]uint32{11319}, nil, []uint32{11322}, nil,
+		[]uint32{11319, 11320, 11322},
+		[]dungeon.Point{{X: 40, Y: 0}, {X: 40, Y: 1}, {X: 55, Y: 0}})
+	plan.Legs[0].To = dungeon.Point{X: 20}
+	rig := newPlayFightRig(t, plan, func(f *PlayFake) {
+		f.SetBotClass("Botthree", "Mage")
+		f.AddUnit(Unit{GUID: skull, Entry: 11319, Pos: Vec3{40, 0, 0}, HP: 2000, MaxHP: 2000})
+		f.AddUnit(Unit{GUID: other, Entry: 11320, Pos: Vec3{40, 1, 0}, HP: 3000, MaxHP: 3000})
+		f.AddUnit(Unit{GUID: moonUnit, Entry: 11322, Pos: Vec3{55, 0, 0}, HP: 100000, MaxHP: 100000})
+	})
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "clear" {
+		t.Fatalf("stop = %q; want clear", res.Stop)
+	}
+	var skulls []wire.GUID
+	for _, m := range rig.fake.Marks {
+		if m.Mark == party.MarkSkull {
+			skulls = append(skulls, m.Target)
+		}
+	}
+	want := []wire.GUID{skull, other, moonUnit}
+	if len(skulls) < 3 || !slices.Equal(skulls[:3], want) {
+		t.Fatalf("skulls = %v; want %v (the Moon unit last)", skulls, want)
+	}
+}
+
+// TestPlayBossOrderTactics: the boss order is First, then the tactics kill_first entries, then the boss; a
+// never_target entry is never the skull or the cross.
+func TestPlayBossOrderTactics(t *testing.T) {
+	boss, firstAdd, killAdd, never := fightGUID(80), fightGUID(81), fightGUID(82), fightGUID(83)
+	plan := tacticsBossPlan()
+	plan.Legs[0].Boss.First = []uint32{210, 230}
+	plan.Legs[0].Boss.Tactics = &tactics.Tactics{KillFirst: []uint32{220}, NeverTarget: []uint32{230}}
+	rig := newPlayFightRig(t, plan, func(f *PlayFake) {
+		f.AddUnit(Unit{GUID: boss, Entry: 200, Pos: Vec3{60, 0, 0}, HP: 100000, MaxHP: 100000})
+		f.AddUnit(Unit{GUID: firstAdd, Entry: 210, Pos: Vec3{60, 30, 0}, HP: 2000, MaxHP: 2000})
+		f.AddUnit(Unit{GUID: killAdd, Entry: 220, Pos: Vec3{60, 32, 0}, HP: 3000, MaxHP: 3000, Target: wire.GUID{Low: 0x200}})
+		f.AddUnit(Unit{GUID: never, Entry: 230, Pos: Vec3{60, 28, 0}, HP: 100000, MaxHP: 100000})
+	})
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "clear" {
+		t.Fatalf("stop = %q; want clear", res.Stop)
+	}
+	if marks := marksOn(rig.fake, never); len(marks) != 0 {
+		t.Fatalf("the never_target unit was marked %v; want no mark", marks)
+	}
+	var skulls []wire.GUID
+	for _, m := range rig.fake.Marks {
+		if m.Mark == party.MarkSkull {
+			skulls = append(skulls, m.Target)
+		}
+	}
+	want := []wire.GUID{firstAdd, killAdd, boss}
+	if len(skulls) < 3 || !slices.Equal(skulls[:3], want) {
+		t.Fatalf("skulls = %v; want %v (First, then tactics kill_first, then the boss)", skulls, want)
+	}
+}
+
+// fireNovaID is a spell id the embedded Forever table names Fire Nova: a move_out rule matches it by id and by name.
+const fireNovaID = 408341
+
+// TestPlayMoveOut: a boss casting a move_out spell inside its yards stops the leader's swing, walks it to the rule's
+// yards plus the margin, records move_out and swings again.
+func TestPlayMoveOut(t *testing.T) {
+	boss := fightGUID(80)
+	plan := tacticsBossPlan()
+	plan.Legs[0].Boss.Tactics = &tactics.Tactics{MoveOut: []tactics.MoveOut{
+		{Cast: &tactics.SpellRef{ID: fireNovaID}, Yards: 8},
+	}}
+	rig := newPlayFightRig(t, plan, func(f *PlayFake) {
+		f.AddUnit(Unit{GUID: boss, Entry: 200, Pos: Vec3{60, 0, 0}, HP: 20000, MaxHP: 20000})
+		ticks := 0
+		f.OnFightTick = func(f *PlayFake) {
+			ticks++
+			if ticks == 3 {
+				f.SetCast(boss, fireNovaID)
+			}
+		}
+	})
+	rig.cfg.Out = t.TempDir()
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "clear" {
+		t.Fatalf("stop = %q; want clear", res.Stop)
+	}
+	if rig.fake.Stops == 0 {
+		t.Fatal("the leader never stopped its swing")
+	}
+	if len(rig.fake.agentAttacks) < 2 {
+		t.Fatalf("the leader attacked %d times; want the swing to resume after the move", len(rig.fake.agentAttacks))
+	}
+	far := false
+	for _, w := range rig.fake.Walks {
+		if len(w) > 0 && dist3(Vec3(w[len(w)-1]), Vec3{60, 0, 0}) >= 8+PlayMoveOutMarginYd-0.5 {
+			far = true
+		}
+	}
+	if !far {
+		t.Fatalf("no walk left the cast's circle (walks %v)", rig.fake.Walks)
+	}
+	ev := playEvents(t, rig)["move_out"]
+	if ev.Ev == "" {
+		t.Fatal("no move_out event")
+	}
+	if got, _ := ev.D["yd_after"].(float64); got < 8+PlayMoveOutMarginYd-0.5 {
+		t.Fatalf("yd_after = %v; want at least %v", got, 8+PlayMoveOutMarginYd)
+	}
+}
+
+// TestPlayMoveOutByName: the same rule written as a spell name matches the cast through the embedded spell table.
+func TestPlayMoveOutByName(t *testing.T) {
+	table := foreverspells.Default()
+	if !table.Loaded() || !table.HasName("Fire Nova") {
+		t.Skip("no spell table in this build")
+	}
+	boss := fightGUID(80)
+	plan := tacticsBossPlan()
+	plan.Legs[0].Boss.Tactics = &tactics.Tactics{MoveOut: []tactics.MoveOut{
+		{Cast: &tactics.SpellRef{Name: "Fire Nova"}, Yards: 8},
+	}}
+	rig := newPlayFightRig(t, plan, func(f *PlayFake) {
+		f.AddUnit(Unit{GUID: boss, Entry: 200, Pos: Vec3{60, 0, 0}, HP: 20000, MaxHP: 20000})
+		ticks := 0
+		f.OnFightTick = func(f *PlayFake) {
+			ticks++
+			if ticks == 3 {
+				f.SetCast(boss, fireNovaID)
+			}
+		}
+	})
+	rig.cfg.Out = t.TempDir()
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "clear" {
+		t.Fatalf("stop = %q; want clear", res.Stop)
+	}
+	if _, ok := playEvents(t, rig)["move_out"]; !ok {
+		t.Fatal("no move_out event for a rule written as a spell name")
+	}
+}
+
+// tacticsMoveOutRig is a run over a boss plan with a move_out rule and a recorder, without walking the whole dungeon:
+// the leader's own position, the boss's cast and the walker are scripted here.
+func tacticsMoveOutRig(t *testing.T, plan *dungeon.Plan, mut func(*PlayFake)) (*playRun, *PlayFake, string) {
+	t.Helper()
+	route := mustPlayRoute(t, plan)
+	clock := NewVClock(time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC))
+	fake := NewPlayFake(route, clock, "Ownerchar", playBots[:]...)
+	if mut != nil {
+		mut(fake)
+	}
+	dir := t.TempDir()
+	rec, err := NewPlayRecorder(dir, "moveout", route.Name, route.Map, 0, clock.Now(), nil)
+	if err != nil {
+		t.Fatalf("recorder: %v", err)
+	}
+	p := &playRun{
+		cfg: PlayConfig{Bots: playBots}, route: route, lim: PlayLimits{}.withDefaults(),
+		ports: PlayPorts{Owner: fake.Module, Group: fake, Player: fake, World: fake, Walker: fake, Clock: clock},
+		rec:   rec, spellName: foreverspells.Default().Name, start: clock.Now(), bossRun: true,
+	}
+	return p, fake, dir
+}
+
+// castUnit is a hostile casting fireNovaID at the boss's plan point.
+func castUnit(guid wire.GUID) Unit {
+	return Unit{GUID: guid, Entry: 200, Pos: Vec3{60, 0, 0}, HP: 20000, MaxHP: 20000, Cast: fireNovaID}
+}
+
+// TestPlayMoveOutSkipped: an avoid box over the point, or a route the walker cannot complete, is recorded as
+// move_out_skipped and does not stop the run.
+func TestPlayMoveOutSkipped(t *testing.T) {
+	cases := []struct {
+		name string
+		plan func(*dungeon.Plan)
+		mut  func(*PlayFake)
+		why  string
+	}{
+		{"avoid", func(p *dungeon.Plan) {
+			p.Avoid = []dungeon.AvoidBox{{Min: dungeon.Point{X: 45, Y: -5, Z: -5}, Max: dungeon.Point{X: 50, Y: 5, Z: 5}}}
+		}, nil, "avoid"},
+		{"path", nil, func(f *PlayFake) {
+			f.PathFunc = func(from, to Vec3) navmesh.Route {
+				return navmesh.Route{Kind: navmesh.RoutePartial, Points: []Vec3{from, to}}
+			}
+		}, "path"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			plan := tacticsBossPlan()
+			plan.Legs[0].Boss.Tactics = &tactics.Tactics{MoveOut: []tactics.MoveOut{
+				{Cast: &tactics.SpellRef{ID: fireNovaID}, Yards: 8},
+			}}
+			if c.plan != nil {
+				c.plan(plan)
+			}
+			guid := fightGUID(80)
+			p, fake, dir := tacticsMoveOutRig(t, plan, c.mut)
+			fake.SelfPos = Vec3{60, 0, 0}
+			fake.AddUnit(castUnit(guid))
+			if p.moveOut(context.Background(), fake.Units()) {
+				t.Fatal("moveOut walked; want the move skipped")
+			}
+			if p.stopReason != "" {
+				t.Fatalf("stop = %q; want the run to go on", p.stopReason)
+			}
+			if fake.Stops != 0 || len(fake.Walks) != 0 {
+				t.Fatalf("stops = %d walks = %d; want the swing and the walk untouched", fake.Stops, len(fake.Walks))
+			}
+			p.rec.Finish(p.now(), "test", "")
+			tf, err := trace.Read(filepath.Join(dir, "moveout.jsonl"))
+			if err != nil {
+				t.Fatalf("trace: %v", err)
+			}
+			found := false
+			for _, ev := range tf.Events {
+				if ev.Ev == "move_out_skipped" {
+					found = true
+					if why, _ := ev.D["why"].(string); why != c.why {
+						t.Fatalf("why = %q; want %q", why, c.why)
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("no move_out_skipped event (events %+v)", tf.Events)
+			}
+		})
+	}
+}
+
+// TestPlayMoveOutOutsideYards: a leader beyond the rule's yards does nothing.
+func TestPlayMoveOutOutsideYards(t *testing.T) {
+	plan := tacticsBossPlan()
+	plan.Legs[0].Boss.Tactics = &tactics.Tactics{MoveOut: []tactics.MoveOut{
+		{Cast: &tactics.SpellRef{ID: fireNovaID}, Yards: 8},
+	}}
+	p, fake, _ := tacticsMoveOutRig(t, plan, nil)
+	fake.SelfPos = Vec3{20, 0, 0}
+	fake.AddUnit(castUnit(fightGUID(80)))
+	if p.moveOut(context.Background(), fake.Units()) {
+		t.Fatal("moveOut moved the leader from outside the rule's yards")
+	}
+	if fake.Stops != 0 || len(fake.Walks) != 0 || p.stopReason != "" {
+		t.Fatalf("stops = %d walks = %d stop = %q; want nothing done", fake.Stops, len(fake.Walks), p.stopReason)
+	}
+}
+
+// TestPlayTacticsNote: a boss with move_out ground effects is noted once, and the notes no longer promise crowd
+// control either way.
+func TestPlayTacticsNote(t *testing.T) {
+	plan := tacticsBossPlan()
+	plan.Legs[0].Boss.Tactics = &tactics.Tactics{MoveOut: []tactics.MoveOut{{Ground: &tactics.SpellRef{ID: 10132}}}}
+	route := mustPlayRoute(t, plan)
+	if !slices.Contains(route.Notes, playTacticsNote) {
+		t.Fatalf("notes = %q; want the tactics note", route.Notes)
+	}
+	if !slices.Contains(route.Notes, playMoveOutGroundNote) {
+		t.Fatalf("notes = %q; want the move_out ground note", route.Notes)
+	}
+	for _, n := range route.Notes {
+		if strings.Contains(n, "crowd control") {
+			t.Fatalf("notes = %q; want no crowd-control note", route.Notes)
+		}
+	}
+}

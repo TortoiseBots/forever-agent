@@ -4,7 +4,7 @@ title: forever dungeon-play
 description: Play one dungeon plan as a real character leading four bots, and read the run's record and its pass or fail verdict.
 tags: [dungeons, play, player, command]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-26T19:30:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T12:00:00Z }
 sources:
   - id: play-cmd
     resource: cmd/forever-agent/forever_play.go
@@ -16,6 +16,8 @@ sources:
     resource: internal/forever/driver/play_regroup.go
   - id: play-fight
     resource: internal/forever/driver/play_fight.go
+  - id: play-tactics
+    resource: internal/forever/driver/play_tactics.go
   - id: play-record
     resource: internal/forever/driver/record.go
 ---
@@ -64,8 +66,30 @@ role should, and the milestone's rule turns the run and the judge's findings int
 | `BOSS` | Gathers the party within the pull distance, rests to the bars, marks the boss, kills its `first` entries and then the boss. A player-led raid stops here instead (`raid-boss-reached`). |
 | `DONE` / `LEAVE` | Checks that every boss up to `--last-leg` is dead, disbands if asked, logs the bots out. |
 
-The plan's crowd-control lists (`cc_priority`, `cc_always`, `no_cc`) and boss `tactics` are **not** run by player
-runs; the run says so once in its notes instead of dropping them silently.
+## The fight's plan rules
+
+A player run follows the plan inside the fight:
+
+- **Kill order.** The skull and the cross come from `kill_first`, best first, then the nearest unit. When the skull
+  dies the next skull is the next entry of that order, not the nearest unit. The Moon unit is skipped while another
+  unit lives; when it is the only one left it becomes the skull, so the Moon unit dies last.
+- **Crowd control by the Moon mark.** A `cc_always` entry gets the Moon in any pack; a `cc_priority` entry, best
+  first, only when the pull holds at least **5** live members (`PlayCCBigPack`). The Moon is never the skull, the
+  cross, a unit owned by someone, a leg's boss entry, the current boss's `first` entry, a `kill_first` entry that is
+  not also `cc_always`, or a `no_cc` entry. Only a party bot whose class is Mage or Rogue crowd-controls in the
+  module: with neither in the party no Moon is marked, and one `cc_no_class` event says so for the whole run. A mark
+  is a `cc_mark` event (`entry`, `pack_size`, `why`: `always` or `priority`).
+- **Boss tactics.** The boss's `first` entries are killed first, then its tactics `kill_first` entries, then the boss;
+  a `never_target` entry is never the skull or the cross. `interrupt`, `dispel` and `no_dispel` stay the server
+  module's own bots' work.
+- **The leader's move out.** In a boss fight, when a live unit casts a `move_out` spell (by id, or by name through the
+  Forever spell table) and the leader stands within its `yards`, it stops swinging and walks to `yards + 3 yd`
+  (`PlayMoveOutMarginYd`) from the caster along a complete navmesh route, spending at most **4 s**
+  (`PlayMoveOutWalk`). It then waits for the cast to end, at most **4 s** (`PlayMoveOutHold`), and swings again. A
+  point in an avoid box, a route the navmesh cannot complete and a direction that cannot be found are
+  `move_out_skipped` (`why`: `avoid`, `path` or `direction`) and never stop the run; a done move is a `move_out`
+  event (`entry`, `spell`, `yd_before`, `yd_after`). One move answers one cast. A `ground` rule is not run, and the
+  route notes it once (`move_out ground is not run by player runs`).
 
 A plan boss killed as an add in another fight is recorded killed when a fight's view shows it dead, so the run neither
 pulls it again nor fails `bosses-alive` on it.

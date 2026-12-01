@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/pjerra/forever-agent/internal/dungeon"
+	"github.com/pjerra/forever-agent/internal/tactics"
 )
 
 // The driver's own geometry: how far from a group's plan positions a unit may stand and still be a member, how far the
@@ -88,11 +89,19 @@ type Route struct {
 	// KillFirst is the plan's kill order, best first. A player run puts the skull on the first entry of it that is
 	// in the pack (P2b); the other modes refuse the field.
 	KillFirst []uint32
+	// CCPriority, CCAlways and NoCC are the plan's crowd-control lists, filled in the player modes only (the other
+	// modes refuse them). A player run marks at most one Moon unit per pull from them: a cc_always entry at any pack
+	// size, else a cc_priority entry when the pack holds at least PlayCCBigPack live members, never a no_cc entry.
+	CCPriority []uint32
+	CCAlways   []uint32
+	NoCC       []uint32
+	// BossEntries holds every leg's boss entry in the player modes: the Moon mark never goes on a boss's unit.
+	BossEntries map[uint32]bool
 	// MaxMinutes is the run's time budget. A player run sets it by plan name (90/150/120, D-14); the other modes
 	// take the command's own default.
 	MaxMinutes int
-	// Notes are the plan fields a player run accepted without acting on them (its crowd-control lists, its bosses'
-	// fight tactics, D-8), so the run's record can say so once instead of dropping them silently.
+	// Notes are the plan fields a player run accepted without acting on them (a boss's move_out ground effects,
+	// D-8), so the run's record can say so once instead of dropping them silently.
 	Notes []string
 }
 
@@ -168,6 +177,9 @@ type Boss struct {
 	// WaitS is the plan's wait for a patrolling boss; a watch route keeps it (the module runs the wait), the run
 	// route refuses it.
 	WaitS float64
+	// Tactics is the plan's fight tactics for the boss, filled in the player modes only (the run mode refuses them):
+	// the player run orders its kill order and never_target, and leaves the cast's circle itself (move_out).
+	Tactics *tactics.Tactics
 }
 
 // ErrUnknownLeg marks a --last-leg name that the plan has no leg for.
@@ -234,11 +246,13 @@ func NewWatchRoute(p *dungeon.Plan) (*Route, error) { return newRoute(p, modeWat
 
 // NewPlayRoute is NewRoute for the player run: the party is the owner's four bots and this character, and the run
 // walks the plan's legs and pulls its packs itself (P2b). It accepts the in-fight fields the run uses (a kill order,
-// the tank preflight) and loads the crowd-control lists and the bosses' fight tactics without acting on them, noting
-// them in Route.Notes (D-8: no player order for either exists in v1). P4 reads a leg's four step kinds (use_object,
-// gossip, loot_object and wait_for); the step kinds a player run cannot do are refused by their plan path. It still
-// refuses what it cannot run: a hold, an ambush, a stand pull, a leg or pack the map data cannot walk, an optional leg,
-// an after-boss step, a raid plan and a one-team plan. The time budget comes from the plan's name (playMinutes).
+// the tank preflight, the crowd-control lists and the bosses' fight tactics) and acts on them: the skull and cross
+// follow the kill order, one Moon unit is marked per pull from the crowd-control lists, the boss order takes the
+// tactics' kill order and never_target, and the leader leaves a boss's move_out cast. P4 reads a leg's four step kinds
+// (use_object, gossip, loot_object and wait_for); the step kinds a player run cannot do are refused by their plan
+// path. It still refuses what it cannot run: a hold, an ambush, a stand pull, a leg or pack the map data cannot walk,
+// an optional leg, an after-boss step, a raid plan and a one-team plan. The time budget comes from the plan's name
+// (playMinutes).
 func NewPlayRoute(p *dungeon.Plan) (*Route, error) { return newRoute(p, modePlay, "") }
 
 // NewRaidWatchRoute is NewWatchRoute for a raid plan: the module's own run leads the raid, so the plan's in-fight fields
@@ -306,9 +320,7 @@ func newRoute(p *dungeon.Plan, mode routeMode, lastLeg string) (*Route, error) {
 	}
 	// The in-fight run fields are the watched module's own inputs; a run this client leads does not run them, so it
 	// refuses them rather than silently dropping them. A player run is the party's leader and fights itself: it reads
-	// the kill order and the tank preflight, and loads the crowd-control lists and the bosses' tactics without acting
-	// on them (D-8), so they are neither refused nor silently dropped.
-	noCC := len(p.CCPriority) > 0 || len(p.CCAlways) > 0 || len(p.NoCC) > 0
+	// the kill order, the tank preflight and the crowd-control lists, and the bosses' tactics.
 	if mode == modeRun {
 		if len(p.KillFirst) > 0 {
 			refuse("kill_first", "kill_first", "a kill order inside a fight is not run by this round")
@@ -364,14 +376,15 @@ func newRoute(p *dungeon.Plan, mode routeMode, lastLeg string) (*Route, error) {
 		r.Avoid = append(r.Avoid, Box{Min: vec(b.Min), Max: vec(b.Max)})
 	}
 	if mode.playerRun() {
-		if noCC {
-			r.Notes = append(r.Notes, playNoCCNote)
-		}
 		r.KillFirst = append([]uint32(nil), p.KillFirst...)
+		r.CCPriority = append([]uint32(nil), p.CCPriority...)
+		r.CCAlways = append([]uint32(nil), p.CCAlways...)
+		r.NoCC = append([]uint32(nil), p.NoCC...)
 		r.TankMinHP = int(p.TankMinHP)
 		r.MaxMinutes = playMinutes(p.Name)
 	}
 	hasTactics := false
+	groundTactics := false
 	// gossipBy says a plan's gossip step names a bot to talk: a player run talks itself and notes it once.
 	gossipBy := false
 	standPullGroups := 0
@@ -546,10 +559,18 @@ func newRoute(p *dungeon.Plan, mode routeMode, lastLeg string) (*Route, error) {
 					refuse(bw, "companions_loot", "the party's looting is not run by this round")
 				}
 			}
+			var bossTactics *tactics.Tactics
 			if mode.playerRun() && pl.Boss.Tactics != nil {
-				hasTactics = true // noted once, after the legs: no player order for a tactic exists in v1
+				copied := *pl.Boss.Tactics
+				bossTactics = &copied
+				hasTactics = true
+				for _, mo := range copied.MoveOut {
+					if mo.Ground != nil {
+						groundTactics = true
+					}
+				}
 			}
-			l.Boss = &Boss{Leg: i, Entry: pl.Boss.Entry, Pos: vec(pl.Boss.Position), First: skipEntries(pl.Boss.First, l.Skip), Radius: pl.Boss.Radius}
+			l.Boss = &Boss{Leg: i, Entry: pl.Boss.Entry, Pos: vec(pl.Boss.Position), First: skipEntries(pl.Boss.First, l.Skip), Radius: pl.Boss.Radius, Tactics: bossTactics}
 			if mode != modeRun {
 				l.Boss.WaitS = float64(pl.Boss.WaitS)
 			}
@@ -561,6 +582,17 @@ func newRoute(p *dungeon.Plan, mode routeMode, lastLeg string) (*Route, error) {
 	}
 	if hasTactics {
 		r.Notes = append(r.Notes, playTacticsNote)
+	}
+	if groundTactics {
+		r.Notes = append(r.Notes, playMoveOutGroundNote)
+	}
+	if mode.playerRun() {
+		r.BossEntries = map[uint32]bool{}
+		for _, l := range r.Legs {
+			if l.Boss != nil {
+				r.BossEntries[l.Boss.Entry] = true
+			}
+		}
 	}
 	if gossipBy {
 		r.Notes = append(r.Notes, playGossipByNote)

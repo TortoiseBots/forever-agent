@@ -1,5 +1,9 @@
 # Directory Update Log
 
+## 2026-12-01
+
+* **Update**: [forever dungeon-play](dungeons/dungeon-play.md) follows the plan's in-fight rules for the whole fight: the skull and cross rotate with `kill_first` after each death, one Moon unit is marked per pull from `cc_always` and, at five live members or more, `cc_priority` (only with a Mage or Rogue bot in the party), a boss's `first`, tactics `kill_first`, `never_target` and `move_out` cast are run, and the new `cc_mark`, `cc_no_class`, `move_out` and `move_out_skipped` events are listed. [Dungeon plans](dungeons/plans.md) says what a player run does with the crowd-control lists and a boss's `tactics`.
+
 ## 2026-11-30
 
 * **Fix**: `forever-agent trials leftovers` in [trials](testing/trials.md) refuses the listing as incomplete when two records of one instance agree on the give but carry a different restoration state (worn, equip slot, equip pending, displaced pieces, undo order, or the grant and pending link), the conflict adoption already fails closed on, so the two copies can no longer show as one normal row that looks safe to clean up.
