@@ -375,11 +375,14 @@ type fakeServer struct {
 	groupSeenAssistant []fakeAssistSeen
 	groupSeenLoot      []party.LootSettings
 	groupSeenLootAt    []time.Time // when each CMSG_SET_LOOT_METHOD arrived, beside groupSeenLoot
-	groupSeenMark      []fakeMarkSeen
-	groupSeenUninvite  []wire.GUID
-	groupSeenConvert   []bool
-	groupSeenChange    []fakeSubSeen
-	groupSeenSwap      []fakeSwapSeen
+	// lootFirstLate moves the first CMSG_SET_LOOT_METHOD's arrival stamp this much later: the core reading the first
+	// change's handler after the fourth's is the server-side lag the loot pace's margin covers (lootPaceMargin).
+	lootFirstLate     time.Duration
+	groupSeenMark     []fakeMarkSeen
+	groupSeenUninvite []wire.GUID
+	groupSeenConvert  []bool
+	groupSeenChange   []fakeSubSeen
+	groupSeenSwap     []fakeSwapSeen
 	// fakeLimits turns on the fake's copy of the core's per-opcode packet throttle (WorldSession.cpp:1622-1653,
 	// 1833-1913): throttle holds each capped opcode's counter, and throttleKicks is the packet that went over.
 	// Without it the fake answers any count, the way a POLICY_LOG core would.

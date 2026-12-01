@@ -131,7 +131,9 @@ func (s *session) raidInSubgroup(guid wire.GUID, subgroup int) bool {
 
 // convertRaid turns the leader's party into a raid (CMSG_CONVERT_RAID) and waits for the roster whose raid flag it
 // is. The core converts only the leader's group of two or more members and answers a party result; a party that is
-// a raid already is done without a packet.
+// a raid already is done without a packet. The call records the group it was planned in and re-reads it after the
+// pace: the packet names no group, so a replacement group must not be converted, and only that group's raid roster
+// confirms it.
 func (s *session) convertRaid(ctx context.Context) error {
 	const what = "convert_raid"
 	if err := s.groupRoster(what); err != nil {
@@ -146,11 +148,23 @@ func (s *session) convertRaid(ctx context.Context) error {
 	if s.party.Raid {
 		return nil
 	}
+	group := s.party.PartyGUID
 	if err := s.paceRaidPacket(ctx, what); err != nil {
 		return fmt.Errorf("%s: %w", what, err)
 	}
-	// The wait handled what arrived: a roster that lost the lead or a member is not the group the convert was
-	// planned for.
+	// The wait handled what arrived: a replacement group, an ended group or a lead lost is not the group the convert
+	// was planned for. CMSG_CONVERT_RAID names no group — the core converts the one this session leads
+	// (GroupHandler.cpp:489-497) — so a change planned for one group must not reach the group that replaced it.
+	if err := s.groupRoster(what); err != nil {
+		return err
+	}
+	if s.party.PartyGUID != group {
+		return fmt.Errorf("%s: the group changed while the packet was paced", what)
+	}
+	if s.party.Raid {
+		// Converted while the wait ran (the core takes it only from the leader): nothing left to do.
+		return nil
+	}
 	if !s.raidLeader() {
 		return fmt.Errorf("%s: the leader changed while the packet was paced (the leader is %s)", what, chat.SanitiseName(s.party.LeaderName()))
 	}
@@ -161,7 +175,7 @@ func (s *session) convertRaid(ctx context.Context) error {
 		return err
 	}
 	s.opts.logf("raid: convert %d members", len(s.party.SnapshotOf()))
-	return s.waitRaidConfirm(ctx, what, groupConfirmWait, func() bool { return s.party.Raid })
+	return s.waitRaidConfirm(ctx, what, groupConfirmWait, func() bool { return s.party.PartyGUID == group && s.party.Raid })
 }
 
 // raidMove puts a raid member in a subgroup (1-8, as the raid frame numbers them). The leader or an assistant may;
@@ -283,6 +297,27 @@ func (s *session) checkRaidGroup(what string, group wire.GUID) error {
 	}
 	if !s.raidLeader() && !s.raidAssistant() {
 		return fmt.Errorf("%s: the rank changed while the packet was paced: needs the group leader or an assistant", what)
+	}
+	return nil
+}
+
+// checkRaidLeaderGroup is checkRaidGroup for the raid commands only the leader may send (the assistant change): the
+// same group, still a raid, still led by this character. The core resolves CMSG_SET_ASSISTANT_LEADER by the packet's
+// party index and takes it only from Group::IsLeader (GroupHandler.cpp:545-555), so a replacement raid at the index
+// must not take the flag, a group that stopped being a raid drops the packet, and a lead lost during the wait would
+// leave the call waiting out a confirmation that never comes.
+func (s *session) checkRaidLeaderGroup(what string, group wire.GUID) error {
+	if err := s.groupRoster(what); err != nil {
+		return err
+	}
+	if s.party.PartyGUID != group {
+		return fmt.Errorf("%s: the group changed while the packet was paced", what)
+	}
+	if !s.party.Raid {
+		return fmt.Errorf("%s: the group is no longer a raid", what)
+	}
+	if !s.raidLeader() {
+		return fmt.Errorf("%s: the leader changed while the packet was paced (the leader is %s)", what, chat.SanitiseName(s.party.LeaderName()))
 	}
 	return nil
 }

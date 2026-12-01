@@ -1,5 +1,9 @@
 # Directory Update Log
 
+## 2026-12-01
+
+* **Fix**: `assistant` and `convert_raid` in [groups, raids and guilds](player-actions/groups-raids-and-guild.md#raid-control) re-read the group they were planned in before their paced packet goes out. Another raid's roster at the same party index, a group that stopped being a raid and a lead lost during the wait are refused with `assistant: the group changed while the packet was paced`, `... the group is no longer a raid` or `... the leader changed while the packet was paced (the leader is NAME)`, and `convert_raid` refuses a replaced group with its own `the group changed while the packet was paced`; none of them reaches the replacement group. Their confirmations are that group's own roster, so another group's roster never counts as the change having landed. The loot pace's margin is now pinned by a test that reads the first change's handler 200 ms late.
+
 ## 2026-11-30
 
 * **Fix**: `forever-agent trials leftovers` in [trials](testing/trials.md) refuses the listing as incomplete when two records of one instance agree on the give but carry a different restoration state (worn, equip slot, equip pending, displaced pieces, undo order, or the grant and pending link), the conflict adoption already fails closed on, so the two copies can no longer show as one normal row that looks safe to clean up.

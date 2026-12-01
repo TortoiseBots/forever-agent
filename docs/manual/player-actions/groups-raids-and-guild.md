@@ -4,7 +4,7 @@ title: Groups, raids and guilds
 description: Invite and leave a group, read the party roster, lead a party (promote, ready check, loot method, marks, disband), convert it to a raid, invite a character to a guild, offer a charter, handle guild invites, and check the group code live.
 tags: [player-actions, party, raid, guild, group-control]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-29T00:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T00:00:00Z }
 sources:
   - id: serve-session
     resource: internal/forever/world/serve_session.go
@@ -190,7 +190,14 @@ plain move re-check the group as well: another group's roster reads `raid_move: 
 was paced`, an ended raid reads `raid_move: the group is no longer a raid`, and a rank lost during the wait reads
 `raid_move: the rank changed while the packet was paced: needs the group leader or an assistant`; none of them sends
 a packet. A plain move also re-checks the member's presence, the target subgroup's room and the move another packet
-already made, and `convert_raid` re-checks the lead and the member count.
+already made.
+
+The same re-read guards `assistant` and `convert_raid`. An `assistant` change goes out only while the roster still
+holds the raid it was planned in, still a raid and still led by this character: another raid's roster reads
+`assistant: the group changed while the packet was paced`, an ended raid `assistant: the group is no longer a raid`,
+and a lead lost during the wait `assistant: the leader changed while the packet was paced (the leader is NAME)`.
+`convert_raid` refuses a replaced group the same way and re-checks the lead and the member count before its packet.
+Both confirm on their own group's roster: another raid's roster never counts as the change having landed.
 
 # Guild
 

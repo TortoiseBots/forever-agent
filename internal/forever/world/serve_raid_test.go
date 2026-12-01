@@ -290,6 +290,76 @@ func TestServeConvertRaidRefusesAlone(t *testing.T) {
 	g.wait(t)
 }
 
+// TestServeConvertRaidRevalidatesAfterPace is #298's second finding, applied to the convert as its recommendation asks:
+// the paced raid commands re-read the group they were planned in. CMSG_CONVERT_RAID names no group — the core converts
+// the convert only from the group it leads (GroupHandler.cpp:489-497) — so a group that replaced this one during the
+// wait must not be converted, and another raid's roster must not count as the confirmation. The first subtest reaches
+// a pace wait by leaving the first convert unanswered (its packet still books the pace), the second by injecting a
+// replacement raid roster during the confirmation wait.
+func TestServeConvertRaidRevalidatesAfterPace(t *testing.T) {
+	t.Run("group replaced", func(t *testing.T) {
+		f := newFakeServer(t)
+		f.serveMode = true
+		f.groupNames = []string{"Bottwo", "Botthree"}
+		f.groupSilent = true // the first convert is unanswered, so the call fails and the pace stays booked
+		defer f.close()
+		oldGap, oldWait := raidStepGap, groupConfirmWait
+		raidStepGap, groupConfirmWait = 800*time.Millisecond, 100*time.Millisecond
+		t.Cleanup(func() { raidStepGap, groupConfirmWait = oldGap, oldWait })
+		// The replacement roster arrives 400 ms after the first convert: during the second call's pace wait.
+		injectRosterAfter(f, wire.CMSGConvertRaid, 1, 400*time.Millisecond, func() {
+			f.groupPartyGUID = wire.GUID{Low: 0x5111, High: 0x1B00000000000000}
+		})
+		steps := &stepLog{}
+		a := startServeDaemon(t, f, steps)
+		awaitGroup(t, a, steps, 3)
+		a.mustFail(t, "convert_raid", nil, -32003, "the server did not apply it")
+		a.mustFail(t, "convert_raid", nil, -32003, "the group changed while the packet was paced")
+		f.mu.Lock()
+		sent := len(f.groupSeenConvert)
+		f.mu.Unlock()
+		if sent != 1 {
+			t.Fatalf("the convert for the replacement group went out: the fake saw %d CMSG_CONVERT_RAID, want 1\n%s", sent, steps.joined())
+		}
+		a.stop(t)
+		f.wait(t)
+	})
+
+	t.Run("another raid confirms", func(t *testing.T) {
+		f := newFakeServer(t)
+		f.serveMode = true
+		f.groupNames = []string{"Bottwo", "Botthree"}
+		f.groupSilent = true
+		defer f.close()
+		oldWait := groupConfirmWait
+		groupConfirmWait = 600 * time.Millisecond
+		t.Cleanup(func() { groupConfirmWait = oldWait })
+		// A raid roster of another group arrives 100 ms into the confirmation wait: its raid flag is not this
+		// convert's answer.
+		injectRosterAfter(f, wire.CMSGConvertRaid, 1, 100*time.Millisecond, func() {
+			f.groupPartyGUID = wire.GUID{Low: 0x5111, High: 0x1B00000000000000}
+			f.groupRaid = true
+		})
+		steps := &stepLog{}
+		a := startServeDaemon(t, f, steps)
+		awaitGroup(t, a, steps, 3)
+		a.mustFail(t, "convert_raid", nil, -32003, "the server did not apply it")
+		f.mu.Lock()
+		sent := len(f.groupSeenConvert)
+		f.mu.Unlock()
+		if sent != 1 {
+			t.Fatalf("the convert sent %d CMSG_CONVERT_RAID, want 1\n%s", sent, steps.joined())
+		}
+		var info ServePartyInfo
+		json.Unmarshal(a.mustCall(t, "party", nil), &info)
+		if !info.Raid {
+			t.Fatalf("the other group's raid roster did not reach the model:\n%s\n%+v", steps.joined(), info)
+		}
+		a.stop(t)
+		f.wait(t)
+	})
+}
+
 // TestServeRaidMoveFullSubgroupNeedsSwap: a plain move sends CMSG_CHANGE_SUB_GROUP with the 0-based wire subgroup and
 // waits for the roster; a move into a subgroup of five is refused before any packet, with swap_with the way through.
 func TestServeRaidMoveFullSubgroupNeedsSwap(t *testing.T) {
@@ -533,6 +603,102 @@ func TestServeAssistantInRaid(t *testing.T) {
 	c.mustFail(t, "assistant", map[string]any{"name": "Bottwo"}, -32003, "did not confirm")
 	c.stop(t)
 	h.wait(t)
+}
+
+// TestServeAssistantRevalidatesAfterPace is #298's second finding, part two: assistant changes skipped the group and
+// rank re-read the swap and the plain move got. The core resolves CMSG_SET_ASSISTANT_LEADER by the party index the
+// packet carries and takes it only from the leader (GroupHandler.cpp:545-555), so a replacement raid at the same
+// index could take the flag, and a lead lost during the wait would have the core drop the packet and the call wait
+// out its confirmation for nothing. Both are refused before it goes out.
+func TestServeAssistantRevalidatesAfterPace(t *testing.T) {
+	t.Run("group replaced", func(t *testing.T) {
+		f := newFakeServer(t)
+		f.serveMode = true
+		raidScene(f)
+		defer f.close()
+		old := raidStepGap
+		raidStepGap = 400 * time.Millisecond
+		t.Cleanup(func() { raidStepGap = old })
+		// The roster change arrives 150 ms into the assistant call's pace wait: another raid's roster, same members.
+		injectRosterAfter(f, wire.CMSGChangeSubGroup, 1, 150*time.Millisecond, func() {
+			f.groupPartyGUID = wire.GUID{Low: 0x5111, High: 0x1B00000000000000}
+		})
+		steps := &stepLog{}
+		a := startServeDaemon(t, f, steps)
+		awaitGroup(t, a, steps, 10)
+		// The preceding move starts the pace; the assistant change would land in the raid that took its slot.
+		a.mustCall(t, "raid_move", map[string]any{"name": "Botnine", "subgroup": 3})
+		a.mustFail(t, "assistant", map[string]any{"name": "Bottwo"}, -32003, "the group changed while the packet was paced")
+		f.mu.Lock()
+		sent := len(f.groupSeenAssistant)
+		f.mu.Unlock()
+		if sent != 0 {
+			t.Fatalf("the assistant change for the replacement raid went out: the fake saw %d CMSG_SET_ASSISTANT_LEADER\n%s", sent, steps.joined())
+		}
+		a.stop(t)
+		f.wait(t)
+	})
+
+	t.Run("lead lost", func(t *testing.T) {
+		f := newFakeServer(t)
+		f.serveMode = true
+		raidScene(f)
+		defer f.close()
+		oldGap, oldWait := raidStepGap, groupConfirmWait
+		raidStepGap, groupConfirmWait = 400*time.Millisecond, 500*time.Millisecond
+		t.Cleanup(func() { raidStepGap, groupConfirmWait = oldGap, oldWait })
+		// The lead goes to Bottwo 150 ms into the wait: the core would drop the packet from anyone else.
+		injectRosterAfter(f, wire.CMSGChangeSubGroup, 1, 150*time.Millisecond, func() {
+			f.groupLeaderName = "Bottwo"
+		})
+		steps := &stepLog{}
+		a := startServeDaemon(t, f, steps)
+		awaitGroup(t, a, steps, 10)
+		a.mustCall(t, "raid_move", map[string]any{"name": "Botnine", "subgroup": 3})
+		a.mustFail(t, "assistant", map[string]any{"name": "Bottwo"}, -32003, "the leader changed while the packet was paced")
+		f.mu.Lock()
+		sent := len(f.groupSeenAssistant)
+		f.mu.Unlock()
+		if sent != 0 {
+			t.Fatalf("the assistant change without the lead went out: the fake saw %d CMSG_SET_ASSISTANT_LEADER\n%s", sent, steps.joined())
+		}
+		a.stop(t)
+		f.wait(t)
+	})
+
+	t.Run("another raid confirms", func(t *testing.T) {
+		f := newFakeServer(t)
+		f.serveMode = true
+		raidScene(f)
+		f.groupSilent = true // the flag is never applied, so the confirmation wait is what the roster reaches
+		defer f.close()
+		oldWait := groupConfirmWait
+		groupConfirmWait = 500 * time.Millisecond
+		t.Cleanup(func() { groupConfirmWait = oldWait })
+		// A raid roster of another group, carrying the flag asked for, arrives 100 ms into the confirmation wait: it
+		// is not this change's answer.
+		injectRosterAfter(f, wire.CMSGSetAssistantLeader, 1, 100*time.Millisecond, func() {
+			f.groupPartyGUID = wire.GUID{Low: 0x5111, High: 0x1B00000000000000}
+			f.groupFlags = map[wire.GUID]uint8{fakeGroupMemberGUID(1): party.FlagAssistant}
+		})
+		steps := &stepLog{}
+		a := startServeDaemon(t, f, steps)
+		awaitGroup(t, a, steps, 10)
+		a.mustFail(t, "assistant", map[string]any{"name": "Bottwo"}, -32003, "the server did not confirm it")
+		f.mu.Lock()
+		sent := len(f.groupSeenAssistant)
+		f.mu.Unlock()
+		if sent != 1 {
+			t.Fatalf("the assistant change sent %d CMSG_SET_ASSISTANT_LEADER, want 1\n%s", sent, steps.joined())
+		}
+		var info ServePartyInfo
+		json.Unmarshal(a.mustCall(t, "party", nil), &info)
+		if row := memberRow(info, "Bottwo"); !row.Assistant {
+			t.Fatalf("the other raid's roster did not reach the model:\n%s\n%+v", steps.joined(), info)
+		}
+		a.stop(t)
+		f.wait(t)
+	})
 }
 
 // TestServeRaidLayoutPaced is the raid fix round's first finding: a twenty-member raid's layout sent one
@@ -793,6 +959,36 @@ func TestServeLootMethodPaced(t *testing.T) {
 	if info.LootMethod != "group-loot" || info.LootThreshold != 6 {
 		t.Fatalf("the roster's loot block after the changes: method %q, threshold %d, want group-loot, 6\n%s",
 			info.LootMethod, info.LootThreshold, steps.joined())
+	}
+	a.stop(t)
+	f.wait(t)
+}
+
+// TestServeLootMethodPacedUnderHandlerLag is the margin under the loot pace, tested the way #298's third finding asks:
+// the core reads the first change's handler after the fourth's, so the four's server-side span is smaller than the
+// client's. The fake stamps the first CMSG_SET_LOOT_METHOD 150 ms late; the pace's margin (lootPaceMargin) covers it,
+// and a client that spaced the writes a bare second apart would put four changes inside the core's second here.
+func TestServeLootMethodPacedUnderHandlerLag(t *testing.T) {
+	f := newFakeServer(t)
+	f.serveMode = true
+	f.lootFirstLate = 150 * time.Millisecond
+	raidScene(f)
+	defer f.close()
+	steps := &stepLog{}
+	a := startServeDaemon(t, f, steps)
+	awaitGroup(t, a, steps, 10)
+	for _, threshold := range []int{3, 4, 5, 6} {
+		a.mustCall(t, "loot_method", map[string]any{"method": "group", "threshold": threshold})
+	}
+	f.mu.Lock()
+	at := append([]time.Time(nil), f.groupSeenLootAt...)
+	f.mu.Unlock()
+	if len(at) != 4 {
+		t.Fatalf("the fake saw %d CMSG_SET_LOOT_METHOD, want 4\n%s", len(at), steps.joined())
+	}
+	if span := at[3].Sub(at[0]); span < time.Second {
+		t.Fatalf("the fourth loot change arrived at the handler %s after the first, with the first read 150 ms late: the core kicks on the fourth inside one second\n%s",
+			span.Round(time.Millisecond), steps.joined())
 	}
 	a.stop(t)
 	f.wait(t)
