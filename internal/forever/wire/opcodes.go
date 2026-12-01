@@ -315,6 +315,9 @@ const (
 
 	SMSGGameObjectCustomAnim uint32 = 0x450068
 	SMSGGameObjectDespawn    uint32 = 0x450069
+	// SMSG_TRIGGER_CINEMATIC (Opcodes.h:2441; MiscPackets.cpp:187-193): a camera object's whole use answer, the
+	// cinematic id and the conversation GUID (GameObject.cpp:3034-3035, Player.cpp:6910-6916).
+	SMSGTriggerCinematic uint32 = 0x450274
 
 	// The item actions of round R2 (Opcodes.h:88-95, 323, 732, 984, 1000-1001, 1051, 1793): the client's
 	// inventory moves and the two answers that carry an item gain and a refusal.
