@@ -18,6 +18,8 @@ sources:
     resource: tools/dungeongen/main.go
   - id: play-core
     resource: internal/forever/driver/play.go
+  - id: lock-opening
+    resource: internal/forever/world/openlock.go
 ---
 
 # What a plan is
@@ -205,7 +207,8 @@ The boss holds `entry` and `position`. Extras: `first` (entries to kill before t
 `companions_loot`, `tactics` (a player's extra rules for the fight: a player run kills the `first` entries, then the
 tactics `kill_first` entries, then the boss, never the skull or cross on a `never_target` entry, and leaves a
 `move_out` cast's circle itself, while `interrupt`, `dispel` and `no_dispel` stay the server module's bots' work and a
-`ground` rule is not run), `needs_walk`, `radius` (search radius for a
+`ground` rule is not run; see [Boss tactics](boss-tactics.md) and
+[dungeon-play](dungeon-play.md#the-fights-plan-rules)), `needs_walk`, `radius` (search radius for a
 patrolling boss, default 30), `stand_pull`, `approach`, `hold`, `wait_s` (how long to wait at the point for a
 patrolling boss, 1-600), `skip_unreachable` (why the boss may stand out of reach), `no_spawn` (a non-blank reason the boss has no
 creature spawn row on the map: `plan-export --forever` then leaves out his own unit row and the boss row waits at his
@@ -229,8 +232,10 @@ whose power is not mana, counts as short.
 
 # Keys and items
 
-A `use_object` on a locked object does nothing for a bot that does not carry the key, and the run is refused
-`no-item` at the step. The plan check reports two halves of that gap as issues with the reason `key`: a locked
+A locked object in a `use_object` or `loot_object` step is opened by casting a lock-opening spell at it: the agent
+tries the character's known spells named `Pick Lock` or `Opening` in the Forever spell data, moving on when the server
+answers `bad targets` or `low cast level`, and falls back to the use packet when every cast is refused. A bot that
+knows none needs the key; the plan check reports two halves of that gap as issues with the reason `key`: a locked
 object the plan names without `requires_item`, and a `requires_item` that no earlier step or boss loot provides. The
 objects whose lock is known are the Zul'Farrak troll cages (Executioner's Key, item 8444) and Uldaman's Keystone
 (Staff of Prehistoria, item 7733).

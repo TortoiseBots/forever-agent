@@ -4,7 +4,7 @@ title: Watching bots on a dashboard
 description: Read a server's bot roster dashboard, use the agent's live page with its Positions panel, and see why replaying a recording is Turtle-only.
 tags: [bots-and-raids, dashboard, roster, replay]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-24T23:40:00Z }
+generated: { by: forever-agent docs, at: 2026-11-29T21:45:00Z }
 sources:
   - id: dash-bots
     resource: cmd/forever-agent/forever_dash_bots.go
@@ -14,6 +14,10 @@ sources:
     resource: internal/roster/watch.go
   - id: dashboard-cmd
     resource: cmd/forever-agent/dashboard_cmd.go
+  - id: dashboard-server
+    resource: internal/dashboard/server.go
+  - id: refresh-js
+    resource: internal/dashboard/static/refresh.js
   - id: forever-control
     resource: internal/dashboard/forever_control.go
   - id: controls-js
@@ -109,11 +113,15 @@ roster: 12 bot(s), 2 human(s); states idle 8, moving 3, combat 1
 ```
 forever-agent dashboard [--listen 127.0.0.1:8790] [--allow-host HOST[,HOST]]
     [--agents auto|<rpc,...>] [--tests-dir DIR] [--traces-dir DIR]
-    [--plans-dir DIR[,DIR]] [--minimap-dir DIR] [--records-dir DIR] [--config-dir DIR]
+    [--plans-dir DIR[,DIR]] [--minimap-dir DIR] [--records-dir DIR] [--embed-from ORIGIN[,ORIGIN]] [--config-dir DIR]
     [--mmaps-dir DIR [--mmaps-format turtle|forever]] [--control [--control-tokens FILE]
     [--control-log FILE] [--control-trust-local [--control-trust-label LABEL]]]
     [--edit ...]
 ```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--embed-from` | none | Extra origins (`http://host:port`, comma separated) that may show this page in a frame; a page served from a loopback address always may. An entry is a whole origin (`http` or `https`, host, optional port) with no path beyond a trailing `/`, no query, fragment or wildcard. |
 
 It serves a live page of the daemons it can find. `--agents auto` reads the `rpc`
 field of the settings files in `--config-dir`; a comma list names ports or
@@ -126,6 +134,9 @@ event rows. The page is read-only unless `--control` (run controls) or `--edit`
 The page polls each agent every 1.5 s, with a 2 s bound per agent. On a Forever serve slot it asks `status`,
 `party`, `commander {op:status}`, `units {within:100}` and the `event_log` tail; on a Turtle card it asks
 `status`, `dungeon_status`, `tune_list` and `bot_view`.
+
+The header's **Refresh every** picker polls the page at 1, 2, 5, 10 or 30 s, or paused (the default is 2 s). The
+choice is saved in this browser; paused freezes the map so you can read it, while the server's own 2 s emit goes on.
 
 A Forever card also carries the serve's own live map: `map_snapshot` — the party members and the hostile creatures
 on the Forever mesh, drawn by the daemon from its session recorder over the navmesh — asked every 5 s (never faster

@@ -125,7 +125,7 @@ func printDeathSummary(w io.Writer, report *world.Report) {
 	case d.CorpseOnTransport:
 		corpse = "on a transport (not supported)"
 	case d.HasCorpse:
-		corpse = fmt.Sprintf("%.1f %.1f %.1f on map %d", d.Corpse.X, d.Corpse.Y, d.Corpse.Z, d.Corpse.MapID)
+		corpse = fmt.Sprintf("%.1f %.1f %.1f on map %d", d.Corpse.X, d.Corpse.Y, d.Corpse.Z, d.Corpse.ShowMapID)
 	}
 	delay := "not announced"
 	if d.ReclaimNotice {

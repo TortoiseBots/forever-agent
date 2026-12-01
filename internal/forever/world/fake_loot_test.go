@@ -243,6 +243,12 @@ func fakeMoneyNotify(money uint64) []byte {
 // fakeGameObjectCreate is one TYPEID_GAME_OBJECT create block with GameObjectData::WriteCreate (UpdateFields.cpp
 // :7515-7569): entry, display, flags, faction, level, state, type and the assist bit.
 func fakeGameObjectCreate(guid []byte, mapID uint16, x, y, z float32, entry int32, state, goType int8) []byte {
+	return fakeGameObjectCreateFields(guid, mapID, x, y, z, entry, state, goType, 100, 0, wire.GUID{})
+}
+
+// fakeGameObjectCreateFields is fakeGameObjectCreate with the display id, GO flags and CreatedBy the test wants.
+func fakeGameObjectCreateFields(guid []byte, mapID uint16, x, y, z float32, entry int32, state, goType int8,
+	displayID int32, flags uint32, createdBy wire.GUID) []byte {
 	values := wire.NewWriter()
 	values.WriteU8(0)      // field flags
 	values.WriteU8(3)      // fragCGObject
@@ -251,17 +257,17 @@ func fakeGameObjectCreate(guid []byte, mapID uint16, x, y, z float32, entry int3
 	values.WriteI32(entry) // ObjectData::EntryID
 	values.WriteU32(0)     // DynamicFlags
 	values.WriteFloat32(1) // Scale
-	values.WriteI32(100)   // DisplayID
-	values.WriteU32(0)     // SpellVisualID
-	values.WriteU32(0)     // StateSpellVisualID
-	values.WriteU32(0)     // SpawnTrackingStateAnimID
-	values.WriteU32(0)     // SpawnTrackingStateAnimKitID
-	values.WriteU32(0)     // StateWorldEffectIDs count
-	values.WriteU32(0)     // StateWorldEffectsQuestObjectiveID
+	values.WriteI32(displayID)
+	values.WriteU32(0) // SpellVisualID
+	values.WriteU32(0) // StateSpellVisualID
+	values.WriteU32(0) // SpawnTrackingStateAnimID
+	values.WriteU32(0) // SpawnTrackingStateAnimKitID
+	values.WriteU32(0) // StateWorldEffectIDs count
+	values.WriteU32(0) // StateWorldEffectsQuestObjectiveID
+	wire.WritePackedGUID(values, createdBy)
 	wire.WritePackedGUID(values, wire.GUID{})
-	wire.WritePackedGUID(values, wire.GUID{})
-	values.WriteU32(0) // Flags
-	values.WriteU32(0) // FlagsB
+	values.WriteU32(flags) // Flags
+	values.WriteU32(0)     // FlagsB
 	for range 4 {
 		values.WriteFloat32(0) // ParentRotation
 	}
@@ -341,6 +347,11 @@ func fakeGameObjectCreate(guid []byte, mapID uint16, x, y, z float32, entry int3
 	out = appendU32(out, uint32(len(block)))
 	out = append(out, block...)
 	return out
+}
+
+// fakeGameObjectCreateFlags is fakeGameObjectCreate with the game object's flags (GO_FLAG_LOCKED is 0x2).
+func fakeGameObjectCreateFlags(guid []byte, mapID uint16, x, y, z float32, entry int32, state, goType int8, flags uint32) []byte {
+	return fakeGameObjectCreateFields(guid, mapID, x, y, z, entry, state, goType, 100, flags, wire.GUID{})
 }
 
 // fakeGameObjectState is SMSG_UPDATE_OBJECT with a values update setting GameObjectData::State (classic bit 17).
