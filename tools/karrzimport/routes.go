@@ -69,6 +69,12 @@ func parseRouteFiles(files []string, mapID uint32) (*route, error) {
 				if err := updateRows(t, mapID, from, byKey); err != nil {
 					return nil, fmt.Errorf("%s: %w", from, err)
 				}
+			default:
+				// REPLACE, TRUNCATE and every other kind is refused rather than skipped: a statement that names the
+				// table would change the rows this tool reads, and reading less than the file says is worse than a
+				// refusal.
+				return nil, fmt.Errorf("%s: %s statement on playerbot_dungeon_routes is not read (this tool reads INSERT, DELETE and UPDATE): refusing it rather than skipping it",
+					from, keyword(t))
 			}
 		}
 	}

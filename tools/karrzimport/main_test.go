@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -163,9 +164,13 @@ func TestFindCandidateLimits(t *testing.T) {
 // fakeWalker answers every hop the walkable function allows with a complete route.
 type fakeWalker struct {
 	walkable func(from, to navmesh.Vec3) bool
+	err      error // the planner itself cannot answer
 }
 
 func (f fakeWalker) PathTo(mapID uint32, from, to navmesh.Vec3) (navmesh.Route, error) {
+	if f.err != nil {
+		return navmesh.Route{}, f.err
+	}
 	if f.walkable == nil || f.walkable(from, to) {
 		return navmesh.Route{Kind: navmesh.RouteComplete, End: to, Points: []navmesh.Vec3{from, to}}, nil
 	}
@@ -414,14 +419,18 @@ func TestTacticsMergeOrderAndSkips(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := mergeTactics(p, tf, nil)
-	if want := []uint32{999, 102, 105}; !reflect.DeepEqual(p.CCPriority, want) {
-		t.Errorf("cc_priority %v, want %v", p.CCPriority, want)
+	if want := []uint32{999, 102}; !reflect.DeepEqual(p.CCPriority, want) {
+		t.Errorf("cc_priority %v, want %v (105 is in kill_first, so cc_priority leaves it out)", p.CCPriority, want)
 	}
 	if want := []uint32{104, 103, 105}; !reflect.DeepEqual(p.KillFirst, want) {
 		t.Errorf("kill_first %v, want %v (highest first, the existing entry kept)", p.KillFirst, want)
 	}
-	if want := []uint32{105}; !reflect.DeepEqual(p.CCAlways, want) {
-		t.Errorf("cc_always %v, want %v (the kill_first entry that is also a CC priority)", p.CCAlways, want)
+	// 105 is the source's CC entry and a kill priority: kill_first takes it, cc_priority does not (no cc_always).
+	if len(p.CCAlways) != 0 {
+		t.Errorf("cc_always %v, want none", p.CCAlways)
+	}
+	if containsEntry(p.CCPriority, 105) {
+		t.Errorf("cc_priority %v, want no 105", p.CCPriority)
 	}
 	if want := []uint32{101, 103}; !reflect.DeepEqual(p.Fleers, want) {
 		t.Errorf("fleers %v, want %v", p.Fleers, want)
@@ -462,15 +471,15 @@ func TestTacticsMergeNotFightAddsAndNoSpawnSkip(t *testing.T) {
 func TestProvenanceReplacesAndStaysSingle(t *testing.T) {
 	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
 		{"name":"a","to":{"x":100,"y":0,"z":0},"pull_groups":[{"entries":[1],"positions":[{"x":99,"y":0,"z":0}]}]}]}`)
-	first := setProvenance(p, []string{"a.sql", "b.cpp"}, "abc123")
+	first := setProvenance(p, []string{"route points", "tactics lists"}, []string{"a.sql", "b.cpp"}, "abc123")
 	if !first.Added || len(p.Notes) != 1 || !strings.Contains(p.Notes[0], "abc123") {
 		t.Fatalf("first note %v", p.Notes)
 	}
-	second := setProvenance(p, []string{"a.sql", "b.cpp"}, "abc123")
+	second := setProvenance(p, []string{"route points", "tactics lists"}, []string{"a.sql", "b.cpp"}, "abc123")
 	if len(p.Notes) != 1 || second.Added || second.Changed {
 		t.Fatalf("second run changed the note: %v %+v", p.Notes, second)
 	}
-	setProvenance(p, []string{"a.sql"}, "def456")
+	setProvenance(p, []string{"route points", "tactics lists"}, []string{"a.sql"}, "def456")
 	if len(p.Notes) != 1 || !strings.Contains(p.Notes[0], "def456") {
 		t.Fatalf("replacement %v", p.Notes)
 	}
@@ -515,11 +524,11 @@ func TestRunIsIdempotent(t *testing.T) {
 	if len(out.Notes) != 1 || !strings.Contains(out.Notes[0], "GPL-2.0, used with permission.") {
 		t.Fatalf("plan notes %v", out.Notes)
 	}
-	if !reflect.DeepEqual(out.CCPriority, []uint32{102, 105}) || !reflect.DeepEqual(out.KillFirst, []uint32{103, 105, 104}) {
+	if !reflect.DeepEqual(out.CCPriority, []uint32{102}) || !reflect.DeepEqual(out.KillFirst, []uint32{103, 105, 104}) {
 		t.Fatalf("lists cc %v kill %v", out.CCPriority, out.KillFirst)
 	}
-	if !reflect.DeepEqual(out.CCAlways, []uint32{105}) {
-		t.Fatalf("cc_always %v, want [105] (it is in both lists)", out.CCAlways)
+	if len(out.CCAlways) != 0 {
+		t.Fatalf("cc_always %v, want none (105 is in kill_first only)", out.CCAlways)
 	}
 	if got := out.Legs[0].Notes; len(got) != 0 {
 		t.Fatalf("a run without --mmaps must not write a walk note: %v", got)
@@ -584,5 +593,406 @@ func TestTacticsParserRows(t *testing.T) {
 			t.Errorf("mob %d: %+v, want entry %d boss %v flees %v cc %v priority %d summons %v",
 				i, got, w.Entry, w.Boss, w.Flees, w.CC, w.Priority, w.Summons)
 		}
+	}
+}
+
+// --- fix round 1 ---
+
+func TestSpawnAuditKeepsAMappedEntryThatHasItsForeverSpawn(t *testing.T) {
+	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"a","to":{"x":100,"y":0,"z":0},"pull_groups":[
+			{"entries":[11372,11350],"positions":[{"x":20,"y":0,"z":0},{"x":22,"y":0,"z":0}],
+			 "alt_entries":{"forever":{"11372":11371}}}]}]}`)
+	w := &worldspawn.World{Spawns: []worldspawn.Spawn{
+		{Entry: 11371, Pos: dungeon.Point{X: 20}}, {Entry: 11350, Pos: dungeon.Point{X: 22}}}}
+	audit := auditSpawns(p, w, nil)
+	g := p.Legs[0].PullGroups[0]
+	if want := []uint32{11372, 11350}; !reflect.DeepEqual(g.Entries, want) {
+		t.Fatalf("entries %v, want %v: 11372 has its forever spawn 11371", g.Entries, want)
+	}
+	if len(audit.report.Dropped) != 0 {
+		t.Fatalf("drops %+v, want none", audit.report.Dropped)
+	}
+	if len(audit.report.Reanchor) != 0 {
+		t.Fatalf("re-anchor rows %+v, want none", audit.report.Reanchor)
+	}
+}
+
+func TestSpawnAuditMapsTheReanchorDistanceToo(t *testing.T) {
+	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"a","to":{"x":100,"y":0,"z":0},"pull_groups":[
+			{"entries":[11372],"positions":[{"x":20,"y":0,"z":0}],"alt_entries":{"forever":{"11372":11371}}}]}]}`)
+	w := &worldspawn.World{Spawns: []worldspawn.Spawn{{Entry: 11371, Pos: dungeon.Point{X: 90}}}}
+	audit := auditSpawns(p, w, nil)
+	if len(p.Legs[0].PullGroups) != 1 || len(p.Legs[0].PullGroups[0].Entries) != 1 {
+		t.Fatalf("the mapped entry was dropped: %+v", p.Legs[0].PullGroups)
+	}
+	if len(audit.report.Reanchor) != 1 || audit.report.Reanchor[0].Entry != 11372 || audit.report.Reanchor[0].Yd < 69 {
+		t.Fatalf("re-anchor rows %+v, want the plan entry 11372 at 70 yd from its forever spawn", audit.report.Reanchor)
+	}
+}
+
+func TestSpawnAuditDropsAnEntryWhoseMappedEntryHasNoSpawn(t *testing.T) {
+	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"a","to":{"x":100,"y":0,"z":0},"pull_groups":[
+			{"entries":[11372,11350],"positions":[{"x":20,"y":0,"z":0},{"x":22,"y":0,"z":0}],
+			 "alt_entries":{"forever":{"11372":11371}}}]}]}`)
+	w := &worldspawn.World{Spawns: []worldspawn.Spawn{{Entry: 11350, Pos: dungeon.Point{X: 22}}}}
+	audit := auditSpawns(p, w, nil)
+	g := p.Legs[0].PullGroups[0]
+	if want := []uint32{11350}; !reflect.DeepEqual(g.Entries, want) {
+		t.Fatalf("entries %v, want %v (11371 has no spawn either)", g.Entries, want)
+	}
+	if len(audit.report.Dropped) != 1 || audit.report.Dropped[0].Entry != 11372 {
+		t.Fatalf("drops %+v, want the plan entry 11372", audit.report.Dropped)
+	}
+}
+
+func TestTacticsMergeNeverWritesCCAlways(t *testing.T) {
+	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"a","to":{"x":100,"y":0,"z":0},"boss":{"entry":100,"position":{"x":100,"y":0,"z":0}}}]}`)
+	tf, err := parseTacticsFile("testdata/tactics_synthetic.cpp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := mergeTactics(p, tf, nil)
+	if len(p.CCAlways) != 0 {
+		t.Fatalf("cc_always %v, want none: the tool writes cc_priority, kill_first and fleers only", p.CCAlways)
+	}
+	// 105 is flagged crowd-control AND priority 5: with no cc_always allowed, kill_first wins and cc_priority does
+	// not take it.
+	if !containsEntry(p.KillFirst, 105) {
+		t.Fatalf("kill_first %v, want 105", p.KillFirst)
+	}
+	if containsEntry(p.CCPriority, 105) {
+		t.Fatalf("cc_priority %v, want no 105 (it is in kill_first)", p.CCPriority)
+	}
+	var skip *tacticsSkip
+	for i := range out.Skipped {
+		if out.Skipped[i].Entry == 105 && out.Skipped[i].List == "cc_priority" {
+			skip = &out.Skipped[i]
+		}
+	}
+	if skip == nil || !strings.Contains(skip.Reason, "also in kill_first") {
+		t.Fatalf("skipped %+v, want 105 in cc_priority with a kill_first conflict", out.Skipped)
+	}
+	// The plan must still load: an overlap without cc_always is refused by the loader.
+	b, err := dungeon.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validatePlan(b); err != nil {
+		t.Fatalf("the merged plan does not load: %v", err)
+	}
+}
+
+func TestTacticsMergeKeepsOurKillFirstAndOurCCPriority(t *testing.T) {
+	// 105 is our kill_first and his CC entry; 104 is our cc_priority and his priority-4 entry.
+	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},
+		"cc_priority":[104],"kill_first":[105],"legs":[
+		{"name":"a","to":{"x":100,"y":0,"z":0},"boss":{"entry":100,"position":{"x":100,"y":0,"z":0}}}]}`)
+	tf, err := parseTacticsFile("testdata/tactics_synthetic.cpp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := mergeTactics(p, tf, nil)
+	if containsEntry(p.CCPriority, 105) {
+		t.Errorf("cc_priority %v, our kill_first entry 105 was added", p.CCPriority)
+	}
+	if containsEntry(p.KillFirst, 104) {
+		t.Errorf("kill_first %v, our cc_priority entry 104 was added", p.KillFirst)
+	}
+	if len(p.CCAlways) != 0 {
+		t.Errorf("cc_always %v, want none", p.CCAlways)
+	}
+	var ccConflict, killConflict bool
+	for _, s := range out.Skipped {
+		if strings.Contains(s.Reason, "conflict: kept ours") {
+			switch {
+			case s.Entry == 105 && s.List == "cc_priority":
+				ccConflict = true
+			case s.Entry == 104 && s.List == "kill_first":
+				killConflict = true
+			}
+		}
+	}
+	if !ccConflict || !killConflict {
+		t.Fatalf("skipped %+v, want both conflicts reported with \"conflict: kept ours\"", out.Skipped)
+	}
+	b, err := dungeon.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validatePlan(b); err != nil {
+		t.Fatalf("the merged plan does not load: %v", err)
+	}
+}
+
+func TestRouteParserRefusesAnUnknownStatementKind(t *testing.T) {
+	for _, js := range []string{
+		"REPLACE INTO playerbot_dungeon_routes (map_id, difficulty, seq, position_x, position_y, position_z) VALUES (189,0,0,1,2,3);",
+		"TRUNCATE TABLE playerbot_dungeon_routes;",
+		"CREATE TABLE playerbot_dungeon_routes (seq INT);",
+	} {
+		path := filepath.Join(t.TempDir(), "routes.sql")
+		if err := os.WriteFile(path, []byte(js), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := parseRouteFiles([]string{path}, 189)
+		if err == nil {
+			t.Fatalf("%q was skipped, want a refusal", js)
+		}
+		kind := strings.ToLower(strings.Fields(js)[0])
+		if !strings.Contains(strings.ToLower(err.Error()), kind) {
+			t.Fatalf("err %v, want it to name the %s statement", err, kind)
+		}
+	}
+}
+
+func TestLegWalkLabelsAPlannerErrorUnchecked(t *testing.T) {
+	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"a","to":{"x":100,"y":0,"z":0},"pull_groups":[{"entries":[1],"positions":[{"x":99,"y":0,"z":0}]}]}]}`)
+	rep := &report{}
+	legWalk(p, testChain(), fakeWalker{err: errors.New("navmesh: map 189: no tile")}, 189, rep)
+	if rep.Legs[0].Source != "unchecked" {
+		t.Fatalf("source %q, want unchecked", rep.Legs[0].Source)
+	}
+	if !strings.Contains(rep.Legs[0].Reason, "no tile") {
+		t.Fatalf("reason %q, want the planner error listed", rep.Legs[0].Reason)
+	}
+	if got := legWalkNote(&p.Legs[0]); got != "walk: unchecked" {
+		t.Fatalf("note %q, want walk: unchecked", got)
+	}
+	if len(p.Legs[0].Via) != 0 {
+		t.Fatalf("via %v, want ours untouched", p.Legs[0].Via)
+	}
+}
+
+func TestRunWithoutMMapsDoesNotClaimRoutePoints(t *testing.T) {
+	dir := t.TempDir()
+	plan := filepath.Join(dir, "synthetic.json")
+	js := `{"version":1,"name":"synthetic","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"one","to":{"x":100,"y":0,"z":0},"pull_groups":[{"entries":[1],"positions":[{"x":99,"y":0,"z":0}]}]}]}`
+	if err := os.WriteFile(plan, []byte(js), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config{planPath: plan, routeFiles: []string{"testdata/routes_a.sql"},
+		tacticsPath: "testdata/tactics_synthetic.cpp", sourceCommit: defaultSourceCommit}
+	if _, err := run(cfg); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := parseTestPlan(t, string(b))
+	if len(out.Notes) != 1 {
+		t.Fatalf("notes %v, want one", out.Notes)
+	}
+	if strings.Contains(out.Notes[0], "Route points") {
+		t.Fatalf("note %q claims route points without --mmaps", out.Notes[0])
+	}
+	if !strings.HasPrefix(out.Notes[0], "Tactics lists derived from ") {
+		t.Fatalf("note %q, want the tactics lists only", out.Notes[0])
+	}
+	if strings.Contains(out.Notes[0], "routes_a.sql") {
+		t.Fatalf("note %q names a route file this run did not use", out.Notes[0])
+	}
+}
+
+func TestRunWithNoDerivedInputWritesNoNote(t *testing.T) {
+	dir := t.TempDir()
+	plan := filepath.Join(dir, "synthetic.json")
+	js := `{"version":1,"name":"synthetic","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"one","to":{"x":100,"y":0,"z":0},"pull_groups":[{"entries":[1],"positions":[{"x":99,"y":0,"z":0}]}]}]}`
+	if err := os.WriteFile(plan, []byte(js), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config{planPath: plan, routeFiles: []string{"testdata/routes_a.sql"}, sourceCommit: defaultSourceCommit}
+	if _, err := run(cfg); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := parseTestPlan(t, string(b)); len(out.Notes) != 0 {
+		t.Fatalf("notes %v, want none: the run derived neither route points nor tactics lists", out.Notes)
+	}
+}
+
+func TestFullRunKeepsStepsHoldsDoorsAndEvents(t *testing.T) {
+	dir := t.TempDir()
+	plan := filepath.Join(dir, "rows.json")
+	js := `{"version":1,"name":"rows","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"hall","to":{"x":100,"y":0,"z":0},
+		 "pull_groups":[{"entries":[1,2],"positions":[{"x":20,"y":0,"z":0},{"x":22,"y":0,"z":0}],
+			"hold":{"instance_data":1,"spot":{"x":20,"y":0,"z":0},"radius":20,"timeout_s":60,"entries":[3]}}],
+		 "steps":[
+			{"gossip":{"npc":500,"near":{"x":10,"y":0,"z":0},"option":1,"stand":{"x":11,"y":0,"z":0}}},
+			{"wait_for":{"gameobject":{"entry":600,"near":{"x":30,"y":0,"z":0},"state":"active",
+				"alt_entries":{"forever":1600}},"timeout_s":30}}],
+		 "boss":{"entry":700,"position":{"x":90,"y":0,"z":0},"first":[701],
+			"hold":{"spot":{"x":90,"y":0,"z":0},"radius":20,"timeout_s":60}}}]}`
+	if err := os.WriteFile(plan, []byte(js), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := dungeon.Load(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsv := filepath.Join(dir, "spawns.tsv")
+	spawns := "1\t1\t20\t0\t0\t0\n2\t2\t22\t0\t0\t0\n3\t3\t20\t0\t0\t0\n4\t700\t90\t0\t0\t0\n5\t701\t90\t0\t0\t0\n"
+	if err := os.WriteFile(tsv, []byte(spawns), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config{planPath: plan, routeFiles: []string{"testdata/routes_a.sql"},
+		tacticsPath: "testdata/tactics_synthetic.cpp", spawnsPath: tsv, sourceCommit: defaultSourceCommit}
+	if _, err := run(cfg); err != nil {
+		t.Fatal(err)
+	}
+	after, err := dungeon.Load(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Legs[0].Steps) != 2 || after.Legs[0].PullGroups[0].Hold == nil || after.Legs[0].Boss.Hold == nil {
+		t.Fatalf("the fixture lost its steps or holds: %+v", after.Legs[0])
+	}
+	before.Notes, after.Notes = nil, nil
+	before.CCPriority, after.CCPriority = nil, nil
+	before.KillFirst, after.KillFirst = nil, nil
+	before.Fleers, after.Fleers = nil, nil
+	before.CCAlways, after.CCAlways = nil, nil
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("a row moved:\nbefore %+v\nafter  %+v", before, after)
+	}
+}
+
+// fakeHops is a planner that answers from functions: the hop check's two rules are tested without tile files.
+type fakeHops struct {
+	floors func(mapID uint32, x, y, lo, hi float32) ([]navmesh.Floor, error)
+	paths  func(from, to navmesh.Vec3) (navmesh.Route, error)
+}
+
+func (f fakeHops) Floors(mapID uint32, x, y, lo, hi float32) ([]navmesh.Floor, error) {
+	return f.floors(mapID, x, y, lo, hi)
+}
+
+func (f fakeHops) PathTo(mapID uint32, from, to navmesh.Vec3) (navmesh.Route, error) {
+	return f.paths(from, to)
+}
+
+func floorAtZero(mapID uint32, x, y, lo, hi float32) ([]navmesh.Floor, error) {
+	return []navmesh.Floor{{Z: 0}}, nil
+}
+
+func alwaysWalks(from, to navmesh.Vec3) (navmesh.Route, error) {
+	return navmesh.Route{Kind: navmesh.RouteComplete, End: to}, nil
+}
+
+func TestCheckHopsDropsACrumbAboveItsFloor(t *testing.T) {
+	cs := []crumb{
+		{Seq: 0, P: dungeon.Point{X: 0, Z: 0}},
+		{Seq: 1, P: dungeon.Point{X: 10, Z: 5}},
+		{Seq: 2, P: dungeon.Point{X: 20, Z: 0}},
+	}
+	c := &chain{crumbs: cs}
+	pl := fakeHops{floors: floorAtZero, paths: alwaysWalks}
+	if err := c.checkHops(pl, 189); err != nil {
+		t.Fatal(err)
+	}
+	if !c.walkChecked {
+		t.Fatal("walkChecked false after a complete check")
+	}
+	if len(c.dropped) != 1 || c.dropped[0].Seq != 1 || c.dropped[0].Above != 5 {
+		t.Fatalf("dropped %+v, want seq 1 five yards above its floor", c.dropped)
+	}
+	if len(c.crumbs) != 2 || c.crumbs[0].Seq != 0 || c.crumbs[1].Seq != 2 {
+		t.Fatalf("crumbs %+v, want seq 0 and 2", c.crumbs)
+	}
+	if len(c.comps) != 1 || len(c.comps[0]) != 2 {
+		t.Fatalf("components %v, want one of two", c.comps)
+	}
+}
+
+func TestCheckHopsSplitsOnAFailedHop(t *testing.T) {
+	cs := []crumb{
+		{Seq: 0, P: dungeon.Point{X: 0}},
+		{Seq: 1, P: dungeon.Point{X: 10}},
+		{Seq: 2, P: dungeon.Point{X: 20}},
+	}
+	c := &chain{crumbs: cs}
+	pl := fakeHops{floors: floorAtZero, paths: func(from, to navmesh.Vec3) (navmesh.Route, error) {
+		if from[0] == 10 && to[0] == 20 {
+			return navmesh.Route{Kind: navmesh.RoutePartial, End: from}, nil
+		}
+		return navmesh.Route{Kind: navmesh.RouteComplete, End: to}, nil
+	}}
+	if err := c.checkHops(pl, 189); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.hops) != 2 {
+		t.Fatalf("hops %+v, want two", c.hops)
+	}
+	if !c.hops[0].OK || c.hops[1].OK {
+		t.Fatalf("hops %+v, want the second one failed", c.hops)
+	}
+	if len(c.comps) != 2 || len(c.comps[0]) != 2 || len(c.comps[1]) != 1 {
+		t.Fatalf("components %v, want [0 1] and [2]", c.comps)
+	}
+}
+
+func TestCheckHopsReturnsThePlannerError(t *testing.T) {
+	boom := errors.New("navmesh: map 189: no mmap file")
+	cs := []crumb{{Seq: 0, P: dungeon.Point{X: 0}}, {Seq: 1, P: dungeon.Point{X: 10}}}
+	for name, pl := range map[string]fakeHops{
+		"floors": {floors: func(uint32, float32, float32, float32, float32) ([]navmesh.Floor, error) { return nil, boom }, paths: alwaysWalks},
+		"paths":  {floors: floorAtZero, paths: func(navmesh.Vec3, navmesh.Vec3) (navmesh.Route, error) { return navmesh.Route{}, boom }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := &chain{crumbs: append([]crumb(nil), cs...)}
+			if err := c.checkHops(pl, 189); !errors.Is(err, boom) {
+				t.Fatalf("err %v, want %v", err, boom)
+			}
+			if c.walkChecked {
+				t.Fatal("walkChecked true after the planner could not answer")
+			}
+		})
+	}
+}
+
+func TestRunRefusesWhenTheHopCheckCannotAnswer(t *testing.T) {
+	dir := t.TempDir()
+	plan := filepath.Join(dir, "synthetic.json")
+	js := `{"version":1,"name":"synthetic","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"one","to":{"x":100,"y":0,"z":0},"pull_groups":[{"entries":[1],"positions":[{"x":99,"y":0,"z":0}]}]}]}`
+	if err := os.WriteFile(plan, []byte(js), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config{planPath: plan, routeFiles: []string{"testdata/routes_a.sql"},
+		mmapsDir: t.TempDir(), sourceCommit: defaultSourceCommit}
+	_, err := run(cfg)
+	if err == nil || !strings.Contains(err.Error(), "route hops") {
+		t.Fatalf("err %v, want the hop check's error", err)
+	}
+	b, err := os.ReadFile(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != js {
+		t.Fatalf("the plan was written although the hop check failed:\n%s", b)
+	}
+}
+
+func TestProvenanceReplacesTheOtherSubjectsVariant(t *testing.T) {
+	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"a","to":{"x":100,"y":0,"z":0},"pull_groups":[{"entries":[1],"positions":[{"x":99,"y":0,"z":0}]}]}]}`)
+	setProvenance(p, []string{"route points", "tactics lists"}, []string{"a.sql"}, "abc123")
+	rep := setProvenance(p, []string{"tactics lists"}, []string{"b.cpp"}, "def456")
+	if len(p.Notes) != 1 || !strings.HasPrefix(p.Notes[0], "Tactics lists derived from ") {
+		t.Fatalf("notes %v, want one tactics-only note", p.Notes)
+	}
+	if !rep.Changed {
+		t.Fatal("the note change was not reported")
 	}
 }

@@ -1,5 +1,9 @@
 # Directory Update Log
 
+## 2026-12-02
+
+* **Fix**: `karrzimport` in [Route tools](dungeons/route-tools.md#karrzimport) keeps every pull on a failed hop check, names only what a run derived, and never writes `cc_always`: a planner error stops the run with nothing written, a leg it cannot judge is noted `walk: unchecked`, the plan note claims route points only with `--mmaps` and the tactics lists only with `--tactics`, the spawn audit reads a pull group's `alt_entries["forever"]` so a Turtle entry is not dropped while its Forever entry spawns, an entry the source flags both crowd-control and kill priority goes into `kill_first` alone, a plan entry that conflicts with the plan's own list is skipped as `conflict: kept ours`, and a `REPLACE`/`TRUNCATE`-style statement on the route table is refused instead of skipped.
+
 ## 2026-12-01
 
 * **Update**: Added `tools/karrzimport` to [Route tools](dungeons/route-tools.md#karrzimport): it converts a compatible bot module's route rows and per-mob tactics table into one plan (leg walk points only where our own route fails, the plan-wide `cc_priority`/`kill_first`/`fleers`, each boss's summon `kill_first`), audits every unit against the map's ForeverCore spawn export, never moves a pull, boss, approach point, step, hold, gossip, door, patrol or event, and writes a markdown plus JSON report.

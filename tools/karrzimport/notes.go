@@ -10,23 +10,38 @@ import (
 	"github.com/pjerra/forever-agent/internal/dungeon"
 )
 
-// provenancePrefix starts the one plan-level note. The text after it changes only when the inputs or the commit do.
-const provenancePrefix = "Route points and tactics lists derived from Karrz's ForeverCore forever-bots ("
+// sourceNoteMarker sits in the one plan-level note and finds an earlier run's note to replace, whichever subjects
+// that run derived. The text after it changes only when the inputs or the commit do.
+const sourceNoteMarker = "derived from Karrz's ForeverCore forever-bots ("
 
-// provenanceNote is the note text for one run's inputs.
-func provenanceNote(files []string, commit string) string {
-	return provenancePrefix + strings.Join(files, ", ") + ", commit " + commit + "), GPL-2.0, used with permission."
+// provenanceNote is the note text for one run's inputs. subjects say what the run derived ("route points" only with
+// --mmaps, "tactics lists" only with --tactics), so the note never claims a conversion the run did not make.
+func provenanceNote(subjects, files []string, commit string) string {
+	return noteSubjects(subjects) + " " + sourceNoteMarker + strings.Join(files, ", ") + ", commit " + commit +
+		"), GPL-2.0, used with permission."
+}
+
+// noteSubjects starts the note: "Route points and tactics lists", "Tactics lists".
+func noteSubjects(subjects []string) string {
+	out := strings.Join(subjects, " and ")
+	if out == "" {
+		return ""
+	}
+	return strings.ToUpper(out[:1]) + out[1:]
 }
 
 // setProvenance replaces the note in place, or appends it; any extra copies are removed. It reports the note and
-// whether the plan changed.
-func setProvenance(p *dungeon.Plan, files []string, commit string) provenanceReport {
-	want := provenanceNote(files, commit)
+// whether the plan changed. A run that derived nothing (no subjects) leaves the plan's notes alone.
+func setProvenance(p *dungeon.Plan, subjects, files []string, commit string) provenanceReport {
+	if len(subjects) == 0 {
+		return provenanceReport{}
+	}
+	want := provenanceNote(subjects, files, commit)
 	rep := provenanceReport{Note: want}
 	found := false
 	kept := p.Notes[:0]
 	for _, n := range p.Notes {
-		if strings.HasPrefix(n, provenancePrefix) {
+		if strings.Contains(n, sourceNoteMarker) {
 			if !found {
 				found = true
 				if n != want {

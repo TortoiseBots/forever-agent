@@ -40,7 +40,7 @@ func (r *report) summary() string {
 			swapped++
 		case strings.Contains(l.Source, "do not walk"):
 			flagged++
-		case strings.Contains(l.Source, "not walked"):
+		case strings.Contains(l.Source, "not walked"), strings.HasPrefix(l.Source, "unchecked"):
 			unchecked++
 		default:
 			kept++
@@ -60,7 +60,7 @@ func countDropped(ds []unitDrop) int {
 }
 
 func countTactics(t tacticsMerge) int {
-	n := len(t.CCPriority) + len(t.CCAlways) + len(t.KillFirst) + len(t.Fleers)
+	n := len(t.CCPriority) + len(t.KillFirst) + len(t.Fleers)
 	for _, b := range t.Boss {
 		n += len(b.Added)
 	}
@@ -172,7 +172,6 @@ func markdownReport(r *report) []byte {
 
 	fmt.Fprintf(&b, "\n## Tactics added\n\n")
 	fmt.Fprintf(&b, "- cc_priority: %s\n", entryText(r.Tactics.CCPriority))
-	fmt.Fprintf(&b, "- cc_always: %s\n", entryText(r.Tactics.CCAlways))
 	fmt.Fprintf(&b, "- kill_first: %s\n", entryText(r.Tactics.KillFirst))
 	fmt.Fprintf(&b, "- fleers: %s\n", entryText(r.Tactics.Fleers))
 	for _, bt := range r.Tactics.Boss {
@@ -188,7 +187,11 @@ func markdownReport(r *report) []byte {
 		fmt.Fprintf(&b, "\n%s.\n", r.Tactics.Credit)
 	}
 
-	fmt.Fprintf(&b, "\n## Provenance note\n\n%s\n", r.Provenance.Note)
+	if r.Provenance.Note == "" {
+		fmt.Fprintf(&b, "\n## Provenance note\n\nnone (this run derived no plan data)\n")
+	} else {
+		fmt.Fprintf(&b, "\n## Provenance note\n\n%s\n", r.Provenance.Note)
+	}
 	fmt.Fprintf(&b, "\n## Next commands\n\n```sh\n")
 	for _, c := range r.Commands {
 		fmt.Fprintf(&b, "%s\n", c)

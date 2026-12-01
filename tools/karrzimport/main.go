@@ -236,7 +236,11 @@ func run(c *config) (*report, error) {
 		planner := navmesh.NewForeverPlanner(c.mmapsDir, c.parents)
 		defer planner.Close()
 		walker = planner
-		chain.checkHops(planner, c.mapID)
+		// A planner that cannot answer a crumb's floor or hop is not a walk that failed: the chain was not judged,
+		// so nothing may be written from it.
+		if err := chain.checkHops(planner, c.mapID); err != nil {
+			return nil, fmt.Errorf("route hops: %w", err)
+		}
 		rep.Chain = chain.summary()
 	}
 
@@ -268,12 +272,24 @@ func run(c *config) (*report, error) {
 		rep.Tactics.Credit = tacticsCredit(tac.path)
 	}
 
-	// 4. Provenance.
-	used := baseNames(c.routeFiles)
+	// 4. Provenance: only what this run derived. Without --mmaps no route point was judged or written, and without
+	// --tactics no list was merged, so the note never claims either, and a run that derived nothing leaves the plan's
+	// notes alone.
+	var derived []string
+	if c.mmapsDir != "" {
+		derived = append(derived, "route points")
+	}
+	if c.tacticsPath != "" {
+		derived = append(derived, "tactics lists")
+	}
+	var used []string
+	if c.mmapsDir != "" {
+		used = append(used, baseNames(c.routeFiles)...)
+	}
 	if c.tacticsPath != "" {
 		used = append(used, baseName(c.tacticsPath))
 	}
-	rep.Provenance = setProvenance(p, used, c.sourceCommit)
+	rep.Provenance = setProvenance(p, derived, used, c.sourceCommit)
 	rep.Commands = nextCommands(p, c)
 
 	// 5. Write the plan, validate the bytes, and write the report. A report path that aliases an input or the plan

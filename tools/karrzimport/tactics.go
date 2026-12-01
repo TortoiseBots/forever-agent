@@ -260,7 +260,6 @@ var notFightAdds = map[[3]uint32]string{
 // tacticsMerge is what mergeTactics changed, for the report.
 type tacticsMerge struct {
 	CCPriority []uint32
-	CCAlways   []uint32
 	KillFirst  []uint32
 	Fleers     []uint32
 	Boss       []bossTacticsAdd
@@ -283,6 +282,12 @@ type tacticsSkip struct {
 // mergeTactics appends the plan-wide lists and each boss's summon kill_first. Existing entries keep their place, new
 // ones are appended once, and an entry with no spawn on the map is skipped (a summoned entry excepted: it has none by
 // definition).
+//
+// The tool writes cc_priority, kill_first and fleers only: it never writes cc_always. The plan format refuses an entry
+// in both kill_first and cc_priority unless cc_always names it too, so where the source flags one entry both ways
+// (crowd-control priority and kill priority 4 or more) kill_first takes it and cc_priority leaves it out. Where the
+// source's CC entry is already the plan's own kill_first (or its kill entry is already the plan's own cc_priority),
+// the plan's list wins, nothing is added, and the report says "conflict: kept ours".
 func mergeTactics(p *dungeon.Plan, t *tacticsFile, spawns *spawnIndex) tacticsMerge {
 	var out tacticsMerge
 	spawned := func(e uint32) bool { return spawns == nil || spawns.has(e) }
@@ -305,17 +310,31 @@ func mergeTactics(p *dungeon.Plan, t *tacticsFile, spawns *spawnIndex) tacticsMe
 	// Highest priority first, ties in table order: the plan's kill_first is best-first.
 	sortByPriority(kill, t.mobs)
 
-	out.CCPriority = appendMissing(&p.CCPriority, cc, "cc_priority", spawned, &out.Skipped)
-	out.KillFirst = appendMissing(&p.KillFirst, kill, "kill_first", spawned, &out.Skipped)
-	// The plan loader refuses an entry in kill_first that is also in cc_priority unless it is in cc_always too: the
-	// documented meaning of that pair is "sheep one, kill the rest". The source flags many casters with both.
-	for _, e := range p.KillFirst {
-		if containsEntry(p.CCPriority, e) && !containsEntry(p.CCAlways, e) {
-			p.CCAlways = append(p.CCAlways, e)
-			out.CCAlways = append(out.CCAlways, e)
+	// killAdd is what this merge would add to kill_first: an entry it will carry is not also written into
+	// cc_priority, since the pair would need the cc_always this tool never writes.
+	killAdd := map[uint32]bool{}
+	for _, e := range kill {
+		if !containsEntry(p.KillFirst, e) && spawned(e) {
+			killAdd[e] = true
 		}
 	}
-	out.Fleers = appendMissing(&p.Fleers, fleers, "fleers", spawned, &out.Skipped)
+	out.CCPriority = appendMissing(&p.CCPriority, cc, "cc_priority", spawned, func(e uint32) string {
+		if containsEntry(p.KillFirst, e) && !containsEntry(p.CCAlways, e) {
+			return "conflict: kept ours (the plan's kill_first already has it)"
+		}
+		if killAdd[e] {
+			return "conflict: also in kill_first, so cc_priority was not written (this tool never writes cc_always)"
+		}
+		return ""
+	}, &out.Skipped)
+	// The plan's own cc_priority likewise wins over a source kill entry: adding it would put it in both lists.
+	out.KillFirst = appendMissing(&p.KillFirst, kill, "kill_first", spawned, func(e uint32) string {
+		if containsEntry(p.CCPriority, e) && !containsEntry(p.CCAlways, e) {
+			return "conflict: kept ours (the plan's cc_priority already has it)"
+		}
+		return ""
+	}, &out.Skipped)
+	out.Fleers = appendMissing(&p.Fleers, fleers, "fleers", spawned, nil, &out.Skipped)
 
 	for li := range p.Legs {
 		b := p.Legs[li].Boss
@@ -363,17 +382,23 @@ func sortByPriority(entries []uint32, mobs []mobTactic) {
 	}
 }
 
-// appendMissing appends entries not already in *dst, skipping entries with no spawn (when the r is non-nil), and
-// records what it skipped.
-func appendMissing(dst *[]uint32, add []uint32, list string, spawned func(uint32) bool, skipped *[]tacticsSkip) []uint32 {
+// appendMissing appends entries not already in *dst, skipping entries with no spawn (when spawned is non-nil) and
+// entries blocked returns a reason for (the plan format's list conflicts), and records what it skipped.
+func appendMissing(dst *[]uint32, add []uint32, list string, spawned func(uint32) bool, blocked func(uint32) string, skipped *[]tacticsSkip) []uint32 {
 	var added []uint32
 	for _, e := range add {
 		if containsEntry(*dst, e) || containsEntry(added, e) {
 			continue
 		}
-		if !spawned(e) {
+		if spawned != nil && !spawned(e) {
 			*skipped = append(*skipped, tacticsSkip{Entry: e, List: list, Reason: "no spawn of the entry on the map"})
 			continue
+		}
+		if blocked != nil {
+			if why := blocked(e); why != "" {
+				*skipped = append(*skipped, tacticsSkip{Entry: e, List: list, Reason: why})
+				continue
+			}
 		}
 		added = append(added, e)
 	}

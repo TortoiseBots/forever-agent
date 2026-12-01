@@ -19,6 +19,23 @@ import (
 // planNearYd is the module's plan match radius (the 15 yd "near" band; 5 yd is "matched").
 const planNearYd = 15.0
 
+// foreverServer is the key PullGroup.AltEntries uses for the server this audit reads spawns from: the same name
+// plan-export's ServerForever and the driver's pg.EntriesFor("forever") take.
+const foreverServer = "forever"
+
+// spawnEntry is the entry a ForeverCore map and driver see for a plan entry: the plan's own entry, or the group's
+// alt_entries["forever"] entry when it names one (PullGroup.EntriesFor's rule: same order, same length). A boss carries
+// no alt_entries, so its own entry is the map's.
+func spawnEntry(g *dungeon.PullGroup, e uint32) uint32 {
+	if g == nil || len(g.AltEntries) == 0 {
+		return e
+	}
+	if v := g.AltEntries[foreverServer][e]; v != 0 {
+		return v
+	}
+	return e
+}
+
 // spawnIndex is the map's creature spawns by entry.
 type spawnIndex struct {
 	byEntry map[uint32][]dungeon.Point
@@ -143,12 +160,12 @@ func auditSpawns(p *dungeon.Plan, w *worldspawn.World, sums map[uint32]bool) spa
 			rows := groupRows(g)
 			var keptRows []pullRow
 			for _, r := range rows {
-				if !idx.has(r.entry) && !sums[r.entry] {
+				if !idx.has(r.served) && !sums[r.served] {
 					dropEntry(r.entry, name)
 					continue
 				}
 				keptRows = append(keptRows, r)
-				if d, ok := idx.nearest(r.entry, r.at); ok && d > planNearYd {
+				if d, ok := idx.nearest(r.served, r.at); ok && d > planNearYd {
 					audit.report.Reanchor = append(audit.report.Reanchor, reanchorRow{
 						Entry: r.entry, Leg: name, Group: gi + 1, Part: "pull group", Yd: d})
 				}
@@ -173,7 +190,10 @@ func auditSpawns(p *dungeon.Plan, w *worldspawn.World, sums map[uint32]bool) spa
 		}
 		l.PullGroups = kept
 		if b := l.Boss; b != nil {
-			if !idx.has(b.Entry) && !sums[b.Entry] && b.NoSpawn == "" {
+			// A boss carries no alt_entries (dungeon.Boss), so its own entry is the map's; the helper keeps one rule
+			// for every entry the audit looks up.
+			be := spawnEntry(nil, b.Entry)
+			if !idx.has(be) && !sums[be] && b.NoSpawn == "" {
 				dropEntry(b.Entry, name)
 				audit.report.Notes = append(audit.report.Notes,
 					fmt.Sprintf("leg %d (%s): boss %d has no spawn on the map and the plan does not say no_spawn: the boss was removed", li, name, b.Entry))
@@ -185,13 +205,13 @@ func auditSpawns(p *dungeon.Plan, w *worldspawn.World, sums map[uint32]bool) spa
 					fmt.Sprintf("leg %d (%s): boss %d has no_spawn, so it was kept", li, name, b.Entry))
 			}
 			if b.NoSpawn == "" {
-				if d, ok := idx.nearest(b.Entry, b.Position); ok && d > planNearYd {
+				if d, ok := idx.nearest(be, b.Position); ok && d > planNearYd {
 					audit.report.Reanchor = append(audit.report.Reanchor, reanchorRow{
 						Entry: b.Entry, Leg: name, Part: "boss", Yd: d})
 				}
 			}
 			for _, e := range b.First {
-				if d, ok := idx.nearest(e, b.Position); ok && d > planNearYd {
+				if d, ok := idx.nearest(spawnEntry(nil, e), b.Position); ok && d > planNearYd {
 					audit.report.Reanchor = append(audit.report.Reanchor, reanchorRow{
 						Entry: e, Leg: name, Part: "boss first add", Yd: d})
 				}
@@ -219,10 +239,12 @@ func auditSpawns(p *dungeon.Plan, w *worldspawn.World, sums map[uint32]bool) spa
 }
 
 // pullRow is one exported unit row of a pull group: the pairing the module and the exporter use, entry k at
-// position min(k, last).
+// position min(k, last). entry is the plan's own (the row a drop report names); served is the entry the ForeverCore
+// map spawns and the driver pulls, after the group's alt_entries["forever"].
 type pullRow struct {
-	entry uint32
-	at    dungeon.Point
+	entry  uint32
+	served uint32
+	at     dungeon.Point
 }
 
 // groupRows expands a pull group into the rows the exporter writes for it.
@@ -235,10 +257,12 @@ func groupRows(g dungeon.PullGroup) []pullRow {
 		n = len(g.Positions)
 	}
 	rows := make([]pullRow, 0, n)
-	for k := 0; k < n; k++ {
+	for k := range n {
+		e := g.Entries[min(k, len(g.Entries)-1)]
 		rows = append(rows, pullRow{
-			entry: g.Entries[min(k, len(g.Entries)-1)],
-			at:    g.Positions[min(k, len(g.Positions)-1)],
+			entry:  e,
+			served: spawnEntry(&g, e),
+			at:     g.Positions[min(k, len(g.Positions)-1)],
 		})
 	}
 	return rows

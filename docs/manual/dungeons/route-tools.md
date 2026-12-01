@@ -4,7 +4,7 @@ title: Route tools
 description: Score a plan's route against the navmesh, walk it on a live server, edit and promote routes, rebuild a leg's waypoints, record patrol loops and record a GM's walk as world data.
 tags: [dungeons, routes, navmesh, tools]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-01T23:30:00Z }
+generated: { by: forever-agent docs, at: 2026-12-02T00:30:00Z }
 sources:
   - id: route-oracle-cmd
     resource: cmd/forever-agent/route_oracle_cmd.go
@@ -289,26 +289,35 @@ refused. Our leg is walked first and kept untouched when it walks. Only when it 
 completely do the crumbs replace the leg's plain `via`; a `direct`, `exact` or `check_skip` waypoint of ours and its
 special hop are kept. "Completely" includes the connectors: the walk from the leg's start into its first crumb and
 from its last crumb to the leg's `to`, and the final via with the special hops in place. Otherwise our leg stays and
-is flagged.
+is flagged. A leg whose own walk the tiles cannot answer (a missing or broken map, not a failed hop) is not called
+ours: it is noted `walk: unchecked` and listed in the report, and a chain whose floor or hop lookup fails stops the
+run with an error before anything is written.
 
 The spawn audit removes what the map does not have: a pull-group entry with no spawn of its own on the map (and not a
 boss summon) leaves the group, an empty group goes, a boss with no spawn loses his boss (a boss with `no_spawn` is
-kept, and a leg left with nothing moves its `to` into the next leg's start). A row whose entry has spawns but none
-within the module's 15 yd plan match is never moved: it is listed in the report for a hand re-anchor.
+kept, and a leg left with nothing moves its `to` into the next leg's start). A pull group's `alt_entries["forever"]`
+is read as plan-export and the driver read it: the entry that mapping names is the one looked up in the map's spawns,
+so a Turtle entry already mapped to a spawned Forever entry is kept rather than dropped as Turtle-only. A row whose
+entry has spawns but none within the module's 15 yd plan match is never moved: it is listed in the report for a hand
+re-anchor.
 
-The tactics merge appends, after the plan's own entries and without duplicates, `cc_priority` from the non-boss
-entries flagged as crowd-control priority, `kill_first` from the non-boss entries with priority 4 or more (highest
-first), `fleers` from the entries that flee, and each boss's `tactics.kill_first` from his summons, minus the
-summons that never join his fight (that list is reused from TortoiseBots' converter, with credit). An entry in
-both lists (the source gives it crowd-control priority and kill priority 4 or more, or the plan already lists it as
-kill_first) goes into `cc_always` as well: the plan format's meaning of that pair is "sheep one, kill the rest", and
-the loader refuses the overlap without it. An entry
-with no spawn on the map is skipped, except a summon. Interrupts, dispels and move-out rules are not written: those are the
-bot module's boss-tactic rows.
+The tactics merge writes `cc_priority`, `kill_first` and `fleers` only (and each boss's `tactics.kill_first`); it
+never writes `cc_always`. It appends, after the plan's own entries and without duplicates, `cc_priority` from the
+non-boss entries flagged as crowd-control priority, `kill_first` from the non-boss entries with priority 4 or more
+(highest first), `fleers` from the entries that flee, and each boss's `tactics.kill_first` from his summons, minus the
+summons that never join his fight (that list is reused from TortoiseBots' converter, with credit). The plan format
+refuses an entry in both `kill_first` and `cc_priority` unless `cc_always` names it too, so an entry the source flags
+both ways goes into `kill_first` and not into `cc_priority`. Where the source's crowd-control entry is already the
+plan's own `kill_first` (or its kill entry is already the plan's own `cc_priority`), the plan's list wins: nothing is
+added and the report lists the entry with `conflict: kept ours`. An entry with no spawn on the map is skipped, except
+a summon. Interrupts, dispels and move-out rules are not written: those are the bot module's boss-tactic rows.
 
 The tool never changes a pull group's or a boss's position, an approach point, a step, a hold, a gossip, a door, a
 patrol or an event. It writes one plan-level note naming the source files and the commit (replaced, never
-duplicated, on a re-run) and exactly one `walk:` note per leg (`walk: ours`, `walk: Karrz <file> seq A-B`, or
-`walk: ours (Karrz crumbs do not walk)`). A second run on its own output changes nothing; the report lists each
-leg's walk source, the crumbs used and dropped, the hop results, the units dropped, the rows for a hand re-anchor,
-the tactics entries added, and the plan-export, plan-check and plan-scout commands to run next.
+duplicated, on a re-run), and it names only what the run derived: route points with `--mmaps` and the tactics lists
+with `--tactics`, so a run without `--mmaps` never claims route points, and a run that derived neither writes no note
+at all. It writes exactly one `walk:` note per leg (`walk: ours`, `walk: Karrz <file> seq A-B`,
+`walk: ours (Karrz crumbs do not walk)`, or `walk: unchecked`). A second run on its own output changes nothing; the
+report lists each leg's walk source, the crumbs used and dropped, the hop results, the units dropped, the rows for a
+hand re-anchor, the tactics entries added, the entries skipped and why, and the plan-export, plan-check and
+plan-scout commands to run next.

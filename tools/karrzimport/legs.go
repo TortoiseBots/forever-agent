@@ -35,6 +35,13 @@ type walkRouter interface {
 	PathTo(mapID uint32, from, to navmesh.Vec3) (navmesh.Route, error)
 }
 
+// hopChecker is what the chain check needs from a planner: the floor under a crumb and the walk between two crumbs.
+// navmesh.Planner implements it; tests use a fake to prove both rules without tile files.
+type hopChecker interface {
+	walkRouter
+	Floors(mapID uint32, x, y, lo, hi float32) ([]navmesh.Floor, error)
+}
+
 // chain is the selected wing's crumbs after the hop check.
 type chain struct {
 	crumbs      []crumb
@@ -115,9 +122,10 @@ func nearestComponent(comps [][]int, crumbs []crumb, at dungeon.Point) int {
 }
 
 // checkHops walks every crumb hop with the client's route. A crumb more than floatAboveYd above its floor is dropped;
-// a hop that does not complete splits the component. It returns an error only for a route the planner cannot answer.
-func (c *chain) checkHops(pl *navmesh.Planner, mapID uint32) error {
-	c.walkChecked = true
+// a hop that does not complete splits the component. A route the planner cannot answer is returned as an error, and
+// walkChecked stays false: the chain was not judged.
+func (c *chain) checkHops(pl hopChecker, mapID uint32) error {
+	c.walkChecked = false
 	for i := range c.crumbs {
 		cr := &c.crumbs[i]
 		floors, err := pl.Floors(mapID, cr.P.X, cr.P.Y, cr.P.Z-float32(floorBandYd), cr.P.Z+float32(floorBandYd))
@@ -171,6 +179,7 @@ func (c *chain) checkHops(pl *navmesh.Planner, mapID uint32) error {
 		c.comps = append(c.comps, comp)
 	}
 	c.crumbs = alive
+	c.walkChecked = true
 	return nil
 }
 
@@ -363,10 +372,12 @@ func legWalk(p *dungeon.Plan, ch *chain, w walkRouter, mapID uint32, rep *report
 		planned, ok, issue, err := walkPoints(w, mapID, start, pts, special)
 		lr.OurPlanned, lr.OurOK, lr.OurIssue = planned, ok, issue
 		if err != nil {
-			lr.Source = "ours"
+			// The planner could not answer, so nothing about this leg was judged: it is not "ours" (walked) and not
+			// "Karrz crumbs" (walked and refused) either.
+			lr.Source = "unchecked"
 			lr.Reason = err.Error()
 			rep.Legs = append(rep.Legs, lr)
-			setLegWalkNote(l, "walk: ours")
+			setLegWalkNote(l, "walk: unchecked")
 			continue
 		}
 		cand, why := ch.findCandidate(start, l.To)
