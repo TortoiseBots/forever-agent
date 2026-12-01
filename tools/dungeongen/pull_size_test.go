@@ -91,7 +91,7 @@ var pullSizeKnownCounts = map[string]int{
 	"razorfen_kraul": 84, "dire_maul_north": 58, "windhorn_canyon": 84, "upper_blackrock_spire": 68,
 	"blackfathom_deeps": 58, "gnomeregan": 36, "lower_blackrock_spire": 106, "stormwind_vault": 55, // gnomeregan 88 -> 36 (route order fix 2026-11-12): 79 packs instead of 168, so 52 fewer pulls stand over the ceiling. The round-2 re-add went back to 37 and is gone (issue #1542 round 3, 2026-11-13): the lower-deck 6212/6232 pack is no pull of this leg (its only walk is the 265 yd lower-deck loop across the packs the short route drops), so 36 stands.
 	"frostmane_hollow": 47, "dire_maul_east": 50, "dire_maul_west": 58, "razorfen_downs": 60, "sunken_temple": 65,
-	"scarlet_armory": 36, "scarlet_cathedral": 41, "scarlet_graveyard": 44, "scarlet_library": 42, "shadowfang_keep": 56, // Forever round 2026-12-01: the east upper court's 34 rows and the tower split (was 71).
+	"scarlet_armory": 36, "scarlet_cathedral": 41, "scarlet_graveyard": 44, "scarlet_library": 42, "shadowfang_keep": 57, // 2026-12-01 fix round: the stable split adds the 6-member formation + the two Moonwalkers as two pulls and the post-gate Nandos leg starts with the upper-ramp Ragetooth (was 56).
 	"stormwind_stockade": 34, "stratholme_live": 51, "stratholme_undead": 74,
 	// newly hand-maintained (waypoint lint fixes): measured over-ceiling pulls of the four drafts.
 	"crescent_grove": 96, "dragonmaw_retreat": 85, "gilneas_city": 90, "black_morass": 35,

@@ -3,7 +3,7 @@
   "name": "shadowfang_keep",
   "kind": "dungeon",
   "status": "mapped",
-  "forever_status": "exported (2026-12-01: all 141 exported unit rows take a ForeverCore map-33 spawn of their entry under the module's plan match (133 matched within 5 yd, 8 near within 15, 0 missing, 0 optional; all 73 steps with rows are the module's ok), plan-check --forever with the map-33 v16 tiles reports 185 points with 0 issues, 92 walk hops planned from the entrance with the client's own route (9 exempt: 3 check_skip, 6 within the arrival radius) and 0 walk points the run's walk cannot complete, and plan-export --forever writes 11 legs, 129 steps without a navmesh (65 pull, 52 move, 8 boss) and 225 with the tiles (148 move), 141 unit rows and 8 boss rows; plan-scout --forever: 225 steps, 28 ok, 119 warn, 78 fail)",
+  "forever_status": "exported (2026-12-01, live-run fix round: every one of the 140 exported unit rows takes a ForeverCore map-33 spawn of its entry under the module's plan match (132 matched within 5 yd, 8 near within 15, 0 missing, 0 optional; all 73 steps with rows are the module's ok), plan-check --forever with the map-33 v16 tiles reports 179 points with 0 issues, 87 walk hops planned from the entrance with the client's own route (8 exempt: 3 check_skip, 5 within the arrival radius) and 0 walk points the run's walk cannot complete, and plan-export --forever writes 11 legs, 124 steps without a navmesh (65 pull, 47 move, 8 boss) and 220 with the tiles, 140 unit rows and 8 boss rows; plan-scout --forever: 220 steps, 29 ok, 115 warn, 76 fail)",
   "team": "horde",
   "map": 33,
   "entrance": {"x": -228.191, "y": 2111.41, "z": 76.8904},
@@ -35,10 +35,11 @@
     "Not in the plan: Alliance parties open the courtyard cells through Ashcrombe (3850, gossip option 0, at -240.904 2122.55 81.2629) instead of Deathstalker Adamant (3849), and the schema has no team-specific step form (team gates only a pull group or a boss), so the courtyard_door leg carries Adamant's gossip alone; an Alliance run needs a second plan or a team field on gossip, plus AiPlayerbot.BotGossipNpcs += 3849,3850 (INTERACTIONS-VERIFIED-2026-10-24).",
     "Turtle adds Sever (14682), Prelate Ironmane (61969) and a second Arugal row (10000) that are not legs. The 2026-12-01 Forever round dropped the first two and the Spectral Clerics (61970) with the Turtle-only east upper court they stood in, because ForeverCore has no map-33 spawn of them (see the re-anchor note).",
     "Fix round 2026-10-22 (PREP-SFK census): cc_priority = the Shadowfang Darksouls (3855, they shield themselves in shadow on aggro), the Spectral Clerics (61970, the court's casters) and the intro Arugal (10000, a 26 elite with 6510 hp that stands in the pull beside Odo's yard); all three have mechanic_immune_mask 0. No fleers in the legs of this file (only Ashcrombe 3850, a friendly, and Wolfguard Worg 5058, leg 6) and no cc_always/kill_first: no trash stuns the party and Springvale heals his own guards, but he is the pull target himself. 61970 left the list with the 2026-12-01 Forever re-anchor.",
-    "Forever check (2026-12-01, map 33, tools/dungeongen/export-forever.sh: 147 normal spawns): every one of the 141 exported unit rows takes a ForeverCore spawn of its entry under the module's plan match (one spawn per row, the nearest free first; 5 yd matched and 15 yd near): 133 matched, 8 near, 0 missing and 0 optional, and all 73 steps with rows are the module's ok. plan-check --forever with the map-33 v16 tiles and tools/dungeongen/testdata/map33-forever: 185 points, 0 issues; 92 walk hops planned from the entrance with the client's own route, 9 exempt (3 check_skip, 6 within the arrival radius) and 0 walk points the run's walk cannot complete; 311 lint findings (66 fail: off-floor 7, edge 127, ledge 53, short hop 58, aggro 2, patrol 1, climb_anchor 10, joiners 53) and 19 warnings. plan-export --forever: 11 legs, 129 steps without a navmesh (65 pull, 52 move, 8 boss), 225 with the tiles (148 move), 141 unit rows and 8 boss rows; the courtyard gossip is its row. plan-scout --forever: 225 steps, 28 ok, 119 warn, 78 fail.",
+    "Forever check (2026-12-01, map 33, tools/dungeongen/export-forever.sh: 147 normal spawns): every one of the 140 exported unit rows takes a ForeverCore spawn of its entry under the module's plan match (one spawn per row, the nearest free first; 5 yd matched and 15 yd near): 132 matched, 8 near, 0 missing and 0 optional, and all 73 steps with rows are the module's ok. plan-check --forever with the map-33 v16 tiles and tools/dungeongen/testdata/map33-forever: 179 points, 0 issues; 87 walk hops planned from the entrance with the client's own route, 8 exempt (3 check_skip, 5 within the arrival radius) and 0 walk points the run's walk cannot complete; 305 lint findings (65 fail: off-floor 7, edge 121, ledge 53, short hop 58, aggro 2, patrol 1, climb_anchor 9, joiners 54) and 17 warnings. plan-export --forever: 11 legs, 124 steps without a navmesh (65 pull, 47 move, 8 boss), 220 with the tiles, 140 unit rows and 8 boss rows; the courtyard gossip is its row. plan-scout --forever: 220 steps, 29 ok, 115 warn, 76 fail.",
     "Forever re-anchor (2026-12-01): the map-33 Turtle layout has an east upper court above Silverlaine's hall that ForeverCore does not spawn at all. Its rows are gone with the Turtle-only entries they carried: Sever 14682 (1), Prelate Ironmane 61969 (1; the core has no creature_template row for it, which is what stopped the module's plan load), the Spectral Clerics 61970 (9) and the court's Rat 4075 (3), plus the 19 Wolfguard 3854 and Darksoul 3855 rows that stood on Turtle-only spawns and one 3862 row that repeated another member's position: 34 of the 175 unit rows. The rows that stay keep a spawn of their entry: the upper balcony's three Darksouls are on their own spawns (radius 11 -\u003e 16), Odo's yard pack has one 3862 row per core spawn, the 10000 row is on its core spawn, and Odo's boss point is (-242.75 2134.47 100.112) so both of his first adds stand within the module's 15 yd (his own spawn is 13.1 yd away, inside the boss search's 30 yd).",
+    "Fix round 2026-12-01 (live run, level 24, 65 min to step 26 of 225): the run's 15 deaths are 14 at step 3 and 1 at Rethilgore. Step 3 was the lone south-walkway Tormented Officer: from the gallery the v16 route to its spawn is 567.4 yd through the entrance courtyard, so the party fought the courtyard's Moonwalkers, a Haunted Servitor and Razorclaw's room on the way. The patrol is leg 6 (odo_the_blindwatcher)'s first pull now (56.1 yd from that leg's landing, on the walkway side of the stair top). The pause at step 27 was the stable pull: 8 units at radius 17, 450 s and the 300 s idle cap. It is the 6-member Fel Steed/Shadow Charger formation alone now (radius 13) plus one pull of the two lone Moonwalkers (radius 11), and the civilian Black Rat is dropped. The run never reached leg 2 or the #730 Arugal rows.",
     "Walk legs (2026-12-01, owner rule: use the better route per leg): our points walk on the map-33 v16 tiles, so every leg keeps them except the tower's spiral. The fenrus leg's via walks Karrz's ForeverCore route crumbs 74-89 (its `to` is crumb 90) and the nandos leg's via his crumbs 101-112 (his map-33 route in sql/playerbot_shared/playerbot_shared_data.sql, commit b441bf74e048934d4289e64cef5e49cd02b0b8c5; GPL-2.0, used with permission), and the arugal leg's boss approach is his crumbs 129-130. At the two tower-stair risers (his hops 81 and 87) the via uses our own straight-walk points (direct + check_skip), as at the leg-6 stair top, because his crumbs there do not walk on the tiles; his crumbs at those hops are dropped. The plan is 11 legs: the tower's lower packs are their own leg (tower_lower), so the run pulls them in the lower components before it crosses the seams.",
-    "Status (2026-12-01): mapped, not live-checked. The tower legs and the east upper court changed for the Forever route after the last Turtle live run (the 2026-10-23 route), so a Turtle walk of this file is needed before it claims live-checked again; the Forever side is exported (see forever_status)."
+    "Status (2026-12-01): mapped, not live-checked. The tower legs and the east upper court changed for the Forever route after the last Turtle live run (the 2026-10-23 route), so a Turtle walk of this file is needed before it claims live-checked again. The Forever side is exported and loaded live on 2026-12-01: a level-24 five-bot party ran 65 min to step 26 of 225 and killed Rethilgore, and the run stopped on the step-3 walkway pull and the step-27 stable pull this round fixes. The next live run should be at level 26 (Arugal is 26) with a full gear set."
   ],
   "legs": [
     {
@@ -62,12 +63,6 @@
           "radius": 14
         },
         {
-          "entries": [3873],
-          "positions": [
-            {"x": -241.873, "y": 2111.72, "z": 97.4733}
-          ]
-        },
-        {
           "entries": [3861, 3851],
           "positions": [
             {"x": -212.892, "y": 2102.81, "z": 76.9773},
@@ -88,6 +83,7 @@
         "door \"Cell Door\" entry 18935 at -244.1 2134.4 81.1",
         "door \"Cell Door\" entry 18936 at -247.8 2125.2 81.1",
         "Fix round 2026-10-22 (PREP-SFK census): the pack's three southern spawns (-258.8 2121.4, -246.7 2136.3, -255.3 2129.9, z 81) stand 7-13 yd from Rethilgore and are his boss row's entries now; the pull keeps the four of the gallery (z 87, radius 14).",
+        "Fix round 2026-12-01: the south-walkway Tormented Officer is no longer pulled at the entrance: from the gallery the v16 route to its spawn at -241.873 2111.72 97.4733 is 567.4 yd through the entrance courtyard. It is the first pull of the odo_the_blindwatcher leg, whose landing is 56.1 yd from it.",
         "Fix round 2026-10-22: Odo's guards (Vile Bat 16259, Blood Seeker 16258) were pull group 3 (z 100.1, the hall's floor); they are Odo's creature_group and beyond the closed Courtyard Door: they are leg 4 (odo)'s boss row's entries now."
       ]
     },
@@ -193,24 +189,24 @@
           ]
         },
         {
-          "entries": [3864, 3865, 3864, 3865, 3853, 3864, 3865, 2110],
+          "entries": [3864, 3865, 3864, 3865, 3864, 3865],
           "positions": [
             {"x": -217.135, "y": 2247.13, "z": 79.8579},
             {"x": -217.135, "y": 2247.13, "z": 79.8579},
             {"x": -223.612, "y": 2245.72, "z": 79.8583},
             {"x": -223.612, "y": 2245.72, "z": 79.8583},
-            {"x": -209.369, "y": 2242.35, "z": 79.8495},
             {"x": -234.131, "y": 2236.26, "z": 79.8619},
-            {"x": -234.131, "y": 2236.26, "z": 79.8619},
-            {"x": -227.76, "y": 2234.48, "z": 79.7656}
+            {"x": -234.131, "y": 2236.26, "z": 79.8619}
           ],
-          "radius": 17
+          "radius": 13
         },
         {
-          "entries": [3853],
+          "entries": [3853, 3853],
           "positions": [
+            {"x": -209.369, "y": 2242.35, "z": 79.8495},
             {"x": -217.143, "y": 2225.19, "z": 79.8432}
-          ]
+          ],
+          "radius": 11
         }
       ],
       "boss": {
@@ -219,7 +215,8 @@
         "first": [3875, 2110]
       },
       "notes": [
-        "Fix round 2026-10-22 (PREP-SFK census): the pack in front of Razorclaw (2 Servitors and a Black Rat, 2249-2257) is his boss row's entries (7 yd); the Wolfguard beside the Servitors of the second yard is in their pull now (0.6 yd); the steed pen's radius is 17 so the two Wailing Guardsmen of the hall above (z 102.8, 12-13 yd) and Springvale (17.6 yd) stay out of the count."
+        "Fix round 2026-10-22 (PREP-SFK census): the pack in front of Razorclaw (2 Servitors and a Black Rat, 2249-2257) is his boss row's entries (7 yd); the Wolfguard beside the Servitors of the second yard is in their pull now (0.6 yd); the steed pen is the Fel Steed/Shadow Charger formation alone now (radius 13), so the two Wailing Guardsmen of the hall above (z 102.8, 12-13 yd) and Springvale (17.6 yd) stay out of it.",
+        "Fix round 2026-12-01 (live step 27, 450 s and one pause): the stable pull at -223.36 2241.88 merged the 6-member Fel Steed/Shadow Charger formation (creature_formations leader 20016441, group_ai 3, so the six wake as one) with a Moonwalker 14 yd east of the pen and the civilian Black Rat 2110. It is the formation alone now (radius 13, 20.5 yd across and linked by its creature_formations group), the two lone Moonwalkers (-209.369 2242.35 and -217.143 2225.19) are one pull after it (radius 11, 18.6 yd apart), and the rat is dropped: a civilian (flags_extra 2) that does not fight, as 4075 was. The three pairs are ForeverCore pools 3301, 3302 and 3303: each holds one Fel Steed (3864) and one Shadow Charger (3865) at the same point, so one of each pair is up per reset. Both members stay listed because the module's plan match needs a spawn per row; the absent one has no live creature, so the step's end rule (live unit facts and live pack residue, not the plan rows) cannot wait on it, and the live log pulled 3864 and never 3865."
       ]
     },
     {
@@ -471,7 +468,8 @@
       "notes": [
         "button \"Lever\" entry 101812 at -236.25 2164.04 91.16",
         "door \"Courtyard Door\" entry 18895 (spawn 20835) at -242.58 2159.05 90.62",
-        "Split 2026-10-23 (r24 shadowfang_keep slot7, PREP + NAVMESH-GAPS): this leg is the entrance-side (network A) pulls only. The walkway pulls (Tormented Officers 3873, Deathsworn Captain 3872) and Odo's floor (z 100.1) are on the far network B, and the navmesh seam at the stair top (-264.5 2150.3 95.9; A ends -264.8 2149.3, B starts -265.2 2150.6) cuts them off: the next leg crosses it with a move_direct and fights them from the west/upper side. The leg's second pull keeps the far-side Officer out."
+        "Split 2026-10-23 (r24 shadowfang_keep slot7, PREP + NAVMESH-GAPS): this leg is the entrance-side (network A) pulls only. The walkway pulls (Tormented Officers 3873, Deathsworn Captain 3872) and Odo's floor (z 100.1) are on the far network B, and the navmesh seam at the stair top (-264.5 2150.3 95.9; A ends -264.8 2149.3, B starts -265.2 2150.6) cuts them off: the next leg crosses it with a move_direct and fights them from the west/upper side. The leg's second pull keeps the far-side Officer out.",
+        "Fix round 2026-12-01 (live step 3, 14 deaths): the south-west walkway Tormented Officer (spawn -241.873 2111.72 97.4733) is this leg's first pull now. It was leg 0's third pull, 10.4 yd above the gallery pack, and the v16 route there is 567.4 yd through the entrance courtyard; from this leg's landing at the stair top the route is 56.1 yd, and the other four walkway officers and the Deathsworn Captain are pulled from the same landing."
       ]
     },
     {
@@ -488,6 +486,13 @@
         }
       ],
       "pull_groups": [
+        {
+          "entries": [3873],
+          "positions": [
+            {"x": -241.873, "y": 2111.72, "z": 97.4733}
+          ],
+          "radius": 10
+        },
         {
           "entries": [3873, 3873, 3873],
           "positions": [
@@ -655,20 +660,15 @@
           "approach": [
             {"x": -181.282, "y": 2189.59, "z": 113.5}
           ]
-        },
-        {
-          "entries": [3859],
-          "positions": [
-            {"x": -164.462, "y": 2192.41, "z": 138.287}
-          ],
-          "approach": [
-            {"x": -164.462, "y": 2192.41, "z": 138.287}
-          ]
         }
       ],
       "boss": {
         "entry": 4274,
-        "position": {"x": -135.609, "y": 2168.66, "z": 128.779}
+        "position": {"x": -135.609, "y": 2168.66, "z": 128.779},
+        "stand_pull": true,
+        "approach": [
+          {"x": -152, "y": 2168, "z": 128.69}
+        ]
       },
       "after_boss": [
         {
@@ -695,12 +695,13 @@
       ],
       "notes": [
         "door \"Sorcerer's Gate\" entry 18972 at -129.0 2166.2 129.2",
+        "Fix round 2026-12-01 (self-review): the upper-ramp Ragetooth (3859 at -164.462 2192.41 138.287) is beyond the Sorcerer's Gate 18972, which stays shut until Fenrus dies and his four voidwalkers do: it is the first pull of the next leg now, not a pre-gate pull whose forced walk ran through the closed door line on the v16 tiles (no door collision). The boss approach (the pre-gate stand -152 2168 128.69, 73.3 yd from the last pull on the v16 tiles) is back, with stand_pull: the party holds at the stand and pulls him from there (the tank's shot, 16.4 yd through the arch) instead of walking to his position behind the closed gate. The re-anchor had dropped the whole approach. The old first point -145.07 2182.13 110.3 does not walk from the pull on the v16 tiles (partial, 15.3 yd short) and is left out.",
         "Fix round 2026-10-24 (r36 slotA + r30 slotB): the boss step 304 found Fenrus 'alive 0.0 yd from his spot' with the party at z95 while he stands at z128.8 behind the shut gate, and the tank could not reach him from -174 2175 z129. The boss approach walks the party up to his own floor (z~129) and ends on the ranged stand -152 2168 z128.7 (16.4 yd from him, mesh-checked with line of sight through the gate arch), so the mage/hunter engage him while the gate is shut. The after_boss waits hold the party on the gate's floor until the 4 voidwalkers (4627, summoned 14 s after his death around -137..-155 2163..2181 z128.5) are dead (radius 35 around -147.1 2171.6 covers all four spawns from the stand) and the gate 18972 reads active, before the walk to Nandos."
       ]
     },
     {
       "name": "wolf_master_nandos",
-      "to": {"x": -121.846, "y": 2162.59, "z": 138.697},
+      "to": {"x": -164.462, "y": 2192.41, "z": 138.287},
       "via": [
         {"x": -126.89, "y": 2166.47, "z": 129.125},
         {"x": -122.133, "y": 2175.61, "z": 130.561},
@@ -708,14 +709,15 @@
         {"x": -131.591, "y": 2195.85, "z": 133.834},
         {"x": -142.503, "y": 2199.93, "z": 135.819},
         {"x": -154.154, "y": 2198.49, "z": 136.978},
-        {"x": -163.461, "y": 2191.37, "z": 138.425},
-        {"x": -165.042, "y": 2181.67, "z": 138.843},
-        {"x": -153.467, "y": 2183.41, "z": 138.914},
-        {"x": -141.808, "y": 2183.78, "z": 138.843},
-        {"x": -133.741, "y": 2175.29, "z": 138.843},
-        {"x": -126.147, "y": 2166.67, "z": 138.843}
+        {"x": -163.461, "y": 2191.37, "z": 138.425}
       ],
       "pull_groups": [
+        {
+          "entries": [3859],
+          "positions": [
+            {"x": -164.462, "y": 2192.41, "z": 138.287}
+          ]
+        },
         {
           "entries": [2529],
           "positions": [
@@ -741,7 +743,8 @@
         "button \"Lever\" entry 18899 at -113.8 2165.1 157.9",
         "door \"Arugal's Lair\" entry 18971 at -118.1 2161.9 155.7",
         "door \"Sorcerer's Gate\" entry 18972 at -129.0 2166.2 129.2",
-        "goober \"Arugal's Focus\" entry 18973 at -146.4 2173.0 150.5"
+        "goober \"Arugal's Focus\" entry 18973 at -146.4 2173.0 150.5",
+        "Fix round 2026-12-01 (self-review): this leg begins at the upper-ramp Ragetooth (3859 at -164.462 2192.41 138.287): the via is Karrz's crumbs 101-107 and ends at its spawn (his crumb 107 passes it at -163.461 2191.37), so the pull happens before the onward walk instead of after the whole loop (his crumbs 108-112, the loop back to the stair top, are dropped: the run paths to the next pull itself). It is past the Sorcerer's Gate, so it is pulled here after the gate wait, not in the fenrus leg before it."
       ]
     },
     {

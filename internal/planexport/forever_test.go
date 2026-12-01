@@ -915,12 +915,15 @@ func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
 	t.Logf("%d unit rows: %d matched, %d near, %d optional, %d missing; %d of %d steps ok", len(matches), matched, near, optional, missing, okSteps, steps)
 }
 
-// TestForeverShadowfangKeepRowsMatchTheCoreSpawns pins the 2026-12-01 Forever round: the plan exports 11 legs, 129 steps
-// without a navmesh, 127 pack unit rows, 6 boss.first rows, 141 unit rows and 8 boss rows, and every unit row takes a
+// TestForeverShadowfangKeepRowsMatchTheCoreSpawns pins the 2026-12-01 Forever round: the plan exports 11 legs, 124 steps
+// without a navmesh, 126 pack unit rows, 6 boss.first rows, 140 unit rows and 8 boss rows, and every unit row takes a
 // free ForeverCore map-33 spawn of its entry under the module's plan match (5 yd matched, 15 yd near: one spawn per row,
 // nearest first). The Turtle-only east upper court is gone from the plan, so no row is optional and every step with
 // rows is the module's ok. The rows are checked against the committed ForeverCore export so a later plan edit that moves
-// a row off its spawn fails here, not only on a server.
+// a row off its spawn fails here, not only on a server. The stable's three Fel Steed/Shadow Charger pairs are
+// pools 3301-3303 at one point each: the match pins the catalog rows the module matches, while at a reset only one of
+// each pair is up, and the step's end rule reads live units and live pack residue, so an absent pool member cannot
+// hold the step open.
 func TestForeverShadowfangKeepRowsMatchTheCoreSpawns(t *testing.T) {
 	p, err := dungeon.Load("../../dungeons/shadowfang_keep.json")
 	if err != nil {
@@ -947,9 +950,9 @@ func TestForeverShadowfangKeepRowsMatchTheCoreSpawns(t *testing.T) {
 			first++
 		}
 	}
-	if len(rep.Rows.Legs) != 11 || len(rep.Rows.Steps) != 129 || pulls != 65 || moves != 52 ||
-		packs != 127 || first != 6 || len(rep.Units) != 141 || len(rep.Bosses) != 8 {
-		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d first adds, %d unit rows, %d boss rows; want 11, 129 (65, 52), 127, 6, 141, 8",
+	if len(rep.Rows.Legs) != 11 || len(rep.Rows.Steps) != 124 || pulls != 65 || moves != 47 ||
+		packs != 126 || first != 6 || len(rep.Units) != 140 || len(rep.Bosses) != 8 {
+		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d first adds, %d unit rows, %d boss rows; want 11, 124 (65, 47), 126, 6, 140, 8",
 			len(rep.Rows.Legs), len(rep.Rows.Steps), pulls, moves, packs, first, len(rep.Units), len(rep.Bosses))
 	}
 	w, _, err := worldspawn.LoadForeverDB("../../tools/dungeongen/testdata/map33-forever", 33)
@@ -978,8 +981,8 @@ func TestForeverShadowfangKeepRowsMatchTheCoreSpawns(t *testing.T) {
 				m.unit.Leg, m.unit.Seq, m.unit.Idx, m.unit.Role, m.unit.Entry, m.unit.X, m.unit.Y, m.unit.Z, planNearYd, best)
 		}
 	}
-	if missing != 0 || optional != 0 || matched != 133 || near != 8 {
-		t.Errorf("%d unit rows: %d matched, %d near, %d optional, %d missing; want 133 matched, 8 near, 0 optional, 0 missing",
+	if missing != 0 || optional != 0 || matched != 132 || near != 8 {
+		t.Errorf("%d unit rows: %d matched, %d near, %d optional, %d missing; want 132 matched, 8 near, 0 optional, 0 missing",
 			len(matches), matched, near, optional, missing)
 	}
 	steps, okSteps, short := planStepTally(matches)
