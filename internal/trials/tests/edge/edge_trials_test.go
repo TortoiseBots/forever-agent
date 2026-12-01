@@ -1098,6 +1098,11 @@ func TestEdgeDispelWorthTrialRules(t *testing.T) {
 	opp := obj(t, trial["opportunity"])
 	assertEqual(t, "$bot", pyjson.Str(opp["unit"]))
 	assertEqual(t, 25.0, num(t, opp["power_lt"]))
+	oppAuras := list(t, opp["has_aura"])
+	if len(oppAuras) != 1 || num(t, oppAuras[0]) != 770 {
+		t.Fatalf("%s: the opportunity aura reads %v, want Faerie Fire (770)", tid, opp["has_aura"])
+	}
+	assertEqual(t, "$player", pyjson.Str(opp["has_aura_unit"]))
 	hasMana := false
 	for _, checkVal := range list(t, trial["setup_checks"]) {
 		if pyjson.Str(checkVal) == "bot_mana" {
@@ -1110,13 +1115,20 @@ func TestEdgeDispelWorthTrialRules(t *testing.T) {
 
 	hold := etRuleByID(t, trial, "PRI-DISPEL-LOWMANA-HOLD")
 	holdCheck := obj(t, hold["check"])
-	where := obj(t, holdCheck["where"])
-	assertEqual(t, "count", pyjson.Str(holdCheck["metric"]))
-	assertEqual(t, "cast", pyjson.Str(where["kind"]))
-	assertEqual(t, "$bot", pyjson.Str(where["src"]))
-	assertEqual(t, "$player", pyjson.Str(where["dst"]))
-	assertEqual(t, "Dispel Magic", pyjson.Str(where["spell"]))
-	assertEqual(t, 25.0, num(t, where["src_power_lt"]))
+	holdNum := obj(t, holdCheck["num"])
+	assertEqual(t, "ratio", pyjson.Str(holdCheck["metric"]))
+	assertEqual(t, "cast", pyjson.Str(holdNum["kind"]))
+	assertEqual(t, "$bot", pyjson.Str(holdNum["src"]))
+	assertEqual(t, "$player", pyjson.Str(holdNum["dst"]))
+	assertEqual(t, "Dispel Magic", pyjson.Str(holdNum["spell"]))
+	assertEqual(t, 25.0, num(t, holdNum["src_power_lt"]))
+	holdDen := obj(t, holdCheck["den"])
+	assertEqual(t, "aura_on", pyjson.Str(holdDen["kind"]))
+	assertEqual(t, "$player", pyjson.Str(holdDen["dst"]))
+	spellIDs := list(t, holdDen["spell_id"])
+	if len(spellIDs) != 1 || num(t, spellIDs[0]) != 770 {
+		t.Fatalf("%s: the hold rule's aura guard reads %v, want Faerie Fire (770)", tid, holdDen["spell_id"])
+	}
 	assertEqual(t, "== 0", pyjson.Str(hold["pass_if"]))
 	assertEqual(t, 5.0, num(t, hold["min_opportunity_s"]))
 	if !strings.Contains(pyjson.Str(hold["why_expect"]), "25") {
@@ -1131,8 +1143,9 @@ func TestEdgeDispelWorthTrialRules(t *testing.T) {
 	assertEqual(t, "$bot", pyjson.Str(resumesWhere["src"]))
 	assertEqual(t, "$player", pyjson.Str(resumesWhere["dst"]))
 	assertEqual(t, "Dispel Magic", pyjson.Str(resumesWhere["spell"]))
+	assertEqual(t, 25.0, num(t, resumesWhere["src_power_ge"]))
 	if resumesWhere["src_power_lt"] != nil {
-		t.Fatalf("%s: the resumes rule filters on src_power_lt %v, so it could never see the recovered bar", tid, resumesWhere["src_power_lt"])
+		t.Fatalf("%s: the resumes rule filters on src_power_lt %v, so a low cast could answer it", tid, resumesWhere["src_power_lt"])
 	}
 	assertEqual(t, ">= 1", pyjson.Str(resumes["pass_if"]))
 	assertEqual(t, 5.0, num(t, resumes["min_opportunity_s"]))

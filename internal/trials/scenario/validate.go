@@ -406,6 +406,14 @@ func Validate(trialVal any) []string {
 					errAdd(&errs, fmt.Sprintf("%s: bad opportunity unit %s", tid, pythonRepr(unit)))
 				}
 			}
+			if unit := opp["has_aura_unit"]; unit != nil {
+				if s, ok := unit.(string); !ok || !crossUnits[s] {
+					errAdd(&errs, fmt.Sprintf("%s: bad opportunity has_aura_unit %s", tid, pythonRepr(unit)))
+				}
+				if opp["has_aura"] == nil {
+					errAdd(&errs, fmt.Sprintf("%s: opportunity has_aura_unit without has_aura", tid))
+				}
+			}
 			for _, key := range []string{"hp_lt", "hp_gt", "power_lt", "power_gt"} {
 				if opp[key] != nil && !numOrThreshold(opp[key]) {
 					errAdd(&errs, fmt.Sprintf("%s: bad opportunity %s %s", tid, key, pythonRepr(opp[key])))

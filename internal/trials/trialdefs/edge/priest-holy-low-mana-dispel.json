@@ -56,7 +56,11 @@
   },
   "opportunity": {
     "unit": "$bot",
-    "power_lt": 25
+    "power_lt": 25,
+    "has_aura": [
+      770
+    ],
+    "has_aura_unit": "$player"
   },
   "setup_checks": [
     "player_level",
@@ -80,18 +84,25 @@
   "rules": [
     {
       "id": "PRI-DISPEL-LOWMANA-HOLD",
-      "desc": "Holy priest at 15 percent mana: no Dispel Magic cast by the hire on the player while the priest's own mana reads under 25 percent. The situation is Faerie Fire (magic, armor reduction, no damage, no mechanic), which the module calls harmless: not dangerous and not spreading, so the mana floor alone decides",
+      "desc": "Holy priest at 15 percent mana: no Dispel Magic cast by the hire on the player while the priest's own mana reads under 25 percent. The situation is Faerie Fire (magic, armor reduction, no damage, no mechanic), which the module calls harmless: not dangerous and not spreading, so the mana floor alone decides. The trial's opportunity requires the low bar and Faerie Fire to overlap (has_aura on the player), and within that window the ratio's denominator is the aura_on rows, so neither a debuff that never landed nor one that landed after the priest recovered can pass as a held dispel",
       "source": "ai/playerbot/policy/heal/DispelTargetPolicy.h:364-374 (IsDispelWorthMana: a friendly aura that is neither dangerous nor spreading is skipped when casterManaPct < minManaPct); ai/playerbot/policy/heal/DispelTargetPolicy.h:296-349 (IsDangerousDispelDebuff: CC mechanics and a few aura types; an armor reduction is none of them); ai/playerbot/PlayerbotAISpells.cpp:2082-2092 (HasAuraToDispel builds the worth input from the aura and the caster's mana and skips the aura); ai/playerbot/PlayerbotAIConfig.cpp:709 (AiPlayerbot.DispelMinMana default 25); TortoiseBots upstream/dev 0c56cf649",
       "expect_today": "PASS",
-      "why_expect": "Faerie Fire r1 (770) is magic, aura effects only (armor -176, no damage) with no mechanic, so IsDangerousDispelDebuff is false and the aura is not spreading; its 40 s duration is over the 2000 ms floor (AiPlayerbot.DispelAuraDuration, ai/playerbot/PlayerbotAIConfig.cpp:708), so the mana gate is the only one left, and the module's default DispelMinMana is 25: at 15 percent the hire skips it. A cast while the bar reads under 25 percent fails this rule",
+      "why_expect": "Faerie Fire r1 (770) is magic, aura effects only (armor -176, no damage) with no mechanic, so IsDangerousDispelDebuff is false and the aura is not spreading; its 40 s duration is over the 2000 ms floor (AiPlayerbot.DispelAuraDuration, ai/playerbot/PlayerbotAIConfig.cpp:708), so the mana gate is the only one left, and the module's default DispelMinMana is 25: at 15 percent the hire skips it. A cast while the bar reads under 25 percent fails this rule. The opportunity ties the low bar to the player's Faerie Fire, so a fight where the two never overlap is INCONCLUSIVE, and the aura_on row for Faerie Fire is the denominator, so a fight whose debuff never landed is INCONCLUSIVE (den 0), never a PASS",
       "check": {
-        "metric": "count",
-        "where": {
+        "metric": "ratio",
+        "num": {
           "kind": "cast",
           "src": "$bot",
           "dst": "$player",
           "spell": "Dispel Magic",
           "src_power_lt": 25
+        },
+        "den": {
+          "kind": "aura_on",
+          "dst": "$player",
+          "spell_id": [
+            770
+          ]
         }
       },
       "pass_if": "== 0",
@@ -99,17 +110,18 @@
     },
     {
       "id": "PRI-DISPEL-LOWMANA-RESUMES",
-      "desc": "The hold ends: the priest dispels the still-running debuff once its mana is back, at least one Dispel Magic cast by the hire on the player in the fight. Judged only when the priest held low mana (the opportunity block): without a hold there is nothing to resume",
+      "desc": "The hold ends: the priest dispels the still-running debuff once its mana is back, at least one Dispel Magic cast by the hire on the player in the fight at or above 25 percent of the priest's own bar (`src_power_ge`). Judged only when the priest held low mana while the debuff was up (the opportunity block): without a hold there is nothing to resume, and a cast made while the bar still reads under 25 percent is the HOLD rule's failure, not a resume",
       "source": "ai/playerbot/policy/heal/DispelTargetPolicy.h:364-374 (IsDispelWorthMana's mana gate no longer vetoes the aura once casterManaPct reaches minManaPct); ai/playerbot/PlayerbotAISpells.cpp:2082-2092 (the dispel row fires again on the next ask); ai/playerbot/strategy/priest/PriestStrategy.cpp:312,333 (dispel magic on party rows); ai/playerbot/PlayerbotAIConfig.cpp:709 (AiPlayerbot.DispelMinMana default 25); TortoiseBots upstream/dev 0c56cf649",
       "expect_today": "?",
-      "why_expect": "whether 15 percent of a level 40 priest's pool regenerates past the 25 percent floor inside 120 s under the five-second rule is the open question; when it does, Faerie Fire (40 s) is still on and the dispel row fires, but a priest that cannot regenerate the last ten points before the fight ends never resumes and this rule fails it",
+      "why_expect": "whether 15 percent of a level 40 priest's pool regenerates past the 25 percent floor inside 120 s under the five-second rule is the open question; when it does, Faerie Fire (40 s) is still on and the dispel row fires at or above the floor, but a priest that cannot regenerate the last ten points before the fight ends never resumes and this rule fails it. A cast under 25 percent does not count here: the module's skip is `casterManaPct < minManaPct`, so 25 itself is worth the mana and the filter is inclusive",
       "check": {
         "metric": "count",
         "where": {
           "kind": "cast",
           "src": "$bot",
           "dst": "$player",
-          "spell": "Dispel Magic"
+          "spell": "Dispel Magic",
+          "src_power_ge": 25
         }
       },
       "pass_if": ">= 1",
