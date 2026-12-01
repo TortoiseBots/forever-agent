@@ -68,6 +68,18 @@ type lootWorld struct {
 	silentItems bool
 	// failCore, when set, makes the fake's write of that opcode fail.
 	failCore uint32
+	// casts is every CMSG_CAST_SPELL the fake saw; castFail answers one spell with that SpellCastResult, and onCast
+	// takes over the answer when set.
+	casts    []lootFakeCast
+	castFail map[int32]int32
+	onCast   func(l *lootWorld, spell int32, target wire.GUID)
+}
+
+// lootFakeCast is one cast the fake saw: the spell, the target block's flags and the GUID it named.
+type lootFakeCast struct {
+	spell  int32
+	flags  uint32
+	target wire.GUID
 }
 
 func newLootWorld(t *testing.T) *lootWorld {
@@ -108,6 +120,14 @@ func (l *lootWorld) corpse(guid, lootID wire.GUID, x float32, coins uint32, item
 // chest puts a chest (game object type 3) at (x, 0, 0) with its loot.
 func (l *lootWorld) chest(guid, lootID wire.GUID, x float32, coins uint32, items ...fakeItemDef) *lootOwnerDef {
 	l.place(fakeGameObjectCreate(fakePacked(guid), 0, x, 0, 0, 2842, 1, 3))
+	d := &lootOwnerDef{loot: lootID, coins: coins, items: items}
+	l.owners[guid] = d
+	return d
+}
+
+// lockedChest is chest with GO_FLAG_LOCKED set: the object the client opens with a lock-opening spell.
+func (l *lootWorld) lockedChest(guid, lootID wire.GUID, x float32, coins uint32, items ...fakeItemDef) *lootOwnerDef {
+	l.place(fakeGameObjectCreateFlags(fakePacked(guid), 0, x, 0, 0, 2842, 1, 3, 0x2))
 	d := &lootOwnerDef{loot: lootID, coins: coins, items: items}
 	l.owners[guid] = d
 	return d
@@ -156,29 +176,26 @@ func (l *lootWorld) answer(_ *itemWorld, core uint32, payload []byte) {
 	switch core {
 	case wire.CMSGLootUnit, wire.CMSGGameObjUse:
 		g := parseFakePacked(l.t, payload)
+		if o := l.owners[g]; o != nil {
+			l.openOwner(o, g)
+		}
+	case wire.CMSGCastSpell:
+		spell, flags, g := parseFakeCast(l.t, payload)
+		l.casts = append(l.casts, lootFakeCast{spell: spell, flags: flags, target: g})
+		if l.onCast != nil {
+			l.onCast(l, spell, g)
+			return
+		}
 		o := l.owners[g]
 		if o == nil {
 			return
 		}
-		switch {
-		case o.use != nil:
-			o.use()
-		case o.door:
-			u, err := objects.ParseUpdateObjectForBuild(fakeGameObjectState(g, 0, 0), 70707)
-			if err != nil {
-				l.t.Fatalf("the door state: %v", err)
-			}
-			l.s.applyUpdate(u)
-			l.world.Apply(u, l.now)
-		case o.refuse:
-			l.deliver(wire.SMSGLootResponse, fakeLootRefusal(g))
-		default:
-			l.open = g
-			l.deliver(wire.SMSGLootResponse, fakeLootWindow(g, o.loot, loot.MethodGroupLoot, o.coins, o.items))
-			for _, r := range o.rolls {
-				l.deliver(wire.SMSGStartLootRoll, fakeStartRoll(o.loot, 0, r, l.valid, 60000))
-			}
+		if reason, failed := l.castFail[spell]; failed {
+			l.server(wire.SMSGCastFailed, buildCastFailed(combat.CastGUID(0, spell, 1), spell, reason))
+			return
 		}
+		l.server(wire.SMSGSpellGo, buildSpellGo(itemSelf, itemSelf, combat.CastGUID(0, spell, 1), spell, 0, combat.SpellTarget{}))
+		l.openOwner(o, g)
 	case wire.CMSGGameObjReportUse:
 		l.reports++
 	case wire.CMSGLootItem:
@@ -217,6 +234,46 @@ func (l *lootWorld) answer(_ *itemWorld, core uint32, payload []byte) {
 	case wire.CMSGLogoutRequest:
 		l.s.report.LogoutComplete = true
 	}
+}
+
+// openOwner answers a chest, a door or a refusal the way the use packet and a successful lock-opening cast do.
+func (l *lootWorld) openOwner(o *lootOwnerDef, g wire.GUID) {
+	switch {
+	case o.use != nil:
+		o.use()
+	case o.door:
+		u, err := objects.ParseUpdateObjectForBuild(fakeGameObjectState(g, 0, 0), 70707)
+		if err != nil {
+			l.t.Fatalf("the door state: %v", err)
+		}
+		l.s.applyUpdate(u)
+		l.world.Apply(u, l.now)
+	case o.refuse:
+		l.deliver(wire.SMSGLootResponse, fakeLootRefusal(g))
+	default:
+		l.open = g
+		l.deliver(wire.SMSGLootResponse, fakeLootWindow(g, o.loot, loot.MethodGroupLoot, o.coins, o.items))
+		for _, r := range o.rolls {
+			l.deliver(wire.SMSGStartLootRoll, fakeStartRoll(o.loot, 0, r, l.valid, 60000))
+		}
+	}
+}
+
+// parseFakeCast reads the part of CMSG_CAST_SPELL the fake needs: the spell, then the target block's flags and GUID.
+func parseFakeCast(t *testing.T, payload []byte) (spell int32, flags uint32, target wire.GUID) {
+	t.Helper()
+	b := wire.NewReader(payload)
+	wire.ReadPackedGUID(b)          // cast id
+	b.ReadU8()                      // send cast flags
+	b.ReadI32()                     // Misc[0]
+	b.ReadI32()                     // Misc[1]
+	b.ReadI32()                     // Misc[2]
+	spell = b.ReadI32()             // spell id
+	b.ReadI32()                     // SpellXSpellVisualID
+	b.ReadI32()                     // ScriptVisualID
+	flags = b.ReadU32()             // target flags
+	target = wire.ReadPackedGUID(b) // target unit/game object
+	return spell, flags, target
 }
 
 func (l *lootWorld) count(core uint32) int {

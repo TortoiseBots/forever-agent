@@ -144,6 +144,26 @@ func TestCaptureEventsCommandWritesJSONL(t *testing.T) {
 		t.Fatalf("kinds=chat: exit %d stdout %q", code, out)
 	}
 
+	// --from/--to slice on the synthetic clock, inclusive, in RFC 3339; a bad time is a usage error named after
+	// its flag.
+	code, out, _ = runCLI("forever", "capture-events", "--from", start.Add(100*time.Millisecond).Format(time.RFC3339Nano), dir)
+	if code != exitOK || strings.Count(out, "\n") != 1 || !strings.Contains(out, "SENTINEL-REPLAY-CHAT") {
+		t.Fatalf("--from the chat row: exit %d stdout %q", code, out)
+	}
+	code, out, _ = runCLI("forever", "capture-events", "--to", start.Format(time.RFC3339), dir)
+	if code != exitOK || strings.Count(out, "\n") != 1 || strings.Contains(out, "SENTINEL-REPLAY-CHAT") {
+		t.Fatalf("--to the first row: exit %d stdout %q", code, out)
+	}
+	if code, out, _ := runCLI("forever", "capture-events", "--from", start.Format(time.RFC3339), "--to", start.Add(100*time.Millisecond).Format(time.RFC3339Nano), dir); code != exitOK || strings.Count(out, "\n") != 2 {
+		t.Fatalf("--from and --to inclusive: exit %d stdout %q", code, out)
+	}
+	if code, out, _ := runCLI("forever", "capture-events", "--from", start.Format(time.RFC3339), "--to", start.Format(time.RFC3339), dir); code != exitOK || strings.Count(out, "\n") != 1 || strings.Contains(out, "SENTINEL-REPLAY-CHAT") {
+		t.Fatalf("--from equal to --to: exit %d stdout %q", code, out)
+	}
+	if code, _, errOut := runCLI("forever", "capture-events", "--from", "yesterday", dir); code != exitUsage || !strings.Contains(errOut, "--from") {
+		t.Fatalf("a bad --from: exit %d stderr %q", code, errOut)
+	}
+
 	// --out writes the same lines, mode 0600, and never replaces a file without --force.
 	outFile := filepath.Join(t.TempDir(), "events.jsonl")
 	code, stdout, errOut := runCLI("forever", "capture-events", "--out", outFile, dir)
@@ -165,6 +185,73 @@ func TestCaptureEventsCommandWritesJSONL(t *testing.T) {
 	}
 	if code, _, errOut := runCLI("forever", "capture-events", "--out", outFile, "--force", dir); code != exitOK {
 		t.Fatalf("--force: exit %d stderr %q", code, errOut)
+	}
+}
+
+// TestCaptureEventsRefusesAnInvertedWindow: --from after --to is a usage error before --out is opened, so an
+// existing export is never replaced by an empty one.
+func TestCaptureEventsRefusesAnInvertedWindow(t *testing.T) {
+	const runName = "20261123T120000Z-01020304"
+	dir := captureEventsDir(t, runName, []capEventRec{
+		{opcode: wire.SMSGGroupDestroyed},
+		{opcode: wire.SMSGChat, payload: capEventChat("Replaychat", "SENTINEL-REPLAY-CHAT")},
+	})
+	outFile := filepath.Join(t.TempDir(), "events.jsonl")
+	if err := os.WriteFile(outFile, []byte("previous export\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	start, err := time.Parse("20060102T150405Z", "20261123T120000Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runCLI("forever", "capture-events", "--from", start.Add(time.Second).Format(time.RFC3339),
+		"--to", start.Format(time.RFC3339), "--out", outFile, "--force", dir)
+	if code != exitUsage {
+		t.Fatalf("an inverted window: exit %d (stdout %q stderr %q)", code, out, errOut)
+	}
+	if out != "" {
+		t.Fatalf("an inverted window wrote %q", out)
+	}
+	if !strings.Contains(errOut, "--from") || !strings.Contains(errOut, "--to") {
+		t.Fatalf("the refusal is %q", errOut)
+	}
+	raw, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "previous export\n" {
+		t.Fatalf("the existing export changed to %q", raw)
+	}
+	// The RFC 3339 zero instant is a real lower bound, not "unset": it must not slip past the check.
+	code, out, errOut = runCLI("forever", "capture-events", "--from", start.Format(time.RFC3339),
+		"--to", "0001-01-01T00:00:00Z", "--out", outFile, "--force", dir)
+	if code != exitUsage || out != "" || !strings.Contains(errOut, "--from") {
+		t.Fatalf("a zero --to: exit %d (stdout %q stderr %q)", code, out, errOut)
+	}
+	raw, err = os.ReadFile(outFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "previous export\n" {
+		t.Fatalf("a zero --to changed the existing export to %q", raw)
+	}
+	// An explicitly empty bound is a usage error, not "unset": neither value may reach the output file.
+	for _, args := range [][]string{
+		{"--from=", "--to", start.Format(time.RFC3339)},
+		{"--from", start.Format(time.RFC3339), "--to="},
+	} {
+		code, out, errOut := runCLI(append(append([]string{"forever", "capture-events"}, args...),
+			"--out", outFile, "--force", dir)...)
+		if code != exitUsage || out != "" {
+			t.Fatalf("%v: exit %d (stdout %q stderr %q)", args, code, out, errOut)
+		}
+		raw, err := os.ReadFile(outFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(raw) != "previous export\n" {
+			t.Fatalf("%v changed the existing export to %q", args, raw)
+		}
 	}
 }
 

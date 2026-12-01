@@ -522,7 +522,11 @@ func (f *fakeServer) serveDaemon(c *fakeConn, realm *fakeConn) {
 			}
 			f.mu.Lock()
 			f.groupSeenLoot = append(f.groupSeenLoot, loot)
-			f.groupSeenLootAt = append(f.groupSeenLootAt, time.Now())
+			at := time.Now()
+			if len(f.groupSeenLootAt) == 0 {
+				at = at.Add(f.lootFirstLate)
+			}
+			f.groupSeenLootAt = append(f.groupSeenLootAt, at)
 			var frame []byte
 			if !f.groupSilent {
 				f.groupLoot = &loot

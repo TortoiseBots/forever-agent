@@ -226,6 +226,11 @@ assert(caseName, "missing case record in " .. caseFile)
 
 -- ── 5. Replay recv records through TBFM ─────────────────────────────────────
 local mismatches = {}
+-- A raw capture also compares the reader-level problem count: the driver sees
+-- the add-on's own dropped replies (a structural roster error, a malformed
+-- action, a Lua failure), never a generic counter. A ROSTER_ERROR is a valid
+-- refusal, not a problem.
+local rawProblems = 0
 local function fail(fmt, ...)
     mismatches[#mismatches + 1] = string.format(fmt, ...)
 end
@@ -237,6 +242,7 @@ end
 
 for i, rec in ipairs(recvs) do
     seen = {}
+    local rosterBefore, malformedBefore = #rosterErrors, actionMalformedCount
     local ok, err
     if rec.kind == "addon" then
         ok, err = pcall(TB.OnAddonMessage, rec.prefix, rec.text, rec.channel, "Server")
@@ -245,6 +251,13 @@ for i, rec in ipairs(recvs) do
     end
     if not ok then
         fail("recv #%d raised Lua error: %s", i, tostring(err))
+        rawProblems = rawProblems + 1
+    end
+    if #rosterErrors > rosterBefore and not rec.text:find("^TBM:ROSTER_ERROR|") then
+        rawProblems = rawProblems + (#rosterErrors - rosterBefore)
+    end
+    if actionMalformedCount > malformedBefore then
+        rawProblems = rawProblems + (actionMalformedCount - malformedBefore)
     end
 end
 
@@ -514,8 +527,13 @@ local function checkExpect(p, want)
             return
         end
         check(p, tostring(e[field]), want)
-    elseif p == "problems.count" or p:match("^problem%.") or p == "unknown.count" or p == "ignored.count" then
+    elseif p == "problems.count" then
+        if caseName:sub(1, 4) == "raw-" then
+            check(p, tostring(rawProblems), want)
+        end
         -- Reader-level counters are verified per-case below for bad-* cases.
+    elseif p:match("^problem%.") or p == "unknown.count" or p == "ignored.count" then
+        -- The add-on's own codes differ from the reader's; a raw case compares the count.
     else
         fail("unknown expect path %s", p)
     end
