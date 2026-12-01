@@ -915,7 +915,7 @@ func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
 	t.Logf("%d unit rows: %d matched, %d near, %d optional, %d missing; %d of %d steps ok", len(matches), matched, near, optional, missing, okSteps, steps)
 }
 
-// TestForeverShadowfangKeepRowsMatchTheCoreSpawns pins the 2026-12-01 Forever round: the plan exports 11 legs, 140 steps
+// TestForeverShadowfangKeepRowsMatchTheCoreSpawns pins the 2026-12-01 Forever round: the plan exports 11 legs, 129 steps
 // without a navmesh, 127 pack unit rows, 6 boss.first rows, 141 unit rows and 8 boss rows, and every unit row takes a
 // free ForeverCore map-33 spawn of its entry under the module's plan match (5 yd matched, 15 yd near: one spawn per row,
 // nearest first). The Turtle-only east upper court is gone from the plan, so no row is optional and every step with
@@ -947,9 +947,9 @@ func TestForeverShadowfangKeepRowsMatchTheCoreSpawns(t *testing.T) {
 			first++
 		}
 	}
-	if len(rep.Rows.Legs) != 11 || len(rep.Rows.Steps) != 140 || pulls != 65 || moves != 63 ||
+	if len(rep.Rows.Legs) != 11 || len(rep.Rows.Steps) != 129 || pulls != 65 || moves != 52 ||
 		packs != 127 || first != 6 || len(rep.Units) != 141 || len(rep.Bosses) != 8 {
-		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d first adds, %d unit rows, %d boss rows; want 11, 140 (65, 63), 127, 6, 141, 8",
+		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d first adds, %d unit rows, %d boss rows; want 11, 129 (65, 52), 127, 6, 141, 8",
 			len(rep.Rows.Legs), len(rep.Rows.Steps), pulls, moves, packs, first, len(rep.Units), len(rep.Bosses))
 	}
 	w, _, err := worldspawn.LoadForeverDB("../../tools/dungeongen/testdata/map33-forever", 33)

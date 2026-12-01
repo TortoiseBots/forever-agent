@@ -10,14 +10,14 @@
 --
 -- Tables: ai_dungeon_plan, ai_dungeon_leg, ai_dungeon_step, ai_dungeon_step_unit, ai_dungeon_boss.
 
--- shadowfang_keep: map 33, 11 legs, 140 steps, 65 pull groups, 141 unit rows
+-- shadowfang_keep: map 33, 11 legs, 129 steps, 65 pull groups, 141 unit rows
 START TRANSACTION;
 DELETE FROM `ai_dungeon_step_unit` WHERE `plan` = 'shadowfang_keep';
 DELETE FROM `ai_dungeon_step` WHERE `plan` = 'shadowfang_keep';
 DELETE FROM `ai_dungeon_leg` WHERE `plan` = 'shadowfang_keep';
 DELETE FROM `ai_dungeon_plan` WHERE `plan` = 'shadowfang_keep';
 INSERT INTO `ai_dungeon_plan` (`plan`, `map`, `cc_priority`, `cc_always`, `kill_first`, `source`, `comment`) VALUES
-('shadowfang_keep', 33, '3855,10000', '', '', 'forever-agent TESTREV dungeons/shadowfang_keep.json', 'plan v1, live-checked');
+('shadowfang_keep', 33, '3855,10000', '', '', 'forever-agent TESTREV dungeons/shadowfang_keep.json', 'plan v1, mapped');
 INSERT INTO `ai_dungeon_leg` (`plan`, `leg`, `name`, `comment`) VALUES
 ('shadowfang_keep', 0, 'rethilgore', ''),
 ('shadowfang_keep', 1, 'razorclaw_the_butcher', ''),
@@ -127,27 +127,16 @@ INSERT INTO `ai_dungeon_step` (`plan`, `leg`, `seq`, `kind`, `entry`, `x`, `y`, 
 ('shadowfang_keep', 8, 13, 'move', 0, -123.376, 2159.780, 102.194, 0.000, 0, 0, 0, 0, '', 'via'),
 ('shadowfang_keep', 8, 14, 'move_direct', 0, -134.896, 2161.900, 106.209, 0.000, 0, 0, 0, 0, '', 'via'),
 ('shadowfang_keep', 8, 15, 'move', 0, -146.132, 2165.860, 108.864, 0.000, 0, 0, 0, 0, '', 'via'),
-('shadowfang_keep', 8, 16, 'move', 0, -157.367, 2169.820, 111.109, 0.000, 0, 0, 0, 0, '', 'via'),
-('shadowfang_keep', 8, 17, 'move', 0, -168.603, 2173.780, 109.509, 0.000, 0, 0, 0, 0, '', 'via'),
-('shadowfang_keep', 8, 18, 'move', 0, -174.447, 2183.560, 110.829, 0.000, 0, 0, 0, 0, '', 'via'),
-('shadowfang_keep', 8, 19, 'move', 0, -182.667, 2184.020, 115.322, 0.000, 0, 0, 0, 0, '', 'via'),
-('shadowfang_keep', 8, 20, 'move', 0, -175.809, 2180.460, 119.689, 0.000, 0, 0, 0, 0, '', 'via'),
-('shadowfang_keep', 8, 21, 'move', 0, -180.550, 2186.440, 123.918, 0.000, 0, 0, 0, 0, '', 'via'),
-('shadowfang_keep', 8, 22, 'move', 0, -178.529, 2178.930, 128.275, 0.000, 0, 0, 0, 0, '', 'via'),
-('shadowfang_keep', 8, 23, 'move', 0, -166.933, 2180.270, 129.509, 0.000, 0, 0, 0, 0, '', 'via'),
-('shadowfang_keep', 8, 24, 'move', 0, -158.393, 2172.150, 129.081, 0.000, 0, 0, 0, 0, '', 'via'),
-('shadowfang_keep', 8, 25, 'move', 0, -151.056, 2162.660, 129.067, 0.000, 0, 0, 0, 0, '', 'via'),
-('shadowfang_keep', 8, 26, 'move', 0, -138.666, 2164.170, 128.976, 0.000, 0, 0, 0, 0, '', 'via'),
-('shadowfang_keep', 8, 27, 'move', 0, -138.666, 2164.170, 128.976, 0.000, 0, 0, 0, 0, '', 'to'),
-('shadowfang_keep', 8, 28, 'move', 0, -172.131, 2180.100, 109.786, 0.000, 0, 0, 0, 0, '', 'pull group 0 approach'),
-('shadowfang_keep', 8, 29, 'pull', 0, -172.130, 2180.100, 109.790, 10.000, 0, 0, 0, 0, '2529', 'pull group 0'),
-('shadowfang_keep', 8, 30, 'move', 0, -181.282, 2189.590, 113.500, 0.000, 0, 0, 0, 0, '', 'pull group 1 approach'),
-('shadowfang_keep', 8, 31, 'pull', 0, -181.280, 2189.590, 113.500, 10.000, 0, 0, 0, 0, '3859', 'pull group 1'),
-('shadowfang_keep', 8, 32, 'move', 0, -164.462, 2192.410, 138.287, 0.000, 0, 0, 0, 0, '', 'pull group 2 approach'),
-('shadowfang_keep', 8, 33, 'pull', 0, -164.460, 2192.410, 138.290, 10.000, 0, 0, 0, 0, '3859', 'pull group 2'),
-('shadowfang_keep', 8, 34, 'boss', 4274, -135.609, 2168.660, 128.779, 0.000, 0, 0, 0, 0, '', 'boss'),
-('shadowfang_keep', 8, 35, 'wait_clear', 0, -147.100, 2171.600, 128.600, 35.000, 0, 0, 0, 120, '', 'wait until no hostile: Fenrus'' death summons 4 Arugal''s Voidwalkers (4627) 14 s later (generic_scripts 9536); their 4th death opens the Sorcerer''s Gate 18972 (instance_shadowfang_keep.cpp:176-184): kill all four, a voidwalker left alive keeps it shut.'),
-('shadowfang_keep', 8, 36, 'wait_object', 18972, -129.034, 2166.160, 129.187, 0.000, 0, 1, 0, 90, '', 'wait for object 18972 active: The Sorcerer''s Gate opens on the 4th voidwalker death (instance_shadowfang_keep.cpp:176-184); a voidwalker left alive keeps it shut.'),
+('shadowfang_keep', 8, 16, 'move', 0, -157.367, 2169.820, 111.109, 0.000, 0, 0, 0, 0, '', 'to'),
+('shadowfang_keep', 8, 17, 'move', 0, -172.131, 2180.100, 109.786, 0.000, 0, 0, 0, 0, '', 'pull group 0 approach'),
+('shadowfang_keep', 8, 18, 'pull', 0, -172.130, 2180.100, 109.790, 10.000, 0, 0, 0, 0, '2529', 'pull group 0'),
+('shadowfang_keep', 8, 19, 'move', 0, -181.282, 2189.590, 113.500, 0.000, 0, 0, 0, 0, '', 'pull group 1 approach'),
+('shadowfang_keep', 8, 20, 'pull', 0, -181.280, 2189.590, 113.500, 10.000, 0, 0, 0, 0, '3859', 'pull group 1'),
+('shadowfang_keep', 8, 21, 'move', 0, -164.462, 2192.410, 138.287, 0.000, 0, 0, 0, 0, '', 'pull group 2 approach'),
+('shadowfang_keep', 8, 22, 'pull', 0, -164.460, 2192.410, 138.290, 10.000, 0, 0, 0, 0, '3859', 'pull group 2'),
+('shadowfang_keep', 8, 23, 'boss', 4274, -135.609, 2168.660, 128.779, 0.000, 0, 0, 0, 0, '', 'boss'),
+('shadowfang_keep', 8, 24, 'wait_clear', 0, -147.100, 2171.600, 128.600, 35.000, 0, 0, 0, 120, '', 'wait until no hostile: Fenrus'' death summons 4 Arugal''s Voidwalkers (4627) 14 s later (generic_scripts 9536); their 4th death opens the Sorcerer''s Gate 18972 (instance_shadowfang_keep.cpp:176-184): kill all four, a voidwalker left alive keeps it shut.'),
+('shadowfang_keep', 8, 25, 'wait_object', 18972, -129.034, 2166.160, 129.187, 0.000, 0, 1, 0, 90, '', 'wait for object 18972 active: The Sorcerer''s Gate opens on the 4th voidwalker death (instance_shadowfang_keep.cpp:176-184); a voidwalker left alive keeps it shut.'),
 ('shadowfang_keep', 9, 0, 'move', 0, -126.890, 2166.470, 129.125, 0.000, 0, 0, 0, 0, '', 'via'),
 ('shadowfang_keep', 9, 1, 'move', 0, -122.133, 2175.610, 130.561, 0.000, 0, 0, 0, 0, '', 'via'),
 ('shadowfang_keep', 9, 2, 'move', 0, -124.138, 2187.050, 132.251, 0.000, 0, 0, 0, 0, '', 'via'),
@@ -298,10 +287,10 @@ INSERT INTO `ai_dungeon_step_unit` (`plan`, `leg`, `seq`, `idx`, `entry`, `x`, `
 ('shadowfang_keep', 7, 10, 2, 2110, -121.052, 2152.030, 101.517, 'pack', ''),
 ('shadowfang_keep', 7, 10, 3, 3863, -118.109, 2152.180, 101.603, 'pack', ''),
 ('shadowfang_keep', 7, 10, 4, 2529, -107.516, 2153.470, 101.603, 'pack', ''),
-('shadowfang_keep', 8, 29, 0, 2529, -172.131, 2180.100, 109.786, 'pack', ''),
-('shadowfang_keep', 8, 31, 0, 3859, -181.282, 2189.590, 113.500, 'pack', ''),
-('shadowfang_keep', 8, 33, 0, 3859, -164.462, 2192.410, 138.287, 'pack', ''),
-('shadowfang_keep', 8, 34, 0, 4274, -135.609, 2168.660, 128.779, 'boss', ''),
+('shadowfang_keep', 8, 18, 0, 2529, -172.131, 2180.100, 109.786, 'pack', ''),
+('shadowfang_keep', 8, 20, 0, 3859, -181.282, 2189.590, 113.500, 'pack', ''),
+('shadowfang_keep', 8, 22, 0, 3859, -164.462, 2192.410, 138.287, 'pack', ''),
+('shadowfang_keep', 8, 23, 0, 4274, -135.609, 2168.660, 128.779, 'boss', ''),
 ('shadowfang_keep', 9, 13, 0, 2529, -121.846, 2162.590, 138.697, 'pack', ''),
 ('shadowfang_keep', 9, 14, 0, 2110, -126.499, 2153.870, 155.678, 'pack', ''),
 ('shadowfang_keep', 9, 14, 1, 3861, -127.630, 2153.280, 155.762, 'pack', ''),

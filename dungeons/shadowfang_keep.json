@@ -2,8 +2,8 @@
   "version": 1,
   "name": "shadowfang_keep",
   "kind": "dungeon",
-  "status": "live-checked",
-  "forever_status": "exported (2026-12-01: all 141 exported unit rows take a ForeverCore map-33 spawn of their entry under the module's plan match (133 matched within 5 yd, 8 near within 15, 0 missing, 0 optional; all 73 steps with rows are the module's ok), plan-check --forever with the map-33 v16 tiles reports 196 points with 0 issues, 102 walk hops planned from the entrance with the client's own route (10 exempt: 3 check_skip, 7 within the arrival radius) and 0 walk points the run's walk cannot complete, and plan-export --forever writes 11 legs, 140 steps without a navmesh (65 pull, 63 move, 8 boss) and 236 with the tiles (159 move), 141 unit rows and 8 boss rows; plan-scout --forever: 236 steps, 28 ok, 127 warn, 81 fail)",
+  "status": "mapped",
+  "forever_status": "exported (2026-12-01: all 141 exported unit rows take a ForeverCore map-33 spawn of their entry under the module's plan match (133 matched within 5 yd, 8 near within 15, 0 missing, 0 optional; all 73 steps with rows are the module's ok), plan-check --forever with the map-33 v16 tiles reports 185 points with 0 issues, 92 walk hops planned from the entrance with the client's own route (9 exempt: 3 check_skip, 6 within the arrival radius) and 0 walk points the run's walk cannot complete, and plan-export --forever writes 11 legs, 129 steps without a navmesh (65 pull, 52 move, 8 boss) and 225 with the tiles (148 move), 141 unit rows and 8 boss rows; plan-scout --forever: 225 steps, 28 ok, 119 warn, 78 fail)",
   "team": "horde",
   "map": 33,
   "entrance": {"x": -228.191, "y": 2111.41, "z": 76.8904},
@@ -35,9 +35,10 @@
     "Not in the plan: Alliance parties open the courtyard cells through Ashcrombe (3850, gossip option 0, at -240.904 2122.55 81.2629) instead of Deathstalker Adamant (3849), and the schema has no team-specific step form (team gates only a pull group or a boss), so the courtyard_door leg carries Adamant's gossip alone; an Alliance run needs a second plan or a team field on gossip, plus AiPlayerbot.BotGossipNpcs += 3849,3850 (INTERACTIONS-VERIFIED-2026-10-24).",
     "Turtle adds Sever (14682), Prelate Ironmane (61969) and a second Arugal row (10000) that are not legs. The 2026-12-01 Forever round dropped the first two and the Spectral Clerics (61970) with the Turtle-only east upper court they stood in, because ForeverCore has no map-33 spawn of them (see the re-anchor note).",
     "Fix round 2026-10-22 (PREP-SFK census): cc_priority = the Shadowfang Darksouls (3855, they shield themselves in shadow on aggro), the Spectral Clerics (61970, the court's casters) and the intro Arugal (10000, a 26 elite with 6510 hp that stands in the pull beside Odo's yard); all three have mechanic_immune_mask 0. No fleers in the legs of this file (only Ashcrombe 3850, a friendly, and Wolfguard Worg 5058, leg 6) and no cc_always/kill_first: no trash stuns the party and Springvale heals his own guards, but he is the pull target himself. 61970 left the list with the 2026-12-01 Forever re-anchor.",
-    "Forever check (2026-12-01, map 33, tools/dungeongen/export-forever.sh: 147 normal spawns): every one of the 141 exported unit rows takes a ForeverCore spawn of its entry under the module's plan match (one spawn per row, the nearest free first; 5 yd matched and 15 yd near): 133 matched, 8 near, 0 missing and 0 optional, and all 73 steps with rows are the module's ok. plan-check --forever with the map-33 v16 tiles and tools/dungeongen/testdata/map33-forever: 196 points, 0 issues; 102 walk hops planned from the entrance with the client's own route, 10 exempt (3 check_skip, 7 within the arrival radius) and 0 walk points the run's walk cannot complete; 323 lint findings (66 fail: off-floor 7, edge 137, ledge 54, short hop 59, aggro 2, patrol 1, climb_anchor 10, joiners 53) and 19 warnings. plan-export --forever: 11 legs, 140 steps without a navmesh (65 pull, 63 move, 8 boss), 236 with the tiles (159 move), 141 unit rows and 8 boss rows; the courtyard gossip is its row. plan-scout --forever: 236 steps, 28 ok, 127 warn, 81 fail.",
+    "Forever check (2026-12-01, map 33, tools/dungeongen/export-forever.sh: 147 normal spawns): every one of the 141 exported unit rows takes a ForeverCore spawn of its entry under the module's plan match (one spawn per row, the nearest free first; 5 yd matched and 15 yd near): 133 matched, 8 near, 0 missing and 0 optional, and all 73 steps with rows are the module's ok. plan-check --forever with the map-33 v16 tiles and tools/dungeongen/testdata/map33-forever: 185 points, 0 issues; 92 walk hops planned from the entrance with the client's own route, 9 exempt (3 check_skip, 6 within the arrival radius) and 0 walk points the run's walk cannot complete; 311 lint findings (66 fail: off-floor 7, edge 127, ledge 53, short hop 58, aggro 2, patrol 1, climb_anchor 10, joiners 53) and 19 warnings. plan-export --forever: 11 legs, 129 steps without a navmesh (65 pull, 52 move, 8 boss), 225 with the tiles (148 move), 141 unit rows and 8 boss rows; the courtyard gossip is its row. plan-scout --forever: 225 steps, 28 ok, 119 warn, 78 fail.",
     "Forever re-anchor (2026-12-01): the map-33 Turtle layout has an east upper court above Silverlaine's hall that ForeverCore does not spawn at all. Its rows are gone with the Turtle-only entries they carried: Sever 14682 (1), Prelate Ironmane 61969 (1; the core has no creature_template row for it, which is what stopped the module's plan load), the Spectral Clerics 61970 (9) and the court's Rat 4075 (3), plus the 19 Wolfguard 3854 and Darksoul 3855 rows that stood on Turtle-only spawns and one 3862 row that repeated another member's position: 34 of the 175 unit rows. The rows that stay keep a spawn of their entry: the upper balcony's three Darksouls are on their own spawns (radius 11 -\u003e 16), Odo's yard pack has one 3862 row per core spawn, the 10000 row is on its core spawn, and Odo's boss point is (-242.75 2134.47 100.112) so both of his first adds stand within the module's 15 yd (his own spawn is 13.1 yd away, inside the boss search's 30 yd).",
-    "Walk legs (2026-12-01, owner rule: use the better route per leg): our points walk on the map-33 v16 tiles, so every leg keeps them except the tower's spiral. The fenrus leg's via walks Karrz's ForeverCore route crumbs 74-100 and the nandos leg's via his crumbs 101-112 (his map-33 route in sql/playerbot_shared/playerbot_shared_data.sql, commit b441bf74e048934d4289e64cef5e49cd02b0b8c5; GPL-2.0, used with permission), and the arugal leg's boss approach is his crumbs 129-130. At the two tower-stair risers (his hops 81 and 87) the via uses our own straight-walk points (direct + check_skip), as at the leg-6 stair top, because his crumbs there do not walk on the tiles; his crumbs at those hops are dropped. The plan is 11 legs: the tower's lower packs are their own leg (tower_lower), so the run pulls them in the lower components before it crosses the seams."
+    "Walk legs (2026-12-01, owner rule: use the better route per leg): our points walk on the map-33 v16 tiles, so every leg keeps them except the tower's spiral. The fenrus leg's via walks Karrz's ForeverCore route crumbs 74-89 (its `to` is crumb 90) and the nandos leg's via his crumbs 101-112 (his map-33 route in sql/playerbot_shared/playerbot_shared_data.sql, commit b441bf74e048934d4289e64cef5e49cd02b0b8c5; GPL-2.0, used with permission), and the arugal leg's boss approach is his crumbs 129-130. At the two tower-stair risers (his hops 81 and 87) the via uses our own straight-walk points (direct + check_skip), as at the leg-6 stair top, because his crumbs there do not walk on the tiles; his crumbs at those hops are dropped. The plan is 11 legs: the tower's lower packs are their own leg (tower_lower), so the run pulls them in the lower components before it crosses the seams.",
+    "Status (2026-12-01): mapped, not live-checked. The tower legs and the east upper court changed for the Forever route after the last Turtle live run (the 2026-10-23 route), so a Turtle walk of this file is needed before it claims live-checked again; the Forever side is exported (see forever_status)."
   ],
   "legs": [
     {
@@ -605,7 +606,7 @@
     },
     {
       "name": "fenrus_the_devourer",
-      "to": {"x": -138.666, "y": 2164.17, "z": 128.976},
+      "to": {"x": -157.367, "y": 2169.82, "z": 111.109},
       "via": [
         {"x": -175.73, "y": 2182.09, "z": 96.647},
         {"x": -170.667, "y": 2176, "z": 94.576},
@@ -634,18 +635,7 @@
           "direct": true,
           "check_skip": "tower stair riser (Karrz's chain hop 87): the route ends 8.9 yd below the same x,y at the next crumb; the same two-component seam as hop 81, crossed as a straight walk."
         },
-        {"x": -146.132, "y": 2165.86, "z": 108.864},
-        {"x": -157.367, "y": 2169.82, "z": 111.109},
-        {"x": -168.603, "y": 2173.78, "z": 109.509},
-        {"x": -174.447, "y": 2183.56, "z": 110.829},
-        {"x": -182.667, "y": 2184.02, "z": 115.322},
-        {"x": -175.809, "y": 2180.46, "z": 119.689},
-        {"x": -180.55, "y": 2186.44, "z": 123.918},
-        {"x": -178.529, "y": 2178.93, "z": 128.275},
-        {"x": -166.933, "y": 2180.27, "z": 129.509},
-        {"x": -158.393, "y": 2172.15, "z": 129.081},
-        {"x": -151.056, "y": 2162.66, "z": 129.067},
-        {"x": -138.666, "y": 2164.17, "z": 128.976}
+        {"x": -146.132, "y": 2165.86, "z": 108.864}
       ],
       "pull_groups": [
         {
