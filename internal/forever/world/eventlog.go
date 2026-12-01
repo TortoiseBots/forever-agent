@@ -79,6 +79,15 @@ type EventRead struct {
 	Changed <-chan struct{}
 }
 
+// EventFilter narrows a ring read to the rows a caller wants: Kinds keeps only those kinds (empty keeps every
+// kind), PartyOnly keeps only rows the session flagged as naming the player, a party member or a pet. A row the
+// filter rejects is still scanned: it spends no page limit, and Next still passes it, so a filtered reader never
+// skips a row it has not seen.
+type EventFilter struct {
+	Kinds     []string
+	PartyOnly bool
+}
+
 // Append adds one event and assigns its seq: the ring's own counter, which only grows, so a reconnecting client
 // never reads a seq back.
 func (l *EventLog) Append(e Event) Event {
@@ -105,17 +114,23 @@ func (l *EventLog) Append(e Event) Event {
 func (l *EventLog) Since(seq uint64, limit int) (rows []Event, next uint64, dropped int, more bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	rows, next, dropped, more, _ = l.sinceLocked(seq, limit)
+	rows, next, dropped, more, _ = l.sinceLocked(seq, limit, EventFilter{})
 	return rows, next, dropped, more
 }
 
 // Read is Since with the channel the next Append closes, the epoch and the reset flag, all read in the same lock: an
 // event appended between the page and the wait is therefore either in the page or ends the wait, never missed.
 func (l *EventLog) Read(seq uint64, limit int) EventRead {
+	return l.ReadFilter(seq, limit, EventFilter{})
+}
+
+// ReadFilter is Read narrowed to f: rejected rows are scanned without spending the page limit and next still passes
+// them, so the reader's cursor never leaves a hole and a filtered tail does not have to pull the whole stream.
+func (l *EventLog) ReadFilter(seq uint64, limit int, f EventFilter) EventRead {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var r EventRead
-	r.Rows, r.Next, r.Dropped, r.More, r.Reset = l.sinceLocked(seq, limit)
+	r.Rows, r.Next, r.Dropped, r.More, r.Reset = l.sinceLocked(seq, limit, f)
 	if l.changed == nil {
 		l.changed = make(chan struct{})
 	}
@@ -134,7 +149,7 @@ func (l *EventLog) Read(seq uint64, limit int) EventRead {
 // sinceLocked is Since's body; the caller holds l.mu. A seq above the ring's own is a cursor from another life of
 // the log (the daemon restarted and the seq began again at 1): it is read as 0 and reset is true, so the reader
 // is told rather than left with an empty page until the new seq passes its cursor.
-func (l *EventLog) sinceLocked(seq uint64, limit int) (rows []Event, next uint64, dropped int, more bool, reset bool) {
+func (l *EventLog) sinceLocked(seq uint64, limit int, f EventFilter) (rows []Event, next uint64, dropped int, more bool, reset bool) {
 	limit = min(limit, EventPageMax)
 	if limit <= 0 {
 		limit = EventPageMax
@@ -157,20 +172,38 @@ func (l *EventLog) sinceLocked(seq uint64, limit int) (rows []Event, next uint64
 	if start > l.seq {
 		return nil, seq, dropped, false, reset
 	}
-	count := int(l.seq - start + 1)
-	if count > limit {
-		count, more = limit, true
+	var kinds map[string]bool
+	if len(f.Kinds) > 0 {
+		kinds = make(map[string]bool, len(f.Kinds))
+		for _, k := range f.Kinds {
+			kinds[k] = true
+		}
 	}
-	rows = make([]Event, count)
+	avail := int(l.seq - start + 1)
+	next = seq
+	rows = make([]Event, 0, min(avail, limit))
 	base := int(start - oldest)
-	for i := range count {
+	for i := range avail {
+		if len(rows) == limit {
+			// The limit is the page, not the scan: rows follow the last one returned.
+			more = true
+			break
+		}
 		k := base + i
 		if n == EventRingSize {
 			k = (l.first + k) % EventRingSize
 		}
-		rows[i] = l.rows[k]
+		e := l.rows[k]
+		next = e.Seq
+		if kinds != nil && !kinds[e.Kind] {
+			continue
+		}
+		if f.PartyOnly && !e.Party {
+			continue
+		}
+		rows = append(rows, e)
 	}
-	return rows, start + uint64(count) - 1, dropped, more, reset
+	return rows, next, dropped, more, reset
 }
 
 // Seq is the ring's last seq: the cursor a reader starts at to see only what happens next.
@@ -243,8 +276,25 @@ func (s *session) eventName(packed string, g wire.GUID) string {
 	return ""
 }
 
-// eventParty says whether a guid is this character or a party member, the flag the old daemon's rows carry.
+// eventParty says whether a guid is this character, a party member, or a unit owned by one: a pet, totem or guardian
+// that fights for the party is the party's, by the owner rule the pet layer runs on.
 func (s *session) eventParty(g wire.GUID) bool {
+	if s.unitInParty(g) {
+		return true
+	}
+	if s.world != nil {
+		if o, ok := s.world.Object(g); ok {
+			if owner, _ := unitOwner(o.Info); !owner.IsZero() {
+				return s.unitInParty(owner)
+			}
+		}
+	}
+	return false
+}
+
+// unitInParty is eventParty without the owner rule: the character itself (once its create was seen) or a roster
+// member.
+func (s *session) unitInParty(g wire.GUID) bool {
 	if g.IsZero() {
 		return false
 	}

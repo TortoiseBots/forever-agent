@@ -128,9 +128,9 @@ type CorpseLocation struct {
 	X, Y, Z     float32
 }
 
-// ParseCorpseLocation reads SMSG_CORPSE_LOCATION: the Valid bit, the player, the corpse's actual map and the map the
-// client may show (a dungeon corpse points at its entrance map), the transport, and the position. The writer emits
-// every field even when Valid is false.
+// ParseCorpseLocation reads SMSG_CORPSE_LOCATION: the Valid bit, the player, the map the client may show (the
+// entrance for a dungeon corpse, so the map the position is on) and the corpse's own map, the transport, and the
+// position. The writer emits every field even when Valid is false.
 func ParseCorpseLocation(p []byte) (CorpseLocation, error) { return parseCorpseLocation(p, nil) }
 
 // parseCorpseLocation is ParseCorpseLocation with the parser's GUID audit hook installed.

@@ -102,6 +102,7 @@ func (s *session) handlePet(p worldconn.Packet) error {
 		s.opts.logf("world: the pet's spell %d failed: %s", f.SpellID, reason)
 		s.event(Event{
 			Kind:       events.KindPetError,
+			Party:      true,
 			Source:     s.eventName("", w.lastPet),
 			SourceGUID: eventGUID(w.lastPet),
 			SpellID:    uint32(f.SpellID),
@@ -118,6 +119,7 @@ func (s *session) handlePet(p worldconn.Packet) error {
 		s.opts.logf("world: the pet refused an order: %s (spell %d)", name, f.SpellID)
 		s.event(Event{
 			Kind:       events.KindPetError,
+			Party:      true,
 			Source:     s.eventName("", w.lastPet),
 			SourceGUID: eventGUID(w.lastPet),
 			SpellID:    uint32(f.SpellID),
@@ -182,6 +184,7 @@ func (s *session) petCheck() {
 		if !prev.IsZero() {
 			s.event(Event{
 				Kind:       events.KindPetDismissed,
+				Party:      true,
 				Source:     s.eventName("", prev),
 				SourceGUID: eventGUID(prev),
 				Target:     s.eventName("", self),
@@ -193,6 +196,7 @@ func (s *session) petCheck() {
 		if !g.IsZero() {
 			s.event(Event{
 				Kind:       events.KindPetSummoned,
+				Party:      true,
 				Source:     s.eventName("", g),
 				SourceGUID: eventGUID(g),
 				Target:     s.eventName("", self),
@@ -204,6 +208,7 @@ func (s *session) petCheck() {
 				// announced dead rather than dying after the fact.
 				s.event(Event{
 					Kind:       events.KindPetDied,
+					Party:      true,
 					Source:     s.eventName("", g),
 					SourceGUID: eventGUID(g),
 					Target:     s.eventName("", self),
@@ -215,6 +220,7 @@ func (s *session) petCheck() {
 	case !g.IsZero() && found && dead && !prevDead:
 		s.event(Event{
 			Kind:       events.KindPetDied,
+			Party:      true,
 			Source:     s.eventName("", g),
 			SourceGUID: eventGUID(g),
 			Target:     s.eventName("", self),
@@ -224,6 +230,7 @@ func (s *session) petCheck() {
 	case !g.IsZero() && found && !dead && prevDead:
 		s.event(Event{
 			Kind:       events.KindPetRevived,
+			Party:      true,
 			Source:     s.eventName("", g),
 			SourceGUID: eventGUID(g),
 			Target:     s.eventName("", self),

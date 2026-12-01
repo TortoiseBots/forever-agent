@@ -403,6 +403,10 @@ func TestServePetEvents(t *testing.T) {
 	if strings.Join(kinds, ",") != strings.Join(want, ",") {
 		t.Fatalf("the pet event kinds are %v, want %v", kinds, want)
 	}
+	// The session's pet is the player's: every one of these rows is a party row for party_only.
+	if party := p.s.EventLog().ReadFilter(0, 100, EventFilter{PartyOnly: true}); len(party.Rows) != len(want) {
+		t.Fatalf("party_only kept %d of %d pet rows", len(party.Rows), len(want))
+	}
 	if rows[0].SourceGUID != GUID(petTestPet).String() || rows[0].TargetGUID != GUID(itemSelf).String() {
 		t.Fatalf("pet_summoned source/target: %q/%q", rows[0].SourceGUID, rows[0].TargetGUID)
 	}

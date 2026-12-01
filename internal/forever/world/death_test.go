@@ -8,6 +8,7 @@ package world
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -578,13 +579,14 @@ func buildMoveSpeed(g wire.GUID, sequence uint32, speed float32) []byte {
 	return b.Bytes()
 }
 
-// buildCorpseLocation is SMSG_CORPSE_LOCATION (QueryPackets.cpp:393-405).
+// buildCorpseLocation is SMSG_CORPSE_LOCATION (QueryPackets.cpp:393-405): the map the client may show (the entrance
+// for a corpse inside a dungeon, the map the position is on), the corpse's own map, and the position on the show map.
 func buildCorpseLocation(player wire.GUID, at CorpsePoint) []byte {
 	b := wire.NewWriter()
 	b.WriteBit(true)
 	b.FlushBits()
 	wire.WritePackedGUID(b, player)
-	b.WriteI32(at.MapID)
+	b.WriteI32(at.ShowMapID)
 	b.WriteI32(at.MapID)
 	wire.WritePackedGUID(b, wire.EmptyGUID)
 	b.WriteFloat32(at.X)
@@ -600,7 +602,7 @@ func buildCorpseLocationOnTransport(player wire.GUID, at CorpsePoint, transport 
 	b.WriteBit(true)
 	b.FlushBits()
 	wire.WritePackedGUID(b, player)
-	b.WriteI32(at.MapID)
+	b.WriteI32(at.ShowMapID)
 	b.WriteI32(at.MapID)
 	wire.WritePackedGUID(b, transport)
 	b.WriteFloat32(at.X)
@@ -981,6 +983,134 @@ func TestDeathDuringTheTransferWindowIsNotApplied(t *testing.T) {
 	}
 	if _, ok := f.s.world.Combat(f.self); ok {
 		t.Fatal("the old map's unit came back with the new map's model")
+	}
+}
+
+// TestServeDeathNamesTheOffer: death_status carries the open offer's caster, name, sickness and countdown, so a
+// script can decline a spirit healer's offer that would cost sickness without answering it first.
+func TestServeDeathNamesTheOffer(t *testing.T) {
+	f := newDeathWorld(t)
+	ctx := context.Background()
+	f.killAndRelease(ctx)
+	offerer := wire.GUID{Low: 0x9911, High: 2 << 58}
+	f.offer = &death.ResurrectOffer{Offerer: offerer, SpellID: 2008, Name: "Spirit Healer", Sickness: true, UseTimer: true}
+	f.offerAt = f.now
+	if err := f.s.waitDeath(ctx, "an offer", time.Second, ErrNoResurrectOffer, func() bool {
+		return f.s.deathState().liveOffer(f.now) != nil
+	}); err != nil {
+		t.Fatalf("waiting for the offer: %v", err)
+	}
+	out := f.s.serveDeath()
+	if !out.Resurrect || out.ResurrectOffer == nil {
+		t.Fatalf("death_status carries no offer: %+v", out)
+	}
+	o := *out.ResurrectOffer
+	if o.Caster != GUID(offerer) || o.Name != "Spirit Healer" || !o.Sickness || !o.Timer {
+		t.Fatalf("the offer row: %+v", o)
+	}
+	if o.ExpiresInMS <= 0 || o.ExpiresInMS > offerTimerLife.Milliseconds() {
+		t.Fatalf("expires_in_ms = %d, want 1..%d", o.ExpiresInMS, offerTimerLife.Milliseconds())
+	}
+	// An expired offer is no offer: the bool and the row both go away.
+	f.now = f.now.Add(offerTimerLife + time.Second)
+	if out := f.s.serveDeath(); out.Resurrect || out.ResurrectOffer != nil {
+		t.Fatalf("an expired offer is still reported: %+v", out)
+	}
+}
+
+// TestServeCorpseKeepsTheCorpsesOwnMap: a corpse inside another map is answered with the entrance on the map the
+// ghost stands on (map and position) and with the corpse's own map, so a script can tell the ghost must take the
+// portal rather than run to the position and reclaim there.
+func TestServeCorpseKeepsTheCorpsesOwnMap(t *testing.T) {
+	f := newDeathWorld(t)
+	ctx := context.Background()
+	f.killAndRelease(ctx)
+	// The corpse lies in the dungeon on map 1; the ghost is on map 0, where the entrance is.
+	f.corpseAt = CorpsePoint{X: 1000, Y: 2000, Z: 50, MapID: 1, ShowMapID: 0}
+	out, err := f.s.serveCorpse(ctx)
+	if err != nil {
+		t.Fatalf("serveCorpse: %v\n%s", err, strings.Join(f.lines, "\n"))
+	}
+	if !out.Found || out.Map != 0 || out.CorpseMap != 1 {
+		t.Fatalf("corpse_query = %+v, want the entrance map 0 and corpse_map 1", out)
+	}
+	if out.X != 1000 || out.Y != 2000 || out.Z != 50 {
+		t.Fatalf("the entrance position is %+v", out)
+	}
+	// A corpse on the map the ghost stands on names the same map twice.
+	f.corpseAt = CorpsePoint{X: 1000, Y: 2000, Z: 50, MapID: 1, ShowMapID: 1}
+	out, err = f.s.serveCorpse(ctx)
+	if err != nil {
+		t.Fatalf("serveCorpse on the corpse's map: %v", err)
+	}
+	if out.Map != 1 || out.CorpseMap != 1 {
+		t.Fatalf("corpse_query = %+v, want map and corpse_map 1", out)
+	}
+}
+
+// TestCorpseActionsRefuseAStaleEntrancePoint: a split-map corpse query answered outside the instance caches the
+// entrance point on the show map. After entering the corpse's map without querying again, the walk and the reclaim
+// refuse to use those coordinates on the dungeon map, and no reclaim packet goes out.
+func TestCorpseActionsRefuseAStaleEntrancePoint(t *testing.T) {
+	f := newDeathWorld(t)
+	ctx := context.Background()
+	f.killAndRelease(ctx)
+	// Queried from the entrance map: the corpse is in the dungeon on map 1, the point is the entrance on map 0.
+	f.corpseAt = CorpsePoint{X: 1000, Y: 2000, Z: 50, MapID: 1, ShowMapID: 0}
+	if _, err := f.s.CorpseLocation(ctx); err != nil {
+		t.Fatalf("CorpseLocation at the entrance: %v", err)
+	}
+	// The ghost enters the dungeon without querying again.
+	f.s.world = objects.NewWorld(1)
+	if err := f.s.RunToCorpse(ctx); !errors.Is(err, ErrCorpseRefresh) {
+		t.Fatalf("RunToCorpse = %v, want ErrCorpseRefresh", err)
+	}
+	if err := f.s.ReclaimCorpse(ctx); !errors.Is(err, ErrCorpseRefresh) {
+		t.Fatalf("ReclaimCorpse = %v, want ErrCorpseRefresh", err)
+	}
+	if f.coreSent(wire.CMSGReclaimCorpse) != 0 {
+		t.Fatalf("a reclaim went out against the stale entrance point: %v", f.sent)
+	}
+}
+
+// TestServeDeathPairsTheCorpsePointWithItsMap: death_status reports the cached corpse coordinates with the map they
+// are on (the entrance for a split dungeon corpse), never the corpse's own map, so a caller can use the pair as a
+// waypoint.
+func TestServeDeathPairsTheCorpsePointWithItsMap(t *testing.T) {
+	f := newDeathWorld(t)
+	ctx := context.Background()
+	f.killAndRelease(ctx)
+	f.corpseAt = CorpsePoint{X: 1000, Y: 2000, Z: 50, MapID: 1, ShowMapID: 0}
+	if _, err := f.s.CorpseLocation(ctx); err != nil {
+		t.Fatalf("CorpseLocation: %v", err)
+	}
+	out := f.s.serveDeath()
+	if out.CorpseMap == nil || *out.CorpseMap != 0 || out.CorpseX == nil || *out.CorpseX != 1000 ||
+		out.CorpseY == nil || *out.CorpseY != 2000 || out.CorpseZ == nil || *out.CorpseZ != 50 {
+		t.Fatalf("death_status corpse = %+v, want the entrance point on map 0", out)
+	}
+	// Map 0 and coordinates are emitted as present zeros, never dropped by omitempty.
+	raw, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"corpse_map":0`) || !strings.Contains(string(raw), `"corpse_x":1000`) {
+		t.Fatalf("the split-map point omits a zero map or its coordinates: %s", raw)
+	}
+	// No known corpse emits none of the four fields.
+	raw, err = json.Marshal(newDeathWorld(t).s.serveDeath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "corpse_map") || strings.Contains(string(raw), "corpse_x") {
+		t.Fatalf("an unknown corpse emitted a point: %s", raw)
+	}
+	// A revival clears the live corpse: the historical point stays in the report, never in the RPC.
+	f.revive()
+	f.s.observeSelf(f.now)
+	out = f.s.serveDeath()
+	if out.Phase != "alive" || out.CorpseMap != nil || out.CorpseX != nil || out.CorpseY != nil || out.CorpseZ != nil {
+		t.Fatalf("death_status after the revival = %+v, want no corpse point", out)
 	}
 }
 

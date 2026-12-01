@@ -892,6 +892,13 @@ type ServeStatus struct {
 	OnTaxi        bool `json:"on_taxi"`
 	ServerPackets int  `json:"server_packets"`
 	ParseErrors   int  `json:"parse_errors"`
+	// UnknownOpcodes counts the server packets whose wire number has no name in the opcode table, by the name the
+	// report gives them ("wire 0xNNNNNN"): the map a protocol-drift check reads while the session runs. Past the
+	// report's cap every further number counts under "other unknown wire opcodes", so the map stays bounded.
+	UnknownOpcodes map[string]int `json:"unknown_opcodes"`
+	// LastSeq is the newest event sequence the session log holds, 0 before the first event: the cursor a tail
+	// starts at to see only what happens next.
+	LastSeq uint64 `json:"last_seq"`
 	// MonoMS is the process's steady clock at this answer, the axis a combat row's mono_ms is on.
 	MonoMS       int64     `json:"mono_ms"`
 	BaseTime     time.Time `json:"base_time"`
@@ -1001,6 +1008,21 @@ func (s *session) serveStatus(st *serveState) ServeStatus {
 		out.ServerPackets += n
 	}
 	out.ParseErrors = s.report.ParseErrors
+	out.UnknownOpcodes = s.unknownOpcodes()
+	out.LastSeq = s.EventLog().Last()
+	return out
+}
+
+// unknownOpcodes is the report's unknown-wire-number counts: the keys the packet count gives a wire number the
+// opcode table does not name ("wire 0xNNNNNN") and the bucket every one past the cap collapses into. No new
+// parsing: the counter is the one countPacket already keeps.
+func (s *session) unknownOpcodes() map[string]int {
+	out := map[string]int{}
+	for name, n := range s.report.Counts {
+		if strings.HasPrefix(name, "wire 0x") || name == otherUnknownKey {
+			out[name] = n
+		}
+	}
 	return out
 }
 

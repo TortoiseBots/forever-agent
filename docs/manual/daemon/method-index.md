@@ -4,7 +4,7 @@ title: Method index
 description: Every method a forever serve daemon registers, with its parameters, what it does and the page that explains it.
 tags: [daemon, methods, reference, rpc]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-29T12:00:00Z }
+generated: { by: forever-agent docs, at: 2026-11-29T21:30:00Z }
 sources:
   - id: method-table
     resource: internal/forever/world/serve_session_methods.go
@@ -269,7 +269,7 @@ Call shape, error codes and the `rpc` command are on [RPC basics](rpc-basics.md)
 | Method | Params | What it does | Page |
 |---|---|---|---|
 | `events` | `since`, `limit`, `wait_ms` | The combat log | [Events and logs](events-and-logs.md#events) |
-| `event_log` | `since`, `limit`, `wait_ms` | The session's ordered event stream | [Events and logs](events-and-logs.md#event_log) |
+| `event_log` | `since`, `kinds`, `party_only`, `limit`, `wait_ms` | The session's ordered event stream | [Events and logs](events-and-logs.md#event_log) |
 | `gm_combatlog` | `guid`, `name`, `mode` | The core's GM combat-log watch | [Events and logs](events-and-logs.md#gm_combatlog) |
 
 # GM and test bench
