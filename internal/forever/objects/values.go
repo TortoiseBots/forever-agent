@@ -350,10 +350,11 @@ func (i *Info) guid(b *wire.Buffer) wire.GUID {
 
 // Power types (SharedDefines.h:292-300).
 const (
-	powerMana   uint8 = 0
-	powerRage   uint8 = 1
-	powerEnergy uint8 = 3
-	powerCombo  uint8 = 4
+	powerMana      uint8 = 0
+	powerRage      uint8 = 1
+	powerEnergy    uint8 = 3
+	powerCombo     uint8 = 4
+	powerHappiness uint8 = 27 // POWER_HAPPINESS (SharedDefines.h:322): a hunter pet's happiness, max 1000000
 )
 
 // powerTypesByClass is the power TYPES a player class's Power/MaxPower array holds, in slot order. The server
@@ -401,6 +402,10 @@ func (i *Info) PowerSlot(powerType uint8) (int, bool) {
 			return 1, true
 		case powerCombo:
 			return 2, true
+		case powerHappiness:
+			// POWER_HAPPINESS is slot 6 on every creature (StatSystem.cpp:1266). The core returns it only
+			// for a hunter pet; the caller that reads the value checks the maximum it reported.
+			return 6, true
 		case 3: // POWER_ALTERNATE_QUEST
 			return 3, true
 		case 8: // POWER_ALTERNATE_ENCOUNTER
@@ -418,6 +423,20 @@ func (i *Info) PowerOf(powerType uint8) int32 {
 		return i.Power[slot]
 	}
 	return 0
+}
+
+// Happiness returns a hunter pet's happiness and the maximum it reported, from the creature power slot
+// POWER_HAPPINESS (SharedDefines.h:322, StatSystem.cpp:1266). ok is false when the slot has no maximum, which
+// is what a warlock's pet and a unit whose slot never arrived carry; a value without a maximum is not happiness.
+func (i *Info) Happiness() (value, maximum int32, ok bool) {
+	slot, placed := i.PowerSlot(powerHappiness)
+	if !placed {
+		return 0, 0, false
+	}
+	if maximum = i.MaxPower[slot]; maximum <= 0 {
+		return 0, 0, false
+	}
+	return i.Power[slot], maximum, true
 }
 
 // PowerValue returns the unit's current and maximum power for the bar its display power selects. DisplayPower is a

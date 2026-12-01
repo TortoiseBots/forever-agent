@@ -290,6 +290,12 @@ type ServePet struct {
 	Distance  float32 `json:"distance"`
 	Moving    bool    `json:"moving"`
 
+	// A hunter pet's happiness (POWER_HAPPINESS, SharedDefines.h:322); absent for a warlock's pet or a pet whose
+	// maximum never arrived.
+	Happiness      int32  `json:"happiness,omitempty"`
+	HappinessMax   int32  `json:"happiness_max,omitempty"`
+	HappinessState string `json:"happiness_state,omitempty"`
+
 	// Bar is true when the session holds the pet's control bar. React and Command are the last state the server or
 	// this session's own order set; Enabled is false while the character is mounted.
 	Bar     bool            `json:"bar"`
@@ -313,6 +319,10 @@ func (s *session) servePet() ServePet {
 		Health: u.Health, MaxHealth: u.MaxHealth, PowerType: u.PowerType, Power: u.Power, MaxPower: u.MaxPower,
 		InCombat: u.InCombat, Target: u.Target, Distance: u.Distance, Moving: u.Moving,
 	}
+	if happiness, maximum, ok := o.Info.Happiness(); ok {
+		out.Happiness, out.HappinessMax = happiness, maximum
+		out.HappinessState = happinessState(happiness, maximum)
+	}
 	w := s.petState()
 	out.Refused = w.refused
 	if w.bar != nil && w.bar.Pet == o.GUID {
@@ -322,6 +332,19 @@ func (s *session) servePet() ServePet {
 		out.Spells = s.petSpells(w.bar)
 	}
 	return out
+}
+
+// happinessState is the core's state of a hunter pet (Pet.cpp:961-969): below a third of the reported maximum is
+// unhappy, at or above two thirds is happy, else content. The thirds are integer divisions, so at a 1000000 maximum
+// 333333 is content and 666666 is happy.
+func happinessState(happiness, maximum int32) string {
+	switch {
+	case int64(happiness) < int64(maximum)/3:
+		return "unhappy"
+	case int64(happiness) >= 2*int64(maximum)/3:
+		return "happy"
+	}
+	return "content"
 }
 
 // petSpells lists a bar's spells the way the client's own bar shows them: every spell button of slots 3-6, then every
