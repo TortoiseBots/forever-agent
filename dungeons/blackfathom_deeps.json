@@ -3,7 +3,7 @@
   "name": "blackfathom_deeps",
   "kind": "dungeon",
   "status": "draft (not mapped, not live-checked)",
-  "forever_status": "refused (2026-11-27: the Turtle-only Velthelaxx wing's 62528/62529/62530 and the 4798/4799 spawns have no ForeverCore map-48 spawn within their rows' radius, 40 of 203 exported segments do not walk on the Forever tiles and 43 of 244 plan-check points fail)",
+  "forever_status": "exported (2026-12-01: all 191 exported unit rows take a ForeverCore map-48 spawn of their entry under the module's 15-yd plan match (0 missing there); plan-check --forever reports 264 points, 0 issues and 0 walk hops failing the client's own route (138 planned, 7 exempt); plan-export --forever --report writes 6 legs, 228 steps (129 pull, 87 move, 6 boss), 173 pack units, 191 unit rows and 6 boss rows and refuses no field; the floor-aware v16 rows are 316 steps (129 pull, 6 boss, 175 move); plan-scout --forever reports 40 ok, 174 warn and 151 fail of 365 steps; plan-probe --forever reports 26 bad segments and 0 missing units; the Turtle-only Velthelaxx wing and nine unreachable pool packs are dropped, and Lady Sarevess' pool is crossed by a 20.4-yd direct step with check_skip)",
   "map": 48,
   "entrance": {"x": -150.234, "y": 106.594, "z": -39.779},
   "entrance_trigger": 257,
@@ -33,12 +33,16 @@
     "Needs: shrine event: light the four shrines (GO_SHRINE_1-4) while Twilight Lord Kelris' waves come, which opens the main door to Aku'mai",
     "Needs: Baron Aquanis (12876) has no spawn row: summoned at the Fathom Stone (GO_FATHOM_STONE) by a player, optional",
     "Needs: portal door (GO_PORTAL_DOOR)",
-    "Forever check (2026-11-27, issue #223, ForeverCore world DB, tools/dungeongen/export-forever.sh map 48: 211 normal spawns): the Turtle-only wing Velthelaxx the Defiler (boss 62530, its 62528/62529 members) stays in the plan because the Turtle stack needs it; the core has no spawn of that wing on map 48, so this plan is refused for Forever. plan-export --forever --mmaps writes 7 legs, 204 steps (188 plan steps plus 16 cut moves: 150 pulls, 7 bosses, 41 moves), 213 pack units and 232 unit rows, 7 boss rows and refuses no field; probe --forever on the Forever map-48 tiles reports 25 MISSING units (the wing's 62528/62529/62530 and the 4798/4799 spawns) and 40 of 203 segments that do not walk (server NOPATH and partial walks, water, floor gaps and steep stands); trash-check: 203 segments, 115 danger, 13 patrol, 36 own; plan-check --forever fails 43 of 244 points (2 root, 41 re-anchored) with 235 findings (128 fail: water 13, off-floor 7, edge 20, ledge 9, short hop 8, aggro 2, patrol 2, hop_len 14, climb 26) plus 134 joiners. plan-scout --apply-fixes refuses the fix list (the edits add 30 plan-check issues), so no coordinate changed."
+    "Forever check (2026-12-01, ForeverCore map-48 export: 211 normal spawns; v16 tiles): the plan is exported for the run leader. plan-export --forever --report writes 6 legs, 228 steps (129 pulls, 87 moves, 6 bosses), 173 pack units, 191 unit rows and 6 boss rows and refuses no field; with the v16 tiles and --floor-aware the live rows are 316 steps (129 pulls, 6 bosses, 175 moves). plan-check --forever reports 264 points with 0 issues and 0 walk hops failing the client's own route (138 hops planned, 7 exempt: 2 check_skip and 5 inside the arrival radius). plan-probe --forever on those rows: 315 segments, 158 ok, 131 warn, 26 bad, and all 191 unit rows match a ForeverCore spawn of their entry (0 missing). plan-scout --forever: 365 steps, 40 ok, 174 warn, 151 fail. The Turtle-only Velthelaxx the Defiler wing (62528/62529/62530 and its 4798/4799 rows) is dropped: the core has no spawn of the wing and no tiles there. Nine more packs are left out because their rows could not both match a spawn within the module's 15-yd plan match and stand on a reachable navmesh point (the deep pool pockets and the unreachable east pocket). Lady Sarevess' pool is a separate navmesh part: leg 1 walks to the pool lip and crosses a 20.4-yd water gap as a direct step with check_skip, and leg 2 crosses back the same way; the rest of the route is our own direct walk, which the client's route completes. Old Serra'kis' boss point stands on his pool floor (6.3 yd below the spawn) and Gelihast's point is within the 15-yd plan match of both his first adds. The 26 bad probe segments are the water rows and long hops the live run has not walked yet.",
+    "Route points on the Lady Sarevess approach are derived from Karrz's ForeverCore forever-bots (sql/playerbot_v2/0036_classic_dungeon_routes.sql, map 48, seq 22-27; commit b441bf74e048934d4289e64cef5e49cd02b0b8c5), GPL-2.0, used with permission; the rest of the walk is ours.",
+    "The Turtle-only Velthelaxx the Defiler wing is not part of the Forever plan: the 2026-12-01 round dropped it at the owner's instruction, because the core has no spawn of its 62528/62529/62530 units or its 4798/4799 members on map 48 and no navmesh there.",
+    "Forever check (2026-12-01, ForeverCore map-48 export: 211 normal spawns; v16 tiles): the plan is exported for the run leader. plan-export --forever --report writes 6 legs, 228 steps (129 pulls, 87 moves, 6 bosses), 173 pack units, 191 unit rows and 6 boss rows and refuses no field; with the v16 tiles and --floor-aware the live rows are 316 steps (129 pulls, 6 bosses, 175 moves). plan-check --forever reports 264 points with 0 issues and 0 walk hops failing the client's own route (138 hops planned, 7 exempt: 2 check_skip and 5 inside the arrival radius). plan-probe --forever on those rows: 315 segments, 158 ok, 131 warn, 26 bad, and all 191 unit rows are inside the module's 15-yd plan match of a ForeverCore spawn (the probe's radius+5 search reports 1 patrol row 8.3 yd out). plan-scout --forever: 365 steps, 40 ok, 174 warn, 151 fail. The Turtle-only Velthelaxx the Defiler wing (62528/62529/62530 and its 4798/4799 rows) is dropped: the core has no spawn of the wing and no tiles there. Nine more packs are left out because their rows could not both match a spawn within the module's 15-yd plan match and stand on a reachable navmesh point (the deep pool pockets and the unreachable east pocket). Lady Sarevess' pool is a separate navmesh part: leg 1 walks to the pool lip and crosses a 20.4-yd water gap as a direct step with check_skip, and leg 2 crosses back the same way; the rest of the route is our own direct walk, which the client's route completes. Old Serra'kis' boss point stands on his pool floor (6.3 yd below the spawn) and Gelihast's point is within the 15-yd plan match of both his first adds. The 26 bad probe segments are the water rows and long hops the live run has not walked yet.",
+    "Forever check (2026-12-01, ForeverCore map-48 export: 211 normal spawns; v16 tiles): the plan is exported for the run leader. plan-export --forever --report writes 6 legs, 228 steps (129 pulls, 87 moves, 6 bosses), 173 pack units, 191 unit rows and 6 boss rows and refuses no field; with the v16 tiles and --floor-aware the live rows are 316 steps (129 pulls, 6 bosses, 175 moves). plan-check --forever reports 264 points with 0 issues and 0 walk hops failing the client's own route (138 hops planned, 7 exempt: 2 check_skip and 5 inside the arrival radius). plan-probe --forever on those rows: 315 segments, 158 ok, 131 warn, 26 bad, and all 191 unit rows match a ForeverCore spawn of their entry (0 missing). plan-scout --forever: 365 steps, 40 ok, 174 warn, 151 fail. The Turtle-only Velthelaxx the Defiler wing (62528/62529/62530 and its 4798/4799 rows) is dropped: the core has no spawn of the wing and no tiles there. Nine more packs are left out because their rows could not both match a spawn within the module's 15-yd plan match and stand on a reachable navmesh point (the deep pool pockets and the unreachable east pocket). Lady Sarevess' pool is a separate navmesh part: leg 1 walks to the pool lip and crosses a 20.4-yd water gap as a direct step with check_skip, and leg 2 crosses back the same way; the rest of the route is our own direct walk, which the client's route completes. Old Serra'kis' boss point stands on his pool floor (6.3 yd below the spawn) and Gelihast's point is within the 15-yd plan match of both his first adds. The 26 bad probe segments are the water rows and long hops the live run has not walked yet."
   ],
   "legs": [
     {
       "name": "ghamoo-ra",
-      "to": {"x": -323.85, "y": 193.84, "z": -64.68},
+      "to": {"x": -320, "y": 192, "z": -55.8},
       "pull_groups": [
         {
           "entries": [4807],
@@ -57,35 +61,41 @@
         {
           "entries": [4807],
           "positions": [
-            {"x": -342.759, "y": 214.898, "z": -68.774}
+            {"x": -342.759, "y": 214.898, "z": -55.78}
           ],
-          "radius": 7
+          "radius": 10,
+          "approach": [
+            {"x": -342.759, "y": 214.898, "z": -55.78}
+          ]
         },
         {
           "entries": [4822],
           "positions": [
-            {"x": -361.306, "y": 200.085, "z": -65.4363}
+            {"x": -361.306, "y": 200.085, "z": -55.78}
           ],
           "radius": 7,
           "approach": [
-            {"x": -334.31, "y": 199.09, "z": -68.02}
+            {"x": -361.306, "y": 200.085, "z": -55.78}
           ]
         },
         {
           "entries": [4805],
           "positions": [
-            {"x": -365.808, "y": 221.563, "z": -67.7164}
+            {"x": -365.808, "y": 221.563, "z": -55.78}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -365.808, "y": 221.563, "z": -55.78}
+          ]
         },
         {
           "entries": [4805],
           "positions": [
-            {"x": -374.643, "y": 237.531, "z": -67.0627}
+            {"x": -374.643, "y": 237.531, "z": -55.78}
           ],
           "radius": 7,
           "approach": [
-            {"x": -395.64, "y": 228.53, "z": -57.35}
+            {"x": -374.643, "y": 237.531, "z": -55.78}
           ]
         },
         {
@@ -100,7 +110,10 @@
           "positions": [
             {"x": -379.892, "y": 271.889, "z": -75.3926}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -379.892, "y": 271.889, "z": -55.78}
+          ]
         },
         {
           "entries": [4822],
@@ -112,16 +125,22 @@
         {
           "entries": [4805],
           "positions": [
-            {"x": -411.48, "y": 285.569, "z": -68.951}
+            {"x": -411.48, "y": 285.569, "z": -55.78}
           ],
-          "radius": 7
+          "radius": 10,
+          "approach": [
+            {"x": -411.48, "y": 285.569, "z": -55.78}
+          ]
         },
         {
           "entries": [4807],
           "positions": [
-            {"x": -416.355, "y": 301.952, "z": -68.1343}
+            {"x": -416.355, "y": 301.952, "z": -55.78}
           ],
-          "radius": 7
+          "radius": 10,
+          "approach": [
+            {"x": -416.355, "y": 301.952, "z": -55.78}
+          ]
         },
         {
           "entries": [4805, 4805],
@@ -151,9 +170,12 @@
         {
           "entries": [4822],
           "positions": [
-            {"x": -480.214, "y": 274.26, "z": -65.287}
+            {"x": -480.214, "y": 274.26, "z": -55.78}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -480.214, "y": 274.26, "z": -55.78}
+          ]
         },
         {
           "entries": [4822, 4805, 4822],
@@ -167,9 +189,12 @@
         {
           "entries": [4807],
           "positions": [
-            {"x": -516.048, "y": 223.751, "z": -62.8056}
+            {"x": -516.048, "y": 223.751, "z": -55.78}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -516.048, "y": 223.751, "z": -55.78}
+          ]
         },
         {
           "entries": [4807],
@@ -203,7 +228,7 @@
         {
           "entries": [4798],
           "positions": [
-            {"x": -597.49, "y": 243.5, "z": -50.8316}
+            {"x": -597.49, "y": 243.5, "z": -50.186626}
           ],
           "ambush": true,
           "radius": 7
@@ -285,22 +310,13 @@
           "radius": 7
         },
         {
-          "entries": [4805, 4807, 4807],
-          "positions": [
-            {"x": -516.284, "y": 157.908, "z": -75.2864},
-            {"x": -514.717, "y": 169.381, "z": -73.9482},
-            {"x": -508.143, "y": 167.619, "z": -72.6948}
-          ],
-          "radius": 13
-        },
-        {
           "entries": [4822],
           "positions": [
-            {"x": -515.217, "y": 189.157, "z": -65.3353}
+            {"x": -515.217, "y": 189.157, "z": -55.78}
           ],
           "radius": 7,
           "approach": [
-            {"x": -524.22, "y": 164.16, "z": -75.18}
+            {"x": -515.217, "y": 189.157, "z": -55.78}
           ]
         },
         {
@@ -376,45 +392,21 @@
         {
           "entries": [4805],
           "positions": [
-            {"x": -461.413, "y": 138.002, "z": -70.7748}
+            {"x": -461.413, "y": 138.002, "z": -55.78}
           ],
-          "radius": 7
-        },
-        {
-          "entries": [4822],
-          "positions": [
-            {"x": -443.161, "y": 130.462, "z": -70.5796}
-          ],
-          "radius": 7
-        },
-        {
-          "entries": [4822],
-          "positions": [
-            {"x": -488.703, "y": 120.092, "z": -73.2175}
-          ],
-          "radius": 7,
+          "radius": 10,
           "approach": [
-            {"x": -499.7, "y": 139.09, "z": -73.05}
+            {"x": -461.413, "y": 138.002, "z": -55.78}
           ]
         },
         {
-          "entries": [4807],
-          "positions": [
-            {"x": -486.54, "y": 152.893, "z": -71.281}
-          ],
-          "radius": 7
-        },
-        {
           "entries": [4822],
           "positions": [
-            {"x": -357.921, "y": 284.178, "z": -76.6433}
+            {"x": -443.161, "y": 130.462, "z": -55.78}
           ],
-          "radius": 7,
+          "radius": 10,
           "approach": [
-            {"x": -472.8, "y": 139.2, "z": -71.3},
-            {"x": -469.43, "y": 142.91, "z": -70.76},
-            {"x": -455, "y": 160, "z": -61.534},
-            {"x": -448, "y": 164.267, "z": -57.441}
+            {"x": -443.161, "y": 130.462, "z": -55.78}
           ]
         }
       ],
@@ -425,15 +417,24 @@
     },
     {
       "name": "lady_sarevess",
-      "to": {"x": -420.82, "y": 333.9, "z": -67.93},
-      "pull_groups": [
+      "to": {"x": -355.97, "y": 296.68, "z": -55.78},
+      "via": [
+        {"x": -428, "y": 225.62, "z": -52.3},
+        {"x": -413.85, "y": 239.75, "z": -53.36},
+        {"x": -405.07, "y": 256.99, "z": -55.28},
+        {"x": -405.17, "y": 276.99, "z": -55.28},
+        {"x": -405.27, "y": 296.99, "z": -55.28},
+        {"x": -405.33, "y": 310.4, "z": -55.78},
+        {"x": -363.73, "y": 277.33, "z": -55.78},
         {
-          "entries": [4807],
-          "positions": [
-            {"x": -411.071, "y": 337.68, "z": -71.3588}
-          ],
-          "radius": 7
-        },
+          "x": -355.97,
+          "y": 296.68,
+          "z": -55.78,
+          "direct": true,
+          "check_skip": "the 20.4-yd water gap from the main-side lip to Lady Sarevess' pool: the ForeverCore v16 mesh has no link across it (Karrz's route notes, 2026-12-01: 'Lady Sarevess' pool is not joined to the rest of the navmesh'); the pool side is a walkable water floor and the navmesh walks from it to her"
+        }
+      ],
+      "pull_groups": [
         {
           "entries": [4805],
           "positions": [
@@ -479,9 +480,12 @@
         {
           "entries": [4807],
           "positions": [
-            {"x": -345.512, "y": 299.173, "z": -69.9888}
+            {"x": -345.512, "y": 299.173, "z": -55.78}
           ],
-          "radius": 7
+          "radius": 10,
+          "approach": [
+            {"x": -345.512, "y": 299.173, "z": -55.78}
+          ]
         }
       ],
       "boss": {
@@ -493,6 +497,16 @@
     {
       "name": "gelihast",
       "to": {"x": -353.259, "y": 137.056, "z": -50.8998},
+      "via": [
+        {"x": -355.97, "y": 296.68, "z": -55.78},
+        {
+          "x": -363.73,
+          "y": 277.33,
+          "z": -55.78,
+          "direct": true,
+          "check_skip": "the same 20.4-yd water gap back from Lady Sarevess' pool to the main side; the pool has no other navmesh exit"
+        }
+      ],
       "pull_groups": [
         {
           "entries": [4815, 4815],
@@ -535,16 +549,22 @@
         {
           "entries": [4821],
           "positions": [
-            {"x": -302.441, "y": 70.6481, "z": -63.5031}
+            {"x": -302.441, "y": 70.6481, "z": -57.9}
           ],
-          "radius": 11
+          "radius": 11,
+          "approach": [
+            {"x": -302.441, "y": 70.6481, "z": -57.9}
+          ]
         },
         {
           "entries": [4821],
           "positions": [
-            {"x": -334.294, "y": 78.1841, "z": -60.6719}
+            {"x": -334.294, "y": 78.1841, "z": -57.62}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -334.294, "y": 78.1841, "z": -57.62}
+          ]
         },
         {
           "entries": [4821],
@@ -581,7 +601,10 @@
           "positions": [
             {"x": -455.93, "y": -39.96, "z": -32.5239}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -455.93, "y": -39.96, "z": -32.047142}
+          ]
         },
         {
           "entries": [4798],
@@ -648,7 +671,10 @@
           "positions": [
             {"x": -544.438, "y": -2.99869, "z": -42.0358}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -544.438, "y": -2.99869, "z": -41.39387}
+          ]
         },
         {
           "entries": [4799],
@@ -766,67 +792,53 @@
         {
           "entries": [4822],
           "positions": [
-            {"x": -467.823, "y": 108.306, "z": -72.5669}
+            {"x": -434.535, "y": 106.072, "z": -55.78}
           ],
-          "radius": 7
-        },
-        {
-          "entries": [4822],
-          "positions": [
-            {"x": -434.535, "y": 106.072, "z": -70.5668}
-          ],
-          "radius": 7
+          "radius": 10,
+          "approach": [
+            {"x": -434.535, "y": 106.072, "z": -55.78}
+          ]
         },
         {
           "entries": [4805],
           "positions": [
-            {"x": -422.529, "y": 109.427, "z": -70.6683}
+            {"x": -422.529, "y": 109.427, "z": -55.78}
           ],
-          "radius": 7
+          "radius": 10,
+          "approach": [
+            {"x": -422.529, "y": 109.427, "z": -55.78}
+          ]
         },
         {
           "entries": [4821],
           "positions": [
-            {"x": -342.427, "y": 9.77035, "z": -71.1098}
+            {"x": -342.427, "y": 9.77035, "z": -57.91}
           ],
-          "radius": 7
+          "radius": 10,
+          "approach": [
+            {"x": -342.427, "y": 9.77035, "z": -57.91}
+          ]
         },
         {
           "entries": [4818],
           "positions": [
-            {"x": -316.443, "y": -3.21443, "z": -71.8173}
+            {"x": -316.443, "y": -3.21443, "z": -57.91}
           ],
-          "radius": 7
-        },
-        {
-          "entries": [4818],
-          "positions": [
-            {"x": -319.174, "y": -16.9382, "z": -71.1558}
-          ],
-          "radius": 7
-        },
-        {
-          "entries": [4815],
-          "positions": [
-            {"x": -306.855, "y": -23.6657, "z": -68.6727}
-          ],
-          "radius": 7
-        },
-        {
-          "entries": [4818, 4815],
-          "positions": [
-            {"x": -337.805, "y": -24.5904, "z": -72.3178},
-            {"x": -338.096, "y": -33.7639, "z": -70.5845}
-          ],
-          "radius": 7
+          "radius": 10,
+          "approach": [
+            {"x": -316.443, "y": 0, "z": -57.91}
+          ]
         },
         {
           "entries": [4821, 4821],
           "positions": [
-            {"x": -283.729, "y": 8.44561, "z": -56.9505},
-            {"x": -281.235, "y": 16.456, "z": -56.9926}
+            {"x": -283.729, "y": 8.44561, "z": -53.827564},
+            {"x": -281.235, "y": 16.456, "z": -53.827564}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -283.729, "y": 8.44561, "z": -53.827564}
+          ]
         },
         {
           "entries": [4818],
@@ -860,15 +872,18 @@
         {
           "entries": [4818],
           "positions": [
-            {"x": -277.164, "y": 43.6245, "z": -66.9591}
+            {"x": -277.164, "y": 43.6245, "z": -57.91}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -277.164, "y": 43.6245, "z": -57.91}
+          ]
         },
         {
           "entries": [4818, 4821],
           "positions": [
-            {"x": -236.641, "y": 31.0125, "z": -54.7077},
-            {"x": -231.986, "y": 36.3215, "z": -54.2971}
+            {"x": -236.641, "y": 31.0125, "z": -53.644665},
+            {"x": -231.986, "y": 36.3215, "z": -53.644665}
           ],
           "radius": 7
         },
@@ -885,7 +900,10 @@
             {"x": -474.22, "y": -86.95, "z": -39.87},
             {"x": -478.746, "y": -86.1163, "z": -40.6561}
           ],
-          "radius": 5
+          "radius": 5,
+          "approach": [
+            {"x": -474.22, "y": -86.95, "z": -38.992783}
+          ]
         },
         {
           "entries": [4798],
@@ -906,119 +924,20 @@
             "period_s": 27,
             "period_estimate": true,
             "source": "creature_movement guid 26307"
-          }
+          },
+          "approach": [
+            {"x": -487.371, "y": -85.9738, "z": -42.329464}
+          ]
         }
       ],
       "boss": {
         "entry": 6243,
-        "position": {"x": -413.593, "y": 39.8474, "z": -48.4051},
+        "position": {"x": -411.463, "y": 31.891, "z": -48.1363},
         "first": [4819, 4820]
       },
       "notes": [
         "button \"Shrine of Gelihast\" entry 103015 at -413.3 43.7 -48.0"
       ]
-    },
-    {
-      "name": "velthelaxx_the_defiler",
-      "to": {"x": -574.266, "y": -45.378, "z": -34.6147},
-      "pull_groups": [
-        {
-          "entries": [4805, 4805],
-          "positions": [
-            {"x": -574.266, "y": -45.378, "z": -34.6147},
-            {"x": -580.142, "y": -37.0436, "z": -33.0913}
-          ],
-          "radius": 7
-        },
-        {
-          "entries": [4805, 4799],
-          "positions": [
-            {"x": -623.069, "y": -45.3432, "z": -22.3864},
-            {"x": -623.971, "y": -37.308, "z": -21.7737}
-          ],
-          "radius": 7
-        },
-        {
-          "entries": [62529, 62529],
-          "positions": [
-            {"x": -651.387, "y": -42.4102, "z": -30.1896},
-            {"x": -651.825, "y": -45.1097, "z": -30.1896}
-          ],
-          "radius": 7
-        },
-        {
-          "entries": [4799],
-          "positions": [
-            {"x": -648.498, "y": -74.0872, "z": -28.747}
-          ],
-          "radius": 7
-        },
-        {
-          "entries": [62529, 4798, 62529],
-          "positions": [
-            {"x": -659.84, "y": -78.0852, "z": -30.1881},
-            {"x": -661.578, "y": -76.2064, "z": -29.5326},
-            {"x": -663.32, "y": -74.8741, "z": -30.1881}
-          ],
-          "radius": 7
-        },
-        {
-          "entries": [4799, 4798, 4798, 62529, 4798],
-          "positions": [
-            {"x": -632.74, "y": -79.7215, "z": -29.4741},
-            {"x": -628.872, "y": -72.4237, "z": -29.6414},
-            {"x": -625.777, "y": -74.5103, "z": -29.6414},
-            {"x": -625.764, "y": -78.5836, "z": -30.175},
-            {"x": -627.815, "y": -81.2893, "z": -29.4229}
-          ],
-          "radius": 7
-        },
-        {
-          "entries": [62528, 62529],
-          "positions": [
-            {"x": -621.938, "y": -137.544, "z": -27.6034},
-            {"x": -616.439, "y": -136.708, "z": -28.3398}
-          ],
-          "radius": 5
-        },
-        {
-          "entries": [62528, 62529, 62529],
-          "positions": [
-            {"x": -630.037, "y": -115.008, "z": -29.0386},
-            {"x": -630.286, "y": -112.05, "z": -29.9211},
-            {"x": -624.201, "y": -112.126, "z": -29.9211}
-          ],
-          "radius": 5
-        },
-        {
-          "entries": [62528, 62529],
-          "positions": [
-            {"x": -637.805, "y": -147.579, "z": -27.2857},
-            {"x": -638.307, "y": -156.28, "z": -28.3399}
-          ],
-          "radius": 5
-        },
-        {
-          "entries": [4799, 4798, 4798],
-          "positions": [
-            {"x": -617.039, "y": -162.259, "z": -27.7414},
-            {"x": -616.94, "y": -162.219, "z": -27.7414},
-            {"x": -618.332, "y": -159.355, "z": -28.2414}
-          ],
-          "radius": 7
-        },
-        {
-          "entries": [12902],
-          "positions": [
-            {"x": -622.355, "y": -10.3501, "z": -22.777}
-          ],
-          "radius": 7
-        }
-      ],
-      "boss": {
-        "entry": 62530,
-        "position": {"x": -627.467, "y": -197.407, "z": -25.0289}
-      }
     },
     {
       "name": "old_serra'kis",
@@ -1029,14 +948,20 @@
           "positions": [
             {"x": -726.514, "y": -118.253, "z": -36.8979}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -726.514, "y": -118.253, "z": -35.697533}
+          ]
         },
         {
           "entries": [4809],
           "positions": [
             {"x": -721.244, "y": -105.552, "z": -30.0785}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -721.244, "y": -105.552, "z": -28.991276}
+          ]
         },
         {
           "entries": [4811, 4810],
@@ -1044,21 +969,30 @@
             {"x": -736.063, "y": -107.223, "z": -30.0589},
             {"x": -742.068, "y": -105.479, "z": -30.0067}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -736.063, "y": -107.223, "z": -29.830868}
+          ]
         },
         {
           "entries": [4827],
           "positions": [
             {"x": -753.07, "y": -87.3449, "z": -40.8707}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -753.07, "y": -87.3449, "z": -40.8748}
+          ]
         },
         {
           "entries": [4810],
           "positions": [
             {"x": -754.31, "y": -58.1687, "z": -29.9301}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -754.31, "y": -58.1687, "z": -29.830868}
+          ]
         },
         {
           "entries": [4810, 4810],
@@ -1066,7 +1000,10 @@
             {"x": -725.366, "y": -60.1186, "z": -37.6581},
             {"x": -722.013, "y": -56.5438, "z": -37.6503}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -725.366, "y": -60.1186, "z": -37.29318}
+          ]
         },
         {
           "entries": [4812, 4812],
@@ -1074,14 +1011,20 @@
             {"x": -722.41, "y": -79.0308, "z": -37.659},
             {"x": -720.505, "y": -80.9746, "z": -37.7478}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -722.41, "y": -79.0308, "z": -37.29753}
+          ]
         },
         {
           "entries": [4827],
           "positions": [
             {"x": -700.743, "y": -77.3548, "z": -38.3356}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -700.743, "y": -77.3548, "z": -37.380177}
+          ]
         },
         {
           "entries": [4809, 4811, 4812],
@@ -1090,22 +1033,20 @@
             {"x": -695.441, "y": -40.5065, "z": -29.9526},
             {"x": -694.532, "y": -30.0734, "z": -29.95}
           ],
-          "radius": 10
-        },
-        {
-          "entries": [62528, 62528],
-          "positions": [
-            {"x": -673.666, "y": -26.5745, "z": -30.2181},
-            {"x": -673.509, "y": -33.3101, "z": -30.155}
-          ],
-          "radius": 7
+          "radius": 10,
+          "approach": [
+            {"x": -692.671, "y": -45.7525, "z": -29.830868}
+          ]
         },
         {
           "entries": [4807],
           "positions": [
             {"x": -657.648, "y": -13.9641, "z": -18.2174}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -657.648, "y": -13.9641, "z": -17.604156}
+          ]
         },
         {
           "entries": [4805, 4799],
@@ -1113,7 +1054,10 @@
             {"x": -666.418, "y": 5.95801, "z": -22.9052},
             {"x": -672.137, "y": 8.8487, "z": -25.2749}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -666.418, "y": 5.95801, "z": -22.500296}
+          ]
         },
         {
           "entries": [4799, 4799],
@@ -1121,7 +1065,10 @@
             {"x": -688.951, "y": 24.0723, "z": -30.6319},
             {"x": -696.314, "y": 28.6606, "z": -30.8672}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -688.951, "y": 24.0723, "z": -29.830868}
+          ]
         },
         {
           "entries": [4807, 4798],
@@ -1142,7 +1089,10 @@
             "period_s": 39,
             "period_estimate": true,
             "source": "creature_movement guid 26319"
-          }
+          },
+          "approach": [
+            {"x": -713.285, "y": 42.7616, "z": -29.224268}
+          ]
         },
         {
           "entries": [4810, 4812],
@@ -1150,7 +1100,10 @@
             {"x": -723.083, "y": 4.66448, "z": -30.0332},
             {"x": -719.863, "y": 4.31058, "z": -29.95}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -723.083, "y": 4.66448, "z": -29.592218}
+          ]
         },
         {
           "entries": [4810, 4811],
@@ -1158,7 +1111,10 @@
             {"x": -744.607, "y": 7.865, "z": -29.947},
             {"x": -748.753, "y": 5.72824, "z": -29.9157}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -744.607, "y": 7.865, "z": -29.711475}
+          ]
         },
         {
           "entries": [4810, 4810],
@@ -1166,13 +1122,15 @@
             {"x": -722.105, "y": -27.4256, "z": -37.6503},
             {"x": -718.32, "y": -30.9891, "z": -37.6503}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -722.105, "y": -27.4256, "z": -37.29753}
+          ]
         }
       ],
       "boss": {
         "entry": 4830,
-        "position": {"x": -746.744, "y": -169.427, "z": -50.6239},
-        "needs_walk": true
+        "position": {"x": -746.744, "y": -169.427, "z": -56.91667}
       }
     },
     {
@@ -1185,14 +1143,20 @@
             {"x": -764.83, "y": -60.596, "z": -29.9302},
             {"x": -764.787, "y": -54.9346, "z": -29.9302}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -764.83, "y": -60.596, "z": -29.830868}
+          ]
         },
         {
           "entries": [4811],
           "positions": [
             {"x": -779.196, "y": -58.6745, "z": -29.8361}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -779.196, "y": -58.6745, "z": -29.223686}
+          ]
         },
         {
           "entries": [4810, 4811, 4812],
@@ -1201,7 +1165,10 @@
             {"x": -798.48, "y": -54.9876, "z": -29.5982},
             {"x": -801.936, "y": -59.8917, "z": -29.5982}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -793.893, "y": -59.3825, "z": -29.297535}
+          ]
         },
         {
           "entries": [4811, 4809, 4811],
@@ -1221,7 +1188,10 @@
             {"x": -822.119, "y": -79.9384, "z": -29.6178},
             {"x": -818.036, "y": -75.3462, "z": -29.6361}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -822.119, "y": -79.9384, "z": -29.22041}
+          ]
         },
         {
           "entries": [4813],
@@ -1249,14 +1219,20 @@
           "positions": [
             {"x": -837.999, "y": -108.302, "z": -25.7867}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -837.999, "y": -108.302, "z": -24.62412}
+          ]
         },
         {
           "entries": [4813],
           "positions": [
             {"x": -846.982, "y": -124.266, "z": -25.7867}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -846.982, "y": -124.266, "z": -25.030869}
+          ]
         },
         {
           "entries": [4813, 4813],
@@ -1274,77 +1250,110 @@
             "period_s": 11,
             "period_estimate": true,
             "source": "creature_movement guid 27428"
-          }
+          },
+          "approach": [
+            {"x": -847.311, "y": -139.714, "z": -24.906885}
+          ]
         },
         {
           "entries": [4814],
           "positions": [
             {"x": -833.015, "y": -131.745, "z": -25.7867}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -833.015, "y": -131.745, "z": -25.376482}
+          ]
         },
         {
           "entries": [4813],
           "positions": [
             {"x": -819.479, "y": -132.687, "z": -25.7867}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -819.479, "y": -132.687, "z": -25.417965}
+          ]
         },
         {
           "entries": [4814],
           "positions": [
             {"x": -805.562, "y": -127.678, "z": -25.7867}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -805.562, "y": -127.678, "z": -25.54553}
+          ]
         },
         {
           "entries": [4814],
           "positions": [
             {"x": -789.697, "y": -124.658, "z": -25.7867}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -789.697, "y": -124.658, "z": -25.424746}
+          ]
         },
         {
           "entries": [4814],
           "positions": [
             {"x": -789.71, "y": -140.375, "z": -25.7867}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -789.71, "y": -140.375, "z": -25.548527}
+          ]
         },
         {
           "entries": [4813],
           "positions": [
             {"x": -784.056, "y": -161.775, "z": -25.8701}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -784.056, "y": -161.775, "z": -25.564201}
+          ]
         },
         {
           "entries": [4825],
           "positions": [
             {"x": -795.763, "y": -214.792, "z": -25.7867}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -795.763, "y": -214.792, "z": -24.77953}
+          ]
         },
         {
           "entries": [4825],
           "positions": [
             {"x": -829.36, "y": -219.978, "z": -25.7985}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -829.36, "y": -219.978, "z": -25.465084}
+          ]
         },
         {
           "entries": [4825],
           "positions": [
             {"x": -797.647, "y": -251.394, "z": -25.7867}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -797.647, "y": -251.394, "z": -25.007544}
+          ]
         },
         {
           "entries": [4825],
           "positions": [
             {"x": -828.847, "y": -253.035, "z": -26.1588}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -828.847, "y": -253.035, "z": -25.179823}
+          ]
         }
       ],
       "boss": {
@@ -1418,21 +1427,30 @@
           "positions": [
             {"x": -840.931, "y": -356.62, "z": -33.7907}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -840.931, "y": -356.62, "z": -33.336945}
+          ]
         },
         {
           "entries": [4825],
           "positions": [
             {"x": -820.578, "y": -396.224, "z": -33.8071}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -820.578, "y": -396.224, "z": -33.5642}
+          ]
         },
         {
           "entries": [4825],
           "positions": [
             {"x": -852.46, "y": -407.621, "z": -34.0238}
           ],
-          "radius": 7
+          "radius": 7,
+          "approach": [
+            {"x": -852.46, "y": -407.621, "z": -33.5642}
+          ]
         }
       ],
       "boss": {

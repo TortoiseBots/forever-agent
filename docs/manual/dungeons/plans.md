@@ -101,9 +101,9 @@ prints the whole value, free text included.
 
 The check runs in batches (issue #223); a plan's own `forever_status` and `notes` carry the numbers, and
 `docs/forever/PLAN-STATUS.md` is the one table of every plan's status. Of the classic
-dungeons, `stormwind_stockade`, `ragefire_chasm`, `wailing_caverns` and the Naralex event
+dungeons, `stormwind_stockade`, `ragefire_chasm`, `wailing_caverns`, `blackfathom_deeps` and the Naralex event
 (`wailing_caverns-extra`) are `exported`, and `deadmines`,
-`shadowfang_keep`, `blackfathom_deeps`, `gnomeregan`, `razorfen_kraul`, the four Scarlet Monastery wings
+`shadowfang_keep`, `gnomeregan`, `razorfen_kraul`, the four Scarlet Monastery wings
 (`scarlet_graveyard`, `scarlet_library`, `scarlet_armory`, `scarlet_cathedral`), `razorfen_downs`, `uldaman`,
 `sunken_temple`, `zulfarrak`, `maraudon_purple`, `maraudon_orange`, `lower_blackrock_spire`, `blackrock_depths`,
 `scholomance`, the three Dire Maul wings (`dire_maul_east`, `dire_maul_north`, `dire_maul_west`), `stratholme_live` and

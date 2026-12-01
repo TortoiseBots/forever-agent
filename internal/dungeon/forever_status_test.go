@@ -90,8 +90,10 @@ func TestSharedPlansKeepTurtleContent(t *testing.T) {
 		{"deadmines", map[uint32]int{3450: 8}},
 		// Sever (14682) and Prelate Ironmane (61969) are Turtle bosses, the Spectral Clerics (61970) the court's casters.
 		{"shadowfang_keep", map[uint32]int{14682: 1, 61969: 1, 61970: 9}},
-		// The Velthelaxx the Defiler wing: the boss (62530) and its members (62528, 62529).
-		{"blackfathom_deeps", map[uint32]int{62528: 5, 62529: 9, 62530: 1}},
+		// Blackfathom Deeps' Turtle-only Velthelaxx the Defiler wing (62528/62529/62530 and its 4798/4799
+		// spawns) is not in the plan: the 2026-12-01 Forever round dropped it at the owner's instruction (the
+		// core has no spawn of the wing and no tiles there), so the plan now exports.
+		{"blackfathom_deeps", nil},
 		// Razorfen Kraul's Turtle-only units: Bramblehide Rootshaper (9), its Gnarled Bramblehide (5) and Rotthorn (1).
 		{"razorfen_kraul", map[uint32]int{62501: 9, 62502: 5, 62503: 1}},
 		// Scarlet Graveyard's Turtle spawns: the Scarlet Jailer pack (14), Duke Dreadmoore and Scorn.
@@ -189,7 +191,7 @@ func TestSharedPlansKeepTurtleContent(t *testing.T) {
 		// unit, and its three core spawn rows and the off-tiles point were re-placed in the #301 plan round; the Naralex
 		// event (#314) has none either and exports since gossip and hold rows are carried. Those two are the exported ones.
 		want := ForeverRefused
-		if tc.plan == "wailing_caverns" || tc.plan == "wailing_caverns-extra" {
+		if tc.plan == "wailing_caverns" || tc.plan == "wailing_caverns-extra" || tc.plan == "blackfathom_deeps" {
 			want = ForeverExported
 		}
 		if word, _, _ := strings.Cut(p.ForeverStatus, " "); word != want {
