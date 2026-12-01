@@ -7,6 +7,10 @@ import (
 	"encoding/json"
 	"testing"
 	"time"
+
+	"github.com/pjerra/forever-agent/internal/forever/objects"
+	"github.com/pjerra/forever-agent/internal/forever/party"
+	"github.com/pjerra/forever-agent/internal/forever/wire"
 )
 
 // TestEventLogPagingMoreDropped: a page is at most the limit, next is the last row read, more says another page
@@ -88,6 +92,36 @@ func TestEventLogFilteredRead(t *testing.T) {
 	r = log.ReadFilter(0, 10, EventFilter{Kinds: []string{"no_such_kind"}})
 	if len(r.Rows) != 0 || r.Next != 6 || r.More {
 		t.Fatalf("an unknown kind: %d row(s) next=%d more=%v", len(r.Rows), r.Next, r.More)
+	}
+}
+
+// TestEventLogPartyOnlyKeepsAnOwnedUnitsCombat: party_only keeps a row whose side is a unit owned by the player or a
+// party member (a pet or guardian), the owner rule the pet layer runs on.
+func TestEventLogPartyOnlyKeepsAnOwnedUnitsCombat(t *testing.T) {
+	f := newDeathWorld(t)
+	member := wire.GUID{Low: 0x7A1, High: uint64(objects.TypePlayer) << 58}
+	f.s.party = &party.State{RosterValid: true, Members: map[wire.GUID]*party.Member{member: {}}}
+	hostile := wire.GUID{Low: 0x7B1, High: uint64(objects.TypeUnit) << 58}
+	own := func(pet, by wire.GUID) {
+		info := objects.Info{Type: objects.TypeUnit, HasObject: true, HasUnit: true, SummonedBy: by}
+		info.Complete()
+		f.world.Apply(&objects.Update{Blocks: []objects.WorldFragment{{
+			GUID: pet, ObjectType: objects.TypeUnit, Info: info, ValuesComplete: true,
+		}}}, f.now)
+	}
+	selfPet := wire.GUID{Low: 0x701, High: uint64(objects.TypeUnit) << 58}
+	memberPet := wire.GUID{Low: 0x702, High: uint64(objects.TypeUnit) << 58}
+	own(selfPet, f.self)
+	own(memberPet, member)
+	for _, pet := range []wire.GUID{selfPet, memberPet} {
+		row := newCombatRow("melee", f.now, 0, 7)
+		row.Source = CombatActor{Name: "pet", GUID: eventGUID(pet)}
+		row.Target = CombatActor{Name: "mob", GUID: eventGUID(hostile)}
+		f.s.eventCombat(row, f.now, pet, hostile)
+	}
+	read := f.s.EventLog().ReadFilter(0, 10, EventFilter{PartyOnly: true})
+	if len(read.Rows) != 2 || !read.Rows[0].Party || !read.Rows[1].Party {
+		t.Fatalf("party_only kept %d row(s): %+v", len(read.Rows), read.Rows)
 	}
 }
 

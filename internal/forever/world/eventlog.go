@@ -276,8 +276,25 @@ func (s *session) eventName(packed string, g wire.GUID) string {
 	return ""
 }
 
-// eventParty says whether a guid is this character or a party member, the flag the old daemon's rows carry.
+// eventParty says whether a guid is this character, a party member, or a unit owned by one: a pet, totem or guardian
+// that fights for the party is the party's, by the owner rule the pet layer runs on.
 func (s *session) eventParty(g wire.GUID) bool {
+	if s.unitInParty(g) {
+		return true
+	}
+	if s.world != nil {
+		if o, ok := s.world.Object(g); ok {
+			if owner, _ := unitOwner(o.Info); !owner.IsZero() {
+				return s.unitInParty(owner)
+			}
+		}
+	}
+	return false
+}
+
+// unitInParty is eventParty without the owner rule: the character itself (once its create was seen) or a roster
+// member.
+func (s *session) unitInParty(g wire.GUID) bool {
 	if g.IsZero() {
 		return false
 	}
