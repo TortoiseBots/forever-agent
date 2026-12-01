@@ -507,6 +507,86 @@ func TestServeRaidMoveNoReadbackFails(t *testing.T) {
 	f.wait(t)
 }
 
+// TestServeRaidMoveConfirmRefusesReplacementRaid is this round's finding on the confirmation predicates: the plain
+// move and the swap re-read the group they were planned in before their packet, but their readback checked only the
+// member's subgroup. A raid packet this core refuses is answered with nothing, so a replacement raid that arrives
+// during the wait with the member already in the requested subgroup would have answered for a move the server never
+// applied. The readback must be the planned group's own raid roster.
+func TestServeRaidMoveConfirmRefusesReplacementRaid(t *testing.T) {
+	otherGroup := wire.GUID{Low: 0x5111, High: 0x1B00000000000000}
+
+	t.Run("plain move", func(t *testing.T) {
+		f := newFakeServer(t)
+		f.serveMode = true
+		raidScene(f)
+		f.groupSilent = true // the move is never applied: only a roster that arrives later could look like the answer
+		defer f.close()
+		old := groupConfirmWait
+		groupConfirmWait = 600 * time.Millisecond
+		t.Cleanup(func() { groupConfirmWait = old })
+		// Another raid's roster arrives 100 ms into the confirmation wait, with Botsix already in subgroup 3: its
+		// roster is not this move's answer.
+		injectRosterAfter(f, wire.CMSGChangeSubGroup, 1, 100*time.Millisecond, func() {
+			f.groupPartyGUID = otherGroup
+			f.groupSubgroup["botsix"] = 2 // the 0-based wire subgroup: the raid frame's 3
+		})
+		steps := &stepLog{}
+		a := startServeDaemon(t, f, steps)
+		awaitGroup(t, a, steps, 10)
+		a.mustFail(t, "raid_move", map[string]any{"name": "Botsix", "subgroup": 3}, -32003, "the server did not apply it")
+		f.mu.Lock()
+		sent := len(f.groupSeenChange)
+		f.mu.Unlock()
+		if sent != 1 {
+			t.Fatalf("the move sent %d CMSG_CHANGE_SUB_GROUP, want 1\n%s", sent, steps.joined())
+		}
+		var info ServePartyInfo
+		json.Unmarshal(a.mustCall(t, "party", nil), &info)
+		if got := memberSubgroup(info, "Botsix"); got != 3 {
+			t.Fatalf("the other raid's roster did not reach the model: Botsix is in subgroup %d, want 3\n%s", got, steps.joined())
+		}
+		a.stop(t)
+		f.wait(t)
+	})
+
+	t.Run("swap", func(t *testing.T) {
+		f := newFakeServer(t)
+		f.serveMode = true
+		raidScene(f)
+		f.groupSilent = true // the swap is never applied: only a roster that arrives later could look like the answer
+		defer f.close()
+		old := groupConfirmWait
+		groupConfirmWait = 600 * time.Millisecond
+		t.Cleanup(func() { groupConfirmWait = old })
+		// Another raid's roster arrives 100 ms into the confirmation wait with both members already traded
+		// (Botseven in subgroup 1, Botone in subgroup 2): its roster is not this swap's answer.
+		injectRosterAfter(f, wire.CMSGSwapSubGroups, 1, 100*time.Millisecond, func() {
+			f.groupPartyGUID = otherGroup
+			f.groupSubgroup["botseven"] = 0
+			f.groupSubgroup["botone"] = 1
+		})
+		steps := &stepLog{}
+		a := startServeDaemon(t, f, steps)
+		awaitGroup(t, a, steps, 10)
+		a.mustFail(t, "raid_move", map[string]any{"name": "Botseven", "subgroup": 1, "swap_with": "Botone"},
+			-32003, "the server did not apply it")
+		f.mu.Lock()
+		sent := len(f.groupSeenSwap)
+		f.mu.Unlock()
+		if sent != 1 {
+			t.Fatalf("the swap sent %d CMSG_SWAP_SUB_GROUPS, want 1\n%s", sent, steps.joined())
+		}
+		var info ServePartyInfo
+		json.Unmarshal(a.mustCall(t, "party", nil), &info)
+		if got, other := memberSubgroup(info, "Botseven"), memberSubgroup(info, "Botone"); got != 1 || other != 2 {
+			t.Fatalf("the other raid's roster did not reach the model: Botseven is in %d and Botone in %d, want 1 and 2\n%s",
+				got, other, steps.joined())
+		}
+		a.stop(t)
+		f.wait(t)
+	})
+}
+
 // memberRow returns a party row by its name, zero when the roster has none.
 func memberRow(info ServePartyInfo, name string) ServePartyMember {
 	for _, m := range info.Members {

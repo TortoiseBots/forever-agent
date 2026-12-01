@@ -121,6 +121,14 @@ func (s *session) raidOccupancy(subgroup int) int {
 	return n
 }
 
+// raidRosterOf reports whether the model holds a valid raid roster of the group a paced raid command was planned
+// in. A raid packet the core refuses is answered with nothing, so the wait's readback must be the planned group's
+// own roster: a replacement group keeps the party index the packet names, and its members' subgroups can look
+// exactly like the change the call asked for.
+func (s *session) raidRosterOf(group wire.GUID) bool {
+	return s.party.InParty && s.party.RosterValid && s.party.PartyGUID == group && s.party.Raid
+}
+
 // raidInSubgroup reports whether the roster holds guid in the 1-based subgroup.
 func (s *session) raidInSubgroup(guid wire.GUID, subgroup int) bool {
 	if m, ok := s.party.Members[guid]; ok {
@@ -232,7 +240,7 @@ func (s *session) raidMove(ctx context.Context, g wire.GUID, name string, subgro
 		}
 		s.opts.logf("raid: swap %s with %s", chat.SanitiseName(m.Name), chat.SanitiseName(o.Name))
 		return s.waitRaidConfirm(ctx, what, groupConfirmWait, func() bool {
-			return s.raidInSubgroup(m.GUID, subgroup) && s.raidInSubgroup(o.GUID, from)
+			return s.raidRosterOf(plan.party) && s.raidInSubgroup(m.GUID, subgroup) && s.raidInSubgroup(o.GUID, from)
 		})
 	}
 	if raidSubgroup(m) == subgroup {
@@ -266,7 +274,9 @@ func (s *session) raidMove(ctx context.Context, g wire.GUID, name string, subgro
 		return err
 	}
 	s.opts.logf("raid: move %s to subgroup %d", chat.SanitiseName(m.Name), subgroup)
-	return s.waitRaidConfirm(ctx, what, groupConfirmWait, func() bool { return s.raidInSubgroup(m.GUID, subgroup) })
+	return s.waitRaidConfirm(ctx, what, groupConfirmWait, func() bool {
+		return s.raidRosterOf(group) && s.raidInSubgroup(m.GUID, subgroup)
+	})
 }
 
 // raidSwapPlan is a swap as the roster held it when the move was planned: the raid it was planned in, the two

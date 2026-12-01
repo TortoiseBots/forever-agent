@@ -190,7 +190,9 @@ plain move re-check the group as well: another group's roster reads `raid_move: 
 was paced`, an ended raid reads `raid_move: the group is no longer a raid`, and a rank lost during the wait reads
 `raid_move: the rank changed while the packet was paced: needs the group leader or an assistant`; none of them sends
 a packet. A plain move also re-checks the member's presence, the target subgroup's room and the move another packet
-already made.
+already made. Both the swap and the plain move confirm only on the planned group's own raid roster: a replacement
+raid that already holds the requested subgroups is not taken as the change having landed, and the call ends with
+`raid_move: the server did not apply it`.
 
 The same re-read guards `assistant` and `convert_raid`. An `assistant` change goes out only while the roster still
 holds the raid it was planned in, still a raid and still led by this character: another raid's roster reads
