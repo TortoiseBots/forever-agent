@@ -407,9 +407,11 @@ func (g *brainGame) unit(s *session, o *objects.Object, self wire.GUID, now time
 		Ghost:      o.Ghost,
 		StandState: brainStandState(o.Info.StandState),
 	}
-	if int(o.Info.DisplayPower) < len(o.Info.Power) {
-		u.Power = uint32(max(o.Info.Power[o.Info.DisplayPower], 0))
-		u.MaxPower = uint32(max(o.Info.MaxPower[o.Info.DisplayPower], 0))
+	// The power array is in the class's slot order, not by type: PowerValue resolves the display power
+	// through the unit's own slot map (a warrior's rage is not slot 1, a rogue's energy is not slot 3).
+	if power, maxPower := o.Info.PowerValue(); power > 0 || maxPower > 0 {
+		u.Power = uint32(max(power, 0))
+		u.MaxPower = uint32(max(maxPower, 0))
 	}
 	if s.party != nil {
 		for _, m := range s.party.SnapshotOf() {
@@ -550,13 +552,16 @@ func registerBrainMethods(srv *rpc.Server, st *serveState, b *serveBrain) {
 		}
 		return b.start(p)
 	}))
-	srv.Register("brain_status", serveReadTyped(st, func(_ *session, _ context.Context, _ serveEmpty) (brain.Status, error) {
+	// brain_status and brain_stop answer on the RPC goroutine, not the session loop: the status needs no
+	// session, and a stop must reach the controller while the link is down (the brain outlives a reconnect)
+	// and without waiting behind a world action.
+	srv.Register("brain_status", rpc.Typed(func(_ context.Context, _ serveEmpty) (brain.Status, error) {
 		if b == nil {
 			return needBrain()
 		}
 		return b.ctl.Status(), nil
 	}))
-	srv.Register("brain_stop", serveCallTyped(st, func(_ *session, _ context.Context, _ serveEmpty) (brain.Status, error) {
+	srv.Register("brain_stop", rpc.Typed(func(_ context.Context, _ serveEmpty) (brain.Status, error) {
 		if b == nil {
 			return needBrain()
 		}

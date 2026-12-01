@@ -9,9 +9,11 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pjerra/forever-agent/internal/brain"
 	"github.com/pjerra/forever-agent/internal/events"
+	"github.com/pjerra/forever-agent/internal/forever/objects"
 	"github.com/pjerra/forever-agent/internal/foreverspells"
 	"github.com/pjerra/forever-agent/internal/spells"
 	"github.com/pjerra/forever-agent/internal/spellstate"
@@ -224,5 +226,72 @@ func TestServeBrainMethodsOnTheDaemon(t *testing.T) {
 	}
 	if st := decode(a.mustCall(t, "brain_start", map[string]any{"strategies": []string{"frost_mage"}})); !st.Running {
 		t.Fatalf("a second brain_start after the stop: %+v", st)
+	}
+}
+
+// TestServeBrainStopWhileReconnecting: the controller outlives a reconnect, so a stop during the outage must
+// reach it (the method answers on the RPC goroutine, not the session loop) and the brain must stay stopped
+// once the replacement session is online.
+func TestServeBrainStopWhileReconnecting(t *testing.T) {
+	f := newFakeServer(t)
+	f.serveMode = true
+	f.realmLoop = true
+	f.serveReconnects = 3
+	fastReconnect(t, f, 200*time.Millisecond)
+	defer f.close()
+	steps := &stepLog{}
+	a := startServeDaemon(t, f, steps)
+	waitServeState(t, a, "online", steps)
+	defer func() {
+		a.stop(t)
+		f.close()
+		f.wait(t)
+	}()
+	decode := func(raw []byte) brain.Status {
+		t.Helper()
+		var st brain.Status
+		if err := json.Unmarshal(raw, &st); err != nil {
+			t.Fatalf("the brain's status: %v (%s)", err, raw)
+		}
+		return st
+	}
+	if st := decode(a.mustCall(t, "brain_start", map[string]any{"strategies": []string{"frost_mage"}})); !st.Running {
+		t.Fatalf("brain_start: %+v", st)
+	}
+	f.failLogins(1) // keep the reconnecting window open long enough to stop it there
+	dropServingSocket(t, f)
+	if cur := waitServeState(t, a, "reconnecting", steps); cur.State != "reconnecting" {
+		t.Fatalf("the link did not report reconnecting: %+v", cur)
+	}
+	if st := decode(a.mustCall(t, "brain_stop", nil)); st.Running {
+		t.Fatalf("brain_stop while reconnecting: %+v", st)
+	}
+	waitServeState(t, a, "online", steps)
+	if st := decode(a.mustCall(t, "brain_status", nil)); st.Running {
+		t.Fatalf("the brain resumed on the replacement session: %+v", st)
+	}
+}
+
+// TestBrainAdapterReadsPowerBySlot: the power array is in the class's slot order, not by power type (a warrior's
+// rage is slot 0, its combo points slot 1); the adapter must report the display power's slot.
+func TestBrainAdapterReadsPowerBySlot(t *testing.T) {
+	f, s := portSession(t)
+	self := s.self
+	o, ok := f.world.Object(self)
+	if !ok {
+		t.Fatal("the character left the model")
+	}
+	row := *o
+	row.Info.Type = objects.TypePlayer
+	row.Info.Class = 1        // warrior
+	row.Info.DisplayPower = 1 // POWER_RAGE
+	row.Info.Power = [10]int32{}
+	row.Info.MaxPower = [10]int32{}
+	row.Info.Power[0] = 500
+	row.Info.MaxPower[0] = 1000
+	row.Info.Power[1] = 123 // a decoy: a read by power type would take this slot
+	got := directBrainGame(s).unit(s, &row, self, f.Now())
+	if got.Power != 500 || got.MaxPower != 1000 {
+		t.Fatalf("a warrior's rage: %d/%d, want 500/1000", got.Power, got.MaxPower)
 	}
 }

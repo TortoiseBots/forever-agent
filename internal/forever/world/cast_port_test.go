@@ -10,6 +10,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pjerra/forever-agent/internal/events"
 	"github.com/pjerra/forever-agent/internal/forever/combat"
@@ -26,6 +27,7 @@ id	name	class	skill_line	rank	level	recovery_ms	category_recovery_ms	category	gc
 200	Self Spell	mage	6	0	1	0	0	0	1500	133	0	0	0	16	0	0	0	0	0	0	0	0	0	0	0	0	0	0	6:69:400:1:0
 300	Ground Spell	mage	6	0	1	0	0	0	1500	133	0	0	0	4	0	0	0	0	0	30	0	30	0	0	0	0	0	0	2:0:10:87:0
 400	Channel Spell	mage	6	0	1	0	0	0	1500	133	0	0	0	16	0	0	0	5000	0	30	0	30	0	0	0	0	0	0	3:0:10:87:0
+500	Resurrect Spell	mage	6	0	1	0	0	0	1500	133	0	0	0	16	0	0	2000	0	0	30	0	30	0	100	0	0	0	0	18:0:0:21:0
 `
 
 const portNamesTSV = `# forever-spell-names v1 source=TEST-SCHEMA
@@ -35,6 +37,7 @@ id	name
 200	Self Spell
 300	Ground Spell
 400	Channel Spell
+500	Resurrect Spell
 `
 
 func portSpellTable(t *testing.T) *foreverspells.Table {
@@ -260,5 +263,81 @@ func TestCastPortUsesTheSpellDataForTheTargetBlock(t *testing.T) {
 	ground, _ := s.spellTable().Lookup(300)
 	if got, err := s.castPortTarget(ground, wire.EmptyGUID); err != nil || got.Flags != combat.TargetFlagDest || got.Dst == nil {
 		t.Fatalf("a ground spell: %+v %v", got, err)
+	}
+}
+
+// TestCastPortCastsAResurrectionAtTheDead: a resurrection names a dead unit, which the live-target rule of a
+// normal cast refuses. The port's rule is the spell's own: the dead unit's GUID reaches the wire.
+func TestCastPortCastsAResurrectionAtTheDead(t *testing.T) {
+	f, s := portSession(t, 116, 500)
+	f.castSpell = 500
+	f.killTarget()
+	if o, ok := f.world.Object(f.target); !ok || !o.Dead {
+		t.Fatalf("the target is not dead in the model: %+v %v", o, ok)
+	}
+	// First the same dead target from a spell that does not raise: the live-target rule refuses it.
+	if _, err := s.CastPort(context.Background(), 116, f.target); !errors.Is(err, ErrTargetGone) {
+		t.Fatalf("a normal cast at the dead: %v", err)
+	}
+	outcome, err := s.CastPort(context.Background(), 500, f.target)
+	if err != nil {
+		t.Fatalf("CastPort of a resurrection at the dead: %v", err)
+	}
+	if outcome != "success" || f.lastCastTarget.Unit != f.target {
+		t.Fatalf("the resurrection's outcome %q and target %v", outcome, f.lastCastTarget.Unit)
+	}
+}
+
+// TestCastPortRechecksTheStateAfterTheQuarantineWait: a channel start that arrives while the port waits out a
+// previous attempt's quarantine is seen by the guards, so the cast is refused rather than sent.
+func TestCastPortRechecksTheStateAfterTheQuarantineWait(t *testing.T) {
+	f, s := portSession(t, 116)
+	f.castSpell = 116
+	s.fight.quarantineCast(116, f.Now())
+	injected := false
+	f.beforeWait = func(time.Time) {
+		if injected {
+			return
+		}
+		injected = true
+		f.server(wire.SMSGSpellChannelStart, buildChannelStart(f.self, 400, 3000))
+	}
+	if _, err := s.CastPort(context.Background(), 116, wire.EmptyGUID); !errors.Is(err, ErrCastRunning) {
+		t.Fatalf("CastPort after a channel start during the quarantine wait: %v", err)
+	}
+	if !injected {
+		t.Fatal("the port never waited out the quarantine")
+	}
+	if f.castSeen {
+		t.Fatal("the cast was sent despite the channel")
+	}
+}
+
+// TestCastCanceledAfterSendIsQuarantined: a cast the caller abandons after the packet went out quarantines its
+// generation, so its late start and go cannot complete the retry of the same spell.
+func TestCastCanceledAfterSendIsQuarantined(t *testing.T) {
+	f, s := portSession(t, 116)
+	f.castSpell = 116
+	// The server never starts the canceled attempt (so it leaves no global cooldown) but still owes its go.
+	f.castNoStart = true
+	f.castGoDelay = 500 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	f.beforeWait = func(time.Time) { cancel() }
+	if _, err := s.CastPort(ctx, 116, wire.EmptyGUID); err == nil {
+		t.Fatal("the canceled cast reported a result")
+	}
+	if !f.castSeen {
+		t.Fatal("the canceled cast sent nothing, so there is no generation to abandon")
+	}
+	if _, ok := s.fight.quarantinedUntil(116, f.Now()); !ok {
+		t.Fatal("the abandoned cast left no quarantine")
+	}
+	// The retry waits the quarantine out (the old start and go arrive and are dropped), then sends: with the
+	// fake answering nothing, only the retry's own timeout ends it. Without the quarantine the old go would
+	// complete the retry as a success.
+	f.castNoAnswer = true
+	f.beforeWait = nil
+	if _, err := s.CastPort(context.Background(), 116, wire.EmptyGUID); err == nil || !strings.Contains(err.Error(), "no answer") {
+		t.Fatalf("the retry: %v", err)
 	}
 }

@@ -514,6 +514,22 @@ type FightHook func(ctx context.Context, s *session) error
 // flag test, Object.cpp:2429-2443). The model cannot tell friend from foe: it has faction TEMPLATES but no faction or
 // reputation table, so a friendly unit is only discovered from the server's SMSG_ATTACK_STOP, exactly as a real
 // client's server round trip would.
+// castTarget resolves the unit a cast is aimed at: the fight's live-unit rule, or, for a spell that may name
+// the dead (a resurrection), the model's row for the unit (a corpse is no live unit, but it is a target).
+func (s *session) castTarget(guid wire.GUID, allowDead bool) (*objects.Object, error) {
+	if !allowDead {
+		return s.liveUnit(guid)
+	}
+	o, ok := s.world.Object(guid)
+	if !ok {
+		return nil, ErrTargetGone
+	}
+	if !o.Info.HasUnit {
+		return nil, fmt.Errorf("%w: %s is not a unit", ErrTargetGone, GUID(guid))
+	}
+	return o, nil
+}
+
 func (s *session) liveUnit(guid wire.GUID) (*objects.Object, error) {
 	o, ok := s.world.Object(guid)
 	if !ok {
@@ -770,13 +786,13 @@ func (s *session) Cast(ctx context.Context, spellID int32, target wire.GUID, win
 	if !target.IsZero() {
 		block = combat.UnitTarget(target)
 	}
-	return s.castAt(ctx, spellID, target, block, window)
+	return s.castAt(ctx, spellID, target, block, window, false)
 }
 
 // castAt sends CMSG_CAST_SPELL for one spell with the target block the caller built (a unit, the caster or a
 // ground point, castport.go) and waits for its go or failure, as Cast does. A zero target skips the range and
-// facing checks.
-func (s *session) castAt(ctx context.Context, spellID int32, target wire.GUID, targetBlock combat.SpellTarget, window RangeWindow) (string, error) {
+// facing checks. allowDead lets a resurrection name a dead unit; every other cast needs a live one.
+func (s *session) castAt(ctx context.Context, spellID int32, target wire.GUID, targetBlock combat.SpellTarget, window RangeWindow, allowDead bool) (string, error) {
 	if s.mover == nil {
 		return "", errors.New("world: no mover (the character's create block never arrived)")
 	}
@@ -789,7 +805,7 @@ func (s *session) castAt(ctx context.Context, spellID int32, target wire.GUID, t
 		}
 	}
 	if !target.IsZero() {
-		t, err := s.liveUnit(target)
+		t, err := s.castTarget(target, allowDead)
 		if err != nil {
 			return "", err
 		}
@@ -819,12 +835,23 @@ func (s *session) castAt(ctx context.Context, spellID int32, target wire.GUID, t
 	if err := link.Send(wire.CMSGCastSpell, combat.BuildCastSpell(req)); err != nil {
 		return "", fmt.Errorf("world: CMSG_CAST_SPELL: %w", err)
 	}
+	// A cast that goes out and is then abandoned without an answer (a timeout, the caller's cancel, a dead
+	// link) quarantines its generation on a live session, so its late START/GO/FAILURE cannot complete the
+	// next cast of the spell. The reset runs after this defer, so the generation's ids are still there.
+	answered := false
+	defer func() {
+		if answered || s.linkDead() != nil {
+			return
+		}
+		s.fight.quarantineCast(spellID, link.Now())
+	}()
 	// The wait: a go or a failure ends it; the first matching start extends it by its clamped cast time. The base is
 	// generous because an instant cast still waits for its go and a lagging server answers after one or two ticks.
 	deadline := link.Now().Add(castWaitBase)
 	hardDeadline := link.Now().Add(castWaitMax)
 	for {
 		if s.fight.castSeq > before {
+			answered = true
 			return s.fight.castResult, nil
 		}
 		if ends := s.fight.castEnds; ends.After(deadline) {
@@ -834,9 +861,7 @@ func (s *session) castAt(ctx context.Context, spellID int32, target wire.GUID, t
 			}
 		}
 		if link.Now().After(deadline) {
-			// This generation is abandoned: quarantine the spell so its late START/GO/FAILURE cannot complete the
-			// next Cast of the same spell, and the next Cast waits the window out.
-			s.fight.quarantineCast(spellID, link.Now())
+			// The deferred quarantine above holds this generation off the next Cast of the same spell.
 			return "", fmt.Errorf("world: no answer to CMSG_CAST_SPELL for spell %d", spellID)
 		}
 		if err := link.WaitUntil(ctx, link.Now().Add(100*time.Millisecond)); err != nil {

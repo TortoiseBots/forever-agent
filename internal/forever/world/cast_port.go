@@ -12,6 +12,7 @@ import (
 	"github.com/pjerra/forever-agent/internal/forever/combat"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
 	"github.com/pjerra/forever-agent/internal/foreverspells"
+	"github.com/pjerra/forever-agent/internal/spells"
 )
 
 // Why the port refuses a cast before sending anything.
@@ -68,12 +69,24 @@ var destTargets = []int16{
 // spell that names a unit, a ground point for a destination spell (the target's position, or the character's
 // own when target is zero). It returns the cast's outcome name ("success" or the server's refusal reason).
 func (s *session) CastPort(ctx context.Context, spellID uint32, target wire.GUID) (string, error) {
+	if s.mover == nil {
+		return "", errors.New("world: no mover (the character's create block never arrived)")
+	}
 	sp, ok := s.spellTable().Lookup(spellID)
 	if !ok {
 		return "", fmt.Errorf("cast: spell %d: %w", spellID, ErrSpellUnknown)
 	}
 	if !s.spellbook().known[int32(spellID)] {
 		return "", fmt.Errorf("cast: spell %d (%s): %w", spellID, sp.Name, ErrSpellNotKnown)
+	}
+	// A previous attempt that gave up quarantines its spell; the wait processes that attempt's late answers,
+	// so a channel start or a cooldown they report is seen by the checks below. Checking first and waiting
+	// afterwards would send the cast on a state the quarantine wait has just changed.
+	link := s.transport()
+	if until, ok := s.fight.quarantinedUntil(int32(spellID), link.Now()); ok {
+		if err := link.WaitUntil(ctx, until); err != nil {
+			return "", err
+		}
 	}
 	st := s.ownSpellState()
 	if cs := st.CastState(); cs.Cast.State != "idle" {
@@ -93,7 +106,9 @@ func (s *session) CastPort(ctx context.Context, spellID uint32, target wire.GUID
 		// against the unit the point came from is the caster's own to make, not the packet's.
 		cast = wire.EmptyGUID
 	}
-	return s.castAt(ctx, int32(spellID), cast, block, RangeWindow{})
+	// A resurrection names the dead: the model's target rule for it differs from a living cast's.
+	dead := sp.Flags().Has(spells.FlagResurrect)
+	return s.castAt(ctx, int32(spellID), cast, block, RangeWindow{}, dead)
 }
 
 // castPortTarget builds the target block the spell's implicit targets ask for. A destination spell's point

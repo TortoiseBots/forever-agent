@@ -37,7 +37,8 @@ own spell data, injected as the brain's spell source, so no rule reads the Turtl
 longer than 64 characters or outside letters, digits, dot, underscore and dash is refused with `-32602`. Starting a
 second brain while one runs answers `-32003` (a game refusal, never a second ticker); a start while the link is down
 is refused with the session's own connection code (`-32002` offline, `-32005` reconnecting). `brain_status` and
-`brain_stop` are always answered.
+`brain_stop` are answered on the RPC thread whether or not a session is live, so a brain can be stopped during a
+reconnect and does not resume when the replacement session comes online.
 
 The status carries `running`, `strategies`, `role`, `tank`, `rest_ok`, `ticks`, `actions`, `idle` (why the newest
 tick did nothing), `run_id`, `last_decisions` (newest first: `trigger`, `action`, `relevance`, `result`, `why`,
@@ -58,6 +59,7 @@ implicit targets deciding the target block.
 - A spell that names a unit sends that unit's GUID.
 - A ground spell (a `TARGET_DEST_*` effect) sends a destination: the target unit's position, or the character's
   own position when the brain gives no target.
+- A resurrection may name a dead unit; every other cast at a unit needs a live one.
 
 The port refuses before any packet goes out when:
 
