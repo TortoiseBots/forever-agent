@@ -68,7 +68,8 @@ The port refuses before any packet goes out when:
 - the spell state says a cast or channel runs (a channel counts: `SMSG_SPELL_CHANNEL_START` and
   `SMSG_SPELL_CHANNEL_UPDATE` feed the same state, and the channel rows `channel_start`/`channel_end` are in the
   event log);
-- the global cooldown is still running.
+- the spell's own global cooldown group is still running (an off-GCD spell, an interrupt outside the
+  running group, is not held by another spell's global cooldown).
 
 A refusal the server names is the cast's outcome (the state records it, and the brain holds the spell by reason).
 
