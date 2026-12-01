@@ -3,7 +3,7 @@
   "name": "blackfathom_deeps",
   "kind": "dungeon",
   "status": "draft (not mapped, not live-checked)",
-  "forever_status": "exported (2026-12-01: all 191 exported unit rows take a ForeverCore map-48 spawn of their entry under the module's 15-yd plan match (0 missing there); plan-check --forever reports 264 points, 0 issues and 0 walk hops failing the client's own route (138 planned, 7 exempt); plan-export --forever --report writes 6 legs, 228 steps (129 pull, 87 move, 6 boss), 173 pack units, 191 unit rows and 6 boss rows and refuses no field; the floor-aware v16 rows are 316 steps (129 pull, 6 boss, 175 move); plan-scout --forever reports 40 ok, 174 warn and 151 fail of 365 steps; plan-probe --forever reports 26 bad segments and 0 missing units; the Turtle-only Velthelaxx wing and nine unreachable pool packs are dropped, and Lady Sarevess' pool is crossed by a 20.4-yd direct step with check_skip)",
+  "forever_status": "exported (2026-12-01: all 182 exported unit rows take a ForeverCore map-48 spawn of their entry under the module's 15-yd plan match (0 missing there; the probe's radius+5 search misses 1 patrol row); plan-check --forever reports 252 points, 0 issues and 0 walk hops failing the client's own route (127 planned, 5 exempt); plan-export --forever --report writes 5 legs, 214 steps (122 pull, 81 move, 5 boss), 166 pack units, 182 unit rows and 5 boss rows and refuses no field; the floor-aware v16 rows are 299 steps (122 pull, 5 boss, 166 move); plan-scout --forever reports 39 ok, 159 warn and 144 fail of 342 steps; plan-probe reports 22 bad segments and 1 unit outside its radius search; the Turtle-only Velthelaxx wing, nine unreachable pool packs and Lady Sarevess' separate-navmesh leg are dropped; Karrz's crumbs 21-16 walk the Gelihast approach)",
   "map": 48,
   "entrance": {"x": -150.234, "y": 106.594, "z": -39.779},
   "entrance_trigger": 257,
@@ -33,11 +33,10 @@
     "Needs: shrine event: light the four shrines (GO_SHRINE_1-4) while Twilight Lord Kelris' waves come, which opens the main door to Aku'mai",
     "Needs: Baron Aquanis (12876) has no spawn row: summoned at the Fathom Stone (GO_FATHOM_STONE) by a player, optional",
     "Needs: portal door (GO_PORTAL_DOOR)",
-    "Forever check (2026-12-01, ForeverCore map-48 export: 211 normal spawns; v16 tiles): the plan is exported for the run leader. plan-export --forever --report writes 6 legs, 228 steps (129 pulls, 87 moves, 6 bosses), 173 pack units, 191 unit rows and 6 boss rows and refuses no field; with the v16 tiles and --floor-aware the live rows are 316 steps (129 pulls, 6 bosses, 175 moves). plan-check --forever reports 264 points with 0 issues and 0 walk hops failing the client's own route (138 hops planned, 7 exempt: 2 check_skip and 5 inside the arrival radius). plan-probe --forever on those rows: 315 segments, 158 ok, 131 warn, 26 bad, and all 191 unit rows match a ForeverCore spawn of their entry (0 missing). plan-scout --forever: 365 steps, 40 ok, 174 warn, 151 fail. The Turtle-only Velthelaxx the Defiler wing (62528/62529/62530 and its 4798/4799 rows) is dropped: the core has no spawn of the wing and no tiles there. Nine more packs are left out because their rows could not both match a spawn within the module's 15-yd plan match and stand on a reachable navmesh point (the deep pool pockets and the unreachable east pocket). Lady Sarevess' pool is a separate navmesh part: leg 1 walks to the pool lip and crosses a 20.4-yd water gap as a direct step with check_skip, and leg 2 crosses back the same way; the rest of the route is our own direct walk, which the client's route completes. Old Serra'kis' boss point stands on his pool floor (6.3 yd below the spawn) and Gelihast's point is within the 15-yd plan match of both his first adds. The 26 bad probe segments are the water rows and long hops the live run has not walked yet.",
-    "Route points on the Lady Sarevess approach are derived from Karrz's ForeverCore forever-bots (sql/playerbot_v2/0036_classic_dungeon_routes.sql, map 48, seq 22-27; commit b441bf74e048934d4289e64cef5e49cd02b0b8c5), GPL-2.0, used with permission; the rest of the walk is ours.",
+    "Forever check (2026-12-01, ForeverCore map-48 export: 211 normal spawns; v16 tiles): the plan is exported for the run leader. plan-export --forever --report writes 5 legs, 214 steps (122 pulls, 81 moves, 5 bosses), 166 pack units, 182 unit rows and 5 boss rows and refuses no field; with the v16 tiles and --floor-aware the live rows are 299 steps (122 pulls, 5 bosses, 166 moves). plan-check --forever reports 252 points with 0 issues and 0 walk hops failing the client's own route (127 hops planned, 5 exempt, all inside the 2-yd arrival radius). plan-probe --forever on those rows: 298 segments, 153 ok, 123 warn, 22 bad; all 182 unit rows are inside the module's 15-yd plan match (the probe's own radius+5 search misses 1 patrol row 8.3 yd from its spawn). plan-scout --forever: 342 steps, 39 ok, 159 warn, 144 fail. The Turtle-only Velthelaxx the Defiler wing (62528/62529/62530 and its 4798/4799 rows) is dropped: the core has no spawn of the wing and no tiles there. Nine more packs are left out because their rows could not both match a spawn within the module's 15-yd plan match and stand on a reachable navmesh point (the deep pool pockets and the unreachable east pocket). Lady Sarevess' leg is dropped too: her pool is a separate navmesh part and the run leader needs a complete follower path, so no plan step can take the party there (Karrz's route leaves it out as well). The Gelihast leg starts from Ghamoo-ra's corpse and follows Karrz's crumbs 21-16 before its own to point. Old Serra'kis' boss point stands on his pool floor (6.3 yd below the spawn) and Gelihast's point is within the 15-yd plan match of both his first adds. The 22 bad probe segments are the water rows and long hops the live run has not walked yet.",
+    "Route points on the Gelihast approach are derived from Karrz's ForeverCore forever-bots (sql/playerbot_v2/0036_classic_dungeon_routes.sql, map 48, seq 21-16; commit b441bf74e048934d4289e64cef5e49cd02b0b8c5), GPL-2.0, used with permission; the rest of the walk is ours.",
     "The Turtle-only Velthelaxx the Defiler wing is not part of the Forever plan: the 2026-12-01 round dropped it at the owner's instruction, because the core has no spawn of its 62528/62529/62530 units or its 4798/4799 members on map 48 and no navmesh there.",
-    "Forever check (2026-12-01, ForeverCore map-48 export: 211 normal spawns; v16 tiles): the plan is exported for the run leader. plan-export --forever --report writes 6 legs, 228 steps (129 pulls, 87 moves, 6 bosses), 173 pack units, 191 unit rows and 6 boss rows and refuses no field; with the v16 tiles and --floor-aware the live rows are 316 steps (129 pulls, 6 bosses, 175 moves). plan-check --forever reports 264 points with 0 issues and 0 walk hops failing the client's own route (138 hops planned, 7 exempt: 2 check_skip and 5 inside the arrival radius). plan-probe --forever on those rows: 315 segments, 158 ok, 131 warn, 26 bad, and all 191 unit rows are inside the module's 15-yd plan match of a ForeverCore spawn (the probe's radius+5 search reports 1 patrol row 8.3 yd out). plan-scout --forever: 365 steps, 40 ok, 174 warn, 151 fail. The Turtle-only Velthelaxx the Defiler wing (62528/62529/62530 and its 4798/4799 rows) is dropped: the core has no spawn of the wing and no tiles there. Nine more packs are left out because their rows could not both match a spawn within the module's 15-yd plan match and stand on a reachable navmesh point (the deep pool pockets and the unreachable east pocket). Lady Sarevess' pool is a separate navmesh part: leg 1 walks to the pool lip and crosses a 20.4-yd water gap as a direct step with check_skip, and leg 2 crosses back the same way; the rest of the route is our own direct walk, which the client's route completes. Old Serra'kis' boss point stands on his pool floor (6.3 yd below the spawn) and Gelihast's point is within the 15-yd plan match of both his first adds. The 26 bad probe segments are the water rows and long hops the live run has not walked yet.",
-    "Forever check (2026-12-01, ForeverCore map-48 export: 211 normal spawns; v16 tiles): the plan is exported for the run leader. plan-export --forever --report writes 6 legs, 228 steps (129 pulls, 87 moves, 6 bosses), 173 pack units, 191 unit rows and 6 boss rows and refuses no field; with the v16 tiles and --floor-aware the live rows are 316 steps (129 pulls, 6 bosses, 175 moves). plan-check --forever reports 264 points with 0 issues and 0 walk hops failing the client's own route (138 hops planned, 7 exempt: 2 check_skip and 5 inside the arrival radius). plan-probe --forever on those rows: 315 segments, 158 ok, 131 warn, 26 bad, and all 191 unit rows match a ForeverCore spawn of their entry (0 missing). plan-scout --forever: 365 steps, 40 ok, 174 warn, 151 fail. The Turtle-only Velthelaxx the Defiler wing (62528/62529/62530 and its 4798/4799 rows) is dropped: the core has no spawn of the wing and no tiles there. Nine more packs are left out because their rows could not both match a spawn within the module's 15-yd plan match and stand on a reachable navmesh point (the deep pool pockets and the unreachable east pocket). Lady Sarevess' pool is a separate navmesh part: leg 1 walks to the pool lip and crosses a 20.4-yd water gap as a direct step with check_skip, and leg 2 crosses back the same way; the rest of the route is our own direct walk, which the client's route completes. Old Serra'kis' boss point stands on his pool floor (6.3 yd below the spawn) and Gelihast's point is within the 15-yd plan match of both his first adds. The 26 bad probe segments are the water rows and long hops the live run has not walked yet."
+    "Lady Sarevess' leg is not part of the Forever plan: her pool is a separate navmesh part, the run leader needs a complete follower path to cross, and Karrz's route leaves her out for the same reason."
   ],
   "legs": [
     {
@@ -416,96 +415,15 @@
       }
     },
     {
-      "name": "lady_sarevess",
-      "to": {"x": -355.97, "y": 296.68, "z": -55.78},
-      "via": [
-        {"x": -428, "y": 225.62, "z": -52.3},
-        {"x": -413.85, "y": 239.75, "z": -53.36},
-        {"x": -405.07, "y": 256.99, "z": -55.28},
-        {"x": -405.17, "y": 276.99, "z": -55.28},
-        {"x": -405.27, "y": 296.99, "z": -55.28},
-        {"x": -405.33, "y": 310.4, "z": -55.78},
-        {"x": -363.73, "y": 277.33, "z": -55.78},
-        {
-          "x": -355.97,
-          "y": 296.68,
-          "z": -55.78,
-          "direct": true,
-          "check_skip": "the 20.4-yd water gap from the main-side lip to Lady Sarevess' pool: the ForeverCore v16 mesh has no link across it (Karrz's route notes, 2026-12-01: 'Lady Sarevess' pool is not joined to the rest of the navmesh'); the pool side is a walkable water floor and the navmesh walks from it to her"
-        }
-      ],
-      "pull_groups": [
-        {
-          "entries": [4805],
-          "positions": [
-            {"x": -353.746, "y": 338.65, "z": -53.834}
-          ],
-          "radius": 7
-        },
-        {
-          "entries": [4805],
-          "positions": [
-            {"x": -342.579, "y": 353.981, "z": -53.9403}
-          ],
-          "radius": 7
-        },
-        {
-          "entries": [4807],
-          "positions": [
-            {"x": -327.164, "y": 342.266, "z": -53.798}
-          ],
-          "radius": 7
-        },
-        {
-          "entries": [4805],
-          "positions": [
-            {"x": -304.251, "y": 348.812, "z": -53.4529}
-          ],
-          "radius": 7
-        },
-        {
-          "entries": [4805],
-          "positions": [
-            {"x": -301.391, "y": 328.967, "z": -53.245}
-          ],
-          "radius": 7
-        },
-        {
-          "entries": [4807],
-          "positions": [
-            {"x": -305.973, "y": 317.833, "z": -53.9673}
-          ],
-          "radius": 7
-        },
-        {
-          "entries": [4807],
-          "positions": [
-            {"x": -345.512, "y": 299.173, "z": -55.78}
-          ],
-          "radius": 10,
-          "approach": [
-            {"x": -345.512, "y": 299.173, "z": -55.78}
-          ]
-        }
-      ],
-      "boss": {
-        "entry": 4831,
-        "position": {"x": -305.567, "y": 409.45, "z": -57.0584},
-        "first": [4807]
-      }
-    },
-    {
       "name": "gelihast",
       "to": {"x": -353.259, "y": 137.056, "z": -50.8998},
       "via": [
-        {"x": -355.97, "y": 296.68, "z": -55.78},
-        {
-          "x": -363.73,
-          "y": 277.33,
-          "z": -55.78,
-          "direct": true,
-          "check_skip": "the same 20.4-yd water gap back from Lady Sarevess' pool to the main side; the pool has no other navmesh exit"
-        }
+        {"x": -442.15, "y": 211.48, "z": -52.08},
+        {"x": -429.77, "y": 195.77, "z": -52.08},
+        {"x": -415.96, "y": 181.33, "z": -53.69},
+        {"x": -401.8, "y": 167.21, "z": -55.28},
+        {"x": -387.63, "y": 153.09, "z": -55.28},
+        {"x": -374.41, "y": 138.1, "z": -51.45}
       ],
       "pull_groups": [
         {
