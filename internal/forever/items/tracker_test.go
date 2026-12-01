@@ -603,6 +603,24 @@ func TestTrackerPushIntoTheKeyRingKeepsItOutOfItems(t *testing.T) {
 	if slot, ok := inv.FreeSlot(); !ok || slot != FirstBackpackSlot {
 		t.Fatalf("FreeSlot = %d (%v), want %d", slot, ok, FirstBackpackSlot)
 	}
+	// The placement's slot guess expires, but the kind it named stays: a key ring slot update the client cannot
+	// decode must not return the key to the carried rows.
+	inv = tr.Sync(w, selfGUID, start.Add(placementTTL))
+	if rows := inv.Find(1234); len(rows) != 0 {
+		t.Fatalf("the key returned to the carried rows after the placement expired: %+v", rows)
+	}
+	keys = inv.Keyring()
+	if len(keys) != 1 || keys[0].GUID != key || keys[0].Placed() || keys[0].Location != LocationKeyring {
+		t.Fatalf("Keyring after the placement expired %+v", keys)
+	}
+	if slot, ok := inv.FreeSlot(); !ok || slot != FirstBackpackSlot {
+		t.Fatalf("FreeSlot = %d (%v), want %d", slot, ok, FirstBackpackSlot)
+	}
+	// The server's own position for the item wins: a slot outside the key ring clears the kind for good.
+	tr.ServerSlots(start.Add(placementTTL+time.Second), map[int]wire.GUID{36: key})
+	if keys = tr.Sync(w, selfGUID, start.Add(placementTTL+2*time.Second)).Keyring(); len(keys) != 0 {
+		t.Fatalf("a carried server slot left the key in the key ring: %+v", keys)
+	}
 }
 
 // TestTrackerPlacementAgreementAndReset proves a bag placement for an item the item's own block says the character

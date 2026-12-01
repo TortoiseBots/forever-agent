@@ -7,7 +7,9 @@ package items
 //
 //   - placements: where a push result said a gain went, for an item the snapshot cannot place yet (an item's own
 //     block names its owner and container but not its slot). A placement applies only to an unplaced row, so the
-//     server's slots always win, and it is dropped when a slot update names its position or its item.
+//     server's slots always win, and it is dropped when a slot update names its position or its item. A push that
+//     names the key ring also keeps that kind past the placement's lifetime (Tracker.keyring), so a key whose own
+//     slot update the client cannot decode never returns to the carried rows.
 //   - moves: the client's own item requests, keyed by a sequence number. A move bridges the gap until the server
 //     confirms it. While it is unconfirmed the items it touched are flagged Unconfirmed: during the failure window
 //     they sit where the snapshot has them, then (when the client knows the destination) at the predicted slot, and
@@ -137,7 +139,12 @@ type Tracker struct {
 	mu sync.Mutex
 
 	placements map[wire.GUID]placement
-	moves      []*move
+	// keyring holds the items a push result named in the key ring: the kind outlives the placement's slot guess,
+	// because the key ring's own slot update is one the client may not decode, and a key must not come back as a
+	// carried row when the placement expires. A server slot that names the item elsewhere, an own move touching it,
+	// a destroy and Reset clear it.
+	keyring map[wire.GUID]bool
+	moves   []*move
 	bagEvents  []bagEvent
 	// bought holds the items a buyback purchase's price was taken for: the charge is the core's own proof that the
 	// purchase went through (ItemHandler.cpp:521-540 charges before it stores), so a snapshot that still shows one
@@ -165,7 +172,8 @@ type Tracker struct {
 
 // NewTracker returns an empty tracker: the first Sync reads the login snapshot.
 func NewTracker() *Tracker {
-	return &Tracker{placements: map[wire.GUID]placement{}, bought: map[wire.GUID]time.Time{},
+	return &Tracker{placements: map[wire.GUID]placement{}, keyring: map[wire.GUID]bool{},
+		bought: map[wire.GUID]time.Time{},
 		unknown: map[wire.GUID]bool{}, pendingEquip: map[int]bool{}}
 }
 
@@ -175,6 +183,7 @@ func (t *Tracker) Reset() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.placements = map[wire.GUID]placement{}
+	t.keyring = map[wire.GUID]bool{}
 	t.bought = map[wire.GUID]time.Time{}
 	t.unknown = map[wire.GUID]bool{}
 	t.pendingEquip = map[int]bool{}
@@ -413,6 +422,11 @@ func (t *Tracker) apply(inv *Inventory, now time.Time) {
 				it.Location = locationAt(it.Container, it.Slot)
 			}
 		}
+		if !it.Placed() && t.keyring[it.GUID] {
+			// The push named the key ring and the placement's slot guess has expired: the key stays a key-ring row
+			// with an unknown slot instead of returning to the carried rows.
+			it.Location = LocationKeyring
+		}
 		if it.Location == LocationKeyring {
 			// A gain the push named in the key ring belongs there, not in the carried rows: the next own create
 			// places it the same way, and the inv answer must not show it in items meanwhile.
@@ -485,6 +499,12 @@ func (t *Tracker) Push(r PushResult, now time.Time) error {
 		}
 	}
 	t.placements[r.ItemGUID] = placement{pos: Pos{Container: r.Slot, Slot: uint8(slot)}, at: now}
+	if locationAt(r.Slot, uint8(slot)) == LocationKeyring {
+		if t.keyring == nil {
+			t.keyring = map[wire.GUID]bool{}
+		}
+		t.keyring[r.ItemGUID] = true
+	}
 	return nil
 }
 
@@ -538,10 +558,12 @@ func (t *Tracker) Begin(at time.Time, r Req) (uint64, error) {
 		m.guids[c.GUID] = true
 		m.waiting[c.To] = true
 		delete(t.placements, c.GUID)
+		delete(t.keyring, c.GUID)
 	}
 	for _, g := range r.Touch {
 		m.guids[g] = true
 		delete(t.placements, g)
+		delete(t.keyring, g)
 	}
 	for _, p := range r.Slots {
 		m.waiting[p] = true
@@ -652,6 +674,14 @@ func (t *Tracker) named(at time.Time, pos Pos, g wire.GUID) {
 	if !g.IsZero() {
 		delete(t.bought, g)
 		delete(t.unknown, g)
+		if locationAt(pos.Container, pos.Slot) == LocationKeyring {
+			if t.keyring == nil {
+				t.keyring = map[wire.GUID]bool{}
+			}
+			t.keyring[g] = true
+		} else {
+			delete(t.keyring, g)
+		}
 	}
 	if pos.Container == BackpackContainer && pos.Slot < EquippedSlots {
 		delete(t.pendingEquip, int(pos.Slot))
@@ -757,6 +787,7 @@ func (t *Tracker) Destroyed(guids []wire.GUID) {
 	for _, g := range guids {
 		delete(t.placements, g)
 		delete(t.unknown, g)
+		delete(t.keyring, g)
 		for _, m := range t.moves {
 			delete(m.guids, g)
 		}

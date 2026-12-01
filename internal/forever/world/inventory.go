@@ -151,8 +151,6 @@ func (s *session) printInventory(inv items.Inventory) {
 			where = "slot unknown (a move of it was not confirmed by the server)"
 		} else if !it.Placed() {
 			where = "slot unknown (arrived after the snapshot)"
-		} else if it.Location == items.LocationKeyring {
-			where = fmt.Sprintf("key ring slot %d", it.Slot)
 		} else if it.Container != items.BackpackContainer {
 			where = fmt.Sprintf("bag slot %d, slot %d", it.Container, it.Slot)
 		}
@@ -170,7 +168,11 @@ func (s *session) printInventory(inv items.Inventory) {
 		if it.MaxDurability != 0 {
 			durability = fmt.Sprintf(", durability %d/%d", it.Durability, it.MaxDurability)
 		}
-		s.opts.logf("  entry %-6d count %-4d key ring slot %d%s  %v", it.Entry, it.Count, it.Slot, durability, GUID(it.GUID))
+		where := fmt.Sprintf("key ring slot %d", it.Slot)
+		if !it.Placed() {
+			where = "key ring slot unknown (arrived after the snapshot)"
+		}
+		s.opts.logf("  entry %-6d count %-4d %s%s  %v", it.Entry, it.Count, where, durability, GUID(it.GUID))
 	}
 	if free, ok := inv.FreeSlot(); ok {
 		s.opts.logf("inv: first free backpack slot %d", free)

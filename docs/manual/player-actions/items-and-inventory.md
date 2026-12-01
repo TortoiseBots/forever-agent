@@ -53,7 +53,10 @@ not known yet).
 
 `keyring` lists the key ring (slots 112-143) as rows of the same shape; those items are not in `items` and never
 count as backpack rows. A key-ring row's `location` is `keyring`, an `items` row's is `carried` (or `none` for an
-item with no known position), so a reader need not guess from slot ranges whether a row is a key.
+item with no known position), so a reader need not guess from slot ranges whether a row is a key. A key a push
+result names in the key ring stays a `keyring` row with `placed: false` until the next snapshot names its slot,
+even after the push's short placement window: a key ring slot update the client cannot decode never turns a key
+into a backpack row.
 
 `stale` means the client lost an inventory change it could not decode: positions may be wrong until the next login
 or map change, and `stale_reason` says what was lost. Destructive steps refuse to run on a stale inventory rather
