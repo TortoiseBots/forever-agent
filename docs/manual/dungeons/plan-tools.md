@@ -4,7 +4,7 @@ title: Plan tools
 description: Check, lint, probe, stage, export, scout and compare a dungeon plan offline, before it costs a run.
 tags: [dungeons, tools, checks, export]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-01T15:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T18:30:00Z }
 sources:
   - id: plan-check
     resource: cmd/forever-agent/plan_check_cmd.go
@@ -180,7 +180,7 @@ over the floor, where the server refuses a hop, where the walk crosses water, la
 
 ```bash
 forever-agent plan-probe [--dir dungeons] [--sql FILE [--plan NAME]] --mmaps DIR [--json] [--out DIR] [--from-step N] [<plan>|<path.json>]
-forever-agent plan-probe --forever --sql FILE [--plan NAME] --mmaps DIR --spawns FILE [--json] [--out DIR] [--from-step N]
+forever-agent plan-probe --forever --sql FILE [--plan NAME] --mmaps DIR --spawns FILE [--server-strict] [--json] [--out DIR] [--from-step N]
 ```
 
 - A plan name reads `<dir>/<name>.json` and rebuilds its rows as `plan-export --mmaps` cuts them; a `.json` path does
@@ -189,14 +189,22 @@ forever-agent plan-probe --forever --sql FILE [--plan NAME] --mmaps DIR --spawns
   file holds several.
 - `--out DIR` writes `probe-<plan>.json` and `probe-<plan>.txt`.
 - `--from-step N` keeps only the segments that end at run-leader step N or later.
+- `--server-strict` (with `--forever`) makes ForeverCore's own query's findings fail the segment; by default they are
+  warnings. Refused without `--forever`.
 
-With `--forever` the server query is ForeverCore's own `PathGenerator` replay (the module's lead-move query: smoothed
-4-yd points, a fresh corridor, a bot player's budgets) and the report's verdict is the module's `CheckMove`. Its bad
-segment reasons are `server nopath` (no corridor, or no mmap tile for an end), `server partial` (the path ends short of
-the row) and `server end off` (a complete path whose end stands more than 5 yd from the row); each names the point and the
-distance. A pull or boss row's complete path may end at its stand, within the row's radius plus that 5-yd offset,
-without a `server end off`. A replay that cannot run at all marks the segment's server verdict `unproven` with the
-warning `server query failed`; the rest of the report is still written.
+With `--forever` the server query is the Forever walker's own (`PathTo` with the Forever walk filter, which keeps out
+of lava and slime) and its answer is the segment's verdict, in the probe's own words: `server NOPATH`,
+`server unreachable`, `server partial` (the Forever walk stops short of the row) and `server off-mesh` (the end stands
+away from the row).
+
+ForeverCore's own `PathGenerator` query (the module's lead-move query: smoothed 4-yd points, a fresh corridor, a bot
+player's budgets) is replayed on every hop too, as an added finding with the module's `CheckMove` verdict: `server
+nopath` (no corridor, or no mmap tile for an end), `server partial` (the path ends short of the row) and `server end
+off` (a complete path whose end stands more than 5 yd from the row); each names the point and the distance. A pull or
+boss row's complete path may end at its stand, within the row's radius plus that 5-yd offset, without a `server end
+off`. These findings are warnings and never replace the walker's verdict; `--server-strict` makes them fail the
+segment (exit `20`). A replay that cannot run at all is the warning `server query failed` (`bad` under
+`--server-strict`, because the hop's server answer is unproven); the rest of the report is still written.
 
 Exit codes: `0` no bad segment, `20` at least one bad segment, `1` the navmesh could not answer, `2` a usage error.
 The report is `tb-plan-probe` version 1 with a verdict per segment (`ok`, `warn`, `bad`) and its counts.
