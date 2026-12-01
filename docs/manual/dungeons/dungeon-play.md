@@ -86,11 +86,13 @@ A player run follows the plan inside the fight:
   a `kill_first` add that joins the fight after the pull while the boss still lives takes the skull over, so the order
   holds for a summon too, but only a unit the order ranks strictly above the skull in hand takes it over: several live
   units of one `first` or `kill_first` entry never move the skull, which stays on its unit — and the tank's and the
-  damage dealers' orders with it — until that unit dies; a `never_target` entry is never the skull or the cross, and
-  once the boss and every unit of that order are down an engaged `never_target` add no longer keeps the fight open
-  (the run does not wait for a target it may not attack). A unit of that entry is never a stranger pull on the leg and
-  no new fight is joined on it: an add that outlived the boss is left alone instead of becoming the next pull.
-  `interrupt`, `dispel` and `no_dispel` stay the server module's own bots' work.
+  damage dealers' orders with it — until that unit dies; a summon that turned on the party stays part of the fight
+  when it clears its target, so the fight does not end at the boss's death and leave it standing: it keeps the fight
+  open until it dies or the pull's idle window drops it as a leftover; a `never_target` entry is never the skull or
+  the cross, and once the boss and every unit of that order are down an engaged `never_target` add no longer keeps the
+  fight open (the run does not wait for a target it may not attack). A unit of that entry is never a stranger pull on
+  the leg and no new fight is joined on it: an add that outlived the boss is left alone instead of becoming the next
+  pull. `interrupt`, `dispel` and `no_dispel` stay the server module's own bots' work.
 - **The leader's move out.** In a boss fight, when a live unit casts a `move_out` spell (by id, or by name through the
   Forever spell table) and the leader stands within its `yards`, it stops swinging and walks to `yards + 3 yd`
   (`PlayMoveOutMarginYd`) from the caster along a complete navmesh route, every segment of the route checked against
@@ -98,10 +100,12 @@ A player run follows the plan inside the fight:
   cast to end, at most **4 s** (`PlayMoveOutHold`), and swings again. A direction that cannot be found, a route the
   navmesh cannot complete, a route that crosses an avoid box, a walk a knockback (`ErrAirborne`), a map change or the
   move's clock ended, and a walk that ended inside the rule's circle are all `move_out_skipped` (`why`: `direction`,
-  `path`, `avoid`, `walk` or `not-out`) and never stop the run; a walk that failed after the swing stopped starts it
-  again. A done move is a `move_out` event (`entry`, `spell`, `yd_before`, `yd_after`), recorded only when the leader
-  really stands outside the rule's circle. One move answers one cast. A `ground` rule is not run, and the route notes
-  it once (`move_out ground is not run by player runs`).
+  `path`, `avoid`, `walk` or `not-out`) and never stop the run. A skip before the walk leaves the swing alone; a walk
+  that failed after the swing stopped is the fight's own move, so the fight reads the world again before it swings or
+  orders again, and a unit that died during the walk is not attacked. A done move is a `move_out` event (`entry`,
+  `spell`, `yd_before`, `yd_after`), recorded only when the leader really stands outside the rule's circle. One move
+  answers one cast. A `ground` rule is not run, and the route notes it once (`move_out ground is not run by player
+  runs`).
 
 A plan boss killed as an add in another fight is recorded killed when a fight's view shows it dead, so the run neither
 pulls it again nor fails `bosses-alive` on it.

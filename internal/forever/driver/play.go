@@ -483,7 +483,6 @@ type playRun struct {
 // Play runs one player run to STOP and returns what it did.
 func Play(ctx context.Context, route *Route, ports PlayPorts, cfg PlayConfig) *Result {
 	p := newPlayRun(route, ports, cfg)
-	p.spellName = foreverspells.Default().Name
 	st := StatePrepare
 	for p.stopReason == "" {
 		p.states = append(p.states, st)
@@ -543,6 +542,7 @@ func newPlayRun(route *Route, ports PlayPorts, cfg PlayConfig) *playRun {
 	if p.ports.Clock == nil {
 		p.ports.Clock = WallClock{}
 	}
+	p.spellName = foreverspells.Default().Name
 	p.start = p.now()
 	// The leg the run ends on is resolved before anything is sent (--last-leg): a name the plan does not hold ends
 	// the run here, with no line out and no session spent.

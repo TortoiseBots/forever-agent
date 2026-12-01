@@ -2414,6 +2414,7 @@ func (p *playRun) fight(ctx context.Context) string {
 		p.sample(units)
 		p.noteDeaths()
 		p.noteRaidBoss(units)
+		p.noteBossSummons(units)
 		p.latchDeadBosses(units)
 		if p.wiped() {
 			return p.endFight(ctx, adds, units)
@@ -2423,10 +2424,10 @@ func (p *playRun) fight(ctx context.Context) string {
 			return StateDeadWait
 		}
 		// A boss's cast that asks the leader to leave its circle: the leader stops swinging and walks out, then the
-		// loop swings again at once. A skipped move leaves the swing alone.
-		if p.moveOut(ctx, units) {
-			// The move walked and waited, so the view is stale: the loop reads the world again before it judges the
-			// fight or orders anything at the unit that may have died or left meanwhile.
+		// loop swings again at once. A skipped move leaves the swing and the view alone. A walk that began but did not
+		// complete still moved the leader, so its view is stale too: the loop reads the world again before it judges
+		// the fight or orders anything at a unit that may have died or left meanwhile.
+		if left, tried := p.moveOut(ctx, units); left || tried {
 			swinging = false
 			agentAt = p.now()
 			continue
@@ -3331,6 +3332,29 @@ func (p *playRun) noteRaidBoss(units []Unit) {
 				p.raidBossFought = true
 				return
 			}
+		}
+	}
+}
+
+// noteBossSummons adds a boss's tactics kill_first add that joined the fight after the pull (a summon, not one of the
+// pull's own units) to the fight's set while it is on the party: once part of the fight it keeps the fight open when it
+// clears its target, and the boss order keeps it until it dies or the pull's idle window drops it as a leftover. A
+// kill_first add that never turns on the party is never the fight's and stays out, so a spawned unit that waits does
+// not hold the run.
+func (p *playRun) noteBossSummons(units []Unit) {
+	if !p.bossRun {
+		return
+	}
+	leg := p.leg()
+	if leg == nil || leg.Boss == nil || leg.Boss.Tactics == nil {
+		return
+	}
+	for _, u := range units {
+		if u.Dead || u.Friendly || !p.partyMember(u.Target) || slices.Contains(p.pullSet, u.GUID) {
+			continue
+		}
+		if slices.Contains(leg.Boss.Tactics.KillFirst, u.Entry) {
+			p.pullSet = append(p.pullSet, u.GUID)
 		}
 	}
 }

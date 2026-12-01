@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -457,7 +458,7 @@ func TestPlayMoveOutSkipped(t *testing.T) {
 			p, fake, dir := tacticsMoveOutRig(t, plan, c.mut)
 			fake.SelfPos = Vec3{60, 0, 0}
 			fake.AddUnit(castUnit(guid))
-			if p.moveOut(context.Background(), fake.Units()) {
+			if left, _ := p.moveOut(context.Background(), fake.Units()); left {
 				t.Fatal("moveOut walked; want the move skipped")
 			}
 			if p.stopReason != "" {
@@ -496,7 +497,7 @@ func TestPlayMoveOutOutsideYards(t *testing.T) {
 	p, fake, _ := tacticsMoveOutRig(t, plan, nil)
 	fake.SelfPos = Vec3{20, 0, 0}
 	fake.AddUnit(castUnit(fightGUID(80)))
-	if p.moveOut(context.Background(), fake.Units()) {
+	if left, _ := p.moveOut(context.Background(), fake.Units()); left {
 		t.Fatal("moveOut moved the leader from outside the rule's yards")
 	}
 	if fake.Stops != 0 || len(fake.Walks) != 0 || p.stopReason != "" {
@@ -519,7 +520,7 @@ func TestPlayMoveOutCrossedPathSkipped(t *testing.T) {
 	})
 	fake.SelfPos = Vec3{60, 0, 0}
 	fake.AddUnit(castUnit(fightGUID(80)))
-	if p.moveOut(context.Background(), fake.Units()) {
+	if left, _ := p.moveOut(context.Background(), fake.Units()); left {
 		t.Fatal("moveOut walked a route that crosses an avoid box")
 	}
 	if p.stopReason != "" {
@@ -534,7 +535,8 @@ func TestPlayMoveOutCrossedPathSkipped(t *testing.T) {
 }
 
 // TestPlayMoveOutWalkFailureSkipped: a walk a knockback refuses (ErrAirborne) or one whose deadline ended is a
-// move_out_skipped and never a walk stop; the swing the move stopped is started again and no move_out is recorded.
+// move_out_skipped and never a walk stop; the move reports that it tried so the fight reads the world again, and no
+// move_out is recorded.
 func TestPlayMoveOutWalkFailureSkipped(t *testing.T) {
 	cases := []struct {
 		name string
@@ -554,8 +556,8 @@ func TestPlayMoveOutWalkFailureSkipped(t *testing.T) {
 			fake.SelfPos = Vec3{60, 0, 0}
 			fake.AddUnit(castUnit(guid))
 			p.skull = guid
-			if p.moveOut(context.Background(), fake.Units()) {
-				t.Fatal("moveOut reported a move its walk never made")
+			if left, tried := p.moveOut(context.Background(), fake.Units()); left || !tried {
+				t.Fatalf("moveOut = left %v tried %v; want a walk that began and did not complete", left, tried)
 			}
 			if p.stopReason != "" {
 				t.Fatalf("stop = %q; want the run to go on", p.stopReason)
@@ -563,8 +565,8 @@ func TestPlayMoveOutWalkFailureSkipped(t *testing.T) {
 			if fake.Stops != 1 {
 				t.Fatalf("stops = %d; want the swing stopped once", fake.Stops)
 			}
-			if fake.Attacked != guid {
-				t.Fatalf("attacked = %v; want the swing restored on %v", fake.Attacked, guid)
+			if !fake.Attacked.IsZero() {
+				t.Fatalf("attacked = %v; want the moveless swing left for the caller to restore after reading the world", fake.Attacked)
 			}
 			events := moveOutEvents(t, p, dir)
 			why := ""
@@ -584,7 +586,7 @@ func TestPlayMoveOutWalkFailureSkipped(t *testing.T) {
 }
 
 // TestPlayMoveOutEndedInsideCircleSkipped: a walk that ends inside the rule's yards is no move: it is skipped as
-// not-out, the swing is restored, and no move_out is recorded.
+// not-out, the move reports that it tried, and no move_out is recorded.
 func TestPlayMoveOutEndedInsideCircleSkipped(t *testing.T) {
 	plan := tacticsBossPlan()
 	plan.Legs[0].Boss.Tactics = &tactics.Tactics{MoveOut: []tactics.MoveOut{
@@ -600,17 +602,77 @@ func TestPlayMoveOutEndedInsideCircleSkipped(t *testing.T) {
 	fake.SelfPos = Vec3{60, 0, 0}
 	fake.AddUnit(castUnit(guid))
 	p.skull = guid
-	if p.moveOut(context.Background(), fake.Units()) {
-		t.Fatal("moveOut reported success without leaving the cast's circle")
+	if left, tried := p.moveOut(context.Background(), fake.Units()); left || !tried {
+		t.Fatalf("moveOut = left %v tried %v; want a walk that began and ended inside the circle", left, tried)
 	}
 	if p.stopReason != "" {
 		t.Fatalf("stop = %q; want the run to go on", p.stopReason)
 	}
-	if fake.Attacked != guid {
-		t.Fatalf("attacked = %v; want the swing restored on %v", fake.Attacked, guid)
+	if !fake.Attacked.IsZero() {
+		t.Fatalf("attacked = %v; want the moveless swing left for the caller to restore after reading the world", fake.Attacked)
 	}
 	if why := moveOutSkipWhy(t, p, dir); why != "not-out" {
 		t.Fatalf("move_out_skipped why = %q; want not-out", why)
+	}
+}
+
+// TestPlayMoveOutFailedWalkReadsWorld: a move-out walk that failed after the swing stopped still moved the leader, so
+// the fight reads the world again before it swings: a skull that died during the walk is not attacked by the resumed
+// swing.
+func TestPlayMoveOutFailedWalkReadsWorld(t *testing.T) {
+	boss := fightGUID(80)
+	plan := tacticsBossPlan()
+	plan.Legs[0].Boss.Tactics = &tactics.Tactics{MoveOut: []tactics.MoveOut{
+		{Cast: &tactics.SpellRef{ID: fireNovaID}, Yards: 8},
+	}}
+	var killed bool
+	var attacksAtWalk int
+	rig := newPlayFightRig(t, plan, func(f *PlayFake) {
+		f.AddUnit(Unit{GUID: boss, Entry: 200, Pos: Vec3{60, 0, 0}, HP: 20000, MaxHP: 20000})
+		ticks := 0
+		f.OnFightTick = func(f *PlayFake) {
+			ticks++
+			if ticks == 3 {
+				f.SetCast(boss, fireNovaID)
+			}
+		}
+		f.OnWalk = func(f *PlayFake, _ Vec3) {
+			if killed {
+				return
+			}
+			casting := false
+			for _, u := range f.units {
+				if u.GUID == boss && !u.Dead && u.Cast == fireNovaID {
+					casting = true
+				}
+			}
+			if !casting {
+				return
+			}
+			// The walk out of the cast is interrupted after the skull already died.
+			killed = true
+			attacksAtWalk = len(f.agentAttacks)
+			for i := range f.units {
+				if f.units[i].GUID == boss {
+					f.units[i].HP, f.units[i].Dead, f.units[i].Target = 0, true, wire.GUID{}
+				}
+			}
+			f.WalkBlock = func(context.Context) error {
+				f.WalkBlock = nil
+				return errors.New("walk interrupted")
+			}
+		}
+	})
+	rig.cfg.Out = t.TempDir()
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if !killed {
+		t.Fatalf("the boss's cast never made the leader walk out (stop %q)", res.Stop)
+	}
+	for _, g := range rig.fake.agentAttacks[attacksAtWalk:] {
+		if g == boss {
+			t.Fatalf("the resumed swing attacked the skull that died during the walk (attacks after the walk %v)",
+				rig.fake.agentAttacks[attacksAtWalk:])
+		}
 	}
 }
 
@@ -779,6 +841,57 @@ func TestPlaySummonedKillFirstPreemptsBoss(t *testing.T) {
 	want := []wire.GUID{boss, add, boss}
 	if len(skulls) < len(want) || !slices.Equal(skulls[:len(want)], want) {
 		t.Fatalf("skulls = %v; want %v (the summoned add before the living boss)", skulls, want)
+	}
+}
+
+// TestPlayBossSummonClearingTargetStaysInFight: a tactics kill_first summon that fought the party is part of the
+// fight: when it drops its target while the boss dies, the fight does not end and leave it standing while the view is
+// quiet; it re-engages and is killed before the run loots.
+func TestPlayBossSummonClearingTargetStaysInFight(t *testing.T) {
+	boss, add := fightGUID(80), fightGUID(82)
+	tank := wire.GUID{Low: 0x200}
+	plan := tacticsBossPlan()
+	plan.Legs[0].Boss.Tactics = &tactics.Tactics{KillFirst: []uint32{220}}
+	rig := newPlayFightRig(t, plan, func(f *PlayFake) {
+		f.AddUnit(Unit{GUID: boss, Entry: 200, Pos: Vec3{60, 0, 0}, HP: 3500, MaxHP: 3500})
+		ticks := 0
+		f.OnFightTick = func(f *PlayFake) {
+			ticks++
+			switch ticks {
+			case 1:
+				// The boss summons its kill_first add on the tank: it joins the fight after the pull.
+				for i := range f.units {
+					if f.units[i].GUID == boss {
+						f.units[i].Target = tank
+					}
+				}
+				f.AddUnit(Unit{GUID: add, Entry: 220, Pos: Vec3{60, 4, 0}, HP: 2000, MaxHP: 2000, Target: tank})
+			case 2:
+				// It clears its target: the view holds no unit on the party but the boss, which dies next.
+				for i := range f.units {
+					if f.units[i].GUID == add {
+						f.units[i].Target = wire.GUID{}
+					}
+				}
+			case 14:
+				// It turns on the party again after the quiet window would have ended the fight without it.
+				for i := range f.units {
+					if f.units[i].GUID == add {
+						f.units[i].Target = tank
+					}
+				}
+			}
+		}
+	})
+	rig.cfg.Out = t.TempDir()
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "clear" {
+		t.Fatalf("stop = %q; want clear", res.Stop)
+	}
+	for _, u := range rig.fake.units {
+		if u.GUID == add && !u.Dead {
+			t.Fatalf("the boss's kill_first summon was left alive after the fight (stop %q)", res.Stop)
+		}
 	}
 }
 
