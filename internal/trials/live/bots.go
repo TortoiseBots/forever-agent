@@ -1198,7 +1198,7 @@ func (p *Provisioner) ensureLevel(ctx context.Context, spec BotSpec, name string
 	if spec.Level <= 0 {
 		return nil
 	}
-	have, known := p.unitLevelOf(ctx, name)
+	have, known := p.hireLevelOf(ctx, name)
 	if known && have == spec.Level {
 		return rowOf("bot_level", true, have, fmt.Sprintf("%s level %d (target %d)", name, have, spec.Level))
 	}
@@ -1210,11 +1210,60 @@ func (p *Provisioner) ensureLevel(ctx context.Context, spec BotSpec, name string
 		return rowOf("bot_level", false, levelValue(have, known), ".tb level "+name+": "+tbErrText(err, lines))
 	}
 	p.Ledger.Add(map[string]any{"kind": "level", "bot": name, "reply": firstLines(lines)})
-	have, known = p.unitLevelOf(ctx, name)
+	have, known = p.hireLevelOf(ctx, name)
 	if !known {
-		return rowOf("bot_level", false, "unknown", fmt.Sprintf("UNVERIFIED: %s level (target %d): no level readable from the bot's own unit record", name, spec.Level))
+		return rowOf("bot_level", false, "unknown", fmt.Sprintf("UNVERIFIED: %s level (target %d): no level readable from the bot's own unit record or its .tb state record", name, spec.Level))
 	}
 	return rowOf("bot_level", have == spec.Level, have, fmt.Sprintf("%s level %d (target %d)", name, have, spec.Level))
+}
+
+// hireLevelOf reads the hire's level from the two records the bench can
+// prove: the hire's own unit row and the module's own `.tb state` record.
+// The unit list only covers units near the player, and provisioning runs
+// before the hire is brought to the arena: a hire that logged in at a saved
+// spot hundreds of yards away has no row there (AFTER-13 trials 3 and 4),
+// while the module's state record names the same bot wherever it stands. A
+// level the first read cannot prove is waited for (bounded: the record is
+// written by the login and the tick, and a server that never writes one is
+// the caller's UNVERIFIED, never a 0).
+func (p *Provisioner) hireLevelOf(ctx context.Context, name string) (int, bool) {
+	read := func() (int, bool) {
+		if lvl, ok := p.unitLevelOf(ctx, name); ok {
+			return lvl, true
+		}
+		return p.stateLevelOf(ctx, name)
+	}
+	if lvl, ok := read(); ok {
+		return lvl, true
+	}
+	deadline := time.Now().Add(p.combatWaitOf())
+	for {
+		if !time.Now().Before(deadline) || ctx.Err() != nil {
+			return 0, false
+		}
+		sleepCtx(ctx, p.combatPollOf())
+		if lvl, ok := read(); ok {
+			return lvl, true
+		}
+	}
+}
+
+// stateLevelOf reads the hire's level from the module's own `.tb state`
+// record: the row whose bot name is the hire's and whose level is above 0.
+// It never matches another bot's row and never reads a missing level as 0.
+func (p *Provisioner) stateLevelOf(ctx context.Context, name string) (int, bool) {
+	tctx, cancel := p.ctxOf(ctx)
+	defer cancel()
+	bots, err := p.TB.State(tctx, name)
+	if err != nil {
+		return 0, false
+	}
+	for _, b := range bots {
+		if strings.EqualFold(b.Name, name) && b.Level > 0 {
+			return b.Level, true
+		}
+	}
+	return 0, false
 }
 
 // levelValue is a row value for a level that may be unknown.
@@ -1505,6 +1554,14 @@ var botKitProficiencies = map[string][]uint32{
 // run baseline removes the bench's units. No `.tb equip ... replace` is sent:
 // it would create a second copy no grant names.
 func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, kit []botKitItem) (map[string]any, error) {
+	// The main hand goes on first. The core refuses an off-hand piece while a
+	// two-handed weapon is worn (Player::_CanEquipItem, IsTwoHandUsed:
+	// EQUIP_ERR_2HANDED_EQUIPPED), and a kit with a shield must therefore name
+	// the one-handed main-hand it is paired with: equipping that piece by its
+	// own instance displaces the hire's own two-hander into the bags (the
+	// grant records it, the teardown puts it back) and frees the off hand. The
+	// order is set here, not by the JSON a kit happens to be written in.
+	kit = orderedKitWear(kit)
 	ids := make([]uint32, 0, len(kit))
 	for _, item := range kit {
 		ids = append(ids, item.Entry)
@@ -1663,6 +1720,26 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 	}
 	return rowOf("bot_items", true, ids, fmt.Sprintf("%s kit: %d piece(s) scanned exists and worn by the give's own instance (%d by the give, %d by .tb equip guid)",
 		spec.Gear, equipped, equippedByGive, equippedByCommand)), nil
+}
+
+// orderedKitWear puts a kit's main-hand piece (slot 15, one- or two-handed)
+// before its off-hand piece (slot 16): the off-hand equip is refused while a
+// two-hander is worn, so the pairing the kit declares must free the off hand
+// first. Every other piece keeps its kit order.
+func orderedKitWear(kit []botKitItem) []botKitItem {
+	out := make([]botKitItem, len(kit))
+	copy(out, kit)
+	rank := func(slot string) int {
+		switch kitSlotIndex(slot) {
+		case 15:
+			return 0
+		case 16:
+			return 2
+		}
+		return 1
+	}
+	sort.SliceStable(out, func(i, j int) bool { return rank(out[i].Slot) < rank(out[j].Slot) })
+	return out
 }
 
 // gearSlots reads the server's own occupied equipment slots for a character:

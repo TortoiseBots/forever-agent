@@ -269,37 +269,3 @@ func TestHireGearWaitsOutOfCombatBeforeItGives(t *testing.T) {
 		t.Fatalf("the setup must read the fight until it ends, saw %d live read(s)", got)
 	}
 }
-
-// A shield the kit names while the hire's own two-handed weapon is worn is a
-// kit-data problem, reported as INVALID with the reason: the kit carries no
-// one-handed pairing, and the bench never takes off a piece it did not give.
-func TestShieldKitWithTheOwnTwoHanderIsAKitDataInvalid(t *testing.T) {
-	prov, _, bags := bagProv(t)
-	kit := botGearKit("paladin", "blue", 40)
-	if len(kit) == 0 {
-		t.Fatal("no paladin blue kit")
-	}
-	for _, item := range kit {
-		bags.itemSlot[item.Entry] = kitSlotIndex(item.Slot)
-	}
-	bags.setWorn(15, 999) // the hire's own two-hander
-	bags.twoHandWorn = true
-	row, gerr := prov.ensureBotGear(context.Background(),
-		BotSpec{Class: "paladin", Gear: "blue", Level: 40}, "Bheal")
-	if gerr != nil {
-		t.Fatalf("a kit-data refusal is a row, not a stop of the sweep: %v", gerr)
-	}
-	if row == nil || rowOK(row) {
-		t.Fatalf("the shield must not pass while a two-hander is worn: %v", row)
-	}
-	ev := rowEvidence(row)
-	if strings.Contains(ev, "SKIPPED needs=") {
-		t.Fatalf("a two-hander is kit data, not a missing server capability: %q", ev)
-	}
-	if !strings.Contains(ev, "kit data") || !strings.Contains(ev, "EQUIP_ERR_2HANDED_EQUIPPED") {
-		t.Fatalf("the row must name the kit-data cause: %q", ev)
-	}
-	if got := bags.wornAt(15); got != 999 {
-		t.Fatalf("the hire's own two-hander must stay worn, slot15=%d", got)
-	}
-}

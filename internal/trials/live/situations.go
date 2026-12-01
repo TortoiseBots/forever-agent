@@ -299,6 +299,14 @@ func (t *tankRun) run(ctx context.Context) (map[string]any, error) {
 		}
 	}
 	window := [2]int{t.levelLo, t.levelHi}
+	// The summons are proved where they stand, before the pull and its wait:
+	// a summon this trial's own bots kill while the pull is set up was alive
+	// and of the entry when it was made, and one read after the pull then
+	// named none (AFTER-13 trial 2: 0/1 alive in the window and no combat,
+	// though every summon was level 40 when claimed). The fight's own proof
+	// is stamped on this row when the pull lands one (foughtReady).
+	ready := t.mobsReadyRow(ctx, window, false)
+	t.r.ExtraChecks = append(t.r.ExtraChecks, ready)
 	if t.kind == "cc_target" {
 		t.runCCPull(ctx)
 		if len(t.summoned) < 2 {
@@ -320,8 +328,9 @@ func (t *tankRun) run(ctx context.Context) (map[string]any, error) {
 		sleepCtx(ctx, time.Duration(wait*float64(time.Second)))
 	}
 	// The tested debuff is not a setup aura: a copy left by an earlier repeat
-	// is already up at the pull, and a second `.aura` only refreshes it (no
-	// `aura_applied` event). Prove it absent before the pull.
+	// is already up at the pull, and a second `.aura` only refreshes it (a
+	// fresh `aura_refreshed` row with the reset duration, not an
+	// `aura_applied`). Prove it absent before the pull.
 	if t.kind == "debuff" && t.debuffSpell != 0 {
 		if why := t.stripDebuff(ctx, t.debuffSpell); why != "" {
 			return map[string]any{"ok": false, "ended": "prepull", "invalid_reason": why}, nil
@@ -339,10 +348,9 @@ func (t *tankRun) run(ctx context.Context) (map[string]any, error) {
 			t.attackOne(ctx, guid)
 		}
 	}
-	fightSeen := t.waitFight(ctx, 60*time.Second)
-	if !hasExtraCheck(t.r.ExtraChecks, "mobs_ready") {
-		t.r.ExtraChecks = append(t.r.ExtraChecks, t.mobsReadyRow(ctx, window, fightSeen))
-	}
+	fighting := t.waitFight(ctx, 60*time.Second)
+	fightSeen := len(fighting) > 0
+	readyStamped := fightSeen && foughtReady(ready, fighting)
 	// The debuff is the trial's own latency zero: stamp the fight BEFORE the
 	// apply, so its `aura_applied` is a t >= 0 trigger, not a pre-fight row.
 	if t.kind == "debuff" && t.debuffSpell != 0 {
@@ -350,7 +358,7 @@ func (t *tankRun) run(ctx context.Context) (map[string]any, error) {
 		if !t.applyDebuff(ctx, t.debuffSpell) {
 			t.r.Marks.Add(map[string]any{"kind": "fight_end", "ended": "debuff"})
 			return map[string]any{"ok": false, "ended": "debuff",
-				"invalid_reason": "no fresh aura_applied for " + itoa(t.debuffSpell) + " after 2 applies"}, nil
+				"invalid_reason": "no fresh aura_applied or aura_refreshed for " + itoa(t.debuffSpell) + " after 2 applies"}, nil
 		}
 	}
 
@@ -392,8 +400,13 @@ func (t *tankRun) run(ctx context.Context) (map[string]any, error) {
 			t.r.Marks.Add(map[string]any{"kind": "fight_end", "ended": ended})
 			return map[string]any{"ok": false, "ended": ended, "invalid_reason": t.strangerWhy}, nil
 		}
-		if !fightSeen && t.fighting(ctx) {
-			fightSeen = true
+		if !fightSeen || !readyStamped {
+			if fighting := t.fightingSummons(ctx); len(fighting) > 0 {
+				fightSeen = true
+				if !readyStamped {
+					readyStamped = foughtReady(ready, fighting)
+				}
+			}
 		}
 		if t.fightStart.IsZero() && fightSeen {
 			t.startFight(now)
@@ -465,17 +478,6 @@ func (t *tankRun) run(ctx context.Context) (map[string]any, error) {
 		t.r.ExtraChecks = append(t.r.ExtraChecks, t.casterCastRow())
 	}
 	return map[string]any{"ok": true, "ended": end, "mob_source": t.mobSource}, nil
-}
-
-// hasExtraCheck reports an id already among the situation's own rows (the
-// cc pull writes mobs_ready before the pull; the fight must not duplicate it).
-func hasExtraCheck(rows []map[string]any, id string) bool {
-	for _, row := range rows {
-		if strOf(row["id"]) == id {
-			return true
-		}
-	}
-	return false
 }
 
 // parseSpecialOptions reads the situation options the non-tank kinds and the
@@ -934,33 +936,37 @@ func notInView(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "not in view")
 }
 
-// fighting reports whether any summon is in combat.
-func (t *tankRun) fighting(ctx context.Context) bool {
+// fightingSummons returns the guids of this trial's summons that the serve's
+// unit rows show in combat and alive. nil when the unit list is unreadable.
+func (t *tankRun) fightingSummons(ctx context.Context) map[string]bool {
 	rows, err := t.r.Client.Units(ctx, 40)
 	if err != nil {
-		return false
+		return nil
 	}
 	want := map[string]bool{}
 	for _, g := range t.summoned {
 		want[normGUIDOf(g)] = true
 	}
+	out := map[string]bool{}
 	for _, u := range rows {
-		if want[normGUIDOf(u.GUID)] && u.InCombat && !u.Dead {
-			return true
+		g := normGUIDOf(u.GUID)
+		if want[g] && u.InCombat && !u.Dead {
+			out[g] = true
 		}
 	}
-	return false
+	return out
 }
 
-// waitFight waits up to timeout for the pull to put a summon in combat.
-func (t *tankRun) waitFight(ctx context.Context, timeout time.Duration) bool {
+// waitFight waits up to timeout for the pull to put a summon in combat and
+// returns those summons.
+func (t *tankRun) waitFight(ctx context.Context, timeout time.Duration) map[string]bool {
 	deadline := t.sit.now().Add(timeout)
 	for {
-		if t.fighting(ctx) {
-			return true
+		if fighting := t.fightingSummons(ctx); len(fighting) > 0 {
+			return fighting
 		}
 		if !t.sit.now().Before(deadline) || ctx.Err() != nil {
-			return false
+			return nil
 		}
 		sleepCtx(ctx, time.Second)
 	}
@@ -1000,9 +1006,40 @@ func (t *tankRun) mobsReadyRow(ctx context.Context, window [2]int, fought bool) 
 		}
 	}
 	ok := len(alive) > 0 && fought && fighting > 0
-	evidence := fmt.Sprintf("%d/%d summons alive in level %d-%d and %d in combat after the pull; the unit row carries no faction, so combat is the hostile proof",
+	evidence := fmt.Sprintf("%d/%d summons alive in level %d-%d and %d in combat",
 		len(alive), len(t.summoned), window[0], window[1], fighting)
+	if fought {
+		evidence += "; the unit row carries no faction, so combat is the hostile proof"
+	}
 	return map[string]any{"id": "mobs_ready", "ok": ok, "value": alive, "evidence": evidence}
+}
+
+// foughtReady stamps the readiness row with the fight's own proof and reports
+// whether the row is now proven. The row was read before the pull, where
+// these summons stood alive and in the level window; this is the serve's
+// word that one of THOSE summons is now in combat, which is the hostile
+// proof on a serve whose unit row has no faction. A fight on another summon
+// (an out-of-window refill) does not stamp it, and the caller keeps asking:
+// a ready summon can join the same fight a moment later. The arena was proven
+// quiet before the summon (no unit but this trial's party within 40 yd), so a
+// summon in combat is fighting the party whoever started it; no other
+// creature's fight can stand in for the trial's.
+func foughtReady(row map[string]any, fighting map[string]bool) bool {
+	if row == nil {
+		return false
+	}
+	if boolOf(row["ok"]) {
+		return true
+	}
+	alive, _ := row["value"].([]any)
+	for _, v := range alive {
+		if fighting[normGUIDOf(strOf(v))] {
+			row["ok"] = true
+			row["evidence"] = strOf(row["evidence"]) + "; the pull put the summons in combat (the unit row carries no faction, so combat is the hostile proof)"
+			return true
+		}
+	}
+	return false
 }
 
 // ---- the governor -------------------------------------------------------

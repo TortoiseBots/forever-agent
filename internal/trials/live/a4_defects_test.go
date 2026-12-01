@@ -45,13 +45,23 @@ func TestBotLevelReadByGuidFromNamelessRow(t *testing.T) {
 	}
 }
 
-// A level that cannot be read is UNVERIFIED, never a 0 and never ok.
+// A level that cannot be read is UNVERIFIED, never a 0 and never ok. A
+// state record that names no level is no read either: the fallback does not
+// invent one.
 func TestBotLevelUnreadableIsUnverified(t *testing.T) {
 	s, f := newSetupFake(t)
 	f.units = []map[string]any{{"guid": "0x0000000000000009", "name": "", "type": "player", "level": 40}}
 	partyN(s, 6, "Atank", "Bheal")
+	s.tbFn = func(line string) []string {
+		if strings.HasPrefix(line, ".tb state") {
+			return []string{"state-begin #T", "state-end count=0 records=0 resting=0 ready=yes target= #T"}
+		}
+		return nil
+	}
 	s.scriptTB(".tb level Bheal 40", "TortoiseBots: Bheal is level 40.")
-	row := levelProv(s).ensureLevel(context.Background(), BotSpec{Level: 40}, "Bheal")
+	prov := levelProv(s)
+	prov.CombatWait, prov.CombatPoll = 20*time.Millisecond, 5*time.Millisecond
+	row := prov.ensureLevel(context.Background(), BotSpec{Level: 40}, "Bheal")
 	if row == nil || rowOK(row) {
 		t.Fatalf("unreadable level must fail the row: %v", row)
 	}
@@ -300,6 +310,12 @@ func (b *bagModel) equipGUIDLocked(bot, raw string) []string {
 	displaced := ""
 	prev := b.wornItemLocked(slot)
 	if prev != nil {
+		// The worn main-hand two-hander's own swap: the piece that replaces it
+		// is what IsTwoHandUsed then reads, and a one-hander leaves the off
+		// hand free for the kit's shield.
+		if slot == kitSlotIndex("main_hand") && b.twoHandWorn {
+			b.twoHandWorn = false
+		}
 		prev.worn = false
 		prev.bag = 255
 		prev.slot = b.freeBagSlotLocked()

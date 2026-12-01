@@ -504,6 +504,11 @@
           "slot": "back"
         },
         {
+          "entry": 9359,
+          "name": "Wirt's Third Leg",
+          "slot": "main_hand"
+        },
+        {
           "entry": 9404,
           "name": "Olaf's All Purpose Shield",
           "slot": "off_hand"
@@ -554,6 +559,11 @@
           "entry": 12552,
           "name": "Blisterbane Wrap",
           "slot": "back"
+        },
+        {
+          "entry": 9359,
+          "name": "Wirt's Third Leg",
+          "slot": "main_hand"
         },
         {
           "entry": 11631,

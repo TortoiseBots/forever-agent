@@ -2741,6 +2741,14 @@ func (s *session) handleCombat(p worldconn.Packet) {
 			case objects.AuraAdded:
 				s.combatRowExtras("aura_applied", now, ch.SpellID, 0, ch.Caster, ch.Unit, "",
 					combatRowExtra{RemainingMS: ch.RemainingMS})
+			case objects.AuraRefreshed:
+				// A re-application of a copy that is already on: the core
+				// sends the aura update with the reset duration, and no
+				// `aura_applied` by design. The row is its own kind so a
+				// reader that needs a fresh landing (a dispel trial's trigger)
+				// can accept it without counting it as a new aura.
+				s.combatRowExtras("aura_refreshed", now, ch.SpellID, 0, ch.Caster, ch.Unit, "",
+					combatRowExtra{RemainingMS: ch.RemainingMS})
 			case objects.AuraRemoved:
 				s.combatRow("aura_removed", now, ch.SpellID, 0, ch.Caster, ch.Unit, "")
 			}
