@@ -18,8 +18,10 @@ package items
 //
 // Equipment changes are answered with an ActivePlayerData update behind a PlayerData update, which this client does
 // not read (objects.Info.ActivePlayerSkipped): an equipment move is therefore never confirmed and its items stay
-// unknown until the next own create. A destroy, split, use or open by slot waits for confirmation first and
-// refuses an item that never gets it.
+// unknown until the next own create. Such a move (Req.Equip) is retired into those two facts after ConfirmWindow:
+// the items unknown and the slots pending for the session. A long session of equips therefore never fills the move
+// list and never marks the inventory stale for moves the server was never going to confirm. A destroy, split, use or
+// open by slot waits for confirmation first and refuses an item that never gets it.
 
 import (
 	"errors"
@@ -81,6 +83,11 @@ type Req struct {
 	Touch []wire.GUID
 	// Slots are the positions whose content the move changes, besides the destinations Moves name.
 	Slots []Pos
+	// Equip marks a request that changes an equipment slot: the core answers it with an ActivePlayerData update
+	// this client does not decode, so it is never confirmed. The items it touched and the slots it named stay
+	// unknown/pending for the session (Tracker.unknown, Tracker.pendingEquip), but the request itself is retired
+	// after ConfirmWindow instead of holding one of the maxMoves slots for the whole session.
+	Equip bool
 }
 
 // MoveState is where one own request stands.
@@ -107,6 +114,12 @@ type move struct {
 	guids   map[wire.GUID]bool
 	waiting map[Pos]bool
 	needs   bool
+	// equip marks a request whose answer this client never decodes (Req.Equip): after ConfirmWindow it is
+	// retired into the tracker's unknown/pendingEquip overlays and stops holding a move slot.
+	equip bool
+	// retired is a move that was retired: its items are unknown and its slots pending, but the move is finished
+	// for the list's bound and State keeps reporting it unconfirmed.
+	retired bool
 	failure *ChangeFailure
 	done    bool
 }
@@ -134,6 +147,17 @@ type Tracker struct {
 	self    wire.GUID
 	failure *ChangeFailure
 	stale   string
+	// unknown holds the items an equip request touched whose slots the server never named (it answers an
+	// equipment change with a block this client does not decode): they stay Unconfirmed and unknown until a
+	// server slot names them or the next own create resets the tracker. pendingEquip holds the equipment slots
+	// such a request touched, so a reader that must not trust a pending slot keeps refusing it for the session.
+	unknown      map[wire.GUID]bool
+	pendingEquip map[int]bool
+	// dropped holds the sequences of the retired equipment requests the move list no longer holds (prune after
+	// moveKeep, or Begin making room): their items are still unknown for the session, so State must keep reporting
+	// them unconfirmed instead of "confirmed long ago". It keeps the most recent maxMoves, the most a reader can
+	// still be waiting on.
+	dropped []uint64
 	// expects holds the times of server-side item commands this client announced (ExpectOwnItemMove): the
 	// ActivePlayerData update one produces is that command's own and must not mark the inventory stale.
 	expects []time.Time
@@ -141,7 +165,8 @@ type Tracker struct {
 
 // NewTracker returns an empty tracker: the first Sync reads the login snapshot.
 func NewTracker() *Tracker {
-	return &Tracker{placements: map[wire.GUID]placement{}, bought: map[wire.GUID]time.Time{}}
+	return &Tracker{placements: map[wire.GUID]placement{}, bought: map[wire.GUID]time.Time{},
+		unknown: map[wire.GUID]bool{}, pendingEquip: map[int]bool{}}
 }
 
 // Reset forgets every overlay entry and move: a fresh snapshot of the character's own block (the login burst, a map
@@ -151,10 +176,13 @@ func (t *Tracker) Reset() {
 	defer t.mu.Unlock()
 	t.placements = map[wire.GUID]placement{}
 	t.bought = map[wire.GUID]time.Time{}
+	t.unknown = map[wire.GUID]bool{}
+	t.pendingEquip = map[int]bool{}
 	t.moves = nil
 	t.bagEvents = nil
 	t.failure = nil
 	t.stale = ""
+	t.dropped = nil
 	t.expects = nil
 }
 
@@ -168,6 +196,19 @@ func (t *Tracker) Sync(w *objects.World, self wire.GUID, now time.Time) Inventor
 	inv := Snapshot(w, self)
 	t.absorbBags(inv)
 	t.prune(now)
+	// An item the model no longer holds (destroyed, removed, sold) needs no unknown mark; the own create clears
+	// the rest. Without this a session that keeps giving and removing kit copies would grow the map every trial.
+	if len(t.unknown) > 0 {
+		present := make(map[wire.GUID]bool, len(inv.Items))
+		for _, it := range inv.Items {
+			present[it.GUID] = true
+		}
+		for g := range t.unknown {
+			if !present[g] {
+				delete(t.unknown, g)
+			}
+		}
+	}
 	t.applyBought(&inv)
 	t.apply(&inv, now)
 	if t.stale != "" {
@@ -217,7 +258,7 @@ func (t *Tracker) applyBought(inv *Inventory) {
 }
 
 // live reports whether a move still shapes the inventory.
-func (m *move) live() bool { return !m.done && m.failure == nil }
+func (m *move) live() bool { return !m.done && m.failure == nil && !m.retired }
 
 // phase is how far a live move is through its windows.
 func (m *move) phase(now time.Time) int {
@@ -232,6 +273,11 @@ func (m *move) phase(now time.Time) int {
 
 // prune drops what has outlived its purpose: old placements and finished moves.
 func (t *Tracker) prune(now time.Time) {
+	for _, m := range t.moves {
+		if m.equip && m.live() && !now.Before(m.at.Add(ConfirmWindow)) {
+			t.retire(m)
+		}
+	}
 	for g, pl := range t.placements {
 		if now.Sub(pl.at) >= placementTTL {
 			delete(t.placements, g)
@@ -245,6 +291,9 @@ func (t *Tracker) prune(now time.Time) {
 	kept := t.moves[:0]
 	for _, m := range t.moves {
 		if !m.live() && now.Sub(m.at) >= moveKeep {
+			if m.retired {
+				t.rememberDropped(m.seq)
+			}
 			continue
 		}
 		kept = append(kept, m)
@@ -253,6 +302,47 @@ func (t *Tracker) prune(now time.Time) {
 		t.moves[n] = nil
 	}
 	t.moves = kept
+}
+
+// retire moves an equip request's facts into the overlay that outlives it (see Tracker.unknown): every item it
+// touched is unknown, because the block that would name its slots is one this client does not decode, and every
+// equipment slot it named stays pending for the session. The move stops being live, so prune drops it moveKeep
+// later and a session of equips never fills the move list.
+//
+// The overlay is bounded, and it is the only thing that keeps a retired item from looking placed and confirmed
+// again: a request that does not fit is therefore not retired at all. It stays live, its own verdicts keep its items
+// unknown, and the inventory is marked stale, which refuses every by-slot step.
+func (t *Tracker) retire(m *move) {
+	missing := 0
+	for g := range m.guids {
+		if !t.unknown[g] {
+			missing++
+		}
+	}
+	if len(t.unknown)+missing > maxPlacements {
+		t.markStale("too many equipment moves left items unknown")
+		return
+	}
+	m.retired = true
+	if t.unknown == nil {
+		t.unknown = map[wire.GUID]bool{}
+	}
+	if t.pendingEquip == nil {
+		t.pendingEquip = map[int]bool{}
+	}
+	seen := map[int]bool{}
+	for _, c := range m.changes {
+		addEquipSlot(seen, c.To)
+	}
+	for pos := range m.waiting {
+		addEquipSlot(seen, pos)
+	}
+	for slot := range seen {
+		t.pendingEquip[slot] = true
+	}
+	for g := range m.guids {
+		t.unknown[g] = true
+	}
 }
 
 // apply merges the overlays into one snapshot (see the package comment) and rebuilds the slot arrays from the rows
@@ -264,6 +354,9 @@ func (t *Tracker) apply(inv *Inventory, now time.Time) {
 		predicted *Pos
 	}
 	verdicts := map[wire.GUID]*verdict{}
+	for g := range t.unknown {
+		verdicts[g] = &verdict{unknown: true}
+	}
 	for _, m := range t.moves {
 		if !m.live() || !m.needs {
 			continue
@@ -399,6 +492,9 @@ func (t *Tracker) Begin(at time.Time, r Req) (uint64, error) {
 		dropped := false
 		for n, m := range t.moves {
 			if !m.live() {
+				if m.retired {
+					t.rememberDropped(m.seq)
+				}
 				t.moves = append(t.moves[:n], t.moves[n+1:]...)
 				dropped = true
 				break
@@ -426,6 +522,7 @@ func (t *Tracker) Begin(at time.Time, r Req) (uint64, error) {
 		changes: append([]Move(nil), r.Moves...),
 		guids:   map[wire.GUID]bool{},
 		waiting: map[Pos]bool{},
+		equip:   r.Equip,
 	}
 	for _, c := range r.Moves {
 		m.guids[c.GUID] = true
@@ -544,6 +641,10 @@ func (t *Tracker) named(at time.Time, pos Pos, g wire.GUID) {
 	}
 	if !g.IsZero() {
 		delete(t.bought, g)
+		delete(t.unknown, g)
+	}
+	if pos.Container == BackpackContainer && pos.Slot < EquippedSlots {
+		delete(t.pendingEquip, int(pos.Slot))
 	}
 	for _, m := range t.moves {
 		if !m.live() || m.at.After(at) {
@@ -645,6 +746,7 @@ func (t *Tracker) Destroyed(guids []wire.GUID) {
 	defer t.mu.Unlock()
 	for _, g := range guids {
 		delete(t.placements, g)
+		delete(t.unknown, g)
 		for _, m := range t.moves {
 			delete(m.guids, g)
 		}
@@ -661,6 +763,9 @@ func (t *Tracker) PendingEquipSlots(at time.Time) []int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	seen := map[int]bool{}
+	for slot := range t.pendingEquip {
+		seen[slot] = true
+	}
 	for _, m := range t.moves {
 		if !m.live() || !m.needs {
 			continue
@@ -687,6 +792,15 @@ func addEquipSlot(seen map[int]bool, pos Pos) {
 	}
 }
 
+// rememberDropped records one retired equipment request the move list no longer holds, keeping the most recent
+// maxMoves.
+func (t *Tracker) rememberDropped(seq uint64) {
+	if len(t.dropped) >= maxMoves {
+		t.dropped = t.dropped[1:]
+	}
+	t.dropped = append(t.dropped, seq)
+}
+
 // State reports where one request stands, and the refusal when it was refused.
 func (t *Tracker) State(seq uint64, now time.Time) (MoveState, *ChangeFailure) {
 	t.mu.Lock()
@@ -700,12 +814,19 @@ func (t *Tracker) State(seq uint64, now time.Time) (MoveState, *ChangeFailure) {
 			return MoveRefused, m.failure
 		case m.done:
 			return MoveConfirmed, nil
+		case m.retired:
+			return MoveUnconfirmed, nil
 		case now.Before(m.at.Add(MoveWindow)):
 			return MovePending, nil
 		case !m.needs:
 			return MoveConfirmed, nil
 		}
 		return MoveUnconfirmed, nil
+	}
+	for _, s := range t.dropped {
+		if s == seq {
+			return MoveUnconfirmed, nil // dropped after retirement: its items are still unknown
+		}
 	}
 	return MoveConfirmed, nil // pruned: it finished long ago
 }

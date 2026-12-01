@@ -350,6 +350,196 @@ func TestTrackerMoveListIsBounded(t *testing.T) {
 	}
 }
 
+// TestTrackerEquipMovesRetireInsteadOfStale is the bench's session: an equipment move's answer is a block this
+// client does not decode, so the move never confirms. Past maxMoves such moves must not drop one to make room and
+// mark the whole inventory stale (the bench's setup then refuses every read until a relog); after ConfirmWindow
+// each is retired into the unknown-items and pending-slots overlays, which carry the same facts for the rest of the
+// session without holding a move slot.
+func TestTrackerEquipMovesRetireInsteadOfStale(t *testing.T) {
+	// One equip, read right after its confirm window: the move is retired, still reported unconfirmed, and its slot
+	// stays pending.
+	w := trackerWorld(t)
+	one := NewTracker()
+	start := time.Unix(6000, 0)
+	one.Sync(w, selfGUID, start)
+	if _, err := one.Begin(start, Req{
+		Asked: []wire.GUID{potionGUID},
+		Moves: []Move{{GUID: potionGUID, To: OwnPos(15)}},
+		Slots: []Pos{OwnPos(15), OwnPos(36)},
+		Equip: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	one.Sync(w, selfGUID, start.Add(ConfirmWindow))
+	if st, _ := one.State(1, start.Add(ConfirmWindow)); st != MoveUnconfirmed {
+		t.Fatalf("the retired move is %v, want unconfirmed", st)
+	}
+	slots := one.PendingEquipSlots(start.Add(ConfirmWindow))
+	found := false
+	for _, s := range slots {
+		found = found || s == 15
+	}
+	if !found {
+		t.Fatalf("the retired move's slot is not pending: %v", slots)
+	}
+	// The server naming the slot is its word: the slot is no longer pending.
+	one.ServerSlots(start.Add(ConfirmWindow), map[int]wire.GUID{15: potionGUID})
+	for _, s := range one.PendingEquipSlots(start.Add(ConfirmWindow)) {
+		if s == 15 {
+			t.Fatal("a slot the server named is still pending")
+		}
+	}
+
+	// A session of equip moves: never a dropped move and a stale inventory, however many go past maxMoves.
+	tr := NewTracker()
+	for n := range maxMoves + 8 {
+		g := wire.GUID{Low: uint64(0x900 + n), High: 0x4000000000000000}
+		at := start.Add(time.Duration(n) * (ConfirmWindow + time.Second))
+		if _, err := tr.Begin(at, Req{
+			Asked: []wire.GUID{g},
+			Moves: []Move{{GUID: g, To: OwnPos(15)}},
+			Slots: []Pos{OwnPos(15), OwnPos(35)},
+			Equip: true,
+		}); err != nil {
+			t.Fatalf("equip move %d: %v", n, err)
+		}
+		if _, stale := tr.Stale(); stale {
+			t.Fatalf("equip move %d marked the inventory stale", n)
+		}
+	}
+	if _, stale := tr.Stale(); stale {
+		t.Fatal("a session of equip moves left the inventory stale")
+	}
+}
+
+// TestTrackerRetiredEquipKeepsItsItemsUnknown proves retirement does not hand an item back to a snapshot row the
+// equipment move already invalidated: the item stays unconfirmed and unknown, and a free slot is never offered.
+func TestTrackerRetiredEquipKeepsItsItemsUnknown(t *testing.T) {
+	w := trackerWorld(t)
+	tr := NewTracker()
+	start := time.Unix(6500, 0)
+	fifth := start.Add(4 * 3 * time.Second)
+	tr.Sync(w, selfGUID, start)
+	// Slot 36 holds the first potion; the equip names it into slot 15.
+	if _, err := tr.Begin(start, Req{
+		Asked: []wire.GUID{potionGUID},
+		Moves: []Move{{GUID: potionGUID, To: OwnPos(15)}},
+		Slots: []Pos{OwnPos(15), OwnPos(36)},
+		Equip: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	inv := tr.Sync(w, selfGUID, fifth)
+	potion, ok := findGUID(inv.Items, potionGUID)
+	if !ok {
+		t.Fatal("the potion left the inventory")
+	}
+	if potion.Placed() || !potion.Unconfirmed {
+		t.Fatalf("after retirement the potion is %+v, want unconfirmed and unknown", potion)
+	}
+	if _, ok := inv.FreeSlot(); ok {
+		t.Fatal("a free slot is offered while a retired move's item is unknown")
+	}
+}
+
+// TestTrackerRetireAtTheCapFailsClosed is the unknown overlay's bound: a request that does not fit must not be
+// retired partially, because a retired item the overlay no longer names looks placed and confirmed again to every
+// reader that skips the stale check. It is not retired at all: the move stays live (its own verdicts keep its items
+// unknown) and the inventory is marked stale, so a by-slot step refuses it.
+func TestTrackerRetireAtTheCapFailsClosed(t *testing.T) {
+	w := trackerWorld(t)
+	tr := NewTracker()
+	start := time.Unix(7100, 0)
+	tr.Sync(w, selfGUID, start)
+	// One request fills the overlay to its bound with items the snapshot does not hold; the second names the two
+	// items the snapshot places and does not fit.
+	filler := make([]wire.GUID, 0, maxPlacements-1)
+	for n := range maxPlacements - 1 {
+		filler = append(filler, wire.GUID{Low: uint64(0x1000 + n), High: 0x4000000000000000})
+	}
+	if _, err := tr.Begin(start, Req{Asked: filler, Touch: filler, Equip: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.Begin(start, Req{
+		Asked: []wire.GUID{swordGUID, potionGUID},
+		Touch: []wire.GUID{swordGUID, potionGUID},
+		Slots: []Pos{OwnPos(15), OwnPos(36)},
+		Equip: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	inv := tr.Sync(w, selfGUID, start.Add(ConfirmWindow))
+	if !inv.Stale {
+		t.Fatal("the request that did not fit the unknown overlay did not mark the inventory stale")
+	}
+	for _, g := range []wire.GUID{swordGUID, potionGUID} {
+		it, ok := findGUID(inv.Items, g)
+		if !ok {
+			t.Fatalf("item %v left the inventory", g)
+		}
+		if it.Placed() || !it.Unconfirmed {
+			t.Fatalf("item %v is %+v: a request that did not fit the unknown overlay was retired and its item looks confirmed", g, it)
+		}
+	}
+}
+
+// TestTrackerDroppedEquipMoveStaysUnconfirmed proves a retired equipment request that left the move list still reads
+// unconfirmed: prune drops it after moveKeep and Begin drops it to make room, but its items are unknown for the
+// session, so a caller asking about its sequence must never be told the server confirmed it.
+func TestTrackerDroppedEquipMoveStaysUnconfirmed(t *testing.T) {
+	w := trackerWorld(t)
+	start := time.Unix(7200, 0)
+	// Prune's drop after moveKeep.
+	tr := NewTracker()
+	tr.Sync(w, selfGUID, start)
+	seq, err := tr.Begin(start, Req{
+		Asked: []wire.GUID{potionGUID},
+		Moves: []Move{{GUID: potionGUID, To: OwnPos(15)}},
+		Slots: []Pos{OwnPos(15), OwnPos(36)},
+		Equip: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropped := start.Add(ConfirmWindow + moveKeep + time.Second)
+	tr.Sync(w, selfGUID, dropped)
+	if st, _ := tr.State(seq, dropped); st != MoveUnconfirmed {
+		t.Fatalf("the pruned equipment move is %v, want unconfirmed", st)
+	}
+	// Begin making room: a full list of retired equipment moves drops its oldest.
+	tr = NewTracker()
+	tr.Sync(w, selfGUID, start)
+	var first uint64
+	for n := range maxMoves {
+		g := wire.GUID{Low: uint64(0x2000 + n), High: 0x4000000000000000}
+		s, err := tr.Begin(start, Req{Asked: []wire.GUID{g}, Touch: []wire.GUID{g}, Slots: []Pos{OwnPos(15)}, Equip: true})
+		if err != nil {
+			t.Fatalf("move %d: %v", n, err)
+		}
+		if n == 0 {
+			first = s
+		}
+	}
+	at := start.Add(ConfirmWindow)
+	tr.Sync(w, selfGUID, at)
+	if _, err := tr.Begin(at, Req{}); err != nil {
+		t.Fatalf("Begin at the bound: %v", err)
+	}
+	if st, _ := tr.State(first, at); st != MoveUnconfirmed {
+		t.Fatalf("the evicted equipment move is %v, want unconfirmed", st)
+	}
+}
+
+// findGUID returns the inventory row of one item.
+func findGUID(rows []Item, g wire.GUID) (Item, bool) {
+	for _, it := range rows {
+		if it.GUID == g {
+			return it, true
+		}
+	}
+	return Item{}, false
+}
+
 // TestTrackerPushPlacesAGainAndItsFreeSlot proves a push result places an item the snapshot cannot, and that the
 // free slot follows.
 func TestTrackerPushPlacesAGainAndItsFreeSlot(t *testing.T) {

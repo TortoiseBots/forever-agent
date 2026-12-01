@@ -346,7 +346,7 @@ func (s *session) actEquip(ctx context.Context, a *actState, step ActStep) error
 	}
 	raw, hasDst := step.Args["dst"]
 	if !hasDst {
-		req := items.Req{Asked: []wire.GUID{it.GUID}, Touch: []wire.GUID{it.GUID}, Slots: []items.Pos{src}}
+		req := items.Req{Asked: []wire.GUID{it.GUID}, Touch: []wire.GUID{it.GUID}, Slots: []items.Pos{src}, Equip: true}
 		for _, g := range inv.Equipped {
 			if !g.IsZero() {
 				req.Touch = append(req.Touch, g)
@@ -378,6 +378,7 @@ func (s *session) actEquip(ctx context.Context, a *actState, step ActStep) error
 		Asked: []wire.GUID{it.GUID},
 		Moves: []items.Move{{GUID: it.GUID, To: items.OwnPos(uint8(dst))}},
 		Slots: []items.Pos{src, items.OwnPos(uint8(dst))},
+		Equip: true,
 	}
 	if occupant, ok := itemAt(inv, items.OwnPos(uint8(dst))); ok && occupant.GUID != it.GUID {
 		if occupant.Entry == it.Entry {
@@ -443,7 +444,11 @@ func (s *session) actStore(ctx context.Context, a *actState, step ActStep) error
 	}
 	src := items.Pos{Container: it.Container, Slot: it.Slot}
 	payload := items.BuildAutoStoreBagItem(src, bag)
-	req := items.Req{Asked: []wire.GUID{it.GUID}, Touch: []wire.GUID{it.GUID}, Slots: []items.Pos{src}}
+	// A store of a worn item unequips it: the core answers that like any other equipment change (a block this client
+	// does not decode), so the request is an equipment one and is retired after its window instead of filling the
+	// move bound for the session.
+	req := items.Req{Asked: []wire.GUID{it.GUID}, Touch: []wire.GUID{it.GUID}, Slots: []items.Pos{src},
+		Equip: equipPos(src)}
 	seq, err := s.actSendItem(wire.CMSGAutoStoreBagItem, payload, req)
 	if err != nil {
 		return err
@@ -454,6 +459,11 @@ func (s *session) actStore(ctx context.Context, a *actState, step ActStep) error
 	}
 	s.actOK(a, step, describeGUID(after, it.GUID))
 	return nil
+}
+
+// equipPos reports whether a position is one of the character's equipment slots (0-18).
+func equipPos(p items.Pos) bool {
+	return p.Container == items.BackpackContainer && p.Slot < items.EquippedSlots
 }
 
 // actSwap swaps two positions: own slots send SwapInvItem, a bag position sends SwapItem. Both items' destinations
@@ -516,7 +526,8 @@ func (s *session) actSwap(ctx context.Context, a *actState, step ActStep) error 
 		core = wire.CMSGSwapItem
 		payload = items.BuildSwapItem(aPos, bPos)
 	}
-	seq, err := s.actSendItem(core, payload, items.Req{Asked: asked, Moves: moves, Slots: []items.Pos{aPos, bPos}})
+	seq, err := s.actSendItem(core, payload, items.Req{Asked: asked, Moves: moves, Slots: []items.Pos{aPos, bPos},
+		Equip: equipPos(aPos) || equipPos(bPos)})
 	if err != nil {
 		return err
 	}
@@ -640,8 +651,12 @@ func (s *session) actDestroy(ctx context.Context, a *actState, step ActStep) err
 	if count != 0 && count < it.Count {
 		want = it.Count - count
 	}
-	payload := items.BuildDestroyItem(items.Pos{Container: it.Container, Slot: it.Slot}, count)
-	seq, err := s.actSendItem(wire.CMSGDestroyItem, payload, items.Req{Asked: []wire.GUID{it.GUID}})
+	src := items.Pos{Container: it.Container, Slot: it.Slot}
+	payload := items.BuildDestroyItem(src, count)
+	// Destroying a worn item clears its equipment slot, and the core answers that change with the same block this
+	// client does not decode: such a request is an equipment one and is retired after its window.
+	seq, err := s.actSendItem(wire.CMSGDestroyItem, payload, items.Req{Asked: []wire.GUID{it.GUID},
+		Equip: equipPos(src)})
 	if err != nil {
 		return err
 	}

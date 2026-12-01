@@ -140,6 +140,18 @@ func sameGrant(a, b ItemGrant) bool {
 		a.Item == b.Item && strings.EqualFold(a.GUID, b.GUID)
 }
 
+// sameRestoreState reports whether two stored copies of one instance carry the
+// same restoration state: every field restoreKitWear reads to undo the kit move
+// (worn, slot, displaced pieces, pending equip, undo order) plus the pending
+// grant the clear counts the give by. Adoption keeps one copy, so a difference
+// here must be a conflict; folding it away would leave the character's own gear
+// displaced or let the clear delete units the bench never gave.
+func sameRestoreState(a, b ItemGrant) bool {
+	return a.Worn == b.Worn && a.EquipSlot == b.EquipSlot && a.EquipPending == b.EquipPending &&
+		a.Displaced == b.Displaced && a.DisplacedOffhand == b.DisplacedOffhand &&
+		a.Seq == b.Seq && a.Grant == b.Grant && a.PendingRef == b.PendingRef
+}
+
 // grantFile is the item grants of one player's trials on one server.
 type grantFile struct {
 	path string
@@ -450,23 +462,8 @@ func (g *grantFile) resolvedRefs(list []ItemGrant) map[uint64]bool {
 // Those bags hold copies no grant names, so no give may go there again before
 // a human resolves the record.
 func (g *grantFile) pendingFor(server, character string) ([]ItemGrant, error) {
-	grantMu.Lock()
-	defer grantMu.Unlock()
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	list, err := g.load()
-	if err != nil {
-		return nil, err
-	}
-	refs := g.resolvedRefs(list)
-	var out []ItemGrant
-	for _, rec := range list {
-		if rec.Pending && !refs[rec.Grant] &&
-			strings.EqualFold(rec.Server, server) && strings.EqualFold(rec.Character, character) {
-			out = append(out, rec)
-		}
-	}
-	return out, nil
+	_, pending, err := g.snapshotFor(server, character)
+	return pending, err
 }
 
 // beginPending writes the record of a give BEFORE `.tb additem` is sent: the
@@ -481,6 +478,83 @@ func (g *grantFile) beginPending(rec ItemGrant) error {
 		return fmt.Errorf("a pending grant record needs its grant id")
 	}
 	return g.add([]ItemGrant{rec})
+}
+
+// adopt moves older-journal records into this journal in one write. A record
+// of an instance already stored is not written twice, under the same identity
+// the leftovers listing merges by (a pending record by its grant id, a
+// confirmed one by its GUID's counter), and a missing trial or run takes the
+// present attribution of the other copy, so the move does not erase what the
+// listing would report. A record that disagrees with the stored one on the
+// item id, the units, the baseline, a non-empty trial or run, or the kit's
+// restoration state (sameRestoreState) is not adopted: it is returned and
+// nothing is written, so both journals keep every record and the caller can
+// fail the reading closed instead of hiding the conflict.
+func (g *grantFile) adopt(records []ItemGrant) (conflicts []ItemGrant, err error) {
+	if len(records) == 0 {
+		return nil, nil
+	}
+	if err := validateGrants(records); err != nil {
+		return nil, err
+	}
+	grantMu.Lock()
+	defer grantMu.Unlock()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	list, err := g.load()
+	if err != nil {
+		return nil, err
+	}
+	changed := false
+	for _, rec := range records {
+		known := false
+		for i := range list {
+			have := list[i]
+			if rec.Pending || have.Pending {
+				if sameGrant(have, rec) {
+					known = true
+					break
+				}
+				continue
+			}
+			if !strings.EqualFold(have.Server, rec.Server) || !strings.EqualFold(have.Character, rec.Character) ||
+				!sameLeftoverInstance(leftoverInstanceOf(have), leftoverInstanceOf(rec)) {
+				continue
+			}
+			known = true
+			if have.Item != rec.Item || have.Units != rec.Units || have.Baseline != rec.Baseline ||
+				(have.Trial != "" && rec.Trial != "" && have.Trial != rec.Trial) ||
+				(have.Run != "" && rec.Run != "" && have.Run != rec.Run) ||
+				!sameRestoreState(have, rec) {
+				conflicts = append(conflicts, rec)
+				break
+			}
+			if list[i].Trial == "" && rec.Trial != "" {
+				list[i].Trial = rec.Trial
+				changed = true
+			}
+			if list[i].Run == "" && rec.Run != "" {
+				list[i].Run = rec.Run
+				changed = true
+			}
+			break
+		}
+		if !known {
+			list = append(list, rec)
+			changed = true
+		}
+	}
+	if len(conflicts) > 0 {
+		// Nothing is written: the older journals keep every record, this journal is not created from a
+		// conflicting state, and the caller fails its reads closed. The leftovers listing reports the conflict.
+		return conflicts, nil
+	}
+	if changed {
+		if err := g.store(list); err != nil {
+			return nil, err
+		}
+	}
+	return nil, nil
 }
 
 // resolvePending replaces one pending record with the grants the give's own
@@ -645,13 +719,26 @@ func (g *grantFile) retire(settled []ItemGrant) error {
 // an unreadable file as "nothing to clear", so the error is returned, not
 // swallowed.
 func (g *grantFile) forCharacter(server, character string) ([]ItemGrant, error) {
+	confirmed, _, err := g.snapshotFor(server, character)
+	return confirmed, err
+}
+
+// snapshotFor lists one character's confirmed grants and its unresolved
+// pending records from ONE read of the journal, the file's and the ones this
+// process confirmed but could not write. Two reads would each be valid yet
+// miss a give the server answered between them — the confirmed read before its
+// records were written, the pending read after its pending record was removed
+// — so a caller that compares record sets would see an occupied journal as an
+// unchanged, empty one. The clear must never read an unreadable file as
+// "nothing to clear", so the error is returned, not swallowed.
+func (g *grantFile) snapshotFor(server, character string) (confirmed, pending []ItemGrant, err error) {
 	grantMu.Lock()
 	defer grantMu.Unlock()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	list, err := g.load()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, rec := range g.live {
 		known := false
@@ -665,16 +752,20 @@ func (g *grantFile) forCharacter(server, character string) ([]ItemGrant, error) 
 			list = append(list, rec)
 		}
 	}
-	var out []ItemGrant
+	refs := g.resolvedRefs(list)
 	for _, rec := range list {
-		if rec.Pending {
+		if !strings.EqualFold(rec.Server, server) || !strings.EqualFold(rec.Character, character) {
 			continue
 		}
-		if strings.EqualFold(rec.Server, server) && strings.EqualFold(rec.Character, character) {
-			out = append(out, rec)
+		if rec.Pending {
+			if !refs[rec.Grant] {
+				pending = append(pending, rec)
+			}
+			continue
 		}
+		confirmed = append(confirmed, rec)
 	}
-	return out, nil
+	return confirmed, pending, nil
 }
 
 func (p *Provisioner) initFiles() {
@@ -733,11 +824,15 @@ func (p *Provisioner) grantsFor(character string) *grantFile {
 // record is moved and the records move in one write, so the move is
 // add-then-remove without a half-moved journal in between: a crash after the
 // write leaves a duplicate (which the journal's own add dedups) instead of a
-// lost record, and nothing is written when a file cannot be read. An older
-// journal that cannot be read, whose records cannot be moved, or from which
-// the moved records cannot be removed returns an error: its records may still
-// be there, so the character's journal must fail closed instead of reading
-// empty (grantFile.unproven). A copy left behind that way is never imported a
+// lost record, and nothing is written when a file cannot be read. A record of
+// one instance that the older journals report differently (item id, units,
+// baseline or a non-empty trial or run) is not adopted: nothing is written,
+// both journals keep every record, and the run start fails closed so the
+// leftovers listing can report the disagreement. An older journal that cannot
+// be read, whose records cannot be moved, or from which the moved records
+// cannot be removed returns an error: its records may still be there, so the
+// character's journal must fail closed instead of reading empty
+// (grantFile.unproven). A copy left behind that way is never imported a
 // second time: the character's journal keeps existing after it is emptied
 // (store), and its name is not one the older release wrote. It only runs the
 // first time the character's journal is opened.
@@ -789,11 +884,22 @@ func (p *Provisioner) adoptLegacyJournal(character string) error {
 	if len(records) == 0 {
 		return nil
 	}
-	if aerr := (&grantFile{path: target}).add(records); aerr != nil {
+	conflicts, aerr := (&grantFile{path: target}).adopt(records)
+	if aerr != nil {
 		for _, m := range moves {
 			p.migrationNote(character, m.path, "not moved", aerr)
 		}
 		return fmt.Errorf("the records of an older item grant journal cannot be moved into %s: %w", target, aerr)
+	}
+	if len(conflicts) > 0 {
+		// The same instance is reported differently by two older journals. Adopting one would misattribute the
+		// item and hide the disagreement; both journals keep every record, the character's journal is not created,
+		// and the run start refuses it until the leftovers listing's INCOMPLETE report is resolved.
+		cerr := fmt.Errorf("the older item grant journals disagree about %d record(s) of %s; both journals keep every record", len(conflicts), character)
+		for _, m := range moves {
+			p.migrationNote(character, m.path, "not moved: a conflicting copy", cerr)
+		}
+		return cerr
 	}
 	var cleanup error
 	for _, m := range moves {

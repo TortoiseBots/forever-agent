@@ -7,6 +7,7 @@ package world
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -368,6 +369,41 @@ func TestActEquipRefusalFailsTheStep(t *testing.T) {
 	}
 	if !hasText(f.lines, "inventory refused: cant_equip_level_i (needs level 12)") {
 		t.Fatalf("no refusal line:\n%s", joinLines(f.lines))
+	}
+}
+
+// TestEquipmentActionsRetireTheirMoves proves every act verb that can change an equipment slot registers its
+// request as an equipment one (items.Req.Equip): its answer block is not decoded, so after its confirmation window
+// the request is retired into the unknown-item and pending-slot overlays instead of holding a move slot until the
+// bound drops it and marks the whole inventory stale.
+func TestEquipmentActionsRetireTheirMoves(t *testing.T) {
+	cases := []struct{ name, step string }{
+		{"equip", "equip slot=36 dst=15"},
+		{"equip-auto", "equip slot=36"},
+		{"swap", "swap a=15 b=36"},
+		{"store", "store slot=15 bag=30"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newItemWorld(t)
+			if err := f.s.actStep(context.Background(), &actState{}, mustItemStep(t, c.step)); err != nil {
+				t.Fatalf("%s: %v\n%s", c.step, err, joinLines(f.lines))
+			}
+			// Past its confirmation window the request is retired. A full move list must then make room by dropping
+			// it (a finished request), never a live one: that drop is what marks the inventory stale.
+			later := f.now.Add(items.ConfirmWindow)
+			for {
+				if _, err := f.s.inv.Begin(later, items.Req{}); err != nil {
+					if !errors.Is(err, items.ErrTooManyMoves) {
+						t.Fatalf("Begin: %v", err)
+					}
+					break
+				}
+			}
+			if reason, stale := f.s.inv.Stale(); stale {
+				t.Fatalf("%s left the inventory stale (%s): its request was not retired", c.step, reason)
+			}
+		})
 	}
 }
 
