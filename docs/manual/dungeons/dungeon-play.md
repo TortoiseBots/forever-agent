@@ -150,7 +150,8 @@ two subgroups, or names more than five members into one subgroup.
 Before its first walk the raid gathers on the entrance's safe ground: every living member within `PlayRaidEntryYd`
 (**35 yd**, the walk's own follow distance), on the same straggler ladder a leg's walk uses — one follow order after
 `FollowAt` (30 s), one summon after `SummonAt` (90 s), and the named `straggler:...` stop at `StopAt` (150 s). The
-leader does not walk during the gather, and a dead member is handed to the regroup like any other wait. `raid_gather`
+leader does not walk during the gather, and a dead member is handed to the regroup like any other wait; once the
+recovery is done the run returns to `ENTER` and finishes the gather before its first walk. `raid_gather`
 records how many bots were far at the start and the farthest whole yards, `raid_gathered` the seconds the gather took;
 a raid already together at the entrance records neither. The gather also starts the first leg with a fresh party-gate
 episode, so the first pull's gather runs its own hold (`regroup_hold` with `why: "gather"`) instead of skipping it.

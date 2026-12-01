@@ -26,6 +26,11 @@ func (p *playRun) raidEntryGather(ctx context.Context) bool {
 	// No party gate: the entrance is not a pull, so the ladder is the whole wait, and a member down is the regroup's
 	// (waitNear counts the deaths and hands them over).
 	if !p.waitNear(ctx, PlayRaidEntryYd, p.lim.FollowAt, p.lim.SummonAt, p.lim.StopAt, "") {
+		if p.stall != "" {
+			// The recovery comes back to ENTER, not to the leg walk: the raid gathers before its first walk, never
+			// after a recovery that skipped the rest of the wait.
+			p.resume = StateEnter
+		}
 		return false
 	}
 	if len(far) > 0 {

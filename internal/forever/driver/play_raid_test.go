@@ -742,6 +742,33 @@ func TestPlayRaidEntryGatherStopsStraggler(t *testing.T) {
 	}
 }
 
+// TestPlayRaidEntryGatherResumesAtEnterAfterADeath: a member down during the entrance gather is the regroup's, and
+// the recovery comes back to ENTER: the raid gathers before its first walk even when a death interrupted the wait.
+func TestPlayRaidEntryGatherResumesAtEnterAfterADeath(t *testing.T) {
+	group := raidGroup(12)
+	rig := newRaidRig(t, group, true, nil)
+	for _, b := range rig.fake.GoldenOwner.Bots {
+		b.Online, b.InParty = true, true // the group FORM leaves behind
+	}
+	for _, name := range []string{group.DPS[0], group.DPS[1]} {
+		key := strings.ToLower(name)
+		rig.fake.BotPos[key] = Vec3{210, 0, 0} // 200 yd from the entrance, and neither comes back
+		rig.fake.Stuck[key] = true
+	}
+	rig.cfg.Out = t.TempDir()
+	p := newPlayRun(rig.route, rig.ports, rig.cfg)
+	rig.fake.Clock.After(2*time.Second, func() { rig.fake.bot(group.DPS[1]).Dead = true })
+	if next := p.enter(context.Background()); next != "" {
+		t.Fatalf("enter = %q; want the regroup's own stop", next)
+	}
+	if p.stall != StateWipe {
+		t.Fatalf("stall = %q; want the regroup of a member down", p.stall)
+	}
+	if p.resume != StateEnter {
+		t.Fatalf("resume = %q; want ENTER: the recovery must come back to the gather, not to the leg walk", p.resume)
+	}
+}
+
 // TestPlayRaidEntryNoGatherWhenTogether: a raid already within PlayRaidEntryYd at the entrance records neither event:
 // the normal case stays silent.
 func TestPlayRaidEntryNoGatherWhenTogether(t *testing.T) {
