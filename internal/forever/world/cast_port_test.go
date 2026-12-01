@@ -9,6 +9,7 @@ import (
 	"errors"
 	"math"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -193,6 +194,26 @@ func TestCastPortCastsAtAUnit(t *testing.T) {
 	}
 	if f.lastCastTarget.Flags != combat.TargetFlagUnit || f.lastCastTarget.Unit != f.target {
 		t.Fatalf("the cast's target block is %#x/%v", f.lastCastTarget.Flags, f.lastCastTarget.Unit)
+	}
+}
+
+// TestCastPortCancelsTheServerCastWhenTheCallerGivesUp: a cast the caller abandons is cancelled on the core, so
+// the spell does not land after a stop and the next driver does not inherit a casting character.
+func TestCastPortCancelsTheServerCastWhenTheCallerGivesUp(t *testing.T) {
+	f, s := portSession(t, 116)
+	f.castSpell = 116
+	f.castNoAnswer = true
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var once sync.Once
+	// The caller gives up while the port waits for the server's answer.
+	f.beforeWait = func(time.Time) { once.Do(cancel) }
+	_, err := s.CastPort(ctx, 116, f.target)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("an abandoned cast answered %v", err)
+	}
+	if n := f.countCore(wire.CMSGCancelCast); n != 1 {
+		t.Fatalf("%d cancel packet(s), want 1", n)
 	}
 }
 

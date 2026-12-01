@@ -38,10 +38,12 @@ longer than 64 characters or outside letters, digits, dot, underscore and dash i
 second brain while one runs answers `-32003` (a game refusal, never a second ticker); a start while the link is down
 is refused with the session's own connection code (`-32002` offline, `-32005` reconnecting). A start beside another
 action that already drives the character is refused with `-32003` and names it: a running module run on the
-character (`dungeon_run`: "dungeon_stop it first") or the follow loop (`follow_start`: "follow_stop it first"). The
-exclusion holds the other way too: `follow_start` and `dungeon_run` refuse with `-32003` while the brain runs
-("brain_stop it first"), and `dungeon_run` checks once more on the session thread after its preflight, so a brain
-started during the preflight still blocks the run.
+character (`dungeon_run`: "dungeon_stop it first") or the follow loop (`follow_start`: "follow_stop it first"). A
+module whose status read fails while the caller is still waiting refuses the start too: the runs it could not list
+may still drive the character, and only a character the module does not hold at all reads as a bare session. The
+exclusion holds the other way too: `follow_start`, `dungeon_run`, `dungeon_resume` and the commander's `run start`
+and `run resume` refuse with `-32003` while the brain runs ("brain_stop it first"), and `dungeon_run` checks once
+more on the session thread after its preflight, so a brain started during the preflight still blocks the run.
 `brain_status` and `brain_stop` are answered on the RPC thread whether or not a session is live, so a brain can be
 stopped during a reconnect and does not resume when the replacement session comes online. A brain that was not
 stopped outlives a reconnect on purpose: its controller belongs to the daemon, not the link, so a cast sent while
@@ -94,6 +96,11 @@ A cast the brain addresses at a unit id the session never showed is refused befo
 unmapped target is never turned into a cast at the player or the current selection.
 
 A refusal the server names is the cast's outcome (the state records it, and the brain holds the spell by reason).
+
+A cast that went out and is then abandoned (a stop, a timeout, a dead link) is cancelled on the core with
+`CMSG_CANCEL_CAST` before the call returns, and its late answers are dropped, so a spell the brain stopped does not
+land afterwards. `brain_stop` also ends a cast's wait at once when the brain's three-second action budget already
+ran out under it, so the stop neither waits for the spell nor leaves it to the server.
 
 # Spell data and rotations
 

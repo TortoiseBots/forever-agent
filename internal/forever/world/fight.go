@@ -98,6 +98,10 @@ const (
 // server's answers to one cast arrive within the base window; three seconds past that is a slow round trip.
 const castQuarantineWindow = 3 * time.Second
 
+// castAbandonWait bounds the cleanup of a cast Cast gave up on: the cancel reaches the core, its answer is drained,
+// and the call returns. Two seconds is a slow round trip; a dead link ends the drain sooner.
+const castAbandonWait = 2 * time.Second
+
 // maxStaleCastIDs and maxQuarantinedSpells bound the cast ids and spells a timed-out generation leaves behind for
 // exact drops; the quarantine window alone would do, but a packet that names the id is attributable whatever the
 // window. Both are fixed arrays: the reader writes them and the fighter reads them, and a map would crash on a
@@ -836,13 +840,16 @@ func (s *session) castAt(ctx context.Context, spellID int32, target wire.GUID, t
 		return "", fmt.Errorf("world: CMSG_CAST_SPELL: %w", err)
 	}
 	// A cast that goes out and is then abandoned without an answer (a timeout, the caller's cancel, a dead
-	// link) quarantines its generation on a live session, so its late START/GO/FAILURE cannot complete the
-	// next cast of the spell. The reset runs after this defer, so the generation's ids are still there.
+	// link) is cancelled on the core and its generation quarantined on a live session, so its late
+	// START/GO/FAILURE cannot complete the next cast of the spell and the spell does not land after the caller
+	// gave up (a brain_stop must not leave a Pyroblast running under the next driver). The reset runs after this
+	// defer, so the generation's ids are still there.
 	answered := false
 	defer func() {
 		if answered || s.linkDead() != nil {
 			return
 		}
+		s.abandonCast(ctx, spellID)
 		s.fight.quarantineCast(spellID, link.Now())
 	}()
 	// The wait: a go or a failure ends it; the first matching start extends it by its clamped cast time. The base is
@@ -873,6 +880,27 @@ func (s *session) castAt(ctx context.Context, spellID int32, target wire.GUID, t
 // CancelCast cancels the cast in progress (CMSG_CANCEL_CAST).
 func (s *session) CancelCast(spellID int32, castID wire.GUID) error {
 	return s.transport().Send(wire.CMSGCancelCast, combat.BuildCancelCast(castID, spellID))
+}
+
+// abandonCast ends a cast Cast gave up on: it asks the core to cancel the spell and drains the answer for one
+// bounded period on a context of its own (the caller's has ended, and the session's may have ended too). Without
+// it a cancelled Cast leaves the core to finish the spell alone, and a driver that starts after the stop inherits
+// a character still casting.
+func (s *session) abandonCast(ctx context.Context, spellID int32) {
+	if !s.fight.castOpen {
+		return // a go or a failure already ended it
+	}
+	id := s.fight.castID
+	if !s.fight.castStarted {
+		id = s.fight.castClientID // no start seen: the id this client sent is the only one there is
+	}
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), castAbandonWait)
+	defer cancel()
+	if err := s.sendOnCtx(cctx, sideInstance, wire.CMSGCancelCast, combat.BuildCancelCast(id, spellID)); err != nil {
+		return
+	}
+	link := s.transport()
+	_ = link.WaitUntil(cctx, link.Now().Add(castAbandonWait))
 }
 
 // MoverX and the rest are the mover's belief, which is where the client is; the model's copy of the fighter lags

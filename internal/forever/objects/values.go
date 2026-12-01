@@ -1680,9 +1680,10 @@ func readItemInstanceCreate(b *wire.Buffer) error {
 }
 
 // readActivePlayerPrefix is the head of ActivePlayerData::WriteCreate (UpdateFields.cpp:5398-5411): the 145
-// InvSlots (108 real slots and 37 empty ones the Classic client still reads), FarsightObject,
-// SummonedBattlePetGUID, the KnownTitles count, Coinage and AccountBankCoinage. The rest of ActivePlayerData is
-// not decoded (decision 1: a snapshot at login, kept current by events); the block's declared size frames it.
+// InvSlots the Classic client reads (0.1.39.1 fills the first 108 and leaves 108..144 empty, 0.1.40 fills 144 and
+// leaves 144 empty; slots 112..143 are the key ring), FarsightObject, SummonedBattlePetGUID, the KnownTitles
+// count, Coinage and AccountBankCoinage. The rest of ActivePlayerData is not decoded (decision 1: a snapshot at
+// login, kept current by events); the block's declared size frames it.
 func (i *Info) readActivePlayerPrefix(b *wire.Buffer) error {
 	pl := i.player()
 	for n := range pl.InvSlots {
@@ -1699,11 +1700,14 @@ func (i *Info) readActivePlayerPrefix(b *wire.Buffer) error {
 }
 
 // The ActivePlayerData changes mask: fourteen blocks in the Classic numbering, the group bit of the InvSlots array
-// and the bit of its first entry, which move with the realm build (UpdateFields.cpp:5823-5879). The server keeps 108
-// real slots and the client reads 145 (UpdateFields.cpp:5398-5404).
+// and the bit of its first entry, which move with the realm build (UpdateFields.cpp:5823-5879). The client reads
+// 145 InvSlots; the 0.1.39.1 core fills the first 108 and the 0.1.40 core 144, the key ring being 112..143
+// (Player.h KEYRING_SLOT_START..END). The cores number the fields after the run differently in their own
+// UpdateFields.h (0.1.39.1 remaps its 272+ by +42, 0.1.40 its 308+ by +6), but both land on the same Classic
+// bits: the changes mask is the client's layout, so one decoder reads the updates of both.
 const (
 	activePlayerMaskBlocks = 14
-	activePlayerInvSlots   = 108
+	activePlayerInvSlots   = 144
 	// build70291First is the realm build from which the 70291 update-field remap applies, build70425First the one
 	// from which the 70425 remap does (ClassicOpcodes.h, "selects that build's update field layouts").
 	build70291First uint32 = 70291
@@ -2046,6 +2050,17 @@ func (i *Info) ChangedContainerSlots() (map[int]wire.GUID, bool) {
 		out[n] = i.Container.Slots[n]
 	}
 	return out, out != nil
+}
+
+// ChangedItemContainer returns the container an item's own block named (UF::ItemData::ContainedIn), and whether the
+// block carried it: a values update that moves an item says where to, even when the slot update naming the new
+// position is one this client cannot decode. The live inventory spends a key-ring kind the push named when the item
+// says it moved elsewhere.
+func (i *Info) ChangedItemContainer() (wire.GUID, bool) {
+	if i.Item == nil || !i.f.ContainedIn {
+		return wire.GUID{}, false
+	}
+	return i.Item.ContainedIn, true
 }
 
 // ChangedInvSlots returns the item slots a values block carried, and whether it carried any. A create carries the

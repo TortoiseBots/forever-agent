@@ -3062,6 +3062,11 @@ func (s *session) applyUpdate(u *objects.Update) {
 		if slots, ok := b.Info.ChangedContainerSlots(); ok {
 			inv.ServerBag(now, b.GUID, slots)
 		}
+		// An item's own block says where it moved even when the slot update that names the new position cannot be
+		// decoded: a key-ring kind the push named is spent the moment the item's container contradicts it.
+		if containedIn, ok := b.Info.ChangedItemContainer(); ok {
+			inv.ItemMoved(b.GUID, containedIn)
+		}
 		// An update the decoder could not read must never be silent: slots it named are lost (stale), and an
 		// ActivePlayerData update behind an equipment change is explained by the client's own move or is stale too.
 		switch {

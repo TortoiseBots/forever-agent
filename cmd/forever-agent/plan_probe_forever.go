@@ -28,8 +28,8 @@ import (
 
 // foreverProbePaths adapts the v16 planner to the probe's old-server query surface. ServerPath is the only piece that
 // changes generation: the 1.12 core's exact query cannot run on Forever tiles, so the Forever walker (PathTo) stands in.
-// The two disagree by construction off the mesh or past a gap; planProbeForeverRouteVerdict names that plainly. Every
-// other query (offline plan, floors, nearest, polygons, cut) is the planner's own answer on its own tiles.
+// The two disagree by construction off the mesh or past a gap; planProbeForeverVerdict names that plainly. Every other
+// query (offline plan, floors, nearest, polygons, cut) is the planner's own answer on its own tiles.
 type foreverProbePaths struct {
 	pl *navmesh.Planner
 }
@@ -113,6 +113,44 @@ func planProbeForeverVerdict(sp navmesh.ServerPath, from, to navmesh.Vec3) strin
 	return navmesh.ServerMoveVerdict(sp, from, to, 0)
 }
 
+// planProbeForeverServerReasons names what ForeverCore's own answer says about one hop, in the three finding
+// words the plan tools use for it: "server nopath" (no corridor, or no mmap tile for an end), "server partial"
+// (the path ends before the row), and "server end off" (a complete path whose end stands over MaxMoveEndOffset
+// from the row). Each names the point and the distance the probe would report; the module's CheckMove verdict
+// is quoted where it says something the type does not. pullLike keeps the pull and boss rows' standoff: the run
+// leader walks to its stand, not to the mob's point, so a path ending within the row's radius plus the move's
+// own end offset is the module's own geometry, not a mismatch. These findings are added to the probe's own
+// walker answer as warnings (failures under --server-strict): the walker's answer stays the segment's verdict.
+func planProbeForeverServerReasons(sp navmesh.ServerPath, from, to navmesh.Vec3, pullLike bool, radius float32) []string {
+	verdict := navmesh.ServerMoveVerdict(sp, from, to, 0)
+	end, short := sp.ActualEnd, foreverDist3(sp.ActualEnd, to)
+	switch {
+	case sp.Type&navmesh.PathNotUsingPath != 0:
+		return []string{fmt.Sprintf("server nopath (no mmap tile holds an end: the 2-point shortcut from %.1f %.1f %.1f, %.1f yd from the row; `cmd move` %s)",
+			from[0], from[1], from[2], foreverDist3(from, to), verdict)}
+	case sp.Type&navmesh.PathNoPath != 0:
+		return []string{fmt.Sprintf("server nopath (from %.1f %.1f %.1f, %.1f yd from the row; `cmd move` %s)",
+			from[0], from[1], from[2], foreverDist3(from, to), verdict)}
+	case sp.Type&navmesh.PathIncomplete != 0:
+		return []string{fmt.Sprintf("server partial (the path ends at %.1f %.1f %.1f, %.1f yd short of the row; `cmd move` %s)",
+			end[0], end[1], end[2], short, verdict)}
+	case verdict == "off-mesh" && !(pullLike && short <= float64(radius)+navmesh.MaxMoveEndOffset):
+		return []string{fmt.Sprintf("server end off (the path ends at %.1f %.1f %.1f, %.1f yd from the row; `cmd move` %s)",
+			end[0], end[1], end[2], short, verdict)}
+	}
+	return nil
+}
+
+// foreverProbeServerReasons places one ForeverCore finding on a segment: a warning by default, a failing reason under
+// --server-strict (plan-check --server-strict's rule). A query that cannot answer is the same: its hop's server
+// answer is unproven, so the strict mode fails it rather than pass a hop it could not replay.
+func foreverProbeServerReasons(strict bool, findings []string) (bad, warn []string) {
+	if strict {
+		return findings, nil
+	}
+	return nil, findings
+}
+
 func foreverDist3(a, b navmesh.Vec3) float64 {
 	dx, dy, dz := float64(a[0]-b[0]), float64(a[1]-b[1]), float64(a[2]-b[2])
 	return math.Sqrt(dx*dx + dy*dy + dz*dz)
@@ -180,7 +218,7 @@ func foreverProbeMatch(spawns []worldspawn.Spawn, entry uint32, x, y, z float32,
 
 // planProbeForever runs the Forever mode: reads the exported migration and the spawn list, walks every hop on the v16
 // tiles with the Forever walker, matches every pull/boss/patrol unit by entry plus position, and prints the report.
-func planProbeForever(mmaps, sqlFile, planFlag, spawnsFile, dir string, fromStep int, asJSON bool, out string, stdout, stderr io.Writer) int {
+func planProbeForever(mmaps, sqlFile, planFlag, spawnsFile, dir string, fromStep int, serverStrict, asJSON bool, out string, stdout, stderr io.Writer) int {
 	fail := func(format string, a ...any) int {
 		fmt.Fprintf(stderr, "plan-probe: "+format+"\n", a...)
 		return exitUsage
@@ -216,8 +254,13 @@ func planProbeForever(mmaps, sqlFile, planFlag, spawnsFile, dir string, fromStep
 	w, notes := fw.World, fw.Notes
 	pl := navmesh.NewForeverPlanner(mmaps, nil)
 	defer pl.Close()
+	// The ForeverCore replay reads a 3-tile margin and the planner keeps those tiles, so it must not share the
+	// walker's planner: an extra tile loaded by one hop's replay could change a later hop's PathTo answer, and the
+	// report's existing verdicts must not depend on the added query.
+	replay := navmesh.NewForeverPlanner(mmaps, nil)
+	defer replay.Close()
 	paths := &foreverProbePaths{pl: pl}
-	fp := &foreverProbe{pl: pl, paths: paths}
+	fp := &foreverProbe{pl: pl, replay: replay, paths: paths, serverStrict: serverStrict}
 	segments, _, perNotes, err := fp.walk(rows, fromStep)
 	if err != nil {
 		return probeUnavailable(stderr, err)
@@ -298,6 +341,11 @@ func foreverProbePlans(reps []planexport.ForeverReport) string {
 type foreverProbe struct {
 	pl    *navmesh.Planner
 	paths *foreverProbePaths
+	// replay is a second planner on the same tiles: ForeverCore's query loads a wider margin, which must not
+	// reach the walker's planner and change a later hop's answer.
+	replay *navmesh.Planner
+	// serverStrict makes ForeverCore's own query's findings fail the segment instead of warning (--server-strict).
+	serverStrict bool
 }
 
 // foreverProbeRows are the positioned rows of the export in walk order.
@@ -400,6 +448,21 @@ func (f *foreverProbe) walk(rows planexport.Rows, fromStep int) ([]planprobe.Seg
 		case verdict == "off-mesh" && !(pullLike && float64(endShort) <= float64(foreverProbeRadius(b))+5):
 			bad = append(bad, fmt.Sprintf("server off-mesh (end %.1f yd from the row)", endShort))
 		}
+		// ForeverCore's own PathGenerator query is added to the walker's findings: a warning by default, a failing
+		// reason under --server-strict. It never replaces seg.Server, which stays the walker's own answer.
+		fsp, ferr := f.replay.ForeverServerPath(rows.Plan.Map, from, to, navmesh.ForeverPathOptions{})
+		var serverFindings []string
+		if ferr != nil {
+			// The replay loads a 3-tile margin while the offline walk stops at 1 when its path is whole:
+			// a tile only the replay reads can be unreadable. The offline, floor and surface checks still
+			// say what they say; the hop's server answer is unproven.
+			serverFindings = []string{fmt.Sprintf("server query failed (%v): the server answer is unproven", ferr)}
+		} else {
+			serverFindings = planProbeForeverServerReasons(fsp, from, to, pullLike, foreverProbeRadius(b))
+		}
+		sbad, swarn := foreverProbeServerReasons(f.serverStrict, serverFindings)
+		bad = append(bad, sbad...)
+		warn = append(warn, swarn...)
 		if seg.Ratio > 1.6 {
 			warn = append(warn, fmt.Sprintf("path %.2fx the straight line", seg.Ratio))
 		}

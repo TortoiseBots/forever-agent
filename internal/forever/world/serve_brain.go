@@ -136,6 +136,9 @@ type brainGame struct {
 	emit  func(Event)
 	guids brainGUIDs
 	none  *spellstate.State // the empty answer before a session existed
+	// brain is the daemon's brain this game drives: a cast registers its cancel there, so brain_stop ends the
+	// wait at once even when the tick's own deadline ran out first (castContext ignores that deadline).
+	brain *serveBrain
 }
 
 // newBrainGame makes the game of a serving daemon.
@@ -293,6 +296,10 @@ func (g *brainGame) Cast(ctx context.Context, spell uint32, target neutral.GUID)
 	// the port's wait is already bounded by castWaitMax. A stop still cuts the cast at once.
 	cctx, cancel := castContext(ctx)
 	defer cancel()
+	if g.brain != nil {
+		untrack := g.brain.trackCast(cancel)
+		defer untrack()
+	}
 	_, err := g.call(cctx, func(s *session) (any, error) {
 		outcome, err := s.CastPort(cctx, spell, to)
 		if err != nil {
@@ -511,6 +518,12 @@ type serveBrain struct {
 	st   *serveState
 	ctl  *brain.Controller
 	stop context.CancelFunc
+
+	// casts are the casts waiting now, by sequence: a stop ends them before the controller's own context, so a
+	// cast whose tick deadline already ran out (castContext ignores it) still ends with the stop.
+	mu       sync.Mutex
+	casts    map[uint64]context.CancelFunc
+	nextCast uint64
 }
 
 // newServeBrain builds the daemon's brain over st; the controller starts idle.
@@ -518,11 +531,40 @@ func newServeBrain(st *serveState) *serveBrain {
 	root, cancel := context.WithCancel(context.Background())
 	cfg := brain.DefaultConfig()
 	cfg.Data = sessionSpellData{st: st}
-	return &serveBrain{st: st, ctl: brain.NewController(root, newBrainGame(st), cfg), stop: cancel}
+	g := newBrainGame(st)
+	b := &serveBrain{st: st, stop: cancel, casts: make(map[uint64]context.CancelFunc)}
+	g.brain = b
+	b.ctl = brain.NewController(root, g, cfg)
+	return b
+}
+
+// trackCast registers a cast's cancel and returns the call that unregisters it.
+func (b *serveBrain) trackCast(cancel context.CancelFunc) func() {
+	b.mu.Lock()
+	n := b.nextCast
+	b.nextCast++
+	b.casts[n] = cancel
+	b.mu.Unlock()
+	return func() {
+		b.mu.Lock()
+		delete(b.casts, n)
+		b.mu.Unlock()
+	}
+}
+
+// cancelCasts ends every cast waiting now: the stop is the brain's (brain_stop, Close), so no spell stays on the
+// wire while another driver takes the character.
+func (b *serveBrain) cancelCasts() {
+	b.mu.Lock()
+	for _, cancel := range b.casts {
+		cancel()
+	}
+	b.mu.Unlock()
 }
 
 // Close stops the brain and its controller; the daemon calls it on exit.
 func (b *serveBrain) Close() {
+	b.cancelCasts()
 	b.stop()
 	b.ctl.Close()
 }
@@ -530,10 +572,11 @@ func (b *serveBrain) Close() {
 // driverError names the loop action already driving the character, or nil. A brain started beside one would send
 // its own casts and movement for the same character, so the two would fight for it: brain_start refuses instead,
 // as the Turtle daemon does when a dungeon run owns its brain (brain_methods.go, brainLease). The module's own
-// runs are read from its cards, which are this character's bindings and their run states; a module that cannot
-// answer reads as nothing driving, because a brain on a bare session needs no module. A read that failed because
-// the caller went away is the caller's error, never "nothing is driving": the start must not happen for a call
-// nobody waits for.
+// runs are read from its cards, which are this character's bindings and their run states; a character the module
+// does not hold at all is a bare session, where a brain needs no module. A status read that fails while the
+// caller is still there proves nothing about the runs it could not list, so it refuses too: a run the read
+// could not see must not start beside this brain. A read that failed because the caller went away is the
+// caller's error, never "nothing is driving".
 func (b *serveBrain) driverError(ctx context.Context, s *session) error {
 	if lead := b.st.runningFollowLead(); lead != "" {
 		return &rpc.Error{Code: rpc.CodeGame, Message: "brain_start: follow_start is driving the character (following " + lead + "); follow_stop it first"}
@@ -544,7 +587,10 @@ func (b *serveBrain) driverError(ctx context.Context, s *session) error {
 	}
 	rep, err := ctl.Status(ctx)
 	if err != nil {
-		return ctx.Err()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return &rpc.Error{Code: rpc.CodeGame, Message: "brain_start: the dungeon module did not answer (" + err.Error() + "), so a run beside it cannot be ruled out; try again once the module answers"}
 	}
 	for _, card := range rep.Cards {
 		if card.Run == nil || (card.Run.State != "running" && card.Run.State != "paused") {
@@ -560,6 +606,15 @@ func (b *serveBrain) driverError(ctx context.Context, s *session) error {
 // dungeon_run) refuse beside it, the way brain_start refuses beside them.
 func (st *serveState) brainRunning() bool {
 	return st.brain != nil && st.brain.ctl.Running()
+}
+
+// brainDriverError refuses a run verb that would drive the character beside a running brain. `name` is the
+// method the user called, so the refusal names the door it came through.
+func (st *serveState) brainDriverError(name string) error {
+	if !st.brainRunning() {
+		return nil
+	}
+	return &rpc.Error{Code: rpc.CodeGame, Message: name + ": brain_start is driving the character (brain_stop it first)"}
 }
 
 // start serves brain_start: the parameters are the Turtle daemon's, and the brain refuses bad ones as it
@@ -647,6 +702,9 @@ func registerBrainMethods(srv *rpc.Server, st *serveState, b *serveBrain) {
 		if b == nil {
 			return needBrain()
 		}
+		// A cast waiting now ends with the stop (its wait may already have outlived the tick's own deadline), so
+		// the controller does not sit on it and the spell does not outlive the stop on the server.
+		b.cancelCasts()
 		return b.ctl.Stop(), nil
 	}))
 }

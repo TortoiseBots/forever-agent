@@ -4,7 +4,7 @@ title: Navmesh and maps
 description: The mmap files every check and walk plans on, how the two generations differ, and the commands that draw maps, extract minimaps and read client data.
 tags: [dungeons, navmesh, maps, minimaps]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-01T13:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T21:30:00Z }
 sources:
   - id: planner
     resource: internal/navmesh/planner.go
@@ -16,6 +16,10 @@ sources:
     resource: cmd/forever-agent/forever_path.go
   - id: foreverpath
     resource: internal/navmesh/foreverpath.go
+  - id: path-parity-cmd
+    resource: cmd/forever-agent/forever_path_parity.go
+  - id: path-parity-answer
+    resource: cmd/forever-agent/path_parity_answer.go
   - id: minimap-cmd
     resource: cmd/forever-agent/minimap_cmd.go
   - id: minimap-meta
@@ -75,6 +79,11 @@ Errors you will see: `navmesh: this forever-agent was built without cgo, so it h
 - The server's own path query can be replayed: `ServerPath` plus `ServerMoveVerdict` answer from the same tiles the
   way the core's `PathGenerator` does. A hop the offline planner accepts and the server refuses shows up as
   `server unreachable`.
+- On a ForeverCore mesh the replay is ForeverCore's own query: `ForeverServerPath` fills the same answer from a fresh
+  `PathGenerator` (smoothed 4-yd points, the bot player's or a real player's budgets). `plan-check --forever` and the
+  dashboard's plan check ask it per hop and report `server partial`, `server nopath` and `server end off` with the
+  point and the distance; they are warnings unless `plan-check --server-strict` asks for failures, and a replay that
+  cannot run at all is the warning `server query failed`. A single hop's raw answer is `forever path-check --server`.
 
 # Avoid boxes
 
@@ -172,6 +181,31 @@ Known differences from the live server:
   bot's deep-water points to its swim z instead of the water polygon's surface; the replay keeps the
   surface Z.
 - No previous corridor: each replay is the module's fresh `PathGenerator` for one hop.
+
+# forever path-parity
+
+The live counterpart of `forever path-check --server`: on a running server, the GM's own `.mmap path` answer is
+the same fresh `PathGenerator` query, asked from the GM's selected unit to the GM's position. The command drives
+one serve slot hop by hop and compares that answer with the offline `ForeverServerPath` replay of the same hop;
+the flags, the per-hop order and the record are on [plan tools](plan-tools.md#forever-path-parity).
+
+The command's answer is the one the core prints, with the target and the player named:
+
+```text
+mmap path:
+<target>'s path to <player>:
+Building: SmoothPath
+Result: true - Length: 19 - Type: 1
+StartPosition     (12.000, 34.000, 5.000)
+EndPosition       (56.000, 78.000, 5.000)
+ActualEndPosition (55.900, 77.900, 5.100)
+```
+
+`Length` is the smoothed point count (`pointPath.size()`), `Type` is the decimal `PATHFIND_*` bit set, and the three
+positions are the start the query used, the destination it was asked for and the path's actual end. The answer names
+the target because the core falls back to the player itself when the selected unit cannot be resolved; the parity
+command refuses such a hop instead of comparing it. `NavMesh not loaded for current map.` is the refusal a map
+without a loaded mesh gives.
 
 # minimap-extract
 

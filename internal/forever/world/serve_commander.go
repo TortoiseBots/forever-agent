@@ -340,7 +340,13 @@ func (s *session) serveCommander(ctx context.Context, st *serveState, p serveCom
 			}
 		}
 		// The reason words of `run stop` are several, the plan and the event sequence one; the controller's
-		// checks are the module's own grammar's.
+		// checks are the module's own grammar's. A start or resume drives the character, so it refuses beside a
+		// running brain (dungeon_run does the same at its own door).
+		if verb == "start" || verb == "resume" {
+			if err := st.brainDriverError("commander run " + verb); err != nil {
+				return ServeCommander{}, err
+			}
+		}
 		return commanderAnswer(c.Run(ctx, verb, lead, strings.Join(p.Args, " ")))
 	case "view":
 		// The old view op read the 1.12 module's TBM:VIEW perception frames. The Forever module has no such

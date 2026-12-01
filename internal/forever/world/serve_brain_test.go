@@ -18,6 +18,7 @@ import (
 	"github.com/pjerra/forever-agent/internal/forever/cmdctl"
 	"github.com/pjerra/forever-agent/internal/forever/objects"
 	"github.com/pjerra/forever-agent/internal/foreverspells"
+	"github.com/pjerra/forever-agent/internal/rpc"
 	"github.com/pjerra/forever-agent/internal/spells"
 	"github.com/pjerra/forever-agent/internal/spellstate"
 )
@@ -398,14 +399,20 @@ func TestServeBrainStartRefusesWhileAFollowRuns(t *testing.T) {
 	a.mustCall(t, "brain_stop", nil)
 }
 
-// TestBrainStartDriverReadKeepsTheCallersCancel: a module read that failed because the caller went away must not
-// count as "nothing is driving": brain_start must not start a brain the call no longer waits for.
+// TestBrainStartDriverReadKeepsTheCallersCancel: a module read that failed while the caller is still waiting must
+// not count as "nothing is driving": the runs it could not list may still drive the character, so brain_start
+// refuses. A read that failed because the caller went away is the caller's own error.
 func TestBrainStartDriverReadKeepsTheCallersCancel(t *testing.T) {
-	st := &serveState{cmdr: &commanderCtl{c: statusController{err: context.Canceled}}}
+	st := &serveState{cmdr: &commanderCtl{c: statusController{err: context.DeadlineExceeded}}}
 	s := &session{serveRT: &serveRuntime{st: st}}
 	b := &serveBrain{st: st}
-	if err := b.driverError(context.Background(), s); err != nil {
-		t.Fatalf("a module that cannot answer: %v", err)
+	err := b.driverError(context.Background(), s)
+	rerr, ok := err.(*rpc.Error)
+	if !ok || rerr.Code != rpc.CodeGame {
+		t.Fatalf("a module read that failed: %v, want a game refusal", err)
+	}
+	if !strings.Contains(rerr.Message, "did not answer") {
+		t.Fatalf("the refusal does not name the read: %q", rerr.Message)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -423,6 +430,46 @@ type statusController struct {
 }
 
 func (c statusController) Status(context.Context) (cmdctl.Status, error) { return c.status, c.err }
+
+// TestServeCommanderRunStartRefusesWhileTheBrainRuns: the commander's run start reaches the same controller as
+// dungeon_run, so it refuses beside a running brain too and sends no start line.
+func TestServeCommanderRunStartRefusesWhileTheBrainRuns(t *testing.T) {
+	f := newFakeServer(t)
+	f.serveMode = true
+	f.serveCommander = func(line string) []string {
+		switch {
+		case strings.HasPrefix(line, ".tb commander status"):
+			return brainRunCards("stopped")
+		case line == ".tb state party":
+			return commanderStateLines("Tanka")
+		case strings.HasPrefix(line, ".tb run start"):
+			return []string{"run-begin #T", "run-end count=1 records=1 verb=start #T"}
+		}
+		return nil
+	}
+	defer f.close()
+	steps := &stepLog{}
+	a := startServeDaemon(t, f, steps)
+	waitServeState(t, a, "online", steps)
+	defer func() {
+		a.stop(t)
+		f.wait(t)
+	}()
+	var bs brain.Status
+	json.Unmarshal(a.mustCall(t, "brain_start", map[string]any{"strategies": []string{"frost_mage"}}), &bs)
+	if !bs.Running {
+		t.Fatalf("brain_start: %+v", bs)
+	}
+	a.mustFail(t, "commander", map[string]any{
+		"op": "run", "verb": "start", "args": []string{"ragefire_chasm"},
+	}, -32003, "brain_start is driving the character")
+	for _, ln := range f.serveTBLines() {
+		if strings.HasPrefix(ln, ".tb run start") {
+			t.Fatalf("a run started beside the brain: %q", ln)
+		}
+	}
+	a.mustCall(t, "brain_stop", nil)
+}
 
 // TestServeFollowStartRefusesWhileTheBrainRuns: the other start order — the brain runs first, and follow_start
 // refuses instead of moving the character beside it.
@@ -500,6 +547,38 @@ func TestBrainCastOutlivesTheTickBudget(t *testing.T) {
 	}
 	if !f.castSeen {
 		t.Fatal("the cast sent nothing")
+	}
+}
+
+// TestBrainCastEndsWhenTheBrainStops: the adapter's cast outlives the tick's budget, but not the brain. The
+// brain's stop ends the port's wait at once even when the tick's deadline already ran out first (the deadline
+// the cast deliberately ignores), so brain_stop neither stalls on the cast nor leaves it to the server.
+func TestBrainCastEndsWhenTheBrainStops(t *testing.T) {
+	b := &serveBrain{casts: make(map[uint64]context.CancelFunc)}
+	waiting := make(chan struct{})
+	game := &brainGame{brain: b}
+	game.call = func(ctx context.Context, _ func(*session) (any, error)) (any, error) {
+		close(waiting)
+		<-ctx.Done() // the port's wait: only the cast's own context ends it
+		return nil, ctx.Err()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- game.Cast(ctx, 116, 0) }()
+	<-ctx.Done() // the tick's budget runs out while the cast waits
+	<-waiting
+	b.cancelCasts()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("a stopped cast answered %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the cast outlived brain_stop")
+	}
+	if _, ok := b.casts[0]; ok {
+		t.Fatal("the finished cast stayed registered")
 	}
 }
 
