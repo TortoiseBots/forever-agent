@@ -1,0 +1,19 @@
+# Synthetic live-style capture: two bots, a full hello trailer, one accepted
+# order and one refused order. Bot names are placeholders, not characters.
+recv addon WHISPER TBM TBM:ROSTER_BEGIN|2
+recv addon WHISPER TBM TBM:ROSTER|101|Bot1|1|online|1|Elwynn Forest|-|Warrior
+recv addon WHISPER TBM TBM:ROSTER|102|Bot2|5|offline|0|-|-|Priest
+recv addon WHISPER TBM TBM:ROSTER_END
+recv addon WHISPER TBM TBM:BOTSTATE_BEGIN|1
+recv addon WHISPER TBM TBM:BOTSTATE|Bot1|mode=follow
+recv addon WHISPER TBM TBM:BOTSTATE_END
+recv addon WHISPER TBM TBM:VERBS_BEGIN|2
+recv addon WHISPER TBM TBM:VERBS|action,roster
+recv addon WHISPER TBM TBM:VERBS_END
+recv addon WHISPER TBM TBM:LATEST|v0.1.1-forever|v2.4.1-forever.3
+recv addon WHISPER TBM TBM:VERSION|v0.1.0-forever
+recv addon WHISPER TBM TBM:PROTO|1|1
+recv addon WHISPER TBM TBM:CAPS|behavior,inventory
+recv addon WHISPER TBM TBM:TRANSPORT|party
+recv addon WHISPER TBM TBM:ACTION_ACK|follow|party|1|Bot1
+recv addon WHISPER TBM TBM:ACTION_ERR|pull|no-bots|No bot in the party leads.
