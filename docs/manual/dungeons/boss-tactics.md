@@ -26,8 +26,8 @@ sources:
 
 A tactics block sits on a leg's boss (`legs[].boss.tactics`) in a dungeon plan. It writes down what the agent's
 character does on that fight beyond its class rotation: kill an add first, leave a unit alone, interrupt a cast,
-dispel or leave an aura, and walk out of a cast circle or a ground effect. It is plan data only; the brain reads it
-in leader mode (see [What acts on it](#what-acts-on-it)).
+dispel or leave an aura, and walk out of a cast circle or a ground effect. It is plan data only; the Turtle agent's
+brain reads it in leader mode (see [What acts on it](#what-acts-on-it)).
 
 The block is optional. A boss without one, or with an empty block, is fought by the class rotation alone.
 
@@ -79,18 +79,21 @@ The loader reports the offending list by its plan path, for example
 
 # What acts on it
 
-Only the daemon's `dungeon_run` in leader mode plays the block: mode `leader` (or its older name `group`, or an empty
-mode) with a brain, where the agent's own character is in the party and fights. The bosses with a non-empty block are
-handed to the brain for that run.
+Only the Turtle agent's `dungeon_run` in leader mode plays the block: mode `leader` (or its older name `group`, or an
+empty mode) with a brain, where the agent's own character is in the party and fights. The bosses with a non-empty
+block are handed to the brain for that run; the Turtle pages cover that run
+([Turtle dungeon guide](../turtle/agent/dungeon-guide.md)).
 
 Nothing else acts on it:
 
-- `forever dungeon-run` is commander mode: the agent orders five bots and its own character does not fight, so the
-  block is carried in the plan but never played.
-- `forever dungeon-play` and a module-led watch (`observe`) do not run it either; a player-led run says once in its
-  notes that the plan's tactics are not run.
-- `plan-export` does not carry tactics into the run-leader rows. A party led by the server module fights by the
-  module's own boss-tactics rows (`ai_boss_tactic`), not by this block.
+- `forever dungeon-run` (commander mode) refuses a plan whose boss carries a non-empty block before login:
+  `legs[0].boss: tactics: the party's fight tactics are not run by this round`. `forever dungeon-watch` loads the
+  block without playing it, and so do the Turtle agent's commander and observe modes.
+- `forever dungeon-play` loads it and does not run it; the run notes once that the plan's tactics are not run
+  (`the bosses' fight tactics are not run by player runs v1`).
+- `forever serve`'s `dungeon_run` method (`plan`, `lead_bot`) starts a module-led run by the plan's name on the
+  server module: its bots fight by the module's own boss-tactics rows (`ai_boss_tactic`), and this block is not
+  read. `plan-export` does not carry tactics into the run-leader rows either.
 
 The encounter switches on when the boss or one of the boss's `first` adds is in the units the character can see, is
 hostile and is in combat; it switches off when none of them is. The brain logs the change as

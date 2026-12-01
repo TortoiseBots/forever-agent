@@ -145,9 +145,10 @@ when that file names the kind, else the agent's built-in line for it:
 
 `<map id>.status.json` maps a kind to its line: `{"minimap": {"reason": "..."}, "navmesh": {"reason": "..."}}`. Only
 `worldmap`, `minimap` and `navmesh` are read, and an empty reason is ignored, so the built-in line stands. The file is
-folder-local and never served; it must be a regular file whose resolved path stays inside the folder, at most 64 KiB.
-A malformed or oversized file gives no reasons at all. Control characters in a reason become spaces and the text is
-cut at 160 characters.
+folder-local and never served as a file; it must be a regular file whose resolved path stays inside the folder, at
+most 64 KiB. A malformed or oversized file gives no reasons at all. Control characters in a reason become spaces and
+the text is cut at 160 characters. A reason is not private: it is returned by `GET /api/minimap/<map id>` and shown
+in the page's picker, so write text that every viewer of the dashboard may read.
 
 An empty folder still answers the three unavailable slots. The route answers 404 only when there is no usable folder
 (the configured `--minimap-dir` is missing or not a directory) or the id in the path is not a number. A picture is
