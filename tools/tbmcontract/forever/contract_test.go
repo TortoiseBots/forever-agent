@@ -2,6 +2,7 @@ package forever_test
 
 import (
 	"bytes"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -124,4 +125,135 @@ func TestDriverRejectsBrokenCase(t *testing.T) {
 			}
 		})
 	}
+}
+
+// rawReplayCase turns a raw capture (the case recv records `forever tbm-check
+// --tbm-raw` appends) into a case body: the recv records, then the expect
+// lines the reference reader's own run implies. It returns the case name and
+// the file text.
+func rawReplayCase(t *testing.T, path string) (name, body string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read raw capture %s: %v", filepath.Base(path), err)
+	}
+	base := filepath.Base(path)
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	var safe strings.Builder
+	for _, ch := range stem {
+		switch {
+		case ch >= 'a' && ch <= 'z', ch >= 'A' && ch <= 'Z', ch >= '0' && ch <= '9', ch == '-', ch == '_', ch == '.':
+			safe.WriteRune(ch)
+		default:
+			safe.WriteByte('-')
+		}
+	}
+	stem = safe.String()
+	if stem == "" {
+		stem = "capture"
+	}
+	name = "raw-" + stem
+
+	var src strings.Builder
+	fmt.Fprintf(&src, "case %s\ndesc %s\n", name, base)
+	for _, line := range strings.Split(string(data), "\n") {
+		src.WriteString(strings.TrimSuffix(line, "\r"))
+		src.WriteByte('\n')
+	}
+	c, err := tbmproto.ParseCase(name, []byte(src.String()))
+	if err != nil {
+		t.Fatalf("raw capture %s is not a case recv capture: %v", base, err)
+	}
+	rd := tbmproto.NewReader()
+	for _, rec := range c.Records {
+		if rec.Kind != "recv" {
+			continue
+		}
+		f := rec.Fields
+		if f[0] == "addon" {
+			rd.Feed(tbmproto.Incoming{Kind: "addon", Channel: f[1], Prefix: f[2], Text: f[3]})
+		} else {
+			rd.Feed(tbmproto.Incoming{Kind: "system", Text: f[1]})
+		}
+	}
+	rd.Finish()
+	src.WriteString(strings.Join(tbmproto.Expectations(rd.Result()), "\n"))
+	src.WriteByte('\n')
+	return name, src.String()
+}
+
+// runRawCase writes the case rawReplayCase builds and runs it through the
+// pinned add-on exactly as TestForeverContract does.
+func runRawCase(t *testing.T, addonDir, path string) (string, error) {
+	t.Helper()
+	name, body := rawReplayCase(t, path)
+	p := filepath.Join(t.TempDir(), name+".case")
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("lua5.1", "contract.lua", addonDir, p).CombinedOutput()
+	return string(out), err
+}
+
+// TestForeverRawReplay replays raw captures through the pinned add-on and
+// compares the add-on's state with the expect lines the reference reader
+// derives: TBM_RAW names captures (space separated, kept out of the
+// repository); the synthetic sample runs always so CI covers the path.
+func TestForeverRawReplay(t *testing.T) {
+	addonDir := requireAddonAndLua(t)
+	raw := strings.Fields(os.Getenv("TBM_RAW"))
+	if len(raw) == 0 {
+		t.Run("captures", func(t *testing.T) {
+			t.Skip("TBM_RAW is empty: no capture to replay")
+		})
+	}
+	for i, p := range raw {
+		p := p
+		t.Run(fmt.Sprintf("capture%02d-%s", i, filepath.Base(p)), func(t *testing.T) {
+			out, err := runRawCase(t, addonDir, p)
+			if err != nil {
+				t.Fatalf("raw capture %s replay failed (%v):\n%s", filepath.Base(p), err, strings.TrimSpace(out))
+			}
+		})
+	}
+
+	sample := filepath.Join("testdata", "raw-sample.txt")
+	t.Run("raw-sample", func(t *testing.T) {
+		out, err := runRawCase(t, addonDir, sample)
+		if err != nil {
+			t.Fatalf("synthetic raw sample failed (%v):\n%s", err, strings.TrimSpace(out))
+		}
+	})
+
+	// One recv line cut mid-field must change the reader's problem count, so
+	// the replay proves it compares and does not only run the add-on.
+	t.Run("raw-sample-doctored", func(t *testing.T) {
+		data, err := os.ReadFile(sample)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(string(data), "\n")
+		cut := false
+		for i, line := range lines {
+			if strings.Contains(line, "TBM:PROTO|") && strings.HasSuffix(line, "1") {
+				lines[i] = line[:len(line)-1]
+				cut = true
+				break
+			}
+		}
+		if !cut {
+			t.Fatal("synthetic raw sample has no TBM:PROTO line to cut")
+		}
+		p := filepath.Join(t.TempDir(), "raw-sample-doctored.txt")
+		if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := runRawCase(t, addonDir, p)
+		if err == nil {
+			t.Fatalf("doctored raw sample passed, want a problems.count mismatch:\n%s", out)
+		}
+		if !strings.Contains(out, "MISMATCH") || !strings.Contains(out, "problems.count") {
+			t.Fatalf("doctored raw sample failed for another reason:\n%s", out)
+		}
+	})
 }

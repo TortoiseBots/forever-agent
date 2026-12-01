@@ -6,7 +6,7 @@ CORE ?= $(HOME)/tortoise-wow
 DBC ?= $(HOME)/tortoise-docker-penqle/data/dbc
 export GOTOOLCHAIN := local
 
-.PHONY: test fuzz fmt fmt-check docs-check vet nocgo build cross opcodes spellnames tbm-contract tbm-contract-forever addon-host tools-test
+.PHONY: test fuzz fmt fmt-check docs-check vet nocgo build cross opcodes spellnames tbm-contract tbm-contract-forever tbm-contract-forever-raw addon-host tools-test
 
 # The package timeout is 20m: cmd/forever-agent runs about 1500 tests under -race and takes 8-10 minutes, so Go's 10m
 # default leaves no room on a loaded machine. CI runs the same checks as parallel jobs, with the race tests in 9 shards
@@ -97,6 +97,14 @@ tbm-contract:
 # Needs lua5.1 and, on first run, network; it skips with a message without them.
 tbm-contract-forever:
 	tools/tbmcontract/forever/run.sh
+
+# Replay captured live exchanges (case recv records from `forever tbm-check --tbm-raw`) through the same pinned add-on,
+# comparing the agent reader's expect lines. RAW is a space-separated list of capture files, resolved from this
+# directory; a capture is private and stays outside the repository. Needs lua5.1 and the pinned add-on, as
+# tbm-contract-forever does.
+RAW_FILES := $(strip $(foreach f,$(RAW),$(abspath $(f))))
+tbm-contract-forever-raw:
+	TBM_RAW="$(RAW_FILES)" $(GO) test -count=1 -run TestForeverRawReplay ./tools/tbmcontract/forever
 
 # The addon host's end-to-end tests against the real addon (README "Addon host"). `make test` runs them when the addon
 # is cached and lua5.1 is installed; this target fetches the addon first and fails instead of skipping.
