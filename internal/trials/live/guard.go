@@ -14,10 +14,12 @@ import (
 // The closed template set of gm_guard.py for ForeverCore, rendered here
 // instead of raw text: levelup learn unaura aura damage modify_hp
 // modify_mana modify_rage modify_energy npc_add_temp go_xyz additem cooldown
-// die gm_off gm_visible_on lookup_item. `.tb` lines go through TBM only (the
-// hires' items are the test kit's commands); additem is the one item a player
-// may be given, and only on the bench's own character (playergear.go gives a
-// kit piece when the character carries none of it).
+// die revive gm_off gm_visible_on lookup_item. `.tb` lines go through TBM only
+// (the hires' items are the test kit's commands); additem is the one item a
+// player may be given, and only on the bench's own character (playergear.go
+// gives a kit piece when the character carries none of it); revive raises that
+// same character when the previous trial left it dead (`.revive` with no name
+// revives the sender, cs_misc.cpp HandleReviveCommand).
 // There is one `gm` call site in this package (Guard.Send); the test
 // TestGuardOneCallSite greps for it.
 var guardTemplates = map[string]string{
@@ -35,6 +37,7 @@ var guardTemplates = map[string]string{
 	"additem":       ".additem {0} {1}",
 	"cooldown":      ".cooldown",
 	"die":           ".die",
+	"revive":        ".revive",
 	"gm_off":        ".gm off",
 	"gm_visible_on": ".gm visible on",
 	"lookup_item":   ".lookup item {0}",
@@ -62,6 +65,7 @@ var guardClassifiers = []struct {
 	{regexp.MustCompile(`\.additem (\d{1,6}) (\d{1,2})`), "additem"},
 	{regexp.MustCompile(`\.cooldown`), "cooldown"},
 	{regexp.MustCompile(`\.die`), "die"},
+	{regexp.MustCompile(`\.revive`), "revive"},
 	{regexp.MustCompile(`\.lookup item ([A-Za-z0-9 ':.\-]{1,60})`), "lookup_item"},
 }
 
@@ -83,6 +87,7 @@ var guardTargets = map[string][]string{
 	"additem":       {"self"},
 	"cooldown":      {"self", "hire"},
 	"die":           {"summon"},
+	"revive":        {"self"},
 	"lookup_item":   {"none"},
 }
 
@@ -99,7 +104,7 @@ func (e *GmRefused) Error() string {
 var guardArgCounts = map[string]int{
 	"levelup": 1, "learn": 1, "unaura": 1, "aura": 1, "damage": 1,
 	"modify_hp": 2, "modify_mana": 2, "modify_rage": 2, "modify_energy": 2,
-	"npc_add_temp": 1, "go_xyz": 4, "additem": 2, "cooldown": 0, "die": 0,
+	"npc_add_temp": 1, "go_xyz": 4, "additem": 2, "cooldown": 0, "die": 0, "revive": 0,
 	"gm_off": 0, "gm_visible_on": 0, "lookup_item": 1,
 }
 
@@ -293,7 +298,7 @@ func render(kind string, args []string) (string, error) {
 var selectionKinds = map[string]bool{
 	"damage": true, "modify_hp": true, "modify_mana": true, "modify_rage": true,
 	"modify_energy": true, "aura": true, "unaura": true, "die": true,
-	"levelup": true, "learn": true, "cooldown": true, "additem": true,
+	"levelup": true, "learn": true, "cooldown": true, "additem": true, "revive": true,
 }
 
 // unitLineKinds are the raw lines the serve's GM-unit boundary classifies:

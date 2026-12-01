@@ -164,6 +164,7 @@ type Status struct {
 	Z         float32        `json:"z"`
 	MonoMS    int64          `json:"mono_ms"`
 	Dead      bool           `json:"dead"`
+	InCombat  bool           `json:"in_combat"`
 	Raw       map[string]any `json:"-"`
 }
 
@@ -208,6 +209,7 @@ func (c *Client) StatusOf(ctx context.Context) (Status, error) {
 	st.Target = normGUID(raw["target"])
 	st.MonoMS = intOf(raw["mono_ms"])
 	st.Dead = boolOf(raw["dead"])
+	st.InCombat = boolOf(raw["in_combat"])
 	if x, ok := numOf(raw["x"]); ok {
 		st.X = float32(x)
 	}
@@ -508,6 +510,15 @@ func (c *Client) Inv(ctx context.Context) (InvSnapshot, error) {
 	var out InvSnapshot
 	err := c.call(ctx, "inv", nil, &out, 10*time.Second)
 	return out, err
+}
+
+// ExpectItemChange tells the serve that the bench is about to send a server-side item command on the session's own
+// character (a `.tb unequip <character> guid`, a `.tb removeitem`, the GM's `.additem`): the ActivePlayerData update
+// the command produces is that move's own, so the client must not mark its inventory stale for it (the serve's
+// expect_item_change method). Best effort: a serve older than the method answers not-found, and every read the bench
+// acts on is the server's own.
+func (c *Client) ExpectItemChange(ctx context.Context) error {
+	return c.call(ctx, "expect_item_change", map[string]any{}, nil, 5*time.Second)
 }
 
 // EquipmentItem is one occupied slot row from the serve's `equipment` method.

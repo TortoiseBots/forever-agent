@@ -403,9 +403,29 @@ type v2Report struct {
 	Records []record
 }
 
-// parseReport decodes a multi-line reply. beginKind, endKind and dataKind are the command's own markers; identity
-// is the key every record of the kind carries (and every continuation repeats).
+// parseReport decodes a multi-line reply and applies the kind's identity rule: every record carries the identity key
+// and no two records share it.
 func parseReport(rep *command.Reply, beginKind, endKind, dataKind, identity string) (*v2Report, error) {
+	out, err := parseReportFraming(rep, beginKind, endKind, dataKind, identity)
+	if err != nil {
+		return nil, err
+	}
+	for _, rec := range out.Records {
+		if !rec.has(identity) {
+			return nil, fmt.Errorf("%w: %s has no %s=", ErrBadReport, dataKind, identity)
+		}
+	}
+	if err := uniqueBy(out.Records, identity); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// parseReportFraming decodes a multi-line reply's markers, token, counts and continuation lines and returns its
+// records unruled: a kind whose records do not share one identity key (`.tb gear show`: a slot record per occupied
+// slot and a per-character verb=avg summary record, so not every record has a slot=) carries its own rule at the
+// caller.
+func parseReportFraming(rep *command.Reply, beginKind, endKind, dataKind, identity string) (*v2Report, error) {
 	if rep == nil {
 		return nil, fmt.Errorf("%w: no reply", ErrBadReport)
 	}
@@ -493,14 +513,6 @@ func parseReport(rep *command.Reply, beginKind, endKind, dataKind, identity stri
 	}
 	if records != len(out.Records) {
 		return nil, fmt.Errorf("%w: %s records=%d, %d record(s) between the markers", ErrBadReport, endKind, records, len(out.Records))
-	}
-	for _, rec := range out.Records {
-		if !rec.has(identity) {
-			return nil, fmt.Errorf("%w: %s has no %s=", ErrBadReport, dataKind, identity)
-		}
-	}
-	if err := uniqueBy(out.Records, identity); err != nil {
-		return nil, err
 	}
 	return out, nil
 }

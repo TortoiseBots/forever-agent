@@ -74,6 +74,17 @@ type Options struct {
 	Raid        bool
 	KillFirst   []uint32
 	PullCeiling int
+	// Start is where the run starts inside the plan (nil: the whole plan, the first row judged like any other): the
+	// first row it checks, and the point its party is placed on. That row is walked from Start.Point, not from the row
+	// before it, which the run never walks (plan-check --from-leg/--from-pull-group).
+	Start *Start
+}
+
+// Start is a run's start inside a plan: Row is the 0-based first row it checks, Point where the driver places the party
+// (the leg's start or a pull group's gather spot).
+type Start struct {
+	Row   int
+	Point dungeon.Point
 }
 
 // Finding is one point that fails one lint.
@@ -125,10 +136,20 @@ func Lint(rows planexport.Rows, nav Nav, opt Options) ([]Finding, error) {
 	c := &checker{nav: nav, opt: opt, rows: rows}
 	c.steps = rows.Steps
 	c.gather = gatherPoints(c.steps)
-	c.owner = owners(c.steps, opt.World)
+	start := 0
+	if opt.Start != nil {
+		start = opt.Start.Row
+	}
+	// A run placed inside the plan did not pull the rows before its start: their packs are alive and their aggro still
+	// counts (the stand lint must not exempt them as pulled).
+	c.owner = owners(c.steps, opt.World, start)
 	c.bosses = bossRows(c.steps)
+	c.start = opt.Start
 	var out []Finding
-	for i, s := range c.steps {
+	// A run placed inside the plan begins at its start row: the rows before it are not the run's, and a navmesh read an
+	// earlier leg needs must not abort the check of the part the run walks.
+	for i := start; i < len(c.steps); i++ {
+		s := c.steps[i]
 		if moveKind(s.Kind) {
 			p := pointOf(s)
 			f, err := c.point(i, s, p)
@@ -167,6 +188,7 @@ type checker struct {
 	gather []bool
 	owner  map[uint64]int // spawn guid -> step number of the pull or boss row that owns it
 	bosses []bossRow      // every boss row's index and the pull group of its leg's rows that pull with it
+	start  *Start         // the run's first checked row and the point its party is placed on (nil: the whole plan)
 	// joins caches the joiner estimate: one PullSizes pass per Lint call, not one per pull row.
 	joins     []PullFinding
 	joinsDone bool
@@ -201,8 +223,12 @@ func positioned(s planexport.StepRow) bool { return s.X != 0 || s.Y != 0 || s.Z 
 
 func pointOf(s planexport.StepRow) dungeon.Point { return dungeon.Point{X: s.X, Y: s.Y, Z: s.Z} }
 
-// prev is the index of the positioned row before i, or -1.
+// prev is the index of the positioned row before i, or -1. A run started inside the plan has no row before its start
+// row: the party is placed at Start.Point, not walked from the row before it.
 func (c *checker) prev(i int) int {
+	if c.start != nil && i <= c.start.Row {
+		return -1
+	}
 	for k := i - 1; k >= 0; k-- {
 		if positioned(c.steps[k]) {
 			return k
@@ -304,7 +330,7 @@ func (c *checker) stand(i int, s planexport.StepRow, p dungeon.Point) ([]Finding
 		return out, nil
 	}
 	step := i + 1
-	targets := c.targetEntries(i)
+	targets := c.targetSpawns(i)
 	var worst *worldspawn.Spawn
 	worstMargin := math.Inf(1)
 	for k := range c.opt.World.Spawns {
@@ -312,7 +338,7 @@ func (c *checker) stand(i int, s planexport.StepRow, p dungeon.Point) ([]Finding
 		if !sp.Hostile() || c.patrolling(sp) {
 			continue
 		}
-		if _, target := targets[sp.Entry]; target {
+		if targets[sp.GUID] {
 			continue // the pack this stand is for
 		}
 		if st, owned := c.owner[sp.GUID]; owned && st <= step {
@@ -548,24 +574,75 @@ func (c *checker) ledge(p dungeon.Point) (float32, bool, error) {
 	return 0, false, nil
 }
 
-// targetEntries is the entries of the next pull or boss row at or after i.
-func (c *checker) targetEntries(i int) map[uint32]bool {
+// targetSpawns is the spawns the next pull or boss row at or after i takes: its entries within its reach (at least 3 yd,
+// a boss row's 0 the module's DefaultBossRad) plus 3, and each one's linked group. A boss row names the boss itself in
+// Entry and its first adds in Entries. A stand leaves those out and only those; a spawn of the same entry the row does
+// not reach is another pack, so its aggro still counts. A pull row that lists a boss entry is that boss's pull (the
+// stand of a boss pulled with its adds): the boss is taken from its script aggro, wherever it stands, so every spawn of
+// an upcoming boss row's entry the row lists is a target too, the same rule bossAggro's bossPullStand exempts.
+func (c *checker) targetSpawns(i int) map[uint64]bool {
+	out := map[uint64]bool{}
+	if c.opt.World == nil {
+		return out
+	}
+	row, found := planexport.StepRow{}, false
 	for k := i; k < len(c.steps); k++ {
 		s := c.steps[k]
 		if s.Kind == planexport.KindPull || s.Kind == planexport.KindBoss {
-			m := map[uint32]bool{}
-			for _, e := range s.Entries {
-				m[e] = true
-			}
-			return m
+			row, found = s, true
+			break
 		}
 	}
-	return map[uint32]bool{}
+	if !found {
+		return out
+	}
+	reach := float64(row.Radius)
+	if row.Kind == planexport.KindBoss && reach <= 0 {
+		reach = planexport.DefaultBossRad
+	}
+	if reach < 3 {
+		reach = 3
+	}
+	listed := func(e uint32) bool {
+		return hasEntry(row.Entries, e) || row.Kind == planexport.KindBoss && row.Entry == e
+	}
+	boss := map[uint32]bool{}
+	for _, b := range c.bosses {
+		if b.index > i {
+			boss[b.entry] = true
+		}
+	}
+	members := map[uint64][]uint64{}
+	for _, s := range c.opt.World.Spawns {
+		if s.GroupLeader != 0 {
+			members[s.GroupLeader] = append(members[s.GroupLeader], s.GUID)
+			members[s.GroupLeader] = append(members[s.GroupLeader], s.GroupLeader)
+		}
+	}
+	for _, sp := range c.opt.World.Spawns {
+		if !listed(sp.Entry) || dist3(pointOf(row), sp.Pos) > reach+3 && !boss[sp.Entry] {
+			continue
+		}
+		out[sp.GUID] = true
+		leader := sp.GroupLeader
+		if leader == 0 {
+			leader = sp.GUID
+		}
+		for _, g := range members[leader] {
+			out[g] = true
+		}
+	}
+	return out
 }
 
-// pulledEntry says a pull or boss row at or before step lists one of the entries.
+// pulledEntry says a pull or boss row at or before step lists one of the entries. A run placed inside the plan begins at
+// its start row: a skipped row's pull did not happen, so the patrol is still alive.
 func (c *checker) pulledEntry(entries []uint32, step int) bool {
-	for k := 0; k < len(c.steps) && k < step; k++ {
+	start := 0
+	if c.start != nil {
+		start = c.start.Row
+	}
+	for k := start; k < len(c.steps) && k < step; k++ {
 		s := c.steps[k]
 		if s.Kind != planexport.KindPull && s.Kind != planexport.KindBoss {
 			continue
@@ -611,8 +688,9 @@ func (c *checker) patrolSpawn(pt worldspawn.Patrol) (worldspawn.Spawn, bool) {
 }
 
 // owners maps each spawn to the step of the first pull or boss row that takes it: the row lists its entry and stands within its
-// radius (at least 3 yd) plus 3. A group member is owned with its leader (the audit's rule).
-func owners(steps []planexport.StepRow, w *worldspawn.World) map[uint64]int {
+// radius (at least 3 yd) plus 3. A group member is owned with its leader (the audit's rule). Rows before start are not
+// the run's (it is placed at start), so a spawn only their rows take is unowned and its aggro still counts.
+func owners(steps []planexport.StepRow, w *worldspawn.World, start int) map[uint64]int {
 	owner := map[uint64]int{}
 	if w == nil {
 		return owner
@@ -628,7 +706,8 @@ func owners(steps []planexport.StepRow, w *worldspawn.World) map[uint64]int {
 		if _, ok := owner[sp.GUID]; ok {
 			continue
 		}
-		for i, r := range steps {
+		for i := start; i < len(steps); i++ {
+			r := steps[i]
 			if r.Kind != planexport.KindPull && r.Kind != planexport.KindBoss {
 				continue
 			}

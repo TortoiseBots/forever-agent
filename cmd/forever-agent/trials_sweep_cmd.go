@@ -98,9 +98,10 @@ func trialsSweepCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 		return finish(1)
 	}
 	counts := live.SweepCounts(rows)
-	fmt.Fprintf(stdout, "sweep: %d trials, %d PASS, %d FAIL, %d INVALID, %d SKIPPED, %d INCONCLUSIVE -> %s\n",
+	fmt.Fprintf(stdout, "sweep: %d trials, %d PASS, %d FAIL, %d INVALID, %d SKIPPED, %d INCONCLUSIVE, %d teardown not proven -> %s\n",
 		len(rows), counts["PASS"], counts["FAIL"], counts["INVALID"], counts["SKIPPED"],
-		counts["INCONCLUSIVE"], filepath.Join(base, "sweep.md"))
-	// Only a sweep where every planned trial ran and PASSed exits 0.
+		counts["INCONCLUSIVE"], live.SweepTeardowns(rows), filepath.Join(base, "sweep.md"))
+	// Only a sweep where every planned trial ran, PASSed and left its
+	// characters provably clean exits 0.
 	return finish(live.SweepExit(rows, len(plan)))
 }

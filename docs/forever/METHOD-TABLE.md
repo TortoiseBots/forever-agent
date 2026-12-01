@@ -169,6 +169,7 @@ sent is in the model.
 | `equipment` | implemented |
 | `event_log` | implemented |
 | `events` | implemented |
+| `expect_item_change` | implemented |
 | `face` | implemented |
 | `follow_start` | implemented |
 | `follow_status` | implemented |

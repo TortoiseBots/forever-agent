@@ -3,8 +3,9 @@ package live
 // baseline.go: the run baseline of a bench character's carried items.
 //
 // The bench characters named in the slots file (the slot's character, its
-// other characters and the `forever` block's player) are bench-owned accounts
-// on a test server: whatever they carry is bench property. A give on such a
+// other characters, the `forever` block's player and every character of its
+// `bot_pool`) are bench-owned accounts on a test server: whatever they carry
+// is bench property. A give on such a
 // character is therefore not proved by "the bags held none of it": the
 // teardown puts every item id the run gave back to the count the character
 // carried before the run's first give to it (the run baseline). Each id's
@@ -57,6 +58,22 @@ type startState struct {
 type baselineAt struct {
 	Count int
 	Given bool
+}
+
+// Reset drops every read this run took and every give it marked, so the next
+// trial on the same runner starts from its own reads. One trial is one run
+// for the item baseline: a stale Given entry or a baseline read before an
+// earlier trial's gives would make the next clear act on units that trial
+// never gave (items.go's clearBench).
+func (b *RunBaseline) Reset() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.carried = nil
+	b.started = nil
+	b.counts = nil
 }
 
 // NewRunBaseline returns an empty run baseline. The zero value is usable.

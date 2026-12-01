@@ -25,8 +25,11 @@ import (
 // `not-a-bot`) makes the trial SKIPPED with needs=<check> in RUN.json —
 // never a FAIL.
 
-// CheckIDs is the full setup-check vocabulary (22 ids, in run_setup order).
+// CheckIDs is the full setup-check vocabulary (23 ids, in run_setup order).
+// player_state is the pre-setup readiness row of the player (alive and out of
+// combat); it always runs before the trial's own checks.
 var CheckIDs = []string{
+	"player_state",
 	"player_level", "player_talents", "player_stance", "player_visible", "player_forced_role",
 	"player_gear", "player_no_shield",
 	"bot_present", "bot_level", "bot_role", "bot_spec", "bot_items", "bot_mana",
@@ -81,6 +84,13 @@ type LiveSetup struct {
 	Timeout   time.Duration
 	EquipWait time.Duration
 	EquipPoll time.Duration
+
+	// CombatWait bounds the wait for a bench character to leave combat before
+	// its equipment is touched (0 means 20 s); CombatPoll is one read interval
+	// (0 means 1 s). A character still in combat at the deadline makes the
+	// trial INVALID with the reason, never an equip the core refuses.
+	CombatWait time.Duration
+	CombatPoll time.Duration
 
 	// Server is the test server's name (the item grants' word);
 	// GrantPath is the item grant file of the items the trial gives; empty
@@ -162,17 +172,26 @@ func (s *LiveSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) 
 	}
 	wanted := wantedChecks(trial)
 	tb := tbcmd.NewClient(s.runnerOr(r))
+	// A journal the caller pinned is this run's one file. Otherwise the
+	// journal is keyed by the character the items are on (GrantPathFor), so a
+	// pool bot shared by the server's slot players carries its records where
+	// any player's next run start can see them (items.go, rule 3).
 	grants := s.GrantPath
-	if grants == "" {
-		grants = GrantPathFor(s.Server, s.playerOr(r))
-	}
+	perCharacter := grants == ""
 	r.GrantPath = grants
+	r.GrantPerCharacter = perCharacter
 	r.SessionPath = s.sessionPathOf(r)
 	player := s.playerOr(r)
+	r.Player = player
+	if reason, blocked := r.Blocked.Reason(player); blocked {
+		return nil, &skippedTrial{needs: "bot_items",
+			why: "character " + player + " is blocked by an earlier trial's teardown: " + reason + "; the trial does not start"}
+	}
 	prov := &Provisioner{Client: s.clientOr(r), TB: tb, Guard: r.Guard, Ledger: s.ledgerOr(r),
-		Player: player, Pool: s.Pool, Timeout: s.Timeout, Server: s.Server, GrantPath: grants,
+		Player: player, Pool: s.Pool, Timeout: s.Timeout, CombatWait: s.CombatWait, CombatPoll: s.CombatPoll,
+		Server: s.Server, GrantPath: grants, GrantPerCharacter: perCharacter,
 		Account: s.accountOf(r), SessionPath: r.SessionPath, CharGUIDs: map[string]string{}, Trial: r.TrialID, Repeat: r.Index,
-		Baseline: r.RunBaseline, OnBench: r.OnBench, Run: r.Run}
+		Baseline: r.RunBaseline, OnBench: r.OnBench, Run: r.Run, Blocked: r.Blocked}
 	// The hires are known to the repeat the moment they log in: a setup that
 	// fails or is SKIPPED later still gets them logged out and cleared, and
 	// the guid joins the registry as soon as the party roster proves it. The
@@ -195,6 +214,24 @@ func (s *LiveSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) 
 
 	guids := map[string]any{"player": playerGUIDOf(r, s), "bot": nil, "pet": nil, "mobs": []any{}, "marked": nil}
 	checks := []any{}
+	// The character the previous trial left dead or fighting is made ready
+	// before any setup step: a corpse refuses the stance cast (the AFTER-8
+	// rows "cast refused (caster dead)"/"target gone" were this death) and
+	// every equip, and a fighting character refuses armor and shields
+	// (EQUIP_ERR_NOT_IN_COMBAT). A player still dead or in combat after the
+	// bounded wait is the trial's INVALID reason, and nothing is provisioned.
+	if row := s.ensurePlayerReady(ctx, r); row != nil {
+		checks = append(checks, row)
+		if !rowOK(row) {
+			return map[string]any{
+				"ok": false, "invalid_reason": rowEvidence(row),
+				"bot_name": "", "extra_names": []any{},
+				"guids":  guids,
+				"checks": checks,
+				"config": map[string]any{"critical": 20, "low": 50, "medium": 70, "ok": false, "source": "default"},
+			}, nil
+		}
+	}
 	// Player side first (level, talents, stance, visible, forced role). The
 	// visibility read-back needs the hire's name, so it finalizes after
 	// provisioning below; here the row stays (failed, retried once) to keep
@@ -257,6 +294,18 @@ func (s *LiveSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) 
 		}
 	}
 	var extraNames []any
+	// skipped keeps the rows read so far in the setup document a SKIPPED
+	// trial records: the runner persists this partial document (with the
+	// skip reason) instead of an empty one, so the evidence that named the
+	// gap — and the other extras' rows — survive in setup.json.
+	skipped := func() map[string]any {
+		return map[string]any{
+			"ok": false, "invalid_reason": "",
+			"bot_name": botCtx.HireName, "extra_names": extraNames,
+			"guids": guids, "checks": checks,
+			"config": map[string]any{"critical": 20, "low": 50, "medium": 70, "ok": false, "source": "default"},
+		}
+	}
 	if hasExtras(trial) {
 		exCtx, exRows, err := prov.ProvisionExtras(ctx, trial, guids, s.PreviousExtras)
 		if err != nil {
@@ -266,12 +315,38 @@ func (s *LiveSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) 
 		for _, n := range exCtx.ExtraNames {
 			extraNames = append(extraNames, n)
 		}
+		// Every row the provisioning wrote (present, role, in_group) joins
+		// the document, listed or not: a failed or SKIPPED one can never be
+		// dropped and let the repeat score on an extra the bench could not
+		// put in place or configure.
+		extraChecks := make([]any, 0, len(exRows))
 		for _, row := range exRows {
-			if wanted[strOf(row["id"])] {
-				checks = append(checks, retryOnce(func() map[string]any { return row }))
+			extraChecks = append(extraChecks, retryOnce(func() map[string]any { return row }))
+		}
+		checks = append(checks, extraChecks...)
+		// A blocking item SKIP the extras found (an unproven baseline, a
+		// refused item step) ends the trial whatever setup_checks lists:
+		// the row is not the only carrier, so an unlisted extra_bots_present
+		// cannot drop it and let the trial score on an inventory the bench
+		// cannot account for. The benign missing-overlay-kit SKIP leaves
+		// Skip nil and the hire present.
+		if skip := exCtx.Skip; skip != nil && !exCtx.PlainFail {
+			return skipped(), &skippedTrial{needs: skip.Needs, why: skip.Why}
+		}
+		// One gate over all the extras' rows, the main-bot setup's shape
+		// (skippedNeed above): a row naming a SKIPPED need ends the trial
+		// SKIPPED with it, whatever setup_checks lists. Any ordinary failure
+		// among the rows is the verdict instead (INVALID, never SKIPPED), so
+		// a skip cannot hide a missing, unowned or ungrouped extra, or a
+		// role or talent step that failed for a reason the server did not
+		// name as a gap: the provisioning reports that per step
+		// (BotContext.PlainFail), never by re-reading the aggregate rows'
+		// evidence.
+		if !exCtx.PlainFail {
+			if skip := skippedNeed(extraChecks); skip != "" {
+				return skipped(), &skippedTrial{needs: skip, why: skipEvidence(extraChecks, skip)}
 			}
 		}
-		_ = exCtx
 	}
 	// Player gear / off-hand rows (each retried once on failure).
 	for _, row := range s.playerGearRows(ctx, r, trial, wanted) {
@@ -285,20 +360,7 @@ func (s *LiveSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) 
 	if consoleCheck != nil {
 		checks = append(checks, consoleCheck)
 	}
-	ok := true
-	invalid := ""
-	for _, c := range checks {
-		m, _ := c.(map[string]any)
-		if m == nil || strOf(m["id"]) == "config_read" {
-			continue
-		}
-		if !boolOf(m["ok"]) {
-			ok = false
-			if invalid == "" {
-				invalid = checkEvidence(m)
-			}
-		}
-	}
+	ok, invalid := setupVerdict(checks)
 	doc := map[string]any{
 		"ok": ok, "invalid_reason": invalid,
 		"bot_name": botCtx.HireName, "extra_names": extraNames,
@@ -441,6 +503,36 @@ func skipEvidence(checks []any, needs string) string {
 	return "SKIPPED needs=" + needs
 }
 
+// setupVerdict folds the setup rows into the document's ok flag and its
+// invalid_reason. The first ordinary failure is the reason: a row that only
+// names a capability SKIP never supplies it while an ordinary failure exists,
+// because the extras' aggregate rows name both a SKIP and an ordinary failure
+// and the failure is the verdict (the trial is INVALID, never SKIPPED, then).
+func setupVerdict(checks []any) (bool, string) {
+	ok := true
+	invalid, plain := "", ""
+	for _, c := range checks {
+		m, _ := c.(map[string]any)
+		if m == nil || strOf(m["id"]) == "config_read" {
+			continue
+		}
+		if boolOf(m["ok"]) {
+			continue
+		}
+		ok = false
+		if invalid == "" {
+			invalid = checkEvidence(m)
+		}
+		if plain == "" && skippedIn(strOf(m["evidence"])) == "" {
+			plain = checkEvidence(m)
+		}
+	}
+	if plain != "" {
+		invalid = plain
+	}
+	return ok, invalid
+}
+
 func hasExtras(trial map[string]any) bool {
 	if list, ok := trial["extra_bots"].([]any); ok {
 		return len(list) > 0
@@ -472,6 +564,96 @@ func (s *LiveSetup) equipPollVal() time.Duration {
 	return 100 * time.Millisecond
 }
 
+func (s *LiveSetup) combatWaitVal() time.Duration {
+	if s.CombatWait > 0 {
+		return s.CombatWait
+	}
+	return 20 * time.Second
+}
+
+func (s *LiveSetup) combatPollVal() time.Duration {
+	if s.CombatPoll > 0 {
+		return s.CombatPoll
+	}
+	return time.Second
+}
+
+// ensurePlayerReady revives the slot character when a dead read names it (the
+// GM's own `.revive`: with no name it raises the sender, cs_misc.cpp
+// HandleReviveCommand) and waits until it is out of combat. A nil row means
+// it was already alive and free; a failed row is the trial's INVALID reason
+// and nothing behind it may be provisioned. A dead player is proven alive by
+// a fresh status read, never by the command's answer alone. Only the status'
+// dead flag is death: a live character at 1 health is alive, and `.revive`
+// does not raise a live character's health.
+func (s *LiveSetup) ensurePlayerReady(ctx context.Context, r *Repeat) map[string]any {
+	cl := s.clientOr(r)
+	st, err := cl.StatusOf(ctx)
+	if err != nil {
+		return rowOf("player_state", false, "unreadable", "UNVERIFIED: the player's status cannot be read: "+err.Error())
+	}
+	name := st.Character
+	if name == "" {
+		name = s.playerOr(r)
+	}
+	if st.Dead {
+		g := s.guardOr(r)
+		if g == nil {
+			return rowOf("player_state", false, "dead", "the player "+name+" is dead and no GM guard can revive it")
+		}
+		if serr := g.Send(ctx, "revive", TargetSelf, st.GUID); serr != nil {
+			return rowOf("player_state", false, "dead", ".revive "+name+": "+serr.Error()+"; the player stays dead")
+		}
+		if why := s.waitPlayerAlive(ctx, cl); why != "" {
+			return rowOf("player_state", false, "dead", why)
+		}
+	}
+	if why := s.waitOwnCombat(ctx, cl); why != "" {
+		return rowOf("player_state", false, "in_combat", why)
+	}
+	return rowOf("player_state", true, "alive", name+" is alive and out of combat")
+}
+
+// waitPlayerAlive polls the player's own status until it is alive.
+func (s *LiveSetup) waitPlayerAlive(ctx context.Context, cl *Client) string {
+	deadline := time.Now().Add(s.combatWaitVal())
+	for {
+		st, err := cl.StatusOf(ctx)
+		if err == nil && !st.Dead {
+			return ""
+		}
+		if !time.Now().Before(deadline) {
+			return "the player is still dead after .revive"
+		}
+		sleepCtx(ctx, s.combatPollVal())
+	}
+}
+
+// waitOwnCombat waits (bounded) until the player's own status reads out of
+// combat. The core refuses an armor or shield change in a fight
+// (EQUIP_ERR_NOT_IN_COMBAT), so a waiting character is never equipped; a
+// status read that fails is UNVERIFIED, never a pass.
+func (s *LiveSetup) waitOwnCombat(ctx context.Context, cl *Client) string {
+	deadline := time.Now().Add(s.combatWaitVal())
+	for {
+		st, err := cl.StatusOf(ctx)
+		if err != nil {
+			return "UNVERIFIED: the player's status cannot be read: " + err.Error()
+		}
+		if !st.InCombat {
+			return ""
+		}
+		if !time.Now().Before(deadline) {
+			name := st.Character
+			if name == "" {
+				name = "the player"
+			}
+			return name + " is still in combat after " + s.combatWaitVal().String() + "; nothing is equipped while a bench character fights"
+		}
+		sleepCtx(ctx, s.combatPollVal())
+	}
+}
+
 func (s *LiveSetup) guardOr(r *Repeat) *Guard {
 	if r != nil && r.Guard != nil {
 		return r.Guard
@@ -483,6 +665,23 @@ func (s *LiveSetup) guardOr(r *Repeat) *Guard {
 // retrying each failed row once just like the rest of Run.
 func (s *LiveSetup) playerGearRows(ctx context.Context, r *Repeat, trial map[string]any, wanted map[string]bool) []map[string]any {
 	var out []map[string]any
+	if !wanted["player_gear"] && !wanted["player_no_shield"] {
+		return out
+	}
+	// The player may enter a fight while the hire is provisioned (a leftover
+	// mob, a pet): the core refuses an armor or shield change then
+	// (EQUIP_ERR_NOT_IN_COMBAT), so the gear rows wait the fight out first.
+	// The failed wait is the gear rows' own failure: the readiness row
+	// (`player_state`) is the pre-setup check's and is never appended twice.
+	if why := s.waitOwnCombat(ctx, s.clientOr(r)); why != "" {
+		if wanted["player_gear"] {
+			out = append(out, rowOf("player_gear", false, nil, why))
+		}
+		if wanted["player_no_shield"] {
+			out = append(out, rowOf("player_no_shield", false, nil, why))
+		}
+		return out
+	}
 	if wanted["player_gear"] {
 		out = append(out, retryOnce(func() map[string]any { return s.ensurePlayerGearFor(ctx, r, trial, wanted["player_no_shield"]) }))
 	}
@@ -607,42 +806,48 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 			}
 			orig = o
 		}
-		// The kit piece has to be in the bags before the slot is emptied: the
-		// core's own additem equips a piece when its slot is free, and an item
-		// on the body has no instance the bench can name (the module's answer
-		// names bag instances only). So the piece is given while the slot is
-		// still occupied; an empty slot with no copy the character carries
-		// cannot be provisioned safely and fails closed here.
+		// The kit piece is given into the bags, whatever the slot holds: the
+		// GM's `.additem` (cs_misc.cpp HandleAddItemCommand) stores through
+		// CanStoreNewItem and StoreNewItem and never equips, so the inventory
+		// names the instance and the bench wears exactly it with the serve's
+		// equip. An empty slot is therefore as safe as a taken one; the old
+		// fail-closed rule assumed the give would put the piece on the body.
 		piece, needGive, why := s.bagPieceForKit(ctx, io, st, entry, pl.slot)
 		if why != "" {
 			return rowOf("player_gear", false, entries, why)
 		}
-		if needGive {
-			if orig.Entry == 0 {
-				return rowOf("player_gear", false, entries, fmt.Sprintf(
-					"slot %d (%s) is empty and the character carries no copy of item %d: the core's own additem would put the piece on the body, where no read names its instance, so nothing was given",
-					pl.slot, pl.item.Slot, entry))
-			}
-			// A one-handed weapon can go in either hand: with the main hand
-			// taken and the off hand free, the core would put it in the off
-			// hand, where the bench cannot name it.
-			if pl.slot == 15 && !isTwoHandSlot(pl.item.Slot) && worn[16] == 0 {
-				return rowOf("player_gear", false, entries, fmt.Sprintf(
-					"slot 16 (off_hand) is empty, so the core's own additem could put the one-handed item %d there; nothing was given", entry))
-			}
+		// A first attempt's give whose answer was lost (a timeout, an
+		// unreadable placement) left its record without an instance. The
+		// retry either finds the copy in the bags — then that instance is
+		// pinned on the same record, so the teardown can remove it — or gives
+		// again on the same record, never a second phantom move.
+		givenIdx, retried := st.givenMove(pl.slot, entry)
+		if needGive && !retried {
 			// The give's record goes down BEFORE the send: if this run dies
 			// after the item is in the bags, its units can still be removed.
 			st.addMove(playerGearMove{Slot: pl.slot, Entry: entry, Kind: "given", Units: 1, Baseline: 0})
-			idx := len(st.Moves) - 1
+			givenIdx = len(st.Moves) - 1
 			if err := st.save(path); err != nil {
 				return rowOf("player_gear", false, entries,
 					"the give's record cannot be written ("+err.Error()+"); nothing was given")
 			}
+		}
+		if !needGive && retried && strings.TrimSpace(piece.GUID) != "" {
+			st.Moves[givenIdx].GUID = piece.GUID
+			if err := st.save(path); err != nil {
+				return rowOf("player_gear", false, entries,
+					"item "+fmt.Sprint(entry)+" is in the bags but the bench record cannot be written ("+err.Error()+")")
+			}
+		}
+		if needGive {
 			guid, gerr := io.give(ctx, guard, self, entry)
 			if gerr != nil {
+				// The record stays without an instance: if the give landed,
+				// the retry pins it; if it did not, the teardown fails closed
+				// on the unit it cannot name.
 				return rowOf("player_gear", false, entries, fmt.Sprintf("give item %d (%s): %s", entry, pl.item.Name, gerr.Error()))
 			}
-			st.Moves[idx].GUID = guid
+			st.Moves[givenIdx].GUID = guid
 			if err := st.save(path); err != nil {
 				return rowOf("player_gear", false, entries,
 					"item "+fmt.Sprint(entry)+" is in the bags but the bench record cannot be written ("+err.Error()+")")
@@ -747,8 +952,8 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 // placed bag copy the character carries. needGive is true only when the
 // character carries none of the item, so the caller may give one at a zero
 // baseline; it is the caller that records and sends the give, because the
-// slot must still be occupied at that moment (see ensurePlayerGearFor). why is
-// set when the carried copy cannot be moved: the kit never removes or
+// give's record must be on disk before the send (see ensurePlayerGearFor).
+// why is set when the carried copy cannot be moved: the kit never removes or
 // replaces a copy it did not create.
 func (s *LiveSetup) bagPieceForKit(ctx context.Context, io *playerGearIO, st playerGearState, entry int64, slot int) (piece playerGearPiece, needGive bool, why string) {
 	if mv, ok := st.newestMove(slot); ok && mv.Entry == entry && strings.TrimSpace(mv.GUID) != "" {
