@@ -34,8 +34,8 @@ var etRole = map[string]string{
 	etPlayer: "player", etBot: "bot", etExtra1: "extra1", etExtra2: "extra2", etMob: "mob",
 }
 
-var etEdgeIDs = []string{"dps-rogue-low-energy", "dps-rogue-thistle-tea", "priest-holy-low-mana-drinks",
-	"priest-holy-low-mana-fight", "priest-holy-low-mana-innervate", "priest-holy-low-mana-innervate-ally",
+var etEdgeIDs = []string{"dps-rogue-low-energy", "dps-rogue-thistle-tea", "priest-holy-low-mana-dispel",
+	"priest-holy-low-mana-drinks", "priest-holy-low-mana-fight", "priest-holy-low-mana-innervate", "priest-holy-low-mana-innervate-ally",
 	"priest-holy-low-mana-potion",
 	"tank-warrior-two-bot-tanks", "tank-warrior-zero-rage-opening"}
 
@@ -49,6 +49,7 @@ var etExpect = map[string]string{
 	"DRU-BAL-INNERVATE-PRECOND":        "?",
 	"DRU-BAL-INNERVATE-LOWMANA-TARGET": "PASS", "DRU-BAL-INNERVATE-NOT-SELF-TARGET": "PASS",
 	"PRI-LOWMANA-ACTED":       "?",
+	"PRI-DISPEL-LOWMANA-HOLD": "PASS", "PRI-DISPEL-LOWMANA-RESUMES": "?", "PRI-DISPEL-LOWMANA-ACTED": "?",
 	"TNK-WAR-RAGE0-BLOODRAGE": "?", "TNK-WAR-RAGE0-ENGAGE": "PASS", "TNK-WAR-RAGE0-EMPTY": "PASS",
 	"TNK-WAR-RAGE0-STANCE":     "PASS",
 	"DPS-ROG-LOWENERGY-SWINGS": "PASS", "DPS-ROG-LOWENERGY-ACTIVE": "PASS", "DPS-ROG-LOWENERGY-STANCE": "PASS",
@@ -1056,4 +1057,91 @@ func TestRogueEnergyTest_TheTeaTrialGivesTheItemAndRunsAt60WithoutAKit(t *testin
 	if lvl := num(t, obj(t, trial["player"])["level"]); lvl != 60 {
 		t.Fatalf("level %v", lvl)
 	}
+}
+
+// TestEdgeDispelWorthTrialRules pins the low-mana dispel trial: the dispel-magic staging (a
+// level 40 Holy priest with the player as the warrior taking Faerie Fire, a 120 s fight) with the
+// hire at 15 percent mana, the opportunity block the hold rule is judged against, and the three
+// rules' metrics and pass lines.
+func TestEdgeDispelWorthTrialRules(t *testing.T) {
+	const tid = "priest-holy-low-mana-dispel"
+	trial, err := scenario.LoadTrial("edge/" + tid + ".json")
+	if err != nil {
+		t.Fatalf("load %s: %v", tid, err)
+	}
+	if errs := scenario.Validate(trial); len(errs) != 0 {
+		t.Fatalf("%s: %v", tid, errs)
+	}
+	player := obj(t, trial["player"])
+	assertEqual(t, "warrior", pyjson.Str(player["class"]))
+	assertEqual(t, 40.0, num(t, player["level"]))
+	bot := obj(t, trial["bot"])
+	assertEqual(t, "priest", pyjson.Str(bot["class"]))
+	assertEqual(t, "holy", pyjson.Str(bot["spec"]))
+	assertEqual(t, "healer", pyjson.Str(bot["role"]))
+	assertEqual(t, 40.0, num(t, bot["level"]))
+	if got := num(t, bot["mana_pct"]); got != 15 {
+		t.Fatalf("%s: bot mana_pct %v, want 15 (under the 25 percent DispelMinMana floor)", tid, got)
+	}
+	situation := obj(t, trial["situation"])
+	assertEqual(t, "debuff", pyjson.Str(situation["kind"]))
+	assertEqual(t, 770.0, num(t, obj(t, situation["debuff"])["spell_id"]))
+	if got := num(t, trial["duration_s"]); got != 120 {
+		t.Fatalf("%s: duration_s %v, want 120", tid, got)
+	}
+	if got := num(t, trial["repeats"]); got != 2 {
+		t.Fatalf("%s: repeats %v, want 2", tid, got)
+	}
+	if got := num(t, trial["min_valid_s"]); got != 90 {
+		t.Fatalf("%s: min_valid_s %v, want 90", tid, got)
+	}
+	opp := obj(t, trial["opportunity"])
+	assertEqual(t, "$bot", pyjson.Str(opp["unit"]))
+	assertEqual(t, 25.0, num(t, opp["power_lt"]))
+	hasMana := false
+	for _, checkVal := range list(t, trial["setup_checks"]) {
+		if pyjson.Str(checkVal) == "bot_mana" {
+			hasMana = true
+		}
+	}
+	if !hasMana {
+		t.Fatalf("%s: setup_checks lacks bot_mana", tid)
+	}
+
+	hold := etRuleByID(t, trial, "PRI-DISPEL-LOWMANA-HOLD")
+	holdCheck := obj(t, hold["check"])
+	where := obj(t, holdCheck["where"])
+	assertEqual(t, "count", pyjson.Str(holdCheck["metric"]))
+	assertEqual(t, "cast", pyjson.Str(where["kind"]))
+	assertEqual(t, "$bot", pyjson.Str(where["src"]))
+	assertEqual(t, "$player", pyjson.Str(where["dst"]))
+	assertEqual(t, "Dispel Magic", pyjson.Str(where["spell"]))
+	assertEqual(t, 25.0, num(t, where["src_power_lt"]))
+	assertEqual(t, "== 0", pyjson.Str(hold["pass_if"]))
+	assertEqual(t, 5.0, num(t, hold["min_opportunity_s"]))
+	if !strings.Contains(pyjson.Str(hold["why_expect"]), "25") {
+		t.Fatalf("%s: the why_expect does not cite the 25 percent default: %v", tid, hold["why_expect"])
+	}
+
+	resumes := etRuleByID(t, trial, "PRI-DISPEL-LOWMANA-RESUMES")
+	resumesCheck := obj(t, resumes["check"])
+	resumesWhere := obj(t, resumesCheck["where"])
+	assertEqual(t, "count", pyjson.Str(resumesCheck["metric"]))
+	assertEqual(t, "cast", pyjson.Str(resumesWhere["kind"]))
+	assertEqual(t, "$bot", pyjson.Str(resumesWhere["src"]))
+	assertEqual(t, "$player", pyjson.Str(resumesWhere["dst"]))
+	assertEqual(t, "Dispel Magic", pyjson.Str(resumesWhere["spell"]))
+	if resumesWhere["src_power_lt"] != nil {
+		t.Fatalf("%s: the resumes rule filters on src_power_lt %v, so it could never see the recovered bar", tid, resumesWhere["src_power_lt"])
+	}
+	assertEqual(t, ">= 1", pyjson.Str(resumes["pass_if"]))
+	assertEqual(t, 5.0, num(t, resumes["min_opportunity_s"]))
+
+	acted := etRuleByID(t, trial, "PRI-DISPEL-LOWMANA-ACTED")
+	actedWhere := obj(t, obj(t, acted["check"])["where"])
+	assertEqual(t, "count", pyjson.Str(obj(t, acted["check"])["metric"]))
+	assertEqual(t, "cast", pyjson.Str(actedWhere["kind"]))
+	assertEqual(t, "$bot", pyjson.Str(actedWhere["src"]))
+	assertEqual(t, ">= 3", pyjson.Str(acted["pass_if"]))
+	assertEqual(t, 5.0, num(t, acted["min_opportunity_s"]))
 }

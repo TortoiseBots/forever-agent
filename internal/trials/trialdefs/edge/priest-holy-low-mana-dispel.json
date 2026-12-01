@@ -1,0 +1,135 @@
+{
+  "id": "priest-holy-low-mana-dispel",
+  "title": "Holy priest at 15 percent mana: it holds Dispel Magic on a non-dangerous debuff, and dispels again once its mana is back",
+  "group": "healers",
+  "class": "priest",
+  "spec": "holy",
+  "player": {
+    "class": "warrior",
+    "level": 40,
+    "talents": {
+      "tree": "arms",
+      "spells": [
+        16462,
+        12286
+      ]
+    },
+    "stance": 71,
+    "forced_role": null,
+    "auras": [],
+    "items": []
+  },
+  "bot": {
+    "class": "priest",
+    "spec": "holy",
+    "role": "healer",
+    "level": 40,
+    "gear": "blue",
+    "items": [
+      {
+        "name": "Sweet Nectar",
+        "count": 20
+      }
+    ],
+    "mana_pct": 15,
+    "cc_mark": null
+  },
+  "situation": {
+    "kind": "debuff",
+    "mobs": {
+      "role": "melee",
+      "count": 1,
+      "level_delta": 1,
+      "refill": true
+    },
+    "hp_band": [
+      40,
+      90
+    ],
+    "floor_pct": 30,
+    "victim": "player",
+    "pull_after_s": 0,
+    "ooc_wait_s": 0,
+    "debuff": {
+      "spell_id": 770
+    }
+  },
+  "opportunity": {
+    "unit": "$bot",
+    "power_lt": 25
+  },
+  "setup_checks": [
+    "player_level",
+    "player_visible",
+    "player_talents",
+    "player_stance",
+    "player_forced_role",
+    "bot_present",
+    "bot_level",
+    "bot_role",
+    "bot_spec",
+    "bot_items",
+    "bot_mana",
+    "grouped",
+    "mobs_ready",
+    "config_read"
+  ],
+  "duration_s": 120,
+  "repeats": 2,
+  "min_valid_s": 90,
+  "rules": [
+    {
+      "id": "PRI-DISPEL-LOWMANA-HOLD",
+      "desc": "Holy priest at 15 percent mana: no Dispel Magic cast by the hire on the player while the priest's own mana reads under 25 percent. The situation is Faerie Fire (magic, armor reduction, no damage, no mechanic), which the module calls harmless: not dangerous and not spreading, so the mana floor alone decides",
+      "source": "ai/playerbot/policy/heal/DispelTargetPolicy.h:364-374 (IsDispelWorthMana: a friendly aura that is neither dangerous nor spreading is skipped when casterManaPct < minManaPct); ai/playerbot/policy/heal/DispelTargetPolicy.h:296-349 (IsDangerousDispelDebuff: CC mechanics and a few aura types; an armor reduction is none of them); ai/playerbot/PlayerbotAISpells.cpp:2082-2092 (HasAuraToDispel builds the worth input from the aura and the caster's mana and skips the aura); ai/playerbot/PlayerbotAIConfig.cpp:709 (AiPlayerbot.DispelMinMana default 25); TortoiseBots upstream/dev 0c56cf649",
+      "expect_today": "PASS",
+      "why_expect": "Faerie Fire r1 (770) is magic, aura effects only (armor -176, no damage) with no mechanic, so IsDangerousDispelDebuff is false and the aura is not spreading; its 40 s duration is over the 2000 ms floor (AiPlayerbot.DispelAuraDuration, ai/playerbot/PlayerbotAIConfig.cpp:708), so the mana gate is the only one left, and the module's default DispelMinMana is 25: at 15 percent the hire skips it. A cast while the bar reads under 25 percent fails this rule",
+      "check": {
+        "metric": "count",
+        "where": {
+          "kind": "cast",
+          "src": "$bot",
+          "dst": "$player",
+          "spell": "Dispel Magic",
+          "src_power_lt": 25
+        }
+      },
+      "pass_if": "== 0",
+      "min_opportunity_s": 5
+    },
+    {
+      "id": "PRI-DISPEL-LOWMANA-RESUMES",
+      "desc": "The hold ends: the priest dispels the still-running debuff once its mana is back, at least one Dispel Magic cast by the hire on the player in the fight. Judged only when the priest held low mana (the opportunity block): without a hold there is nothing to resume",
+      "source": "ai/playerbot/policy/heal/DispelTargetPolicy.h:364-374 (IsDispelWorthMana's mana gate no longer vetoes the aura once casterManaPct reaches minManaPct); ai/playerbot/PlayerbotAISpells.cpp:2082-2092 (the dispel row fires again on the next ask); ai/playerbot/strategy/priest/PriestStrategy.cpp:312,333 (dispel magic on party rows); ai/playerbot/PlayerbotAIConfig.cpp:709 (AiPlayerbot.DispelMinMana default 25); TortoiseBots upstream/dev 0c56cf649",
+      "expect_today": "?",
+      "why_expect": "whether 15 percent of a level 40 priest's pool regenerates past the 25 percent floor inside 120 s under the five-second rule is the open question; when it does, Faerie Fire (40 s) is still on and the dispel row fires, but a priest that cannot regenerate the last ten points before the fight ends never resumes and this rule fails it",
+      "check": {
+        "metric": "count",
+        "where": {
+          "kind": "cast",
+          "src": "$bot",
+          "dst": "$player",
+          "spell": "Dispel Magic"
+        }
+      },
+      "pass_if": ">= 1",
+      "min_opportunity_s": 5
+    },
+    {
+      "id": "PRI-DISPEL-LOWMANA-ACTED",
+      "desc": "Precondition: the low-mana priest cast something at least 3 times in the fight, so a fight where the healer never acted is not read as a held dispel",
+      "source": "precondition: any cast by the low-mana hire; the healer rows are ai/playerbot/strategy/priest/HolyPriestStrategy.cpp:29-72 (heals and shields on the player), TortoiseBots upstream/dev 0c56cf649",
+      "expect_today": "?",
+      "why_expect": "15 percent of a level 40 priest's pool is a handful of heals; free rows and regen may add a third cast inside 120 s, so whether the floor is 3 is the open question (the same question PRI-LOWMANA-HEALS leaves open at level 40)",
+      "check": {
+        "metric": "count",
+        "where": {
+          "kind": "cast",
+          "src": "$bot"
+        }
+      },
+      "pass_if": ">= 3",
+      "min_opportunity_s": 5
+    }
+  ]
+}

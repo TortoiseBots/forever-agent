@@ -4,7 +4,7 @@ title: Trials
 description: "Run the behaviour test bench: hire a bot into a scripted fight, score each specified behaviour, and read the card."
 tags: [testing, trials, behaviour, verdicts]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-30T15:20:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T00:00:00Z }
 sources:
   - id: trials-cmd
     resource: cmd/forever-agent/trials_cmd.go
@@ -30,6 +30,8 @@ sources:
     resource: internal/trials/rules/rules.go
   - id: trial-innervate
     resource: internal/trials/trialdefs/edge/priest-holy-low-mana-innervate-ally.json
+  - id: trial-dispel-worth
+    resource: internal/trials/trialdefs/edge/priest-holy-low-mana-dispel.json
   - id: playdata-gear
     resource: internal/trials/playdata/gear.go
   - id: aotc
@@ -250,6 +252,8 @@ Heals on pets or units the setup did not name are left out of the shares and rep
 The shares are of **gross** healing: the heal log's `amount` is the heal's original amount (`SMSG_SPELL_HEAL_LOG`'s `OriginalHeal`) and the combat log carries no overheal, so a heal that mostly overheated still counts in full. What the rule cannot see: overheal, absorb or shield healing (a shield is not a heal row), the mana spent per heal, whether a heal was needed at the time, a pet's own healing, or a heal on a unit the setup did not name.
 
 The `edge` trial `priest-holy-low-mana-innervate-ally` stages the case the class rules were written for: a level 60 Holy priest hire at 15% mana in a 90 s fight, with a Balance druid hire. Its rules are the ordinary bench rules, not the class ones: `DRU-BAL-INNERVATE-LOWMANA-TARGET` counts the landed Innervate aura on the priest while the priest's own mana reads below 35% (`dst_power_lt`); a recording with no aura rows at all cannot answer an aura check, so it counts the cast instead and says which form it read in the evidence (`where_fallback`). A cast on the druid itself or on a target at or above 35% does not count, and `min_opportunity_s` 5 makes the rule `INCONCLUSIVE` ("opportunity 0 s < 5 s") when the priest never sat that low, instead of failing it from an empty opportunity. `DRU-BAL-INNERVATE-NOT-SELF-TARGET` is the druid's self-casts over its own casts (`ratio`, `pass_if "== 0"`): a druid that cast nothing is `INCONCLUSIVE` (no denominator), a self-cast while the priest sat low is `FAIL`, and the same self-cast in a fight where the priest never sat low is `INCONCLUSIVE` from the opportunity floor. `PRI-LOWMANA-ACTED` is the precondition that the priest cast something (3 casts). What the two Innervate rules cannot see: whether Innervate was off its cooldown, the mana the spell actually returned, or a landing on a unit the client never saw (a recording without that aura row cannot show it).
+
+The `edge` trial `priest-holy-low-mana-dispel` stages the mana budget question: the same level 40 Holy priest and warrior with Faerie Fire (spell id 770) on the player, in a 120 s fight, but the hire starts at 15% mana and the trial's `opportunity` block is the priest's own bar under 25% (`power_lt`). Its rules read the caster's bar through `src_power_lt`: the freshest sample at or before the event, as a percent of the unit's max power. `PRI-DISPEL-LOWMANA-HOLD` counts Dispel Magic casts by the hire on the player while that bar reads under 25% and expects 0: Faerie Fire is magic with an armor-reduction aura, no mechanic and no damage, so the module's `IsDangerousDispelDebuff` does not call it dangerous, and its 40 s duration is above `AiPlayerbot.DispelAuraDuration` (2 s), which leaves `AiPlayerbot.DispelMinMana` (25%) as the only gate. A fight in which the priest never sat under 25% is `INCONCLUSIVE` ("opportunity 0 s < 5 s"), never a `PASS` from an empty window. `PRI-DISPEL-LOWMANA-RESUMES` is its companion: at least one Dispel Magic cast in the fight, judged only while the priest held low mana, so a hold that never ends fails it; whether 15% of a level 40 pool regenerates past 25% inside 120 s is the open question. `PRI-DISPEL-LOWMANA-ACTED` is the precondition that the priest cast something (3 casts). What the rules cannot see: whether a dispel was off its cooldown, and the aura's exact remaining time at the cast. One reading limit: `src_power_lt` drops a cast that has no power sample at or before it (an unknown bar is never a low one), so a cast recorded before the fight's first sample is not read as low and the hold rule can pass over it; the live recorder samples every second from before the pull, so every cast it records carries the bar.
 
 No shipped trial stages two healers yet (the live damage situations hurt one victim), so on today's trial set the rule reports "one healer only" and stays `INCONCLUSIVE`; it judges any run whose party does name two healers.
 

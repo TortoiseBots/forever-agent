@@ -1,5 +1,9 @@
 # Directory Update Log
 
+## 2026-12-01
+
+* **Update**: Added the `edge` trial `priest-holy-low-mana-dispel` to [trials](testing/trials.md): a level 40 Holy priest at 15% mana with Faerie Fire on the player waits out `AiPlayerbot.DispelMinMana` (25%), and the trial's `PRI-DISPEL-LOWMANA-HOLD` counts Dispel Magic casts while the hire's own bar reads under 25% (`src_power_lt`), `PRI-DISPEL-LOWMANA-RESUMES` asks for a dispel once the bar is back, and `PRI-DISPEL-LOWMANA-ACTED` is the cast precondition; a fight where the priest never sat under 25% is `INCONCLUSIVE` from the trial's `opportunity` block.
+
 ## 2026-11-30
 
 * **Fix**: `forever-agent trials leftovers` in [trials](testing/trials.md) refuses the listing as incomplete when two records of one instance agree on the give but carry a different restoration state (worn, equip slot, equip pending, displaced pieces, undo order, or the grant and pending link), the conflict adoption already fails closed on, so the two copies can no longer show as one normal row that looks safe to clean up.
