@@ -127,11 +127,11 @@ func TestTeardownRestoresTheDisplacedPieceBeforeTheBaselineReset(t *testing.T) {
 	}
 	if pos := lineAt(bags, ".tb equip Bheal guid "+own); pos < 0 {
 		t.Fatalf("the displaced piece must be re-equipped by its instance: %v", bags.seen(".tb equip"))
-	} else if rm := lineAt(bags, ".tb removeitem"); rm >= 0 && rm < pos {
-		t.Fatalf("the baseline reset ran before the displaced piece was put back: %v", bags.lines)
+	} else if rm := lineAt(bags, ".tb removeitem Bheal guid "+bench); rm < 0 || rm > pos {
+		t.Fatalf("the bench's copy must be destroyed by its instance before the displaced piece goes back: %v", bags.lines)
 	}
-	if pos := lineAt(bags, ".tb unequip Bheal guid "+bench); pos < 0 {
-		t.Fatalf("the bench's worn copy must be taken off by its instance: %v", bags.seen(".tb unequip"))
+	if pos := lineAt(bags, ".tb removeitem Bheal guid "+bench); pos < 0 {
+		t.Fatalf("the bench's worn copy must be destroyed by its instance: %v", bags.seen(".tb removeitem"))
 	}
 }
 
@@ -241,6 +241,8 @@ func TestRunSweepKeepsAScoredVerdictWhenTheTeardownFails(t *testing.T) {
 			return []string{"itemscan-begin #T",
 				"itemscan bot=Bheal item=1708 exists=yes name=Item class=0:5 inv=1 req=0 quality=1 ilvl=5 canequip=no why= #T",
 				"itemscan-end bot=Bheal count=1 records=1 exist=1 canequip=0 #T"}
+		case strings.HasPrefix(line, ".tb removeitem Bheal guid"):
+			return []string{"TortoiseBots: Bheal: the removal was refused."}
 		case strings.HasPrefix(line, ".tb removeitem Bheal 1708"):
 			return []string{"TortoiseBots: Bheal: the removal was refused."}
 		case strings.HasPrefix(line, ".tb unequip Bheal guid"):
@@ -684,6 +686,8 @@ func TestRunSweepReportsAFailedTrialsTeardownAndRunsOn(t *testing.T) {
 			return []string{"itemscan-begin #T",
 				"itemscan bot=Bheal item=1708 exists=yes name=Item class=0:5 inv=1 req=0 quality=1 ilvl=5 canequip=no why= #T",
 				"itemscan-end bot=Bheal count=1 records=1 exist=1 canequip=0 #T"}
+		case strings.HasPrefix(line, ".tb removeitem Bheal guid"):
+			return []string{"TortoiseBots: Bheal: the removal was refused."}
 		case strings.HasPrefix(line, ".tb removeitem Bheal 1708"):
 			return []string{"TortoiseBots: Bheal: the removal was refused."}
 		}
