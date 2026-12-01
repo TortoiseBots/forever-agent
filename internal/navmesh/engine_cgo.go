@@ -3,7 +3,11 @@
 package navmesh
 
 /*
-#cgo CXXFLAGS: -std=c++17 -O2 -I${SRCDIR}/detour/Include
+// DT_VIRTUAL_QUERYFILTER lets a filter subclass override passFilter/getCost, as ForeverCore's own
+// Detour build does (its CorridorSurfaceFilter and dtQueryFilterTC need it; PathGenerator.cpp:79-140,
+// dtQueryFilterTC.h:55-85). The default filter asks the same questions, so every existing query keeps
+// its answer.
+#cgo CXXFLAGS: -std=c++17 -O2 -DDT_VIRTUAL_QUERYFILTER=1 -I${SRCDIR}/detour/Include
 #include <stdlib.h>
 #include "navdetour.h"
 */
@@ -174,6 +178,30 @@ func (e *engine) serverPath(from, to Vec3) (uint32, []Vec3, Vec3, float32, float
 	var sdist, edist C.float
 	C.nd_server_path(e.h, cvec(&from), cvec(&to), cvec(&out[0]), C.int(serverMaxPoints), &n, cvec(&actual), &typ, &sdist, &edist)
 	return uint32(typ), out[:int(n)], actual, float32(sdist), float32(edist)
+}
+
+// foreverMaxPoints is the most smooth points ForeverCore's PathGenerator returns for a bot player
+// (PathGenerator.h MAX_POINT_PATH_LENGTH); a real player's query is capped at 74 inside the port.
+const foreverMaxPoints = 512
+
+// foreverServerPath is nd_forever_server_path: ForeverCore's PathGenerator query for one fresh hop
+// (BuildPolyPath + FindSmoothPath), with the option's slope cost and player budget. It returns the raw
+// PathType bits, the smooth points, the last smooth point, the polygon corridor's length, and the asked
+// points' distance to their polygons (0 when there is none).
+func (e *engine) foreverServerPath(from, to Vec3, o ForeverPathOptions) (uint32, []Vec3, Vec3, int, float32, float32) {
+	out := make([]Vec3, foreverMaxPoints)
+	var n C.int
+	var actual Vec3
+	var typ C.uint
+	var npolys C.int
+	var sdist, edist C.float
+	bot := C.int(1)
+	if o.RealPlayer {
+		bot = 0
+	}
+	C.nd_forever_server_path(e.h, cvec(&from), cvec(&to), C.float(o.SlopeCoefficient), bot,
+		cvec(&out[0]), C.int(foreverMaxPoints), &n, cvec(&actual), &typ, &npolys, &sdist, &edist)
+	return uint32(typ), out[:int(n)], actual, int(npolys), float32(sdist), float32(edist)
 }
 
 // raycast casts a walkability ray over the mesh from one point to another: the fraction of the way at which it meets the mesh's

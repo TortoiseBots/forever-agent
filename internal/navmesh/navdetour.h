@@ -76,6 +76,20 @@ int nd_route(void* h, const float* start, const float* end, unsigned short inclu
              float* out, int max_points, int* count, float* snapped_start, float* snapped_end,
              unsigned* kind, unsigned short* flags, float* sdist, float* edist);
 
+// nd_forever_server_path replays ForeverCore's PathGenerator::CalculatePath for one fresh query on a
+// grounded walker: GetPolyByLocation (3 x 5 x 3 then 3 x 50 x 3), the 7-yd far-from-poly clamp, findPath
+// with the poly budget, and FindSmoothPath (4-yd steps, 0.3-yd slop, the corridor surface filter) with the
+// point budget. slope is Pathfinding.SlopeCoefficient (0 disables the slope cost); bot_player 1 uses the
+// bot player's 512 polygon/point budgets, 0 the 74/74 of a real player or a creature. start and end are WoW
+// (x, y, z); out takes up to max_points points in the same order; actual_end is BuildShortcut's/FindSmoothPath's
+// last point (the asked goal when no path was built); type is the raw PATHFIND_* bit set (PathGenerator.h:53-61);
+// poly_count is the polygon corridor's length (0 for a shortcut); start_dist/end_dist are the asked points'
+// distance to their polygons (0 when there is none). 0 done, -1 for a null handle. A missing tile or an
+// off-mesh start/goal is an answer (NOPATH or NORMAL|NOT_USING_PATH), not an error.
+int nd_forever_server_path(void* h, const float* start, const float* end, float slope, int bot_player,
+                           float* out, int max_points, int* count, float* actual_end, unsigned* type,
+                           int* poly_count, float* start_dist, float* end_dist);
+
 #ifdef __cplusplus
 }
 #endif

@@ -8,20 +8,52 @@ import "errors"
 // the start and the last what the run leader walks to; ActualEnd is that
 // last point (the asked goal when the path is normal); StartDist/EndDist are
 // the asked point's distance to its walk poly (FindWalkPoly; 0 when none).
+// ForeverServerPath fills the same struct from ForeverCore's PathGenerator
+// (SMOOTHED 4-yd points and its own budgets), and sets Polys.
 //
-// The core's PathType bits (PathFinder.h).
+// The core's PathType bits (PathFinder.h; ForeverCore adds the last four, PathGenerator.h:55-61).
 const (
 	PathNormal     = 0x1
 	PathShortcut   = 0x2 // unused: no swimming modelled
 	PathIncomplete = 0x4
 	PathNoPath     = 0x8
+	// ForeverCore only.
+	PathNotUsingPath     = 0x10 // no mmap tile for an end: the 2-point shortcut is used
+	PathShort            = 0x20 // path as long as its limit
+	PathFarFromPolyStart = 0x40 // start more than 7 yd from its polygon
+	PathFarFromPolyEnd   = 0x80 // goal more than 7 yd from its polygon
 )
+
+// PathTypeNames names the bits set in t, in PathType's order ("normal", "shortcut", "incomplete",
+// "nopath", "not_using_path", "short", "far_from_poly_start", "far_from_poly_end").
+func PathTypeNames(t uint32) []string {
+	var out []string
+	for _, b := range [...]struct {
+		bit  uint32
+		name string
+	}{
+		{PathNormal, "normal"},
+		{PathShortcut, "shortcut"},
+		{PathIncomplete, "incomplete"},
+		{PathNoPath, "nopath"},
+		{PathNotUsingPath, "not_using_path"},
+		{PathShort, "short"},
+		{PathFarFromPolyStart, "far_from_poly_start"},
+		{PathFarFromPolyEnd, "far_from_poly_end"},
+	} {
+		if t&b.bit != 0 {
+			out = append(out, b.name)
+		}
+	}
+	return out
+}
 
 type ServerPath struct {
 	Type      uint32
 	Points    []Vec3
 	ActualEnd Vec3
 	Length    float32
+	Polys     int     // polygon corridor length (0 for a shortcut); 0 from the 1.12 query
 	StartDist float32 // asked start to its walk poly (FindWalkPoly); 0 when none
 	EndDist   float32 // asked goal to its walk poly (FindWalkPoly); 0 when none
 }

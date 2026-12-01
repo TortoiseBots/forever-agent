@@ -4,7 +4,7 @@ title: Navmesh and maps
 description: The mmap files every check and walk plans on, how the two generations differ, and the commands that draw maps, extract minimaps and read client data.
 tags: [dungeons, navmesh, maps, minimaps]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-01T09:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T13:00:00Z }
 sources:
   - id: planner
     resource: internal/navmesh/planner.go
@@ -12,6 +12,10 @@ sources:
     resource: internal/navmesh/format.go
   - id: path-check
     resource: cmd/forever-agent/path_check_cmd.go
+  - id: forever-path
+    resource: cmd/forever-agent/forever_path.go
+  - id: foreverpath
+    resource: internal/navmesh/foreverpath.go
   - id: minimap-cmd
     resource: cmd/forever-agent/minimap_cmd.go
   - id: minimap-meta
@@ -91,6 +95,68 @@ came, start and end distance); `--ray` adds the walkability ray (`known`, `clear
 replayed hop, `1` when a query itself fails (no tiles, no engine), `2` on a usage error. Note that `path-check` reads
 the 1.12 format only; for a ForeverCore mesh use `plan-check --forever` or `forever route-walk`. `forever-agent help`
 marks it `[Turtle only; Forever: forever path-check]`; it reads files only, so it refuses no server.
+
+# forever path-check
+
+Replays one hop on a ForeverCore mmaps folder: the client's corner route the walker uses and, with
+`--server`, the query the server itself answers for a bot.
+
+```bash
+forever-agent forever path-check --navmesh DIR --map N --from X,Y,Z --to X,Y,Z \
+    [--parent MAP=PARENT[,..]] [--server-filter] [--server [--slope-coefficient F] [--real-player]]
+```
+
+Without `--server` the output is the corner route: `complete`, `partial` or `none`, its corner count,
+its length, the nav flags it crosses and its points. `--server-filter` moves that route from the safe
+walk filter to `PathGenerator`'s player filter (ground, steep, water, lava and road; nothing excluded).
+Exit `0` on a route, `5` when the hop is `none` or a query fails (the world-refused code), `2` on
+a usage error.
+
+With `--server` those lines come first, then ForeverCore's own answer:
+
+```text
+path-check: server path: type 0x84 (incomplete|far_from_poly_end), 74 point(s), 120 poly(s), 296.0 yd
+path-check: server end 30.00 30.00 0.00 (10.0 yd from the goal)
+path-check: server point 0/74: 12.00 12.00 0.00
+```
+
+- `type` is the core's raw `PATHFIND_*` bit set, with the names it holds joined by `|`:
+
+  | Bit | Name | Meaning |
+  |---|---|---|
+  | `0x01` | `normal` | the corridor reaches the goal |
+  | `0x02` | `shortcut` | the 2-point straight line; not produced: a grounded walker has no swimming case |
+  | `0x04` | `incomplete` | the path ends short of the goal |
+  | `0x08` | `nopath` | no corridor; the 2-point shortcut is returned |
+  | `0x10` | `not_using_path` | a map tile is missing for an end |
+  | `0x20` | `short` | the path is as long as its limit |
+  | `0x40` | `far_from_poly_start` | the start is over 7 yd from its polygon |
+  | `0x80` | `far_from_poly_end` | the goal is over 7 yd from its polygon |
+
+- `poly(s)` is the polygon corridor's length; a shortcut has none.
+- `server end` is the last smooth point, which is what the server would walk to (the goal when the
+  type is `normal`), and its distance from the asked goal. Each point follows as
+  `server point i/n: x y z`.
+
+`--server` exits `5` when the type has `nopath`, else `0`. `--slope-coefficient` and `--real-player`
+need `--server`.
+
+- `--slope-coefficient` is the server's `Pathfinding.SlopeCoefficient` (default `0`, off): with `1.0`
+  a 30-degree segment costs 1.3 times its length and a 60-degree one 1.6, capped at 2.0, so the query
+  prefers a longer flat route over a short steep one. Values outside `0..10` are refused.
+- `--real-player` asks with a real player's (or a creature's) budgets: 74 polygons and 74 points
+  instead of a bot player's 512 and 512.
+
+The server's answer is a SMOOTH path: 4-yd steps with a 0.3-yd steering slop, a corridor from its own
+polygon search, and its budgets and partial-keep rules. It can therefore be shorter than the goal, or
+`incomplete`, where the corner route is complete; the two ends and the type say where it stopped.
+Start and goal more than 7 yd from the mesh are clamped to their polygon's surface and flagged
+`far_from_poly_start`/`far_from_poly_end`.
+
+Known difference from the live server: the replay has no terrain height normalization (Z is the mesh
+Z, while the server drops a path point up to 6 yd onto the terrain), does no liquid sampling (the
+module samples liquid itself), and never reuses the previous corridor (each replay is the module's
+fresh `PathGenerator` for one hop).
 
 # minimap-extract
 

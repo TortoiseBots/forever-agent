@@ -489,3 +489,32 @@ func TestForeverRealEveryTileLoads(t *testing.T) {
 		t.Fatalf("%d tiles of %d maps, want the whole repack", tiles, maps)
 	}
 }
+
+// TestForeverRealServerPathHumanStart is test 11: the 60-yd map 0 hop of TestForeverRealMap0HumanStart
+// answered by ForeverCore's own query for a bot player: type normal, the first point at the start and the
+// last at the goal, every step at most 4.3 yd.
+func TestForeverRealServerPathHumanStart(t *testing.T) {
+	p := foreverPlanner(t)
+	from := Vec3{-8913, -118, 82.54}
+	to := Vec3{-8913, -58, 82.54}
+	sp, err := p.ForeverServerPath(0, from, to, ForeverPathOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("map 0 server path: type 0x%02x (%v), %d points, %d polys, %.1f yd, end %s",
+		sp.Type, PathTypeNames(sp.Type), len(sp.Points), sp.Polys, sp.Length, fmtVec(sp.ActualEnd))
+	if sp.Type != PathNormal {
+		t.Fatalf("type 0x%02x, want normal", sp.Type)
+	}
+	if d := dist3D(sp.Points[0], from); d > 0.01 {
+		t.Fatalf("first point %s is %.2f yd from the start", fmtVec(sp.Points[0]), d)
+	}
+	if d := dist3D(sp.Points[len(sp.Points)-1], to); d > 0.01 {
+		t.Fatalf("last point %s is %.2f yd from the goal", fmtVec(sp.Points[len(sp.Points)-1]), d)
+	}
+	for i := 1; i < len(sp.Points); i++ {
+		if d := dist3D(sp.Points[i-1], sp.Points[i]); d > 4.0+0.3 {
+			t.Fatalf("points %d and %d are %.2f yd apart", i-1, i, d)
+		}
+	}
+}

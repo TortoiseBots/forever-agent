@@ -28,3 +28,6 @@ func (*engine) markBox(Box, uint16, float32) int                  { return 0 }
 func (*engine) serverPath(Vec3, Vec3) (uint32, []Vec3, Vec3, float32, float32) {
 	return 0, nil, Vec3{}, 0, 0
 }
+func (*engine) foreverServerPath(Vec3, Vec3, ForeverPathOptions) (uint32, []Vec3, Vec3, int, float32, float32) {
+	return 0, nil, Vec3{}, 0, 0, 0
+}

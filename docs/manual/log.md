@@ -2,6 +2,7 @@
 
 ## 2026-12-01
 
+* **Update**: `forever path-check` in [Navmesh and maps](dungeons/navmesh-and-maps.md#forever-path-check) takes `--server` to replay ForeverCore's own `PathGenerator` query: the raw path type bits and their names, the smooth 4-yd points, the polygon corridor's length and the actual end with its distance from the goal. `--slope-coefficient` sets the server's slope cost (default `0`, off), `--real-player` selects the 74-polygon/74-point budgets instead of a bot player's 512, and a `nopath` type exits `5`.
 * **Update**: `pet` in [Pets](player-actions/pets.md) reports a hunter pet's `happiness`, `happiness_max` and `happiness_state`; a warlock's demon and a pet without the happiness maximum report none of the three.
 * **Fix**: [`use_object`](player-actions/quests-and-loot.md#use_object) ties a character's self-cast to the object: it counts only for the object types whose use makes the player cast on itself (trap, goober, ritual, spellcaster, meeting stone, gathering node), and a self-cast that arrives while the character already had a cast in flight stays unconfirmed. A self-cast during another object's silent use no longer reports `ok: true`.
 * **Update**: [`use_object`](player-actions/quests-and-loot.md#use_object) reports a camera object's `SMSG_TRIGGER_CINEMATIC` as the `cinematic` outcome with `event.data.cinematic_id` instead of waiting out the budget and answering `none`; the event log's [kinds](daemon/events-and-logs.md#event_log) list it, and the row has no source because the packet names no object.
