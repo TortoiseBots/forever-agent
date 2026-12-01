@@ -51,7 +51,7 @@ type Spell struct {
 	Prevention            uint32   // SpellCategories.PreventionType (DB2Structure.h:3858)
 	InterruptFlags        uint32   // SpellInterrupts.InterruptFlags (DB2Structure.h:3982)
 	ChannelInterruptFlags uint32   // SpellInterrupts.ChannelInterruptFlags[0] (DB2Structure.h:3982)
-	Effects               []Effect // SpellEffect rows 0..2 by EffectIndex (DB2Structure.h:3915)
+	Effects               []Effect // SpellEffect rows with EffectIndex 0..2, in index order; a missing index compacts (DB2Structure.h:3915)
 }
 
 // Effect is one of a spell's up to three effects: the effect id, the aura id it applies, its
@@ -654,9 +654,13 @@ func (t *Table) Source() string {
 	return t.source
 }
 
-// Lookup returns the spell row for id.
+// Lookup returns the spell row for id. Its Effects slice is a copy, so a caller that edits a
+// result cannot change the table's rows or race with another lookup.
 func (t *Table) Lookup(id uint32) (Spell, bool) {
 	s, ok := t.byID[id]
+	if ok && len(s.Effects) > 0 {
+		s.Effects = append([]Effect(nil), s.Effects...)
+	}
 	return s, ok
 }
 

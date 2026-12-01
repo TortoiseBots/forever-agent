@@ -194,6 +194,21 @@ func TestParseV2(t *testing.T) {
 	}
 }
 
+// TestLookupCopiesEffects: editing a looked-up effect must not change the table's row, so two
+// lookups of one id always see the loaded effects.
+func TestLookupCopiesEffects(t *testing.T) {
+	tab := loadV2Testdata(t)
+	first, ok := tab.Lookup(118)
+	if !ok || len(first.Effects) == 0 {
+		t.Fatal("Polymorph has no effects")
+	}
+	want := first.Effects[0]
+	first.Effects[0].Base = -999
+	if again, _ := tab.Lookup(118); again.Effects[0] != want {
+		t.Errorf("a second Lookup(118) reads the edited effect %+v; want %+v", again.Effects[0], want)
+	}
+}
+
 // TestParseV2ColumnCount: a v2 row must carry all 30 columns; 29 is an error naming the line.
 func TestParseV2ColumnCount(t *testing.T) {
 	head := "# forever-spells v2 source=WOWSTATIC_1_60_1_70399\n" + spellsColumnsV2 + "\n"
