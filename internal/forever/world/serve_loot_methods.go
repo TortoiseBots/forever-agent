@@ -613,8 +613,13 @@ func (s *session) serveOpenObject(parent context.Context, p serveOpenObjectParam
 	if err != nil {
 		return ServeOpenObjectResult{}, err
 	}
-	if p.SpellID > 0 && !s.spellbook().known[p.SpellID] {
-		return ServeOpenObjectResult{}, fmt.Errorf("spell %d is not one this character knows (%d known spell(s)), so it is not cast", p.SpellID, len(s.spellbook().known))
+	if p.SpellID > 0 {
+		switch {
+		case s.spellbook().known[p.SpellID] && !s.lockOpeningSpell(p.SpellID):
+			return ServeOpenObjectResult{}, fmt.Errorf("spell %d is a known spell but not one that opens locks, so it is not cast", p.SpellID)
+		case !s.spellbook().known[p.SpellID] && obj.Info.GOFlags&goFlagLocked == 0:
+			return ServeOpenObjectResult{}, fmt.Errorf("spell %d is not one this character knows, and the object is not locked, so it is not cast", p.SpellID)
+		}
 	}
 	ctx, cancel, err := methodCtx(parent, p.WaitMS, methodWaitDefaultMS, methodWaitMaxMS)
 	if err != nil {

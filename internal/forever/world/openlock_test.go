@@ -9,6 +9,7 @@ package world
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -92,7 +93,8 @@ func TestOpenCastWaitsOutTheQuarantineOfASpellItGaveUpOn(t *testing.T) {
 		t.Fatalf("a cast with no answer: %+v %v", res, err)
 	}
 	firstEnd := l.now
-	if _, ok := l.s.fight.quarantinedUntil(6477, firstEnd); !ok {
+	until, ok := l.s.fight.quarantinedUntil(6477, firstEnd)
+	if !ok {
 		t.Fatal("the abandoned spell is not quarantined")
 	}
 	l.onCast = nil
@@ -105,8 +107,76 @@ func TestOpenCastWaitsOutTheQuarantineOfASpellItGaveUpOn(t *testing.T) {
 			sentAt = p.at
 		}
 	}
-	if sentAt.Sub(firstEnd) < castQuarantineWindow {
-		t.Fatalf("the spell was sent again after %v, inside its %v quarantine", sentAt.Sub(firstEnd), castQuarantineWindow)
+	if sentAt.Before(until) {
+		t.Fatalf("the spell was sent at %v, inside its quarantine until %v", sentAt.Sub(firstEnd), until.Sub(firstEnd))
+	}
+}
+
+func TestServeOpenObjectRefusesAKnownSpellThatDoesNotOpenLocks(t *testing.T) {
+	l := openingWorld(t)
+	learn(t, l, 9999) // Fireball: known, but not a lock-opening spell
+	l.lockedChest(lootChest, lootIDChest, 2, 0)
+	if _, err := l.s.serveOpenObject(context.Background(), serveOpenObjectParams{GUID: GUID(lootChest), SpellID: 9999}); err == nil || !strings.Contains(err.Error(), "not one that opens locks") {
+		t.Fatalf("a known non-opening spell answered %v", err)
+	}
+	if len(l.sent) != 0 {
+		t.Fatalf("%d packet(s) sent", len(l.sent))
+	}
+}
+
+// TestServeOpenObjectCastsAnUnlearnedLockSpell: ForeverCore lets a cast name the object's own lock spell even when
+// the character does not know it (Player.cpp ExecutePendingSpellCastRequest); the explicit override passes it on and
+// the core is the one that checks it is this object's lock.
+func TestServeOpenObjectCastsAnUnlearnedLockSpell(t *testing.T) {
+	l := openingWorld(t)
+	learn(t, l, 6477)
+	l.lockedChest(lootChest, lootIDChest, 2, 0, twoItems()...)
+	res, err := l.s.serveOpenObject(context.Background(), serveOpenObjectParams{GUID: GUID(lootChest), SpellID: 1804})
+	if err != nil || !res.OK || res.Window == nil {
+		t.Fatalf("open_object with an unlearned lock spell: %+v %v", res, err)
+	}
+	if len(l.casts) != 1 || l.casts[0].spell != 1804 {
+		t.Fatalf("casts %+v", l.casts)
+	}
+}
+
+// TestCastOpenAtDoesNotSendOnAnEndedContext: a caller whose deadline already ended gets no packet.
+func TestCastOpenAtDoesNotSendOnAnEndedContext(t *testing.T) {
+	l := openingWorld(t)
+	l.lockedChest(lootChest, lootIDChest, 2, 0)
+	o, ok := l.s.world.Object(lootChest)
+	if !ok {
+		t.Fatal("the chest is not in the model")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := l.s.castOpenAt(ctx, o, 6477, func() bool { return false })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("castOpenAt answered %v", err)
+	}
+	if len(l.sent) != 0 {
+		t.Fatalf("%d packet(s) sent", len(l.sent))
+	}
+}
+
+// TestCastOpenAtCancelsWhenTheContextEndsMidCast: an open cast the caller gave up on is canceled, and the call
+// waits out its bounded cleanup, instead of leaving the core to finish the cast alone.
+func TestCastOpenAtCancelsWhenTheContextEndsMidCast(t *testing.T) {
+	l := openingWorld(t)
+	l.lockedChest(lootChest, lootIDChest, 2, 0)
+	o, ok := l.s.world.Object(lootChest)
+	if !ok {
+		t.Fatal("the chest is not in the model")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	l.onCast = func(*lootWorld, int32, wire.GUID) { cancel() }
+	err := l.s.castOpenAt(ctx, o, 6477, func() bool { return false })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("castOpenAt answered %v", err)
+	}
+	if l.count(wire.CMSGCancelCast) != 1 {
+		t.Fatalf("%d cancel packet(s)", l.count(wire.CMSGCancelCast))
 	}
 }
 

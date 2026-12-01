@@ -3,15 +3,16 @@ package world
 // Lock opening (gap G1-1): a locked chest, node or door is opened the way the client does, by casting a
 // lock-opening spell at the object (TARGET_FLAG_GAMEOBJECT) instead of relying on CMSG_GAME_OBJ_USE. On ForeverCore
 // the spell's OPEN_LOCK effect checks the lock and calls GameObject::Use, which sends the loot window or moves the
-// door (SpellEffects.cpp EffectOpenLock; CanOpenLock at Spell.cpp:9061-9133). The core also lets such a cast name a
-// spell the character does not know when it is the object's own lock spell (Player.cpp
-// ExecutePendingSpellCastRequest), but this path only names spells the character knows. A refused cast falls back to
-// the use packet, so an object this core still opens with a use is not lost.
+// door (SpellEffects.cpp EffectOpenLock; CanOpenLock at Spell.cpp:9061-9133). The core also casts a spell the
+// character does not know when it is the object's own lock spell (Player.cpp ExecutePendingSpellCastRequest): the
+// automatic path only names spells the character knows, while an explicit spell_id may be unlearned and the core
+// then casts it only for that object's lock. A refused cast falls back to the use packet, so an object this core
+// still opens with a use is not lost.
 //
 // Which spells open a lock comes from the Forever spell data itself: the names file lists every spell, and the
 // generic lock-opening spells are the rogue's "Pick Lock" (the Lockpicking spell, Player.cpp:3404) and the ones
-// named "Opening" (and "Opening - No Text"); a spell the character's book does not hold is never tried. A refusal
-// that another opening spell may not share - SPELL_FAILED_BAD_TARGETS (the lock names another type) or
+// named "Opening" (and "Opening - No Text"); the automatic path only tries spells the character's book holds. A
+// refusal that another opening spell may not share - SPELL_FAILED_BAD_TARGETS (the lock names another type) or
 // SPELL_FAILED_LOW_CASTLEVEL (the lock skill is short) - moves on to the next one.
 
 import (
@@ -41,6 +42,10 @@ const (
 	// openCastWait bounds one lock-opening cast and the object's answer after it: the spell's cast time (an Opening
 	// cast is a few seconds) plus the window the core sends in the same tick.
 	openCastWait = 12 * time.Second
+
+	// openCastCleanupWait bounds the cleanup of an open cast the caller gave up on: the cancel reaches the core and
+	// a window the cast still opens is read and released before the call returns.
+	openCastCleanupWait = 2 * time.Second
 
 	// The SpellCastResult values another Opening spell may not share (Spell::CanOpenLock): bad targets when the lock
 	// names a type this spell does not open, low cast level when the character's lock skill is short.
@@ -145,11 +150,26 @@ func (s *session) knownLockOpeningSpells() []int32 {
 	return out
 }
 
+// lockOpeningSpell reports whether the Forever spell data names id as a lock-opening spell: the same names the
+// automatic selection reads. An explicit spell_id that the character knows is only cast when it passes this check,
+// so a known spell with another effect (a self-cast, a buff, a nuke) is never sent at an object.
+func (s *session) lockOpeningSpell(id int32) bool {
+	name := strings.TrimSpace(s.spellTable().Name(uint32(id)))
+	return strings.EqualFold(name, lockPickSpellName) ||
+		strings.EqualFold(name, lockOpeningSpellName) ||
+		strings.EqualFold(name, lockOpeningSpellNameNoText)
+}
+
 // castOpenAt casts one lock-opening spell at the object and waits for found() (the object's answer) or the cast's
 // refusal. The cast is the fight log's own so a start or failure that arrives after the wait cannot be read as the
 // next cast's (castReset on every exit).
 func (s *session) castOpenAt(ctx context.Context, target *objects.Object, spell int32, found func() bool) error {
 	link := s.transport()
+	// A caller whose deadline already ended gets no packet: the core would run the cast even though the call has
+	// already reported the timeout.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// A spell whose previous open cast gave up is not sent inside its quarantine window: its late answers would
 	// otherwise be read as this cast's. This is the rule Cast follows (fight.go).
 	if until, ok := s.fight.quarantinedUntil(spell, link.Now()); ok {
@@ -163,7 +183,15 @@ func (s *session) castOpenAt(ctx context.Context, target *objects.Object, spell 
 	s.fight.beginCast(spell, castID)
 	defer s.fight.castReset()
 	req := combat.CastRequest{CastID: castID, SpellID: spell, Target: combat.ObjectTarget(target.GUID)}
-	if err := link.Send(wire.CMSGCastSpell, combat.BuildCastSpell(req)); err != nil {
+	// The write rides the operation's context, so a send that would start after the caller gave up is refused
+	// instead of reaching the core. A test transport has no context of its own and answers at once.
+	var err error
+	if st, ok := link.(*session); ok && st == s {
+		err = s.SendCtx(ctx, wire.CMSGCastSpell, combat.BuildCastSpell(req))
+	} else {
+		err = link.Send(wire.CMSGCastSpell, combat.BuildCastSpell(req))
+	}
+	if err != nil {
 		return fmt.Errorf("world: CMSG_CAST_SPELL: %w", err)
 	}
 	deadline := link.Now().Add(openCastWait)
@@ -182,12 +210,14 @@ func (s *session) castOpenAt(ctx context.Context, target *objects.Object, spell 
 			went = true
 		}
 		if err := ctx.Err(); err != nil {
+			s.abandonOpenCast(ctx, spell, castID)
 			return err
 		}
 		if !link.Now().Before(deadline) {
 			// This generation is abandoned: quarantine the spell so its late START/GO/FAILURE cannot complete the
 			// next open cast of the same spell. Cast does the same on its own timeout (fight.go).
 			s.fight.quarantineCast(spell, link.Now())
+			s.abandonOpenCast(ctx, spell, castID)
 			return fmt.Errorf("%w: spell %d", errOpenCastNoAnswer, spell)
 		}
 		next := link.Now().Add(100 * time.Millisecond)
@@ -195,7 +225,22 @@ func (s *session) castOpenAt(ctx context.Context, target *objects.Object, spell 
 			next = deadline
 		}
 		if err := link.WaitUntil(ctx, next); err != nil {
+			s.abandonOpenCast(ctx, spell, castID)
 			return err
 		}
 	}
+}
+
+// abandonOpenCast ends a cast the caller gave up on: it asks the core to cancel it, then reads the answers for one
+// bounded period so a window the cast still opens is released instead of held. The context is detached from the
+// caller's (which has ended) and bounded, the way releaseLeftover runs.
+func (s *session) abandonOpenCast(ctx context.Context, spell int32, castID wire.GUID) {
+	if err := s.CancelCast(spell, castID); err != nil {
+		s.opts.logf("world: CMSG_CANCEL_CAST: %v", err)
+	}
+	link := s.transport()
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), openCastCleanupWait)
+	defer cancel()
+	_ = link.WaitUntil(cctx, link.Now().Add(openCastCleanupWait))
+	s.releaseLeftover(s.loot.window)
 }
