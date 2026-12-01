@@ -674,7 +674,7 @@
         {
           "wait_for": {
             "hostiles_gone": {
-              "radius": 35,
+              "radius": 20,
               "center": {"x": -147.1, "y": 2171.6, "z": 128.6}
             },
             "timeout_s": 120,
@@ -696,7 +696,7 @@
       "notes": [
         "door \"Sorcerer's Gate\" entry 18972 at -129.0 2166.2 129.2",
         "Fix round 2026-12-01 (self-review): the upper-ramp Ragetooth (3859 at -164.462 2192.41 138.287) is beyond the Sorcerer's Gate 18972, which stays shut until Fenrus dies and his four voidwalkers do: it is the first pull of the next leg now, not a pre-gate pull whose forced walk ran through the closed door line on the v16 tiles (no door collision). The boss approach (the pre-gate stand -152 2168 128.69, 73.3 yd from the last pull on the v16 tiles) is back, with stand_pull: the party holds at the stand and pulls him from there (the tank's shot, 16.4 yd through the arch) instead of walking to his position behind the closed gate. The re-anchor had dropped the whole approach. The old first point -145.07 2182.13 110.3 does not walk from the pull on the v16 tiles (partial, 15.3 yd short) and is left out.",
-        "Fix round 2026-10-24 (r36 slotA + r30 slotB): the boss step 304 found Fenrus 'alive 0.0 yd from his spot' with the party at z95 while he stands at z128.8 behind the shut gate, and the tank could not reach him from -174 2175 z129. The boss approach walks the party up to his own floor (z~129) and ends on the ranged stand -152 2168 z128.7 (16.4 yd from him, mesh-checked with line of sight through the gate arch), so the mage/hunter engage him while the gate is shut. The after_boss waits hold the party on the gate's floor until the 4 voidwalkers (4627, summoned 14 s after his death around -137..-155 2163..2181 z128.5) are dead (radius 35 around -147.1 2171.6 covers all four spawns from the stand) and the gate 18972 reads active, before the walk to Nandos."
+        "Fix round 2026-10-24 (r36 slotA + r30 slotB): the boss step 304 found Fenrus 'alive 0.0 yd from his spot' with the party at z95 while he stands at z128.8 behind the shut gate, and the tank could not reach him from -174 2175 z129. The boss approach walks the party up to his own floor (z~129) and ends on the ranged stand -152 2168 z128.7 (16.4 yd from him, mesh-checked with line of sight through the gate arch), so the mage/hunter engage him while the gate is shut. The after_boss waits hold the party on the gate's floor until the 4 voidwalkers (4627, summoned 14 s after his death around -137..-155 2163..2181 z128.5) are dead (radius 20 around -147.1 2171.6 covers all four spawns, 11.7-13.8 yd from it, and leaves out the upper-ramp Ragetooth, whose patrol stays 26.3 yd or more from the centre: at radius 35 it stayed alive in the wait and could pause the run there) and the gate 18972 reads active, before the walk to Nandos."
       ]
     },
     {
