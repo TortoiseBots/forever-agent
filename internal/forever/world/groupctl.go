@@ -202,7 +202,8 @@ func (s *session) groupPromote(ctx context.Context, name string) error {
 // that carries the flag. The flag is a raid rank: the core sets it only in a raid group and only from the leader,
 // silently refusing both a party and anyone else (Group::SetGroupMemberFlag, Group.cpp:1758-1802, called by
 // GroupHandler.cpp:545-555), so a party is refused here before the packet. The server broadcasts a fresh roster after
-// the change: the member's flags byte in it is the readback (Group.h:59-72).
+// the change: the member's flags byte in it is the readback (Group.h:59-72). The packet is paced with the raid's
+// packets and re-reads the group it was planned in (checkRaidLeaderGroup) right before it goes out.
 func (s *session) groupAssistant(ctx context.Context, name string, apply bool) error {
 	const what = "assistant"
 	if err := s.raidLeaderRank(what); err != nil {
@@ -219,10 +220,16 @@ func (s *session) groupAssistant(ctx context.Context, name string, apply bool) e
 		s.opts.logf("group: assistant %s: already %v", chat.SanitiseName(m.Name), apply)
 		return nil
 	}
+	group := s.party.PartyGUID
 	if err := s.paceRaidPacket(ctx, what); err != nil {
 		return fmt.Errorf("%s: %w", what, err)
 	}
-	// The wait handled what arrived: the flag may already have come from elsewhere, or the member may have left.
+	// The wait handled what arrived: a roster of another raid at this party index or a lead lost is not the group the
+	// change was planned for, and the core resolves the packet by its party index and takes it only from the leader.
+	if err := s.checkRaidLeaderGroup(what, group); err != nil {
+		return err
+	}
+	// The flag may already have come from elsewhere, or the member may have left.
 	cur, ok := s.party.Members[m.GUID]
 	if !ok {
 		return fmt.Errorf("%s: %s left the roster while the packet was paced", what, chat.SanitiseName(m.Name))
@@ -236,6 +243,9 @@ func (s *session) groupAssistant(ctx context.Context, name string, apply bool) e
 	}
 	s.opts.logf("group: assistant %s: apply %v", chat.SanitiseName(m.Name), apply)
 	return s.waitGroupConfirm(ctx, what, groupConfirmWait, func() bool {
+		if s.party.PartyGUID != group {
+			return false
+		}
 		cur, ok := s.party.Members[m.GUID]
 		if !ok {
 			return false
