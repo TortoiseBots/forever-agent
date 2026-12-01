@@ -2400,7 +2400,6 @@ func (p *playRun) fight(ctx context.Context) string {
 		if p.stopReason != "" || p.lost {
 			return ""
 		}
-		now := p.now()
 		if swinging {
 			if err := p.ports.Player.FightTick(ctx, p.skull); err != nil {
 				if errors.Is(err, ErrLinkLost) {
@@ -2435,7 +2434,7 @@ func (p *playRun) fight(ctx context.Context) string {
 		if p.stopReason != "" || p.lost {
 			return ""
 		}
-		now = p.now()
+		now := p.now()
 		live, extra := p.engaged(units)
 		adds = max(adds, extra)
 		switch {
