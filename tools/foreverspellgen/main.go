@@ -18,7 +18,7 @@ import (
 )
 
 func main() {
-	dbc := flag.String("dbc", "", "folder holding SpellName.db2, SkillLineAbility.db2, SpellLevels.db2, SpellCooldowns.db2, SpellCategories.db2 and SpellMisc.db2")
+	dbc := flag.String("dbc", "", "folder holding SpellName.db2, SkillLineAbility.db2, SpellLevels.db2, SpellCooldowns.db2, SpellCategories.db2, SpellMisc.db2, SpellCastTimes.db2, SpellDuration.db2, SpellRange.db2, SpellPower.db2, SpellEffect.db2 and SpellInterrupts.db2")
 	out := flag.String("out", "", "folder to write spells.tsv and names.tsv.gz into")
 	flag.Parse()
 	if *dbc == "" || *out == "" {
@@ -31,7 +31,7 @@ func main() {
 	}
 }
 
-// run reads the six tables, joins them, writes the two files and prints the stats.
+// run reads the twelve tables, joins them, writes the two files and prints the stats.
 func run(dbc, out string) error {
 	in, source, err := readInputs(dbc)
 	if err != nil {
@@ -133,6 +133,54 @@ func readInputs(dir string) (Inputs, string, error) {
 		return in, "", err
 	}
 	in.Notes = append(in.Notes, notes...)
+	if f, err = open("SpellCastTimes.db2"); err != nil {
+		return in, "", err
+	}
+	in.CastTimes, notes, err = decodeCastTimes(f)
+	if err != nil {
+		return in, "", err
+	}
+	in.Notes = append(in.Notes, notes...)
+	if f, err = open("SpellDuration.db2"); err != nil {
+		return in, "", err
+	}
+	in.Durations, notes, err = decodeDurations(f)
+	if err != nil {
+		return in, "", err
+	}
+	in.Notes = append(in.Notes, notes...)
+	if f, err = open("SpellRange.db2"); err != nil {
+		return in, "", err
+	}
+	in.Ranges, notes, err = decodeRanges(f)
+	if err != nil {
+		return in, "", err
+	}
+	in.Notes = append(in.Notes, notes...)
+	if f, err = open("SpellPower.db2"); err != nil {
+		return in, "", err
+	}
+	in.Powers, notes, err = decodePowers(f)
+	if err != nil {
+		return in, "", err
+	}
+	in.Notes = append(in.Notes, notes...)
+	if f, err = open("SpellEffect.db2"); err != nil {
+		return in, "", err
+	}
+	in.Effects, notes, err = decodeEffects(f)
+	if err != nil {
+		return in, "", err
+	}
+	in.Notes = append(in.Notes, notes...)
+	if f, err = open("SpellInterrupts.db2"); err != nil {
+		return in, "", err
+	}
+	in.Interrupts, notes, err = decodeInterrupts(f)
+	if err != nil {
+		return in, "", err
+	}
+	in.Notes = append(in.Notes, notes...)
 	return in, source, nil
 }
 
@@ -143,6 +191,10 @@ func printStats(stats Stats) {
 	}
 	fmt.Printf("two-class spells %d\n", stats.TwoClass)
 	fmt.Printf("crowd-control-only rows %d\n", stats.CConly)
+	fmt.Printf("power_extra %d\n", stats.PowerExtra)
+	fmt.Printf("effect_over_3 %d\n", stats.EffectOver3)
+	fmt.Printf("cast_index_missing %d\n", stats.CastIndexMissing)
+	fmt.Printf("range_index_missing %d\n", stats.RangeIndexMissing)
 	for _, note := range stats.Notes {
 		fmt.Println("note:", note)
 	}

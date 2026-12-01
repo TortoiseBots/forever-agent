@@ -2,6 +2,7 @@
 
 ## 2026-12-01
 
+* **Update**: [forever spell-score](testing/spell-score.md)'s `--spells` directory reads `spells.tsv` format v1 or v2; a v2 row adds school, attributes 1 and 2, cast time, duration, both range pairs, power cost, prevention, interrupt flags and up to three effects, while a v1 table still loads with those fields zero.
 * **Update**: `pet` in [Pets](player-actions/pets.md) reports a hunter pet's `happiness`, `happiness_max` and `happiness_state`; a warlock's demon and a pet without the happiness maximum report none of the three.
 * **Fix**: [`use_object`](player-actions/quests-and-loot.md#use_object) ties a character's self-cast to the object: it counts only for the object types whose use makes the player cast on itself (trap, goober, ritual, spellcaster, meeting stone, gathering node), and a self-cast that arrives while the character already had a cast in flight stays unconfirmed. A self-cast during another object's silent use no longer reports `ok: true`.
 * **Update**: [`use_object`](player-actions/quests-and-loot.md#use_object) reports a camera object's `SMSG_TRIGGER_CINEMATIC` as the `cinematic` outcome with `event.data.cinematic_id` instead of waiting out the budget and answering `none`; the event log's [kinds](daemon/events-and-logs.md#event_log) list it, and the row has no source because the packet names no object.

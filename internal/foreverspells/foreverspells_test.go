@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/pjerra/forever-agent/internal/spells"
 )
 
 func loadTestdata(t *testing.T) *Table {
@@ -124,6 +126,161 @@ func TestParseErrors(t *testing.T) {
 			t.Errorf("%s: accepted", c.name)
 		} else if !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: error %q does not mention %q", c.name, err, c.want)
+		}
+	}
+}
+
+func loadV2Testdata(t *testing.T) *Table {
+	t.Helper()
+	tab, err := Load(os.DirFS("testdata/v2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tab
+}
+
+// TestParseV1HasNoMeta: the v1 rows carry only the first columns, so HasMeta is false there.
+func TestParseV1HasNoMeta(t *testing.T) {
+	tab := loadTestdata(t)
+	if tab.HasMeta() {
+		t.Error("a v1 table reports meta")
+	}
+	if s, _ := tab.Lookup(116); s.CastMS != 0 || s.Power != 0 || s.Effects != nil {
+		t.Errorf("Lookup(116) = %+v; a v1 row has every new field zero", s)
+	}
+}
+
+func TestParseV2(t *testing.T) {
+	tab := loadV2Testdata(t)
+	if !tab.HasMeta() {
+		t.Fatal("a v2 table reports no meta")
+	}
+	if got := tab.Source(); got != "WOWSTATIC_1_60_1_70399" {
+		t.Errorf("Source = %q", got)
+	}
+	frost, ok := tab.Lookup(116)
+	if !ok {
+		t.Fatal("Frostbolt missing")
+	}
+	if frost.SchoolMask != 16 || frost.CastMS != 2500 || frost.Cost != 100 || frost.CostPct != 15 {
+		t.Errorf("Lookup(116) = %+v; want school 16, cast 2500, cost 100, pct 15", frost)
+	}
+	if frost.RangeMax != 30 || frost.RangeMinFriend != 0 || frost.RangeMaxFriend != 30 {
+		t.Errorf("Lookup(116) range = %v..%v friend %v..%v", frost.RangeMin, frost.RangeMax, frost.RangeMinFriend, frost.RangeMaxFriend)
+	}
+	if want := []Effect{{Effect: 2, Aura: 0, Base: 100, Target: 6, Mechanic: 0}}; !reflect.DeepEqual(frost.Effects, want) {
+		t.Errorf("Lookup(116) effects = %+v; want %+v", frost.Effects, want)
+	}
+	melee, _ := tab.Lookup(1752)
+	if melee.Attr0 != 0x4 || melee.Power != 1 || melee.Effects != nil {
+		t.Errorf("Lookup(1752) = %+v; want attr0 4, power 1, no effects", melee)
+	}
+	if !melee.Flags().Has(spells.FlagNextSwing) {
+		t.Error("Sinister Strike does not report next_swing")
+	}
+	channel, _ := tab.Lookup(5143)
+	if channel.Attr1 != 0x4 || channel.ChannelInterruptFlags != 8 {
+		t.Errorf("Lookup(5143) = %+v; want attr1 4 and channel flags 8", channel)
+	}
+	if got := channel.Flags(); !got.Has(spells.FlagChanneled | spells.FlagMoveInterrupts) {
+		t.Errorf("Arcane Missiles flags = %v; want channeled and move_interrupts", got.Names())
+	}
+	if got := frost.Flags(); !got.Has(spells.FlagDamage | spells.FlagHarmful) {
+		t.Errorf("Frostbolt flags = %v; want damage and harmful", got.Names())
+	}
+	polymorph, ok := tab.Lookup(118)
+	if !ok || polymorph.DurationMS != -1 {
+		t.Errorf("Lookup(118) = %+v, %v; want duration -1", polymorph, ok)
+	}
+}
+
+// TestParseV2ColumnCount: a v2 row must carry all 30 columns; 29 is an error naming the line.
+func TestParseV2ColumnCount(t *testing.T) {
+	head := "# forever-spells v2 source=WOWSTATIC_1_60_1_70399\n" + spellsColumnsV2 + "\n"
+	short := strings.Join(strings.Split(frostV2Row, "\t")[:29], "\t")
+	names := "# forever-spell-names v1 source=WOWSTATIC_1_60_1_70399\nid\tname\n116\tFrostbolt\n"
+	if _, err := Parse(strings.NewReader(head+short+"\n"), strings.NewReader(names)); err == nil {
+		t.Error("a 29-column v2 row was accepted")
+	} else if !strings.Contains(err.Error(), "spells.tsv: line 3") {
+		t.Errorf("error %q does not name line 3", err)
+	}
+}
+
+// frostV2Row is one valid v2 row, in the writer's column order.
+const frostV2Row = "116\tFrostbolt\tmage\t6\t1\t4\t0\t0\t0\t1500\t133\t0\t1\t0\t16\t0\t0\t2500\t0\t0\t30\t0\t30\t0\t100\t15\t0\t0\t0\t2:0:100:6:0"
+
+// TestFlags checks every flag rule from the Spell fields: one positive and one negative case each.
+func TestFlags(t *testing.T) {
+	cases := []struct {
+		name  string
+		spell Spell
+		want  spells.Flags
+	}{
+		{"none", Spell{}, 0},
+		{"passive", Spell{Attr0: 0x40}, spells.FlagPassive},
+		{"passive off", Spell{Attr0: 0x80}, 0},
+		{"ranged", Spell{Attr0: 0x2}, spells.FlagRanged},
+		{"ranged off", Spell{Attr0: 0x1}, 0},
+		{"next swing no damage", Spell{Attr0: 0x4}, spells.FlagNextSwing},
+		{"next swing", Spell{Attr0: 0x400}, spells.FlagNextSwing},
+		{"next swing off", Spell{Attr0: 0x8}, 0},
+		{"channeled", Spell{Attr1: 0x4}, spells.FlagChanneled},
+		{"self channeled", Spell{Attr1: 0x40}, spells.FlagChanneled},
+		{"channeled off", Spell{Attr1: 0x8}, 0},
+		{"combo damage", Spell{Attr1: 0x100000}, spells.FlagComboPoints},
+		{"combo duration", Spell{Attr1: 0x400000}, spells.FlagComboPoints},
+		{"combo off", Spell{Attr1: 0x200000}, 0},
+		{"harmful debuff attribute", Spell{Attr0: 0x04000000}, spells.FlagHarmful},
+		{"harmful target", Spell{Effects: []Effect{{Target: 6}}}, spells.FlagHarmful},
+		{"harmful area target", Spell{Effects: []Effect{{Target: 15}}}, spells.FlagHarmful},
+		{"harmful dest area target", Spell{Effects: []Effect{{Target: 16}}}, spells.FlagHarmful},
+		{"harmful cone target", Spell{Effects: []Effect{{Target: 24}}}, spells.FlagHarmful},
+		{"harmful other target", Spell{Effects: []Effect{{Target: 25}}}, 0},
+		{"not in combat", Spell{Attr0: 0x10000000}, spells.FlagNotInCombat},
+		{"not in combat off", Spell{Attr0: 0x20000000}, 0},
+		{"stealth only", Spell{Attr0: 0x20000}, spells.FlagStealthOnly},
+		{"stealth only off", Spell{Attr0: 0x10000}, 0},
+		{"move interrupts cast", Spell{InterruptFlags: 1}, spells.FlagMoveInterrupts},
+		{"move interrupts channel", Spell{Attr1: 0x4, ChannelInterruptFlags: 8}, spells.FlagChanneled | spells.FlagMoveInterrupts},
+		{"move interrupts off", Spell{InterruptFlags: 0x2}, 0},
+		{"channel interrupt without channel", Spell{ChannelInterruptFlags: 8}, 0},
+		{"interruptible", Spell{Prevention: 1}, spells.FlagInterruptible},
+		{"interruptible off", Spell{Prevention: 2}, 0},
+		{"auto repeat", Spell{Attr2: 0x20}, spells.FlagAutoRepeat},
+		{"auto repeat off", Spell{Attr2: 0x10}, 0},
+		{"cooldown on fade", Spell{Attr0: 0x02000000}, spells.FlagCooldownOnFade},
+		{"cooldown on fade off", Spell{Attr0: 0x01000000}, 0},
+		{"damage effect", Spell{Effects: []Effect{{Effect: 2}}}, spells.FlagDamage},
+		{"damage effect leech", Spell{Effects: []Effect{{Effect: 9}}}, spells.FlagDamage},
+		{"damage effect weapon", Spell{Effects: []Effect{{Effect: 17}}}, spells.FlagDamage},
+		{"damage effect percent", Spell{Effects: []Effect{{Effect: 31}}}, spells.FlagDamage},
+		{"damage effect normal", Spell{Effects: []Effect{{Effect: 58}}}, spells.FlagDamage},
+		{"damage effect normalized", Spell{Effects: []Effect{{Effect: 121}}}, spells.FlagDamage},
+		{"damage aura", Spell{Effects: []Effect{{Effect: 6, Aura: 3}}}, spells.FlagAura | spells.FlagDamage},
+		{"damage aura leech", Spell{Effects: []Effect{{Effect: 6, Aura: 53}}}, spells.FlagAura | spells.FlagDamage},
+		{"damage aura percent", Spell{Effects: []Effect{{Effect: 6, Aura: 89}}}, spells.FlagAura | spells.FlagDamage},
+		{"damage off", Spell{Effects: []Effect{{Effect: 10}}}, spells.FlagHeal},
+		{"heal effect", Spell{Effects: []Effect{{Effect: 10}}}, spells.FlagHeal},
+		{"heal aura", Spell{Effects: []Effect{{Effect: 6, Aura: 8}}}, spells.FlagAura | spells.FlagHeal},
+		{"heal off", Spell{Effects: []Effect{{Effect: 2}}}, spells.FlagDamage},
+		{"aura", Spell{Effects: []Effect{{Effect: 6}}}, spells.FlagAura},
+		{"aura off", Spell{Effects: []Effect{{Effect: 2}}}, spells.FlagDamage},
+		{"dispel", Spell{Effects: []Effect{{Effect: 38}}}, spells.FlagDispel},
+		{"dispel off", Spell{Effects: []Effect{{Effect: 6}}}, spells.FlagAura},
+		{"interrupt", Spell{Effects: []Effect{{Effect: 68}}}, spells.FlagInterrupt},
+		{"interrupt off", Spell{Effects: []Effect{{Effect: 67}}}, 0},
+		{"resurrect", Spell{Effects: []Effect{{Effect: 18}}}, spells.FlagResurrect},
+		{"resurrect new", Spell{Effects: []Effect{{Effect: 329}}}, spells.FlagResurrect},
+		{"resurrect off", Spell{Effects: []Effect{{Effect: 113}}}, 0},
+		{"energize", Spell{Effects: []Effect{{Effect: 30}}}, spells.FlagEnergize},
+		{"energize off", Spell{Effects: []Effect{{Effect: 29}}}, 0},
+		{"taunt", Spell{Effects: []Effect{{Effect: 114}}}, spells.FlagTaunt},
+		{"taunt aura", Spell{Effects: []Effect{{Effect: 6, Aura: 11}}}, spells.FlagAura | spells.FlagTaunt},
+		{"taunt off", Spell{Effects: []Effect{{Effect: 11}}}, 0},
+	}
+	for _, c := range cases {
+		if got := c.spell.Flags(); got != c.want {
+			t.Errorf("%s: Flags() = %v; want %v", c.name, got.Names(), c.want.Names())
 		}
 	}
 }
