@@ -150,6 +150,16 @@ func DestTarget(x, y, z float32) SpellTarget {
 	return SpellTarget{Flags: TargetFlagDest, Dst: &TargetLocation{X: x, Y: y, Z: z}}
 }
 
+// TargetFlagCorpseAlly is TARGET_FLAG_CORPSE_ALLY (SpellDefines.h:327): the target block carries a dead player's
+// GUID, which a resurrection names.
+const TargetFlagCorpseAlly uint32 = 0x00008000
+
+// CorpseTarget is the target block of a resurrection at a dead player: the corpse's GUID under the allied-corpse
+// flag, the mask ForeverCore adds for a RESURRECT effect with no implicit target (SpellInfo.cpp:1452).
+func CorpseTarget(guid wire.GUID) SpellTarget {
+	return SpellTarget{Flags: TargetFlagCorpseAlly, Unit: guid}
+}
+
 // BuildSetAdvancedCombatLogging is CMSG_SET_ADVANCED_COMBAT_LOGGING: one bit, most significant first, then the
 // flush (ClientConfigPackets.cpp:77-80 reads Bits<1>(Enable)). The server's handler stores the flag on the player
 // (MiscHandler.cpp:1237-1240), and Object.cpp:1126-1148 then sends such a player the full log packet, whose

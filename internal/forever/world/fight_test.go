@@ -354,6 +354,7 @@ func (f *fightWorld) Send(core uint32, payload []byte) error {
 		switch {
 		case req.Target.Flags == 0 && req.Target.Unit.IsZero():
 		case req.Target.Flags == combat.TargetFlagUnit && req.Target.Unit == f.target:
+		case req.Target.Flags == combat.TargetFlagCorpseAlly && req.Target.Unit == f.target:
 		case req.Target.Flags == combat.TargetFlagDest && req.Target.Dst != nil:
 		default:
 			return fmt.Errorf("the cast's target is %#x/%v, want the unit target, a destination or nothing", req.Target.Flags, req.Target.Unit)

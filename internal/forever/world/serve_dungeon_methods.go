@@ -76,6 +76,11 @@ func registerDungeonMethods(srv *rpc.Server, st *serveState) {
 			if err != nil {
 				return nil, err
 			}
+			// The preflight ran off the loop; a brain started under it drives the character now, and the run
+			// would drive it too. The check sits on the loop, immediately before the start line.
+			if st.brainRunning() {
+				return nil, &rpc.Error{Code: rpc.CodeGame, Message: "dungeon_run: brain_start is driving the character (brain_stop it first)"}
+			}
 			return serveDungeonAnswer(c.Run(ctx, "start", lead, plan))
 		})
 		if err != nil {

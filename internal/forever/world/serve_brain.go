@@ -283,8 +283,18 @@ func (g *brainGame) Cast(ctx context.Context, spell uint32, target neutral.GUID)
 		return errors.New("cast needs a spell id")
 	}
 	to := g.guids.wire(target)
-	_, err := g.call(ctx, func(s *session) (any, error) {
-		outcome, err := s.CastPort(ctx, spell, to)
+	if target != 0 && to.IsZero() {
+		// A non-zero target the map never assigned is a unit this session never showed: the empty GUID would
+		// make the port cast at the player or the selection instead, so the call is refused here.
+		return fmt.Errorf("cast: unit %s is not one this session has seen", target)
+	}
+	// The brain's DoTimeout bounds one tick's action; a cast is not a tick: the server answers a cast when the
+	// spell's own cast time has run out (a six-second Pyroblast is a success, not a three-second failure), and
+	// the port's wait is already bounded by castWaitMax. A stop still cuts the cast at once.
+	cctx, cancel := castContext(ctx)
+	defer cancel()
+	_, err := g.call(cctx, func(s *session) (any, error) {
+		outcome, err := s.CastPort(cctx, spell, to)
 		if err != nil {
 			return nil, err
 		}
@@ -294,6 +304,22 @@ func (g *brainGame) Cast(ctx context.Context, spell uint32, target neutral.GUID)
 		return nil, nil
 	})
 	return err
+}
+
+// castContext is a cast's context: the port's own hard wait (castWaitMax) instead of the caller's tick budget,
+// while an explicit cancel (brain_stop, the daemon ending) still ends it. A deadline that runs out is only the
+// tick's, so it is not forwarded.
+func castContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), castWaitMax)
+	stop := context.AfterFunc(ctx, func() {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			cancel()
+		}
+	})
+	return c, func() {
+		stop()
+		cancel()
+	}
 }
 
 // Face turns the character toward a unit in view.
@@ -501,6 +527,41 @@ func (b *serveBrain) Close() {
 	b.ctl.Close()
 }
 
+// driverError names the loop action already driving the character, or nil. A brain started beside one would send
+// its own casts and movement for the same character, so the two would fight for it: brain_start refuses instead,
+// as the Turtle daemon does when a dungeon run owns its brain (brain_methods.go, brainLease). The module's own
+// runs are read from its cards, which are this character's bindings and their run states; a module that cannot
+// answer reads as nothing driving, because a brain on a bare session needs no module. A read that failed because
+// the caller went away is the caller's error, never "nothing is driving": the start must not happen for a call
+// nobody waits for.
+func (b *serveBrain) driverError(ctx context.Context, s *session) error {
+	if lead := b.st.runningFollowLead(); lead != "" {
+		return &rpc.Error{Code: rpc.CodeGame, Message: "brain_start: follow_start is driving the character (following " + lead + "); follow_stop it first"}
+	}
+	ctl, err := s.serveDungeonCtl()
+	if err != nil {
+		return nil
+	}
+	rep, err := ctl.Status(ctx)
+	if err != nil {
+		return ctx.Err()
+	}
+	for _, card := range rep.Cards {
+		if card.Run == nil || (card.Run.State != "running" && card.Run.State != "paused") {
+			continue
+		}
+		return &rpc.Error{Code: rpc.CodeGame, Message: "brain_start: dungeon_run is driving the character (" + card.Run.Lead +
+			"'s run of " + card.Run.Plan + " is " + card.Run.State + "); dungeon_stop it first"}
+	}
+	return nil
+}
+
+// brainRunning says whether a client brain is driving the character now: the other driver starts (follow_start,
+// dungeon_run) refuse beside it, the way brain_start refuses beside them.
+func (st *serveState) brainRunning() bool {
+	return st.brain != nil && st.brain.ctl.Running()
+}
+
 // start serves brain_start: the parameters are the Turtle daemon's, and the brain refuses bad ones as it
 // does there (ErrRunning is a game error, the rest invalid parameters).
 func (b *serveBrain) start(p serveBrainStartParams) (brain.Status, error) {
@@ -540,7 +601,7 @@ func registerBrainMethods(srv *rpc.Server, st *serveState, b *serveBrain) {
 	needBrain := func() (brain.Status, error) {
 		return brain.Status{}, &rpc.Error{Code: rpc.CodeInternal, Message: "internal: no brain on this serve state"}
 	}
-	srv.Register("brain_start", serveCallTyped(st, func(s *session, _ context.Context, p serveBrainStartParams) (brain.Status, error) {
+	srv.Register("brain_start", serveCallTyped(st, func(s *session, ctx context.Context, p serveBrainStartParams) (brain.Status, error) {
 		if b == nil {
 			return needBrain()
 		}
@@ -550,7 +611,28 @@ func registerBrainMethods(srv *rpc.Server, st *serveState, b *serveBrain) {
 		if st.lifecycle() != serveOnline {
 			return brain.Status{}, st.actionError()
 		}
-		return b.start(p)
+		if err := b.driverError(ctx, s); err != nil {
+			return brain.Status{}, err
+		}
+		// The driver read may have taken a while: a caller that went away, or a link that dropped under it,
+		// must not leave a brain the call never answered for.
+		if err := ctx.Err(); err != nil {
+			return brain.Status{}, err
+		}
+		if err := st.actionError(); err != nil {
+			return brain.Status{}, err
+		}
+		bs, err := b.start(p)
+		if err != nil {
+			return brain.Status{}, err
+		}
+		// A cancel that landed while the controller was committing would otherwise leave a brain running that
+		// the caller was told nothing about: the start it asked for is undone instead.
+		if cerr := ctx.Err(); cerr != nil {
+			b.ctl.Stop()
+			return brain.Status{}, cerr
+		}
+		return bs, nil
 	}))
 	// brain_status and brain_stop answer on the RPC goroutine, not the session loop: the status needs no
 	// session, and a stop must reach the controller while the link is down (the brain outlives a reconnect)

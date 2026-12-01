@@ -36,9 +36,16 @@ own spell data, injected as the brain's spell source, so no rule reads the Turtl
 `brain_start` needs the character's own create block: without one it refuses with `-32001`. A `run_id` that is
 longer than 64 characters or outside letters, digits, dot, underscore and dash is refused with `-32602`. Starting a
 second brain while one runs answers `-32003` (a game refusal, never a second ticker); a start while the link is down
-is refused with the session's own connection code (`-32002` offline, `-32005` reconnecting). `brain_status` and
-`brain_stop` are answered on the RPC thread whether or not a session is live, so a brain can be stopped during a
-reconnect and does not resume when the replacement session comes online.
+is refused with the session's own connection code (`-32002` offline, `-32005` reconnecting). A start beside another
+action that already drives the character is refused with `-32003` and names it: a running module run on the
+character (`dungeon_run`: "dungeon_stop it first") or the follow loop (`follow_start`: "follow_stop it first"). The
+exclusion holds the other way too: `follow_start` and `dungeon_run` refuse with `-32003` while the brain runs
+("brain_stop it first"), and `dungeon_run` checks once more on the session thread after its preflight, so a brain
+started during the preflight still blocks the run.
+`brain_status` and `brain_stop` are answered on the RPC thread whether or not a session is live, so a brain can be
+stopped during a reconnect and does not resume when the replacement session comes online. A brain that was not
+stopped outlives a reconnect on purpose: its controller belongs to the daemon, not the link, so a cast sent while
+the link is down fails and the brain holds that spell for `ErrorHold` instead of replaying it on the new session.
 
 The status carries `running`, `strategies`, `role`, `tank`, `rest_ok`, `ticks`, `actions`, `idle` (why the newest
 tick did nothing), `run_id`, `last_decisions` (newest first: `trigger`, `action`, `relevance`, `result`, `why`,
@@ -53,13 +60,25 @@ The brain's events are rows of the session event log: `brain_decision` (with `tr
 # The cast port
 
 Every cast the brain sends goes through the cast port: one spell by id at a target, with the spell's own
-implicit targets deciding the target block.
+implicit targets deciding the target block, by the reference type the core's target table gives them.
 
-- A self spell (`TARGET_UNIT_CASTER`) sends no target block, also when the brain names the player as the target.
-- A spell that names a unit sends that unit's GUID.
-- A ground spell (a `TARGET_DEST_*` effect) sends a destination: the target unit's position, or the character's
-  own position when the brain gives no target.
-- A resurrection may name a dead unit; every other cast at a unit needs a live one.
+- A caster reference (`TARGET_UNIT_CASTER`, the `TARGET_DEST_CASTER*` family, `TARGET_DEST_CASTER_SUMMON`) sends
+  no target block, also when the brain names the player as the target: the server resolves the caster and its own
+  point.
+- A unit reference sends that unit's GUID, the player's own included, so a friendly spell cast at the player names
+  the player instead of leaving the server to pick the selection.
+- A destination reference that is referenced to the unit (`TARGET_UNIT_DEST_AREA_*`) or to the destination itself
+  (`TARGET_DEST_DEST*`) sends a point: the target unit's position, or the character's own when the brain gives no
+  target. A target-referenced destination (`TARGET_DEST_TARGET_*`, e.g. a Living Bomb-style spell) sends the unit's
+  GUID and no point; the server derives the destination from that unit.
+- A spell whose effect targets a game object is refused: the brain holds no game-object GUID to name.
+- A resurrection may name a dead unit; every other cast at a unit needs a live one. A resurrection whose effects
+  carry no implicit target (Resurrection, Redemption, Ancestral Spirit) still names the dead player: the block
+  carries the corpse's GUID under `TARGET_FLAG_CORPSE_ALLY`, the mask the core adds for those effects.
+
+The point's placement follows the server, not the client: a point the caster provides (`TARGET_DEST_CASTER_FRONT`
+and its neighbours) is the server's own to compute from the effect's direction and distance, so the client sends
+none.
 
 The port refuses before any packet goes out when:
 
@@ -70,6 +89,9 @@ The port refuses before any packet goes out when:
   event log);
 - the spell's own global cooldown group is still running (an off-GCD spell, an interrupt outside the
   running group, is not held by another spell's global cooldown).
+
+A cast the brain addresses at a unit id the session never showed is refused before it reaches the port: an
+unmapped target is never turned into a cast at the player or the current selection.
 
 A refusal the server names is the cast's outcome (the state records it, and the brain holds the spell by reason).
 

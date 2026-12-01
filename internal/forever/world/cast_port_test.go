@@ -30,6 +30,11 @@ id	name	class	skill_line	rank	level	recovery_ms	category_recovery_ms	category	gc
 400	Channel Spell	mage	6	0	1	0	0	0	1500	133	0	0	0	16	0	0	0	5000	0	30	0	30	0	0	0	0	0	0	3:0:10:87:0
 500	Resurrect Spell	mage	6	0	1	0	0	0	1500	133	0	0	0	16	0	0	2000	0	0	30	0	30	0	100	0	0	0	0	18:0:0:21:0
 550	Counterspell	mage	6	0	1	0	0	0	0	0	0	0	0	16	0	0	0	0	0	30	0	30	0	0	0	0	0	0	68:0:0:6:0
+600	Living Bomb	mage	6	0	1	0	0	0	1500	133	0	0	0	4	0	0	0	0	0	30	0	30	0	100	0	0	0	0	2:0:171:53:0
+700	Caster Dest	mage	6	0	1	0	0	0	1500	133	0	0	0	4	0	0	0	0	0	30	0	30	0	0	0	0	0	0	2:0:10:47:0
+800	Source Spell	mage	6	0	1	0	0	0	1500	133	0	0	0	4	0	0	0	0	0	30	0	30	0	0	0	0	0	0	2:0:10:22:0
+900	Disarm Trap	rogue	6	0	1	0	0	0	1500	133	0	0	0	4	0	0	0	0	0	30	0	30	0	0	0	0	0	0	2:0:10:23:0
+950	Resurrection	priest	6	0	1	0	0	0	1500	133	0	0	0	16	0	0	0	0	0	30	0	30	0	70	0	0	0	0	329:0:70:0:0
 `
 
 const portNamesTSV = `# forever-spell-names v1 source=TEST-SCHEMA
@@ -41,6 +46,11 @@ id	name
 400	Channel Spell
 500	Resurrect Spell
 550	Counterspell
+600	Living Bomb
+700	Caster Dest
+800	Source Spell
+900	Disarm Trap
+950	Resurrection
 `
 
 func portSpellTable(t *testing.T) *foreverspells.Table {
@@ -253,19 +263,77 @@ func TestCastPortRefusesAGroundSpellAtAUnitOutOfView(t *testing.T) {
 	}
 }
 
-// TestCastPortUsesTheSpellDataForTheTargetBlock pins the classification the spell's own implicit targets give.
+// TestCastPortUsesTheSpellDataForTheTargetBlock pins the classification the spell's own implicit targets give:
+// the core's reference type decides between a unit, a destination point and no target (SpellInfo.cpp:279-420).
 func TestCastPortUsesTheSpellDataForTheTargetBlock(t *testing.T) {
-	_, s := portSession(t, 116, 200, 300)
-	sp, _ := s.spellTable().Lookup(116)
-	if got, err := s.castPortTarget(sp, wire.EmptyGUID); err != nil || got.Flags != 0 {
-		t.Fatalf("Frostbolt with no target: %+v %v", got, err)
+	f, s := portSession(t, 116, 200, 300, 600, 700, 800, 900)
+	self := s.selfOrMover()
+	frostbolt, _ := s.spellTable().Lookup(116) // target 6: TARGET_UNIT_TARGET_ENEMY
+	if got, err := s.castPortTarget(frostbolt, wire.EmptyGUID); err != nil || got.Flags != 0 {
+		t.Fatalf("a unit spell with no target: %+v %v", got, err)
 	}
-	if got, err := s.castPortTarget(sp, s.self); err != nil || got.Flags != 0 {
-		t.Fatalf("Frostbolt at self: %+v %v", got, err)
+	if got, err := s.castPortTarget(frostbolt, self); err != nil || got.Flags != combat.TargetFlagUnit || got.Unit != self {
+		t.Fatalf("a unit spell at the player: %+v %v", got, err)
 	}
-	ground, _ := s.spellTable().Lookup(300)
+	ground, _ := s.spellTable().Lookup(300) // target 87: TARGET_DEST_DEST
 	if got, err := s.castPortTarget(ground, wire.EmptyGUID); err != nil || got.Flags != combat.TargetFlagDest || got.Dst == nil {
-		t.Fatalf("a ground spell: %+v %v", got, err)
+		t.Fatalf("a destination spell: %+v %v", got, err)
+	}
+	bomb, _ := s.spellTable().Lookup(600) // target 53: TARGET_DEST_TARGET_ENEMY, a TARGET reference
+	if got, err := s.castPortTarget(bomb, f.target); err != nil || got.Flags != combat.TargetFlagUnit || got.Unit != f.target || got.Dst != nil {
+		t.Fatalf("a target-53 spell: %+v %v", got, err)
+	}
+	casterDest, _ := s.spellTable().Lookup(700) // target 47: TARGET_DEST_CASTER_FRONT, a CASTER reference
+	if got, err := s.castPortTarget(casterDest, f.target); err != nil || got.Flags != 0 || got.Dst != nil {
+		t.Fatalf("a caster destination spell: %+v %v", got, err)
+	}
+	source, _ := s.spellTable().Lookup(800) // target 22: TARGET_SRC_CASTER, a SRC reference
+	if got, err := s.castPortTarget(source, f.target); err != nil || got.Flags != 0 || got.Dst != nil {
+		t.Fatalf("a source spell: %+v %v", got, err)
+	}
+	trap, _ := s.spellTable().Lookup(900) // target 23: TARGET_GAMEOBJECT_TARGET
+	if _, err := s.castPortTarget(trap, f.target); err == nil || !strings.Contains(err.Error(), "game object") {
+		t.Fatalf("a game-object spell: %v", err)
+	}
+}
+
+// TestCastPortTargetSpellSendsTheUnit: a target-referenced destination (53, TARGET_DEST_TARGET_ENEMY) puts the unit
+// in the block and no point: the server resolves the destination from the unit it was given.
+func TestCastPortTargetSpellSendsTheUnit(t *testing.T) {
+	f, s := portSession(t, 600)
+	f.castSpell = 600
+	outcome, err := s.CastPort(context.Background(), 600, f.target)
+	if err != nil || outcome != "success" {
+		t.Fatalf("CastPort of a target-53 spell: %q %v", outcome, err)
+	}
+	if f.lastCastTarget.Flags != combat.TargetFlagUnit || f.lastCastTarget.Unit != f.target || f.lastCastTarget.Dst != nil {
+		t.Fatalf("a target-53 cast sent %#x/%v/%v", f.lastCastTarget.Flags, f.lastCastTarget.Unit, f.lastCastTarget.Dst)
+	}
+}
+
+// TestCastPortCasterDestSpellSendsNoPoint: a destination the caster provides (47, TARGET_DEST_CASTER_FRONT) is the
+// server's own to place; the client sends no point and no unit, even when the brain names a target.
+func TestCastPortCasterDestSpellSendsNoPoint(t *testing.T) {
+	f, s := portSession(t, 700)
+	f.castSpell = 700
+	outcome, err := s.CastPort(context.Background(), 700, f.target)
+	if err != nil || outcome != "success" {
+		t.Fatalf("CastPort of a caster-destination spell: %q %v", outcome, err)
+	}
+	if f.lastCastTarget.Flags != 0 || !f.lastCastTarget.Unit.IsZero() || f.lastCastTarget.Dst != nil {
+		t.Fatalf("a caster-destination cast sent %#x/%v/%v", f.lastCastTarget.Flags, f.lastCastTarget.Unit, f.lastCastTarget.Dst)
+	}
+}
+
+// TestCastPortRefusesAGameObjectSpell: the brain holds no game-object GUID, so the port refuses instead of
+// sending a unit or a point the server would misread.
+func TestCastPortRefusesAGameObjectSpell(t *testing.T) {
+	f, s := portSession(t, 900)
+	if _, err := s.CastPort(context.Background(), 900, f.target); err == nil {
+		t.Fatal("a game-object spell was sent")
+	}
+	if f.castSeen {
+		t.Fatal("a refused game-object spell sent CMSG_CAST_SPELL")
 	}
 }
 
@@ -399,5 +467,21 @@ func TestCastPortRechecksTheSpellbookAfterTheQuarantineWait(t *testing.T) {
 	}
 	if f.castSeen {
 		t.Fatal("the cast was sent for a spell the book had lost")
+	}
+}
+
+// TestCastPortBundledResurrectionNamesTheCorpse: Resurrection and Redemption carry effect 329 with no implicit
+// target, so the classification alone names nothing; the core's own mask for that effect is the allied corpse,
+// and the block must carry the dead player's GUID.
+func TestCastPortBundledResurrectionNamesTheCorpse(t *testing.T) {
+	f, s := portSession(t, 950)
+	f.castSpell = 950
+	f.killTarget()
+	outcome, err := s.CastPort(context.Background(), 950, f.target)
+	if err != nil || outcome != "success" {
+		t.Fatalf("CastPort of a bundled resurrection: %q %v", outcome, err)
+	}
+	if f.lastCastTarget.Flags != combat.TargetFlagCorpseAlly || f.lastCastTarget.Unit != f.target {
+		t.Fatalf("a bundled resurrection sent %#x/%v, want the corpse %v", f.lastCastTarget.Flags, f.lastCastTarget.Unit, f.target)
 	}
 }
