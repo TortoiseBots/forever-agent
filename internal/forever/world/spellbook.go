@@ -152,6 +152,7 @@ func (s *session) spellEvent(kind string, id int32, data map[string]any) {
 func (s *session) syncKnown() {
 	ids := s.spellbook().ids()
 	s.known = ids
+	s.feedKnownSpells(ids)
 	if s.report != nil {
 		s.report.KnownSpells = append([]int32(nil), ids...)
 	}

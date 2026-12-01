@@ -10,6 +10,7 @@ import (
 	"github.com/pjerra/forever-agent/internal/events"
 	"github.com/pjerra/forever-agent/internal/forever/combat"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
+	"github.com/pjerra/forever-agent/internal/spellstate"
 )
 
 const (
@@ -88,6 +89,7 @@ func clampGCDMS(ms uint16) time.Duration {
 // gcd_ms > 0. An unknown spell records no GCD and marks gcd_known false until the next known cast or 1.5 s passes.
 func (s *session) onOwnSpellStart(v *combat.SpellCast, now time.Time) {
 	st := s.spellState()
+	s.feedOwnSpellStart(v)
 	sp, ok := s.spellTable().Lookup(uint32(v.SpellID))
 	if !ok {
 		st.gcd = gcdState{spellID: v.SpellID, castID: v.CastID, castActive: true, unknownAt: now}
@@ -109,6 +111,7 @@ func (s *session) onOwnSpellStart(v *combat.SpellCast, now time.Time) {
 // CooldownOnEvent spell on hold until SMSG_COOLDOWN_EVENT).
 func (s *session) onOwnSpellGo(v *combat.SpellCast, now time.Time) {
 	st := s.spellState()
+	s.feedOwnSpellGo(v)
 	st.lastCast = &lastCast{spell: v.SpellID, at: now}
 	if st.gcd.castActive && (st.gcd.castID == v.CastID || st.gcd.spellID == v.SpellID) {
 		st.gcd.castActive = false
@@ -173,6 +176,7 @@ func (s *session) emitCooldownStart(spellID uint32, ms uint32, category uint16, 
 // that started it.
 func (s *session) onOwnSpellFailure(core uint32, v combat.SpellFailure, now time.Time) {
 	st := s.spellState()
+	s.feedOwnSpellFailure(core, v)
 	dup := core == wire.SMSGSpellFailedOther && st.lastFailure != nil &&
 		st.lastFailure.spell == v.SpellID && st.lastFailure.reason == v.Reason &&
 		now.Sub(st.lastFailure.at) < dupFailureWindow
@@ -197,6 +201,28 @@ func (s *session) onSpellCooldown(v combat.Cooldowns, now time.Time) {
 			cat = sp.Category
 		}
 		s.emitCooldownStart(cd.SpellID, cd.ForcedCooldown, cat, "server", cd.ForcedCooldown == 0)
+		// INCLUDE_GCD starts the named spell's own GCD (an in-combat weapon swap sends its swap spell with a
+		// zero duration). The embedded table need not carry the swap dummy spell yet; without its row the GCD
+		// stays unmodelled rather than guessed.
+		includeGCD := v.Flags&combat.CooldownFlagIncludeGCD != 0
+		if includeGCD {
+			s.ownSpellState().GCDStarted(cd.SpellID)
+		}
+		// A school lockout (LOSS_OF_CONTROL_UI) carries its own time even over a longer cooldown: it may only
+		// extend the state's cooldown, never shorten it. Otherwise the cooldown is authoritative.
+		if v.Flags&combat.CooldownFlagLossOfControlUI != 0 {
+			if cd.ForcedCooldown > 0 {
+				s.ownSpellState().ServerCooldownAtLeast(cd.SpellID, cd.ForcedCooldown)
+			}
+			continue
+		}
+		// ForcedCooldown 0 means the spell's own cooldown (SpellHistory.cpp:544-547), which the table holds;
+		// with INCLUDE_GCD it means no normal cooldown at all.
+		if cd.ForcedCooldown > 0 {
+			s.ownSpellState().ServerCooldown(cd.SpellID, cd.ForcedCooldown)
+		} else if !includeGCD {
+			s.ownSpellState().StartCooldown(cd.SpellID, spellstate.SourceServer)
+		}
 	}
 }
 
@@ -213,6 +239,7 @@ func (s *session) onCooldownEvent(v combat.CooldownEvent, now time.Time) {
 		if durMS > 0 {
 			s.startSpellCooldowns(v.SpellID, now, sp.RecoveryMS, sp.CategoryRecoveryMS, sp.Category)
 			s.emitCooldownStart(uint32(v.SpellID), durMS, sp.Category, "event", false)
+			s.ownSpellState().StartCooldown(uint32(v.SpellID), spellstate.SourceEvent)
 			return
 		}
 	}
@@ -245,6 +272,7 @@ func (s *session) clearSpellCooldown(spellID int32, now time.Time) {
 	if cat != 0 {
 		s.world.ClearCategoryCooldown(s.self, uint32(cat))
 	}
+	s.ownSpellState().Clear(uint32(spellID))
 	if wasRunning {
 		s.event(Event{
 			Kind:       events.KindCooldownClear,
@@ -290,6 +318,7 @@ func (s *session) onSpellHistory(v combat.SpellHistory, now time.Time) {
 }
 
 func (s *session) applyOrQueueHistoryCooldown(spellID int32, end time.Time, category uint32, ev *pendingCooldownEvent) {
+	s.feedHistoryCooldown(spellID, end, category, ev != nil && ev.onHold)
 	if s.selfSeen && s.world != nil {
 		if _, ok := s.world.Object(s.self); ok {
 			s.world.StartCooldown(s.self, spellID, end, category)
@@ -326,6 +355,9 @@ func (s *session) flushPendingHistory() {
 
 // expireCooldowns drains expired spell and category cooldowns from the world model and emits cooldown_end events.
 func (s *session) expireCooldowns(now time.Time) {
+	if s.ownSpell != nil {
+		s.ownSpell.Expired()
+	}
 	if !s.selfSeen || s.world == nil {
 		return
 	}

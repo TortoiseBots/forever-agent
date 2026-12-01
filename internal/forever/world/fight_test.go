@@ -666,7 +666,7 @@ func writeCastTarget(b *wire.Buffer, t combat.SpellTarget) {
 // both GUID pairs, the cast id, the spell and its visual, the three cast-flag words, the cast time, the target, the
 // missile trajectory, the ammo and destination index, the immunities, the heal prediction, and the closing bit group
 // of the hit, miss, status, power and target-point counts. This client's casts carry none of those lists.
-func writeSpellCast(b *wire.Buffer, caster, casterUnit, castID wire.GUID, spellID int32, castTime uint32, target combat.SpellTarget) {
+func writeSpellCast(b *wire.Buffer, caster, casterUnit, castID wire.GUID, spellID int32, castFlags uint32, castTime uint32, target combat.SpellTarget) {
 	wire.WritePackedGUID(b, caster)
 	wire.WritePackedGUID(b, casterUnit)
 	wire.WritePackedGUID(b, castID)
@@ -674,7 +674,7 @@ func writeSpellCast(b *wire.Buffer, caster, casterUnit, castID wire.GUID, spellI
 	b.WriteI32(spellID)
 	b.WriteI32(0) // SpellXSpellVisualID
 	b.WriteI32(0) // ScriptVisualID
-	b.WriteU32(0) // CastFlags
+	b.WriteU32(castFlags)
 	b.WriteU32(0) // CastFlagsEx
 	b.WriteU32(0) // CastFlagsEx2
 	b.WriteU32(castTime)
@@ -701,14 +701,14 @@ func writeSpellCast(b *wire.Buffer, caster, casterUnit, castID wire.GUID, spellI
 // buildSpellStart is SMSG_SPELL_START (SpellPackets.cpp:466-471).
 func buildSpellStart(caster, casterUnit, castID wire.GUID, spellID int32, castTime uint32, target combat.SpellTarget) []byte {
 	b := wire.NewWriter()
-	writeSpellCast(b, caster, casterUnit, castID, spellID, castTime, target)
+	writeSpellCast(b, caster, casterUnit, castID, spellID, 0, castTime, target)
 	return b.Bytes()
 }
 
 // buildSpellGo is SMSG_SPELL_GO: the same body, then the log-data bit and its flush (SpellPackets.cpp:473-483).
 func buildSpellGo(caster, casterUnit, castID wire.GUID, spellID int32, castTime uint32, target combat.SpellTarget) []byte {
 	b := wire.NewWriter()
-	writeSpellCast(b, caster, casterUnit, castID, spellID, castTime, target)
+	writeSpellCast(b, caster, casterUnit, castID, spellID, 0, castTime, target)
 	b.WriteBit(false) // no log data
 	b.FlushBits()
 	return b.Bytes()

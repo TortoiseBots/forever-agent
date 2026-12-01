@@ -21,6 +21,9 @@
 // no cooldown in the template: the core uses the ranged attack time (Unit.cpp:11888), which the agent
 // does not know, so they read ready (they are auto-repeat spells). A cast the server refuses with
 // SPELL_FAILED_NOT_READY is held back for a second (NotReadyHold) whatever the numbers say.
+//
+// The spell data it reads is a Source: the Turtle table (internal/spells) by default, another
+// server's table with NewWithSource (the Forever session passes its own data).
 package spellstate
 
 import (
@@ -32,6 +35,25 @@ import (
 	"github.com/pjerra/forever-agent/internal/spells"
 	"github.com/pjerra/forever-agent/internal/world"
 )
+
+// Source is the spell data a State reads: the cooldown, category and global-cooldown numbers of a
+// cast, the name and rank of the spellbook, and the two attributes the state acts on. It must be
+// safe for concurrent reads: the state's own lock does not cover it.
+type Source interface {
+	// Lookup is one spell's data, false for an id the source does not hold.
+	Lookup(id uint32) (spells.Meta, bool)
+	// Name is the spell's name, "" when the source does not name the id.
+	Name(id uint32) string
+}
+
+// TurtleSource is the Turtle spell data (internal/spells), the source of a session on a 1.12 server.
+type TurtleSource struct{}
+
+// Lookup is spells.Lookup.
+func (TurtleSource) Lookup(id uint32) (spells.Meta, bool) { return spells.Lookup(id) }
+
+// Name is spells.Name.
+func (TurtleSource) Name(id uint32) string { return spells.Name(id) }
 
 const (
 	// NotReadyHold is how long a spell the server refused as not ready (SPELL_FAILED_NOT_READY)
@@ -95,6 +117,7 @@ type lastFail struct {
 type State struct {
 	mu        sync.Mutex
 	now       func() time.Time
+	source    Source
 	known     map[uint32]bool
 	cds       map[uint32]cooldown
 	cats      map[uint32]time.Time
@@ -108,13 +131,20 @@ type State struct {
 	failCount uint64
 }
 
-// New makes an empty State on the clock now (nil: time.Now).
-func New(now func() time.Time) *State {
+// New makes an empty State on the clock now (nil: time.Now) with the Turtle spell data.
+func New(now func() time.Time) *State { return NewWithSource(nil, now) }
+
+// NewWithSource makes an empty State on the clock now (nil: time.Now) that reads src; a nil src is
+// the Turtle spell data (internal/spells).
+func NewWithSource(src Source, now func() time.Time) *State {
+	if src == nil {
+		src = TurtleSource{}
+	}
 	if now == nil {
 		now = time.Now
 	}
-	return &State{now: now, known: map[uint32]bool{}, cds: map[uint32]cooldown{}, cats: map[uint32]time.Time{},
-		gcd: map[uint32]gcdEntry{}, notReady: map[uint32]time.Time{}}
+	return &State{now: now, source: src, known: map[uint32]bool{}, cds: map[uint32]cooldown{},
+		cats: map[uint32]time.Time{}, gcd: map[uint32]gcdEntry{}, notReady: map[uint32]time.Time{}}
 }
 
 // Started is a cooldown that began, as the cooldown_start event reports it.
@@ -155,6 +185,19 @@ func (st *State) SetInitial(in world.InitialSpells) {
 		if own > 0 && c.Item == 0 { // an item's spell is not one of the spellbook
 			st.cds[c.Spell] = cooldown{start: now, end: now.Add(own), source: SourceLogin}
 		}
+	}
+	st.loaded = true
+}
+
+// SetKnown replaces the spellbook with ids and marks it loaded, from a server that sends the known
+// spells in a packet of their own (the Forever core's SMSG_SEND_KNOWN_SPELLS). The cooldowns are
+// left as they are: that server sends them in their own packets.
+func (st *State) SetKnown(ids []uint32) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.known = make(map[uint32]bool, len(ids))
+	for _, id := range ids {
+		st.known[id] = true
 	}
 	st.loaded = true
 }
@@ -218,8 +261,8 @@ func (st *State) knownIDs() []uint32 {
 	return ids
 }
 
-func sameName(id uint32, name string) bool {
-	n := spells.Name(id)
+func (st *State) sameName(id uint32, name string) bool {
+	n := st.source.Name(id)
 	return n != "" && strings.EqualFold(n, strings.TrimSpace(name))
 }
 
@@ -233,12 +276,12 @@ func (st *State) Ranks(name string) []uint32 {
 func (st *State) ranks(name string) []uint32 {
 	var ids []uint32
 	for id := range st.known {
-		if sameName(id, name) {
+		if st.sameName(id, name) {
 			ids = append(ids, id)
 		}
 	}
 	rank := func(id uint32) uint8 {
-		m, _ := spells.Lookup(id)
+		m, _ := st.source.Lookup(id)
 		return m.Rank
 	}
 	sort.Slice(ids, func(i, j int) bool {
@@ -286,7 +329,7 @@ func (st *State) startCooldown(id uint32, m spells.Meta, source string, now time
 // StartCooldown starts the cooldowns of spell id from its template, as SMSG_COOLDOWN_EVENT
 // does. It reports false for a spell with no cooldown or an unknown template.
 func (st *State) StartCooldown(id uint32, source string) (Started, bool) {
-	m, ok := spells.Lookup(id)
+	m, ok := st.source.Lookup(id)
 	if !ok {
 		return Started{}, false
 	}
@@ -304,6 +347,67 @@ func (st *State) ServerCooldown(id uint32, durMS uint32) Started {
 	return Started{Spell: id, MS: durMS, Source: SourceServer}
 }
 
+// ServerCooldownAtLeast sets the cooldown of spell to at least ms from now, keeping a later one: a school
+// lockout's packet (SPELL_COOLDOWN_FLAG_LOSS_OF_CONTROL_UI) carries the lockout time for every spell of the
+// school even when the spell's own cooldown runs longer (SpellHistory::LockSpellSchool), so it may extend a
+// cooldown but never shorten it.
+func (st *State) ServerCooldownAtLeast(id uint32, durMS uint32) Started {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	now := st.now()
+	end := now.Add(ms(durMS))
+	if c, ok := st.cds[id]; ok && c.end.After(end) {
+		return Started{Spell: id, MS: durMS, Source: SourceServer}
+	}
+	st.cds[id] = cooldown{start: now, end: end, source: SourceServer}
+	return Started{Spell: id, MS: durMS, Source: SourceServer}
+}
+
+// GCDStarted starts the global cooldown of spell id's group from its template, without a cast: the weapon-swap
+// packet (SPELL_COOLDOWN_FLAG_INCLUDE_GCD) names its swap spell with a zero duration and asks for that spell's
+// GCD. It reports the group and length started, zero when the table holds no GCD for the spell.
+func (st *State) GCDStarted(id uint32) (gcdCat, gcdMS uint32) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	m, ok := st.source.Lookup(id)
+	if !ok || m.GCDMS == 0 {
+		return 0, 0
+	}
+	now := st.now()
+	st.gcd[m.GCDCategory] = gcdEntry{start: now, end: now.Add(ms(m.GCDMS))}
+	return m.GCDCategory, m.GCDMS
+}
+
+// HoldCooldown holds spell id on a cooldown with no known end until StartCooldown starts the real one: the
+// login history's on-hold entry (SMSG_SEND_SPELL_HISTORY) and a spell the server keeps disabled while its aura
+// is up (SPELL_ATTR_COOLDOWN_ON_EVENT). It reports false for a zero id.
+func (st *State) HoldCooldown(id uint32, source string) bool {
+	if id == 0 {
+		return false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	now := st.now()
+	st.cds[id] = cooldown{start: now, end: now.Add(infinite), source: source}
+	return true
+}
+
+// CategoryCooldown sets the cooldown of category to at least durMS milliseconds from now, keeping a later one:
+// the login history walks an unordered per-spell map, so one category can arrive several times with different
+// remaining times, and the longest is the one that must hold.
+func (st *State) CategoryCooldown(category, durMS uint32) {
+	if category == 0 || durMS == 0 {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	end := st.now().Add(ms(durMS))
+	if cur, ok := st.cats[category]; ok && cur.After(end) {
+		return
+	}
+	st.cats[category] = end
+}
+
 // Clear ends the cooldown of spell id and, with it, its category's (SMSG_CLEAR_COOLDOWN
 // removes the spell's entry, which holds both, Unit.cpp:11727-11736). It reports whether
 // anything was running.
@@ -314,7 +418,7 @@ func (st *State) Clear(id uint32) bool {
 	_, running := st.cds[id]
 	delete(st.cds, id)
 	delete(st.notReady, id)
-	if m, ok := spells.Lookup(id); ok && m.Category != 0 {
+	if m, ok := st.source.Lookup(id); ok && m.Category != 0 {
 		if end, ok := st.cats[m.Category]; ok && end.After(now) {
 			running = true
 		}
@@ -406,7 +510,7 @@ func (st *State) remaining(id uint32, now time.Time) (time.Duration, string) {
 	if until, ok := st.notReady[id]; ok {
 		hold(until, WhyNotReady)
 	}
-	if m, ok := spells.Lookup(id); ok {
+	if m, ok := st.source.Lookup(id); ok {
 		if m.Category != 0 {
 			if end, ok := st.cats[m.Category]; ok {
 				hold(end, WhyCategory)
@@ -449,7 +553,7 @@ func (st *State) CastStarted(spell, castMS uint32, target world.GUID) (gcdCat ui
 	defer st.mu.Unlock()
 	now := st.now()
 	c := &castInfo{spell: spell, start: now, end: now.Add(ms(castMS)), target: target}
-	if m, ok := spells.Lookup(spell); ok && m.GCDMS > 0 {
+	if m, ok := st.source.Lookup(spell); ok && m.GCDMS > 0 {
 		st.gcd[m.GCDCategory] = gcdEntry{start: now, end: now.Add(ms(m.GCDMS))}
 		c.gcdCat, c.gcdSet = m.GCDCategory, true
 		gcdCat, gcdMS = m.GCDCategory, m.GCDMS
@@ -473,7 +577,7 @@ func (st *State) CastWent(spell uint32) (Started, bool) {
 	if !st.known[spell] {
 		return Started{}, false
 	}
-	m, ok := spells.Lookup(spell)
+	m, ok := st.source.Lookup(spell)
 	if !ok || m.Flags.Has(spells.FlagPassive) {
 		return Started{}, false
 	}
@@ -539,15 +643,31 @@ const dupWindow = 250 * time.Millisecond
 // Spell.cpp:3704, :3725, :3786, :3828), which is CastBroken. A refusal as not ready holds the spell
 // back for NotReadyHold. It returns the reason name.
 func (st *State) CastRefused(spell uint32, reason world.CastFailure) (name string) {
+	return st.CastRefusedAs(spell, reason, reason.String())
+}
+
+// CastRefusedAs is CastRefused for a protocol layer whose result codes are its own (the Forever
+// core's): name is the layer's reason text and reason is the stable value when the layer maps the
+// code (the not-ready hold keys on it), world.CastFailureUnmapped otherwise.
+func (st *State) CastRefusedAs(spell uint32, reason world.CastFailure, name string) string {
+	return st.castRefused(spell, reason, name, true)
+}
+
+// CastRefusedOnce is CastRefusedAs for a caller that already deduplicates one cast's packets by its cast id:
+// the interrupt window would fold two distinct casts of one spell into one failure.
+func (st *State) CastRefusedOnce(spell uint32, reason world.CastFailure, name string) string {
+	return st.castRefused(spell, reason, name, false)
+}
+
+func (st *State) castRefused(spell uint32, reason world.CastFailure, name string, dedup bool) string {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	now := st.now()
-	name = reason.String()
 	if reason == world.CastFailureNotReady {
 		st.notReady[spell] = now.Add(NotReadyHold)
 	}
 	// An interrupt sends both packets: count the pair once.
-	dup := reason == world.CastFailureInterrupted && st.fail != nil && st.fail.spell == spell &&
+	dup := dedup && reason == world.CastFailureInterrupted && st.fail != nil && st.fail.spell == spell &&
 		st.fail.reason == reason && now.Sub(st.fail.at) < dupWindow
 	if !dup {
 		st.failCount++
@@ -560,10 +680,30 @@ func (st *State) CastRefused(spell uint32, reason world.CastFailure) (name strin
 // was interrupted or cancelled, so it ends, and the GCD it started is given back when it was still
 // being prepared (Spell::cancel, Spell.cpp:3699; a channel keeps its GCD).
 func (st *State) CastBroken(spell uint32) {
+	st.CastBroke(spell, world.CastFailureInterrupted, world.CastFailureInterrupted.String(), false)
+}
+
+// CastBroke is CastBroken with the layer's own reason and text: a server whose failure packets name
+// the cause (the Forever core's "targets dead", "out of range", ...) keeps that cause on the record.
+// dup marks the second packet of one failure (an interrupt's pair): the cast still ends, but the
+// failure is not counted or recorded again. It gives the cast's global cooldown back.
+func (st *State) CastBroke(spell uint32, reason world.CastFailure, name string, dup bool) {
+	st.castBroke(spell, reason, name, dup, true)
+}
+
+// CastStopped ends the running cast of spell without giving its global cooldown back. The Forever core's
+// completion failure (Spell::finish) leaves the GCD running while a cancel before the end cancels it, and the
+// failure packets do not say which happened; keeping the deadline waits too long, never too little, which is
+// this package's rule.
+func (st *State) CastStopped(spell uint32, reason world.CastFailure, name string, dup bool) {
+	st.castBroke(spell, reason, name, dup, false)
+}
+
+func (st *State) castBroke(spell uint32, reason world.CastFailure, name string, dup, releaseGCD bool) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if st.cast != nil && st.cast.spell == spell && !st.cast.done {
-		if st.cast.gcdSet {
+		if releaseGCD && st.cast.gcdSet {
 			delete(st.gcd, st.cast.gcdCat)
 		}
 		st.cast = nil
@@ -571,8 +711,11 @@ func (st *State) CastBroken(spell uint32) {
 	if st.channel != nil && st.channel.spell == spell {
 		st.channel = nil
 	}
+	if dup {
+		return
+	}
 	st.failCount++
-	st.fail = &lastFail{spell: spell, reason: world.CastFailureInterrupted, name: world.CastFailureInterrupted.String(), at: st.now()}
+	st.fail = &lastFail{spell: spell, reason: reason, name: name, at: st.now()}
 }
 
 // Cast is the state of the player's cast.
@@ -619,7 +762,7 @@ func (st *State) CastState() CastState {
 	out := CastState{Cast: Cast{State: "idle"}, Failures: st.failCount}
 	view := func(c *castInfo, state string) {
 		ends := c.end.Sub(now).Milliseconds()
-		out.Cast = Cast{State: state, SpellID: c.spell, Name: spells.Name(c.spell), Target: c.target,
+		out.Cast = Cast{State: state, SpellID: c.spell, Name: st.source.Name(c.spell), Target: c.target,
 			CastMS: uint32(c.end.Sub(c.start) / time.Millisecond), ElapsedMS: now.Sub(c.start).Milliseconds(), EndsInMS: &ends}
 	}
 	switch {
@@ -629,10 +772,10 @@ func (st *State) CastState() CastState {
 		view(st.cast, "casting")
 	}
 	if st.last.spell != 0 {
-		out.LastCast = &Done{SpellID: st.last.spell, Name: spells.Name(st.last.spell), AgoMS: now.Sub(st.last.at).Milliseconds()}
+		out.LastCast = &Done{SpellID: st.last.spell, Name: st.source.Name(st.last.spell), AgoMS: now.Sub(st.last.at).Milliseconds()}
 	}
 	if f := st.fail; f != nil {
-		out.LastFailure = &Failure{SpellID: f.spell, Name: spells.Name(f.spell), Reason: f.reason, ReasonName: f.name, AgoMS: now.Sub(f.at).Milliseconds()}
+		out.LastFailure = &Failure{SpellID: f.spell, Name: st.source.Name(f.spell), Reason: f.reason, ReasonName: f.name, AgoMS: now.Sub(f.at).Milliseconds()}
 	}
 	return out
 }
