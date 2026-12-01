@@ -269,7 +269,7 @@ func run(c *config) (*report, error) {
 	// then the lists are appended.
 	audit := auditSpawns(p, spawns, summons)
 	rep.SpawnAudit = audit.report
-	legWalk(p, chain, walker, c.mapID, rep)
+	legWalk(p, chain, walker, c.mapID, rep, audit.folded)
 	if tac != nil {
 		rep.Tactics = mergeTactics(p, tac, audit.index)
 		rep.Tactics.Credit = tacticsCredit(tac.path)

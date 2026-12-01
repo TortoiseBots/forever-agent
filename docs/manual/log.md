@@ -2,6 +2,7 @@
 
 ## 2026-12-02
 
+* **Fix**: `karrzimport` in [Route tools](dungeons/route-tools.md#karrzimport) reads an `INSERT` written without `INTO`, keeps the points the spawn audit folded in from removed legs when the walk replaces a leg's via, and keeps a `stand_pull` group whose stand would leave the loader's reach after a partial prune.
 * **Fix**: `karrzimport` in [Route tools](dungeons/route-tools.md#karrzimport) folds a run of emptied legs together into the first leg that keeps content (so consecutive pruned legs cannot leave one with a via and nothing to run), and refuses an `INSERT ... ON DUPLICATE KEY UPDATE` clause instead of reading the insert without the upsert.
 * **Fix**: `karrzimport` in [Route tools](dungeons/route-tools.md#karrzimport) refuses a `--map` that is not the plan's map, judges an `UPDATE`'s `SET` columns even when its row is outside the selection, folds an emptied leg into the next one only when the next leg is neither optional nor exported-skipped (and the leg has no rest, loot, `needs_walk` or Forever-check behavior), and never adds a boss summon its own `tactics.never_target` names.
 * **Fix**: `karrzimport` in [Route tools](dungeons/route-tools.md#karrzimport) refuses an `UPDATE` that changes a route key (`seq`, `map_id`, `difficulty`) instead of silently leaving the row where it was, keeps the ordinary waypoint a `direct` step launches from when it splices a leg, and keeps a leg's last pull group or boss when pruning would leave a leg the plan loader refuses (a leg left with nothing but its `to` still folds into the next).

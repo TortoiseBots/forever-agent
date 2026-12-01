@@ -189,7 +189,7 @@ func TestLegWalkKeepsOursWhenItWalks(t *testing.T) {
 	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
 		{"name":"a","to":{"x":100,"y":0,"z":0},"pull_groups":[{"entries":[1],"positions":[{"x":99,"y":0,"z":0}]}]}]}`)
 	rep := &report{}
-	legWalk(p, testChain(), fakeWalker{}, 189, rep)
+	legWalk(p, testChain(), fakeWalker{}, 189, rep, nil)
 	if rep.Legs[0].Source != "ours" || len(p.Legs[0].Via) != 0 {
 		t.Fatalf("source %q, via %v", rep.Legs[0].Source, p.Legs[0].Via)
 	}
@@ -205,7 +205,7 @@ func TestLegWalkSwapsOnlyWhenOursFails(t *testing.T) {
 		return !(from[0] == 0 && from[1] == 0 && from[2] == 0 && to[0] == 100)
 	}}
 	rep := &report{}
-	legWalk(p, testChain(), walker, 189, rep)
+	legWalk(p, testChain(), walker, 189, rep, nil)
 	if !strings.HasPrefix(rep.Legs[0].Source, "Karrz routes_a.sql seq 0-1") {
 		t.Fatalf("source %q", rep.Legs[0].Source)
 	}
@@ -225,7 +225,7 @@ func TestLegWalkFlagsWhenHisCrumbsDoNotWalk(t *testing.T) {
 	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
 		{"name":"a","to":{"x":100,"y":0,"z":0},"pull_groups":[{"entries":[1],"positions":[{"x":99,"y":0,"z":0}]}]}]}`)
 	rep := &report{}
-	legWalk(p, testChain(), fakeWalker{walkable: func(navmesh.Vec3, navmesh.Vec3) bool { return false }}, 189, rep)
+	legWalk(p, testChain(), fakeWalker{walkable: func(navmesh.Vec3, navmesh.Vec3) bool { return false }}, 189, rep, nil)
 	if rep.Legs[0].Source != "ours (Karrz crumbs do not walk)" || len(p.Legs[0].Via) != 0 {
 		t.Fatalf("source %q, via %v", rep.Legs[0].Source, p.Legs[0].Via)
 	}
@@ -243,7 +243,7 @@ func TestLegWalkKeepsSpecialWaypointsWhenItSwaps(t *testing.T) {
 		return !(from[0] == 8 && from[1] == 0 && from[2] == 0 && to[0] == 90)
 	}}
 	rep := &report{}
-	legWalk(p, testChain(), walker, 189, rep)
+	legWalk(p, testChain(), walker, 189, rep, nil)
 	if !strings.HasPrefix(rep.Legs[0].Source, "Karrz") {
 		t.Fatalf("source %q (reason %q)", rep.Legs[0].Source, rep.Legs[0].Reason)
 	}
@@ -367,7 +367,7 @@ func TestLegWalkRejectsAFinalRouteThatDoesNotWalk(t *testing.T) {
 			!(from[0] == 0 && from[1] == 0 && from[2] == 0 && to[0] == 100)
 	}}
 	rep := &report{}
-	legWalk(p, testChain(), walker, 189, rep)
+	legWalk(p, testChain(), walker, 189, rep, nil)
 	if rep.Legs[0].Source != "ours (Karrz crumbs do not walk)" {
 		t.Fatalf("source %q (reason %q)", rep.Legs[0].Source, rep.Legs[0].Reason)
 	}
@@ -558,10 +558,10 @@ func TestLegWalkSwapIsIdempotent(t *testing.T) {
 		return !(from[0] == 0 && from[1] == 0 && from[2] == 0 && to[0] == 100)
 	}}
 	rep := &report{}
-	legWalk(p, testChain(), walker, 189, rep)
+	legWalk(p, testChain(), walker, 189, rep, nil)
 	first := clonePlan(p)
 	rep2 := &report{}
-	legWalk(p, testChain(), walker, 189, rep2)
+	legWalk(p, testChain(), walker, 189, rep2, nil)
 	if !reflect.DeepEqual(first, p) {
 		t.Fatalf("a second walk pass changed the plan:\n%+v\n%+v", first, p)
 	}
@@ -753,7 +753,7 @@ func TestLegWalkLabelsAPlannerErrorUnchecked(t *testing.T) {
 	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
 		{"name":"a","to":{"x":100,"y":0,"z":0},"pull_groups":[{"entries":[1],"positions":[{"x":99,"y":0,"z":0}]}]}]}`)
 	rep := &report{}
-	legWalk(p, testChain(), fakeWalker{err: errors.New("navmesh: map 189: no tile")}, 189, rep)
+	legWalk(p, testChain(), fakeWalker{err: errors.New("navmesh: map 189: no tile")}, 189, rep, nil)
 	if rep.Legs[0].Source != "unchecked" {
 		t.Fatalf("source %q, want unchecked", rep.Legs[0].Source)
 	}
@@ -1011,7 +1011,7 @@ func TestLegWalkWalksIntoAnExactLaunchPoint(t *testing.T) {
 		return !(from[0] == 8 && from[1] == 0 && from[2] == 0 && to[0] == 100)
 	}}
 	rep := &report{}
-	legWalk(p, testChain(), walker, 189, rep)
+	legWalk(p, testChain(), walker, 189, rep, nil)
 	if rep.Legs[0].Source != "ours (Karrz crumbs do not walk)" {
 		t.Fatalf("source %q (reason %q): the swap was certified over an unreachable exact launch point", rep.Legs[0].Source, rep.Legs[0].Reason)
 	}
@@ -1353,7 +1353,7 @@ func TestLegWalkSwapWithADirectLaunchPointIsIdempotent(t *testing.T) {
 		return !(from[0] == 8 && from[1] == 0 && from[2] == 0 && to[0] == 100)
 	}}
 	rep := &report{}
-	legWalk(p, testChain(), walker, 189, rep)
+	legWalk(p, testChain(), walker, 189, rep, nil)
 	if !strings.HasPrefix(rep.Legs[0].Source, "Karrz") {
 		t.Fatalf("source %q (reason %q), want the swap", rep.Legs[0].Source, rep.Legs[0].Reason)
 	}
@@ -1363,7 +1363,7 @@ func TestLegWalkSwapWithADirectLaunchPointIsIdempotent(t *testing.T) {
 	first := clonePlan(p)
 	source := rep.Legs[0].Source
 	rep2 := &report{}
-	legWalk(p, testChain(), walker, 189, rep2)
+	legWalk(p, testChain(), walker, 189, rep2, nil)
 	if !reflect.DeepEqual(first, p) || rep2.Legs[0].Source != source {
 		t.Fatalf("a second pass changed the plan or its source: %+v / %q", p.Legs[0].Via, rep2.Legs[0].Source)
 	}
@@ -1427,5 +1427,74 @@ func TestRouteParserRefusesAnUpsertClause(t *testing.T) {
 	}
 	if _, err := parseRouteFiles([]string{path}, 189); err == nil || !strings.Contains(strings.ToLower(err.Error()), "duplicate") {
 		t.Fatalf("err %v, want a refusal of the upsert clause", err)
+	}
+}
+
+func TestRouteParserReadsAnInsertWithoutInto(t *testing.T) {
+	js := "INSERT playerbot_dungeon_routes (map_id, difficulty, seq, position_x, position_y, position_z) VALUES (189,0,0,1,2,3);"
+	path := filepath.Join(t.TempDir(), "routes.sql")
+	if err := os.WriteFile(path, []byte(js), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, err := parseRouteFiles([]string{path}, 189)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.rows) != 1 || r.rows[0].Seq != 0 || r.rows[0].P.X != 1 {
+		t.Fatalf("rows %+v, want the INTO-less insert read", r.rows)
+	}
+}
+
+func TestSpawnAuditFoldsThenTheWalkKeepsTheFoldedPoints(t *testing.T) {
+	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"gone","to":{"x":100,"y":0,"z":0},"pull_groups":[{"entries":[2],"positions":[{"x":20,"y":0,"z":0}]}]},
+		{"name":"next","to":{"x":200,"y":0,"z":0},"pull_groups":[{"entries":[1],"positions":[{"x":200,"y":0,"z":0}]}]}]}`)
+	w := &worldspawn.World{Spawns: []worldspawn.Spawn{{Entry: 1, Pos: dungeon.Point{X: 200}}}}
+	audit := auditSpawns(p, w, nil)
+	if len(p.Legs) != 1 || len(p.Legs[0].Via) != 1 || p.Legs[0].Via[0].Point != (dungeon.Point{X: 100}) {
+		t.Fatalf("legs %+v, want the folded leg's to kept in the via", p.Legs)
+	}
+	walker := fakeWalker{walkable: func(from, to navmesh.Vec3) bool {
+		return !(from[0] == 100 && to[0] == 200)
+	}}
+	// Crumbs at 30 and 190: the candidate reaches both ends, so only the folded point can refuse the swap.
+	ch := &chain{crumbs: []crumb{
+		{Seq: 0, P: dungeon.Point{X: 30}, File: "routes_a.sql"},
+		{Seq: 1, P: dungeon.Point{X: 80}, File: "routes_a.sql"},
+		{Seq: 2, P: dungeon.Point{X: 140}, File: "routes_a.sql"},
+		{Seq: 3, P: dungeon.Point{X: 190}, File: "routes_a.sql"},
+	}}
+	ch.comps = splitComponents(ch.crumbs)
+	rep := &report{}
+	legWalk(p, ch, walker, 189, rep, audit.folded)
+	if !strings.Contains(rep.Legs[0].Reason, "folded") {
+		t.Fatalf("reason %q, want the swap refused for losing the folded point", rep.Legs[0].Reason)
+	}
+	if len(p.Legs[0].Via) != 1 || p.Legs[0].Via[0].Point != (dungeon.Point{X: 100}) {
+		t.Fatalf("via %+v, want the folded point kept", p.Legs[0].Via)
+	}
+}
+
+func TestSpawnAuditKeepsAStandPullGroupWhoseStandWouldLeaveReach(t *testing.T) {
+	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"a","to":{"x":200,"y":0,"z":0},"pull_groups":[
+			{"entries":[1,2],"positions":[{"x":40,"y":0,"z":0},{"x":100,"y":0,"z":0}],
+			 "approach":[{"x":10,"y":0,"z":0}],"stand_pull":true}]}]}`)
+	w := &worldspawn.World{Spawns: []worldspawn.Spawn{{Entry: 2, Pos: dungeon.Point{X: 100}}}}
+	audit := auditSpawns(p, w, nil)
+	g := p.Legs[0].PullGroups[0]
+	if !reflect.DeepEqual(g.Entries, []uint32{1, 2}) {
+		t.Fatalf("entries %v, want the group kept: dropping 1 would put the stand 90 yd from the rows", g.Entries)
+	}
+	if !strings.Contains(strings.Join(audit.report.Notes, "\n"), "stand") {
+		t.Fatalf("notes %v, want the kept stand pull listed", audit.report.Notes)
+	}
+	if len(audit.report.Dropped) != 0 {
+		t.Fatalf("drops %+v, want none", audit.report.Dropped)
+	}
+	if b, err := dungeon.Marshal(p); err != nil {
+		t.Fatal(err)
+	} else if err := validatePlan(b); err != nil {
+		t.Fatalf("the audited plan does not load: %v", err)
 	}
 }

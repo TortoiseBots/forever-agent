@@ -379,8 +379,9 @@ type legReport struct {
 	Reason     string
 }
 
-// legWalk judges each leg and writes the walk notes.
-func legWalk(p *dungeon.Plan, ch *chain, w walkRouter, mapID uint32, rep *report) {
+// legWalk judges each leg and writes the walk notes. folded are the points the spawn audit moved into a leg from the
+// legs it removed: a replacement via must keep them.
+func legWalk(p *dungeon.Plan, ch *chain, w walkRouter, mapID uint32, rep *report, folded map[int][]dungeon.Point) {
 	rep.Legs = make([]legReport, 0, len(p.Legs))
 	for li := range p.Legs {
 		l := &p.Legs[li]
@@ -448,6 +449,9 @@ func legWalk(p *dungeon.Plan, ch *chain, w walkRouter, mapID uint32, rep *report
 		}
 		via, err := swappedVia(l.Via, ch, cand)
 		if err == nil {
+			err = foldedKept(via, folded[li])
+		}
+		if err == nil {
 			err = validateVia(mapID, start, l.To, via)
 		}
 		var finalPlanned int
@@ -512,6 +516,24 @@ func viaHasCrumbs(via []dungeon.Waypoint, ch *chain, cand *candidate) bool {
 		}
 	}
 	return true
+}
+
+// foldedKept refuses a swapped via that lost a point the spawn audit folded into the leg, or reordered them: those
+// points are the walk of removed legs, not crumbs to replace.
+func foldedKept(via []dungeon.Waypoint, anchors []dungeon.Point) error {
+	if len(anchors) == 0 {
+		return nil
+	}
+	k := 0
+	for _, w := range via {
+		if k < len(anchors) && nearPoint(w.Point, anchors[k]) {
+			k++
+		}
+	}
+	if k != len(anchors) {
+		return fmt.Errorf("the swapped via does not keep the %d folded walk point(s) of removed legs", len(anchors)-k)
+	}
+	return nil
 }
 
 func nearPoint(a, b dungeon.Point) bool {

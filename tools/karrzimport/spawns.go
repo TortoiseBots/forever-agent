@@ -101,6 +101,9 @@ func hasCreatures(dir string) bool {
 type spawnAudit struct {
 	index  *spawnIndex
 	report spawnAuditReport
+	// folded maps a leg's (post-fold) index to the `to` points of the legs removed before it, in order. The walk pass
+	// must never replace them: they are what remains of those legs.
+	folded map[int][]dungeon.Point
 }
 
 type spawnAuditReport struct {
@@ -199,14 +202,23 @@ func auditSpawns(p *dungeon.Plan, w *worldspawn.World, sums map[uint32]bool) spa
 					fmt.Sprintf("leg %d (%s): pull group %d was removed (all of its entries have no spawn on the map)", li, name, gi+1))
 				continue
 			}
-			for _, r := range lostRows {
-				dropEntry(r.entry, name)
-			}
 			if len(lostRows) == 0 {
 				kept = append(kept, g) // nothing dropped: leave the group's own slices as they are
 				continue
 			}
-			g.Entries, g.Positions = rebuiltPairing(keptRows)
+			entries, positions := rebuiltPairing(keptRows)
+			if g.StandPull && !standInReach(positions, g.Approach) {
+				// The loader wants a stand_pull group's stand within RunLeaderSeeYd of the surviving rows' mean:
+				// pruning the nearer rows would make the whole conversion unwritable.
+				audit.report.Notes = append(audit.report.Notes,
+					fmt.Sprintf("leg %d (%s): pull group %d would put its stand more than %d yd from the surviving rows, so it was kept for a hand", li, name, gi+1, dungeon.RunLeaderSeeYd))
+				kept = append(kept, g)
+				continue
+			}
+			for _, r := range lostRows {
+				dropEntry(r.entry, name)
+			}
+			g.Entries, g.Positions = entries, positions
 			pruneAltEntries(&g, g.Entries)
 			kept = append(kept, g)
 		}
@@ -287,6 +299,10 @@ func auditSpawns(p *dungeon.Plan, w *worldspawn.World, sums map[uint32]bool) spa
 			via = append(via, dungeon.Waypoint{Point: to})
 		}
 		p.Legs[j].Via = append(via, p.Legs[j].Via...)
+		if audit.folded == nil {
+			audit.folded = map[int][]dungeon.Point{}
+		}
+		audit.folded[li] = append(audit.folded[li], tos...)
 		p.Legs = append(p.Legs[:li], p.Legs[j:]...)
 	}
 
@@ -342,6 +358,23 @@ func rebuiltPairing(rows []pullRow) ([]uint32, []dungeon.Point) {
 		np--
 	}
 	return entries, positions[:np]
+}
+
+// standInReach says a stand_pull group's last approach point stays within the loader's RunLeaderSeeYd of the
+// surviving rows' mean, so a pruned group still loads.
+func standInReach(positions, approach []dungeon.Point) bool {
+	if len(approach) == 0 || len(positions) == 0 {
+		return true
+	}
+	var cx, cy, cz float64
+	for _, p := range positions {
+		cx += float64(p.X)
+		cy += float64(p.Y)
+		cz += float64(p.Z)
+	}
+	n := float64(len(positions))
+	mean := dungeon.Point{X: float32(cx / n), Y: float32(cy / n), Z: float32(cz / n)}
+	return dist3(approach[len(approach)-1], mean) <= dungeon.RunLeaderSeeYd
 }
 
 // bossSurvives says the spawn audit keeps the boss: he has a map spawn or is summoned, the plan says no_spawn, or he

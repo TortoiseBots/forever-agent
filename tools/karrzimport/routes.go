@@ -128,7 +128,11 @@ func statementTable(kind, stmt string) string {
 	}
 	switch kind {
 	case "insert", "replace":
-		return tableName(after("into"))
+		if name := tableName(after("into")); name != "" {
+			return name
+		}
+		// MySQL also takes the table straight after the keyword: INSERT [modifiers] table ... (INTO optional).
+		return tableName(after(kind))
 	case "delete":
 		return tableName(after("from"))
 	case "update":

@@ -268,7 +268,7 @@ go run ./tools/karrzimport --plan dungeons/NAME.json --routes FILE [--routes FIL
 | Flag | Default | Meaning |
 |---|---|---|
 | `--plan` | required | The plan JSON to update. |
-| `--routes` | required | A route SQL file; repeat it in migration order. Rows of the plan's map and difficulty 0 are collected across the files: a `DELETE` for the map clears what came before, an `UPDATE ... WHERE map_id AND seq` patches one row's position (a `SET` on a key such as `seq`, `map_id` or `difficulty` is refused: the reader cannot replay a renumbering), and `INSERT` adds rows (an `ON DUPLICATE KEY UPDATE` clause is refused: an upsert is not replayed). A dump's `LOCK`/`UNLOCK TABLES` wrapper is skipped; a statement whose target is another table (a backup, a log) is not read, and any other statement on the route table (`REPLACE`, `TRUNCATE`, ...) is refused, never skipped. |
+| `--routes` | required | A route SQL file; repeat it in migration order. Rows of the plan's map and difficulty 0 are collected across the files: a `DELETE` for the map clears what came before, an `UPDATE ... WHERE map_id AND seq` patches one row's position (a `SET` on a key such as `seq`, `map_id` or `difficulty` is refused: the reader cannot replay a renumbering), and `INSERT` adds rows, with or without `INTO` (an `ON DUPLICATE KEY UPDATE` clause is refused: an upsert is not replayed). A dump's `LOCK`/`UNLOCK TABLES` wrapper is skipped; a statement whose target is another table (a backup, a log) is not read, and any other statement on the route table (`REPLACE`, `TRUNCATE`, ...) is refused, never skipped. |
 | `--map` | the plan's | The map id whose rows are read. It must be the plan's own map: the spawn audit and the walk are the plan's map, so another value is refused. |
 | `--seq` | the chain nearest the entrance | The row `seq` range to use, inclusive (`A-B`). Without it the rows split at jumps over 60 yd and the component nearest the plan's `entrance` is taken. |
 | `--tactics` | none | The `DungeonTacticsData_<dungeon>.cpp` file whose `kMobs_*` rows are read. |
@@ -288,7 +288,7 @@ the nearest crumb within 60 yd of the start and the nearest within 80 yd of the 
 refused. Our leg is walked first and kept untouched when it walks. Only when it fails and the candidate walks
 completely do the crumbs replace the leg's plain `via`; a `direct`, `exact` or `check_skip` waypoint of ours and its
 special hop are kept, and so is the ordinary waypoint a direct step launches from (moving it would move the step's
-straight line). "Completely" includes the connectors: the walk from the leg's start into its first crumb and
+straight line). A point the spawn audit folded in from a removed leg (see below) is kept through a replacement too. "Completely" includes the connectors: the walk from the leg's start into its first crumb and
 from its last crumb to the leg's `to`, and the final via with the special hops in place. Otherwise our leg stays and
 is flagged. The hop into an `exact` waypoint is walked, since the lead bot must stand on it before the direct step is
 sent, even when the point also carries `check_skip`, and the route must reach it within the driver's 1.5 yd; a
