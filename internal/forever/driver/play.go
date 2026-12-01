@@ -44,6 +44,10 @@ const (
 	PlayTravelYd = 30.0
 	// PlayFollowYd is how far a bot may stand from the agent during a leg before the walk pauses (35 yd).
 	PlayFollowYd = 35.0
+	// PlayRaidEntryYd is how near the leader every living raid member must stand on the instance map before a
+	// player-led raid's first leg walk (35 yd, the walk's own follow distance): the entrance is the raid's safe
+	// ground, and the raid gathers there before its first walk, never at the first pull's stand.
+	PlayRaidEntryYd = PlayFollowYd
 	// PlaySegmentYd is the longest walk segment: the party is polled between segments (15 yd).
 	PlaySegmentYd = 15.0
 	// PlayPatrolYd is how near the way a live patrol holds the walk (20 yd).
@@ -464,42 +468,7 @@ type playRun struct {
 
 // Play runs one player run to STOP and returns what it did.
 func Play(ctx context.Context, route *Route, ports PlayPorts, cfg PlayConfig) *Result {
-	p := &playRun{
-		cfg: cfg, route: route, ports: ports, lim: cfg.Limits.withDefaults(),
-		farSince: map[string]time.Time{}, farStopAt: map[string]time.Time{}, farStage: map[string]int{},
-		farSummon: newSummonWaiter(), bosses: map[string]bool{},
-		pack: -1, pulled: map[int]bool{}, bossKilled: map[uint32]bool{}, encStarted: map[uint32]bool{}, bossEnc: map[uint32]bool{},
-		agentPulled: map[int]bool{}, agentPulledUnit: map[wire.GUID]bool{},
-		strangerPulls: map[wire.GUID]int{}, strangerGaveUp: map[wire.GUID]bool{}, strangerRetry: map[wire.GUID]time.Time{}, reaction: map[int32]bool{},
-		maxWipes: playMaxWipes(cfg.MaxWipes), deathSeen: map[string]bool{}, looted: map[wire.GUID]bool{},
-		regroups:     map[string]int{},
-		approachBase: map[wire.GUID]float64{},
-	}
-	if p.ports.Clock == nil {
-		p.ports.Clock = WallClock{}
-	}
-	p.start = p.now()
-	// The leg the run ends on is resolved before anything is sent (--last-leg): a name the plan does not hold ends
-	// the run here, with no line out and no session spent.
-	p.lastLeg = len(route.Legs) - 1
-	if cfg.LastLeg != "" {
-		if i, ok := route.LegNamed(cfg.LastLeg); ok {
-			p.lastLeg = i
-		} else {
-			p.lastLeg = -1
-			p.stop("last-leg")
-		}
-	}
-	p.notes = append(p.notes, route.Notes...)
-	// A player-led raid's split is the owner's, never the plan's placeholder: a group that differs is one note (a
-	// trace event, and a line in the summary), not a refusal.
-	if note := raidSplitNote(cfg.Raid, route.Raid); note != "" {
-		p.notes = append(p.notes, note)
-	}
-	p.rec = p.openRecorder()
-	for _, note := range p.notes {
-		p.rec.Event(p.start, "note", map[string]any{"text": note})
-	}
+	p := newPlayRun(route, ports, cfg)
 	st := StatePrepare
 	for p.stopReason == "" {
 		p.states = append(p.states, st)
@@ -540,6 +509,48 @@ func Play(ctx context.Context, route *Route, ports PlayPorts, cfg PlayConfig) *R
 	p.states = append(p.states, StateStop)
 	p.finish()
 	return p.result()
+}
+
+// newPlayRun builds the run Play drives: the config's limits, the run's own tables, its record, and the leg its budget
+// ends on (also the tests' way into one state without the whole run).
+func newPlayRun(route *Route, ports PlayPorts, cfg PlayConfig) *playRun {
+	p := &playRun{
+		cfg: cfg, route: route, ports: ports, lim: cfg.Limits.withDefaults(),
+		farSince: map[string]time.Time{}, farStopAt: map[string]time.Time{}, farStage: map[string]int{},
+		farSummon: newSummonWaiter(), bosses: map[string]bool{},
+		pack: -1, pulled: map[int]bool{}, bossKilled: map[uint32]bool{}, encStarted: map[uint32]bool{}, bossEnc: map[uint32]bool{},
+		agentPulled: map[int]bool{}, agentPulledUnit: map[wire.GUID]bool{},
+		strangerPulls: map[wire.GUID]int{}, strangerGaveUp: map[wire.GUID]bool{}, strangerRetry: map[wire.GUID]time.Time{}, reaction: map[int32]bool{},
+		maxWipes: playMaxWipes(cfg.MaxWipes), deathSeen: map[string]bool{}, looted: map[wire.GUID]bool{},
+		regroups:     map[string]int{},
+		approachBase: map[wire.GUID]float64{},
+	}
+	if p.ports.Clock == nil {
+		p.ports.Clock = WallClock{}
+	}
+	p.start = p.now()
+	// The leg the run ends on is resolved before anything is sent (--last-leg): a name the plan does not hold ends
+	// the run here, with no line out and no session spent.
+	p.lastLeg = len(route.Legs) - 1
+	if cfg.LastLeg != "" {
+		if i, ok := route.LegNamed(cfg.LastLeg); ok {
+			p.lastLeg = i
+		} else {
+			p.lastLeg = -1
+			p.stop("last-leg")
+		}
+	}
+	p.notes = append(p.notes, route.Notes...)
+	// A player-led raid's split is the owner's, never the plan's placeholder: a group that differs is one note (a
+	// trace event, and a line in the summary), not a refusal.
+	if note := raidSplitNote(cfg.Raid, route.Raid); note != "" {
+		p.notes = append(p.notes, note)
+	}
+	p.rec = p.openRecorder()
+	for _, note := range p.notes {
+		p.rec.Event(p.start, "note", map[string]any{"text": note})
+	}
+	return p
 }
 
 // cleanup is the failed run's way out: every stop that did not pass through LEAVE still disbands (when asked) and
@@ -896,6 +907,12 @@ func (p *playRun) enter(ctx context.Context) string {
 		}
 		missing := p.missingBots(p.route.Map)
 		if len(missing) == 0 {
+			// A player-led raid gathers on the entrance's safe ground before its first walk (#108): the map change
+			// leaves its bots strung out, and a leader that walks on reaches the first pull with most of the raid
+			// still on the straggler ladder.
+			if p.cfg.Raid != nil && !p.raidEntryGather(ctx) {
+				return ""
+			}
 			p.rec.Event(p.now(), "entered", map[string]any{"map": p.route.Map})
 			return StateLegWalk
 		}

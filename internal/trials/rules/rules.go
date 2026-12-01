@@ -827,6 +827,26 @@ func Matches(row Row, where Row, byGUID map[string][]TimedSample, ctx *Ctx, tria
 			return false
 		}
 	}
+	// src_power_ge is the inclusive other side of src_power_lt: the module's own mana gate
+	// fires at exactly the threshold (the skip is `casterManaPct < minManaPct`), so a rule
+	// that names the recovered bar must read `>=` and not `>`. An unknown bar is never above
+	// the limit, the same as for src_power_lt.
+	if where["src_power_ge"] != nil {
+		sample := At(byGUID, row["src_guid"], rowNum(row, "t"))
+		if sample == nil {
+			return false
+		}
+		power, okP := pyjson.Float(sample["power"])
+		maxPower, okM := pyjson.Float(sample["max_power"])
+		if !okP || !okM || maxPower == 0 {
+			return false
+		}
+		pct := 100.0 * power / maxPower
+		limit := Num(where["src_power_ge"], ctx, nil)
+		if limit == nil || !(pct >= *limit) {
+			return false
+		}
+	}
 	// dst_power_lt is src_power_lt on the other side: the target's mana (or energy, rage)
 	// percent at the event's time, read from the freshest sample at or before it. A target
 	// with no power of its own, or no sample to prove one, does not match: an unknown bar is
@@ -970,7 +990,7 @@ func isWhereKey(key string) bool {
 	case "kind", "src", "dst", "spell", "spell_id",
 		"dst_hp_gt", "dst_hp_lt", "dst_hp_le", "in_combat",
 		"t_from", "t_to", "dst_has_aura", "dst_lacks_aura",
-		"src_power_lt", "dst_power_lt", "response_dst", "same_dst",
+		"src_power_lt", "src_power_ge", "dst_power_lt", "response_dst", "same_dst",
 		"trigger_debounce_s", "src_target_of", "dst_target_of",
 		"src_within_of_marked", "marked_has_cc",
 		"spell_interruptible", "src_hp_le", "not_within_s_after_mark",
@@ -2530,7 +2550,8 @@ func ScoredSpan(rows, samples []Row, excluded [][2]float64, window *[2]float64) 
 }
 
 // OpportunitySeconds is the time the bot had a reason to act, from the trial's opportunity
-// block, minus the excluded overlap (never double-counted).
+// block, minus the excluded overlap (never double-counted). has_aura reads the opportunity
+// unit's own sample unless has_aura_unit names another unit to read it from.
 func OpportunitySeconds(trial map[string]any, samples []Row, excluded [][2]float64, ctx *Ctx) float64 {
 	opp := pyjson.ObjectOrEmpty(trial["opportunity"])
 	if len(opp) == 0 {
@@ -2551,6 +2572,25 @@ func OpportunitySeconds(trial map[string]any, samples []Row, excluded [][2]float
 	}
 	sorted := append([]Row(nil), samples...)
 	sort.SliceStable(sorted, func(i, j int) bool { return rowNum(sorted[i], "t") < rowNum(sorted[j], "t") })
+	// has_aura_unit reads has_aura from another unit's sample at each closing time: a trial whose
+	// opportunity is one unit's bar (the healer's mana) and whose aura is on another (the tank's
+	// debuff) can require both at once instead of two windows that may never overlap.
+	auraUnit := ""
+	if raw := opp["has_aura_unit"]; raw != nil {
+		auraUnit = pyjson.Str(raw)
+	}
+	auraAliasStr := ""
+	var auraSamples map[string][]TimedSample
+	if auraUnit != "" {
+		a, ok := AliasMap(guids)[auraUnit]
+		if !ok {
+			a = auraUnit
+		}
+		if pyjson.Truthy(a) {
+			auraAliasStr = strings.ToLower(pyjson.Str(a))
+		}
+		auraSamples = SampleRows(sorted)
+	}
 	total := 0.0
 	var prev *float64
 	for _, sample := range sorted {
@@ -2625,7 +2665,11 @@ func OpportunitySeconds(trial map[string]any, samples []Row, excluded [][2]float
 						}
 					}
 				}
-				have := auraSet(sample)
+				probe := sample
+				if auraAliasStr != "" {
+					probe = At(auraSamples, auraAliasStr, t)
+				}
+				have := auraSet(probe)
 				intersects := false
 				for id := range want {
 					if have[id] {

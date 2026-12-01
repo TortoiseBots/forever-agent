@@ -51,6 +51,10 @@ type ServeConfig struct {
 	// directory under it, so a reconnect starts a fresh run and the dropped link's files stay as they were. A parent
 	// inside a git work tree is refused before the login, because a capture holds a run's identifiers.
 	CaptureDir string
+	// RecordDir is `forever serve --record`: one trace of the whole serving session (the character's position, its
+	// map and the hostiles in view), continued across a reconnect. It holds positions, so it is a private file and a
+	// parent inside a git work tree is refused before the login. Empty records nothing.
+	RecordDir string
 	// Parents is the server's instance-map rule for the navmesh planner (an instance map's missing tile comes
 	// from that one parent map's tile file).
 	Parents map[uint32]uint32
@@ -341,6 +345,15 @@ func (s *session) serve(ctx context.Context, cfg *ServeConfig) error {
 			cur.teardown()
 		}
 	}()
+	// The record is the daemon's, not one session's: a reconnect continues the same file.
+	if cfg.RecordDir != "" {
+		rec, err := newServeRecordRecorder(cfg.RecordDir, st, s.start)
+		if err != nil {
+			return err
+		}
+		defer rec.stop()
+		st.opts.logf("record: writing %s", rec.path())
+	}
 
 	srv := rpc.NewServer()
 	if cfg.Token == "" {
