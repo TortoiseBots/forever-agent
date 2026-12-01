@@ -52,9 +52,10 @@ func TestClearByInstanceBeatsTheBotsReEquip(t *testing.T) {
 }
 
 // TestClearWithoutTheGuidFormFallsBackAndNeverClaimsSuccess: a module without
-// the instance form answers the id form's usage line. The old path still takes
-// the copy back, but the teardown is reported unproven and the reason names
-// the missing form, so a run can never treat it as proved.
+// the instance form answers the guid form with its typed error record (`error
+// code=bad-id cmd=removeitem msg=guid`). The old path still takes the copy
+// back, but the teardown is reported unproven and the reason names the missing
+// form, so a run can never treat it as proved.
 func TestClearWithoutTheGuidFormFallsBackAndNeverClaimsSuccess(t *testing.T) {
 	prov, _, bags := bagProv(t)
 	bags.itemSlot[7720] = 0
@@ -96,8 +97,18 @@ func TestTheOldPathFailsWhenTheBotReEquips(t *testing.T) {
 	if got := bags.wornAt(0); got != 7720 {
 		t.Fatalf("the re-equipped copy must still be worn, slot0=%d", got)
 	}
-	if !strings.Contains(ev, "removed no unit") && !strings.Contains(ev, "UNPROVEN") {
-		t.Fatalf("the failure must name the removal that found nothing: %q", ev)
+	// The fallback's bag-only removal is what the re-equip beat: it must have
+	// answered that it removed no unit, the difference from the instance form's
+	// clear (TestClearByInstanceBeatsTheBotsReEquip, where the copy is destroyed
+	// in place and nothing is removed by id).
+	if !strings.Contains(ev, "the module removed no unit of the 1 the give sent") {
+		t.Fatalf("the old path's bag-only removal must find nothing after the re-equip: %q", ev)
+	}
+	if got := bags.seen(".tb removeitem Bheal guid"); len(got) != 1 {
+		t.Fatalf("the instance form must be tried once before the fallback, saw %v", got)
+	}
+	if got := bags.seen(".tb removeitem Bheal 7720"); len(got) != 1 {
+		t.Fatalf("the fallback must send the id form exactly once, saw %v", got)
 	}
 }
 

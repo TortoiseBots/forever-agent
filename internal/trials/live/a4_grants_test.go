@@ -767,6 +767,42 @@ func TestKitLearnsItsArmorProficienciesBeforeItGives(t *testing.T) {
 	}
 }
 
+// A module without the instance form whose `.tb unequip` is also refused
+// leaves the worn grant worn, pending and reported: no slot-based unequip
+// stands in for it, and no id-form removal is sent while the copy is still
+// worn.
+func TestWornGrantWithoutTheGuidFormAndRefusedUnequipIsLeftWorn(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	bags.itemSlot[7720] = 0
+	if _, err := prov.giveItem(context.Background(), "Bheal", "Whitemane's Chapeau", 7720, 1); err != nil {
+		t.Fatal(err)
+	}
+	// The give's own instance is worn: `.tb additem` equipped it when its
+	// slot was free. The module has no instance removal, and the fallback's
+	// unequip by instance is refused too.
+	bags.unknownRemoveItemGuid = true
+	bags.refuseUnequip = true
+	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
+	if ok {
+		t.Fatalf("a worn grant the module cannot unequip must not read ok: %q", ev)
+	}
+	if !strings.Contains(ev, "unequip by instance refused") {
+		t.Fatalf("the refused unequip must be reported: %q", ev)
+	}
+	if got := bags.wornAt(0); got != 7720 {
+		t.Fatalf("the worn copy must stay worn, slot0=%d", got)
+	}
+	if got := bags.seen(".bot item"); len(got) != 0 {
+		t.Fatalf("no slot-based unequip may be sent: %v", got)
+	}
+	if got := bags.seen(".tb removeitem"); len(got) != 1 || !strings.Contains(got[0], " guid ") {
+		t.Fatalf("only the instance form may be tried, never the id form, saw %v", got)
+	}
+	if got := readGrants(t, prov.GrantPath); len(got) != 1 {
+		t.Fatalf("the grant must stay: %+v", got)
+	}
+}
+
 // Review finding (medium): a replacement copy of the same item takes the slot
 // (the bot's own equip, an unrecorded loot) before the clear acts. The carried
 // count no longer proves which units are the give's, so nothing is touched:

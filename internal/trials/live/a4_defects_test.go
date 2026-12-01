@@ -236,8 +236,9 @@ type bagModel struct {
 	// runs `equip upgrades`): the old unequip-then-remove path then finds no
 	// bag unit, while `.tb removeitem ... guid` destroys the worn instance.
 	reEquipAfterUnequip bool
-	// unknownRemoveItemGuid answers the id form's usage line to the guid form,
-	// the way a module without the instance command does.
+	// unknownRemoveItemGuid answers the guid form with the module's typed
+	// error record (it read the word "guid" as the item id), the answer of a
+	// module without the instance form.
 	unknownRemoveItemGuid bool
 	// mergeAfterAdd adds that many more units of the item to the instance
 	// the give created, right after it was created and before the caller's
@@ -660,7 +661,7 @@ func (b *bagModel) answer(line string) []string {
 		b.lines = append(b.lines, line)
 		if len(f) >= 5 && f[3] == "guid" {
 			if b.unknownRemoveItemGuid {
-				return []string{"TortoiseBots: usage: .tb removeitem <character> <item id> [count]"}
+				return []string{"error code=bad-id cmd=removeitem msg=guid"}
 			}
 			want := strings.ToLower(f[4])
 			it := b.itemByGUIDLocked(want)

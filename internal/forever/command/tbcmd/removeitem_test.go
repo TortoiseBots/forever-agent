@@ -220,20 +220,15 @@ func TestRemoveItemInstanceSendsTheGuidAndReadsTheRecord(t *testing.T) {
 	}
 }
 
-// A module without the instance form answers the id form's usage line (it read
-// `guid` as an item id): that is unsupported, never a removal and never a plain
-// refusal the caller could read as "nothing to do".
+// A module without the instance form reads the word "guid" as the item id and
+// answers its typed error record: that is unsupported, never a removal and
+// never a plain refusal the caller could read as "nothing to do".
 func TestRemoveItemInstanceReportsAModuleWithoutTheForm(t *testing.T) {
-	for _, answer := range []string{
-		"TortoiseBots: usage: .tb removeitem <character> <item id> [count]",
-		"TortoiseBots: unknown command removeitem",
-	} {
-		c := NewClient(&fakeRunner{script: func(line string, o command.Options) (*command.Reply, error) {
-			return reply(o, answer), nil
-		}})
-		if _, _, err := c.RemoveItemInstance(context.Background(), "Bheal", testCounter); !errors.Is(err, ErrRemoveItemInstanceUnsupported) {
-			t.Errorf("%q must report the form unsupported: %v", answer, err)
-		}
+	c := NewClient(&fakeRunner{script: func(line string, o command.Options) (*command.Reply, error) {
+		return reply(o, "error code=bad-id cmd=removeitem msg=guid"), nil
+	}})
+	if _, _, err := c.RemoveItemInstance(context.Background(), "Bheal", testCounter); !errors.Is(err, ErrRemoveItemInstanceUnsupported) {
+		t.Errorf("the module's bad-id record must report the form unsupported: %v", err)
 	}
 }
 

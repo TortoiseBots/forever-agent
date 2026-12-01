@@ -507,9 +507,10 @@ func (c *Client) RemoveItemByID(ctx context.Context, character string, item uint
 }
 
 // ErrRemoveItemInstanceUnsupported reports a module whose `.tb removeitem` has
-// no guid form: the server answered the id form's usage line or "unknown
-// command", so the module predates the instance form. A caller falls back to
-// the id form and must not claim a teardown proved.
+// no guid form: the server read the word "guid" as the item id and answered
+// its typed error record, or the command itself is unknown (a usage line or
+// "unknown command"), so the module predates the instance form. A caller falls
+// back to the id form and must not claim a teardown proved.
 var ErrRemoveItemInstanceUnsupported = errors.New("tbcmd: .tb removeitem guid is not supported by the module")
 
 // RemoveInstanceResult is the module's `removeitem guid` answer: the instance
@@ -533,8 +534,10 @@ type RemoveInstanceResult struct {
 // answers `removeitem bot=<name> guid=<low part> item=<id> removed=<n>
 // [left=<n>] [from=<worn|bags>]`. The answer must name the asked character and
 // instance; it is not the proof, the caller reads the carried count and the
-// gear back. A module without the form answers the usage line or "unknown
-// command": that is ErrRemoveItemInstanceUnsupported, never a removal.
+// gear back. A module without the form answers its typed error record
+// (`error code=bad-id cmd=removeitem msg=guid`), the id form's usage line or
+// "unknown command": that is ErrRemoveItemInstanceUnsupported, never a
+// removal.
 func (c *Client) RemoveItemInstance(ctx context.Context, character, guid string) (RemoveInstanceResult, []string, error) {
 	setup, err := setupName("removeitem", character)
 	if err != nil {
@@ -546,9 +549,9 @@ func (c *Client) RemoveItemInstance(ctx context.Context, character, guid string)
 	}
 	line := ".tb removeitem " + setup + " guid " + want
 	// The unfiltered answer: a module without the instance form refuses the
-	// command itself ("usage: .tb removeitem <character> <item id> [count]"),
-	// and that line names no character, so a subject filter would drop the one
-	// line this call has to read.
+	// command itself (its typed error record, or "usage: .tb removeitem
+	// <character> <item id> [count]"), and that line names no character, so a
+	// subject filter would drop the one line this call has to read.
 	raws, rep, err := c.freeTextLines(ctx, line)
 	if err != nil {
 		text := err.Error() + "\n" + strings.Join(raws, "\n")
@@ -590,8 +593,9 @@ func (c *Client) RemoveItemInstance(ctx context.Context, character, guid string)
 }
 
 // removeItemLines keeps the answer lines that can be this command's: a
-// removeitem record, a usage line for it, an unknown-command answer, or the
-// module's own refusal (which names the removal or a missing instance).
+// removeitem record, the module's typed error record for it, a usage line, an
+// unknown-command answer, or the module's own refusal (which names the removal
+// or a missing instance).
 func removeItemLines(raws []string) string {
 	var keep []string
 	for _, l := range raws {
@@ -605,11 +609,17 @@ func removeItemLines(raws []string) string {
 }
 
 // removeItemGuidUnsupported reports a module that does not know the guid form:
-// the id form's usage line (it read "guid" as an item id) or an unknown-command
-// answer. The word-level match is the same kind the refusal matcher uses.
+// it read "guid" as an item id and answered its typed error record (`error
+// code=bad-id cmd=removeitem msg=guid`; ParseId fails on the word), or it does
+// not know the command (the id form's usage line or an unknown-command
+// answer). The word-level match is the same kind the refusal matcher uses.
 func removeItemGuidUnsupported(text string) bool {
 	lower := strings.ToLower(text)
-	return strings.Contains(lower, "usage:") || strings.Contains(lower, "unknown command")
+	if strings.Contains(lower, "usage:") || strings.Contains(lower, "unknown command") {
+		return true
+	}
+	return strings.Contains(lower, "code=bad-id") && strings.Contains(lower, "cmd=removeitem") &&
+		strings.Contains(lower, "msg=guid")
 }
 
 // parseRemoveItemInstance finds the module's `removeitem bot= guid= item=
