@@ -123,8 +123,8 @@ func TestGiveNeedsNoInstanceListTheModuleDoesNotName(t *testing.T) {
 	if got := bags.count(7720); got != 0 {
 		t.Fatalf("the granted copy must be gone, bags=%d", got)
 	}
-	if rm := bags.seen(".tb removeitem"); len(rm) != 1 || !strings.Contains(rm[0], " 7720 ") || strings.Contains(rm[0], "guid") {
-		t.Fatalf("the clear must use the module's id form, saw %v", rm)
+	if rm := bags.seen(".tb removeitem"); len(rm) != 1 || !strings.Contains(rm[0], " guid ") {
+		t.Fatalf("the clear must use the module's instance form, saw %v", rm)
 	}
 	if left := readGrants(t, prov.GrantPath); len(left) != 0 {
 		t.Fatalf("the settled grant must be retired: %+v", left)
@@ -153,9 +153,9 @@ func TestGiveToAHireThatAlreadyCarriesTheItemGivesNothing(t *testing.T) {
 
 // Rule 2: the clear removes the item's units by id only because the give had
 // a zero baseline, and only while the carried count still equals what the give
-// put there. The removal names the item id (the module has no per-instance
-// removal); the recorded instance ids are what the clear unequips by.
-func TestClearRemovesTheIdTheZeroBaselineProves(t *testing.T) {
+// put there. The removal destroys the exact instance the give's answer named,
+// wherever it lies, so the bot's own re-equip poll cannot race it.
+func TestClearDestroysTheInstanceTheGiveNamed(t *testing.T) {
 	prov, _, bags := bagProv(t)
 	if _, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 20); err != nil {
 		t.Fatal(err)
@@ -172,8 +172,8 @@ func TestClearRemovesTheIdTheZeroBaselineProves(t *testing.T) {
 		t.Fatalf("the granted 20 must go, bags=%d", got)
 	}
 	rm := bags.seen(".tb removeitem")
-	if len(rm) != 1 || rm[0] != ".tb removeitem Bheal 1708 20" {
-		t.Fatalf("the clear must remove the item id and the units the give sent, saw %v", rm)
+	if len(rm) != 1 || rm[0] != ".tb removeitem Bheal guid "+granted[0].GUID {
+		t.Fatalf("the clear must destroy the instance the give named, saw %v", rm)
 	}
 	if left := readGrants(t, prov.GrantPath); len(left) != 0 {
 		t.Fatalf("the settled grant must be retired: %+v", left)
@@ -630,10 +630,10 @@ func TestUnreadableReadBackAfterDeletionIsReported(t *testing.T) {
 	}
 }
 
-// Rule 2 and the worn path: a recorded worn copy is unequipped by the
-// instance the answer named (never by slot) and then removed with the item's
-// units; the hire's own worn piece is never touched.
-func TestWornGrantIsUnequippedAndRemovedWithTheItem(t *testing.T) {
+// Rule 2 and the worn path: a recorded worn copy is destroyed by the instance
+// the answer named (never by slot, and never through an unequip the bot's own
+// re-equip poll could undo); the hire's own worn piece is never touched.
+func TestWornGrantIsDestroyedByItsInstance(t *testing.T) {
 	prov, _, bags := bagProv(t)
 	bags.setWorn(14, 5555) // the hire's own cloak, no grant names it
 	bags.itemSlot[7720] = 0
@@ -663,17 +663,12 @@ func TestWornGrantIsUnequippedAndRemovedWithTheItem(t *testing.T) {
 	if ids := bagGUIDs(bags, 7720); len(ids) != 0 {
 		t.Fatalf("the recorded instance must be gone, held %v", ids)
 	}
-	unequip, removal := -1, -1
-	for i, l := range bags.lines {
-		if l == ".tb unequip Bheal guid "+granted[0].GUID && unequip < 0 {
-			unequip = i
-		}
-		if strings.HasPrefix(l, ".tb removeitem Bheal 7720") && removal < 0 {
-			removal = i
-		}
+	removals := bags.seen(".tb removeitem")
+	if len(removals) != 1 || removals[0] != ".tb removeitem Bheal guid "+granted[0].GUID {
+		t.Fatalf("only the recorded instance may be destroyed, saw %v", removals)
 	}
-	if unequip < 0 || removal < 0 || unequip > removal {
-		t.Fatalf("the worn copy must be unequipped by its instance before the removal: %v", bags.lines)
+	if got := bags.seen(".tb unequip"); len(got) != 0 {
+		t.Fatalf("no unequip may hand the piece to the re-equip poll, saw %v", got)
 	}
 	if got := bags.seen(".bot item"); len(got) != 0 {
 		t.Fatalf("nothing may be unequipped by slot: %v", got)
@@ -711,7 +706,7 @@ func TestSetupClearsWornLeftoversBeforeItGivesNewGear(t *testing.T) {
 	}
 	clearIdx, giveIdx := -1, -1
 	for i, line := range bags.lines[start:] {
-		if strings.HasPrefix(line, ".tb unequip Bheal guid ") && clearIdx < 0 {
+		if strings.HasPrefix(line, ".tb removeitem Bheal guid ") && clearIdx < 0 {
 			clearIdx = i
 		}
 		if strings.HasPrefix(line, ".tb additem Bheal ") && giveIdx < 0 {
@@ -719,7 +714,7 @@ func TestSetupClearsWornLeftoversBeforeItGivesNewGear(t *testing.T) {
 		}
 	}
 	if clearIdx < 0 {
-		t.Fatalf("the worn leftover must be unequipped by its GUID: %v", bags.lines)
+		t.Fatalf("the worn leftover must be destroyed by its instance GUID: %v", bags.lines)
 	}
 	if giveIdx < 0 || clearIdx > giveIdx {
 		t.Fatalf("the leftover clear must run before the first give (clear=%d give=%d): %v", clearIdx, giveIdx, bags.lines)
@@ -772,41 +767,11 @@ func TestKitLearnsItsArmorProficienciesBeforeItGives(t *testing.T) {
 	}
 }
 
-// A module that cannot unequip by instance leaves the worn grant worn,
-// pending and reported: no slot-based unequip stands in for it.
-func TestWornGrantWithoutInstanceUnequipIsLeftWorn(t *testing.T) {
-	prov, _, bags := bagProv(t)
-	bags.itemSlot[7720] = 0
-	if _, err := prov.giveItem(context.Background(), "Bheal", "Whitemane's Chapeau", 7720, 1); err != nil {
-		t.Fatal(err)
-	}
-	// The give's own instance is worn: `.tb additem` equipped it when its
-	// slot was free.
-	bags.refuseUnequip = true
-	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
-	if ok || !strings.Contains(ev, "unequip by instance refused") {
-		t.Fatalf("a worn grant the module cannot unequip by instance must be reported: ok=%v %q", ok, ev)
-	}
-	if got := bags.wornAt(0); got != 7720 {
-		t.Fatalf("the worn copy must stay worn, slot0=%d", got)
-	}
-	if got := bags.seen(".bot item"); len(got) != 0 {
-		t.Fatalf("no slot-based unequip may be sent: %v", got)
-	}
-	if got := bags.seen(".tb removeitem"); len(got) != 0 {
-		t.Fatalf("nothing may be removed while a copy is still worn: %v", got)
-	}
-	if got := readGrants(t, prov.GrantPath); len(got) != 1 {
-		t.Fatalf("the grant must stay: %+v", got)
-	}
-}
-
-// Review finding (medium): a replacement copy of the same item took the slot
-// after the clear read the count. The clear unequips only the instance the
-// grant names (the module then answers not-worn for it, since it is in the
-// bags) and never a slot: the replacement stays worn, and the count it caused
-// leaves the grant unproven.
-func TestReplacementInTheSlotIsNeverUnequipped(t *testing.T) {
+// Review finding (medium): a replacement copy of the same item takes the slot
+// (the bot's own equip, an unrecorded loot) before the clear acts. The carried
+// count no longer proves which units are the give's, so nothing is touched:
+// the replacement stays worn and no instance is destroyed.
+func TestAReplacementInTheSlotIsNeverTouched(t *testing.T) {
 	prov, _, bags := bagProv(t)
 	bags.itemSlot[7720] = 0
 	if _, err := prov.giveItem(context.Background(), "Bheal", "Whitemane's Chapeau", 7720, 1); err != nil {
@@ -815,7 +780,9 @@ func TestReplacementInTheSlotIsNeverUnequipped(t *testing.T) {
 	// The give's own instance is worn: `.tb additem` equipped it when its
 	// slot was free.
 	recorded := readGrants(t, prov.GrantPath)[0].GUID
-	bags.swapBeforeUnequip = true
+	bags.mu.Lock()
+	bags.swapWornLocked(0) // the bot puts an unrecorded copy on
+	bags.mu.Unlock()
 	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
 	if ok {
 		t.Fatalf("a copy replaced under the clear must not read ok: %q", ev)
@@ -834,18 +801,8 @@ func TestReplacementInTheSlotIsNeverUnequipped(t *testing.T) {
 	if !replacement.worn || replacement.slot != 0 || bags.wornAt(0) != 7720 {
 		t.Fatalf("the unrecorded replacement must stay worn in slot 0: %+v (%q)", *replacement, ev)
 	}
-	want, err := tbcmd.ItemInstanceGUID(recorded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	other, err := tbcmd.ItemInstanceGUID(replacement.guid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, l := range bags.seen(".tb unequip") {
-		if !strings.Contains(l, " guid "+want) || strings.Contains(l, " guid "+other) {
-			t.Fatalf("only the recorded instance may be unequipped, saw %q (recorded %s, replacement %s)", l, want, other)
-		}
+	if got := bags.seen(".tb removeitem"); len(got) != 0 {
+		t.Fatalf("nothing may be destroyed while the units cannot be attributed: %v", got)
 	}
 	if got := bags.seen(".bot item"); len(got) != 0 {
 		t.Fatalf("nothing may be unequipped by slot: %v", got)

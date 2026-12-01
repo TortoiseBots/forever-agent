@@ -195,3 +195,63 @@ func TestUnequipItemInstanceRefusesAForeignAnswer(t *testing.T) {
 		t.Fatal("a usage line must not read as an unequip")
 	}
 }
+
+// The instance removal names the GUID low part and reads the module's own
+// record, whatever the module adds after it (left= and from= are kept, never
+// required).
+func TestRemoveItemInstanceSendsTheGuidAndReadsTheRecord(t *testing.T) {
+	var sent []string
+	c := NewClient(&fakeRunner{script: func(line string, o command.Options) (*command.Reply, error) {
+		sent = append(sent, line)
+		if line != ".tb removeitem Bheal guid "+testCounter {
+			t.Fatalf("unexpected line %q", line)
+		}
+		return reply(o, "removeitem bot=Bheal guid="+testCounter+" item=7720 removed=1 left=0 from=worn"), nil
+	}})
+	res, _, err := c.RemoveItemInstance(context.Background(), "Bheal", testCounter)
+	if err != nil {
+		t.Fatalf("instance removal: %v", err)
+	}
+	if res.Removed != 1 || !res.HasLeft || res.Left != 0 || res.Item != 7720 || res.From != "worn" || res.GUID != testCounter {
+		t.Fatalf("parsed answer %+v", res)
+	}
+	if len(sent) != 1 {
+		t.Fatalf("sent %v, want one line", sent)
+	}
+}
+
+// A module without the instance form answers the id form's usage line (it read
+// `guid` as an item id): that is unsupported, never a removal and never a plain
+// refusal the caller could read as "nothing to do".
+func TestRemoveItemInstanceReportsAModuleWithoutTheForm(t *testing.T) {
+	for _, answer := range []string{
+		"TortoiseBots: usage: .tb removeitem <character> <item id> [count]",
+		"TortoiseBots: unknown command removeitem",
+	} {
+		c := NewClient(&fakeRunner{script: func(line string, o command.Options) (*command.Reply, error) {
+			return reply(o, answer), nil
+		}})
+		if _, _, err := c.RemoveItemInstance(context.Background(), "Bheal", testCounter); !errors.Is(err, ErrRemoveItemInstanceUnsupported) {
+			t.Errorf("%q must report the form unsupported: %v", answer, err)
+		}
+	}
+}
+
+// The answer must name the asked character and instance; another instance's
+// record is a bad report, never a proof this one went.
+func TestRemoveItemInstanceRefusesAForeignRecord(t *testing.T) {
+	cases := []string{
+		"removeitem bot=Bheal guid=9002 item=7720 removed=1 left=0",
+		"removeitem bot=Other guid=" + testCounter + " item=7720 removed=1 left=0",
+		"removeitem bot=Bheal guid=" + testCounter + " item=7720 removed=x left=0",
+		"removeitem bot=Bheal guid=" + testCounter + " item=7720 left=0",
+	}
+	for _, answer := range cases {
+		c := NewClient(&fakeRunner{script: func(line string, o command.Options) (*command.Reply, error) {
+			return reply(o, answer), nil
+		}})
+		if _, _, err := c.RemoveItemInstance(context.Background(), "Bheal", testCounter); !errors.Is(err, ErrBadReport) {
+			t.Errorf("%q must be a bad report: %v", answer, err)
+		}
+	}
+}
