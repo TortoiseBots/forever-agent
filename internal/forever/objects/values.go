@@ -401,7 +401,7 @@ func (i *Info) PowerSlot(powerType uint8) (int, bool) {
 		case powerCombo:
 			return 2, true
 		case powerHappiness:
-			// POWER_HAPPINESS is slot 6 on every creature (StatSystem.cpp:1223-1225). The core returns it only
+			// POWER_HAPPINESS is slot 6 on every creature (StatSystem.cpp:1266). The core returns it only
 			// for a hunter pet; the caller that reads the value checks the maximum it reported.
 			return 6, true
 		case 3: // POWER_ALTERNATE_QUEST
@@ -424,7 +424,7 @@ func (i *Info) PowerOf(powerType uint8) int32 {
 }
 
 // Happiness returns a hunter pet's happiness and the maximum it reported, from the creature power slot
-// POWER_HAPPINESS (SharedDefines.h:322, StatSystem.cpp:1223-1225). ok is false when the slot has no maximum, which
+// POWER_HAPPINESS (SharedDefines.h:322, StatSystem.cpp:1266). ok is false when the slot has no maximum, which
 // is what a warlock's pet and a unit whose slot never arrived carry; a value without a maximum is not happiness.
 func (i *Info) Happiness() (value, maximum int32, ok bool) {
 	slot, placed := i.PowerSlot(powerHappiness)

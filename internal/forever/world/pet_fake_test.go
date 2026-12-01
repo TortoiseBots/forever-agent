@@ -635,8 +635,8 @@ func TestServePetModeOffBarAndRPC(t *testing.T) {
 }
 
 // TestServePetHappiness: a hunter pet's happiness is POWER_HAPPINESS (27) in the creature's power slot 6
-// (StatSystem.cpp:1223-1225), and the state is the core's thirds of the reported maximum (Pet.cpp:952-960): below a
-// third unhappy, at or above two thirds happy, else content. A pet whose maximum is zero (a warlock's, or a unit
+// (StatSystem.cpp:1266), and the state is the core's integer thirds of the reported maximum (Pet.cpp:961-969): below
+// its third unhappy, at or above two thirds happy, else content. A pet whose maximum is zero (a warlock's, or a unit
 // whose slot never arrived) reports none of the three fields.
 func TestServePetHappiness(t *testing.T) {
 	for _, tc := range []struct {
@@ -646,11 +646,11 @@ func TestServePetHappiness(t *testing.T) {
 	}{
 		{"starving", 0, "unhappy"},
 		{"unhappy", 200000, "unhappy"},
-		{"below a third", 333333, "unhappy"},
-		{"at a third", 333334, "content"},
+		{"below a third", 333332, "unhappy"},
+		{"at a third", 333333, "content"},
 		{"content", 500000, "content"},
-		{"at two thirds", 666666, "content"},
-		{"above two thirds", 666667, "happy"},
+		{"below two thirds", 666665, "content"},
+		{"at two thirds", 666666, "happy"},
 		{"happy", 700000, "happy"},
 		{"full", 1000000, "happy"},
 	} {

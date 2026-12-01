@@ -365,7 +365,7 @@ func TestPowerSlotTable(t *testing.T) {
 	}
 }
 
-// TestPowerSlotHappiness pins POWER_HAPPINESS (27) to a creature's slot 6 (StatSystem.cpp:1223-1225) and to no
+// TestPowerSlotHappiness pins POWER_HAPPINESS (27) to a creature's slot 6 (StatSystem.cpp:1266) and to no
 // player slot: a player's power array follows the class table, which has no happiness row.
 func TestPowerSlotHappiness(t *testing.T) {
 	unit := Info{Type: TypeUnit, DisplayPower: 2} // a hunter pet's display power is focus, not happiness

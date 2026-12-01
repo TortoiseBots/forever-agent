@@ -40,10 +40,10 @@ pet fields on `ServeUnit`, the `owner` parameter of `units`), the `pet`/`pet_act
   `data.feedback` for an order). A pet announced already dead also gets a `pet_died` row (the Turtle client did the
   same). The last refusal is the `pet` result's `refused` until a new pet is summoned.
 - **Happiness**: `pet` reports a hunter pet's `happiness`, `happiness_max` and `happiness_state`. The value is
-  `POWER_HAPPINESS` (27) in the creature's power slot 6 (`SharedDefines.h:322`, `StatSystem.cpp:1223-1225`); the
-  state is the core's thirds of the reported maximum (`Pet.cpp:952-960`): `unhappy` below a third, `happy` at or
-  above two thirds, else `content`. A warlock's demon, and any pet whose `MaxPower[6]` is zero, reports none of the
-  three fields.
+  `POWER_HAPPINESS` (27) in the creature's power slot 6 (`SharedDefines.h:322`, `StatSystem.cpp:1266`); the
+  state is the core's integer thirds of the reported maximum (`Pet.cpp:961-969`): `unhappy` below a third, `happy`
+  at or above two thirds, else `content` — at a 1000000 maximum 333333 is `content` and 666666 is `happy`. A
+  warlock's demon, and any pet whose `MaxPower[6]` is zero, reports none of the three fields.
 - **Not reported**: `loyalty`. The client gets it in the stable list (`StablePetInfo::LoyaltyLevel`,
   `Pet.h:108-119`), not in the unit's fields, so it stays absent instead of guessed.
 
@@ -55,7 +55,7 @@ orders are compared byte for byte with the `pet` package's builders, and the eve
 own ring. Cases: the owner listing and the `owner` filter; the bar, its three spell buttons and each order's packet;
 the refusals (no pet, mounted, a passive spell autocast, an unknown action, attack with no target, an unknown spell);
 the events; the cleared bar; a malformed pet body counted as a parse error and merged into nothing; a hunter pet's
-happiness at each third of its reported maximum and a pet whose `MaxPower[6]` is zero reporting none of the fields.
+happiness at the core's integer third boundaries and a pet whose `MaxPower[6]` is zero reporting none of the fields.
 
 Mutations run by hand, one at a time, each caught by a named test:
 

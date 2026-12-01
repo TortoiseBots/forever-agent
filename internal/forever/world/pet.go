@@ -327,14 +327,14 @@ func (s *session) servePet() ServePet {
 	return out
 }
 
-// happinessState is the core's state of a hunter pet (Pet.cpp:952-960): below a third of the reported maximum is
-// unhappy, at or above two thirds is happy, else content. The comparisons multiply instead of dividing, so an exact
-// third is not lost to integer truncation.
+// happinessState is the core's state of a hunter pet (Pet.cpp:961-969): below a third of the reported maximum is
+// unhappy, at or above two thirds is happy, else content. The thirds are integer divisions, so at a 1000000 maximum
+// 333333 is content and 666666 is happy.
 func happinessState(happiness, maximum int32) string {
 	switch {
-	case int64(happiness)*3 < int64(maximum):
+	case int64(happiness) < int64(maximum)/3:
 		return "unhappy"
-	case int64(happiness)*3 >= 2*int64(maximum):
+	case int64(happiness) >= 2*int64(maximum)/3:
 		return "happy"
 	}
 	return "content"

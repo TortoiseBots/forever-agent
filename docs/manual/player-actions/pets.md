@@ -4,7 +4,7 @@ title: Pets
 description: "Read the character's pet and the state of its control bar, and give it orders: attack, follow, stay, react mode, cast and autocast."
 tags: [player-actions, pet, hunter, warlock]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-01T08:45:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T09:28:00Z }
 sources:
   - id: pet-methods
     resource: internal/forever/world/serve_pet_methods.go
@@ -34,7 +34,7 @@ depends on the bar (`cast`, `autocast_on`, `autocast_off`) is refused until the 
 | `present` | The character has a pet. Without one only `present: false` and `bar: false` are set. |
 | `guid`, `entry`, `name`, `level` | The pet's identity. |
 | `dead`, `health`, `max_health`, `power_type`, `power`, `max_power` | Its state. |
-| `happiness`, `happiness_max`, `happiness_state` | A hunter pet's happiness and its maximum, and the state the core derives from its thirds: `unhappy` below a third, `content` in between, `happy` at or above two thirds. Absent for a warlock's demon and for a pet whose happiness maximum never arrived. |
+| `happiness`, `happiness_max`, `happiness_state` | A hunter pet's happiness and its maximum, and the state the core derives from integer thirds: `unhappy` below a third, `content` in between, `happy` at or above two thirds. Absent for a warlock's demon and for a pet whose happiness maximum never arrived. |
 | `in_combat`, `target`, `distance`, `moving` | What it is doing. |
 | `bar` | The session holds the pet's control bar (it names this pet). |
 | `react` | `passive`, `defensive`, `aggressive` or `assist`. |
