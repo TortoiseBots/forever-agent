@@ -1042,6 +1042,31 @@ func TestServeCorpseKeepsTheCorpsesOwnMap(t *testing.T) {
 	}
 }
 
+// TestCorpseActionsRefuseAStaleEntrancePoint: a split-map corpse query answered outside the instance caches the
+// entrance point on the show map. After entering the corpse's map without querying again, the walk and the reclaim
+// refuse to use those coordinates on the dungeon map, and no reclaim packet goes out.
+func TestCorpseActionsRefuseAStaleEntrancePoint(t *testing.T) {
+	f := newDeathWorld(t)
+	ctx := context.Background()
+	f.killAndRelease(ctx)
+	// Queried from the entrance map: the corpse is in the dungeon on map 1, the point is the entrance on map 0.
+	f.corpseAt = CorpsePoint{X: 1000, Y: 2000, Z: 50, MapID: 1, ShowMapID: 0}
+	if _, err := f.s.CorpseLocation(ctx); err != nil {
+		t.Fatalf("CorpseLocation at the entrance: %v", err)
+	}
+	// The ghost enters the dungeon without querying again.
+	f.s.world = objects.NewWorld(1)
+	if err := f.s.RunToCorpse(ctx); !errors.Is(err, ErrCorpseRefresh) {
+		t.Fatalf("RunToCorpse = %v, want ErrCorpseRefresh", err)
+	}
+	if err := f.s.ReclaimCorpse(ctx); !errors.Is(err, ErrCorpseRefresh) {
+		t.Fatalf("ReclaimCorpse = %v, want ErrCorpseRefresh", err)
+	}
+	if f.coreSent(wire.CMSGReclaimCorpse) != 0 {
+		t.Fatalf("a reclaim went out against the stale entrance point: %v", f.sent)
+	}
+}
+
 // TestOfferAccepted: a resurrection offer arrives, AcceptResurrect answers 0 and the character comes back.
 func TestOfferAccepted(t *testing.T) {
 	f := newDeathWorld(t)

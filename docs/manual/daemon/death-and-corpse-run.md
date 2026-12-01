@@ -4,7 +4,7 @@ title: Death and the corpse run
 description: "Read the character's death state and drive a corpse run: release the spirit, find the corpse, run back, reclaim it, accept a resurrect, and run the live death checks."
 tags: [daemon, death, corpse, methods]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-29T21:30:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T07:46:23Z }
 sources:
   - id: serve-death
     resource: internal/forever/world/serve_session_methods.go
@@ -59,7 +59,7 @@ sends a packet.
 |---|---|---|---|
 | `release_spirit` | `{}` | `{}` | nothing when the spirit is already released (it is a no-op); `world: the character is not dead` when alive; `world: the character is not in the world yet` before login. |
 | `corpse_query` | `{}` | `{found, map, corpse_map, x, y, z}` | `world: the corpse's location is not known` when no answer arrives in 5 s or the answer names no corpse; `world: the corpse is on a transport (not supported)`; the character not being in the world. |
-| `reclaim_corpse` | `{}` | `{}` | `world: the character's spirit is not released` when alive or dead without a release; `world: the corpse's location is not known`; `world: the corpse is on another map`; `world: the character is farther from its corpse than the reclaim radius` (39 yd); `world: the corpse cannot be reclaimed yet` while the announced delay runs; `world: the server refused the corpse reclaim` when the server answers nothing. |
+| `reclaim_corpse` | `{}` | `{}` | `world: the character's spirit is not released` when alive or dead without a release; `world: the corpse's location is not known`; `world: the corpse is on another map`; `world: the corpse's point is on another map: query the corpse again` when the stored point is the entrance after the ghost entered the corpse's map; `world: the character is farther from its corpse than the reclaim radius` (39 yd); `world: the corpse cannot be reclaimed yet` while the announced delay runs; `world: the server refused the corpse reclaim` when the server answers nothing. |
 | `accept_resurrect` | `{}` | the `death_status` object (`dead`, `ghost`, `phase`, `released`, `resurrect`, ...) | `world: the character is not dead` when alive; `world: there is no resurrection offer to answer` when the offer expired or none arrived; `world: the resurrection did not happen` when the answer did not revive the character. |
 | `accept_summon` | `accept` (bool, default `true`) | `{summoner, accepted}` | `world: there is no summon offer to answer`; the character not being in the world. |
 | `area_trigger` | `id` (int, required) | `{already_sent}` | `area_trigger: needs a trigger id` for `0` or less; a send error. `already_sent` is `true` when the trigger already went out from the volume the character stands in (the walk into the portal that ran ahead of this call), so nothing was sent. |
@@ -92,6 +92,9 @@ checks the 39-yard radius before sending, and then waits for the resurrection.
    `map` and `x`/`y`/`z` are where the ghost walks: the map the client may show, which for a corpse inside a dungeon
    is the dungeon's entrance map at the entrance's position. `corpse_map` is the map the corpse is really on, so
    `map` and `corpse_map` differing means the ghost must take the portal (step 5) rather than reclaim at the point.
+   After the ghost enters the corpse's map, ask `corpse_query` again: the point answered from the entrance map is the
+   entrance, not the corpse's own position, so the walk and the reclaim refuse it (`world: the corpse's point is on
+   another map: query the corpse again`) until the query is answered there.
 
 4. Walk the ghost into 39 yd of the corpse. Walking is on the navmesh, or a straight walk with `walk_to` when the
    ghost is already close:

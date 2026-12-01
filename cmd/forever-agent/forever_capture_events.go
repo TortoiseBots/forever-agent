@@ -53,6 +53,12 @@ func foreverCaptureEventsCmd(args []string, stdout, stderr io.Writer) int {
 			return exitUsage
 		}
 	}
+	// The window is checked before the replay and before --out is opened: an inverted one must never replace an
+	// existing export with an empty file.
+	if !tFrom.IsZero() && !tTo.IsZero() && tFrom.After(tTo) {
+		fmt.Fprintln(stderr, "forever capture-events: --from is after --to")
+		return exitUsage
+	}
 	dir := fs.Arg(0)
 	recs, err := capturedir.ReadDir(dir)
 	if err != nil {

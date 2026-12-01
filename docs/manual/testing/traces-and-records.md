@@ -4,7 +4,7 @@ title: Traces and records
 description: What a run writes (trace, summary, combat log, run record, trials and scenario folders) and how trace-score re-reads a trace.
 tags: [testing, traces, records, formatting]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-29T21:30:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T07:46:23Z }
 sources:
   - id: trace-pkg
     resource: internal/trace/trace.go
@@ -258,6 +258,9 @@ synthetic - the run directory's clock plus 100 ms per record - and the summary o
 | `--kinds a,b` | every kind | keep only the named event kinds |
 | `--out FILE` | stdout | write the events to a file (mode `0600`) instead of stdout |
 | `--force` | off | let `--out` replace an existing file; never a capture file, and `--out` may not be the capture itself |
+
+`--from` later than `--to` is a usage error before the replay and before `--out` is opened: an existing export file is
+left untouched.
 
 Opcodes the writer never captures (time syncs, movement relays, the map change's own traffic) are counted as skipped
 rather than dispatched, because a capture holding one was edited. The last lines on stderr count the records handled,

@@ -133,6 +133,10 @@ var (
 	ErrCorpseUnknown = errors.New("world: the corpse's location is not known")
 	// ErrCorpseOnAnotherMap is a corpse the client cannot reach without a map change.
 	ErrCorpseOnAnotherMap = errors.New("world: the corpse is on another map")
+	// ErrCorpseRefresh is a corpse point whose coordinates are the show map's entrance, not the corpse's own point:
+	// once the ghost stands on the corpse's map, the query must be answered again there before the point can be
+	// walked to or reclaimed.
+	ErrCorpseRefresh = errors.New("world: the corpse's point is on another map: query the corpse again")
 	// ErrCorpseOnTransport is a corpse the server placed on a transport: the answer's coordinates are the
 	// transport's offsets, and this client models no transport, so the corpse is neither walked to nor reclaimed.
 	ErrCorpseOnTransport = errors.New("world: the corpse is on a transport (not supported)")
@@ -1001,9 +1005,14 @@ func (s *session) RunToCorpse(ctx context.Context) error {
 	if !validPoint(d.corpse) {
 		return ErrCorpseUnknown
 	}
-	if int32(s.world.MapID()) != d.corpse.MapID {
-		return fmt.Errorf("%w: the corpse is on map %d: walk to its entrance (this client does not change maps by walking)",
-			ErrCorpseOnAnotherMap, d.corpse.MapID)
+	// The stored X/Y/Z belong to ShowMapID. On a split point (a dungeon corpse) they are the entrance, so after the
+	// ghost enters the corpse's own map the point is stale and must be answered again there.
+	if cur := int32(s.world.MapID()); cur != d.corpse.ShowMapID {
+		if cur == d.corpse.MapID && d.corpse.ShowMapID != d.corpse.MapID {
+			return ErrCorpseRefresh
+		}
+		return fmt.Errorf("%w: the corpse's location is on map %d: walk to its entrance (this client does not change maps by walking)",
+			ErrCorpseOnAnotherMap, d.corpse.ShowMapID)
 	}
 	from := [3]float32{s.MoverX(), s.MoverY(), s.MoverZ()}
 	dist := objects.Distance(from[0], from[1], from[2], d.corpse.X, d.corpse.Y, d.corpse.Z)
@@ -1058,6 +1067,11 @@ func (s *session) ReclaimCorpse(ctx context.Context) error {
 	if int32(s.world.MapID()) != d.corpse.MapID {
 		return fmt.Errorf("%w: the corpse is on map %d: walk to its entrance (this client does not change maps by walking)",
 			ErrCorpseOnAnotherMap, d.corpse.MapID)
+	}
+	// A split point's coordinates are the show map's entrance, not the corpse's own position: the distance check
+	// would measure against the wrong point, so the query must be answered again on the corpse's map.
+	if d.corpse.ShowMapID != d.corpse.MapID {
+		return ErrCorpseRefresh
 	}
 	if dist := objects.Distance(s.MoverX(), s.MoverY(), s.MoverZ(), d.corpse.X, d.corpse.Y, d.corpse.Z); dist > ReclaimRadius {
 		return fmt.Errorf("%w: %.1f yd away (the radius is %d)", ErrCorpseTooFar, dist, ReclaimRadius)

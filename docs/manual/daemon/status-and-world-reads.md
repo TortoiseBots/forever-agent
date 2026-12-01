@@ -4,7 +4,7 @@ title: Status and world reads
 description: Read the character's own state and the units, game objects, ground spells, item data and map picture around it.
 tags: [daemon, status, units, world, reads]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-29T21:30:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T07:46:23Z }
 sources:
   - id: serve-status
     resource: internal/forever/world/serve.go

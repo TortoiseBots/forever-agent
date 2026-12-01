@@ -185,6 +185,42 @@ func TestCaptureEventsCommandWritesJSONL(t *testing.T) {
 	}
 }
 
+// TestCaptureEventsRefusesAnInvertedWindow: --from after --to is a usage error before --out is opened, so an
+// existing export is never replaced by an empty one.
+func TestCaptureEventsRefusesAnInvertedWindow(t *testing.T) {
+	const runName = "20261123T120000Z-01020304"
+	dir := captureEventsDir(t, runName, []capEventRec{
+		{opcode: wire.SMSGGroupDestroyed},
+		{opcode: wire.SMSGChat, payload: capEventChat("Replaychat", "SENTINEL-REPLAY-CHAT")},
+	})
+	outFile := filepath.Join(t.TempDir(), "events.jsonl")
+	if err := os.WriteFile(outFile, []byte("previous export\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	start, err := time.Parse("20060102T150405Z", "20261123T120000Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runCLI("forever", "capture-events", "--from", start.Add(time.Second).Format(time.RFC3339),
+		"--to", start.Format(time.RFC3339), "--out", outFile, "--force", dir)
+	if code != exitUsage {
+		t.Fatalf("an inverted window: exit %d (stdout %q stderr %q)", code, out, errOut)
+	}
+	if out != "" {
+		t.Fatalf("an inverted window wrote %q", out)
+	}
+	if !strings.Contains(errOut, "--from") || !strings.Contains(errOut, "--to") {
+		t.Fatalf("the refusal is %q", errOut)
+	}
+	raw, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "previous export\n" {
+		t.Fatalf("the existing export changed to %q", raw)
+	}
+}
+
 // TestCaptureEventsRefusesMissingRun: a directory with no run is a usage error, never an empty file.
 func TestCaptureEventsRefusesMissingRun(t *testing.T) {
 	if code, _, _ := runCLI("forever", "capture-events", t.TempDir()); code != exitUsage {
