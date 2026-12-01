@@ -92,3 +92,55 @@ func TestForeverPathCheckInstanceNeedsTheParent(t *testing.T) {
 		t.Fatalf("a bare --parent: %q", errOut.String())
 	}
 }
+
+// TestForeverPathCheckServer is test 10: --server appends ForeverCore's path lines to today's output and
+// keeps today's exit codes, the server flags need --server, and a NOPATH type exits exitWorld.
+func TestForeverPathCheckServer(t *testing.T) {
+	dir := navfixture.WriteForeverDir(t, 70, navfixture.LCorridor(0), nil)
+	base := []string{"--navmesh", dir, "--map", "70", "--from", "12,12,0", "--to", "48,48,0"}
+
+	var out, errOut bytes.Buffer
+	if code := foreverPathCheckCmd(context.Background(), base, &out, &errOut); code != exitOK {
+		t.Fatalf("without --server: exit %d (%s)", code, errOut.String())
+	}
+	plain := out.String()
+
+	out.Reset()
+	errOut.Reset()
+	args := append(append([]string{}, base...), "--server")
+	if code := foreverPathCheckCmd(context.Background(), args, &out, &errOut); code != exitOK {
+		t.Fatalf("with --server: exit %d (%s)", code, errOut.String())
+	}
+	withServer := out.String()
+	if prefix, _, ok := strings.Cut(withServer, "path-check: server "); !ok || prefix != plain {
+		t.Fatalf("--server changed today's lines:\n--- plain ---\n%s\n--- with server ---\n%s", plain, withServer)
+	}
+	for _, want := range []string{
+		"path-check: server path: type 0x01 (normal)",
+		"path-check: server end 48.00 48.00 0.00 (0.0 yd from the goal)",
+		"path-check: server point 0/",
+	} {
+		if !strings.Contains(withServer, want) {
+			t.Fatalf("--server output has no %q:\n%s", want, withServer)
+		}
+	}
+
+	for _, extra := range [][]string{{"--slope-coefficient", "1"}, {"--real-player"}} {
+		out.Reset()
+		errOut.Reset()
+		args := append(append([]string{}, base...), extra...)
+		if code := foreverPathCheckCmd(context.Background(), args, &out, &errOut); code != exitUsage {
+			t.Fatalf("%v without --server: exit %d (%s)", extra, code, errOut.String())
+		}
+	}
+
+	out.Reset()
+	errOut.Reset()
+	args = []string{"--navmesh", dir, "--map", "70", "--from", "500,500,0", "--to", "12,12,0", "--server"}
+	if code := foreverPathCheckCmd(context.Background(), args, &out, &errOut); code != exitWorld {
+		t.Fatalf("a nopath server type: exit %d (%s)", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "path-check: server path: type 0x08 (nopath)") {
+		t.Fatalf("nopath output:\n%s", out.String())
+	}
+}

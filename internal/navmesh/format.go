@@ -270,7 +270,7 @@ type Filter struct {
 }
 
 // WalkFilter is this package's walking filter for the format. Forever includes every surface the server's
-// player filter includes except the damaging liquids (PathGenerator.cpp:957-990): ground, steep, water and road,
+// player filter includes except the damaging liquids (PathGenerator.cpp:1205-1325): ground, steep, water and road,
 // with magma/slime excluded. For MaNGOS it is exactly the old IncludeFlags/ExcludeFlags pair, so the 1.12
 // client's plans do not change.
 //
@@ -280,9 +280,9 @@ type Filter struct {
 // world route had to leave every road.
 //
 // Steep is included deliberately. The server has included NAV_GROUND_STEEP in the player filter since 2026-05-21
-// (PathGenerator.cpp:957-975): excluding it only ever stopped start/end resolution (a player on a steep river
+// (PathGenerator.cpp:1233-1257): excluding it only ever stopped start/end resolution (a player on a steep river
 // bank or at a spirit healer got NoPath while the mesh was fully connected) and never made a walk safer; the
-// server's SetSlopeCoefficient cost (PathGenerator.cpp:1016-1018) is what discourages routing through steep
+// server's SetSlopeCoefficient cost (PathGenerator.cpp:1305-1309) is what discourages routing through steep
 // ground, and this package's plain Detour has no slope cost. Without NAV_GROUND_STEEP the client would answer
 // "start not on the navmesh" for a character the server itself can path from. The tradeoff is named: a client
 // route may cross a 55-70° slope (TileBuilder.cpp:289-296) rather than go round it.
@@ -306,7 +306,7 @@ func (f Format) GroundFilter() Filter {
 
 // ServerPlayerFilter is PathGenerator::CreateFilter's player branch: every walkable surface is included
 // (ground, steep, water, magma/slime and road) and nothing is excluded; the server later weighs liquid
-// and slopes by area cost instead of filtering them (PathGenerator.cpp:923-986). A client that wants a
+// and slopes by area cost instead of filtering them (PathGenerator.cpp:1205-1325). A client that wants a
 // route every server movement check accepts uses this; WalkFilter is the safer choice that keeps a
 // walker out of lava.
 func (f Format) ServerPlayerFilter() Filter {

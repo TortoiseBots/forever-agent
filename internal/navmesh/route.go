@@ -9,7 +9,7 @@ import (
 	"fmt"
 )
 
-// RouteKind is how the server classifies a path (PathGenerator.cpp:366-470, :530-545): normal
+// RouteKind is how the server classifies a path (PathGenerator.cpp:495-902, :629-646): normal
 // (complete), incomplete (partial) and nopath (none).
 type RouteKind string
 
@@ -163,7 +163,7 @@ func densify(eng *engine, corners []Vec3, f Filter) []Vec3 {
 
 // Snap returns the walkable point nearest p within the server's search boxes: 3 yd round and 5 yd of
 // height, then 3 yd round and 50 yd of height (PathGenerator::GetPolyByLocation,
-// PathGenerator.cpp:341-355). ok is false when neither box finds a polygon or the tile is missing.
+// PathGenerator.cpp:425-493). ok is false when neither box finds a polygon or the tile is missing.
 func (p *Planner) Snap(mapID uint32, pt Vec3) (Vec3, bool, error) {
 	if p.dir == "" {
 		return Vec3{}, false, errors.New(`navmesh: no tiles folder; set "mmaps_dir" in the settings file`)
