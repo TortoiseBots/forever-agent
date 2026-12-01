@@ -4,7 +4,7 @@ title: Plan tools
 description: Check, lint, probe, stage, export, scout and compare a dungeon plan offline, before it costs a run.
 tags: [dungeons, tools, checks, export]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-01T18:30:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T21:30:00Z }
 sources:
   - id: plan-check
     resource: cmd/forever-agent/plan_check_cmd.go
@@ -22,6 +22,10 @@ sources:
     resource: cmd/forever-agent/stage_check_cmd.go
   - id: plan-scout-cmd
     resource: cmd/forever-agent/plan_scout_cmd.go
+  - id: path-parity-cmd
+    resource: cmd/forever-agent/forever_path_parity.go
+  - id: path-parity-answer
+    resource: cmd/forever-agent/path_parity_answer.go
   - id: plan-export-cmd
     resource: cmd/forever-agent/plan_export_cmd.go
   - id: plan-diff-cmd
@@ -400,6 +404,66 @@ that reaches partway, and `none`, no route at all): the step's `live_walk` check
 its `reached_yd` says how far the session stood from the hop's origin when the answer came, and the pass goes on to the
 next stand instead of stopping. One note (`live walks: N stand(s) without a full route`) counts them. Any other walk
 error still stops the pass part-way with its own row.
+
+# forever path-parity
+
+Replays a plan's hops on a running ForeverCore server and compares the server's own `.mmap path` answer with the
+offline replay of the same query, one hop at a time. It automates the live row of issue #313: the server's smooth
+path and the offline `ForeverServerPath` answer are compared per hop, and the record says for each hop whether the
+type bits, the point count and the actual end match.
+
+```bash
+forever-agent forever path-parity --slot DIR --navmesh DIR --out FILE \
+    (--plan FILE | --hop 'X,Y,Z>X,Y,Z' [--map N]...) [--parent MAP=PARENT[,..]] [--bot NAME] \
+    [--slope-coefficient F] [--arrive YD] [--move-timeout DURATION] [--max-minutes N]
+```
+
+- `--slot` is the slot dir of a running `forever serve` session. The session's character must be on the plan's map
+  (in its instance) and must hold the GM permission: the first line, `.gm on`, goes through the daemon's GM guard,
+  so a non-GM account is refused there and nothing else is sent. Exactly one bound bot party must exist; the
+  command reads the module's commander cards and refuses when none or several leads are bound, because the module's
+  `cmd move` acts on its own binding and a move could otherwise go to another party.
+- `--plan` samples the plan's walk hops in the run's order (`planexport.ForeverWalkPoints`): each leg's via points
+  and `to`, the pull groups' approach points or their computed stand, the steps' stand points and the boss. A hop
+  the run does not path is recorded as skipped, never queried: a `direct` waypoint, a `check_skip` hop, a `gm_cross`
+  hop, and a hop inside the walker's 2 yd arrival radius (`PlayArriveYd`; the TortoiseBots run leader's 3 yd rule is
+  not the Forever walker's). A `direct`, `check_skip` or `gm_cross` hop is still placed live, so the hops after it
+  are sampled from the far side: a straight `direct` move, the module's walked move, or `.bot summon` respectively.
+- `--hop` samples explicit hops instead, on `--map`; `--plan` and `--hop` are exclusive.
+- `--parent` gives the v16 tile set's parent-map rule (`MAP=PARENT`, repeatable), the same rule the server loads an
+  instance's parent tiles with.
+- `--bot` names the party bot that stands at each hop's start; without it the bound card's lead is used. It must be
+  a member of the bound party.
+- `--slope-coefficient` is the server's `Pathfinding.SlopeCoefficient` used by the offline replay (default `0`).
+- `--arrive` is how near the bot must stand to a hop's start (default `2` yd XY, the walker's arrival radius).
+- `--move-timeout` bounds one bot move (default `1m`); `--max-minutes` bounds the whole pass.
+
+One hop runs in this order: the GM stands at the hop's start (`.go xyz`), the module's own party order moves the bot
+there (`.tb cmd move`), the bot is selected and the selection is confirmed from the server's own target field, the GM
+stands at the hop's end, `.mmap path` is sent, and its answer is parsed. A bot the module refuses to move (an
+unreachable start, a module without the `cmd move` package) leaves the hop not run with the module's own answer, and
+the pass goes on to the next hop; a crossing that cannot be placed stops the pass, and the hops behind it are recorded
+not run with the crossing named. The answer prints the endpoints the server queried with (`StartPosition`,
+`EndPosition`), so the offline query is asked exactly those two points, not a re-read of them; the record also
+carries how far the live endpoints drifted from the plan's points.
+
+The answer's `Length` is the smoothed point count (the core prints `pointPath.size()`), and `Type` is the core's
+decimal `PATHFIND_*` bit set. A hop passes when all three hold: the type bits are equal, the point count is within 2,
+and the server's actual end is within 1 yd of the offline one in XY and 3 yd in Z (the offline replay has no terrain
+height normalization, so its Z is the mesh Z). Before the comparison, each live endpoint must stand within 3 yd of
+the plan's point in XY and Z: a sample on another floor at the same XY, or one that fell off its point, is recorded
+not run with the drift named, never compared. A hop the answer cannot give (a map without a loaded navmesh, a
+selection that fell back to the GM character, another building than the smooth path, an offline replay error) is
+recorded as not run with the reason.
+
+`--out` gets one JSON record: `map`, the plan's name, the slope coefficient, the source budgets (`bot`: the
+offline replay's bot-player 512/512 budgets, which a module bot player uses on the server; a real player or a
+creature would answer with 74, so `--bot` must name a bot), one row per hop
+(`server` and `offline` type, type names, point count and actual end; `delta` with `type_equal`, `points`,
+`end_xy_yd` and `end_z_yd`; the plan's points and the endpoint drift in XY and Z; `verdict` and `reasons`), and a `summary`
+with the counts, the thresholds and `pass` — true when at least one hop was queried, none failed and none was left
+unrun. The command exits `0` when the summary passes, `1` when it does not, `2` on a usage error and `5` when the
+session or its account cannot be used.
 
 # plan-diff
 
