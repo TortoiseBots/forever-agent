@@ -4,7 +4,7 @@ title: Check your first rotation
 description: List, show and check a rotation file, then A/B it against another with the pull test.
 tags: [turtle, combat, rotation, tutorial]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-05T20:35:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T16:32:00Z }
 sources:
   - id: rotations-doc
     resource: docs/ROTATIONS.md
@@ -14,12 +14,14 @@ sources:
     resource: cmd/forever-agent/pulltest_cmd.go
 ---
 
-This page describes the Turtle 1.12 stack. These commands refuse a ForeverCore server.
+This page describes the Turtle 1.12 stack: the rotation file plays in the Turtle client brain.
+`pulltest` refuses a ForeverCore server; `rotation check` reads files only and also checks them against the Forever spell data.
 
 # Check your first rotation
 
-> **Turtle only.** `rotation` and the rotation files it plays are the Turtle brain; a Forever server has no
-> replacement yet (`forever-agent help`).
+> **The brain is Turtle only; the check is not.** A rotation file plays in the Turtle client brain, and no Forever
+> brain plays one yet. `rotation check` and `rotation show` read nothing but the files, so they also read the Forever
+> spell data with `--forever` or `--spells DIR`; see [Combat CLI](reference-cli.md#rotation).
 
 You take a rotation file from idea to proof: see what is built in, read one, check yours, and compare two arms on the same pull. Nothing here logs in; the first three steps read files only.
 
