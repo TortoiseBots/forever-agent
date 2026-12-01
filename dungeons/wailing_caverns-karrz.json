@@ -1,0 +1,3511 @@
+{
+  "version": 1,
+  "name": "wailing_caverns-karrz",
+  "kind": "dungeon",
+  "status": "mapped (not live-checked)",
+  "forever_status": "exported (2026-11-29, #301 full-run leg fixes: all 205 exported unit rows take a ForeverCore map-43 spawn of their entry under the module's plan match (one spawn per row, 15 yd; 0 missing) and plan-check --forever with the map-43 v16 tiles and no --spawns reports 249 points with 0 navmesh point or walk-hop issues (129 hops planned, 3 exempt) and 66 lint findings, 1 failing it (exit 11); the same check with --spawns tools/dungeongen/testdata/map43-forever (one map's export, read as map 43) reports 142 lint findings, 49 failing it (exit 11: water 3, edge 44, ledge 3, short hop 11, aggro 1, patrol 5, climb_anchor 5, joiners 70) and 7 warnings; plan-export --forever refuses no field (13 legs, 155 steps without a navmesh, 170 with the v16 tiles: 89 pull, 6 boss, 60/75 move; 184 pack units, 205 unit rows, 6 boss rows); Lady Anacondra is a pack member at all four of her pool spots, with no boss row (the run engine's instance search counts a dead-and-gone spawn only when it is the boss row's own spawn, so a row at one spot pauses 'not found' on the other three resets; the two module edits it needs (a map-wide search of her entry's spawns, then the dead-and-gone rule) are written in docs/forever/POOLED-BOSS-ROW.md); the cobrahn_b Viper pack and pythas_c's Shambler pack carry approach points; pythas_a carries the walk from the Cobrahn boss to its start as 18 via points, every hop under 60 yd, so the return chain the module reverses has no long jump; the Serpentis hop is marked as the only join (no walkable route either way). A full bot-led run on 2026-11-30 (the module's run leader) killed the six bosses with 0 deaths and 0 wipes: Kresh, Cobrahn, Pythas, Skum, then Serpentis and Verdan after one restart at the hop, with the party placed on the ramp side. The hop itself stopped the run: its `move_hop_exact` step was refused 'too-far' for a follower with no complete navmesh path to the landing, because the module's run engine does not yet join a direct step's followers onto the lead bot's line (TortoiseBots does, and the shared run policy already gathers for that join). The hop is exported as the plan's own direct step and the plan check exempts it; the run's refusal is the module's follower join, not a missing plan point, and the plan stays `mapped` with its spawn-aware lints still failing (49 findings). Until the module joins them, a bot-led run from the lower cave stops here at the recorded run's server step 169, and an operator restarts at the next server step after the refusal, the first step after the exported `move_hop_exact` row.)",
+  "map": 43,
+  "entrance": {
+    "x": -158.441,
+    "y": 131.601,
+    "z": -74.2552
+  },
+  "entrance_trigger": 228,
+  "entrance_tele": "wc",
+  "outside_tele": "WailingCaverns",
+  "portal": {
+    "map": 1,
+    "x": -753.596,
+    "y": -2212.78,
+    "z": 21.5403
+  },
+  "level_band": [
+    18,
+    23
+  ],
+  "tank_min_hp": 850,
+  "hire_composition": [
+    "warrior:tank",
+    "priest:healer",
+    "mage:dps",
+    "rogue:dps",
+    "hunter:dps"
+  ],
+  "fleers": [
+    3840,
+    3674
+  ],
+  "cc_priority": [
+    3840
+  ],
+  "kill_first": [
+    3671
+  ],
+  "notes": [
+    "Forever check (2026-11-29, issue #301, ForeverCore world DB, tools/dungeongen/export-forever.sh map 43: 320 normal spawns): plan-export --forever refuses no field and writes 13 legs, 155 steps without a navmesh (89 pull, 6 boss, 60 move; 170 steps with the ForeverCore v16 tiles) and 184 pack units, 205 unit rows and 6 boss rows. The plan test holds every unit row to the module's own plan match (one spawn per row, the nearest free first, 5 yd matched and 15 yd near): 205 rows, 0 missing. plan-check --forever: 249 points, 0 issues; 129 walk hops planned from the entrance, 3 exempt (the serpentis check_skip hop and two inside the run's 2 yd arrival radius); 7 warnings; 142 lint findings, 49 fail the check (the mapped route's joiner lints and one stand aggro: pythas_a's pull group 1 approach -50 112 -105.42 stands 11 yd from a Deviate Crocolisk of the pull's own entry that no row takes, spawn 20026257 at -39.1 113.4 -106.2, 7 yd inside its aggro+8+wander reach; the row's 23.8 yd reach from its pack at -50.5 81.7 does not cover it, so it is another pack of the entry and its aggro counts at the stand (an entry-wide exemption left out every spawn of the row's entries and did not report it). The Cobrahn to pythas_a walk is 18 via points from the Cobrahn boss, each hop under 60 yd and every point more than 15 yd from a hostile spawn no pull group claims; pythas_a's first via is the Cobrahn boss, so the return plan's back_pythas_a ends there and back_cobrahn_c begins there instead of on a 265-yd row. Lady Anacondra's four pool spots each carry her as a pack member and she has no boss row: a row stands at one point, and the pool puts her at another spot on three resets of four, so the pack at the spot that is up pulls and kills her. The cobrahn_b Viper pack and the pythas_c Shambler pack carry approach points on the floor (the two live walk:partial stands of 2026-11-29).",
+    "Wailing Caverns (map 43), written offline from the world database export of tortoise-wow (tools/dungeongen/testdata/map43, read with export.sh; re-exported 2026-10-15 and identical; movement.tsv holds the patrol paths), the instance script src/scripts/dungeons/wailing_caverns (instance_wailing_caverns.cpp, wailing_caverns.cpp), the core's creature_spells, creature_ai_events and spawn pool tables and the navmesh tiles of map 43 (a local mmaps checkout on the build VM). MAPPING WALK (2026-10-15, a GM-invisible character, no bots, nothing attacked, tests/walk-wc in the audit folder): the whole route was walked, 401 walk_path calls, 12 legs, 0 replans, 0 stuck; every member of every pull group was found at its plan position (0 to 5 yd, 9 yd worst: one Python at Cobrahn), none missing except Lady Anacondra's three spots that were not up (she was up at spot 2, in the pack the plan has there); the patrol rounds were timed. The status is therefore 'mapped (not live-checked)': nobody has run it with a party and the hop below is still unsettled. Wowhead Classic (zone 718, the strategy guide 7843 and the npc pages with their comments, read from the raw page with tools/wowhead/wh.py) was read for the tips; it is data and the database and the script win: where they differ it is said below ('Wowhead differences').",
+    "ROUTE (about 6213 yd of navmesh path from the entrance to Verdan to every member position, 13 legs, 89 pull groups with 184 mobs, 8 patrols: the zandara and vangros legs are dropped for the second server): the cave mouth and Lady Anacondra's four possible spots (anacondra_a, anacondra_b), north to Lord Cobrahn (cobrahn_a to cobrahn_c; 861 yd from the last Anacondra spot, a dead end), back through the cave mouth and down the south road to Lord Pythas (pythas_a to pythas_c), Skum in the far south-west (skum, a 372 yd dead end), the west column up to the foot of the ramp (west_column) and the hop onto it (serpentis: Lord Serpentis, then verdan: Verdan the Everliving). The order is the shortest of the ones tried (the four Fanglords all lie on dead-end branches; the other orders came to 6900 yd and more). The Disciple of Naralex event is a segment of its own in dungeons/wailing_caverns-extra.json: the way back from Verdan to the Disciple is not walkable (the navmesh has two parts and the only join is the one-way hop), so the event's first leg walks to the ramp lip and takes the hop down to the foot (the Serpentis hop the other way, live-probed 3 of 3 on 2026-10-22: no GM needed), and this plan stays free of any GM move and of the event.",
+    "The four Fanglords (Lady Anacondra 3671, Lord Cobrahn 3669, Lord Pythas 3670, Lord Serpentis 3673) unlock the Disciple event: instance_wailing_caverns.cpp opens the Disciple's second gossip menu (202, 'Let the event begin!') only when all four are DONE. Skum (3674), Verdan (5775) and Kresh (3653) are not part of it. Mutanus the Devourer (3654) has no spawn row; the escort script summons him. Wowhead comments: the escort can be tried once per reset (if the Disciple dies or the party wipes, the instance has to be reset and the four killed again), and a run split over two lockouts cannot start it.",
+    "Lady Anacondra has FOUR spawn rows (guids 27366, 1177978, 1177979, 1177980) in one spawn pool (pool_template 10004, max_limit 1): one of -67.8 122.6 -89.9, 46.5 184.0 -89.2, 15.3 297.2 -87.7 and -54.0 271.4 -92.8 is up per reset (Wowhead comments say 3 to 5 spots in the first big cave and that she is always somewhere; the database has four). A boss has one position and the plan has no way to say 'one of these', so each spot is a MEMBER of the pack that stands at it, last in that group's entries (group 10 of anacondra_a, group 4 of anacondra_b, group 9 of anacondra_b, group 2 of cobrahn_a): the member exists only while her pool spot is up, the group is the pack with her and the driver pulls it as one. Each of those packs stood 3 to 4 yd from her spawn (one Druid of the Fang stood on it) and would have been pulled with her anyway; a one-member group of her at each spot (the first version) pulled the trash with her without any boss handling. Her kill order is the plan's: kill_first has her (3671; the Druids of the Fang are cc_priority, and a kill_first entry is never crowd-controlled), the leg notes carry her interrupts. NOT tested live. A boss row cannot stand for her either: the boss step's own spawn is the unit row it carries, and the instance search counts a dead-and-gone spawn only when it is that own spawn, so on the three resets the pool puts her at another spot the search finds neither her alive nor a corpse and the run pauses 'not found' (alive elsewhere pauses too, unless skip_unreachable). She stays a pack member at every spot, and the run's boss list does not record her kill. The fix is two edits in the module's search: it must read every spawn of her entry on the map (today it gets only the step's own unit rows), then count a dead-and-gone spawn that is not the step's own; a boss row at this leg's spot follows. Both are written out in docs/forever/POOLED-BOSS-ROW.md.",
+    "Pull radii: a pull group's radius is the distance from one of its positions within which a unit of its entries counts as a member (default 25 yd). The generator cut each radius to stay short of the nearest hostile spawn that is not a member of the group (radius = that gap - 3.5 yd, 6 yd at least, 25 at most), so a neighbouring pack is not dragged in by the radius; tools/dungeongen's TestNoMobStandsInAPullGroupsRangeUnlisted fails for any hand-written plan with a mob (another pack's, a boss, a forgotten spawn) within a group's radius + 3 yd that the group does not list. The adds that stand with a boss are the boss's first, not a pull group (Cobrahn's three Pythons, Pythas's Shambler and Druid), because the boss would otherwise be inside the group's radius.",
+    "The hop (NOT walkable; the walk measured it): the navmesh of map 43 has two parts that do not touch. The big one holds everything from the cave mouth to Skum; the other (331 polygons, z -64 to -21) is the winding ramp up to the Serpentis hall with Serpentis and Verdan. The only place the two come near each other is the foot of the ramp, -293.3 0.5 -58.0 (main mesh, server floor -58.44) and -289.1 3.2 -64.1 (ramp, floor -64.25): between them the server's floor height (.gps FloorZ, 10 samples) is -105.5, so there is NO floor for about 3.9 yd (a gap with a 47 yd drop) and the far side is 6 yd lower. Going DOWN is a running jump across 4 yd that lands 6 yd lower (no fall damage under 14.6 yd), which matches the Wowhead comment 'jump down onto the ledge'; going back UP is a 6 yd climb that no player can make, and the navmesh has no link either way (path_to from the ramp back to the foot is partial, 7.9 yd short). A party that follows the mesh cannot cross at all; the walk crossed it only with the agent's walk_to, which has no collision (the server's anticheat took both positions). The plan crossed it with a gm_cross waypoint until 2026-10-18 (a direct via with \"gm_cross\": true, remote runs only): the party walked to the foot, then a GM account moved it to the ramp point (the commander's character `.go xyz`, `.bot summon` for the lead bot, `cmd summon` for the others; the run went on when every living member was within 10 yd of the point). The probe of 2026-10-18 (tests/wc-hop-probe-2, slot 2, a level-46 commander and four level-23 hires) shows which part of that a GM is not needed for: with the lead bot standing exactly on the foot (-293.3 0.5 -58.4, 0.00 yd; it was placed there with GM summon tooling, not by a walk), the plan's plain `direct` step to -287.5 5.0 -63.6 (via 2), exempted by its `check_skip`, was acked in three `cmd move <L> direct` orders (14:34:01 and 14:37:24 to -287.5 5.0 -63.6, 14:38:27 to -285.9 6.9 -63.2), with no GM command at all and 0 deaths. The lead bot stood exactly on the landing (0.0 yd, its z within 0.05 yd); the followers landed 0.9 to 7.3 yd away, their z 0.25 to 2.55 yd from the landing floor (2.55 is one first sample of Jina at 14:38:27, 0.25 by the next sample; otherwise 0.25 to 1.37 yd), all of them on the ramp, stable for 15 to 18 s, nobody below z -70. The foot is now an `exact` waypoint (the merged driver change, PR 235): the driver walks the lead bot back along the incoming path when the last stretch is too short for the module to carry a move out, holds it within 1.5 yd of the point with a fresh 2 s stationary proof, and fails the step without sending a direct order when it cannot prove the stand, so no direct step is launched from the 5 yd arrival a plain walk ends at (run A3 stopped about 2.5 yd short, 13:33; the line from 4 to 5 yd short was never tried). What stays unproven: no live run has used the driver on this hop yet (its regather of the followers after a direct step, 5 yd and 1.5 yd up or down, is untested on this gap), the TortoiseBots run leader side of the exported `move_direct` row (its own arrival tolerance, and the SQL mirror re-export at the new landing) is Sagiroth's step, the probe is one group, and the probe's instance question is open (the commander's `.gps` read instance 177 while the feed listed the party in 176; the measurements do not depend on it). The old edge point -289.1 3.2 -64.1 was dropped because a `.go xyz` there fell to the chasm floor (z -105.5) three times (run A3 13:33-13:40, the hop probe 13:57:56, this probe 14:31), so the landing is 2.9 yd in from the edge. The way back up stayed impossible: `cmd move -293.3 0.5 -58` from the ramp was acked and the lead stopped at the ramp edge -289.1 3.2 -64.2, 5.0 yd short (14:35:15-14:35:55), so nothing may ask the party to cross upwards. The plan check does not walk the direct hop (its `check_skip` lists it as skipped; the other way round it would report the missing mesh path). Every other contact of the two mesh parts is 28 yd or more up or down.",
+    "Probe of the hop (2026-10-18, tests/wc-hop-probe-2, slot 2: a level-46 commander and four level-23 hires): with the lead bot on the exact foot position (-293.3 0.5 -58.4, 0.00 yd; placed there with GM summon tooling, not by a walk), `cmd move -287.5 5.0 -63.6 direct` was acked twice (14:34:01 and 14:37:24) and `cmd move -285.9 6.9 -63.2 direct` once (14:38:27); every member landed on the ramp within 3 s and stayed 15 to 18 s, with no GM move for the crossing, no death and nobody below z -70. The lead stood exactly on the landing (0.0 yd, its z within 0.05 yd); the followers landed 0.9 to 7.3 yd away, their z 0.25 to 2.55 yd from the landing floor (2.55 is one first sample of Jina at 14:38:27, 0.25 by the next sample; otherwise 0.25 to 1.37 yd). The foot is an `exact` waypoint since the driver change of PR 235 (the driver backs the lead bot up along the incoming path when needed, holds it within 1.5 yd with a fresh 2 s stationary proof and fails the step with no direct order if it cannot). Still unproven: no run has used the driver on this hop yet (the regather of the followers after a direct step, 5 yd and 1.5 yd up or down, is untested here); the TortoiseBots run leader side (the exported `move_direct` row, its own arrival tolerance and the SQL mirror re-export at the new landing) is Sagiroth's step; this is one probe group; and the probe's instance question is open (the commander's `.gps` read 177 against the feed's 176). The TortoiseBots SQL mirror must be re-exported by Sagiroth with the new landing (leg 10 seq 4 `move_direct` to -287.5 5.0 -63.6, its comment without gm_cross).",
+    "No team gate is needed: every mob of the route is hostile to both teams (faction 270 Deviate, 14 Skum and the oozes). Left out of the pull groups on purpose: the level-1 Snakes (2914, 40 of them) and Biletoads (3835), Kresh (3653, the turtle that walks the river, faction 7, neutral, 'react 0' on Wowhead: he does not attack; he is the boss of the kresh leg where the road passes the middle of his beat (see that leg's note), and is in the skip list of every other leg), the rare Deviate Faerie Dragon (5912, skip), the Disciple of Naralex (3678) and Naralex (3679), faction 35. The walk found two packs within aggro of the route that the first version missed, and a test (every spawn within 15 yd of a walk point is in a group) found three more; they are pull groups now (88 groups in all):  four Deviate Lashers (5055) and a Druid at -332 to -342 -104 to -119 (west_column group 8, same floor, 22 to 26 yd from the road) and four Lashers at -179 to -192 -192 to -213 (west_column group 4, on a ledge 12 to 14 yd off the road; the navmesh reaches the ledge from the west column's road by its north end at -251 -180, about 95 yd from the pair at -264.5 -182.8; it was the last group of the skum leg until wc-live-2, where the run leader walked from Skum's hall up that road to the ledge, back down to Skum, then up the same road again on the west column: it is now pulled on the west column's pass, right after that pair, about 230 yd less to walk); and a Druid at -353 43 (pythas_b), a Shambler and a Druid at -31 -270 (skum group 1 neighbours) and a Druid at -216 -321 (skum), each 12 to 14 yd from a walk point. Four packs that stand on a lower or higher floor the route only looks across (a walk of 165 to 234 yd from the road: crocolisks in the river at z -106 and a Shambler and a Venomwing pocket) are not in a group either; they stay asleep unless the party walks into them.",
+    "DROPPED LEGS (second server): the vangros and zandara legs exist only on the server the plan was written from and are dropped here. The west wing (map x -400 to -550: Vangros 61965, Unnatural Overgrowth 61964, a Deviate Coiler Hatchling 61218) was the vangros leg after west_column; the east spur (x 7 to 98, y -37 to 21: Kolkar Truthseeker 61966, Kolkar Explorer 61967 and Zandara Windhoof 61968 at 81.9 27.0 -66.8) was the zandara leg between pythas_c and skum. Left out still: the giant pillar cavern at x -380 to -160, y 80 to 340 (its own mesh part, no spawn rows worth a route) and the Kresh river (the kresh leg: Kresh is its boss there; see its note). The rare Deviate Faerie Dragon (5912) stands at 2.7 -67.5 -65.9 with two Druids of the Fang and a Shambler 9 to 17 yd away; the mouth pack at the cave mouth passes 4 yd from it, so it joins the mouth pack as a joiner (the skip keeps it out of every pull group, as before); the Wowhead guide calls it a 4-mob pull of elites with two Druids of the Fang and the database agrees. The bonfires and chests of the export (Large Battered Chest 75293, the Mysterious Wailing Caverns Chest 180055 of the Fortune Awaits quest) are not used by the plan.",
+    "Entry: the portal is area trigger 228 (map 1, -753.6 -2212.8 21.5, radius 13, required level 10; the same trigger row sends to map 43 at -158.441 131.601 -74.2552, the plan's entrance). Unlike Zul'Farrak this dungeon has game_tele rows on both sides: 205 'wc' (map 43, -163.5 132.9 -73.7, inside, the plan's entrance_tele) and 130 'WailingCaverns' (map 1, -731.6 -2218.4 17.0, outside, outside_tele). A GM leader is put inside with `.tele name <bot> wc`; any other leader enters with `cmd enter 228` at the portal (TortoiseBots #939). Row 448 'path1' (137.2 254.0 -100.3) is a GM tele into Naralex's chamber, useful for testing the final event on its own. Wowhead comment: do not pull Lady Anacondra back to the portal, a Druid can get stuck behind it.",
+    "CC and kill order (plan fields): the Druids of the Fang (3840, humanoid, level 19-20, 1450-1550 hp) cast Druid's Slumber (8040: Wowhead says up to 15 s, it can hit the healer) and Sleep (700), Healing Touch (5187) and Lightning Bolt (9532), and run at 15 percent (EventAI 384001, 80 percent of the time; Serpent Form 8041 silences them, so a Druid that turned serpent casts no Slumber): they are cc_priority (the mage's Polymorph), fleers, and Lady Anacondra alone is kill_first (a kill_first entry is never crowd-controlled, so the Druids are not in it); the guide's rule is one Druid at a time, CC the others, burst the one you fight and interrupt Slumber. A Wowhead comment says they resist nature a lot (Earth Shock interrupts resisted). Sleep is a magic effect a priest or shaman removes; a Wowhead comment says paladins cannot before 42 (Cleanse takes poison and disease only). Skum (3674) also runs at 15 percent (EventAI 367402) and is immune to nature (a Wowhead comment: slow him before he gathers adds). Evolving Ectoplasm (3640, type 'not specified', walks as a patrol) cannot be crowd-controlled and becomes immune to a school for 10 s after it is hit by it (npc_evolving_ectoplasm: fire, frost, nature, shadow; a Wowhead comment: immune to roots and snares, and a new slime appears at low health, not in the script): change schools or use physical damage. Deviate Shamblers (5761, type elemental in the database) cast Wild Regeneration at 50 percent hp (kill them fast or interrupt), Deviate Dreadfangs (5056) Terrify (5s fear), Deviate Lashers (5055) Wide Slash, Deviate Adders (5048) poison on hit; the three Pythons at Cobrahn (8886) die to area damage.",
+    "Patrols: 8 patrols of the export (creature_movement waypoints, walking at 2.5 yd/s, closing the loop) are attached to the group they pass nearest (within 40 yd) as the group's patrol, the patrolling mob itself left out of the group's entries. Every period_s was timed on the live walk (full loops, two each, within 3 percent of the estimate at 2.5 yd/s except the Shambler of pythas_b, 82 s instead of 55: it waits at waypoints), so none of them carries period_estimate; the Ectoplasm of anacondra_a group 5 passes its first waypoint twice per loop (12.6 s and 40.9 s), so a phase taken from that waypoint alone is ambiguous. Of the other five patrols of the export Kresh is a boss leg's own (the kresh leg: he is the unit, his beat is a boss point and a stand, and the rows carry no path), the rest (a Deviate Shambler at 22.8 -150.8 off the south road and three patrols of the dropped west wing) are not on the route. Wowhead comments warn of 'a druid and slime patrol that go across the entrance' (the database and the walk have Evolving Ectoplasm patrols and one Druid patrol at the first caves) and of 'one Druid of the Fang who patrols to Cobrahn': it does not exist live either (the only moving Druid with a long path is the one at the first caves, -62.6 288.4 to -50.9 263.8; Druids on the Cobrahn road wander 6 to 9 yd). ForeverCore's own spawns make two Druids of the Fang waypoint patrols (movement type 2): 20026225 of the anacondra_a 3840 group (9 points, 196.9 yd at 2.5 yd/s) and 20033964 of the cobrahn_b 3840 group (25 points, 408.8 yd at 2.5 yd/s). Each group is that Druid alone at its spawn, which is the loop's first point, so the group row stands at the spawn, the patrol block carries the loop, and the exported patrol row is the module's second row of the same creature; their period_s is the 2.5 yd/s calculation (78.7 and 163.5 s) and stays period_estimate, since no live walk has timed them.",
+    "Wowhead differences (the database and the script win): the zone page says level 17-27 and the guide 15-25 (plan band 18-23 from the mobs, level 20-21 bosses); the guide says Serpentis needs no trash (the database has a Druid and a Venomwing 24 yd from him, as the comment about 'a druid and a serpent' says: group 5 of serpentis); the guide's second wave and Mutanus without a third wave (the script: three Moccasins, seven Nightmare Ectoplasm, then Mutanus; a comment counts five ectoplasm); a comment says killing the slimes too fast can stop Mutanus from spawning (the script summons him on a timer, 102 s after the Disciple arrives, unless something else gates it); the guide says Cobrahn's serpent form adds 50 damage and 43 percent attack speed (the script: below 30 percent hp, spell 7965); there is no Druid patrol to Cobrahn live (a comment says there is); Kresh's one ability is a daze (spell 13496, his spell lists are empty in the database).",
+    "RUNNING IT: never dungeon_stop between resumes. A stop (or a stopped run that was not paused) unbinds the party and the instance is lost: dungeon_pause keeps the binding, and a dungeon_run with resume re-enters the same group and instance. The instance and the four Fanglords killed in it are what the Disciple event needs (all four in one lockout; Wowhead comments say a run split over two lockouts cannot start the escort), and every new instance counts toward the account's limit of 5 per hour (the 6th is refused with TRANSFER_ABORT_TOO_MANY_INSTANCES). The first live run (2026-10-15, tests/wc-live-1, before the step-onto-the-floor fix) was clean through leg 4 (Anacondra and Cobrahn dead, no deaths) and stopped at the first step out of Cobrahn's room, -77 467 -67 to -54 477 -61, a 6 yd rise over 20 yd refused 8 times; the entry walk to the portal (the bots stood at z 15-17, the portal point is at z 21.5, the trigger's centre) was refused 'unreachable' 8 times too, which the GM move of the enter phase (a GM account moves the party to the portal) now covers.",
+    "Checks done offline: the plan check (`turtle-agent plan-check --mmaps ~/tb-ci/mmaps-turtle043 wailing_caverns`: every hop, pull look and boss walk on the navmesh; the one direct hop is exempt (its `check_skip` keeps it out of the walk; the run of 2026-10-18 reads `ok, 204 points` on the map 43 navmesh, 1 hop exempted and 77 run-leader-hop warnings left), TestWailingCavernsOnNavmesh (the whole route is complete navmesh paths, 6213 yd to every position, and the plan holds the four Fanglords, the four Anacondra spots and the hop), the pull-range test above and the generic plan tests. 107 yd of the road to Cobrahn and 308 yd of the road back are shallow-water polygons (wading, flag ground+water); the walk measured the water level against the ground every 12 yd (113 samples): shallow, max 0.95 yd, never over the knee, no swimming. Still to do: the first run with a party (Lady Anacondra's other spots when they are up, the Lasher packs added after the walk, the radii of 6 to 10 yd).",
+    "KRESH, 2026-10-28: a boss leg of his own (the kresh leg, between cobrahn_a and cobrahn_b). A neutral mob is only fought when a step makes the party attack it, and the old pull row at his spawn was a no-op (his round is 210 s; the 12 yd radius and the 60 s patroller wait caught him 10% of the time). The leg stands where the river road passes the middle of his beat: the party walks to 4 254 -105.5 and the boss point is his third waypoint -3.6 229.3, which he passes within 30 yd twice a round (the longest he is out of it: 95.9 s). The row carries wait_s 300 (the row's timeout_s): the run leader stands at the point and waits that long for him (the module reads the row's timeout_s as the away-boss wait, default 60 s, so a miss no longer pauses the step), which covers two passes at the 210 s round with room for a slower walk in the water. The stand is 26.4 yd from the Evolving Ectoplasm's path (guid 26228) so the wait is no patrol aggro. ai_dungeon_boss names Kresh on map 43 since 20261021114931: no boss row was added to that table.",
+    "A/B ROUTE VARIANT (experiment branch exp/karrz-route-ab, never merged): every pull, boss, door, event, hold and step is copied unchanged from wailing_caverns.json; only the leg-level walk points (via) are replaced with Karrz's crumbs between the same two plan steps. Leg start = the previous leg's boss position, or its step (to) when it has no boss (the driver's startPoint rule); leg end = this leg's to. Crumbs are the nearest ones on his chain in the same component, in chain order. Changed legs: 0:anacondra_a (seq 0-3, 4 crumbs), 2:cobrahn_a (seq 98-90, 9 crumbs), 3:kresh (seq 90-92, 3 crumbs), 5:cobrahn_c (seq 23-43, 21 crumbs), 6:pythas_a (seq 55-95, 41 crumbs), 7:pythas_b (seq 95-115, 21 crumbs), 8:pythas_c (seq 115-132, 18 crumbs), 9:skum (seq 147-148, 2 crumbs), 10:west_column (seq 167-169, 3 crumbs), 12:verdan (seq 205-206, 2 crumbs).",
+    "Route points derived from Karrz's ForeverCore forever-bots (sql/playerbot_v2/0036_classic_dungeon_routes.sql, map 43; commit b441bf74e048934d4289e64cef5e49cd02b0b8c5), GPL-2.0, used with permission."
+  ],
+  "legs": [
+    {
+      "name": "anacondra_a",
+      "to": {
+        "x": -117.2,
+        "y": 159.6,
+        "z": -77.4
+      },
+      "pull_groups": [
+        {
+          "entries": [
+            3637
+          ],
+          "positions": [
+            {
+              "x": -100.8,
+              "y": 181.9,
+              "z": -78.5
+            }
+          ],
+          "radius": 21.8
+        },
+        {
+          "entries": [
+            3636,
+            3636
+          ],
+          "positions": [
+            {
+              "x": -105.5,
+              "y": 228.7,
+              "z": -89.9
+            },
+            {
+              "x": -107,
+              "y": 240.2,
+              "z": -92.8
+            }
+          ],
+          "approach": [
+            {
+              "x": -104.83,
+              "y": 209.45,
+              "z": -82.43
+            },
+            {
+              "x": -105.36,
+              "y": 219.43,
+              "z": -85.94
+            }
+          ]
+        },
+        {
+          "entries": [
+            3636
+          ],
+          "positions": [
+            {
+              "x": -72.2,
+              "y": 214.8,
+              "z": -93.6
+            }
+          ],
+          "radius": 13.8,
+          "approach": [
+            {
+              "x": -83.2,
+              "y": 221.8,
+              "z": -93.34
+            }
+          ]
+        },
+        {
+          "entries": [
+            3636
+          ],
+          "positions": [
+            {
+              "x": -73.7,
+              "y": 197.6,
+              "z": -93.9
+            }
+          ],
+          "radius": 13.8,
+          "patrol": {
+            "entries": [
+              3640
+            ],
+            "path": [
+              {
+                "x": -78.9,
+                "y": 187.6,
+                "z": -93.6
+              },
+              {
+                "x": -72,
+                "y": 199.3,
+                "z": -93.7
+              },
+              {
+                "x": -66.7,
+                "y": 205,
+                "z": -93.6
+              },
+              {
+                "x": -79.1,
+                "y": 223.2,
+                "z": -93.8
+              },
+              {
+                "x": -67.1,
+                "y": 207,
+                "z": -93.4
+              },
+              {
+                "x": -70.6,
+                "y": 200.4,
+                "z": -93.7
+              }
+            ],
+            "period_s": 34,
+            "source": "creature_movement guid 26200 (entry 3640); period_s measured on the live walk 2026-10-15 (full loops: 34.4, 33.9 s)"
+          }
+        },
+        {
+          "entries": [
+            3637,
+            3636
+          ],
+          "positions": [
+            {
+              "x": -35.2,
+              "y": 198.1,
+              "z": -96.6
+            },
+            {
+              "x": -35,
+              "y": 209.6,
+              "z": -96.4
+            }
+          ],
+          "radius": 21.4,
+          "patrol": {
+            "entries": [
+              3640
+            ],
+            "path": [
+              {
+                "x": -34.6,
+                "y": 211.4,
+                "z": -96.1
+              },
+              {
+                "x": -34.6,
+                "y": 211.4,
+                "z": -96.1
+              },
+              {
+                "x": -36.7,
+                "y": 249.3,
+                "z": -93.3
+              },
+              {
+                "x": -30.9,
+                "y": 227.6,
+                "z": -95.1
+              },
+              {
+                "x": -47.9,
+                "y": 205.5,
+                "z": -96
+              },
+              {
+                "x": -37.2,
+                "y": 213.2,
+                "z": -96.2
+              },
+              {
+                "x": -32.3,
+                "y": 228.2,
+                "z": -95
+              }
+            ],
+            "period_s": 54,
+            "source": "creature_movement guid 26229 (entry 3640); period_s measured on the live walk 2026-10-15 (full loops: 53.5 s)"
+          }
+        },
+        {
+          "entries": [
+            3636,
+            3637
+          ],
+          "positions": [
+            {
+              "x": -33.2,
+              "y": 163.6,
+              "z": -95.8
+            },
+            {
+              "x": -32.5,
+              "y": 173.3,
+              "z": -96.3
+            }
+          ],
+          "radius": 11.1
+        },
+        {
+          "entries": [
+            3840
+          ],
+          "positions": [
+            {
+              "x": -40.4414,
+              "y": 150.653,
+              "z": -94.0708
+            }
+          ],
+          "radius": 11.1,
+          "patrol": {
+            "entries": [
+              3840
+            ],
+            "path": [
+              {
+                "x": -40.4414,
+                "y": 150.653,
+                "z": -94.0708
+              },
+              {
+                "x": -46.9905,
+                "y": 138.931,
+                "z": -91.4253
+              },
+              {
+                "x": -63.7112,
+                "y": 117.635,
+                "z": -89.222
+              },
+              {
+                "x": -73.6791,
+                "y": 111.54,
+                "z": -88.6808
+              },
+              {
+                "x": -60.8873,
+                "y": 122.093,
+                "z": -89.4241
+              },
+              {
+                "x": -43.415,
+                "y": 143.576,
+                "z": -92.526
+              },
+              {
+                "x": -37.8829,
+                "y": 157.212,
+                "z": -95.03
+              },
+              {
+                "x": -36.1888,
+                "y": 195.916,
+                "z": -96.7587
+              },
+              {
+                "x": -35.4668,
+                "y": 166.732,
+                "z": -96.1359
+              }
+            ],
+            "period_s": 78.7,
+            "period_estimate": true,
+            "source": "creature_movement of spawn 20026225 (Druid of the Fang, movement type 2, 9 points, 196.9 yd at 2.5 yd/s = 78.7 s by calculation)"
+          }
+        },
+        {
+          "entries": [
+            3636
+          ],
+          "positions": [
+            {
+              "x": -60.8,
+              "y": 138.2,
+              "z": -91.6
+            }
+          ],
+          "radius": 9.5,
+          "approach": [
+            {
+              "x": -50.572,
+              "y": 156.462,
+              "z": -94.627
+            }
+          ]
+        },
+        {
+          "entries": [
+            3636
+          ],
+          "positions": [
+            {
+              "x": -53.6,
+              "y": 119.1,
+              "z": -89.5
+            }
+          ],
+          "radius": 11.1
+        },
+        {
+          "entries": [
+            3840,
+            3637,
+            3671
+          ],
+          "positions": [
+            {
+              "x": -70.8,
+              "y": 120.1,
+              "z": -89.7
+            },
+            {
+              "x": -70.5,
+              "y": 129.6,
+              "z": -90.6
+            },
+            {
+              "x": -67.8,
+              "y": 122.6,
+              "z": -89.9
+            }
+          ],
+          "radius": 9.5
+        },
+        {
+          "entries": [
+            3636,
+            3636
+          ],
+          "positions": [
+            {
+              "x": -71,
+              "y": 106.6,
+              "z": -89
+            },
+            {
+              "x": -78.9,
+              "y": 103.4,
+              "z": -91.2
+            }
+          ],
+          "radius": 10
+        }
+      ],
+      "skip": [
+        2914,
+        3653,
+        3678,
+        3679,
+        3835,
+        5912
+      ],
+      "notes": [
+        "Cave mouth to the first of Lady Anacondra's four spots: trash of Deviate Ravagers (3636, beasts), Guardians (3637) and Druids of the Fang, and two Evolving Ectoplasm patrols (groups 4 and 5). Group 10 is her spot 1 (-67.8 122.6 -89.9): the pack of a Druid of the Fang and a Guardian with her as a member when she is up there; Polymorph the Druid (cc_priority) and kill her first (kill_first), interrupt Sleep (700) and Lightning Bolt (9532) and Healing Touch (5187); Thorns Aura (8148) is not interruptible. The Disciple of Naralex (3678) stands 25 yd from the entrance point at -135 125.4 -78.1 (friendly, skip) and is not pulled: his gossip is the event after Verdan."
+      ],
+      "via": [
+        {
+          "x": -158.441,
+          "y": 131.601,
+          "z": -74.255
+        },
+        {
+          "x": -139.59,
+          "y": 138.28,
+          "z": -71.88
+        },
+        {
+          "x": -124.42,
+          "y": 148.78,
+          "z": -74.52
+        },
+        {
+          "x": -120.33,
+          "y": 168.32,
+          "z": -74.75
+        }
+      ]
+    },
+    {
+      "name": "anacondra_b",
+      "to": {
+        "x": -50,
+        "y": 117.3,
+        "z": -88.5
+      },
+      "pull_groups": [
+        {
+          "entries": [
+            3637,
+            3636
+          ],
+          "positions": [
+            {
+              "x": -25,
+              "y": 97.2,
+              "z": -90.6
+            },
+            {
+              "x": -27.9,
+              "y": 85,
+              "z": -91.3
+            }
+          ],
+          "radius": 23
+        },
+        {
+          "entries": [
+            3637
+          ],
+          "positions": [
+            {
+              "x": 12.8,
+              "y": 160.5,
+              "z": -87.9
+            }
+          ],
+          "radius": 20.2
+        },
+        {
+          "entries": [
+            3636
+          ],
+          "positions": [
+            {
+              "x": 33.3,
+              "y": 172.4,
+              "z": -87.8
+            }
+          ],
+          "radius": 10.3
+        },
+        {
+          "entries": [
+            3840,
+            3636,
+            3671
+          ],
+          "positions": [
+            {
+              "x": 43.2,
+              "y": 183.3,
+              "z": -88.7
+            },
+            {
+              "x": 42.2,
+              "y": 183,
+              "z": -88.6
+            },
+            {
+              "x": 46.5,
+              "y": 184,
+              "z": -89.2
+            }
+          ],
+          "radius": 10.3
+        },
+        {
+          "entries": [
+            3636,
+            3640
+          ],
+          "positions": [
+            {
+              "x": 57.5,
+              "y": 204,
+              "z": -90.9
+            },
+            {
+              "x": 60.7,
+              "y": 207.6,
+              "z": -91.7
+            }
+          ],
+          "radius": 9.4
+        },
+        {
+          "entries": [
+            3840
+          ],
+          "positions": [
+            {
+              "x": 47.6,
+              "y": 211.8,
+              "z": -88.4
+            }
+          ],
+          "radius": 9.4
+        },
+        {
+          "entries": [
+            3637,
+            3637
+          ],
+          "positions": [
+            {
+              "x": 47,
+              "y": 230.1,
+              "z": -88.2
+            },
+            {
+              "x": 41.8,
+              "y": 240.6,
+              "z": -88.1
+            }
+          ],
+          "radius": 14.8
+        },
+        {
+          "entries": [
+            3637
+          ],
+          "positions": [
+            {
+              "x": 30.5,
+              "y": 269.4,
+              "z": -87.2
+            }
+          ],
+          "radius": 11.3
+        },
+        {
+          "entries": [
+            3637,
+            3637,
+            3840,
+            3671
+          ],
+          "positions": [
+            {
+              "x": 24.2,
+              "y": 282.8,
+              "z": -87.9
+            },
+            {
+              "x": 11.6,
+              "y": 290.1,
+              "z": -87.3
+            },
+            {
+              "x": 15.3,
+              "y": 297.2,
+              "z": -87.8
+            },
+            {
+              "x": 15.3,
+              "y": 297.2,
+              "z": -87.7
+            }
+          ],
+          "radius": 11.3
+        },
+        {
+          "entries": [
+            3637
+          ],
+          "positions": [
+            {
+              "x": 2.7,
+              "y": 312.2,
+              "z": -88.9
+            }
+          ],
+          "radius": 10
+        }
+      ],
+      "skip": [
+        2914,
+        3653,
+        3678,
+        3679,
+        3835,
+        5912
+      ],
+      "notes": [
+        "Spots 2 (group 4: 46.5 184.0, with a Druid and a Ravager) and 3 (group 9: 15.3 297.2, with a Druid sitting on her spawn and two Guardians) of Lady Anacondra. If she is up she is pulled with the pack. The guides say she calls every raptor within about 100 yd when pulled, so the trash before her spot is cleared first (not in the database's EventAI, which has only her yell and her Nature Channeling 13236 out of combat); a second Druid in the fight is CC'd at once ('one Sleep can be dealt with, two or more will wipe you'). Her spells: Thorns Aura 8148, Healing Touch 5187, Sleep 700 (interrupt it) and Lightning Bolt 9532."
+      ]
+    },
+    {
+      "name": "cobrahn_a",
+      "to": {
+        "x": 12.3,
+        "y": 297.5,
+        "z": -87.3
+      },
+      "pull_groups": [
+        {
+          "entries": [
+            3637
+          ],
+          "positions": [
+            {
+              "x": -10.1,
+              "y": 307.8,
+              "z": -88.5
+            }
+          ],
+          "radius": 10
+        },
+        {
+          "entries": [
+            3636,
+            3840,
+            3671
+          ],
+          "positions": [
+            {
+              "x": -47.7,
+              "y": 254.8,
+              "z": -92.8
+            },
+            {
+              "x": -55.3,
+              "y": 274.7,
+              "z": -92.8
+            },
+            {
+              "x": -54,
+              "y": 271.4,
+              "z": -92.8
+            }
+          ],
+          "patrol": {
+            "entries": [
+              3840
+            ],
+            "path": [
+              {
+                "x": -50.9,
+                "y": 263.8,
+                "z": -92.8
+              },
+              {
+                "x": -41,
+                "y": 280,
+                "z": -92.4
+              },
+              {
+                "x": -62.6,
+                "y": 288.4,
+                "z": -91
+              },
+              {
+                "x": -64.7,
+                "y": 265.9,
+                "z": -92.8
+              }
+            ],
+            "period_s": 32,
+            "source": "creature_movement guid 26239 (entry 3840); period_s measured on the live walk 2026-10-15 (full loops: 33.0, 31.3 s)"
+          }
+        },
+        {
+          "entries": [
+            5053
+          ],
+          "positions": [
+            {
+              "x": -6.1,
+              "y": 214.9,
+              "z": -106.2
+            }
+          ],
+          "patrol": {
+            "entries": [
+              3640
+            ],
+            "path": [
+              {
+                "x": -20.6,
+                "y": 172,
+                "z": -104.5
+              },
+              {
+                "x": -21.5,
+                "y": 186,
+                "z": -103.3
+              },
+              {
+                "x": -19,
+                "y": 201.2,
+                "z": -99.1
+              },
+              {
+                "x": -18.5,
+                "y": 221.1,
+                "z": -103.1
+              },
+              {
+                "x": -23.3,
+                "y": 258.8,
+                "z": -104.3
+              },
+              {
+                "x": -18.5,
+                "y": 221.1,
+                "z": -103.1
+              },
+              {
+                "x": -19,
+                "y": 201.2,
+                "z": -99.1
+              },
+              {
+                "x": -21.5,
+                "y": 186,
+                "z": -103.3
+              }
+            ],
+            "period_s": 71,
+            "source": "creature_movement guid 26228 (entry 3640); period_s measured on the live walk 2026-10-15 (full loops: 70.6, 71.8 s)"
+          },
+          "approach": [
+            {
+              "x": -25.34,
+              "y": 212.34,
+              "z": -97.36
+            },
+            {
+              "x": -16.57,
+              "y": 219.97,
+              "z": -103.23
+            }
+          ]
+        }
+      ],
+      "skip": [
+        2914,
+        3678,
+        3679,
+        3835,
+        5912
+      ],
+      "notes": [
+        "Group 2 is spot 4 of Lady Anacondra (-54.0 271.4 -92.8; with a Ravager and the patrolling Druid's pack); the escort of the later event does its Cleansing there (the Disciple stops at -54 276.2 -92.8 and three vipers are summoned). She is a member of this group like she is of the packs at her other three spots: a pooled boss gets no boss row, because a row stands at one point, so on the resets the pool puts her elsewhere it would stand on an unspawned point and spend its wait there. The pack at whichever spot is up pulls and kills her. From the ledge the way to Cobrahn drops to the river (z -106). The river below is the next leg (kresh: Kresh the turtle is its boss there, see its note); this leg stops at the Crocolisk that stands on the road down."
+      ],
+      "via": [
+        {
+          "x": -33.31,
+          "y": 121.07,
+          "z": -105.16
+        },
+        {
+          "x": -29.41,
+          "y": 140.69,
+          "z": -104.47
+        },
+        {
+          "x": -25.51,
+          "y": 160.31,
+          "z": -103.87
+        },
+        {
+          "x": -22.79,
+          "y": 180.11,
+          "z": -103.37
+        },
+        {
+          "x": -21.31,
+          "y": 200.02,
+          "z": -98.52
+        },
+        {
+          "x": -21.57,
+          "y": 220.02,
+          "z": -101.64
+        },
+        {
+          "x": -22.77,
+          "y": 239.96,
+          "z": -103.4
+        },
+        {
+          "x": -30.23,
+          "y": 279.07,
+          "z": -104.6
+        }
+      ]
+    },
+    {
+      "name": "kresh",
+      "to": {
+        "x": -18,
+        "y": 234,
+        "z": -104.5
+      },
+      "skip": [
+        2914,
+        3678,
+        3679,
+        3835,
+        5912
+      ],
+      "boss": {
+        "entry": 3653,
+        "position": {
+          "x": -64.4082,
+          "y": 319.084,
+          "z": -106.699
+        },
+        "wait_s": 300
+      },
+      "notes": [
+        "Kresh (3653, faction 7: neutral to every player, guid 27368, level 20, 1452 hp, one ability: a daze 13496) walks creature_movement guid 27368: -64.4 319.1, -33.3 299.3, -3.6 229.3, -16.9 143.1, -55.8 93.6 and back, 525.9 yd in the river at the walk speed 2.5 yd/s, about 210 s a round (movement_type 2, flags_extra 0: not always-run). A NEUTRAL MOB MUST BE ATTACKED: the boss row is what makes the run leader pull him (a neutral boss is pulled; only a friendly one is left alone), and ai_dungeon_boss already names 3653 on map 43 (20261021114931). The boss point is his spawn -64.4 319.1 -106.699, the first and last waypoint of his beat: the party walks the river road to the leg's to -18 234 -104.5 and then to the spawn, where he is out of the boss row's 30 yd radius for 186.3 s of the 210 s round, so 300 s of wait covers one return. The row's timeout_s is the wait the run leader spends at the point for him (plan wait_s 300; the code's default 60 s sees one pass at most and pauses when it misses, 80% of runs: a round is 210 s). A Forever check matches a unit row against a static spawn row, so the plan fights him at the spawn rather than at the mid-beat waypoint it used before; the spawn stands 15.5 yd from an unlisted Deviate Crocolisk (guid 20027365), so the live proof has to watch that neighbour. The old cobrahn_a pull group 3 at the spawn failed with a 12 yd radius and the 60 s patroller wait (r19-19z36 step 41 and proof20d4 step 41: 'pack cleared' in 1 s, no kill); the boss row's 300 s covers the whole round."
+      ],
+      "via": [
+        {
+          "x": -30.23,
+          "y": 279.07,
+          "z": -104.6
+        },
+        {
+          "x": -22.77,
+          "y": 239.96,
+          "z": -103.4
+        }
+      ]
+    },
+    {
+      "name": "cobrahn_b",
+      "to": {
+        "x": -61.366543,
+        "y": 323.7207,
+        "z": -106.560524
+      },
+      "pull_groups": [
+        {
+          "entries": [
+            5053
+          ],
+          "positions": [
+            {
+              "x": -71.6,
+              "y": 348.3,
+              "z": -106.2
+            }
+          ],
+          "approach": [
+            {
+              "x": -74,
+              "y": 339.5,
+              "z": -105.83
+            }
+          ]
+        },
+        {
+          "entries": [
+            3640
+          ],
+          "positions": [
+            {
+              "x": -63.8,
+              "y": 417.3,
+              "z": -106.7
+            }
+          ]
+        },
+        {
+          "entries": [
+            5048
+          ],
+          "positions": [
+            {
+              "x": -8.1,
+              "y": 470.3,
+              "z": -93.1
+            }
+          ],
+          "radius": 22.7,
+          "approach": [
+            {
+              "x": -25.49,
+              "y": 452.06,
+              "z": -99.88
+            }
+          ]
+        },
+        {
+          "entries": [
+            5048
+          ],
+          "positions": [
+            {
+              "x": 18.3882,
+              "y": 471.101,
+              "z": -88.0586
+            }
+          ],
+          "radius": 17,
+          "approach": [
+            {
+              "x": 1.9983,
+              "y": 482.3948,
+              "z": -89.012
+            }
+          ]
+        },
+        {
+          "entries": [
+            5755
+          ],
+          "positions": [
+            {
+              "x": 16.9,
+              "y": 438.6,
+              "z": -80.9
+            }
+          ],
+          "radius": 10.2,
+          "approach": [
+            {
+              "x": 32,
+              "y": 436,
+              "z": -83.23
+            }
+          ]
+        },
+        {
+          "entries": [
+            3840,
+            5755
+          ],
+          "positions": [
+            {
+              "x": 5,
+              "y": 440.3,
+              "z": -74.3
+            },
+            {
+              "x": 7.2,
+              "y": 454.9,
+              "z": -78.3
+            }
+          ],
+          "radius": 10.2
+        },
+        {
+          "entries": [
+            3840
+          ],
+          "positions": [
+            {
+              "x": -2.8,
+              "y": 420,
+              "z": -66.5
+            }
+          ],
+          "radius": 19.6,
+          "approach": [
+            {
+              "x": 3.56,
+              "y": 434.25,
+              "z": -70.82
+            },
+            {
+              "x": 0.16,
+              "y": 427,
+              "z": -67.8
+            }
+          ]
+        },
+        {
+          "entries": [
+            5755,
+            3640,
+            3840
+          ],
+          "positions": [
+            {
+              "x": -34,
+              "y": 411.1,
+              "z": -60.2
+            },
+            {
+              "x": -39.6,
+              "y": 401,
+              "z": -59.7
+            },
+            {
+              "x": -27,
+              "y": 420.6,
+              "z": -61
+            }
+          ],
+          "radius": 21.4
+        },
+        {
+          "entries": [
+            5048
+          ],
+          "positions": [
+            {
+              "x": 23.5,
+              "y": 398.1,
+              "z": -59.4
+            }
+          ],
+          "radius": 21.7
+        },
+        {
+          "entries": [
+            8886,
+            8886
+          ],
+          "positions": [
+            {
+              "x": 48.6,
+              "y": 398.2,
+              "z": -62.1
+            },
+            {
+              "x": 53.5,
+              "y": 398.2,
+              "z": -63.1
+            }
+          ],
+          "radius": 5
+        },
+        {
+          "entries": [
+            5048
+          ],
+          "positions": [
+            {
+              "x": 65.1,
+              "y": 436.9,
+              "z": -64.3
+            }
+          ]
+        },
+        {
+          "entries": [
+            3840
+          ],
+          "positions": [
+            {
+              "x": 51.2705,
+              "y": 462.79,
+              "z": -65.6538
+            }
+          ],
+          "radius": 11,
+          "patrol": {
+            "entries": [
+              3840
+            ],
+            "path": [
+              {
+                "x": 51.2705,
+                "y": 462.79,
+                "z": -65.6538
+              },
+              {
+                "x": 61.4426,
+                "y": 441.233,
+                "z": -64.5607
+              },
+              {
+                "x": 66.6446,
+                "y": 427.09,
+                "z": -64.1669
+              },
+              {
+                "x": 65.3818,
+                "y": 411.521,
+                "z": -63.7163
+              },
+              {
+                "x": 66.97,
+                "y": 428.045,
+                "z": -64.2591
+              },
+              {
+                "x": 53.7275,
+                "y": 457.406,
+                "z": -65.408
+              },
+              {
+                "x": 50.3768,
+                "y": 465.739,
+                "z": -65.2606
+              },
+              {
+                "x": 40.5128,
+                "y": 478.114,
+                "z": -65.9229
+              },
+              {
+                "x": 41.5158,
+                "y": 488.841,
+                "z": -64.2444
+              },
+              {
+                "x": 36.7258,
+                "y": 497.087,
+                "z": -62.1721
+              },
+              {
+                "x": 27.2896,
+                "y": 504.402,
+                "z": -60.0476
+              },
+              {
+                "x": 32.4338,
+                "y": 515.703,
+                "z": -58.0155
+              },
+              {
+                "x": 27.5284,
+                "y": 523.319,
+                "z": -57.4901
+              },
+              {
+                "x": 17.4092,
+                "y": 523.534,
+                "z": -57.0785
+              },
+              {
+                "x": -0.718095,
+                "y": 509.193,
+                "z": -56.2755
+              },
+              {
+                "x": -22.3696,
+                "y": 489.422,
+                "z": -54.4679
+              },
+              {
+                "x": -32.7447,
+                "y": 475.967,
+                "z": -53.7104
+              },
+              {
+                "x": -21.6127,
+                "y": 490.094,
+                "z": -54.6732
+              },
+              {
+                "x": -7.64358,
+                "y": 498.594,
+                "z": -56.1589
+              },
+              {
+                "x": 0.0910954,
+                "y": 509.674,
+                "z": -56.3452
+              },
+              {
+                "x": 12.5018,
+                "y": 517.24,
+                "z": -57.3461
+              },
+              {
+                "x": 17.3274,
+                "y": 523.661,
+                "z": -57.0825
+              },
+              {
+                "x": 27.2714,
+                "y": 523.02,
+                "z": -57.5083
+              },
+              {
+                "x": 33.1255,
+                "y": 514.965,
+                "z": -58.1352
+              },
+              {
+                "x": 41.5672,
+                "y": 488.218,
+                "z": -64.3173
+              }
+            ],
+            "period_s": 163.5,
+            "period_estimate": true,
+            "source": "creature_movement of spawn 20033964 (Druid of the Fang, movement type 2, 25 points, 408.8 yd at 2.5 yd/s = 163.5 s by calculation)"
+          }
+        },
+        {
+          "entries": [
+            8886,
+            8886,
+            3840
+          ],
+          "positions": [
+            {
+              "x": 42.9,
+              "y": 478.5,
+              "z": -65.9
+            },
+            {
+              "x": 42.1,
+              "y": 475,
+              "z": -65.9
+            },
+            {
+              "x": 44.4,
+              "y": 475.8,
+              "z": -65.7
+            }
+          ]
+        }
+      ],
+      "skip": [
+        2914,
+        3653,
+        3678,
+        3679,
+        3835,
+        5912
+      ],
+      "notes": [
+        "The road north climbs in a loop from the river at z -106 to z -54 (the plan check walks it): Deviate Adders (5048), Vipers (5755) and Pythons (8886) with Druids of the Fang (3840: Slumber and Sleep, kill or Polymorph first). The core's 3840 leader at 51.3 462.8 stands 64.7 yd from its python pair at 48.6 398.2 and 53.5 398.2: the pair and the Druid are two pulls, each at its own spawn (the pair radius 5 to stay clear of the Turtle-only Druid spawn 9 yd off, the Druid radius 11), so no member is left outside its pull as a patroller. The leg now opens with the river groups moved here when the kresh leg was split off (the Crocolisk at -71.6 348.3, the Ectoplasm at -63.8 417.3, the three east-bank packs at -8.1 470.3, 28.8 454.4 and 16.9 438.6): its `to` is Kresh's spawn, the point the party walks to from the kresh leg's stand."
+      ]
+    },
+    {
+      "name": "cobrahn_c",
+      "to": {
+        "x": 34.8,
+        "y": 473.7,
+        "z": -66.3
+      },
+      "pull_groups": [
+        {
+          "entries": [
+            3840
+          ],
+          "positions": [
+            {
+              "x": 27.7,
+              "y": 504,
+              "z": -60.1
+            }
+          ],
+          "radius": 12.9
+        },
+        {
+          "entries": [
+            3840,
+            5048,
+            3840,
+            5048
+          ],
+          "positions": [
+            {
+              "x": 15.8,
+              "y": 515,
+              "z": -57.2
+            },
+            {
+              "x": 14.5,
+              "y": 522,
+              "z": -57.2
+            },
+            {
+              "x": 25.2,
+              "y": 530.9,
+              "z": -56.9
+            },
+            {
+              "x": 24.9,
+              "y": 524.5,
+              "z": -57.3
+            }
+          ],
+          "radius": 12.9
+        },
+        {
+          "entries": [
+            5755
+          ],
+          "positions": [
+            {
+              "x": -18.6,
+              "y": 493.6,
+              "z": -54.9
+            }
+          ],
+          "radius": 12.3
+        },
+        {
+          "entries": [
+            5755,
+            8886,
+            8886,
+            8886,
+            3840,
+            5048
+          ],
+          "positions": [
+            {
+              "x": -43.4,
+              "y": 480.2,
+              "z": -55.2
+            },
+            {
+              "x": -52,
+              "y": 473.4,
+              "z": -56.9
+            },
+            {
+              "x": -51.3,
+              "y": 474.1,
+              "z": -56.8
+            },
+            {
+              "x": -47.7,
+              "y": 475.8,
+              "z": -56.1
+            },
+            {
+              "x": -34.3,
+              "y": 475.5,
+              "z": -53.8
+            },
+            {
+              "x": -24.2,
+              "y": 478.8,
+              "z": -55.2
+            }
+          ],
+          "radius": 12.3
+        },
+        {
+          "entries": [
+            3840,
+            5048,
+            5755
+          ],
+          "positions": [
+            {
+              "x": -73.7,
+              "y": 475.1,
+              "z": -64.7
+            },
+            {
+              "x": -79.3,
+              "y": 471.6,
+              "z": -67
+            },
+            {
+              "x": -87.1,
+              "y": 468,
+              "z": -68.9
+            }
+          ],
+          "radius": 17.5,
+          "approach": [
+            {
+              "x": -62.89,
+              "y": 475.72,
+              "z": -59.33
+            }
+          ]
+        },
+        {
+          "entries": [
+            8886,
+            8886,
+            5755,
+            3840,
+            3840,
+            3840
+          ],
+          "positions": [
+            {
+              "x": -114.1,
+              "y": 445,
+              "z": -72.7
+            },
+            {
+              "x": -111.8,
+              "y": 444.1,
+              "z": -72.7
+            },
+            {
+              "x": -101.5,
+              "y": 453.2,
+              "z": -72.2
+            },
+            {
+              "x": -110.1,
+              "y": 451.1,
+              "z": -72.4
+            },
+            {
+              "x": -113.8,
+              "y": 458.8,
+              "z": -72.1
+            },
+            {
+              "x": -102.8,
+              "y": 452.4,
+              "z": -72.3
+            }
+          ],
+          "radius": 17.5
+        },
+        {
+          "entries": [
+            5048,
+            3840
+          ],
+          "positions": [
+            {
+              "x": -123.7,
+              "y": 412.6,
+              "z": -72.7
+            },
+            {
+              "x": -127.5,
+              "y": 410.5,
+              "z": -72.6
+            }
+          ],
+          "radius": 18.7
+        }
+      ],
+      "skip": [
+        2914,
+        3653,
+        3678,
+        3679,
+        3835,
+        5912
+      ],
+      "boss": {
+        "entry": 3669,
+        "position": {
+          "x": -151.1,
+          "y": 414.4,
+          "z": -72.6
+        },
+        "first": [
+          8886
+        ],
+        "tactics": {
+          "interrupt": [
+            8040,
+            9532,
+            5187
+          ]
+        }
+      },
+      "notes": [
+        "Lord Cobrahn (3669, -151.1 414.4 -72.6, humanoid druid, level 20, 4389 hp): his three Deviate Pythons (8886, level 18-19, not elite, 3 yd from him) are his first, so the party uses area damage on them before it turns to him; Cobrahn casts Druid's Slumber (8040, an 8 s sleep on one member; interrupt it first, especially when the target is the healer), Lightning Bolt (9532) and Healing Touch (5187), and below 30 percent hp changes into a serpent for a while (EventAI 366903, Cobrahn Serpent Form 7965: Wowhead says +50 damage and +43 percent attack speed) and then back. His gem is part of the Leaders of the Fang quest."
+      ],
+      "via": [
+        {
+          "x": -64.41,
+          "y": 319.08,
+          "z": -106.7
+        },
+        {
+          "x": -75.29,
+          "y": 333.34,
+          "z": -105.15
+        },
+        {
+          "x": -66.11,
+          "y": 355.51,
+          "z": -105.33
+        },
+        {
+          "x": -62.81,
+          "y": 374.61,
+          "z": -103.89
+        },
+        {
+          "x": -59.32,
+          "y": 394.29,
+          "z": -105.08
+        },
+        {
+          "x": -54.02,
+          "y": 413.53,
+          "z": -105.17
+        },
+        {
+          "x": -47.76,
+          "y": 432.53,
+          "z": -104.99
+        },
+        {
+          "x": -39.16,
+          "y": 449.48,
+          "z": -102.98
+        },
+        {
+          "x": -21.19,
+          "y": 458.26,
+          "z": -97.95
+        },
+        {
+          "x": -3.22,
+          "y": 467.04,
+          "z": -90.33
+        },
+        {
+          "x": 16.42,
+          "y": 467.08,
+          "z": -87.08
+        },
+        {
+          "x": 23.13,
+          "y": 450.09,
+          "z": -83.09
+        },
+        {
+          "x": 4.6,
+          "y": 442.58,
+          "z": -74.17
+        },
+        {
+          "x": 1.43,
+          "y": 422.83,
+          "z": -67.25
+        },
+        {
+          "x": 2.77,
+          "y": 406.99,
+          "z": -59.96
+        },
+        {
+          "x": 22.67,
+          "y": 406.82,
+          "z": -59.34
+        },
+        {
+          "x": 42.29,
+          "y": 407.43,
+          "z": -62.02
+        },
+        {
+          "x": 55.04,
+          "y": 422.84,
+          "z": -63.3
+        },
+        {
+          "x": 53.25,
+          "y": 440.81,
+          "z": -63.91
+        },
+        {
+          "x": 45.02,
+          "y": 459.04,
+          "z": -65.33
+        },
+        {
+          "x": 30.88,
+          "y": 471.41,
+          "z": -67.39
+        }
+      ]
+    },
+    {
+      "name": "pythas_a",
+      "to": {
+        "x": -21.3,
+        "y": 183.4,
+        "z": -103.6
+      },
+      "via": [
+        {
+          "x": -151.14,
+          "y": 414.37,
+          "z": -72.63
+        },
+        {
+          "x": -136.26,
+          "y": 426.56,
+          "z": -71.28
+        },
+        {
+          "x": -119.07,
+          "y": 436.57,
+          "z": -71.95
+        },
+        {
+          "x": -104.36,
+          "y": 450.13,
+          "z": -71.73
+        },
+        {
+          "x": -86.99,
+          "y": 460.03,
+          "z": -69.23
+        },
+        {
+          "x": -69.61,
+          "y": 469.93,
+          "z": -63.19
+        },
+        {
+          "x": -51.48,
+          "y": 477.22,
+          "z": -55.99
+        },
+        {
+          "x": -32.24,
+          "y": 482.68,
+          "z": -52.85
+        },
+        {
+          "x": -13.0,
+          "y": 488.14,
+          "z": -55.12
+        },
+        {
+          "x": 6.44,
+          "y": 492.81,
+          "z": -56.8
+        },
+        {
+          "x": 26.41,
+          "y": 493.74,
+          "z": -61.63
+        },
+        {
+          "x": 41.65,
+          "y": 484.62,
+          "z": -64.02
+        },
+        {
+          "x": 47.74,
+          "y": 465.57,
+          "z": -64.27
+        },
+        {
+          "x": 53.09,
+          "y": 446.3,
+          "z": -64.08
+        },
+        {
+          "x": 58.43,
+          "y": 427.03,
+          "z": -63.1
+        },
+        {
+          "x": 54.1,
+          "y": 420.3,
+          "z": -63.28
+        },
+        {
+          "x": 38.94,
+          "y": 407.47,
+          "z": -61.12
+        },
+        {
+          "x": 19.37,
+          "y": 405.97,
+          "z": -59.08
+        },
+        {
+          "x": -0.52,
+          "y": 407.79,
+          "z": -61.47
+        },
+        {
+          "x": 1.48,
+          "y": 425.9,
+          "z": -67.74
+        },
+        {
+          "x": 7.0,
+          "y": 445.14,
+          "z": -76.26
+        },
+        {
+          "x": 25.81,
+          "y": 451.95,
+          "z": -84.05
+        },
+        {
+          "x": 14.16,
+          "y": 467.98,
+          "z": -87.45
+        },
+        {
+          "x": -5.39,
+          "y": 466.07,
+          "z": -91.1
+        },
+        {
+          "x": -21.07,
+          "y": 453.72,
+          "z": -98.7
+        },
+        {
+          "x": -35.92,
+          "y": 440.34,
+          "z": -102.56
+        },
+        {
+          "x": -47.64,
+          "y": 424.62,
+          "z": -104.67
+        },
+        {
+          "x": -55.37,
+          "y": 406.18,
+          "z": -105.56
+        },
+        {
+          "x": -60.76,
+          "y": 387.02,
+          "z": -105.05
+        },
+        {
+          "x": -63.73,
+          "y": 367.27,
+          "z": -104.77
+        },
+        {
+          "x": -67.33,
+          "y": 360.98,
+          "z": -105.33
+        },
+        {
+          "x": -74.3,
+          "y": 339.03,
+          "z": -105.33
+        },
+        {
+          "x": -70.58,
+          "y": 320.35,
+          "z": -105.33
+        },
+        {
+          "x": -54.13,
+          "y": 310.35,
+          "z": -105.3
+        },
+        {
+          "x": -39.36,
+          "y": 296.87,
+          "z": -104.97
+        },
+        {
+          "x": -30.23,
+          "y": 279.07,
+          "z": -104.6
+        },
+        {
+          "x": -22.77,
+          "y": 239.96,
+          "z": -103.4
+        },
+        {
+          "x": -21.57,
+          "y": 220.02,
+          "z": -101.64
+        },
+        {
+          "x": -21.31,
+          "y": 200.02,
+          "z": -98.52
+        },
+        {
+          "x": -22.79,
+          "y": 180.11,
+          "z": -103.37
+        }
+      ],
+      "pull_groups": [
+        {
+          "entries": [
+            5053
+          ],
+          "positions": [
+            {
+              "x": -11.9,
+              "y": 158.7,
+              "z": -106.2
+            }
+          ],
+          "radius": 12.5
+        },
+        {
+          "entries": [
+            5053
+          ],
+          "positions": [
+            {
+              "x": -50.5,
+              "y": 81.7,
+              "z": -106.2
+            }
+          ],
+          "radius": 23.8,
+          "approach": [
+            {
+              "x": -50,
+              "y": 112,
+              "z": -105.42
+            }
+          ]
+        },
+        {
+          "entries": [
+            5053
+          ],
+          "positions": [
+            {
+              "x": -107.2,
+              "y": 68.7,
+              "z": -106.4
+            }
+          ],
+          "patrol": {
+            "entries": [
+              5053
+            ],
+            "path": [
+              {
+                "x": -144,
+                "y": 68.7,
+                "z": -106.3
+              },
+              {
+                "x": -99.1,
+                "y": 68.7,
+                "z": -106.2
+              },
+              {
+                "x": -61.2,
+                "y": 72.8,
+                "z": -106.2
+              },
+              {
+                "x": -99.1,
+                "y": 68.7,
+                "z": -106.2
+              }
+            ],
+            "period_s": 66,
+            "source": "creature_movement guid 26197 (entry 5053); period_s measured on the live walk 2026-10-15 (full loops: 66.9, 65.5 s)"
+          },
+          "approach": [
+            {
+              "x": -90,
+              "y": 70,
+              "z": -105.81
+            }
+          ]
+        },
+        {
+          "entries": [
+            5053
+          ],
+          "positions": [
+            {
+              "x": -161.5,
+              "y": 51.8,
+              "z": -106
+            }
+          ],
+          "radius": 20.8,
+          "approach": [
+            {
+              "x": -142,
+              "y": 62,
+              "z": -105.65
+            }
+          ]
+        },
+        {
+          "entries": [
+            5053
+          ],
+          "positions": [
+            {
+              "x": -203.7,
+              "y": -5.3,
+              "z": -105.8
+            }
+          ],
+          "radius": 16.9
+        },
+        {
+          "entries": [
+            5053
+          ],
+          "positions": [
+            {
+              "x": -249.3,
+              "y": -17.2,
+              "z": -105.7
+            }
+          ],
+          "radius": 22.7
+        },
+        {
+          "entries": [
+            5053
+          ],
+          "positions": [
+            {
+              "x": -273.7,
+              "y": -7.6,
+              "z": -106.4
+            }
+          ],
+          "radius": 22.7
+        },
+        {
+          "entries": [
+            5761,
+            3840,
+            3640
+          ],
+          "positions": [
+            {
+              "x": -345.7,
+              "y": 22.6,
+              "z": -101.3
+            },
+            {
+              "x": -352.6,
+              "y": 22.6,
+              "z": -100.8
+            },
+            {
+              "x": -344.5,
+              "y": 24.5,
+              "z": -101.1
+            }
+          ],
+          "radius": 17.1
+        }
+      ],
+      "skip": [
+        2914,
+        3653,
+        3678,
+        3679,
+        3835,
+        5912
+      ],
+      "notes": [
+        "The long way back, 1300 yd from Cobrahn to the first group: seven lone Deviate Crocolisks (5053, beasts, one of them a patrol) stand in the river from the cave mouth to the west loop (about 300 yd of it is shallow water the party wades through), then the west loop with Shamblers and Druids (x -345 to -218)."
+      ]
+    },
+    {
+      "name": "pythas_b",
+      "to": {
+        "x": -314.4,
+        "y": 18.4,
+        "z": -105.3
+      },
+      "pull_groups": [
+        {
+          "entries": [
+            3840
+          ],
+          "positions": [
+            {
+              "x": -352.8,
+              "y": 43.3,
+              "z": -100.1
+            }
+          ],
+          "radius": 8.8
+        },
+        {
+          "entries": [
+            5761,
+            3840
+          ],
+          "positions": [
+            {
+              "x": -335.4,
+              "y": 51,
+              "z": -97.8
+            },
+            {
+              "x": -343.8,
+              "y": 51.5,
+              "z": -98.6
+            }
+          ],
+          "radius": 8.8
+        },
+        {
+          "entries": [
+            3840,
+            5761
+          ],
+          "positions": [
+            {
+              "x": -265.9,
+              "y": 43.1,
+              "z": -87.7
+            },
+            {
+              "x": -264.6,
+              "y": 38,
+              "z": -87.4
+            }
+          ],
+          "approach": [
+            {
+              "x": -299.9,
+              "y": 45.06,
+              "z": -91.75
+            }
+          ]
+        },
+        {
+          "entries": [
+            3840,
+            3840,
+            5761
+          ],
+          "positions": [
+            {
+              "x": -218.6,
+              "y": 44.9,
+              "z": -82.3
+            },
+            {
+              "x": -231.2,
+              "y": 50.8,
+              "z": -82.7
+            },
+            {
+              "x": -220.4,
+              "y": 49.3,
+              "z": -82.3
+            }
+          ],
+          "patrol": {
+            "entries": [
+              5761
+            ],
+            "path": [
+              {
+                "x": -218.2,
+                "y": 51.4,
+                "z": -82.3
+              },
+              {
+                "x": -198.7,
+                "y": 69.8,
+                "z": -82.5
+              },
+              {
+                "x": -180.2,
+                "y": 87.1,
+                "z": -79.1
+              },
+              {
+                "x": -164.9,
+                "y": 82.6,
+                "z": -76
+              },
+              {
+                "x": -180.2,
+                "y": 87.1,
+                "z": -79.1
+              },
+              {
+                "x": -198.7,
+                "y": 69.8,
+                "z": -82.5
+              }
+            ],
+            "period_s": 82,
+            "source": "creature_movement guid 38116 (entry 5761); period_s measured on the live walk 2026-10-15 (full loops: 83.0, 81.7 s)"
+          }
+        },
+        {
+          "entries": [
+            5055,
+            5055,
+            5055,
+            5055
+          ],
+          "positions": [
+            {
+              "x": -154.6,
+              "y": 68.7,
+              "z": -75.8
+            },
+            {
+              "x": -154.1,
+              "y": 63.7,
+              "z": -75.7
+            },
+            {
+              "x": -159,
+              "y": 75.6,
+              "z": -76
+            },
+            {
+              "x": -160.3,
+              "y": 70.9,
+              "z": -75.8
+            }
+          ],
+          "approach": [
+            {
+              "x": -168,
+              "y": 76.72,
+              "z": -75.67
+            }
+          ]
+        },
+        {
+          "entries": [
+            5055,
+            5055,
+            5055
+          ],
+          "positions": [
+            {
+              "x": -148.5,
+              "y": 2.2,
+              "z": -74.6
+            },
+            {
+              "x": -150,
+              "y": -6.1,
+              "z": -75.9
+            },
+            {
+              "x": -146.3,
+              "y": -10.9,
+              "z": -76.4
+            }
+          ],
+          "radius": 21
+        },
+        {
+          "entries": [
+            3840
+          ],
+          "positions": [
+            {
+              "x": -133.5,
+              "y": -31.8,
+              "z": -76.9
+            }
+          ],
+          "radius": 19.4
+        },
+        {
+          "entries": [
+            5055,
+            3840,
+            5055,
+            5055,
+            5055
+          ],
+          "positions": [
+            {
+              "x": -155.8,
+              "y": -42.9,
+              "z": -79.8
+            },
+            {
+              "x": -146,
+              "y": -50.9,
+              "z": -78.4
+            },
+            {
+              "x": -154.4,
+              "y": -48.1,
+              "z": -78.7
+            },
+            {
+              "x": -162.5,
+              "y": -50.1,
+              "z": -77.1
+            },
+            {
+              "x": -156.4,
+              "y": -53.7,
+              "z": -76.9
+            }
+          ],
+          "radius": 19.4
+        }
+      ],
+      "skip": [
+        2914,
+        3653,
+        3678,
+        3679,
+        3835,
+        5912
+      ],
+      "notes": [
+        "The south road down the corridor at x -145 (Deviate Lashers, Dreadfangs and Druids of the Fang, then Shamblers) to the south hall."
+      ],
+      "via": [
+        {
+          "x": -22.79,
+          "y": 180.11,
+          "z": -103.37
+        },
+        {
+          "x": -25.51,
+          "y": 160.31,
+          "z": -103.87
+        },
+        {
+          "x": -29.41,
+          "y": 140.69,
+          "z": -104.47
+        },
+        {
+          "x": -33.31,
+          "y": 121.07,
+          "z": -105.16
+        },
+        {
+          "x": -38.21,
+          "y": 97.59,
+          "z": -105.33
+        },
+        {
+          "x": -51.86,
+          "y": 86.86,
+          "z": -105.23
+        },
+        {
+          "x": -70.81,
+          "y": 80.85,
+          "z": -105.1
+        },
+        {
+          "x": -87.46,
+          "y": 69.78,
+          "z": -104.96
+        },
+        {
+          "x": -106.51,
+          "y": 64.56,
+          "z": -105.33
+        },
+        {
+          "x": -126.44,
+          "y": 66.27,
+          "z": -103.76
+        },
+        {
+          "x": -143.0,
+          "y": 59.01,
+          "z": -104.76
+        },
+        {
+          "x": -154.44,
+          "y": 42.61,
+          "z": -105.33
+        },
+        {
+          "x": -168.19,
+          "y": 23.96,
+          "z": -105.33
+        },
+        {
+          "x": -186.72,
+          "y": 16.46,
+          "z": -104.47
+        },
+        {
+          "x": -205.49,
+          "y": 9.55,
+          "z": -104.43
+        },
+        {
+          "x": -224.26,
+          "y": 2.65,
+          "z": -105.28
+        },
+        {
+          "x": -243.77,
+          "y": -0.08,
+          "z": -105.33
+        },
+        {
+          "x": -263.77,
+          "y": -0.03,
+          "z": -105.33
+        },
+        {
+          "x": -286.84,
+          "y": 3.75,
+          "z": -104.93
+        },
+        {
+          "x": -304.51,
+          "y": 13.12,
+          "z": -105.38
+        },
+        {
+          "x": -322.18,
+          "y": 22.49,
+          "z": -103.08
+        }
+      ]
+    },
+    {
+      "name": "pythas_c",
+      "to": {
+        "x": -158.7,
+        "y": -55,
+        "z": -75.9
+      },
+      "pull_groups": [
+        {
+          "entries": [
+            5761,
+            3840,
+            5761
+          ],
+          "positions": [
+            {
+              "x": -172.206,
+              "y": -91.6923,
+              "z": -67.4046
+            },
+            {
+              "x": -174.366,
+              "y": -87.5045,
+              "z": -67.7942
+            },
+            {
+              "x": -163.207,
+              "y": -96.9781,
+              "z": -66.663
+            }
+          ],
+          "approach": [
+            {
+              "x": -165.26,
+              "y": -69.59,
+              "z": -70.23
+            },
+            {
+              "x": -159.8592,
+              "y": -75.8466,
+              "z": -67.8901
+            }
+          ]
+        },
+        {
+          "entries": [
+            5761
+          ],
+          "positions": [
+            {
+              "x": -120.5,
+              "y": -101,
+              "z": -72.8
+            }
+          ],
+          "approach": [
+            {
+              "x": -140.27,
+              "y": -95.2,
+              "z": -67.16
+            }
+          ]
+        },
+        {
+          "entries": [
+            5761,
+            3640,
+            5761
+          ],
+          "positions": [
+            {
+              "x": -69.5,
+              "y": -144.7,
+              "z": -78.64411
+            },
+            {
+              "x": -75.6,
+              "y": -142.5,
+              "z": -80.9
+            },
+            {
+              "x": -61.6,
+              "y": -152.9,
+              "z": -78.7
+            }
+          ],
+          "radius": 23.4
+        },
+        {
+          "entries": [
+            3840,
+            5761
+          ],
+          "positions": [
+            {
+              "x": -36,
+              "y": -188.9,
+              "z": -74.2
+            },
+            {
+              "x": -49.5,
+              "y": -184.7,
+              "z": -74.7
+            }
+          ]
+        },
+        {
+          "entries": [
+            3840,
+            5055,
+            5055,
+            5055,
+            5055
+          ],
+          "positions": [
+            {
+              "x": 2.6,
+              "y": -195,
+              "z": -81.4
+            },
+            {
+              "x": 4.9,
+              "y": -207.1,
+              "z": -81
+            },
+            {
+              "x": 10.8,
+              "y": -203,
+              "z": -82.7
+            },
+            {
+              "x": 7.4,
+              "y": -193.4,
+              "z": -82.2
+            },
+            {
+              "x": 14.4,
+              "y": -194.2,
+              "z": -83.2
+            }
+          ],
+          "radius": 24.9
+        }
+      ],
+      "skip": [
+        2914,
+        3653,
+        3678,
+        3679,
+        3835,
+        5912
+      ],
+      "boss": {
+        "entry": 3670,
+        "position": {
+          "x": 36.8,
+          "y": -241.1,
+          "z": -79.5
+        },
+        "first": [
+          5761,
+          3840
+        ],
+        "tactics": {
+          "interrupt": [
+            700,
+            5187,
+            9532
+          ]
+        }
+      },
+      "notes": [
+        "Lord Pythas (3670, 36.8 -241.1 -79.5, level 21, 5110 hp): his Shambler (5761) and a Druid of the Fang (3840) stand 14 to 17 yd from him and join: they are his first. Wowhead: burn the Shambler down before Pythas, CC the Druid, and keep the tank or one melee on Pythas so his Sleep (700) is interrupted; also Healing Touch (5187) and Lightning Bolt (9532). His table also holds Thunderclap (8147, an area slow around him): keep the party out of melee range of it."
+      ],
+      "via": [
+        {
+          "x": -322.18,
+          "y": 22.49,
+          "z": -103.08
+        },
+        {
+          "x": -322.35,
+          "y": 40.98,
+          "z": -96.77
+        },
+        {
+          "x": -303.74,
+          "y": 43.69,
+          "z": -92.22
+        },
+        {
+          "x": -283.88,
+          "y": 41.32,
+          "z": -89.37
+        },
+        {
+          "x": -263.96,
+          "y": 41.03,
+          "z": -86.8
+        },
+        {
+          "x": -243.99,
+          "y": 42.15,
+          "z": -83.46
+        },
+        {
+          "x": -226.72,
+          "y": 48.82,
+          "z": -81.54
+        },
+        {
+          "x": -213.49,
+          "y": 63.82,
+          "z": -81.86
+        },
+        {
+          "x": -195.82,
+          "y": 73.18,
+          "z": -81.08
+        },
+        {
+          "x": -178.15,
+          "y": 82.55,
+          "z": -78.17
+        },
+        {
+          "x": -164.09,
+          "y": 70.11,
+          "z": -75.07
+        },
+        {
+          "x": -154.42,
+          "y": 52.6,
+          "z": -75.95
+        },
+        {
+          "x": -148.21,
+          "y": 34.0,
+          "z": -76.19
+        },
+        {
+          "x": -148.42,
+          "y": 26.0,
+          "z": -75.67
+        },
+        {
+          "x": -151.51,
+          "y": 6.25,
+          "z": -74.12
+        },
+        {
+          "x": -154.09,
+          "y": -13.58,
+          "z": -76.73
+        },
+        {
+          "x": -156.68,
+          "y": -33.42,
+          "z": -79.49
+        },
+        {
+          "x": -159.26,
+          "y": -53.25,
+          "z": -75.72
+        }
+      ]
+    },
+    {
+      "name": "skum",
+      "to": {
+        "x": 13.5,
+        "y": -235.6,
+        "z": -76.9
+      },
+      "pull_groups": [
+        {
+          "entries": [
+            3840,
+            3840,
+            5055,
+            5055,
+            5055,
+            5055
+          ],
+          "positions": [
+            {
+              "x": -17.7,
+              "y": -269.6,
+              "z": -66.5
+            },
+            {
+              "x": -11.5,
+              "y": -261,
+              "z": -68
+            },
+            {
+              "x": -3.4,
+              "y": -264.5,
+              "z": -67.8
+            },
+            {
+              "x": -4.8,
+              "y": -255.5,
+              "z": -69.2
+            },
+            {
+              "x": 2.5,
+              "y": -262.2,
+              "z": -68.6
+            },
+            {
+              "x": 7.6,
+              "y": -261.8,
+              "z": -69.1
+            }
+          ],
+          "radius": 9.3,
+          "approach": [
+            {
+              "x": 3.53,
+              "y": -248.11,
+              "z": -70.91
+            }
+          ]
+        },
+        {
+          "entries": [
+            5761,
+            3840
+          ],
+          "positions": [
+            {
+              "x": -30.8,
+              "y": -270.4,
+              "z": -67.4
+            },
+            {
+              "x": -29.1,
+              "y": -264.2,
+              "z": -67.8
+            }
+          ],
+          "radius": 9.3
+        },
+        {
+          "entries": [
+            3840
+          ],
+          "positions": [
+            {
+              "x": -55.1,
+              "y": -249.6,
+              "z": -68.7
+            }
+          ],
+          "radius": 10.2
+        },
+        {
+          "entries": [
+            5761
+          ],
+          "positions": [
+            {
+              "x": -56.9,
+              "y": -236,
+              "z": -68.8
+            }
+          ],
+          "radius": 10.2
+        },
+        {
+          "entries": [
+            3840
+          ],
+          "positions": [
+            {
+              "x": -140.4,
+              "y": -181.3,
+              "z": -68.2
+            }
+          ],
+          "radius": 10.9
+        },
+        {
+          "entries": [
+            5756,
+            5056
+          ],
+          "positions": [
+            {
+              "x": -144.3,
+              "y": -195.2,
+              "z": -68
+            },
+            {
+              "x": -152,
+              "y": -193.8,
+              "z": -68.5
+            }
+          ],
+          "radius": 10.9
+        },
+        {
+          "entries": [
+            5756
+          ],
+          "positions": [
+            {
+              "x": -193,
+              "y": -237.8,
+              "z": -70.1
+            }
+          ]
+        },
+        {
+          "entries": [
+            5056,
+            3840
+          ],
+          "positions": [
+            {
+              "x": -221,
+              "y": -248.7,
+              "z": -64.5
+            },
+            {
+              "x": -229.2,
+              "y": -252.5,
+              "z": -64.5
+            }
+          ]
+        },
+        {
+          "entries": [
+            5055,
+            5055,
+            5055,
+            3840
+          ],
+          "positions": [
+            {
+              "x": -226.4,
+              "y": -297.4,
+              "z": -70.2
+            },
+            {
+              "x": -219.8,
+              "y": -301.1,
+              "z": -70.3
+            },
+            {
+              "x": -220.5,
+              "y": -290.9,
+              "z": -68.8
+            },
+            {
+              "x": -219.2,
+              "y": -307,
+              "z": -71.1
+            }
+          ],
+          "radius": 10.9
+        },
+        {
+          "entries": [
+            3840
+          ],
+          "positions": [
+            {
+              "x": -216.3,
+              "y": -320.9,
+              "z": -73.2
+            }
+          ],
+          "radius": 10.9
+        },
+        {
+          "entries": [
+            3840,
+            3840
+          ],
+          "positions": [
+            {
+              "x": -269.4,
+              "y": -297.8,
+              "z": -67.7
+            },
+            {
+              "x": -264.5,
+              "y": -301.8,
+              "z": -68.4
+            }
+          ],
+          "radius": 19.3
+        }
+      ],
+      "skip": [
+        2914,
+        3653,
+        3678,
+        3679,
+        3835,
+        5912
+      ],
+      "boss": {
+        "entry": 3674,
+        "position": {
+          "x": -285.6,
+          "y": -313.7,
+          "z": -69.2
+        },
+        "tactics": {
+          "interrupt": [
+            6254
+          ]
+        }
+      },
+      "notes": [
+        "Skum (3674, -285.7 -313.7 -69.2, level 21 beast, 6944 hp): immune to nature, casts Chained Bolt (6254, interruptible; it chains to up to three melee that stand close together, so the melee spread out), runs at 15 percent (fleers: the driver waits for him to come back with the next group; a Wowhead comment: slow him before he gathers adds). Optional in the game's quests and in the guide (his loot makes him worthwhile): the west column to Serpentis starts at his hall, 340 yd away."
+      ],
+      "via": [
+        {
+          "x": 36.81,
+          "y": -241.06,
+          "z": -79.5
+        },
+        {
+          "x": 20.64,
+          "y": -234.39,
+          "z": -78.0
+        }
+      ]
+    },
+    {
+      "name": "west_column",
+      "to": {
+        "x": -269,
+        "y": -264.8,
+        "z": -64.6
+      },
+      "pull_groups": [
+        {
+          "entries": [
+            5055,
+            5055,
+            5055,
+            5055,
+            3840,
+            3840
+          ],
+          "positions": [
+            {
+              "x": -292.9,
+              "y": -245.8,
+              "z": -64.2
+            },
+            {
+              "x": -293,
+              "y": -237.8,
+              "z": -64
+            },
+            {
+              "x": -298.5,
+              "y": -246.5,
+              "z": -63.8
+            },
+            {
+              "x": -299.8,
+              "y": -247.5,
+              "z": -63.6
+            },
+            {
+              "x": -307,
+              "y": -232.2,
+              "z": -63.2
+            },
+            {
+              "x": -307.1,
+              "y": -240.7,
+              "z": -63.2
+            }
+          ],
+          "radius": 18.5
+        },
+        {
+          "entries": [
+            3840,
+            5756,
+            5056,
+            3840
+          ],
+          "positions": [
+            {
+              "x": -275.8,
+              "y": -213.7,
+              "z": -63.7
+            },
+            {
+              "x": -281.6,
+              "y": -219.1,
+              "z": -64.1
+            },
+            {
+              "x": -280.2,
+              "y": -219.4,
+              "z": -64.2
+            },
+            {
+              "x": -290.9,
+              "y": -215.1,
+              "z": -63.1
+            }
+          ],
+          "radius": 18.5
+        },
+        {
+          "entries": [
+            3840,
+            5056
+          ],
+          "positions": [
+            {
+              "x": -264.5,
+              "y": -182.8,
+              "z": -60.4
+            },
+            {
+              "x": -271.5,
+              "y": -179.9,
+              "z": -60.2
+            }
+          ]
+        },
+        {
+          "entries": [
+            5055,
+            5055,
+            5055,
+            5055
+          ],
+          "positions": [
+            {
+              "x": -179.3,
+              "y": -213.5,
+              "z": -57.2
+            },
+            {
+              "x": -181.6,
+              "y": -204.3,
+              "z": -59.4
+            },
+            {
+              "x": -188,
+              "y": -194.5,
+              "z": -61.1
+            },
+            {
+              "x": -192.1,
+              "y": -191.6,
+              "z": -62.2
+            }
+          ],
+          "radius": 14.5,
+          "patrol": {
+            "entries": [
+              3640
+            ],
+            "path": [
+              {
+                "x": -235,
+                "y": -157.4,
+                "z": -62.6
+              },
+              {
+                "x": -237.4,
+                "y": -169.2,
+                "z": -63.2
+              },
+              {
+                "x": -235.3,
+                "y": -181.3,
+                "z": -62.9
+              },
+              {
+                "x": -229.4,
+                "y": -189.7,
+                "z": -62.2
+              },
+              {
+                "x": -220.2,
+                "y": -195.4,
+                "z": -61.7
+              },
+              {
+                "x": -209.3,
+                "y": -195.1,
+                "z": -62.4
+              },
+              {
+                "x": -198,
+                "y": -194,
+                "z": -62.9
+              },
+              {
+                "x": -189,
+                "y": -198.2,
+                "z": -61.6
+              },
+              {
+                "x": -182.7,
+                "y": -206.1,
+                "z": -59
+              },
+              {
+                "x": -179.1,
+                "y": -214.9,
+                "z": -57
+              },
+              {
+                "x": -182.8,
+                "y": -206,
+                "z": -59
+              },
+              {
+                "x": -189.7,
+                "y": -197.5,
+                "z": -61.9
+              },
+              {
+                "x": -198.4,
+                "y": -194.1,
+                "z": -62.9
+              },
+              {
+                "x": -209.1,
+                "y": -195,
+                "z": -62.4
+              },
+              {
+                "x": -220.3,
+                "y": -195.6,
+                "z": -61.7
+              },
+              {
+                "x": -229.3,
+                "y": -189.9,
+                "z": -62.1
+              },
+              {
+                "x": -235.5,
+                "y": -181.3,
+                "z": -62.8
+              },
+              {
+                "x": -237.8,
+                "y": -169.1,
+                "z": -63.2
+              },
+              {
+                "x": -235.3,
+                "y": -156.9,
+                "z": -62.6
+              }
+            ],
+            "period_s": 80,
+            "source": "creature_movement guid 87115 (entry 3640); period_s measured on the live walk 2026-10-15 (full loops: 78.8, 80.9 s)"
+          }
+        },
+        {
+          "entries": [
+            5056
+          ],
+          "positions": [
+            {
+              "x": -307.4,
+              "y": -147.5,
+              "z": -61.3
+            }
+          ],
+          "radius": 16.7,
+          "approach": [
+            {
+              "x": -246.75,
+              "y": -177.02,
+              "z": -60.75
+            }
+          ]
+        },
+        {
+          "entries": [
+            5756
+          ],
+          "positions": [
+            {
+              "x": -322.4,
+              "y": -134,
+              "z": -62.2
+            }
+          ],
+          "radius": 16.7
+        },
+        {
+          "entries": [
+            5056
+          ],
+          "positions": [
+            {
+              "x": -304.7,
+              "y": -104.3,
+              "z": -63.8
+            }
+          ],
+          "radius": 23.7
+        },
+        {
+          "entries": [
+            5055,
+            5055,
+            3840,
+            5055,
+            5055
+          ],
+          "positions": [
+            {
+              "x": -331.7,
+              "y": -106.8,
+              "z": -64.7
+            },
+            {
+              "x": -336.9,
+              "y": -108.1,
+              "z": -64.5
+            },
+            {
+              "x": -342,
+              "y": -119,
+              "z": -63.5
+            },
+            {
+              "x": -339.1,
+              "y": -114.7,
+              "z": -63.5
+            },
+            {
+              "x": -338.9,
+              "y": -104.2,
+              "z": -65
+            }
+          ],
+          "radius": 21.2
+        },
+        {
+          "entries": [
+            3840,
+            5056
+          ],
+          "positions": [
+            {
+              "x": -331.5,
+              "y": -79.3,
+              "z": -65.7
+            },
+            {
+              "x": -333.9,
+              "y": -72.2,
+              "z": -65.4
+            }
+          ],
+          "radius": 22.6
+        }
+      ],
+      "skip": [
+        2914,
+        3653,
+        3678,
+        3679,
+        3835,
+        5912
+      ],
+      "notes": [
+        "The west column from Skum's hall north to the foot of the Serpentis ramp (-293.3 0.5 -58.0). The last group is 90 yd short of it; the party gathers at the foot before the hop. Group 4 is the four Deviate Lashers on the ledge east of the road (-179 to -192 -192 to -213) with the patrolling 3640 of the ledge path: until wc-live-2 they were the last group of the skum leg, and run B (observe, 2026-10-18) walked from the pull at -266.9 -299.8 by Skum up this road (-256 -277, -273 -246, -256 -213, -251 -180, -235 -176) to the ledge, back down the same way to Skum (steps 191-208 of the 239-step export) and then up the same road again for this leg. Pulled here, after the pair at -264.5 -182.8 (the nearest point of the road to the ledge path), the plan walks about 230 yd less (plan-check route 4795 to 4580 yd, the run leader rows 5566 to 5332 yd, 13 steps fewer)."
+      ],
+      "via": [
+        {
+          "x": -285.65,
+          "y": -313.71,
+          "z": -69.17
+        },
+        {
+          "x": -270.16,
+          "y": -301.06,
+          "z": -67.52
+        },
+        {
+          "x": -254.67,
+          "y": -288.4,
+          "z": -66.17
+        }
+      ]
+    },
+    {
+      "name": "serpentis",
+      "to": {
+        "x": -244.6,
+        "y": 52.7,
+        "z": -51.7
+      },
+      "via": [
+        {
+          "x": -293.3,
+          "y": 0.5,
+          "z": -58,
+          "exact": true
+        },
+        {
+          "x": -287.5,
+          "y": 5,
+          "z": -63.6,
+          "direct": true,
+          "check_skip": "the jump down from the foot onto the ramp: 7.3 yd across with no floor under the middle of it (FloorZ -105.5 there, tests/walk-wc FINDINGS 1), landing 5.4 yd lower (FloorZ -63.87 against the foot's -58.44); the navmesh has no link (two mesh parts); the foot is an `exact` waypoint (a run holds the lead bot within 1.5 yd of it with a fresh 2 s stationary proof before the step goes out, and fails the step without sending a direct order when the proof does not come) and the step was taken live three times from that foot on 2026-10-18 (tests/wc-hop-probe-2; no run has used the driver on this hop yet, see the plan notes)"
+        }
+      ],
+      "pull_groups": [
+        {
+          "entries": [
+            5756
+          ],
+          "positions": [
+            {
+              "x": -219.9,
+              "y": 58.7,
+              "z": -48.9
+            }
+          ],
+          "radius": 9.7
+        },
+        {
+          "entries": [
+            5756,
+            3840
+          ],
+          "positions": [
+            {
+              "x": -193.7,
+              "y": 43.2,
+              "z": -47.9
+            },
+            {
+              "x": -198.3,
+              "y": 34.7,
+              "z": -49.2
+            }
+          ],
+          "radius": 14.7,
+          "approach": [
+            {
+              "x": -201,
+              "y": 50.95,
+              "z": -48.68
+            }
+          ]
+        },
+        {
+          "entries": [
+            5055,
+            5055,
+            5055,
+            3840
+          ],
+          "positions": [
+            {
+              "x": -193.3,
+              "y": 63.3,
+              "z": -47.9
+            },
+            {
+              "x": -185.3,
+              "y": 65.3,
+              "z": -46.2
+            },
+            {
+              "x": -190.2,
+              "y": 66.3,
+              "z": -47.5
+            },
+            {
+              "x": -191.8,
+              "y": 61.3,
+              "z": -47.7
+            }
+          ],
+          "radius": 14.7,
+          "patrol": {
+            "entries": [
+              3640
+            ],
+            "path": [
+              {
+                "x": -206.6,
+                "y": 58.7,
+                "z": -49.4
+              },
+              {
+                "x": -187.3,
+                "y": 56.9,
+                "z": -50
+              },
+              {
+                "x": -169.3,
+                "y": 54,
+                "z": -40.6
+              },
+              {
+                "x": -148,
+                "y": 32,
+                "z": -29.8
+              },
+              {
+                "x": -169.3,
+                "y": 54,
+                "z": -40.6
+              },
+              {
+                "x": -187.3,
+                "y": 56.9,
+                "z": -50
+              }
+            ],
+            "period_s": 58,
+            "source": "creature_movement guid 38117 (entry 3640); period_s measured on the live walk 2026-10-15 (full loops: 58.4, 57.7 s)"
+          }
+        },
+        {
+          "entries": [
+            5056
+          ],
+          "positions": [
+            {
+              "x": -145.7,
+              "y": 2.4,
+              "z": -28.6
+            }
+          ],
+          "approach": [
+            {
+              "x": -173.04,
+              "y": 53.7,
+              "z": -41.44
+            },
+            {
+              "x": -162.8,
+              "y": 44.32,
+              "z": -37.79
+            },
+            {
+              "x": -155.65,
+              "y": 27.91,
+              "z": -30.81
+            }
+          ]
+        }
+      ],
+      "skip": [
+        2914,
+        3653,
+        3678,
+        3679,
+        3835,
+        5912
+      ],
+      "boss": {
+        "entry": 3673,
+        "position": {
+          "x": -111.045,
+          "y": -16.0654,
+          "z": -28.4545
+        },
+        "first": [
+          3840,
+          5756
+        ],
+        "tactics": {
+          "interrupt": [
+            700,
+            6778,
+            9532
+          ]
+        }
+      },
+      "notes": [
+        "Starts with the hop from -293.3 0.5 -58.0 to -287.5 5.0 -63.6 (via 2, a plain `direct` step with its `check_skip`; via 1, the foot, is an `exact` waypoint, so a run holds the lead bot on it before the step; no GM move: taken live three times on 2026-10-18 with the lead bot on the exact foot, tests/wc-hop-probe-2), then up the ramp past Shamblers and Druids to Lord Serpentis (3673, -120.2 -24.6 -28.6, level 21, 4289 hp): Sleep (700), Healing Touch (6778), Lightning Bolt (9532); the guide says he needs no trash, the database has a Druid 24.0 yd and a Venomwing 12.5 yd from him (group 5); he yells when the first of the other three Fanglords dies (SERPENTIS_YELL). Killing him completes the four that open the Disciple's menu.",
+        "The Druid and the Venomwing beside Serpentis (-102.1 -8.8 and -111.0 -16.1) are his first, not a pull group: as a pull they dragged him in and the boss row ended at once with 'pack cleared' (live 2026-10-20, #250). The boss point is the Venomwing's spawn (-111.0 -16.1), 12.5 yd from Serpentis: a first add's row stands at the boss point, and the module's plan match holds it to a spawn of its entry within 15 yd, so the Druid's 24.0 yd would miss; the boss's own 30 yd radius still finds Serpentis there.",
+        "THE HOP IS THE ONLY JOIN (2026-11-29, #301): `forever path-check` is partial in both directions between the foot and the lip (each route ends 0.1-2.4 yd from where it started), and the ramp part of the map is reachable from the entrance only through this hop (the walk from the west column's end and from the entrance both stop at the lower ramp). No teleport-free waypoint chain exists. A bot-led run sends the hop as a direct step, and a direct step is refused unless every follower has a complete path to the landing, so the run stops here: restart it at the step after the hop with the party placed on the ramp side, or let a GM move it. The rows are still exported (the plan check exempts the hop); the plan is not runnable from the lower cave by followers. A full bot-led run on 2026-11-30 confirmed it: the run stopped here with exactly that refusal, and one restart from the recorded run's server step 170 (the first step after the hop) with the party placed on the ramp side finished the plan (Serpentis, Verdan, 0 deaths). An operator's own run restarts at the next server step after the refusal, the first step after the exported `move_hop_exact` row, not at a fixed number: the exported row numbers depend on the tiles (the 170-row map-43 v16 export puts the hop at row 156), and the run's pause names the step `kind=move_direct`, while the plan row is `move_hop_exact`. The suspected fix is the module's direct-step follower join, not this plan; the recovery bypassed the hop, so a run that crosses it from the lower cave with its followers still has to prove it."
+      ]
+    },
+    {
+      "name": "verdan",
+      "to": {
+        "x": -98.6,
+        "y": 7.4,
+        "z": -29.9
+      },
+      "skip": [
+        2914,
+        3653,
+        3678,
+        3679,
+        3835,
+        5912
+      ],
+      "boss": {
+        "entry": 5775,
+        "position": {
+          "x": -81.9,
+          "y": 32.3,
+          "z": -31
+        }
+      },
+      "notes": [
+        "Verdan the Everliving (5775, -81.9 32.3 -31.0, level 21 elemental, 8099 hp, 69 yd from Serpentis): hits harder than anyone before him (Wowhead comments: 150 to 470 per hit, start healing the tank at once), Grasping Vines (8142, a root of 10 s on everyone within 10 yd and a 2 s knockdown with damage, not interruptible; ranged stay 10 yd off), no adds. Wowhead: always kill him, it opens the waterfall shortcut behind him, a hole that drops into the river near the entrance; a fall is no plan step, so the plan's own way back to the Disciple is still the 1700 yd over the ramp and the hop cannot be climbed (live, 2026-10-18: a `cmd move` from the ramp back to the foot was acked and the lead stopped at the ramp edge, 5.0 yd short, tests/wc-hop-probe-2): a group that has to return to the Disciple leaves through the waterfall hole behind Verdan, a drop into the river near the entrance (see dungeons/wailing_caverns-extra.json).",
+        "The leg's to is 30 yd short of Verdan on the line from Serpentis (-98.6 7.4 -29.9): the old to (-85.3 21.3 -31.1) was 11.6 yd from him and the walk pulled him before the boss row (live 2026-10-20, #250)."
+      ],
+      "via": [
+        {
+          "x": -108.08,
+          "y": -8.68,
+          "z": -27.89
+        },
+        {
+          "x": -96.0,
+          "y": 7.26,
+          "z": -29.89
+        }
+      ]
+    }
+  ]
+}

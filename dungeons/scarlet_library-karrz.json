@@ -1,0 +1,987 @@
+{
+  "version": 1,
+  "name": "scarlet_library-karrz",
+  "kind": "dungeon",
+  "status": "draft (not mapped, not live-checked)",
+  "forever_status": "refused (2026-11-25: the boss's 61983 has no ForeverCore map-189 spawn, 6 units of 4540 stand 24.4-41.7 yd from any core spawn of the entry and 5 of 47 exported segments are server NOPATH)",
+  "map": 189,
+  "entrance": {
+    "x": 253.672,
+    "y": -206.624,
+    "z": 18.6773
+  },
+  "entrance_trigger": 614,
+  "entrance_tele": "smlib",
+  "outside_tele": "ScarletMonastery",
+  "portal": {
+    "map": 0,
+    "x": 2859.73,
+    "y": -824.91,
+    "z": 162.083
+  },
+  "level_band": [
+    33,
+    38
+  ],
+  "tank_min_hp": 2850,
+  "hire_composition": [
+    "warrior:tank",
+    "priest:healer",
+    "mage:dps",
+    "rogue:dps",
+    "hunter:dps"
+  ],
+  "cc_priority": [
+    4299,
+    4296
+  ],
+  "cc_always": [
+    4299
+  ],
+  "kill_first": [
+    4291
+  ],
+  "notes": [
+    "DRAFT: a skeleton from the world database export of map 189 (tools/dungeongen, spec tools/dungeongen/plans.json). The boss order is the usual clear order, the packs are the spawn clusters nearest each boss; walls, doors, stairs and events are unknown to it. Not mapped, not live-checked: do the GM-invisible mapping walk and correct the route before the first run (AUTO-IMPROVE step 0); dungeon_run refuses it without allow_draft.",
+    "A wait_for on a door a lever or key opens needs timeout_s 60 (the default): a linked door can open 30 s after the use.",
+    "Needs: Houndmaster Loksey's hounds (SPELL_SUMMONSCARLETHOUND)",
+    "Needs: Brother Wystan (61983) is a Turtle addition: EventAI, spell list 180317 (Fireball 8402); he patrols (movement_type 2), the boss step meets him on his path",
+    "One of four wings of map 189.",
+    "Pack census 2026-10-22 (no GM walk: tools/dungeongen/testdata/map189 + sql/base): 86 library spawns (81 trash 33-36 elite, 3 bosses, Brother Wystan patrols his beat x 209.5-232.0 on the upper floor; the Monk 2583271 patrols 220.8 -386.7 to 220.9 -338.5 on and off the upper floor; the Chaplain 40098 patrols 265 -379 to 221.1 -329; the Beastmaster 40068 and his Hound 40070 patrol x 201.2 -232.9 to 201.4 -288; the Gallants 40047 and 40082 patrol the east hall; tracking-hound packs are creature_groups of the Beastmasters and of Loksey). Flees at 15% HP (EventAI): 4287 4288 4291 4296 4299. Casters: 4291 Diviner (Fireball 9053) and 4296 Adept (Heal 6063); the 4299 Chaplain heals (Power Word: Shield 6066, Renew 8362). Wystan's Fireball 8402 casts with a bar (interruptFlags 15, preventionType 1): boss.tactics.interrupt.",
+    "Fix round 2026-10-22: Loksey's three Tracking Hounds (creature_groups leader 40088: 40089 40090 40091, at 120.9-123.8 -257.7..-261.4, 3 yd from him) were the pull group at his cage and Wystan's two camp Monks (2583275 2583276 at 208.4 210.9 -404.9..-407.3, 3-4 yd from his spawn point) were a pull group by themselves: both folded into their boss step as boss.first. The patrols named above were added to their pull groups (lg1 group of the 220.82 Monk, lg1 group of the Chaplain 265 -379). Arcanist Doan's two hall packs (40119 40120 and 40121 40122 40123) get radius 9: they are 8 yd apart in one 15 yd chain of 8, Doan stands 25.7 yd from the first stand and his spawn 40124 wanders his room at x 142-148 (4 s waits). The 9 run-leader hop notices and the 220 yd detour at the Diviner pair (216.5 -418.5) stay from plan-check (the walk settles them).",
+    "Forever check (2026-11-25, issue #223 batch 2, ForeverCore world DB, tools/dungeongen/export-forever.sh map 189: 369 normal spawns): plan-export --forever writes 3 legs, 48 steps, 42 pulls, 3 moves, 85 units and 3 boss rows and refuses no field. plan-probe --forever on the Forever map-189 tiles reports 7 of the 85 units with no core spawn of their entry within the row's radius and 5 of 47 segments that do not walk (all server NOPATH); plan-check --forever fails 4 of 84 points (off the mesh) with 13 findings (9 edge, 2 short hop, 1 hop_len, 1 patrol) and 40 joiners; trash-check reports 41 danger, 4 own and 1 patrol segment of 47. The boss's 61983 (Brother Wystan) has no map-189 spawn in the core, and 6 units of 4540 (Scarlet Monk) stand 24.4-41.7 yd from any core spawn of that entry, so the plan is refused for Forever rather than trimmed for it.",
+    "A/B ROUTE VARIANT (experiment branch exp/karrz-route-ab, never merged): every pull, boss, door, event, hold and step is copied unchanged from scarlet_library.json; only the leg-level walk points (via) are replaced with Karrz's crumbs between the same two plan steps. Leg start = the previous leg's boss position, or its step (to) when it has no boss (the driver's startPoint rule); leg end = this leg's to. Crumbs are the nearest ones on his chain in the same component, in chain order. Changed legs: 0:houndmaster_loksey (seq 29-32, 4 crumbs), 1:brother_wystan (seq 39-45, 7 crumbs), 2:arcanist_doan (seq 55-56, 2 crumbs).",
+    "Route points derived from Karrz's ForeverCore forever-bots (sql/playerbot_v2/0036_classic_dungeon_routes.sql, map 189 seq 29-58; commit b441bf74e048934d4289e64cef5e49cd02b0b8c5), GPL-2.0, used with permission."
+  ],
+  "legs": [
+    {
+      "name": "houndmaster_loksey",
+      "to": {
+        "x": 240.84,
+        "y": -229.627,
+        "z": 18.6141
+      },
+      "pull_groups": [
+        {
+          "entries": [
+            4287,
+            4287
+          ],
+          "positions": [
+            {
+              "x": 240.84,
+              "y": -229.627,
+              "z": 18.6141
+            },
+            {
+              "x": 240.929,
+              "y": -233.45,
+              "z": 18.6141
+            }
+          ]
+        },
+        {
+          "entries": [
+            4287,
+            4296,
+            4287
+          ],
+          "positions": [
+            {
+              "x": 223.34,
+              "y": -229.759,
+              "z": 18.614
+            },
+            {
+              "x": 221.084,
+              "y": -226.658,
+              "z": 18.614
+            },
+            {
+              "x": 210.71,
+              "y": -222.668,
+              "z": 18.614
+            }
+          ],
+          "radius": 12
+        },
+        {
+          "entries": [
+            4304,
+            4288
+          ],
+          "positions": [
+            {
+              "x": 201.061,
+              "y": -230.432,
+              "z": 18.5307
+            },
+            {
+              "x": 201.223,
+              "y": -232.896,
+              "z": 18.5307
+            }
+          ]
+        },
+        {
+          "entries": [
+            4296
+          ],
+          "positions": [
+            {
+              "x": 201.003,
+              "y": -231.957,
+              "z": 18.5308
+            }
+          ]
+        },
+        {
+          "entries": [
+            4287,
+            4296
+          ],
+          "positions": [
+            {
+              "x": 194.217,
+              "y": -229.353,
+              "z": 18.614
+            },
+            {
+              "x": 192.738,
+              "y": -226.783,
+              "z": 18.614
+            }
+          ]
+        },
+        {
+          "entries": [
+            4304,
+            4288
+          ],
+          "positions": [
+            {
+              "x": 187.05,
+              "y": -257.972,
+              "z": 18.6737
+            },
+            {
+              "x": 189.179,
+              "y": -259.118,
+              "z": 18.8245
+            }
+          ]
+        },
+        {
+          "entries": [
+            4288,
+            4304
+          ],
+          "positions": [
+            {
+              "x": 181.396,
+              "y": -273.576,
+              "z": 18.6779
+            },
+            {
+              "x": 183.415,
+              "y": -275.71,
+              "z": 18.8943
+            }
+          ]
+        },
+        {
+          "entries": [
+            4287
+          ],
+          "positions": [
+            {
+              "x": 182.787,
+              "y": -289.654,
+              "z": 19.2844
+            }
+          ]
+        },
+        {
+          "entries": [
+            4287
+          ],
+          "positions": [
+            {
+              "x": 199.244,
+              "y": -287.587,
+              "z": 19.2011
+            }
+          ]
+        },
+        {
+          "entries": [
+            4287,
+            4287
+          ],
+          "positions": [
+            {
+              "x": 195.12,
+              "y": -305.447,
+              "z": 18.6126
+            },
+            {
+              "x": 197.446,
+              "y": -307.527,
+              "z": 18.6126
+            }
+          ]
+        },
+        {
+          "entries": [
+            4287
+          ],
+          "positions": [
+            {
+              "x": 174.665,
+              "y": -312.681,
+              "z": 18.6126
+            }
+          ]
+        },
+        {
+          "entries": [
+            4287
+          ],
+          "positions": [
+            {
+              "x": 155.754,
+              "y": -285.667,
+              "z": 19.2011
+            }
+          ]
+        },
+        {
+          "entries": [
+            4287
+          ],
+          "positions": [
+            {
+              "x": 153.936,
+              "y": -268.826,
+              "z": 19.2844
+            }
+          ]
+        },
+        {
+          "entries": [
+            4288,
+            4304
+          ],
+          "positions": [
+            {
+              "x": 167.109,
+              "y": -267.366,
+              "z": 18.6246
+            },
+            {
+              "x": 168.105,
+              "y": -268.833,
+              "z": 18.6996
+            }
+          ]
+        },
+        {
+          "entries": [
+            4287
+          ],
+          "positions": [
+            {
+              "x": 203.703,
+              "y": -268.734,
+              "z": 19.2844
+            }
+          ]
+        },
+        {
+          "entries": [
+            4287,
+            4287,
+            4296
+          ],
+          "positions": [
+            {
+              "x": 218.136,
+              "y": -286.012,
+              "z": 19.2829
+            },
+            {
+              "x": 220.711,
+              "y": -288.573,
+              "z": 19.2829
+            },
+            {
+              "x": 223.447,
+              "y": -286.047,
+              "z": 19.2829
+            }
+          ]
+        },
+        {
+          "entries": [
+            4287,
+            4287
+          ],
+          "positions": [
+            {
+              "x": 267.888,
+              "y": -233.814,
+              "z": 18.614
+            },
+            {
+              "x": 271.381,
+              "y": -233.791,
+              "z": 18.614
+            }
+          ]
+        }
+      ],
+      "boss": {
+        "entry": 3974,
+        "position": {
+          "x": 119.938,
+          "y": -260.869,
+          "z": 18.6299
+        },
+        "first": [
+          4304
+        ]
+      },
+      "via": [
+        {
+          "x": 253.672,
+          "y": -206.624,
+          "z": 18.677
+        },
+        {
+          "x": 268.24,
+          "y": -215.41,
+          "z": 19.67
+        },
+        {
+          "x": 255.09,
+          "y": -225.32,
+          "z": 19.63
+        },
+        {
+          "x": 235.37,
+          "y": -228.69,
+          "z": 19.55
+        }
+      ]
+    },
+    {
+      "name": "brother_wystan",
+      "to": {
+        "x": 211.489,
+        "y": -312.366,
+        "z": 18.6126
+      },
+      "pull_groups": [
+        {
+          "entries": [
+            4287
+          ],
+          "positions": [
+            {
+              "x": 211.489,
+              "y": -312.366,
+              "z": 18.6126
+            }
+          ]
+        },
+        {
+          "entries": [
+            4287,
+            4287
+          ],
+          "positions": [
+            {
+              "x": 228.658,
+              "y": -310.084,
+              "z": 18.6126
+            },
+            {
+              "x": 229.038,
+              "y": -304.547,
+              "z": 18.6126
+            }
+          ]
+        },
+        {
+          "entries": [
+            4299,
+            4540,
+            4299
+          ],
+          "positions": [
+            {
+              "x": 240.758,
+              "y": -301.743,
+              "z": 20.1611
+            },
+            {
+              "x": 243.046,
+              "y": -303.767,
+              "z": 20.1611
+            },
+            {
+              "x": 247.023,
+              "y": -304.425,
+              "z": 20.1611
+            }
+          ]
+        },
+        {
+          "entries": [
+            4540,
+            4540,
+            4291
+          ],
+          "positions": [
+            {
+              "x": 263.371,
+              "y": -302.978,
+              "z": 20.1611
+            },
+            {
+              "x": 265.073,
+              "y": -312.405,
+              "z": 20.079
+            },
+            {
+              "x": 267.932,
+              "y": -303.047,
+              "z": 20.1611
+            }
+          ]
+        },
+        {
+          "entries": [
+            4540,
+            4299
+          ],
+          "positions": [
+            {
+              "x": 272.412,
+              "y": -326.647,
+              "z": 18.6172
+            },
+            {
+              "x": 272.568,
+              "y": -331.08,
+              "z": 18.6172
+            }
+          ]
+        },
+        {
+          "entries": [
+            4291,
+            4291
+          ],
+          "positions": [
+            {
+              "x": 253.912,
+              "y": -332.617,
+              "z": 18.6172
+            },
+            {
+              "x": 247.954,
+              "y": -335.179,
+              "z": 18.6174
+            }
+          ]
+        },
+        {
+          "entries": [
+            4291
+          ],
+          "positions": [
+            {
+              "x": 232.174,
+              "y": -325.762,
+              "z": 18.617
+            }
+          ]
+        },
+        {
+          "entries": [
+            4540,
+            4540,
+            4291,
+            4299
+          ],
+          "positions": [
+            {
+              "x": 223.27,
+              "y": -338.545,
+              "z": 18.5335
+            },
+            {
+              "x": 218.595,
+              "y": -338.548,
+              "z": 18.5348
+            },
+            {
+              "x": 211.785,
+              "y": -326.959,
+              "z": 18.5334
+            },
+            {
+              "x": 211.974,
+              "y": -332.415,
+              "z": 18.5356
+            }
+          ]
+        },
+        {
+          "entries": [
+            4540,
+            4540
+          ],
+          "positions": [
+            {
+              "x": 230.638,
+              "y": -375.109,
+              "z": 23.8613
+            },
+            {
+              "x": 234.038,
+              "y": -380.116,
+              "z": 23.8826
+            }
+          ]
+        },
+        {
+          "entries": [
+            4540
+          ],
+          "positions": [
+            {
+              "x": 220.82,
+              "y": -386.671,
+              "z": 23.8437
+            }
+          ],
+          "patrol": {
+            "entries": [
+              4540
+            ],
+            "path": [
+              {
+                "x": 220.82,
+                "y": -386.671,
+                "z": 23.8437
+              },
+              {
+                "x": 220.9,
+                "y": -338.5,
+                "z": 18.5
+              }
+            ],
+            "period_s": 38.5,
+            "period_estimate": true,
+            "source": "creature_movement of spawn 2583271 (Scarlet Monk, 2 points, 96.3 yd at 2.5 yd/s: the beat runs from the upper library's y -386.7 down to the floor's y -338.5 and back); the plan check warns for the estimate"
+          }
+        },
+        {
+          "entries": [
+            4291,
+            4540
+          ],
+          "positions": [
+            {
+              "x": 216.476,
+              "y": -418.544,
+              "z": 18.6147
+            },
+            {
+              "x": 215.304,
+              "y": -421.982,
+              "z": 18.6203
+            }
+          ]
+        },
+        {
+          "entries": [
+            4291,
+            4291
+          ],
+          "positions": [
+            {
+              "x": 231.985,
+              "y": -425.421,
+              "z": 18.6153
+            },
+            {
+              "x": 231.714,
+              "y": -432.81,
+              "z": 18.6163
+            }
+          ]
+        },
+        {
+          "entries": [
+            4291
+          ],
+          "positions": [
+            {
+              "x": 253.05,
+              "y": -432.902,
+              "z": 18.6185
+            }
+          ]
+        },
+        {
+          "entries": [
+            4540
+          ],
+          "positions": [
+            {
+              "x": 265.016,
+              "y": -428.936,
+              "z": 18.5347
+            }
+          ]
+        },
+        {
+          "entries": [
+            4291
+          ],
+          "positions": [
+            {
+              "x": 270.066,
+              "y": -435.688,
+              "z": 18.6203
+            }
+          ]
+        },
+        {
+          "entries": [
+            4291,
+            4540
+          ],
+          "positions": [
+            {
+              "x": 277.415,
+              "y": -410.155,
+              "z": 20.4948
+            },
+            {
+              "x": 279.506,
+              "y": -405.837,
+              "z": 20.4875
+            }
+          ]
+        },
+        {
+          "entries": [
+            4540,
+            4299,
+            4540
+          ],
+          "positions": [
+            {
+              "x": 256.803,
+              "y": -409.171,
+              "z": 20.4936
+            },
+            {
+              "x": 253.815,
+              "y": -405.001,
+              "z": 20.4863
+            },
+            {
+              "x": 251.522,
+              "y": -408.955,
+              "z": 20.4928
+            }
+          ]
+        },
+        {
+          "entries": [
+            4291,
+            4540
+          ],
+          "positions": [
+            {
+              "x": 263.192,
+              "y": -386.943,
+              "z": 20.1605
+            },
+            {
+              "x": 265.949,
+              "y": -386.511,
+              "z": 20.1611
+            }
+          ]
+        },
+        {
+          "entries": [
+            4299
+          ],
+          "positions": [
+            {
+              "x": 265.031,
+              "y": -379.047,
+              "z": 20.078
+            }
+          ],
+          "patrol": {
+            "entries": [
+              4299
+            ],
+            "path": [
+              {
+                "x": 265,
+                "y": -379,
+                "z": 20.1
+              },
+              {
+                "x": 265.2,
+                "y": -341.5,
+                "z": 20.1
+              },
+              {
+                "x": 265.1,
+                "y": -339.1,
+                "z": 18.5
+              },
+              {
+                "x": 265,
+                "y": -329.3,
+                "z": 18.5
+              },
+              {
+                "x": 221.1,
+                "y": -329.2,
+                "z": 18.5
+              },
+              {
+                "x": 265,
+                "y": -329.3,
+                "z": 18.5
+              },
+              {
+                "x": 265.1,
+                "y": -339.1,
+                "z": 18.5
+              },
+              {
+                "x": 265.2,
+                "y": -341.5,
+                "z": 20.1
+              }
+            ],
+            "period_s": 83,
+            "period_estimate": true,
+            "source": "creature_movement of spawn 40098 (Scarlet Chaplain, 8 points, 207 yd at 2.5 yd/s: the beat runs south past the diviners' hall to y -329 and walks west to x 221.1 and back); the plan check warns for the estimate"
+          }
+        },
+        {
+          "entries": [
+            4299,
+            4291
+          ],
+          "positions": [
+            {
+              "x": 277.677,
+              "y": -373.477,
+              "z": 20.4933
+            },
+            {
+              "x": 279.837,
+              "y": -369.762,
+              "z": 20.487
+            }
+          ]
+        },
+        {
+          "entries": [
+            4291,
+            4540
+          ],
+          "positions": [
+            {
+              "x": 253.363,
+              "y": -367.029,
+              "z": 20.482
+            },
+            {
+              "x": 251.835,
+              "y": -363.646,
+              "z": 20.4781
+            }
+          ]
+        },
+        {
+          "entries": [
+            4540,
+            4291,
+            4540
+          ],
+          "positions": [
+            {
+              "x": 184.504,
+              "y": -414.299,
+              "z": 18.9364
+            },
+            {
+              "x": 181.98,
+              "y": -413.51,
+              "z": 18.9406
+            },
+            {
+              "x": 182.002,
+              "y": -416.543,
+              "z": 18.9408
+            }
+          ]
+        },
+        {
+          "entries": [
+            4540
+          ],
+          "positions": [
+            {
+              "x": 197.231,
+              "y": -432.247,
+              "z": 18.5317
+            }
+          ]
+        }
+      ],
+      "boss": {
+        "entry": 61983,
+        "position": {
+          "x": 209.491,
+          "y": -401.61,
+          "z": 23.8661
+        },
+        "first": [
+          4540
+        ],
+        "tactics": {
+          "interrupt": [
+            "Fireball"
+          ]
+        }
+      },
+      "via": [
+        {
+          "x": 119.94,
+          "y": -260.87,
+          "z": 18.63
+        },
+        {
+          "x": 139.91,
+          "y": -261.91,
+          "z": 19.73
+        },
+        {
+          "x": 156.77,
+          "y": -268.84,
+          "z": 19.73
+        },
+        {
+          "x": 167.91,
+          "y": -285.45,
+          "z": 19.87
+        },
+        {
+          "x": 178.52,
+          "y": -302.38,
+          "z": 19.37
+        },
+        {
+          "x": 198.03,
+          "y": -306.81,
+          "z": 19.2
+        },
+        {
+          "x": 217.53,
+          "y": -311.24,
+          "z": 19.2
+        }
+      ]
+    },
+    {
+      "name": "arcanist_doan",
+      "to": {
+        "x": 173.965,
+        "y": -427.5,
+        "z": 18.6164
+      },
+      "pull_groups": [
+        {
+          "entries": [
+            4540,
+            4540
+          ],
+          "positions": [
+            {
+              "x": 173.965,
+              "y": -427.5,
+              "z": 18.6164
+            },
+            {
+              "x": 173.977,
+              "y": -430.87,
+              "z": 18.616
+            }
+          ],
+          "radius": 9
+        },
+        {
+          "entries": [
+            4291,
+            4540,
+            4299
+          ],
+          "positions": [
+            {
+              "x": 180.105,
+              "y": -442.338,
+              "z": 18.9438
+            },
+            {
+              "x": 183.061,
+              "y": -443.497,
+              "z": 18.9388
+            },
+            {
+              "x": 180.243,
+              "y": -445.043,
+              "z": 18.9434
+            }
+          ],
+          "radius": 9
+        }
+      ],
+      "boss": {
+        "entry": 6487,
+        "position": {
+          "x": 148.32,
+          "y": -428.692,
+          "z": 18.4864
+        }
+      },
+      "via": [
+        {
+          "x": 197.3,
+          "y": -428.39,
+          "z": 19.38
+        },
+        {
+          "x": 177.3,
+          "y": -428.51,
+          "z": 19.2
+        }
+      ]
+    }
+  ]
+}

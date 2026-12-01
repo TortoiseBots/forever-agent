@@ -1,0 +1,3248 @@
+{
+  "version": 1,
+  "name": "blackfathom_deeps-karrz",
+  "kind": "dungeon",
+  "status": "draft (not mapped, not live-checked)",
+  "forever_status": "refused (2026-11-27: the Turtle-only Velthelaxx wing's 62528/62529/62530 and the 4798/4799 spawns have no ForeverCore map-48 spawn within their rows' radius, 40 of 203 exported segments do not walk on the Forever tiles and 43 of 244 plan-check points fail)",
+  "map": 48,
+  "entrance": {
+    "x": -150.234,
+    "y": 106.594,
+    "z": -39.779
+  },
+  "entrance_trigger": 257,
+  "entrance_tele": "bfd",
+  "outside_tele": "BlackfathomDeeps",
+  "portal": {
+    "map": 1,
+    "x": 4252.37,
+    "y": 756.974,
+    "z": -23.0632
+  },
+  "level_band": [
+    22,
+    27
+  ],
+  "tank_min_hp": 1500,
+  "hire_composition": [
+    "warrior:tank",
+    "priest:healer",
+    "mage:dps",
+    "rogue:dps",
+    "hunter:dps"
+  ],
+  "cc_priority": [
+    4820,
+    4809,
+    4811,
+    4799,
+    4814
+  ],
+  "cc_always": [
+    4820,
+    4809
+  ],
+  "kill_first": [
+    4809,
+    4813
+  ],
+  "notes": [
+    "DRAFT: a skeleton from the world database export of map 48 (tools/dungeongen, spec tools/dungeongen/plans.json). The boss order is the usual clear order, the packs are the spawn clusters nearest each boss; walls, doors, stairs and events are unknown to it. Not mapped, not live-checked: do the GM-invisible mapping walk and correct the route before the first run (AUTO-IMPROVE step 0); dungeon_run refuses it without allow_draft.",
+    "A wait_for on a door a lever or key opens needs timeout_s 60 (the default): a linked door can open 30 s after the use.",
+    "Needs: shrine event: light the four shrines (GO_SHRINE_1-4) while Twilight Lord Kelris' waves come, which opens the main door to Aku'mai",
+    "Needs: Baron Aquanis (12876) has no spawn row: summoned at the Fathom Stone (GO_FATHOM_STONE) by a player, optional",
+    "Needs: portal door (GO_PORTAL_DOOR)",
+    "Forever check (2026-11-27, issue #223, ForeverCore world DB, tools/dungeongen/export-forever.sh map 48: 211 normal spawns): the Turtle-only wing Velthelaxx the Defiler (boss 62530, its 62528/62529 members) stays in the plan because the Turtle stack needs it; the core has no spawn of that wing on map 48, so this plan is refused for Forever. plan-export --forever --mmaps writes 7 legs, 204 steps (188 plan steps plus 16 cut moves: 150 pulls, 7 bosses, 41 moves), 213 pack units and 232 unit rows, 7 boss rows and refuses no field; probe --forever on the Forever map-48 tiles reports 25 MISSING units (the wing's 62528/62529/62530 and the 4798/4799 spawns) and 40 of 203 segments that do not walk (server NOPATH and partial walks, water, floor gaps and steep stands); trash-check: 203 segments, 115 danger, 13 patrol, 36 own; plan-check --forever fails 43 of 244 points (2 root, 41 re-anchored) with 235 findings (128 fail: water 13, off-floor 7, edge 20, ledge 9, short hop 8, aggro 2, patrol 2, hop_len 14, climb 26) plus 134 joiners. plan-scout --apply-fixes refuses the fix list (the edits add 30 plan-check issues), so no coordinate changed.",
+    "A/B ROUTE VARIANT (experiment branch exp/karrz-route-ab, never merged): every pull, boss, door, event, hold and step is copied unchanged from blackfathom_deeps.json; only the leg-level walk points (via) are replaced with Karrz's crumbs between the same two plan steps. Leg start = the previous leg's boss position, or its step (to) when it has no boss (the driver's startPoint rule); leg end = this leg's to. Crumbs are the nearest ones on his chain in the same component, in chain order. Changed legs: 0:ghamoo-ra (seq 0-16, 17 crumbs), 1:lady_sarevess (seq 21-27, 7 crumbs), 3:velthelaxx_the_defiler (seq 60-69, 10 crumbs), 6:aku'mai (seq 91-101, 11 crumbs).",
+    "Route points derived from Karrz's ForeverCore forever-bots (sql/playerbot_v2/0036_classic_dungeon_routes.sql, map 48; commit b441bf74e048934d4289e64cef5e49cd02b0b8c5), GPL-2.0, used with permission."
+  ],
+  "legs": [
+    {
+      "name": "ghamoo-ra",
+      "to": {
+        "x": -323.85,
+        "y": 193.84,
+        "z": -64.68
+      },
+      "pull_groups": [
+        {
+          "entries": [
+            4807
+          ],
+          "positions": [
+            {
+              "x": -326.35,
+              "y": 191.841,
+              "z": -65.5993
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4805
+          ],
+          "positions": [
+            {
+              "x": -324.953,
+              "y": 205.232,
+              "z": -68.6379
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4807
+          ],
+          "positions": [
+            {
+              "x": -342.759,
+              "y": 214.898,
+              "z": -68.774
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4822
+          ],
+          "positions": [
+            {
+              "x": -361.306,
+              "y": 200.085,
+              "z": -65.4363
+            }
+          ],
+          "radius": 7,
+          "approach": [
+            {
+              "x": -334.31,
+              "y": 199.09,
+              "z": -68.02
+            }
+          ]
+        },
+        {
+          "entries": [
+            4805
+          ],
+          "positions": [
+            {
+              "x": -365.808,
+              "y": 221.563,
+              "z": -67.7164
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4805
+          ],
+          "positions": [
+            {
+              "x": -374.643,
+              "y": 237.531,
+              "z": -67.0627
+            }
+          ],
+          "radius": 7,
+          "approach": [
+            {
+              "x": -395.64,
+              "y": 228.53,
+              "z": -57.35
+            }
+          ]
+        },
+        {
+          "entries": [
+            4822
+          ],
+          "positions": [
+            {
+              "x": -376.973,
+              "y": 251.511,
+              "z": -68.8261
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4807
+          ],
+          "positions": [
+            {
+              "x": -379.892,
+              "y": 271.889,
+              "z": -75.3926
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4822
+          ],
+          "positions": [
+            {
+              "x": -401.973,
+              "y": 274.306,
+              "z": -71.1146
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4805
+          ],
+          "positions": [
+            {
+              "x": -411.48,
+              "y": 285.569,
+              "z": -68.951
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4807
+          ],
+          "positions": [
+            {
+              "x": -416.355,
+              "y": 301.952,
+              "z": -68.1343
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4805,
+            4805
+          ],
+          "positions": [
+            {
+              "x": -412.253,
+              "y": 314.845,
+              "z": -68.2253
+            },
+            {
+              "x": -413.19,
+              "y": 322.003,
+              "z": -68.2355
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4807
+          ],
+          "positions": [
+            {
+              "x": -436.678,
+              "y": 289.788,
+              "z": -66.2031
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4822
+          ],
+          "positions": [
+            {
+              "x": -462.53,
+              "y": 279.641,
+              "z": -62.82
+            }
+          ],
+          "radius": 7,
+          "approach": [
+            {
+              "x": -447.53,
+              "y": 260.64,
+              "z": -57.36
+            }
+          ]
+        },
+        {
+          "entries": [
+            4822
+          ],
+          "positions": [
+            {
+              "x": -480.214,
+              "y": 274.26,
+              "z": -65.287
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4822,
+            4805,
+            4822
+          ],
+          "positions": [
+            {
+              "x": -502.018,
+              "y": 257.282,
+              "z": -64.833
+            },
+            {
+              "x": -502.029,
+              "y": 248.275,
+              "z": -63.4705
+            },
+            {
+              "x": -511.647,
+              "y": 242.16,
+              "z": -63.9222
+            }
+          ],
+          "radius": 11
+        },
+        {
+          "entries": [
+            4807
+          ],
+          "positions": [
+            {
+              "x": -516.048,
+              "y": 223.751,
+              "z": -62.8056
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4807
+          ],
+          "positions": [
+            {
+              "x": -534.882,
+              "y": 220.775,
+              "z": -62.7386
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4822,
+            4805
+          ],
+          "positions": [
+            {
+              "x": -549.004,
+              "y": 222.12,
+              "z": -61.8754
+            },
+            {
+              "x": -552.707,
+              "y": 228.827,
+              "z": -61.0278
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4822
+          ],
+          "positions": [
+            {
+              "x": -567.348,
+              "y": 221.677,
+              "z": -57.4658
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4822
+          ],
+          "positions": [
+            {
+              "x": -568.336,
+              "y": 238.632,
+              "z": -57.4044
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4798
+          ],
+          "positions": [
+            {
+              "x": -597.49,
+              "y": 243.5,
+              "z": -50.8316
+            }
+          ],
+          "ambush": true,
+          "radius": 7
+        },
+        {
+          "entries": [
+            4807
+          ],
+          "positions": [
+            {
+              "x": -608.087,
+              "y": 229.156,
+              "z": -51.2429
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4807,
+            4807
+          ],
+          "positions": [
+            {
+              "x": -621.184,
+              "y": 243.938,
+              "z": -48.6994
+            },
+            {
+              "x": -614.558,
+              "y": 248.205,
+              "z": -50.1774
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4798,
+            4798
+          ],
+          "positions": [
+            {
+              "x": -618.36,
+              "y": 187.783,
+              "z": -53.2986
+            },
+            {
+              "x": -608.954,
+              "y": 185.118,
+              "z": -53.7561
+            }
+          ],
+          "ambush": true,
+          "radius": 9,
+          "patrol": {
+            "entries": [
+              4798
+            ],
+            "path": [
+              {
+                "x": -618.4,
+                "y": 190.5,
+                "z": -53.1
+              },
+              {
+                "x": -621.7,
+                "y": 211.1,
+                "z": -51.7
+              },
+              {
+                "x": -614.3,
+                "y": 226.1,
+                "z": -51.6
+              },
+              {
+                "x": -599,
+                "y": 227.3,
+                "z": -50.9
+              },
+              {
+                "x": -614.1,
+                "y": 226.8,
+                "z": -51.6
+              },
+              {
+                "x": -620.7,
+                "y": 206.6,
+                "z": -51.7
+              }
+            ],
+            "period_s": 37,
+            "period_estimate": true,
+            "source": "creature_movement guid 26140"
+          }
+        },
+        {
+          "entries": [
+            4805,
+            4805,
+            4798
+          ],
+          "positions": [
+            {
+              "x": -630.663,
+              "y": 144.164,
+              "z": -58.0995
+            },
+            {
+              "x": -639.823,
+              "y": 144.715,
+              "z": -58.029
+            },
+            {
+              "x": -636.781,
+              "y": 142.756,
+              "z": -58.2683
+            }
+          ],
+          "radius": 9,
+          "patrol": {
+            "entries": [
+              4798
+            ],
+            "path": [
+              {
+                "x": -635.2,
+                "y": 144.4,
+                "z": -58.2
+              },
+              {
+                "x": -634.6,
+                "y": 109.6,
+                "z": -57.6
+              },
+              {
+                "x": -632.7,
+                "y": 94.5,
+                "z": -57.2
+              },
+              {
+                "x": -635.5,
+                "y": 140.1,
+                "z": -58.2
+              },
+              {
+                "x": -633,
+                "y": 152.6,
+                "z": -57.6
+              }
+            ],
+            "period_s": 46,
+            "period_estimate": true,
+            "source": "creature_movement guid 26147"
+          }
+        },
+        {
+          "entries": [
+            4805,
+            4805
+          ],
+          "positions": [
+            {
+              "x": -635.402,
+              "y": 121.566,
+              "z": -58.0027
+            },
+            {
+              "x": -640.456,
+              "y": 116.714,
+              "z": -57.9424
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4798
+          ],
+          "positions": [
+            {
+              "x": -632.811,
+              "y": 104.016,
+              "z": -57.2097
+            }
+          ],
+          "ambush": true,
+          "radius": 7
+        },
+        {
+          "entries": [
+            4805,
+            4807,
+            4807
+          ],
+          "positions": [
+            {
+              "x": -516.284,
+              "y": 157.908,
+              "z": -75.2864
+            },
+            {
+              "x": -514.717,
+              "y": 169.381,
+              "z": -73.9482
+            },
+            {
+              "x": -508.143,
+              "y": 167.619,
+              "z": -72.6948
+            }
+          ],
+          "radius": 13
+        },
+        {
+          "entries": [
+            4822
+          ],
+          "positions": [
+            {
+              "x": -515.217,
+              "y": 189.157,
+              "z": -65.3353
+            }
+          ],
+          "radius": 7,
+          "approach": [
+            {
+              "x": -524.22,
+              "y": 164.16,
+              "z": -75.18
+            }
+          ]
+        },
+        {
+          "entries": [
+            4807
+          ],
+          "positions": [
+            {
+              "x": -495.374,
+              "y": 213.27,
+              "z": -59.6439
+            }
+          ],
+          "radius": 7,
+          "approach": [
+            {
+              "x": -484.37,
+              "y": 194.27,
+              "z": -55.79
+            }
+          ]
+        },
+        {
+          "entries": [
+            4824
+          ],
+          "positions": [
+            {
+              "x": -469.985,
+              "y": 201.098,
+              "z": -53.1577
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4824
+          ],
+          "positions": [
+            {
+              "x": -463.373,
+              "y": 223.81,
+              "z": -53.2553
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4824
+          ],
+          "positions": [
+            {
+              "x": -445.497,
+              "y": 237.761,
+              "z": -53.6908
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4824
+          ],
+          "positions": [
+            {
+              "x": -416.546,
+              "y": 233.597,
+              "z": -53.7553
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4824
+          ],
+          "positions": [
+            {
+              "x": -414.245,
+              "y": 204.658,
+              "z": -53.3232
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4822
+          ],
+          "positions": [
+            {
+              "x": -409.104,
+              "y": 180.943,
+              "z": -56.4831
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4805,
+            4822
+          ],
+          "positions": [
+            {
+              "x": -391.153,
+              "y": 183.328,
+              "z": -57.1059
+            },
+            {
+              "x": -387.244,
+              "y": 173.772,
+              "z": -56.6372
+            }
+          ],
+          "radius": 7,
+          "approach": [
+            {
+              "x": -413.15,
+              "y": 183.33,
+              "z": -54.82
+            }
+          ]
+        },
+        {
+          "entries": [
+            4824
+          ],
+          "positions": [
+            {
+              "x": -444.589,
+              "y": 188.267,
+              "z": -53.0321
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4805
+          ],
+          "positions": [
+            {
+              "x": -461.413,
+              "y": 138.002,
+              "z": -70.7748
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4822
+          ],
+          "positions": [
+            {
+              "x": -443.161,
+              "y": 130.462,
+              "z": -70.5796
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4822
+          ],
+          "positions": [
+            {
+              "x": -488.703,
+              "y": 120.092,
+              "z": -73.2175
+            }
+          ],
+          "radius": 7,
+          "approach": [
+            {
+              "x": -499.7,
+              "y": 139.09,
+              "z": -73.05
+            }
+          ]
+        },
+        {
+          "entries": [
+            4807
+          ],
+          "positions": [
+            {
+              "x": -486.54,
+              "y": 152.893,
+              "z": -71.281
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4822
+          ],
+          "positions": [
+            {
+              "x": -357.921,
+              "y": 284.178,
+              "z": -76.6433
+            }
+          ],
+          "radius": 7,
+          "approach": [
+            {
+              "x": -472.8,
+              "y": 139.2,
+              "z": -71.3
+            },
+            {
+              "x": -469.43,
+              "y": 142.91,
+              "z": -70.76
+            },
+            {
+              "x": -455,
+              "y": 160,
+              "z": -61.534
+            },
+            {
+              "x": -448,
+              "y": 164.267,
+              "z": -57.441
+            }
+          ]
+        }
+      ],
+      "boss": {
+        "entry": 4887,
+        "position": {
+          "x": -442.424,
+          "y": 211.822,
+          "z": -52.6367
+        }
+      },
+      "via": [
+        {
+          "x": -150.234,
+          "y": 106.594,
+          "z": -39.779
+        },
+        {
+          "x": -161.83,
+          "y": 90.3,
+          "z": -43.27
+        },
+        {
+          "x": -173.56,
+          "y": 74.11,
+          "z": -44.76
+        },
+        {
+          "x": -187.19,
+          "y": 59.48,
+          "z": -49.64
+        },
+        {
+          "x": -202.73,
+          "y": 46.96,
+          "z": -51.53
+        },
+        {
+          "x": -221.38,
+          "y": 39.72,
+          "z": -52.61
+        },
+        {
+          "x": -241.23,
+          "y": 41.09,
+          "z": -52.93
+        },
+        {
+          "x": -257.41,
+          "y": 52.84,
+          "z": -52.96
+        },
+        {
+          "x": -273.59,
+          "y": 64.6,
+          "z": -57.19
+        },
+        {
+          "x": -292.82,
+          "y": 66.52,
+          "z": -57.41
+        },
+        {
+          "x": -316.81,
+          "y": 65.87,
+          "z": -57.41
+        },
+        {
+          "x": -330.95,
+          "y": 80.02,
+          "z": -57.28
+        },
+        {
+          "x": -347.09,
+          "y": 86.18,
+          "z": -49.21
+        },
+        {
+          "x": -355.8,
+          "y": 104.16,
+          "z": -45.11
+        },
+        {
+          "x": -357.33,
+          "y": 106.67,
+          "z": -46.18
+        },
+        {
+          "x": -361.42,
+          "y": 122.89,
+          "z": -51.92
+        },
+        {
+          "x": -374.41,
+          "y": 138.1,
+          "z": -51.45
+        }
+      ]
+    },
+    {
+      "name": "lady_sarevess",
+      "to": {
+        "x": -420.82,
+        "y": 333.9,
+        "z": -67.93
+      },
+      "pull_groups": [
+        {
+          "entries": [
+            4807
+          ],
+          "positions": [
+            {
+              "x": -411.071,
+              "y": 337.68,
+              "z": -71.3588
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4805
+          ],
+          "positions": [
+            {
+              "x": -353.746,
+              "y": 338.65,
+              "z": -53.834
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4805
+          ],
+          "positions": [
+            {
+              "x": -342.579,
+              "y": 353.981,
+              "z": -53.9403
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4807
+          ],
+          "positions": [
+            {
+              "x": -327.164,
+              "y": 342.266,
+              "z": -53.798
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4805
+          ],
+          "positions": [
+            {
+              "x": -304.251,
+              "y": 348.812,
+              "z": -53.4529
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4805
+          ],
+          "positions": [
+            {
+              "x": -301.391,
+              "y": 328.967,
+              "z": -53.245
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4807
+          ],
+          "positions": [
+            {
+              "x": -305.973,
+              "y": 317.833,
+              "z": -53.9673
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4807
+          ],
+          "positions": [
+            {
+              "x": -345.512,
+              "y": 299.173,
+              "z": -69.9888
+            }
+          ],
+          "radius": 7
+        }
+      ],
+      "boss": {
+        "entry": 4831,
+        "position": {
+          "x": -305.567,
+          "y": 409.45,
+          "z": -57.0584
+        },
+        "first": [
+          4807
+        ]
+      },
+      "via": [
+        {
+          "x": -442.15,
+          "y": 211.48,
+          "z": -52.08
+        },
+        {
+          "x": -428.0,
+          "y": 225.62,
+          "z": -52.3
+        },
+        {
+          "x": -413.85,
+          "y": 239.75,
+          "z": -53.36
+        },
+        {
+          "x": -405.07,
+          "y": 256.99,
+          "z": -55.28
+        },
+        {
+          "x": -405.17,
+          "y": 276.99,
+          "z": -55.28
+        },
+        {
+          "x": -405.27,
+          "y": 296.99,
+          "z": -55.28
+        },
+        {
+          "x": -405.33,
+          "y": 310.4,
+          "z": -55.78
+        }
+      ]
+    },
+    {
+      "name": "gelihast",
+      "to": {
+        "x": -353.259,
+        "y": 137.056,
+        "z": -50.8998
+      },
+      "pull_groups": [
+        {
+          "entries": [
+            4815,
+            4815
+          ],
+          "positions": [
+            {
+              "x": -353.259,
+              "y": 137.056,
+              "z": -50.8998
+            },
+            {
+              "x": -347.126,
+              "y": 130.557,
+              "z": -50.7097
+            }
+          ],
+          "radius": 10
+        },
+        {
+          "entries": [
+            4815,
+            4821
+          ],
+          "positions": [
+            {
+              "x": -325.462,
+              "y": 129.509,
+              "z": -48.1088
+            },
+            {
+              "x": -318.432,
+              "y": 124.281,
+              "z": -49.0926
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4821
+          ],
+          "positions": [
+            {
+              "x": -321.646,
+              "y": 103.492,
+              "z": -58.6204
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4818
+          ],
+          "positions": [
+            {
+              "x": -295.475,
+              "y": 108.201,
+              "z": -53.5076
+            }
+          ],
+          "radius": 12
+        },
+        {
+          "entries": [
+            4818,
+            4821
+          ],
+          "positions": [
+            {
+              "x": -296.819,
+              "y": 89.8415,
+              "z": -51.4581
+            },
+            {
+              "x": -290.304,
+              "y": 87.1691,
+              "z": -52.0361
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4821
+          ],
+          "positions": [
+            {
+              "x": -302.441,
+              "y": 70.6481,
+              "z": -63.5031
+            }
+          ],
+          "radius": 11
+        },
+        {
+          "entries": [
+            4821
+          ],
+          "positions": [
+            {
+              "x": -334.294,
+              "y": 78.1841,
+              "z": -60.6719
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4821
+          ],
+          "positions": [
+            {
+              "x": -373.62,
+              "y": 50.3974,
+              "z": -56.8304
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4820
+          ],
+          "positions": [
+            {
+              "x": -436.153,
+              "y": 20.8745,
+              "z": -47.972
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4819,
+            4819
+          ],
+          "positions": [
+            {
+              "x": -453.411,
+              "y": 13.0221,
+              "z": -47.9998
+            },
+            {
+              "x": -461.005,
+              "y": 8.9746,
+              "z": -47.966
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4820,
+            4820
+          ],
+          "positions": [
+            {
+              "x": -429.005,
+              "y": 4.86473,
+              "z": -47.9984
+            },
+            {
+              "x": -422.341,
+              "y": 4.16348,
+              "z": -47.8643
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            12902
+          ],
+          "positions": [
+            {
+              "x": -455.93,
+              "y": -39.96,
+              "z": -32.5239
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4798
+          ],
+          "positions": [
+            {
+              "x": -468.616,
+              "y": -40.577,
+              "z": -36.6384
+            }
+          ],
+          "ambush": true,
+          "radius": 7
+        },
+        {
+          "entries": [
+            4805
+          ],
+          "positions": [
+            {
+              "x": -479.967,
+              "y": -40.9691,
+              "z": -40.9697
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4807,
+            4807,
+            4799,
+            4807,
+            4805
+          ],
+          "positions": [
+            {
+              "x": -505.342,
+              "y": -53.0529,
+              "z": -42.0544
+            },
+            {
+              "x": -511.079,
+              "y": -33.1574,
+              "z": -42.9942
+            },
+            {
+              "x": -514.26,
+              "y": -45.309,
+              "z": -42.1518
+            },
+            {
+              "x": -509.989,
+              "y": -58.5488,
+              "z": -41.8187
+            },
+            {
+              "x": -519.014,
+              "y": -41.2675,
+              "z": -41.5278
+            }
+          ],
+          "radius": 14,
+          "patrol": {
+            "entries": [
+              4798
+            ],
+            "path": [
+              {
+                "x": -532.3,
+                "y": -43.6,
+                "z": -39.6
+              },
+              {
+                "x": -569.9,
+                "y": -43.7,
+                "z": -35.5
+              },
+              {
+                "x": -604.1,
+                "y": -34.4,
+                "z": -25.6
+              }
+            ],
+            "period_s": 12,
+            "period_estimate": true,
+            "source": "creature_movement guid 26310"
+          }
+        },
+        {
+          "entries": [
+            4798
+          ],
+          "positions": [
+            {
+              "x": -532.32,
+              "y": -43.5506,
+              "z": -39.6092
+            }
+          ],
+          "ambush": true,
+          "radius": 7
+        },
+        {
+          "entries": [
+            4799
+          ],
+          "positions": [
+            {
+              "x": -545.942,
+              "y": -40.8536,
+              "z": -39.1961
+            }
+          ],
+          "radius": 5
+        },
+        {
+          "entries": [
+            4798
+          ],
+          "positions": [
+            {
+              "x": -546.507,
+              "y": -49.7815,
+              "z": -38.5412
+            }
+          ],
+          "ambush": true,
+          "radius": 5
+        },
+        {
+          "entries": [
+            4805
+          ],
+          "positions": [
+            {
+              "x": -544.438,
+              "y": -2.99869,
+              "z": -42.0358
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4799
+          ],
+          "positions": [
+            {
+              "x": -533.166,
+              "y": -3.55523,
+              "z": -40.4189
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4805
+          ],
+          "positions": [
+            {
+              "x": -518.229,
+              "y": -9.47799,
+              "z": -43.1508
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4805
+          ],
+          "positions": [
+            {
+              "x": -507.705,
+              "y": 19.1058,
+              "z": -45.4344
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4805
+          ],
+          "positions": [
+            {
+              "x": -513.823,
+              "y": 30.3236,
+              "z": -46.233
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4798
+          ],
+          "positions": [
+            {
+              "x": -562.737,
+              "y": -3.06629,
+              "z": -45.3303
+            }
+          ],
+          "ambush": true,
+          "radius": 5
+        },
+        {
+          "entries": [
+            4799
+          ],
+          "positions": [
+            {
+              "x": -570.364,
+              "y": 0.897712,
+              "z": -47.1378
+            }
+          ],
+          "radius": 5
+        },
+        {
+          "entries": [
+            4798
+          ],
+          "positions": [
+            {
+              "x": -602.882,
+              "y": 22.8889,
+              "z": -50.4071
+            }
+          ],
+          "ambush": true,
+          "radius": 7,
+          "patrol": {
+            "entries": [
+              4798
+            ],
+            "path": [
+              {
+                "x": -609.4,
+                "y": 32.3,
+                "z": -52.9
+              },
+              {
+                "x": -620.4,
+                "y": 67.1,
+                "z": -55.7
+              },
+              {
+                "x": -628.3,
+                "y": 96.5,
+                "z": -57.2
+              },
+              {
+                "x": -594.9,
+                "y": 46.6,
+                "z": -52.5
+              }
+            ],
+            "period_s": 107,
+            "period_estimate": true,
+            "source": "creature_movement guid 26153"
+          }
+        },
+        {
+          "entries": [
+            4798
+          ],
+          "positions": [
+            {
+              "x": -612.367,
+              "y": 27.1981,
+              "z": -51.7427
+            }
+          ],
+          "ambush": true,
+          "radius": 5,
+          "patrol": {
+            "entries": [
+              4799
+            ],
+            "path": [
+              {
+                "x": -607.9,
+                "y": 40,
+                "z": -53.2
+              },
+              {
+                "x": -623.8,
+                "y": 79.1,
+                "z": -56.2
+              },
+              {
+                "x": -630.9,
+                "y": 101,
+                "z": -57.3
+              },
+              {
+                "x": -637.6,
+                "y": 140.9,
+                "z": -58.2
+              },
+              {
+                "x": -635.2,
+                "y": 153.8,
+                "z": -57.5
+              }
+            ],
+            "period_s": 94,
+            "period_estimate": true,
+            "source": "creature_movement guid 26152"
+          }
+        },
+        {
+          "entries": [
+            4799,
+            4798
+          ],
+          "positions": [
+            {
+              "x": -612.935,
+              "y": 33.4303,
+              "z": -52.7348
+            },
+            {
+              "x": -607.3,
+              "y": 47.8114,
+              "z": -54.9607
+            }
+          ],
+          "radius": 3,
+          "patrol": {
+            "entries": [
+              4799
+            ],
+            "path": [
+              {
+                "x": -607.9,
+                "y": 40,
+                "z": -53.2
+              },
+              {
+                "x": -623.8,
+                "y": 79.1,
+                "z": -56.2
+              },
+              {
+                "x": -630.9,
+                "y": 101,
+                "z": -57.3
+              },
+              {
+                "x": -637.6,
+                "y": 140.9,
+                "z": -58.2
+              },
+              {
+                "x": -635.2,
+                "y": 153.8,
+                "z": -57.5
+              }
+            ],
+            "period_s": 94,
+            "period_estimate": true,
+            "source": "creature_movement guid 26152"
+          }
+        },
+        {
+          "entries": [
+            4807,
+            4807
+          ],
+          "positions": [
+            {
+              "x": -590.068,
+              "y": 49.9016,
+              "z": -51.9539
+            },
+            {
+              "x": -584.962,
+              "y": 45.5463,
+              "z": -51.4678
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4822
+          ],
+          "positions": [
+            {
+              "x": -467.823,
+              "y": 108.306,
+              "z": -72.5669
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4822
+          ],
+          "positions": [
+            {
+              "x": -434.535,
+              "y": 106.072,
+              "z": -70.5668
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4805
+          ],
+          "positions": [
+            {
+              "x": -422.529,
+              "y": 109.427,
+              "z": -70.6683
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4821
+          ],
+          "positions": [
+            {
+              "x": -342.427,
+              "y": 9.77035,
+              "z": -71.1098
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4818
+          ],
+          "positions": [
+            {
+              "x": -316.443,
+              "y": -3.21443,
+              "z": -71.8173
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4818
+          ],
+          "positions": [
+            {
+              "x": -319.174,
+              "y": -16.9382,
+              "z": -71.1558
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4815
+          ],
+          "positions": [
+            {
+              "x": -306.855,
+              "y": -23.6657,
+              "z": -68.6727
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4818,
+            4815
+          ],
+          "positions": [
+            {
+              "x": -337.805,
+              "y": -24.5904,
+              "z": -72.3178
+            },
+            {
+              "x": -338.096,
+              "y": -33.7639,
+              "z": -70.5845
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4821,
+            4821
+          ],
+          "positions": [
+            {
+              "x": -283.729,
+              "y": 8.44561,
+              "z": -56.9505
+            },
+            {
+              "x": -281.235,
+              "y": 16.456,
+              "z": -56.9926
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4818
+          ],
+          "positions": [
+            {
+              "x": -259.135,
+              "y": 20.7215,
+              "z": -55.9537
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4818
+          ],
+          "positions": [
+            {
+              "x": -254.728,
+              "y": 34.6942,
+              "z": -55.6703
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4818,
+            4815
+          ],
+          "positions": [
+            {
+              "x": -254.322,
+              "y": 51.9767,
+              "z": -53.6117
+            },
+            {
+              "x": -253.374,
+              "y": 55.0195,
+              "z": -53.3931
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4821
+          ],
+          "positions": [
+            {
+              "x": -267.936,
+              "y": 72.5985,
+              "z": -57.1852
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4818
+          ],
+          "positions": [
+            {
+              "x": -277.164,
+              "y": 43.6245,
+              "z": -66.9591
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4818,
+            4821
+          ],
+          "positions": [
+            {
+              "x": -236.641,
+              "y": 31.0125,
+              "z": -54.7077
+            },
+            {
+              "x": -231.986,
+              "y": 36.3215,
+              "z": -54.2971
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4815
+          ],
+          "positions": [
+            {
+              "x": -178.368,
+              "y": 52.7392,
+              "z": -49.8229
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            12902,
+            4799
+          ],
+          "positions": [
+            {
+              "x": -474.22,
+              "y": -86.95,
+              "z": -39.87
+            },
+            {
+              "x": -478.746,
+              "y": -86.1163,
+              "z": -40.6561
+            }
+          ],
+          "radius": 5
+        },
+        {
+          "entries": [
+            4798
+          ],
+          "positions": [
+            {
+              "x": -487.371,
+              "y": -85.9738,
+              "z": -42.7338
+            }
+          ],
+          "ambush": true,
+          "radius": 5,
+          "patrol": {
+            "entries": [
+              4798
+            ],
+            "path": [
+              {
+                "x": -480.9,
+                "y": -87.1,
+                "z": -41.2
+              },
+              {
+                "x": -498.7,
+                "y": -82.5,
+                "z": -44.2
+              },
+              {
+                "x": -504.3,
+                "y": -56.3,
+                "z": -42.3
+              },
+              {
+                "x": -505.1,
+                "y": -76.4,
+                "z": -44.1
+              },
+              {
+                "x": -493.9,
+                "y": -85,
+                "z": -44.1
+              }
+            ],
+            "period_s": 27,
+            "period_estimate": true,
+            "source": "creature_movement guid 26307"
+          }
+        }
+      ],
+      "boss": {
+        "entry": 6243,
+        "position": {
+          "x": -413.593,
+          "y": 39.8474,
+          "z": -48.4051
+        },
+        "first": [
+          4819,
+          4820
+        ]
+      },
+      "notes": [
+        "button \"Shrine of Gelihast\" entry 103015 at -413.3 43.7 -48.0"
+      ]
+    },
+    {
+      "name": "velthelaxx_the_defiler",
+      "to": {
+        "x": -574.266,
+        "y": -45.378,
+        "z": -34.6147
+      },
+      "pull_groups": [
+        {
+          "entries": [
+            4805,
+            4805
+          ],
+          "positions": [
+            {
+              "x": -574.266,
+              "y": -45.378,
+              "z": -34.6147
+            },
+            {
+              "x": -580.142,
+              "y": -37.0436,
+              "z": -33.0913
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4805,
+            4799
+          ],
+          "positions": [
+            {
+              "x": -623.069,
+              "y": -45.3432,
+              "z": -22.3864
+            },
+            {
+              "x": -623.971,
+              "y": -37.308,
+              "z": -21.7737
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            62529,
+            62529
+          ],
+          "positions": [
+            {
+              "x": -651.387,
+              "y": -42.4102,
+              "z": -30.1896
+            },
+            {
+              "x": -651.825,
+              "y": -45.1097,
+              "z": -30.1896
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4799
+          ],
+          "positions": [
+            {
+              "x": -648.498,
+              "y": -74.0872,
+              "z": -28.747
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            62529,
+            4798,
+            62529
+          ],
+          "positions": [
+            {
+              "x": -659.84,
+              "y": -78.0852,
+              "z": -30.1881
+            },
+            {
+              "x": -661.578,
+              "y": -76.2064,
+              "z": -29.5326
+            },
+            {
+              "x": -663.32,
+              "y": -74.8741,
+              "z": -30.1881
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4799,
+            4798,
+            4798,
+            62529,
+            4798
+          ],
+          "positions": [
+            {
+              "x": -632.74,
+              "y": -79.7215,
+              "z": -29.4741
+            },
+            {
+              "x": -628.872,
+              "y": -72.4237,
+              "z": -29.6414
+            },
+            {
+              "x": -625.777,
+              "y": -74.5103,
+              "z": -29.6414
+            },
+            {
+              "x": -625.764,
+              "y": -78.5836,
+              "z": -30.175
+            },
+            {
+              "x": -627.815,
+              "y": -81.2893,
+              "z": -29.4229
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            62528,
+            62529
+          ],
+          "positions": [
+            {
+              "x": -621.938,
+              "y": -137.544,
+              "z": -27.6034
+            },
+            {
+              "x": -616.439,
+              "y": -136.708,
+              "z": -28.3398
+            }
+          ],
+          "radius": 5
+        },
+        {
+          "entries": [
+            62528,
+            62529,
+            62529
+          ],
+          "positions": [
+            {
+              "x": -630.037,
+              "y": -115.008,
+              "z": -29.0386
+            },
+            {
+              "x": -630.286,
+              "y": -112.05,
+              "z": -29.9211
+            },
+            {
+              "x": -624.201,
+              "y": -112.126,
+              "z": -29.9211
+            }
+          ],
+          "radius": 5
+        },
+        {
+          "entries": [
+            62528,
+            62529
+          ],
+          "positions": [
+            {
+              "x": -637.805,
+              "y": -147.579,
+              "z": -27.2857
+            },
+            {
+              "x": -638.307,
+              "y": -156.28,
+              "z": -28.3399
+            }
+          ],
+          "radius": 5
+        },
+        {
+          "entries": [
+            4799,
+            4798,
+            4798
+          ],
+          "positions": [
+            {
+              "x": -617.039,
+              "y": -162.259,
+              "z": -27.7414
+            },
+            {
+              "x": -616.94,
+              "y": -162.219,
+              "z": -27.7414
+            },
+            {
+              "x": -618.332,
+              "y": -159.355,
+              "z": -28.2414
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            12902
+          ],
+          "positions": [
+            {
+              "x": -622.355,
+              "y": -10.3501,
+              "z": -22.777
+            }
+          ],
+          "radius": 7
+        }
+      ],
+      "boss": {
+        "entry": 62530,
+        "position": {
+          "x": -627.467,
+          "y": -197.407,
+          "z": -25.0289
+        }
+      },
+      "via": [
+        {
+          "x": -412.65,
+          "y": 40.92,
+          "z": -48.14
+        },
+        {
+          "x": -430.36,
+          "y": 31.62,
+          "z": -46.94
+        },
+        {
+          "x": -448.06,
+          "y": 22.32,
+          "z": -47.23
+        },
+        {
+          "x": -465.45,
+          "y": 12.44,
+          "z": -46.74
+        },
+        {
+          "x": -483.23,
+          "y": 3.31,
+          "z": -46.22
+        },
+        {
+          "x": -498.84,
+          "y": -8.6,
+          "z": -44.87
+        },
+        {
+          "x": -512.68,
+          "y": -23.04,
+          "z": -42.86
+        },
+        {
+          "x": -528.19,
+          "y": -35.17,
+          "z": -38.46
+        },
+        {
+          "x": -547.31,
+          "y": -40.82,
+          "z": -38.01
+        },
+        {
+          "x": -567.07,
+          "y": -42.71,
+          "z": -35.26
+        }
+      ]
+    },
+    {
+      "name": "old_serra'kis",
+      "to": {
+        "x": -726.514,
+        "y": -118.253,
+        "z": -36.8979
+      },
+      "pull_groups": [
+        {
+          "entries": [
+            4827
+          ],
+          "positions": [
+            {
+              "x": -726.514,
+              "y": -118.253,
+              "z": -36.8979
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4809
+          ],
+          "positions": [
+            {
+              "x": -721.244,
+              "y": -105.552,
+              "z": -30.0785
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4811,
+            4810
+          ],
+          "positions": [
+            {
+              "x": -736.063,
+              "y": -107.223,
+              "z": -30.0589
+            },
+            {
+              "x": -742.068,
+              "y": -105.479,
+              "z": -30.0067
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4827
+          ],
+          "positions": [
+            {
+              "x": -753.07,
+              "y": -87.3449,
+              "z": -40.8707
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4810
+          ],
+          "positions": [
+            {
+              "x": -754.31,
+              "y": -58.1687,
+              "z": -29.9301
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4810,
+            4810
+          ],
+          "positions": [
+            {
+              "x": -725.366,
+              "y": -60.1186,
+              "z": -37.6581
+            },
+            {
+              "x": -722.013,
+              "y": -56.5438,
+              "z": -37.6503
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4812,
+            4812
+          ],
+          "positions": [
+            {
+              "x": -722.41,
+              "y": -79.0308,
+              "z": -37.659
+            },
+            {
+              "x": -720.505,
+              "y": -80.9746,
+              "z": -37.7478
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4827
+          ],
+          "positions": [
+            {
+              "x": -700.743,
+              "y": -77.3548,
+              "z": -38.3356
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4809,
+            4811,
+            4812
+          ],
+          "positions": [
+            {
+              "x": -692.671,
+              "y": -45.7525,
+              "z": -29.9505
+            },
+            {
+              "x": -695.441,
+              "y": -40.5065,
+              "z": -29.9526
+            },
+            {
+              "x": -694.532,
+              "y": -30.0734,
+              "z": -29.95
+            }
+          ],
+          "radius": 10
+        },
+        {
+          "entries": [
+            62528,
+            62528
+          ],
+          "positions": [
+            {
+              "x": -673.666,
+              "y": -26.5745,
+              "z": -30.2181
+            },
+            {
+              "x": -673.509,
+              "y": -33.3101,
+              "z": -30.155
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4807
+          ],
+          "positions": [
+            {
+              "x": -657.648,
+              "y": -13.9641,
+              "z": -18.2174
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4805,
+            4799
+          ],
+          "positions": [
+            {
+              "x": -666.418,
+              "y": 5.95801,
+              "z": -22.9052
+            },
+            {
+              "x": -672.137,
+              "y": 8.8487,
+              "z": -25.2749
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4799,
+            4799
+          ],
+          "positions": [
+            {
+              "x": -688.951,
+              "y": 24.0723,
+              "z": -30.6319
+            },
+            {
+              "x": -696.314,
+              "y": 28.6606,
+              "z": -30.8672
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4807,
+            4798
+          ],
+          "positions": [
+            {
+              "x": -713.285,
+              "y": 42.7616,
+              "z": -29.9299
+            },
+            {
+              "x": -720.185,
+              "y": 40.1762,
+              "z": -29.8509
+            }
+          ],
+          "radius": 7,
+          "patrol": {
+            "entries": [
+              4798
+            ],
+            "path": [
+              {
+                "x": -718.9,
+                "y": 35.1,
+                "z": -30.4
+              },
+              {
+                "x": -686.4,
+                "y": 26.9,
+                "z": -30.8
+              },
+              {
+                "x": -664.5,
+                "y": -3.5,
+                "z": -20.5
+              },
+              {
+                "x": -685.8,
+                "y": 28.2,
+                "z": -30.8
+              },
+              {
+                "x": -716,
+                "y": 37.9,
+                "z": -30.4
+              }
+            ],
+            "period_s": 39,
+            "period_estimate": true,
+            "source": "creature_movement guid 26319"
+          }
+        },
+        {
+          "entries": [
+            4810,
+            4812
+          ],
+          "positions": [
+            {
+              "x": -723.083,
+              "y": 4.66448,
+              "z": -30.0332
+            },
+            {
+              "x": -719.863,
+              "y": 4.31058,
+              "z": -29.95
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4810,
+            4811
+          ],
+          "positions": [
+            {
+              "x": -744.607,
+              "y": 7.865,
+              "z": -29.947
+            },
+            {
+              "x": -748.753,
+              "y": 5.72824,
+              "z": -29.9157
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4810,
+            4810
+          ],
+          "positions": [
+            {
+              "x": -722.105,
+              "y": -27.4256,
+              "z": -37.6503
+            },
+            {
+              "x": -718.32,
+              "y": -30.9891,
+              "z": -37.6503
+            }
+          ],
+          "radius": 7
+        }
+      ],
+      "boss": {
+        "entry": 4830,
+        "position": {
+          "x": -746.744,
+          "y": -169.427,
+          "z": -50.6239
+        },
+        "needs_walk": true
+      }
+    },
+    {
+      "name": "twilight_lord_kelris",
+      "to": {
+        "x": -754.31,
+        "y": -58.17,
+        "z": -29.93
+      },
+      "pull_groups": [
+        {
+          "entries": [
+            4809,
+            4810
+          ],
+          "positions": [
+            {
+              "x": -764.83,
+              "y": -60.596,
+              "z": -29.9302
+            },
+            {
+              "x": -764.787,
+              "y": -54.9346,
+              "z": -29.9302
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4811
+          ],
+          "positions": [
+            {
+              "x": -779.196,
+              "y": -58.6745,
+              "z": -29.8361
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4810,
+            4811,
+            4812
+          ],
+          "positions": [
+            {
+              "x": -793.893,
+              "y": -59.3825,
+              "z": -29.5982
+            },
+            {
+              "x": -798.48,
+              "y": -54.9876,
+              "z": -29.5982
+            },
+            {
+              "x": -801.936,
+              "y": -59.8917,
+              "z": -29.5982
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4811,
+            4809,
+            4811
+          ],
+          "positions": [
+            {
+              "x": -816.204,
+              "y": -55.4134,
+              "z": -29.5982
+            },
+            {
+              "x": -819.742,
+              "y": -60.0451,
+              "z": -29.684
+            },
+            {
+              "x": -822.218,
+              "y": -54.7079,
+              "z": -29.5982
+            }
+          ],
+          "radius": 5,
+          "approach": [
+            {
+              "x": -806,
+              "y": -58,
+              "z": -29.64
+            }
+          ]
+        },
+        {
+          "entries": [
+            4812,
+            4812
+          ],
+          "positions": [
+            {
+              "x": -822.119,
+              "y": -79.9384,
+              "z": -29.6178
+            },
+            {
+              "x": -818.036,
+              "y": -75.3462,
+              "z": -29.6361
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4813
+          ],
+          "positions": [
+            {
+              "x": -799.32,
+              "y": -108.703,
+              "z": -25.7868
+            }
+          ],
+          "radius": 5,
+          "approach": [
+            {
+              "x": -797.6,
+              "y": -107.2,
+              "z": -24.4
+            }
+          ]
+        },
+        {
+          "entries": [
+            4813,
+            4814
+          ],
+          "positions": [
+            {
+              "x": -813.087,
+              "y": -99.3175,
+              "z": -25.6698
+            },
+            {
+              "x": -818.654,
+              "y": -108.217,
+              "z": -25.7867
+            }
+          ],
+          "radius": 8,
+          "approach": [
+            {
+              "x": -797.6,
+              "y": -107.2,
+              "z": -24.4
+            }
+          ]
+        },
+        {
+          "entries": [
+            4814
+          ],
+          "positions": [
+            {
+              "x": -837.999,
+              "y": -108.302,
+              "z": -25.7867
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4813
+          ],
+          "positions": [
+            {
+              "x": -846.982,
+              "y": -124.266,
+              "z": -25.7867
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4813,
+            4813
+          ],
+          "positions": [
+            {
+              "x": -847.311,
+              "y": -139.714,
+              "z": -25.7867
+            },
+            {
+              "x": -848.939,
+              "y": -146.323,
+              "z": -25.87
+            }
+          ],
+          "radius": 7,
+          "patrol": {
+            "entries": [
+              4813
+            ],
+            "path": [
+              {
+                "x": -848.9,
+                "y": -146.3,
+                "z": -25.9
+              },
+              {
+                "x": -847.3,
+                "y": -173.7,
+                "z": -25.9
+              }
+            ],
+            "period_s": 11,
+            "period_estimate": true,
+            "source": "creature_movement guid 27428"
+          }
+        },
+        {
+          "entries": [
+            4814
+          ],
+          "positions": [
+            {
+              "x": -833.015,
+              "y": -131.745,
+              "z": -25.7867
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4813
+          ],
+          "positions": [
+            {
+              "x": -819.479,
+              "y": -132.687,
+              "z": -25.7867
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4814
+          ],
+          "positions": [
+            {
+              "x": -805.562,
+              "y": -127.678,
+              "z": -25.7867
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4814
+          ],
+          "positions": [
+            {
+              "x": -789.697,
+              "y": -124.658,
+              "z": -25.7867
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4814
+          ],
+          "positions": [
+            {
+              "x": -789.71,
+              "y": -140.375,
+              "z": -25.7867
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4813
+          ],
+          "positions": [
+            {
+              "x": -784.056,
+              "y": -161.775,
+              "z": -25.8701
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4825
+          ],
+          "positions": [
+            {
+              "x": -795.763,
+              "y": -214.792,
+              "z": -25.7867
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4825
+          ],
+          "positions": [
+            {
+              "x": -829.36,
+              "y": -219.978,
+              "z": -25.7985
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4825
+          ],
+          "positions": [
+            {
+              "x": -797.647,
+              "y": -251.394,
+              "z": -25.7867
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4825
+          ],
+          "positions": [
+            {
+              "x": -828.847,
+              "y": -253.035,
+              "z": -26.1588
+            }
+          ],
+          "radius": 7
+        }
+      ],
+      "boss": {
+        "entry": 4832,
+        "position": {
+          "x": -818.832,
+          "y": -155.576,
+          "z": -25.7923
+        }
+      },
+      "after_boss": [
+        {
+          "use_object": {
+            "entry": 21118,
+            "near": {
+              "x": -813.47,
+              "y": -158.535,
+              "z": -24.5271
+            },
+            "stand": {
+              "x": -815.5,
+              "y": -158.5,
+              "z": -25.8
+            }
+          }
+        },
+        {
+          "use_object": {
+            "entry": 21119,
+            "near": {
+              "x": -813.578,
+              "y": -170.461,
+              "z": -24.5276
+            },
+            "stand": {
+              "x": -815.5,
+              "y": -170.4,
+              "z": -25.8
+            }
+          }
+        },
+        {
+          "use_object": {
+            "entry": 21120,
+            "near": {
+              "x": -823.955,
+              "y": -170.407,
+              "z": -24.5267
+            },
+            "stand": {
+              "x": -821.9,
+              "y": -170.4,
+              "z": -25.8
+            }
+          }
+        },
+        {
+          "use_object": {
+            "entry": 21121,
+            "near": {
+              "x": -823.88,
+              "y": -158.535,
+              "z": -24.5278
+            },
+            "stand": {
+              "x": -821.9,
+              "y": -158.5,
+              "z": -25.8
+            }
+          }
+        },
+        {
+          "wait_for": {
+            "hostiles_gone": {
+              "radius": 55,
+              "center": {
+                "x": -818.4,
+                "y": -164.4,
+                "z": -25.9
+              }
+            },
+            "timeout_s": 180,
+            "fail_text": "Four Fire of Aku'mai uses spawn 4 waves (3 s after each); TYPE_SHRINE is DONE only when all 4 are lit and every wave mob is dead, and only then (with Kelris DONE) does the Portal of Aku'Mai 21117 open."
+          }
+        },
+        {
+          "wait_for": {
+            "gameobject": {
+              "entry": 21117,
+              "near": {
+                "x": -818.361,
+                "y": -200.647,
+                "z": -25.7911
+              },
+              "state": "active"
+            },
+            "timeout_s": 60,
+            "fail_text": "Portal of Aku'Mai opens when Kelris and the shrine event are DONE (instance_blackfathom_deeps.cpp:160-190)."
+          }
+        }
+      ],
+      "notes": [
+        "button \"Fire of Aku'mai\" entry 21118 at -813.5 -158.5 -24.5",
+        "button \"Fire of Aku'mai\" entry 21119 at -813.6 -170.5 -24.5",
+        "button \"Fire of Aku'mai\" entry 21120 at -824.0 -170.4 -24.5",
+        "button \"Fire of Aku'mai\" entry 21121 at -823.9 -158.5 -24.5"
+      ]
+    },
+    {
+      "name": "aku'mai",
+      "to": {
+        "x": -840.931,
+        "y": -356.62,
+        "z": -33.7907
+      },
+      "pull_groups": [
+        {
+          "entries": [
+            4825
+          ],
+          "positions": [
+            {
+              "x": -840.931,
+              "y": -356.62,
+              "z": -33.7907
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4825
+          ],
+          "positions": [
+            {
+              "x": -820.578,
+              "y": -396.224,
+              "z": -33.8071
+            }
+          ],
+          "radius": 7
+        },
+        {
+          "entries": [
+            4825
+          ],
+          "positions": [
+            {
+              "x": -852.46,
+              "y": -407.621,
+              "z": -34.0238
+            }
+          ],
+          "radius": 7
+        }
+      ],
+      "boss": {
+        "entry": 4829,
+        "position": {
+          "x": -848.446,
+          "y": -453.865,
+          "z": -33.8922
+        }
+      },
+      "via": [
+        {
+          "x": -818.83,
+          "y": -155.58,
+          "z": -25.79
+        },
+        {
+          "x": -823.52,
+          "y": -174.34,
+          "z": -24.77
+        },
+        {
+          "x": -822.1,
+          "y": -194.29,
+          "z": -25.06
+        },
+        {
+          "x": -824.83,
+          "y": -218.01,
+          "z": -24.87
+        },
+        {
+          "x": -828.54,
+          "y": -237.66,
+          "z": -24.97
+        },
+        {
+          "x": -832.25,
+          "y": -257.31,
+          "z": -25.57
+        },
+        {
+          "x": -833.86,
+          "y": -277.25,
+          "z": -26.06
+        },
+        {
+          "x": -835.48,
+          "y": -297.18,
+          "z": -28.46
+        },
+        {
+          "x": -837.09,
+          "y": -317.12,
+          "z": -32.19
+        },
+        {
+          "x": -838.7,
+          "y": -337.05,
+          "z": -32.37
+        },
+        {
+          "x": -840.32,
+          "y": -356.99,
+          "z": -32.86
+        }
+      ]
+    }
+  ]
+}
