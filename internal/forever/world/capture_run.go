@@ -85,24 +85,55 @@ func (b *captureBudget) take(n int) error {
 // errCaptureFull ends the capture of one run: its bounds are reached so the rest is skipped.
 var errCaptureFull = errors.New("capture: the run's bound is reached")
 
-// captureRepoRefusal refuses a capture parent inside a git work tree, naming the work tree's directory. A capture
-// holds a run's identifiers (names, guids, payloads), so it never lands in a repository: it is refused before
-// anything is created, whether or not the parent itself exists yet (a new directory inside a checkout is inside
-// it too). Lstat is used so a repository whose .git is a worktree file counts like one with a directory.
-func captureRepoRefusal(path string) error {
+// captureRepoRefusal refuses a capture parent inside a git work tree.
+func captureRepoRefusal(path string) error { return repoRefusal(path, "capture") }
+
+// repoRefusal refuses a folder inside a git work tree, naming the work tree's directory. A capture (or a record)
+// holds a run's identifiers or positions, so it never lands in a repository: it is refused before anything is
+// created, whether or not the parent itself exists yet (a new directory inside a checkout is inside it too). Lstat
+// is used so a repository whose .git is a worktree file counts like one with a directory.
+func repoRefusal(path, what string) error {
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return fmt.Errorf("capture: %s: %w", path, err)
+		return fmt.Errorf("%s: %s: %w", what, path, err)
+	}
+	// The writer follows symlinks when it creates the folder, so the check does too: the longest existing part of
+	// the path is resolved and the missing tail appended.
+	abs, err = resolveExisting(abs)
+	if err != nil {
+		return fmt.Errorf("%s: %s: %w", what, path, err)
 	}
 	for dir := abs; ; dir = filepath.Dir(dir) {
 		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
-			return fmt.Errorf("capture: %s is inside the git work tree %s; a capture is written outside a repository", path, dir)
+			return fmt.Errorf("%s: %s is inside the git work tree %s; a %s is written outside a repository", what, path, dir, what)
 		}
 		if parent := filepath.Dir(dir); parent == dir {
 			break
 		}
 	}
 	return nil
+}
+
+// resolveExisting resolves the symlinks of the longest existing prefix of path and appends the part that is not
+// there yet, so a folder about to be created inside a symlinked checkout is checked where it will really land.
+func resolveExisting(path string) (string, error) {
+	tail := ""
+	cur := path
+	for {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			return filepath.Join(resolved, tail), nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return path, nil
+		}
+		tail = filepath.Join(filepath.Base(cur), tail)
+		cur = parent
+	}
 }
 
 // CheckCaptureDir is captureRepoRefusal for a command that validates its --capture-dir before it logs in.

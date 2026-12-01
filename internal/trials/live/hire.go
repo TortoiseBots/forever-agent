@@ -3,6 +3,7 @@ package live
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -152,6 +153,12 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 	arrived := map[string]bool{}
 	lastDist := map[string]float64{}
 	seenDist := map[string]bool{}
+	// stateDist is the hire's own `.tb state` distance to the arena, read once
+	// a second while it is awaited: a hire that never enters the unit list (or
+	// leaves it at the 100-yard read limit) still leaves a track of where it
+	// is, and the INVALID reason can name the distance instead of guessing.
+	stateDist := map[string]float64{}
+	seenState := map[string]bool{}
 	start := sit.now()
 	deadline := start.Add(45 * time.Second)
 	for {
@@ -172,6 +179,9 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 		if len(arrived) == len(targets) {
 			return ""
 		}
+		if a != nil {
+			trackHirePositions(ctx, tb, r, targets, arrived, a, stateDist, seenState)
+		}
 		now := sit.now()
 		if now.After(deadline) || ctx.Err() != nil {
 			for _, h := range targets {
@@ -182,24 +192,39 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 				if e := refused[h.name]; e != nil {
 					why += fmt.Sprintf(" (the teleport was refused: %v)", e)
 				} else if seenDist[h.name] {
-					why += fmt.Sprintf(" (seen at %.1f yd)", lastDist[h.name])
+					why += fmt.Sprintf(" (last seen at %.1f yd)", lastDist[h.name])
+				} else if seenState[h.name] {
+					why += fmt.Sprintf(" (last seen at %.1f yd by its own state read)", stateDist[h.name])
 				} else {
-					why += " (not in view within 100 yd)"
+					why += " (not in view within 100 yd and its own state read named no position)"
 				}
 				sit.logf("%s", why)
 				return why
 			}
 		}
-		// If `.tb tele` returned no refusal yet the hire is still missing after
-		// hireRetriedAfter, retry `.tb tele` once (falling back to `.tb come` on refusal).
+		// If the position teleport did not bring the hire within 10 yd after
+		// hireRetriedAfter, retry once with the form that lands it next to the
+		// player: the position form only answers status=started, and the bot's
+		// own AI is free to walk or run it off again. The INVALID reason then
+		// names the distance the hire was last seen at.
 		if a != nil && now.Sub(start) >= hireRetriedAfter {
 			for _, h := range targets {
 				if arrived[h.name] || retried[h.name] || refused[h.name] != nil {
 					continue
 				}
 				retried[h.name] = true
-				sit.logf("hire %s not within 10 yd after %s; retrying teleport", h.name, hireRetriedAfter)
-				if _, terr := tb.Tele(ctx, h.name, uint32(a.Map), a.X, a.Y, a.Z); terr != nil {
+				if r.Player == "" {
+					sit.logf("hire %s not within 10 yd after %s; no player name to teleport it to, retrying the position form", h.name, hireRetriedAfter)
+					if _, terr := tb.Tele(ctx, h.name, uint32(a.Map), a.X, a.Y, a.Z); terr != nil {
+						refused[h.name] = terr
+						_, _ = tb.Come(ctx, h.name)
+					}
+					continue
+				}
+				sit.logf("hire %s not within 10 yd after %s; retrying with a teleport to %s", h.name, hireRetriedAfter, r.Player)
+				_, terr := tb.TeleTo(ctx, h.name, r.Player)
+				r.Marks.Add(map[string]any{"kind": "hire_retry", "bot": h.name, "form": "to_player", "error": errText(terr)})
+				if terr != nil {
 					refused[h.name] = terr
 					_, _ = tb.Come(ctx, h.name)
 				}
@@ -208,6 +233,49 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 		sleepCtx(ctx, time.Second)
 	}
 }
+
+// trackHirePositions logs each awaited hire's own position once a second
+// (`.tb state <hire>`: x, y, z, map and the straight-line distance to the
+// arena). A hire that leaves the server's 100-yard unit read still leaves this
+// track, and the last distance is what an INVALID reason may name. A state
+// read that fails or names no position leaves the previous track in place.
+func trackHirePositions(ctx context.Context, tb *tbcmd.Client, r *Repeat, targets []hireTarget, arrived map[string]bool, a *Arena, stateDist map[string]float64, seenState map[string]bool) {
+	for _, h := range targets {
+		if arrived[h.name] {
+			continue
+		}
+		states, err := tb.State(ctx, h.name)
+		if err != nil {
+			continue
+		}
+		for _, b := range states {
+			if !strings.EqualFold(b.Name, h.name) {
+				continue
+			}
+			sameMap := a == nil || b.Map == uint32(a.Map)
+			dist, hasDist := 0.0, false
+			if a != nil && sameMap {
+				dist = math.Sqrt(sq(b.X-a.X) + sq(b.Y-a.Y) + sq(b.Z-a.Z))
+				hasDist = true
+				stateDist[h.name] = dist
+				seenState[h.name] = true
+			}
+			row := map[string]any{"kind": "hire_position", "bot": h.name,
+				"x": round2(b.X), "y": round2(b.Y), "z": round2(b.Z), "map": b.Map, "same_map": sameMap}
+			if hasDist {
+				row["distance"] = round2(dist)
+			}
+			if b.DistMaster.Has {
+				row["distance_master"] = b.DistMaster.Yards
+			}
+			r.Marks.Add(row)
+			break
+		}
+	}
+}
+
+// sq squares a float for the 3-D distance.
+func sq(v float64) float64 { return v * v }
 
 // hireEngineWait is how long a hire has to show engine=yes after the bench set it on in the arena. The module builds
 // the bot's engine on its own tick once the bot stands in the world next to its master, so a bot that was just

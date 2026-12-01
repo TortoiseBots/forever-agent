@@ -33,6 +33,7 @@ import (
 	"github.com/pjerra/forever-agent/internal/forever/worldconn"
 	"github.com/pjerra/forever-agent/internal/foreverspells"
 	"github.com/pjerra/forever-agent/internal/navmesh"
+	"github.com/pjerra/forever-agent/internal/spellstate"
 )
 
 // Options is what the Battle.net login left plus the character to enter with.
@@ -732,6 +733,18 @@ type session struct {
 	spells    *spellBook
 	spellData *foreverspells.Table
 	spellSt   *spellState
+	// ownSpell is the view a brain reads (spellfeed.go): the same packets keep it current. Nil until the
+	// spellbook or a cast first touches it.
+	ownSpell *spellstate.State
+	// ownCastID is the running own cast's id (SMSG_SPELL_START) and ownFailedCastID the cast a failure was
+	// already recorded for: the core sends the failure of one cast as SMSG_CAST_FAILED plus
+	// SMSG_SPELL_FAILURE and SMSG_SPELL_FAILED_OTHER with the same cast id, and the state counts it once.
+	ownCastID       wire.GUID
+	ownFailedCastID wire.GUID
+	// ownPending is the cast ids of visible triggered spells (CAST_FLAG_PENDING) whose failure has not come:
+	// they are not the player's own cast and must not overwrite or end it. Failed ids leave the list; the rest
+	// fall out at the bound.
+	ownPending []wire.GUID
 	// fightSender is what Attack and Cast write through and wait on: nil means the session itself (the sockets).
 	// The tests set a fake so a fight runs on a fake clock.
 	fightSender objects.Sender
@@ -2709,8 +2722,13 @@ func (s *session) handleCombat(p worldconn.Packet) {
 			s.fight.add("spell", fmt.Sprintf("spell %d gave %d %s", v.SpellID, v.Amount, combat.PowerName(v.Type)), 0)
 		}
 	case wire.SMSGSpellDelayed:
-		if _, err := combat.ParseSpellDelayed(p.Payload); err != nil {
+		v, err := combat.ParseSpellDelayed(p.Payload)
+		if err != nil {
 			s.noteParseError(p, err)
+			return
+		}
+		if s.selfSeen && v.Caster == s.self {
+			s.ownSpellState().CastDelayed(v.Delay)
 		}
 	case wire.SMSGAuraUpdate:
 		v, err := combat.ParseAuraUpdate(p.Payload)

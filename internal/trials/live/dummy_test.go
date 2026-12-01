@@ -483,9 +483,11 @@ func TestAHireThatNeverArrivesStopsTheRun(t *testing.T) {
 	}
 }
 
-// Item (5) of #278: if `.tb tele` returned OK yet the hire has not arrived
-// within 10 yd after 15 s, bringHires retries `.tb tele` once; if still away at
-// timeout, the failure reports whether the hire was seen at distance or absent.
+// Item (5) of #278 and Forever #302: if `.tb tele` returned OK yet the hire has
+// not arrived within 10 yd after 15 s, bringHires retries ONCE with
+// `.tb tele <hire> to <player>` (the form that lands it next to the player);
+// if still away at timeout, the failure reports whether the hire was seen at
+// distance or absent.
 func TestBringHireRetriesTeleOnceWhenUnarrivedAndReportsDistance(t *testing.T) {
 	stamp := func(tok string, lines ...string) []string {
 		out := make([]string, len(lines))
@@ -500,14 +502,16 @@ func TestBringHireRetriesTeleOnceWhenUnarrivedAndReportsDistance(t *testing.T) {
 		}
 		return line, ""
 	}
-	t.Run("retry tele succeeds after 15s", func(t *testing.T) {
+	t.Run("retry to the player succeeds after 15s", func(t *testing.T) {
 		h, d := hireHarness(t, 42, 3)
-		teles := 0
+		h.rep.Player = "Atank"
+		var teles []string
 		h.fake.botFn = func(raw string) []string {
 			line, tok := splitTok(raw)
-			if strings.HasPrefix(line, ".tb tele Bmage ") {
-				teles++
-				if teles >= 2 {
+			switch {
+			case strings.HasPrefix(line, ".tb tele Bmage "):
+				teles = append(teles, line)
+				if len(teles) >= 2 {
 					h.world.mu.Lock()
 					h.world.mobs[hire128]["distance"] = 4.0
 					h.world.mu.Unlock()
@@ -517,8 +521,7 @@ func TestBringHireRetriesTeleOnceWhenUnarrivedAndReportsDistance(t *testing.T) {
 					"tele bot=Bmage status=started map=0 pos=-11926,-1283,85 #T",
 					"tele-end count=1 records=1 target=Bmage bots=1 started=1 refused=0 #T",
 				)
-			}
-			if strings.HasPrefix(line, ".tb tele Bheal ") {
+			case strings.HasPrefix(line, ".tb tele Bheal "):
 				return stamp(tok,
 					"tele-begin #T",
 					"tele bot=Bheal status=started map=0 pos=-11926,-1283,85 #T",
@@ -531,14 +534,17 @@ func TestBringHireRetriesTeleOnceWhenUnarrivedAndReportsDistance(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		if why := d.bringHire(ctx, "Bmage"); why != "" {
-			t.Fatalf("retry tele should have brought hire: %s", why)
+			t.Fatalf("the retry should have brought the hire: %s", why)
 		}
-		if teles != 2 {
-			t.Fatalf("expected 2 tele attempts for delayed hire, got %d", teles)
+		if len(teles) != 2 {
+			t.Fatalf("expected 2 teleport attempts for the delayed hire, got %v", teles)
+		}
+		if teles[1] != ".tb tele Bmage to Atank" {
+			t.Fatalf("the retry must be the to-player form, got %q", teles[1])
 		}
 	})
 
-	t.Run("timeout includes seen distance", func(t *testing.T) {
+	t.Run("timeout includes last seen distance", func(t *testing.T) {
 		h, d := hireHarness(t, 22.5, 3)
 		h.fake.botFn = func(raw string) []string {
 			line, tok := splitTok(raw)
@@ -556,7 +562,7 @@ func TestBringHireRetriesTeleOnceWhenUnarrivedAndReportsDistance(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		why := d.bringHire(ctx, "Bmage")
-		if !strings.Contains(why, "hire Bmage is not within 10 yd of the arena") || !strings.Contains(why, "seen at 22.5 yd") {
+		if !strings.Contains(why, "hire Bmage is not within 10 yd of the arena") || !strings.Contains(why, "last seen at 22.5 yd") {
 			t.Fatalf("unexpected stop reason: %q", why)
 		}
 	})

@@ -35,18 +35,20 @@ package live
 // acts only while the count is exactly what the give put there. A lower count
 // means the hire used units, a higher one that a loot or a mail added units:
 // neither can be told apart from a whole stack (three used and one looted
-// reads the same), so any other count is left in place and reported. With a
-// zero baseline and the exact count, every unit of that id on the character is
-// the bench's, so the module's id-based `.tb removeitem <character> <item id>
-// <count>` takes exactly the bench's units. A worn copy is first moved to the
-// bags with `.tb unequip <character> guid <instance>`, which the module checks
-// against the instance in the slot at the moment of the move; nothing is ever
-// unequipped by slot, because the slot can hold a replacement copy of the
-// same item by then. A count that changed, a refusal, or a read-back that
-// cannot prove the count gone leaves the item in place and reports it: the
-// clear never retries, never deletes another copy in its place, and never
-// restores a budget. A recorded instance the character no longer holds (a
-// count of 0) is retired: the copy is gone.
+// reads the same), so any other count is left in place and reported. Each
+// recorded instance is destroyed by its own GUID with `.tb removeitem
+// <character> guid <instance>`, wherever it lies: an unequip would put a worn
+// piece in the bags, where the bot's own item-push poll re-equips it, and a
+// bag-only removal would then take nothing (Forever #302). Only units no
+// recorded instance names (a merged stack, a loot after the give) are removed
+// by item id with `.tb removeitem <character> <item id> <count>`, and only at
+// a zero baseline while the count proves them the bench's. A module without
+// the guid form falls back to the old unequip-then-remove path, and its
+// teardown is reported unproven, never claimed. A count that changed, a
+// refusal, or a read-back that cannot prove the count gone leaves the item in
+// place and reports it: the clear never retries, never deletes another copy in
+// its place, and never restores a budget. A recorded instance the character no
+// longer holds (a count of 0) is retired: the copy is gone.
 
 import (
 	"context"
@@ -1703,11 +1705,15 @@ func earlierUnits(grants, pending []ItemGrant) (int, bool) {
 // prove: every record must name its units and one baseline, the removal is
 // capped at the units those records gave (never "everything above the
 // baseline"), and the count is re-read right before it. A stale record or a
-// copy looted after the give is left in place and reported. Worn copies are
-// moved to the bags first — the records' own instances by their GUID, because
-// the module removes from the bags only; a worn copy no record names is not
-// proved the bench's and stays. A read or removal that cannot be proved leaves
-// the records and reports the item (unproven).
+// copy looted after the give is left in place and reported. The records' own
+// worn copies are destroyed by their GUID first (an unequip would let the
+// bot's own re-equip poll undo it); the units that stay above the baseline are
+// taken from the bags with the id form, or their recorded bagged instances are
+// destroyed by GUID when every unit above the baseline may go. A worn copy no
+// record names is not proved the bench's and stays. A read or removal that
+// cannot be proved leaves the records and reports the item (unproven); a
+// module without the instance form falls back to the old path and is never
+// reported proved.
 func (p *Provisioner) clearEarlierItem(ctx context.Context, character string, item uint32, grants, pending []ItemGrant) (string, bool) {
 	baseline, ok := earlierBaseline(grants, pending)
 	if !ok {
@@ -1737,51 +1743,146 @@ func (p *Provisioner) clearEarlierItem(ctx context.Context, character string, it
 	if now <= baseline {
 		return retire("nothing above the recorded baseline is carried; the earlier run's records are retired")
 	}
-	want := now - baseline
-	if want > proven {
-		want = proven
-	}
-	if !p.unequipInstances(ctx, character, item, grants) {
-		return fmt.Sprintf("item %d: a recorded instance of the earlier give cannot be moved to the bags", item), false
-	}
-	bags, berr := p.bagUnits(ctx, character, item)
-	if berr != "" {
-		return fmt.Sprintf("item %d: %s", item, berr), false
-	}
-	if bags < want {
-		if note, ok := p.unequipWornOf(ctx, character, item, want-bags, grants); !ok {
-			return fmt.Sprintf("item %d: %s", item, note), false
+	// Destroy the recorded worn copies by their own instance first: the bot's
+	// own item-push poll puts an unequipped piece straight back on, so the
+	// unequip-then-remove path races it and removes nothing (#302). A worn
+	// piece is one unit; the rest of the proven allowance is taken from the
+	// bags, still capped at what the records prove.
+	removed, unsupported, leftover := 0, false, 0
+	named := make([]ItemGrant, 0, len(grants))
+	for _, g := range grants {
+		if strings.TrimSpace(g.GUID) != "" {
+			named = append(named, g)
 		}
 	}
-	// The removal count comes from a read taken right before it: an unequip
-	// does not change the carried count, but a unit the hire uses or loots in
-	// the meantime must not be removed. The removal is capped at the units the
-	// records prove, so a stale record or a copy that arrived after the give is
-	// never deleted.
-	removed, leftover, note, ambiguous, rok := p.removeAboveCapped(ctx, character, item, baseline, proven, "the earlier run's give sent")
-	if !rok {
-		// A removal that took some units, or whose answer was lost, proves
-		// the record's own units may be consumed, but a record kept with its
-		// full `proven` count would let a later run remove units this give
-		// never created (it would cap at `proven` again and not subtract what
-		// already went). Retire the records: the units above the baseline
-		// that stay become the next baseline and are never claimed again.
-		if removed > 0 || ambiguous {
-			if rnote, _ := retire(note); rnote != "" {
-				return rnote + "; the units above the baseline that stay are not proved this run's", false
+	var bagged []ItemGrant
+	if len(named) > 0 {
+		slots, serr := p.gearSlots(ctx, character)
+		if serr != nil {
+			return fmt.Sprintf("item %d: the gear read that must name the worn copies failed: %s", item, tbErrText(serr, nil)), false
+		}
+		var worn []ItemGrant
+		for _, g := range named {
+			if _, isWorn := wornSlotByGUID(slots, g.GUID); isWorn {
+				worn = append(worn, g)
+			} else {
+				bagged = append(bagged, g)
 			}
-			return note + "; the earlier run's records are retired: the units above the baseline that stay are not proved this run's", false
 		}
-		return note, false
+		if len(worn) > 0 {
+			n, uns, rok, rnote := p.removeRecordedInstances(ctx, character, item, worn, "the earlier run's give sent")
+			switch {
+			case uns:
+				unsupported = true
+			case !rok:
+				return fmt.Sprintf("item %d: %s", item, rnote), false
+			default:
+				removed = n
+			}
+		}
+		if now, note, ok = p.itemCount(ctx, character, item); !ok {
+			return note, false
+		}
+		if now < baseline {
+			return fmt.Sprintf("item %d: UNVERIFIED (the destroyed instances left %d unit(s), below the baseline %d)", item, now, baseline), false
+		}
+		if now == baseline {
+			return retire("the earlier run's units are removed down to its baseline and its records retired")
+		}
 	}
+	if unsupported {
+		// A module without the instance form can only unequip then remove by
+		// id; try that so the bags are as clean as it allows, but the caller
+		// must never be told the teardown proved.
+		if !p.unequipInstances(ctx, character, item, grants) {
+			return fmt.Sprintf("item %d: a recorded instance of the earlier give cannot be moved to the bags", item), false
+		}
+	}
+	allowance := now - baseline
+	if left := proven - removed; allowance > left {
+		allowance = left
+	}
+	if allowance <= 0 {
+		return fmt.Sprintf("item %d: %d unit(s) above the baseline %d stay and no record proves another unit the bench's; nothing further is removed", item, now-baseline, baseline), false
+	}
+	maxUnits := 0
+	for _, g := range bagged {
+		if g.Units > maxUnits {
+			maxUnits = g.Units
+		}
+	}
+	baggedDestroyed := false
+	if len(bagged) > 0 && !unsupported && allowance == now-baseline && allowance >= maxUnits {
+		// Every unit above the baseline may go, and no bagged instance can
+		// hold more units than the give sent: destroy the recorded bagged
+		// instances too (each is a stack the earlier give created, so none can
+		// hold units the records never proved).
+		n, uns, rok, rnote := p.removeRecordedInstances(ctx, character, item, bagged, "the earlier run's give sent")
+		if uns {
+			unsupported = true
+		} else if !rok {
+			return fmt.Sprintf("item %d: %s", item, rnote), false
+		} else {
+			removed += n
+			after, anote, aok := p.itemCount(ctx, character, item)
+			if !aok {
+				return anote, false
+			}
+			if after < baseline {
+				return fmt.Sprintf("item %d: UNVERIFIED (the destroyed instances left %d unit(s), below the baseline %d)", item, after, baseline), false
+			}
+			leftover = after - baseline
+			baggedDestroyed = true
+		}
+	}
+	if !baggedDestroyed {
+		bags, berr := p.bagUnits(ctx, character, item)
+		if berr != "" {
+			return fmt.Sprintf("item %d: %s", item, berr), false
+		}
+		if bags < allowance {
+			if note, ok := p.unequipWornOf(ctx, character, item, allowance-bags, grants); !ok {
+				return fmt.Sprintf("item %d: %s", item, note), false
+			}
+		}
+		// The removal count comes from a read taken right before it: an unequip
+		// does not change the carried count, but a unit the hire uses or loots in
+		// the meantime must not be removed. The removal is capped at the units the
+		// records prove, so a stale record or a copy that arrived after the give is
+		// never deleted.
+		removed2, l2, note, ambiguous, rok := p.removeAboveCapped(ctx, character, item, baseline, proven-removed, "the earlier run's give sent")
+		removed += removed2
+		leftover = l2
+		if !rok {
+			// A removal that took some units, or whose answer was lost, proves
+			// the record's own units may be consumed, but a record kept with its
+			// full `proven` count would let a later run remove units this give
+			// never created (it would cap at `proven` again and not subtract what
+			// already went). Retire the records: the units above the baseline
+			// that stay become the next baseline and are never claimed again.
+			if removed > 0 || ambiguous {
+				if rnote, _ := retire(note); rnote != "" {
+					return rnote + "; the units above the baseline that stay are not proved this run's", false
+				}
+				return note + "; the earlier run's records are retired: the units above the baseline that stay are not proved this run's", false
+			}
+			return note, false
+		}
+	}
+	var rnote string
+	var rok bool
 	switch {
 	case removed == 0:
-		return retire("nothing above the recorded baseline is carried; the earlier run's records are retired")
+		rnote, rok = retire("nothing above the recorded baseline is carried; the earlier run's records are retired")
 	case leftover > 0:
-		return retire(fmt.Sprintf("%d unit(s) the earlier run's records prove are removed; %d unit(s) above the baseline are not proved the bench's and stay; the earlier run's records are retired", removed, leftover))
+		rnote, rok = retire(fmt.Sprintf("%d unit(s) the earlier run's records prove are removed; %d unit(s) above the baseline are not proved the bench's and stay; the earlier run's records are retired", removed, leftover))
 	default:
-		return retire("the earlier run's units are removed down to its baseline and its records retired")
+		rnote, rok = retire("the earlier run's units are removed down to its baseline and its records retired")
 	}
+	if unsupported && rok {
+		return rnote + "; UNPROVEN: the module has no `.tb removeitem <character> guid <instance>` form, so the removal is not claimed", false
+	}
+	return rnote, rok
 }
 
 // bagUnits is how many units of item the character's bags hold right now: the
@@ -1881,6 +1982,107 @@ func (p *Provisioner) retireEarlier(character string, grants, pending []ItemGran
 	return nil
 }
 
+// removeItemInstance destroys one recorded item instance wherever it lies,
+// worn or in the bags, and proves it: the module's reply is ledgered, and the
+// carried count (read before and after) plus a fresh gear read must show it
+// gone. It exists because the bot's own item-push poll re-equips a piece the
+// moment an `.tb unequip` puts it in the bags, so an unequip followed by a
+// bag-only removal races the bot's AI and removes nothing (Forever #302); a
+// destroy by instance has no such window.
+//
+// unsupported reports a module whose `.tb removeitem` has no guid form: the
+// caller falls back to the old path and must mark its teardown unproven.
+// removed is the unit count the module's answer named (one for a worn piece,
+// the whole stack for a bagged one); ok is false when the result is not
+// proved, and note then says why.
+func (p *Provisioner) removeItemInstance(ctx context.Context, character string, item uint32, guid string, where string) (removed int, unsupported bool, note string, ok bool) {
+	before, bnote, bok := p.itemCount(ctx, character, item)
+	if !bok {
+		return 0, false, bnote, false
+	}
+	tctx, cancel := p.ctxOf(ctx)
+	res, raws, err := p.TB.RemoveItemInstance(tctx, character, guid)
+	cancel()
+	if p.Ledger != nil {
+		p.Ledger.Add(map[string]any{"kind": "removeitem", "bot": character, "item_id": item,
+			"item_guid": guid, "reply": firstLines(raws), "removed": res.Removed, "left": res.Left,
+			"has_left": res.HasLeft, "from": res.From, "where": where, "error": errText(err)})
+	}
+	if err != nil {
+		if errors.Is(err, tbcmd.ErrRemoveItemInstanceUnsupported) {
+			return 0, true, fmt.Sprintf("item %d (instance %s): the module has no `.tb removeitem <character> guid <instance>` form: %s; the teardown is UNPROVEN",
+				item, guid, trimReason(err.Error())), false
+		}
+		if tbcmd.IsRefusal(err) && strings.Contains(strings.ToLower(err.Error()), "no-such-item") {
+			// The module does not hold the instance: the copy is already gone,
+			// which is the state the removal wanted.
+			return 0, false, "", true
+		}
+		return 0, false, fmt.Sprintf("item %d (instance %s): remove refused: %s; nothing is claimed",
+			item, guid, tbErrText(err, raws)), false
+	}
+	if res.Item != 0 && res.Item != item {
+		return 0, false, fmt.Sprintf("item %d (instance %s): the module answered for item %d; nothing is claimed", item, guid, res.Item), false
+	}
+	if res.Removed <= 0 {
+		return 0, false, fmt.Sprintf("item %d (instance %s): the module removed no unit of the instance (%s); nothing is claimed", item, guid, where), false
+	}
+	after, anote, aok := p.itemCount(ctx, character, item)
+	if !aok {
+		return res.Removed, false, anote + fmt.Sprintf("; item %d (instance %s): the removal of %d unit(s) is UNVERIFIED", item, guid, res.Removed), false
+	}
+	if after != before-res.Removed {
+		return res.Removed, false, fmt.Sprintf("item %d (instance %s): UNVERIFIED (the module removed %d unit(s) from a count of %d but the character carries %d)",
+			item, guid, res.Removed, before, after), false
+	}
+	slots, serr := p.gearSlots(ctx, character)
+	if serr != nil {
+		return res.Removed, false, fmt.Sprintf("item %d (instance %s): the gear read that must prove the instance gone failed (%s)",
+			item, guid, tbErrText(serr, nil)), false
+	}
+	if _, worn := wornSlotByGUID(slots, guid); worn {
+		return res.Removed, false, fmt.Sprintf("item %d (instance %s): UNVERIFIED (the module removed it but the gear read still shows it worn)", item, guid), false
+	}
+	return res.Removed, false, "", true
+}
+
+// removeRecordedInstances destroys every grant's own instance by its GUID and
+// stops at the first answer that cannot be proved. Grants without a GUID name
+// no copy and are skipped. unsupported reports the module has no guid form.
+func (p *Provisioner) removeRecordedInstances(ctx context.Context, character string, item uint32, grants []ItemGrant, where string) (removed int, unsupported bool, ok bool, note string) {
+	for _, g := range grants {
+		if strings.TrimSpace(g.GUID) == "" {
+			continue
+		}
+		n, uns, rnote, rok := p.removeItemInstance(ctx, character, item, g.GUID, where)
+		if uns {
+			return removed, true, false, rnote
+		}
+		if !rok {
+			return removed, false, false, rnote
+		}
+		removed += n
+	}
+	return removed, false, true, ""
+}
+
+// runGrantsFor lists this run's recorded grants of one item id on character:
+// the records clearBench may remove (an earlier run's copy is settled at the
+// run start, never here).
+func (p *Provisioner) runGrantsFor(character string, item uint32) ([]ItemGrant, error) {
+	grants, err := p.grantsFor(character).forCharacter(p.Server, character)
+	if err != nil {
+		return nil, err
+	}
+	var out []ItemGrant
+	for _, g := range grants {
+		if g.Item == item && g.Run == p.runID() {
+			out = append(out, g)
+		}
+	}
+	return out, nil
+}
+
 // removeAbove removes exactly want units of item above baseline and proves the
 // carried count is back at baseline. The count is re-read right before the
 // removal: the caller proved the removal against a count, and a unit used or
@@ -1902,7 +2104,12 @@ func (p *Provisioner) removeAbove(ctx context.Context, character string, item ui
 	if fresh != baseline+want {
 		return fmt.Sprintf("item %d: the character carries %d unit(s) where the removal was proved against %d (baseline %d + %d); nothing was removed", item, fresh, baseline+want, baseline, want), false
 	}
-	res, _, rerr := p.TB.RemoveItemByID(ctx, character, item, uint32(want))
+	res, raws, rerr := p.TB.RemoveItemByID(ctx, character, item, uint32(want))
+	if p.Ledger != nil {
+		p.Ledger.Add(map[string]any{"kind": "removeitem", "bot": character, "item_id": item,
+			"reply": firstLines(raws), "removed": res.Removed, "left": res.Left, "where": where,
+			"error": errText(rerr)})
+	}
 	if rerr != nil {
 		return fmt.Sprintf("item %d: remove refused: %s; nothing was removed", item, tbErrText(rerr, nil)), false
 	}
@@ -1946,7 +2153,12 @@ func (p *Provisioner) removeAboveCapped(ctx context.Context, character string, i
 	if want > proven {
 		want = proven
 	}
-	res, _, rerr := p.TB.RemoveItemByID(ctx, character, item, uint32(want))
+	res, raws, rerr := p.TB.RemoveItemByID(ctx, character, item, uint32(want))
+	if p.Ledger != nil {
+		p.Ledger.Add(map[string]any{"kind": "removeitem", "bot": character, "item_id": item,
+			"reply": firstLines(raws), "removed": res.Removed, "left": res.Left, "where": where,
+			"error": errText(rerr)})
+	}
 	if rerr != nil {
 		if tbcmd.IsRefusal(rerr) {
 			return 0, 0, fmt.Sprintf("item %d: remove refused: %s; nothing was removed", item, tbErrText(rerr, nil)), false, false
@@ -2195,40 +2407,59 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 				continue
 			}
 			destSlot = slot
-			tctx, cancel := p.ctxOf(ctx)
-			ures, ulines, uerr := p.TB.UnequipItemInstance(tctx, character, g.GUID)
-			cancel()
+			// Destroy the bench's worn copy in place: an unequip would put it
+			// in the bags, where the bot's own item-push poll would put it
+			// straight back on and the slot would never be free for the
+			// displaced piece.
+			removed, unsupported, rnote, rok := p.removeItemInstance(ctx, character, g.Item, g.GUID, "the bench's worn kit copy")
 			if p.Ledger != nil {
 				p.Ledger.Add(map[string]any{"kind": "kit_restore", "bot": character, "item_id": g.Item,
-					"item_guid": g.GUID, "step": "unequip", "result": ures.Result, "why": ures.Why,
-					"reply": firstLines(ulines), "error": errText(uerr)})
+					"item_guid": g.GUID, "step": "remove_instance", "removed": removed, "ok": rok,
+					"error": rnote})
 			}
-			moved := false
 			switch {
-			case uerr != nil:
-				fail("item %d (instance %s): the bench's worn copy cannot be unequipped: %s", g.Item, g.GUID, tbErrText(uerr, ulines))
-			case ures.Moved():
-				moved = true
-			case ures.Why == "not-worn":
-				// The gear read proved it worn a moment ago; the module now
-				// says otherwise. Nothing is inferred from that alone, but
-				// the copy is in the bags, which is what the undo wants.
-				moved = true
-			case ures.Why == "no-such-item":
-				moved = true // the copy is gone; nothing left to take off
-				notes = append(notes, fmt.Sprintf("item %d (instance %s): the bench's copy is no longer on the character", g.Item, g.GUID))
-			default:
-				why := ures.Why
-				if why == "" {
-					why = "no reason"
+			case unsupported:
+				// A module without the instance form can only unequip, and the
+				// bot's own re-equip poll races that move: the copy may be
+				// back on before the displaced piece is put back, so the
+				// restore is never claimed proved.
+				ok = false
+				notes = append(notes, "UNPROVEN: "+rnote)
+				tctx, cancel := p.ctxOf(ctx)
+				ures, ulines, uerr := p.TB.UnequipItemInstance(tctx, character, g.GUID)
+				cancel()
+				if p.Ledger != nil {
+					p.Ledger.Add(map[string]any{"kind": "kit_restore", "bot": character, "item_id": g.Item,
+						"item_guid": g.GUID, "step": "unequip", "result": ures.Result, "why": ures.Why,
+						"reply": firstLines(ulines), "error": errText(uerr)})
 				}
-				fail("item %d (instance %s): the module did not take the bench's copy off (%s); left in place", g.Item, g.GUID, why)
-			}
-			if !moved {
+				moved := false
+				switch {
+				case uerr != nil:
+					fail("item %d (instance %s): the bench's worn copy cannot be unequipped: %s", g.Item, g.GUID, tbErrText(uerr, ulines))
+				case ures.Moved():
+					moved = true
+				case ures.Why == "not-worn":
+					moved = true
+				case ures.Why == "no-such-item":
+					moved = true // the copy is gone; nothing left to take off
+					notes = append(notes, fmt.Sprintf("item %d (instance %s): the bench's copy is no longer on the character", g.Item, g.GUID))
+				default:
+					why := ures.Why
+					if why == "" {
+						why = "no reason"
+					}
+					fail("item %d (instance %s): the module did not take the bench's copy off (%s); left in place", g.Item, g.GUID, why)
+				}
+				if !moved {
+					continue
+				}
+			case !rok:
+				fail("item %d (instance %s): %s", g.Item, g.GUID, rnote)
 				continue
 			}
 			if merr := p.grantsFor(character).markKit(p.Server, character, g.Item, g.GUID, false, -1, displaced, offhand); merr != nil {
-				notes = append(notes, fmt.Sprintf("item %d (instance %s): the unequip held but its record cannot be cleared (%s)", g.Item, g.GUID, merr))
+				notes = append(notes, fmt.Sprintf("item %d (instance %s): the copy is off but its record cannot be cleared (%s)", g.Item, g.GUID, merr))
 			}
 			after, aerr := p.gearSlots(ctx, character)
 			if aerr != nil {
@@ -2338,24 +2569,26 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 // property. For such a character the clear RESETS: every item id this run gave
 // (baseline.go's Given set, marked when the give was sent) goes back to its run
 // baseline, the carried count read before the run's first give of that id. It
-// unequips the recorded worn copies of the item by their own instance GUID
-// first, then removes (count - baseline) units with the module's id-based
-// `.tb removeitem`; it never goes below the baseline and never acts on an item
-// id the run did not give. The run baseline replaces the exact-count rule: a
-// used stack (20 given, 9 left) and a kit piece whose give displaced the
-// hire's own piece (one bench copy worn, one own copy bagged) both return to
-// the baseline; the kit restore runs first (restoreKitWear).
+// destroys the recorded instances by their own GUID, worn or bagged, with the
+// module's instance form `.tb removeitem <character> guid <instance>` (an
+// unequip would hand a worn piece to the bot's own re-equip poll), then
+// removes any remaining units above the baseline by item id; it never goes
+// below the baseline and never acts on an item id the run did not give. The
+// run baseline replaces the exact-count rule: a used stack (20 given, 9 left)
+// and a kit piece whose give displaced the hire's own piece (one bench copy
+// worn, one own copy bagged) both return to the baseline; the kit restore runs
+// first (restoreKitWear).
 //
 // A character outside the slots file keeps the exact-count rule: each grant
 // names one instance the module's own answer said the give created, and the
 // item is cleared only because the character carried none of it before that
-// give (baseline 0). The removal is the module's id-based `.tb removeitem
-// <character> <item id> [count]`: with a zero baseline every unit of that item
-// in the bags is the bench's, and a worn copy is first moved to the bags by its
-// own instance GUID (`.tb unequip <character> guid <id>`), never by slot. The
-// count is read back before and after; a count that no longer equals
-// baseline+units means units the bench did not create may be in there, so the
-// item is left and reported, never guessed at. A recorded instance the
+// give (baseline 0). The removal destroys each recorded instance by its own
+// GUID, worn or bagged; a give that merged into an existing stack (no created
+// instance) is removed by item id instead. The count is read back before and
+// after; a count that no longer equals baseline+units means units the bench
+// did not create may be in there, so the item is left and reported, never
+// guessed at. A module without the guid form falls back to unequip then
+// id-based removal, and the clear reports unproven. A recorded instance the
 // character no longer holds is retired (it is gone). An unanswered pending
 // record whose item the character no longer carries is retired (there is
 // nothing left to name or remove); one whose give answer this trial's ledger
@@ -2485,38 +2718,83 @@ func (p *Provisioner) ClearGiven(ctx context.Context, character string) (string,
 				item, now, units, baseline))
 			continue
 		}
-		// Move every recorded worn instance to the bags by its own id; a copy
-		// already in the bags answers not-worn, which is the state wanted.
-		moved := true
+		// Destroy every recorded instance in place, worn or bagged: an
+		// unequip would hand the piece to the bot's own re-equip poll, and a
+		// bag-only removal would then find nothing (Forever #302).
+		named := make([]ItemGrant, 0, len(itemGrants))
 		for _, grant := range itemGrants {
-			tctx, cancel := p.ctxOf(ctx)
-			ures, _, uerr := p.TB.UnequipItemInstance(tctx, character, grant.GUID)
-			cancel()
-			p.Ledger.Add(map[string]any{"kind": "unequip", "bot": character, "item_id": item,
-				"item_guid": grant.GUID, "result": ures.Result, "why": ures.Why, "error": errText(uerr)})
-			if uerr != nil {
-				allOK, moved = false, false
-				notes = append(notes, fmt.Sprintf("item %d (instance %s): unequip by instance refused: %s; left in place",
-					item, grant.GUID, tbErrText(uerr, nil)))
+			if strings.TrimSpace(grant.GUID) != "" {
+				named = append(named, grant)
+			}
+		}
+		if len(named) > 0 {
+			removed, unsupported, rok, rnote := p.removeRecordedInstances(ctx, character, item, named, "the give sent")
+			if unsupported {
+				// A module without the instance form can only unequip then
+				// remove by id. Try it so the bags are as clean as the module
+				// allows, but never claim the clear proved: the bot's own
+				// re-equip poll races the unequip.
+				allOK = false
+				notes = append(notes, rnote)
+				moved := true
+				for _, grant := range named {
+					tctx, cancel := p.ctxOf(ctx)
+					ures, _, uerr := p.TB.UnequipItemInstance(tctx, character, grant.GUID)
+					cancel()
+					p.Ledger.Add(map[string]any{"kind": "unequip", "bot": character, "item_id": item,
+						"item_guid": grant.GUID, "result": ures.Result, "why": ures.Why, "error": errText(uerr)})
+					if uerr != nil {
+						allOK, moved = false, false
+						notes = append(notes, fmt.Sprintf("item %d (instance %s): unequip by instance refused: %s; left in place",
+							item, grant.GUID, tbErrText(uerr, nil)))
+						continue
+					}
+					if !ures.Moved() && ures.Why != "not-worn" {
+						allOK, moved = false, false
+						why := ures.Why
+						if why == "" {
+							why = "no reason"
+						}
+						notes = append(notes, fmt.Sprintf("item %d (instance %s): the module did not move it to the bags (%s); left in place",
+							item, grant.GUID, why))
+					}
+				}
+				if !moved {
+					continue
+				}
+				if note, ok := p.removeAbove(ctx, character, item, baseline, units, "the give sent"); !ok {
+					allOK = false
+					notes = append(notes, note)
+					continue
+				}
+				settled = append(settled, itemGrants...)
+				cleared++
 				continue
 			}
-			if !ures.Moved() && ures.Why != "not-worn" {
-				allOK, moved = false, false
-				why := ures.Why
-				if why == "" {
-					why = "no reason"
-				}
-				notes = append(notes, fmt.Sprintf("item %d (instance %s): the module did not move it to the bags (%s); left in place",
-					item, grant.GUID, why))
+			if !rok {
+				allOK = false
+				notes = append(notes, rnote)
+				continue
 			}
-		}
-		if !moved {
+			after, anote, aok := p.itemCount(ctx, character, item)
+			if !aok {
+				allOK = false
+				notes = append(notes, anote+fmt.Sprintf("; item %d: the removal of %d unit(s) is UNVERIFIED", item, removed))
+				continue
+			}
+			if after != baseline {
+				allOK = false
+				notes = append(notes, fmt.Sprintf("item %d: UNVERIFIED (the %d recorded unit(s) are destroyed but the character carries %d, not the baseline %d)",
+					item, removed, after, baseline))
+				continue
+			}
+			settled = append(settled, itemGrants...)
+			cleared++
 			continue
 		}
-		// Every remaining unit of the item is the bench's: remove the units
-		// the give sent from the bags the module can see. The answer is not
-		// the proof: the carried count must be back at the baseline, and an
-		// unreadable read-back leaves the record in place.
+		// No instance named (a merged give): the units can only be in the bags.
+		// The answer is not the proof: the carried count must be back at the
+		// baseline, and an unreadable read-back leaves the record in place.
 		if note, ok := p.removeAbove(ctx, character, item, baseline, units, "the give sent"); !ok {
 			allOK = false
 			notes = append(notes, note)
@@ -2558,20 +2836,133 @@ func (p *Provisioner) clearBench(ctx context.Context, character string, restoreN
 			continue
 		}
 		if now > baseline {
-			// A worn copy the give recorded is moved to the bags by its own
-			// instance first: `.tb removeitem` takes from the bags only.
-			if moved, mnotes := p.unequipGrantsOf(ctx, character, item); !moved {
+			// Destroy this run's recorded instances in place: an unequip would
+			// hand a worn piece to the bot's own re-equip poll, and a bag-only
+			// removal would then find nothing (#302). A worn copy is one unit,
+			// so it always goes first; a bagged instance is destroyed only
+			// while the whole give's units may go, because the stack it names
+			// could otherwise hold units at or below the run baseline.
+			runGrants, gerr := p.runGrantsFor(character, item)
+			if gerr != nil {
 				allOK = false
-				notes = append(notes, mnotes...)
+				notes = append(notes, "item grants unreadable: "+gerr.Error())
 				continue
 			}
-			want := now - baseline
-			if note, ok := p.removeAbove(ctx, character, item, baseline, want, "above the run baseline"); !ok {
-				allOK = false
-				notes = append(notes, note)
-				continue
+			named := make([]ItemGrant, 0, len(runGrants))
+			for _, grant := range runGrants {
+				if strings.TrimSpace(grant.GUID) != "" {
+					named = append(named, grant)
+				}
 			}
-			removed += want
+			if len(named) > 0 {
+				var worn, bagged []ItemGrant
+				if slots, serr := p.gearSlots(ctx, character); serr == nil {
+					for _, g := range named {
+						if _, isWorn := wornSlotByGUID(slots, g.GUID); isWorn {
+							worn = append(worn, g)
+						} else {
+							bagged = append(bagged, g)
+						}
+					}
+				} else {
+					bagged = named
+				}
+				unsupported := false
+				unprovenNote := ""
+				destroy := func(gs []ItemGrant) (int, bool) {
+					if len(gs) == 0 {
+						return 0, true
+					}
+					n, uns, rok, rnote := p.removeRecordedInstances(ctx, character, item, gs, "above the run baseline")
+					if uns {
+						unsupported, unprovenNote = true, rnote
+						return 0, false
+					}
+					if !rok {
+						allOK = false
+						notes = append(notes, rnote)
+						return 0, false
+					}
+					return n, true
+				}
+				if n, rok := destroy(worn); rok {
+					removed += n
+				} else if !unsupported {
+					continue
+				}
+				if !unsupported {
+					now, note, ok = p.itemCount(ctx, character, item)
+					if !ok {
+						allOK = false
+						notes = append(notes, note)
+						continue
+					}
+					allowance := now - baseline
+					maxUnits := 0
+					for _, g := range bagged {
+						if g.Units > maxUnits {
+							maxUnits = g.Units
+						}
+					}
+					if len(bagged) > 0 && allowance >= maxUnits {
+						if n, rok := destroy(bagged); rok {
+							removed += n
+						} else if !unsupported {
+							continue
+						}
+					}
+				}
+				if unsupported {
+					// Fall back to the old path so the bags are as clean as
+					// the module allows, but never claim it proved.
+					if moved, mnotes := p.unequipGrantsOf(ctx, character, item); !moved {
+						allOK = false
+						notes = append(notes, mnotes...)
+						continue
+					}
+					if note, ok := p.removeAbove(ctx, character, item, baseline, now-baseline, "above the run baseline"); !ok {
+						allOK = false
+						notes = append(notes, note)
+						continue
+					}
+					removed += now - baseline
+					allOK = false
+					notes = append(notes, unprovenNote)
+				} else {
+					after, anote, aok := p.itemCount(ctx, character, item)
+					if !aok {
+						allOK = false
+						notes = append(notes, anote)
+						continue
+					}
+					if after < baseline {
+						allOK = false
+						notes = append(notes, fmt.Sprintf("item %d: UNVERIFIED (the recorded instances are destroyed but the character carries %d, below the run baseline %d)",
+							item, after, baseline))
+						continue
+					}
+					if after > baseline {
+						// Units no record names (a loot or a mail that merged
+						// after the give) are still bench property here.
+						if note, ok := p.removeAbove(ctx, character, item, baseline, after-baseline, "above the run baseline"); !ok {
+							allOK = false
+							notes = append(notes, note)
+							continue
+						}
+						removed += after - baseline
+					}
+				}
+			} else {
+				// No instance named (a merged give): the units can only be
+				// in the bags, and `.tb removeitem` takes from the bags.
+				want := now - baseline
+				if note, ok := p.removeAbove(ctx, character, item, baseline, want, "above the run baseline"); !ok {
+					allOK = false
+					notes = append(notes, note)
+					continue
+				}
+				removed += want
+			}
 		}
 		// The count is at (or was already at) the run baseline: this run's
 		// units are gone and the item id's records are handled.

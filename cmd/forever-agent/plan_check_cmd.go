@@ -21,7 +21,7 @@ import (
 // exitPlanCheck: plan-check found a point the navmesh cannot take (a failing plan is not a usage error).
 const exitPlanCheck = 11
 
-const planCheckUsage = "usage: forever-agent plan-check [--dir dungeons] --mmaps DIR [--from-leg N [--from-pull-group N]] [--spawns DIR] [--floor-aware] [--approach-hops] [--forever [--spawns DIR|FILE] [--parent MAP=PARENT]...] [--strict] [--json] <plan>... | forever-agent plan-check --mmaps DIR --sql FILE [--plan NAME] [--spawns DIR] [--forever [--spawns DIR|FILE] [--parent MAP=PARENT]...] [--strict] [--json]"
+const planCheckUsage = "usage: forever-agent plan-check [--dir dungeons] --mmaps DIR [--from-leg N [--from-pull-group N]] [--spawns DIR] [--floor-aware] [--approach-hops] [--forever [--spawns DIR|FILE] [--parent MAP=PARENT]... [--server-strict]] [--strict] [--json] <plan>... | forever-agent plan-check --mmaps DIR --sql FILE [--plan NAME] [--spawns DIR] [--forever [--spawns DIR|FILE] [--parent MAP=PARENT]...] [--strict] [--json]"
 
 // planCheckCmd walks the named plans on the navmesh (README, "Plan check") and prints each failing point. It reads the plan files and
 // the mmaps folder and nothing else.
@@ -40,6 +40,7 @@ func planCheckCmd(args []string, stdout, stderr io.Writer) int {
 	strict := fs.Bool("strict", false, "make a lint finding fail the check (by default the lints are warnings)")
 	asJSON := fs.Bool("json", false, "print the results as JSON")
 	forever := fs.Bool("forever", false, "read --mmaps as the v16 tiles and --spawns as the spawns: a world export (a map folder, or a root of map<N> folders: tools/dungeongen/export-forever.sh) or a TSV spawn list (guid entry x y z movetype [kind: creature, or object for a game object]) for a server module that runs dungeon plans")
+	serverStrict := fs.Bool("server-strict", false, "with --forever: replay ForeverCore's own PathGenerator query on every hop and fail the check on what it cuts short (server partial, server nopath, server end off); by default those are warnings")
 	var parents foreverParents
 	fs.Var(&parents, "parent", "with --forever: the server's parent-map rule, MAP=PARENT (repeatable)")
 	if err := fs.Parse(args); err != nil {
@@ -64,6 +65,12 @@ func planCheckCmd(args []string, stdout, stderr io.Writer) int {
 	case len(parents) > 0 && !*forever:
 		fmt.Fprintln(stderr, "plan-check: --parent is the v16 tile set's parent-map rule and needs --forever")
 		return exitUsage
+	case *serverStrict && !*forever:
+		fmt.Fprintln(stderr, "plan-check: --server-strict is ForeverCore's own path query and needs --forever (the 1.12 server query already fails the check)")
+		return exitUsage
+	case *serverStrict && *sqlFile != "":
+		fmt.Fprintln(stderr, "plan-check: --server-strict judges a plan's hops; --sql only lints a migration's rows, so it has no hop to query")
+		return exitUsage
 	}
 	var planner *navmesh.Planner
 	if *forever {
@@ -77,6 +84,14 @@ func planCheckCmd(args []string, stdout, stderr io.Writer) int {
 	if *sqlFile != "" {
 		return planLintCmd(*sqlFile, *planFlag, *spawns, *dir, planner, *strict, *asJSON, *forever, stdout, stderr)
 	}
+	// ForeverCore's replay reads a 3-tile margin and the planner keeps it, so it must not share the planner the
+	// offline walk uses: an extra tile loaded by one hop's replay could change a later hop's answer, and so the
+	// check's own verdict, without --server-strict.
+	var replay *navmesh.Planner
+	if *forever {
+		replay = navmesh.NewForeverPlanner(*mmaps, parents)
+		defer replay.Close()
+	}
 	var results []planCheckReport
 	failed := false
 	for _, n := range fs.Args() {
@@ -89,7 +104,7 @@ func planCheckCmd(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "plan-check: %v\n", err)
 			return exitUsage
 		}
-		opt := dungeon.CheckOptions{FromLeg: *from}
+		opt := dungeon.CheckOptions{FromLeg: *from, ServerStrict: *forever && *serverStrict}
 		if *fromGroup >= 0 {
 			opt.FromPullGroup = fromGroup
 		}
@@ -98,7 +113,7 @@ func planCheckCmd(args []string, stdout, stderr io.Writer) int {
 		opt.PackLinked = planlint.PackLinkOracle(packWorld(*dir, *spawns, p.Map, *forever))
 		var nav dungeon.Navmesh = planner
 		if *forever {
-			nav = foreverNav{planner}
+			nav = foreverNav{p: planner, replay: replay}
 		}
 		res, err := dungeon.CheckPlanWith(p, nav, opt)
 		if err != nil {
@@ -351,9 +366,21 @@ func lintResult(res planexport.Result, planner *navmesh.Planner, dir, spawnDir s
 	return lintRows(res.Rows, res.Origins, planner, dir, spawnDir, p, forever, start)
 }
 
-// foreverNav is a v16 planner as the plan check takes it. It does not offer ServerQuerier: a ForeverCore tile set cannot
-// replay the 1.12 core's own query, so the check plans every hop with the v16 planner (Plan) and skips the server walk.
-type foreverNav struct{ p *navmesh.Planner }
+// foreverNav is a v16 planner as the plan check takes it. It does not offer ServerQuerier (a ForeverCore tile set cannot
+// replay the 1.12 core's own query); it offers dungeon.ForeverServerQuerier instead, the query ForeverCore itself answers
+// for one fresh hop, which is how the module's lead-move judge asks. Its findings are warnings unless --server-strict.
+type foreverNav struct {
+	p *navmesh.Planner
+	// replay is a second planner on the same tiles: ForeverCore's query loads a wider margin, which must not
+	// reach the walker's planner and change a later offline answer.
+	replay *navmesh.Planner
+	// opts are the server's PathGenerator inputs: the zero value is its default (a bot player, slope cost off).
+	opts navmesh.ForeverPathOptions
+}
+
+func (n foreverNav) ForeverServerPath(mapID uint32, from, to navmesh.Vec3) (navmesh.ServerPath, error) {
+	return n.replay.ForeverServerPath(mapID, from, to, n.opts)
+}
 
 func (n foreverNav) Plan(mapID uint32, from, to navmesh.Vec3) (navmesh.Path, error) {
 	return n.p.Plan(mapID, from, to)

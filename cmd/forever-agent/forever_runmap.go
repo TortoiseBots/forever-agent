@@ -165,39 +165,20 @@ func writeRunMap(o runMapOpts, stdout, log io.Writer) error {
 	if in == "" {
 		in = o.Dir
 	}
-	l, err := runmap.LoadRun(in, runmap.Options{PlanPath: o.Plan, Names: o.Names, FromS: o.FromS, ToS: o.ToS})
+	l, err := runmap.LoadRuns(in, runmap.Options{PlanPath: o.Plan, Names: o.Names, FromS: o.FromS, ToS: o.ToS})
 	if err != nil {
 		return err
 	}
-	name := o.Out
-	if name == "" {
-		// The default is built from the run id, never run through the user-name check: an id that ends in .SVG
-		// or .svg is just a stem.
-		name = defaultSVGName(l.ID)
-	} else if name, err = svgName(name); err != nil {
-		return err
+	if len(l) == 0 {
+		return fmt.Errorf("%s: the record holds no run to draw", in)
+	}
+	baseName := o.Out
+	if baseName != "" {
+		if baseName, err = svgName(baseName); err != nil {
+			return err
+		}
 	}
 	cuts, auto, _ := mapview.ParseCuts(o.floors())
-	run := l.Run
-	bb, ok := run.Bounds(mapview.DefaultPad, 60, l.Overlay.Points()...)
-	if !ok {
-		return fmt.Errorf("no position on map %d: nothing to draw (the record holds no route)", run.Map)
-	}
-	var (
-		polys []navmesh.Polygon
-		trunc bool
-		note  = "no navmesh background: --navmesh was not given"
-	)
-	if o.Navmesh != "" {
-		planner := navmesh.NewForeverPlanner(o.Navmesh, o.Parents)
-		defer planner.Close()
-		polys, trunc, note = mapview.LoadBackground(planner, run.Map, bb)
-	}
-	scene, err := mapview.NewScene(run, mapview.SceneOptions{Box: &bb, Cuts: cuts, Auto: auto, Polys: polys,
-		PolysTruncated: trunc, BackgroundNote: note, Overlay: l.Overlay, MaxSide: o.Width, Config: mapview.DefaultConfig()})
-	if err != nil {
-		return err
-	}
 	// The outputs are staged as temp files in the real (symlink-resolved) folder and renamed into place only when
 	// every one was written, so a failure leaves the old set untouched. Each floor is drawn when it is staged and
 	// not kept, so the set is never held in memory at once.
@@ -205,27 +186,70 @@ func writeRunMap(o runMapOpts, stdout, log io.Writer) error {
 	if err != nil {
 		return err
 	}
-	stem := stemOf(name)
 	st := &stager{dir: real}
 	defer st.cleanup()
-	n := scene.FloorCount()
-	for i := 0; i < n; i++ {
-		fn := name
-		if n > 1 {
-			fn = fmt.Sprintf("%s-f%d.svg", stem, i+1)
-		}
-		if err := st.stage(fn, o.Force, scene.SVG(i)); err != nil {
-			return err
-		}
+	multi := len(l) > 1
+	type drawn struct {
+		stem   string
+		floors int
 	}
-	if o.HTML {
-		data, err := scene.HTML()
+	var drew []drawn
+	for _, one := range l {
+		run := one.Run
+		name := baseName
+		switch {
+		case name == "" && multi:
+			// A record that changes map is one output per map, so two maps never overwrite one drawing.
+			name = fmt.Sprintf("%s-map%d.svg", stemOf(defaultSVGName(one.ID)), run.Map)
+		case name == "":
+			// The default is built from the run id, never run through the user-name check: an id that ends in .SVG
+			// or .svg is just a stem.
+			name = defaultSVGName(one.ID)
+		case multi:
+			name = fmt.Sprintf("%s-map%d.svg", stemOf(name), run.Map)
+		}
+		bb, ok := run.Bounds(mapview.DefaultPad, 60, one.Overlay.Points()...)
+		if !ok {
+			return fmt.Errorf("no position on map %d: nothing to draw (the record holds no route)", run.Map)
+		}
+		var (
+			polys []navmesh.Polygon
+			trunc bool
+			note  = "no navmesh background: --navmesh was not given"
+		)
+		if o.Navmesh != "" {
+			planner := navmesh.NewForeverPlanner(o.Navmesh, o.Parents)
+			defer planner.Close()
+			polys, trunc, note = mapview.LoadBackground(planner, run.Map, bb)
+		}
+		scene, err := mapview.NewScene(run, mapview.SceneOptions{Box: &bb, Cuts: cuts, Auto: auto, Polys: polys,
+			PolysTruncated: trunc, BackgroundNote: note, Overlay: one.Overlay, MaxSide: o.Width, Config: mapview.DefaultConfig()})
 		if err != nil {
 			return err
 		}
-		if err := st.stage(stem+".html", o.Force, data); err != nil {
-			return err
+		stem := stemOf(name)
+		n := scene.FloorCount()
+		for i := range n {
+			fn := name
+			if n > 1 {
+				fn = fmt.Sprintf("%s-f%d.svg", stem, i+1)
+			}
+			if err := st.stage(fn, o.Force, scene.SVG(i)); err != nil {
+				return err
+			}
 		}
+		if o.HTML {
+			data, err := scene.HTML()
+			if err != nil {
+				return err
+			}
+			if err := st.stage(stem+".html", o.Force, data); err != nil {
+				return err
+			}
+		}
+		drew = append(drew, drawn{stem: stem, floors: n})
+		fmt.Fprintf(log, "run-map: map %d, %d members, %d creatures, %d markers, %d floors; %s\n", run.Map,
+			len(run.Tracks), len(run.Creatures), len(run.Markers), scene.FloorCount(), strings.Join(scene.Notes, "; "))
 	}
 	if err := st.commit(o.Force); err != nil {
 		return err
@@ -234,10 +258,10 @@ func writeRunMap(o runMapOpts, stdout, log io.Writer) error {
 		fmt.Fprintf(stdout, "%s: %d bytes\n", f.name, f.size)
 	}
 	if o.Force {
-		removeStale(real, stem, n)
+		for _, d := range drew {
+			removeStale(real, d.stem, d.floors)
+		}
 	}
-	fmt.Fprintf(log, "run-map: map %d, %d members, %d creatures, %d markers, %d floors; %s\n", run.Map,
-		len(run.Tracks), len(run.Creatures), len(run.Markers), scene.FloorCount(), strings.Join(scene.Notes, "; "))
 	return nil
 }
 

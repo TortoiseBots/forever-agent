@@ -593,10 +593,10 @@ func (io *playerGearIO) removeUnits(ctx context.Context, entry int64, units int,
 	}
 	tctx, cancel := io.ctxOf(ctx)
 	io.expectOwnItemMove(tctx)
-	res, _, rerr := io.TB.RemoveItemByID(tctx, io.Player, uint32(entry), uint32(units))
+	res, raws, rerr := io.TB.RemoveItemByID(tctx, io.Player, uint32(entry), uint32(units))
 	cancel()
 	io.log(map[string]any{"kind": "removeitem", "player": io.Player, "item_id": entry,
-		"removed": res.Removed, "left": res.Left, "error": errText(rerr)})
+		"reply": firstLines(raws), "removed": res.Removed, "left": res.Left, "error": errText(rerr)})
 	if rerr != nil {
 		return 0, fmt.Errorf("removeitem %d: %w", entry, rerr)
 	}

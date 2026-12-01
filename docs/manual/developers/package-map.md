@@ -147,7 +147,7 @@ Most live under `internal/forever/...`; `internal/foreverspells` is the one besi
 | `internal/forever/wire` | The Forever byte layer: bit-packed buffer, 16-byte header, 128-bit GUID, opcode translation. |
 | `internal/forever/world` | The Forever world session, its login and packet loop, the act runner, and the `serve` daemon. |
 | `internal/forever/worldconn` | The Forever world socket: banners, key derivation, AES-256-GCM frames, the instance socket. |
-| `internal/foreverspells` | The Forever spell table baked into the binary: spells by id and name, with class, rank, cooldowns and attributes. |
+| `internal/foreverspells` | The Forever spell table baked into the binary: spells by id and name, with class, rank, cooldowns, school, attributes, cast time, duration, range, power cost, prevention and interrupt numbers, and up to three effects; the v1 file has the first columns, v2 adds the rest. |
 
 # Trials packages (`internal/trials/...`)
 

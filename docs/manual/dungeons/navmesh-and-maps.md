@@ -4,7 +4,7 @@ title: Navmesh and maps
 description: The mmap files every check and walk plans on, how the two generations differ, and the commands that draw maps, extract minimaps and read client data.
 tags: [dungeons, navmesh, maps, minimaps]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-01T09:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T21:30:00Z }
 sources:
   - id: planner
     resource: internal/navmesh/planner.go
@@ -12,6 +12,14 @@ sources:
     resource: internal/navmesh/format.go
   - id: path-check
     resource: cmd/forever-agent/path_check_cmd.go
+  - id: forever-path
+    resource: cmd/forever-agent/forever_path.go
+  - id: foreverpath
+    resource: internal/navmesh/foreverpath.go
+  - id: path-parity-cmd
+    resource: cmd/forever-agent/forever_path_parity.go
+  - id: path-parity-answer
+    resource: cmd/forever-agent/path_parity_answer.go
   - id: minimap-cmd
     resource: cmd/forever-agent/minimap_cmd.go
   - id: minimap-meta
@@ -24,6 +32,8 @@ sources:
     resource: cmd/forever-agent/map_cmd.go
   - id: run-map
     resource: cmd/forever-agent/forever_runmap.go
+  - id: run-map-adapter
+    resource: internal/forever/runmap/runmap.go
 ---
 
 # The mesh is the server's own
@@ -69,6 +79,11 @@ Errors you will see: `navmesh: this forever-agent was built without cgo, so it h
 - The server's own path query can be replayed: `ServerPath` plus `ServerMoveVerdict` answer from the same tiles the
   way the core's `PathGenerator` does. A hop the offline planner accepts and the server refuses shows up as
   `server unreachable`.
+- On a ForeverCore mesh the replay is ForeverCore's own query: `ForeverServerPath` fills the same answer from a fresh
+  `PathGenerator` (smoothed 4-yd points, the bot player's or a real player's budgets). `plan-check --forever` and the
+  dashboard's plan check ask it per hop and report `server partial`, `server nopath` and `server end off` with the
+  point and the distance; they are warnings unless `plan-check --server-strict` asks for failures, and a replay that
+  cannot run at all is the warning `server query failed`. A single hop's raw answer is `forever path-check --server`.
 
 # Avoid boxes
 
@@ -91,6 +106,106 @@ came, start and end distance); `--ray` adds the walkability ray (`known`, `clear
 replayed hop, `1` when a query itself fails (no tiles, no engine), `2` on a usage error. Note that `path-check` reads
 the 1.12 format only; for a ForeverCore mesh use `plan-check --forever` or `forever route-walk`. `forever-agent help`
 marks it `[Turtle only; Forever: forever path-check]`; it reads files only, so it refuses no server.
+
+# forever path-check
+
+Replays one hop on a ForeverCore mmaps folder: the client's corner route the walker uses and, with
+`--server`, the query the server itself answers for a bot.
+
+```bash
+forever-agent forever path-check --navmesh DIR --map N --from X,Y,Z --to X,Y,Z \
+    [--parent MAP=PARENT[,..]] [--server-filter] [--server [--slope-coefficient F] [--real-player]]
+```
+
+Without `--server` the output is the corner route: `complete`, `partial` or `none`, its corner count,
+its length, the nav flags it crosses and its points. `--server-filter` moves that route from the safe
+walk filter to `PathGenerator`'s player filter (ground, steep, water, lava and road; nothing excluded).
+Exit `0` on a route, `5` when the hop is `none` or a query fails (the world-refused code), `2` on
+a usage error.
+
+With `--server` those lines come first, then ForeverCore's own answer:
+
+```text
+path-check: server path: type 0x01 (normal), 19 point(s), 19 poly(s), 68.2 yd
+path-check: server end 48.00 48.00 0.00 (0.0 yd from the goal)
+path-check: server point 0/19: 12.00 12.00 0.00
+```
+
+- `type` is the core's raw `PATHFIND_*` bit set, with the names it holds joined by `|`:
+
+  | Bit | Name | Meaning |
+  |---|---|---|
+  | `0x01` | `normal` | the corridor reaches the goal |
+  | `0x02` | `shortcut` | the 2-point straight line; a failed smooth path sets it with `nopath` (`0x0A`) |
+  | `0x04` | `incomplete` | the path ends short of the goal |
+  | `0x08` | `nopath` | no corridor; the 2-point shortcut is returned |
+  | `0x10` | `not_using_path` | a map tile is missing for an end |
+  | `0x20` | `short` | the path is as long as its limit |
+  | `0x40` | `far_from_poly_start` | the start is over 7 yd from its polygon |
+  | `0x80` | `far_from_poly_end` | the goal is over 7 yd from its polygon |
+
+- `poly(s)` is the polygon corridor's length; a shortcut has none.
+- `server end` is the last smooth point, which is what the server would walk to (the goal when the
+  type is `normal`), and its distance from the asked goal. Each point follows as
+  `server point i/n: x y z`.
+
+`--server` exits `5` when the type has `nopath`, else `0`. `--slope-coefficient` and `--real-player`
+need `--server`.
+
+- `--slope-coefficient` is the server's `Pathfinding.SlopeCoefficient` (default `0`, off): with `1.0`
+  a 30-degree segment costs 1.3 times its length and a 60-degree one 1.6, capped at 2.0, so the query
+  prefers a longer flat route over a short steep one. Values outside `0..10` are refused.
+- `--real-player` asks with a real player's (or a creature's) budgets: 74 polygons and 74 points
+  instead of a bot player's 512 and 512.
+
+The server's answer is a SMOOTH path: 4-yd steps with a 0.3-yd steering slop, a corridor from its own
+polygon search, and its budgets and partial-keep rules. It can therefore be shorter than the goal, or
+`incomplete`, where the corner route is complete; the two ends and the type say where it stopped.
+Start and goal more than 7 yd from the mesh are clamped to their polygon's surface and flagged
+`far_from_poly_start`/`far_from_poly_end`.
+
+Known differences from the live server:
+
+- No terrain height normalization: Z is the mesh Z, while the server drops a path point up to 6 yd onto
+  the terrain.
+- No dive or straight swim for a destination under water: the server builds that leg from terrain and
+  liquid samples (`BuildPointPath`), so its path reaches a point below the water polygons; the replay
+  ends on the surface polygon.
+- No liquid-route avoidance: for a bot whose liquid policy says so, the module has `CalculatePath`
+  search a land-only route and keep it when it is dry (`PlayerbotV2Scripts.cpp`'s
+  `PathGenerator::SetLiquidRouteCheck`); the replay keeps the first route, liquid polygons included.
+- No closed-door avoidance: the module installs `PathGenerator::SetClosedDoorCheck`, so a bot's path
+  leaves out the polygon under a closed door and searches again (and answers `nopath` when the goal is
+  only behind one); the navmesh has no door state, so the replay's corridor crosses the door.
+- No swim-depth adjustment: the module installs `PathGenerator::SetWaterRouteAdjust`, which lowers a
+  bot's deep-water points to its swim z instead of the water polygon's surface; the replay keeps the
+  surface Z.
+- No previous corridor: each replay is the module's fresh `PathGenerator` for one hop.
+
+# forever path-parity
+
+The live counterpart of `forever path-check --server`: on a running server, the GM's own `.mmap path` answer is
+the same fresh `PathGenerator` query, asked from the GM's selected unit to the GM's position. The command drives
+one serve slot hop by hop and compares that answer with the offline `ForeverServerPath` replay of the same hop;
+the flags, the per-hop order and the record are on [plan tools](plan-tools.md#forever-path-parity).
+
+The command's answer is the one the core prints, with the target and the player named:
+
+```text
+mmap path:
+<target>'s path to <player>:
+Building: SmoothPath
+Result: true - Length: 19 - Type: 1
+StartPosition     (12.000, 34.000, 5.000)
+EndPosition       (56.000, 78.000, 5.000)
+ActualEndPosition (55.900, 77.900, 5.100)
+```
+
+`Length` is the smoothed point count (`pointPath.size()`), `Type` is the decimal `PATHFIND_*` bit set, and the three
+positions are the start the query used, the destination it was asked for and the path's actual end. The answer names
+the target because the core falls back to the player itself when the selected unit cannot be resolved; the parity
+command refuses such a hop instead of comparing it. `NavMesh not loaded for current map.` is the refusal a map
+without a loaded mesh gives.
 
 # minimap-extract
 
@@ -202,16 +317,23 @@ forever-agent map [--capture FILE] [--events FILE] [--report FILE] [--botwatch F
 # Drawing a watch: forever run-map
 
 Draws a finished (or cut-off) `dungeon-watch` folder — its trace, summary and optional combat log — with no login
-and no server. The same writer runs after a watch with `dungeon-watch --map`.
+and no server, or a serve record (`forever serve --record`, see [the serve](../daemon/serve.md#recording-a-session))
+for an open-world session. The same writer runs after a watch with `dungeon-watch --map`.
 
 ```bash
 forever-agent forever run-map DIR [--plan FILE] [--navmesh DIR [--parent MAP=PARENT[,..]]] [--out NAME.svg] \
     [--html] [--names] [--floors auto|off|z1,z2] [--width PX] [--from-s S] [--to-s S] [--force]
 ```
 
-- `--plan` defaults to the summary's plan name under `dungeons/`.
+- `--plan` defaults to the summary's plan name under `dungeons/`. A serve record has no summary, so it has no
+  plan to read; the flag is still accepted for a one-map record and refused for a multi-map one.
 - `--out` is one file name written into `DIR` (no path separator, no `..`); the default is `<run id>.svg`.
 - `--names` labels the routes with the characters' names; the default labels the party slots, so a report shares
   no character name.
 - `--navmesh` adds the floor background; without it the map has none and says so.
 - `--from-s`/`--to-s` keep one stretch of the trace.
+
+A watch's frames carry no map, so its plan names the map. A serve record's frames carry the character's own map: the
+map id comes from them, no flag is needed, and a record that changes map is drawn one map per output, named
+`NAME-map<ID>.svg` (and `NAME-map<ID>.html` with `--html`). Without a plan there is no overlay (no plan legs or
+packs), and the note says `no plan: route and units only`; the route and the units seen are drawn.
