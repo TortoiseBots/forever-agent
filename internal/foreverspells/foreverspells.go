@@ -86,12 +86,17 @@ const (
 	attr1ComboPoints = 0x00100000 | 0x00400000 // SharedDefines.h:495,497 SPELL_ATTR1_FINISHING_MOVE_DAMAGE, SPELL_ATTR1_FINISHING_MOVE_DURATION
 	attr2AutoRepeat  = 0x00000020              // SharedDefines.h:517 SPELL_ATTR2_AUTO_REPEAT
 
-	// SpellInterrupts.InterruptFlags and ChannelInterruptFlags are SpellAuraInterruptFlags masks
-	// (SpellDefines.h:77-115). FlagsOf tests bit 0 of the cast flags and bit 3 of the channel
-	// flags for move_interrupts, and bit 2 of either for interruptible.
-	interruptHostileAction = 0x00000001 // SpellDefines.h:80 HostileActionReceived
-	interruptAction        = 0x00000004 // SpellDefines.h:82 Action
-	interruptMoving        = 0x00000008 // SpellDefines.h:83 Moving
+	// The two interrupt columns are different masks (SpellInfo.h:389-392): InterruptFlags is
+	// SpellInterruptFlags (SpellDefines.h:59-73), ChannelInterruptFlags is SpellAuraInterruptFlags
+	// (SpellDefines.h:77-115). Movement (0x1) breaks a cast; Stun (0x4, :64) is marked "useless,
+	// even spells without it get interrupted" and is not an interrupt bit. Moving (0x8) breaks a
+	// channel; Damage (0x2) and EnteringCombat (0x10000000) make it kickable.
+	interruptMoving        = 0x00000001 // SpellDefines.h:62 Movement
+	interruptDamageCancels = 0x00000400 // SpellDefines.h:72 DamageCancels
+	channelInterruptDamage = 0x00000002 // SpellDefines.h:81 Damage
+	channelInterruptMoving = 0x00000008 // SpellDefines.h:83 Moving
+	channelInterruptCombat = 0x10000000 // SpellDefines.h:108 EnteringCombat
+	preventionSilence      = 0x00000001 // SharedDefines.h:3159 SPELL_PREVENTION_TYPE_SILENCE
 
 	effectSchoolDamage        = 2   // SharedDefines.h:1350 SPELL_EFFECT_SCHOOL_DAMAGE
 	effectApplyAura           = 6   // SharedDefines.h:1354 SPELL_EFFECT_APPLY_AURA
@@ -128,8 +133,15 @@ const (
 // Flags reports what the spell is, from its attributes and effects, in the bit names of
 // internal/spells (the Flags the Turtle table uses). The rule set is internal/spells.FlagsOf's,
 // effect for effect, with ForeverCore's effect and aura ids; an aura's damage, heal or taunt
-// counts only when the effect applies that aura, and the interrupt bits are the ones
-// ForeverCore's SpellAuraInterruptFlags gives (SpellDefines.h:77-115).
+// counts only when the effect applies that aura. The interrupt bits follow the server, not the
+// 1.12 brain's template numbers: internal/spells.FlagsOf reads bit 0 of both columns as movement
+// and bit 2 of both as interruptible, but ForeverCore's cast-side column is SpellInterruptFlags,
+// whose bit 0 is Movement and whose bit 2 is Stun. FlagInterruptible is therefore what
+// SpellInfo::CanBeInterrupted (SpellInfo.cpp:1807-1816) answers from the data this table holds:
+// a channel with Damage or EnteringCombat, DamageCancels, or PreventionType SILENCE. The server
+// also asks the target's mechanic immunity and PREVENT_INTERRUPT auras, which are live state
+// this table does not have; DamageCancelsPlayerOnly (player targets only) and attr7's
+// NO_UI_NOT_INTERRUPTIBLE are not read, the latter because attr7 is not a column.
 func (s Spell) Flags() spells.Flags {
 	var fl spells.Flags
 	set := func(cond bool, f spells.Flags) {
@@ -145,10 +157,11 @@ func (s Spell) Flags() spells.Flags {
 	set(s.Attr0&attr0Debuff != 0, spells.FlagHarmful)
 	set(s.Attr0&attr0NotInCombat != 0, spells.FlagNotInCombat)
 	set(s.Attr0&attr0StealthOnly != 0, spells.FlagStealthOnly)
-	set(s.InterruptFlags&interruptHostileAction != 0 ||
-		s.ChannelInterruptFlags&interruptMoving != 0, spells.FlagMoveInterrupts)
-	set(s.InterruptFlags&interruptAction != 0 ||
-		s.ChannelInterruptFlags&interruptAction != 0, spells.FlagInterruptible)
+	set(s.InterruptFlags&interruptMoving != 0 ||
+		s.ChannelInterruptFlags&channelInterruptMoving != 0, spells.FlagMoveInterrupts)
+	set(s.ChannelInterruptFlags&(channelInterruptDamage|channelInterruptCombat) != 0 ||
+		s.InterruptFlags&interruptDamageCancels != 0 ||
+		s.Prevention&preventionSilence != 0, spells.FlagInterruptible)
 	set(s.Attr2&attr2AutoRepeat != 0, spells.FlagAutoRepeat)
 	set(s.Attr0&attr0CooldownOnEvent != 0, spells.FlagCooldownOnFade)
 	for _, e := range s.Effects {
