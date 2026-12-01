@@ -40,14 +40,17 @@ func foreverCaptureEventsCmd(args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 	var tFrom, tTo time.Time
+	// Presence is tracked separately from the parsed value: the RFC 3339 zero instant is a valid --to/--from and
+	// must not be read as "unset" (a later --from would then slip past the inverted-window check).
+	hasFrom, hasTo := *from != "", *to != ""
 	var err error
-	if *from != "" {
+	if hasFrom {
 		if tFrom, err = time.Parse(time.RFC3339, *from); err != nil {
 			fmt.Fprintln(stderr, "forever capture-events: --from:", err)
 			return exitUsage
 		}
 	}
-	if *to != "" {
+	if hasTo {
 		if tTo, err = time.Parse(time.RFC3339, *to); err != nil {
 			fmt.Fprintln(stderr, "forever capture-events: --to:", err)
 			return exitUsage
@@ -55,7 +58,7 @@ func foreverCaptureEventsCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	// The window is checked before the replay and before --out is opened: an inverted one must never replace an
 	// existing export with an empty file.
-	if !tFrom.IsZero() && !tTo.IsZero() && tFrom.After(tTo) {
+	if hasFrom && hasTo && tFrom.After(tTo) {
 		fmt.Fprintln(stderr, "forever capture-events: --from is after --to")
 		return exitUsage
 	}
@@ -101,10 +104,10 @@ func foreverCaptureEventsCmd(args []string, stdout, stderr io.Writer) int {
 		if len(want) > 0 && !want[e.Kind] {
 			continue
 		}
-		if !tFrom.IsZero() && e.Time.Before(tFrom) {
+		if hasFrom && e.Time.Before(tFrom) {
 			continue
 		}
-		if !tTo.IsZero() && e.Time.After(tTo) {
+		if hasTo && e.Time.After(tTo) {
 			continue
 		}
 		if err := enc.Encode(e); err != nil {

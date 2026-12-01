@@ -157,6 +157,9 @@ func TestCaptureEventsCommandWritesJSONL(t *testing.T) {
 	if code, out, _ := runCLI("forever", "capture-events", "--from", start.Format(time.RFC3339), "--to", start.Add(100*time.Millisecond).Format(time.RFC3339Nano), dir); code != exitOK || strings.Count(out, "\n") != 2 {
 		t.Fatalf("--from and --to inclusive: exit %d stdout %q", code, out)
 	}
+	if code, out, _ := runCLI("forever", "capture-events", "--from", start.Format(time.RFC3339), "--to", start.Format(time.RFC3339), dir); code != exitOK || strings.Count(out, "\n") != 1 || strings.Contains(out, "SENTINEL-REPLAY-CHAT") {
+		t.Fatalf("--from equal to --to: exit %d stdout %q", code, out)
+	}
 	if code, _, errOut := runCLI("forever", "capture-events", "--from", "yesterday", dir); code != exitUsage || !strings.Contains(errOut, "--from") {
 		t.Fatalf("a bad --from: exit %d stderr %q", code, errOut)
 	}
@@ -218,6 +221,19 @@ func TestCaptureEventsRefusesAnInvertedWindow(t *testing.T) {
 	}
 	if string(raw) != "previous export\n" {
 		t.Fatalf("the existing export changed to %q", raw)
+	}
+	// The RFC 3339 zero instant is a real lower bound, not "unset": it must not slip past the check.
+	code, out, errOut = runCLI("forever", "capture-events", "--from", start.Format(time.RFC3339),
+		"--to", "0001-01-01T00:00:00Z", "--out", outFile, "--force", dir)
+	if code != exitUsage || out != "" || !strings.Contains(errOut, "--from") {
+		t.Fatalf("a zero --to: exit %d (stdout %q stderr %q)", code, out, errOut)
+	}
+	raw, err = os.ReadFile(outFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "previous export\n" {
+		t.Fatalf("a zero --to changed the existing export to %q", raw)
 	}
 }
 

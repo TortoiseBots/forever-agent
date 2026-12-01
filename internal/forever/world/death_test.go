@@ -1067,6 +1067,24 @@ func TestCorpseActionsRefuseAStaleEntrancePoint(t *testing.T) {
 	}
 }
 
+// TestServeDeathPairsTheCorpsePointWithItsMap: death_status reports the cached corpse coordinates with the map they
+// are on (the entrance for a split dungeon corpse), never the corpse's own map, so a caller can use the pair as a
+// waypoint.
+func TestServeDeathPairsTheCorpsePointWithItsMap(t *testing.T) {
+	f := newDeathWorld(t)
+	ctx := context.Background()
+	f.killAndRelease(ctx)
+	f.corpseAt = CorpsePoint{X: 1000, Y: 2000, Z: 50, MapID: 1, ShowMapID: 0}
+	if _, err := f.s.CorpseLocation(ctx); err != nil {
+		t.Fatalf("CorpseLocation: %v", err)
+	}
+	out := f.s.serveDeath()
+	if out.CorpseMap != 0 || out.CorpseX != 1000 || out.CorpseY != 2000 || out.CorpseZ != 50 {
+		t.Fatalf("death_status corpse = map %d at %.0f %.0f %.0f, want the entrance point on map 0",
+			out.CorpseMap, out.CorpseX, out.CorpseY, out.CorpseZ)
+	}
+}
+
 // TestOfferAccepted: a resurrection offer arrives, AcceptResurrect answers 0 and the character comes back.
 func TestOfferAccepted(t *testing.T) {
 	f := newDeathWorld(t)

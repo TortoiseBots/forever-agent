@@ -2090,7 +2090,7 @@ func (s *session) serveDeath() ServeDeath {
 	r := s.deathReport()
 	out := ServeDeath{
 		Phase: r.Phase, Released: r.Released,
-		CorpseMap: r.Corpse.MapID, CorpseX: r.Corpse.X, CorpseY: r.Corpse.Y, CorpseZ: r.Corpse.Z,
+		CorpseMap: r.Corpse.ShowMapID, CorpseX: r.Corpse.X, CorpseY: r.Corpse.Y, CorpseZ: r.Corpse.Z,
 	}
 	// An expired offer is no offer: report the one the session would still let a caller answer.
 	if o := s.deathState().liveOffer(now); o != nil {
