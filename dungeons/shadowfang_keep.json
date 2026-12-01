@@ -3,7 +3,7 @@
   "name": "shadowfang_keep",
   "kind": "dungeon",
   "status": "live-checked",
-  "forever_status": "refused (2026-11-24: plan-export refuses the courtyard door's gossip step, the Turtle-only Sever/Prelate Ironmane/Mistblade Rippers have no ForeverCore spawn, and the baron hall's packs stand 34.6-99.9 yd from the keep's ForeverCore spawns)",
+  "forever_status": "exported (2026-12-01: all 141 exported unit rows take a ForeverCore map-33 spawn of their entry under the module's plan match (133 matched within 5 yd, 8 near within 15, 0 missing, 0 optional; all 73 steps with rows are the module's ok), plan-check --forever with the map-33 v16 tiles reports 196 points with 0 issues, 102 walk hops planned from the entrance with the client's own route (10 exempt: 3 check_skip, 7 within the arrival radius) and 0 walk points the run's walk cannot complete, and plan-export --forever writes 11 legs, 140 steps without a navmesh (65 pull, 63 move, 8 boss) and 236 with the tiles (159 move), 141 unit rows and 8 boss rows; plan-scout --forever: 236 steps, 28 ok, 127 warn, 81 fail)",
   "team": "horde",
   "map": 33,
   "entrance": {"x": -228.191, "y": 2111.41, "z": 76.8904},
@@ -25,7 +25,7 @@
     "rogue:dps",
     "hunter:dps"
   ],
-  "cc_priority": [3855, 61970, 10000],
+  "cc_priority": [3855, 10000],
   "notes": [
     "DRAFT: a skeleton from the world database export of map 33 (tools/dungeongen, spec tools/dungeongen/plans.json). The boss order is the usual clear order, the packs are the spawn clusters nearest each boss; walls, doors, stairs and events are unknown to it. Not mapped, not live-checked: do the GM-invisible mapping walk and correct the route before the first run (AUTO-IMPROVE step 0); dungeon_run refuses it without allow_draft.",
     "A wait_for on a door a lever or key opens needs timeout_s 60 (the default): a linked door can open 30 s after the use.",
@@ -33,9 +33,11 @@
     "Door round 2026-10-23 (r24 shadowfang_keep slot7): the Courtyard Door 18895 is a gossip step on Deathstalker Adamant (3849) in the new courtyard_door leg (the live probe opened it), and Odo's floor and the walkway come after a move_direct across the navmesh seam at the stair top (see the odo_the_blindwatcher leg). The full plan is 10 legs; legs 0-3 are unchanged from the r24 run 1 export.",
     "Fix round 2026-10-23 (r25 shadowfang_keep slot5): leg 2's step-39 pull (one row of 12 court units at radius 22.1) is two pulls of three with their own stands and the rat taken out, and the walk up to the upper court goes through the stair's real top as approach points (see the baron_silverlaine leg). Legs 0-1 and 3-9 are unchanged from the 20261023180000 export.",
     "Not in the plan: Alliance parties open the courtyard cells through Ashcrombe (3850, gossip option 0, at -240.904 2122.55 81.2629) instead of Deathstalker Adamant (3849), and the schema has no team-specific step form (team gates only a pull group or a boss), so the courtyard_door leg carries Adamant's gossip alone; an Alliance run needs a second plan or a team field on gossip, plus AiPlayerbot.BotGossipNpcs += 3849,3850 (INTERACTIONS-VERIFIED-2026-10-24).",
-    "Turtle adds Sever (14682), Prelate Ironmane (61969) and a second Arugal row (10000) that are not legs.",
-    "Fix round 2026-10-22 (PREP-SFK census): cc_priority = the Shadowfang Darksouls (3855, they shield themselves in shadow on aggro), the Spectral Clerics (61970, the court's casters) and the intro Arugal (10000, a 26 elite with 6510 hp that stands in the pull beside Odo's yard); all three have mechanic_immune_mask 0. No fleers in the legs of this file (only Ashcrombe 3850, a friendly, and Wolfguard Worg 5058, leg 6) and no cc_always/kill_first: no trash stuns the party and Springvale heals his own guards, but he is the pull target himself.",
-    "Forever check (2026-11-24, issue #223 batch 1, ForeverCore world DB, tools/dungeongen/export-forever.sh map 33: 147 normal spawns): the Turtle-only members Sever (14682), Prelate Ironmane (61969) and the Spectral Clerics (61970, the court's casters) stay in the plan because the Turtle stack needs them; the core has no spawn of them on map 33, so this plan is refused for Forever. plan-export --forever refuses the plan on legs[4].steps[0].gossip anyway - the module has no gossip row - so no rows are written; probe --forever was not run (nothing exported); plan-check --forever: 269 findings (74 fail: off-floor 8, edge 88, ledge 47, short hop 54, patrol 1, climb 17) plus 54 joiners; 3 Rat (4075) members and 18 Wolfguard/Darksoul positions have no core spawn within their radius (the baron hall's layout differs by 34.6 to 99.9 yd)."
+    "Turtle adds Sever (14682), Prelate Ironmane (61969) and a second Arugal row (10000) that are not legs. The 2026-12-01 Forever round dropped the first two and the Spectral Clerics (61970) with the Turtle-only east upper court they stood in, because ForeverCore has no map-33 spawn of them (see the re-anchor note).",
+    "Fix round 2026-10-22 (PREP-SFK census): cc_priority = the Shadowfang Darksouls (3855, they shield themselves in shadow on aggro), the Spectral Clerics (61970, the court's casters) and the intro Arugal (10000, a 26 elite with 6510 hp that stands in the pull beside Odo's yard); all three have mechanic_immune_mask 0. No fleers in the legs of this file (only Ashcrombe 3850, a friendly, and Wolfguard Worg 5058, leg 6) and no cc_always/kill_first: no trash stuns the party and Springvale heals his own guards, but he is the pull target himself. 61970 left the list with the 2026-12-01 Forever re-anchor.",
+    "Forever check (2026-12-01, map 33, tools/dungeongen/export-forever.sh: 147 normal spawns): every one of the 141 exported unit rows takes a ForeverCore spawn of its entry under the module's plan match (one spawn per row, the nearest free first; 5 yd matched and 15 yd near): 133 matched, 8 near, 0 missing and 0 optional, and all 73 steps with rows are the module's ok. plan-check --forever with the map-33 v16 tiles and tools/dungeongen/testdata/map33-forever: 196 points, 0 issues; 102 walk hops planned from the entrance with the client's own route, 10 exempt (3 check_skip, 7 within the arrival radius) and 0 walk points the run's walk cannot complete; 323 lint findings (66 fail: off-floor 7, edge 137, ledge 54, short hop 59, aggro 2, patrol 1, climb_anchor 10, joiners 53) and 19 warnings. plan-export --forever: 11 legs, 140 steps without a navmesh (65 pull, 63 move, 8 boss), 236 with the tiles (159 move), 141 unit rows and 8 boss rows; the courtyard gossip is its row. plan-scout --forever: 236 steps, 28 ok, 127 warn, 81 fail.",
+    "Forever re-anchor (2026-12-01): the map-33 Turtle layout has an east upper court above Silverlaine's hall that ForeverCore does not spawn at all. Its rows are gone with the Turtle-only entries they carried: Sever 14682 (1), Prelate Ironmane 61969 (1; the core has no creature_template row for it, which is what stopped the module's plan load), the Spectral Clerics 61970 (9) and the court's Rat 4075 (3), plus the 19 Wolfguard 3854 and Darksoul 3855 rows that stood on Turtle-only spawns and one 3862 row that repeated another member's position: 34 of the 175 unit rows. The rows that stay keep a spawn of their entry: the upper balcony's three Darksouls are on their own spawns (radius 11 -\u003e 16), Odo's yard pack has one 3862 row per core spawn, the 10000 row is on its core spawn, and Odo's boss point is (-242.75 2134.47 100.112) so both of his first adds stand within the module's 15 yd (his own spawn is 13.1 yd away, inside the boss search's 30 yd).",
+    "Walk legs (2026-12-01, owner rule: use the better route per leg): our points walk on the map-33 v16 tiles, so every leg keeps them except the tower's spiral. The fenrus leg's via walks Karrz's ForeverCore route crumbs 74-100 and the nandos leg's via his crumbs 101-112 (his map-33 route in sql/playerbot_shared/playerbot_shared_data.sql, commit b441bf74e048934d4289e64cef5e49cd02b0b8c5; GPL-2.0, used with permission), and the arugal leg's boss approach is his crumbs 129-130. At the two tower-stair risers (his hops 81 and 87) the via uses our own straight-walk points (direct + check_skip), as at the leg-6 stair top, because his crumbs there do not walk on the tiles; his crumbs at those hops are dropped. The plan is 11 legs: the tower's lower packs are their own leg (tower_lower), so the run pulls them in the lower components before it crosses the seams."
   ],
   "legs": [
     {
@@ -150,6 +152,9 @@
           "entries": [3853],
           "positions": [
             {"x": -159.022, "y": 2243.51, "z": 86.0992}
+          ],
+          "approach": [
+            {"x": -159.022, "y": 2243.51, "z": 86.0992}
           ]
         },
         {
@@ -157,6 +162,9 @@
           "positions": [
             {"x": -170.947, "y": 2250.15, "z": 86.3712},
             {"x": -176.157, "y": 2250.3, "z": 86.5898}
+          ],
+          "approach": [
+            {"x": -173.552, "y": 2250.225, "z": 86.481}
           ]
         },
         {
@@ -218,7 +226,7 @@
       "to": {"x": -229.406, "y": 2272.55, "z": 75.0827},
       "pull_groups": [
         {
-          "entries": [3875, 3875, 3857, 3875, 3857, 3875, 3857, 2110, 3875, 3875, 3854],
+          "entries": [3875, 3875, 3857, 3875, 3857, 3875, 3857, 2110, 3875, 3875],
           "positions": [
             {"x": -229.406, "y": 2272.55, "z": 75.0827},
             {"x": -230.603, "y": 2284.89, "z": 75.0827},
@@ -242,117 +250,15 @@
         {
           "entries": [3855, 3855, 3855],
           "positions": [
-            {"x": -246.525, "y": 2308.05, "z": 95.8663},
-            {"x": -256.684, "y": 2312.51, "z": 95.8663},
+            {"x": -251.357, "y": 2307.46, "z": 95.9498},
+            {"x": -258.117, "y": 2319.79, "z": 96.9054},
             {"x": -266.808, "y": 2314.64, "z": 95.9498}
           ],
-          "radius": 11,
+          "radius": 16,
           "approach": [
             {"x": -287.2, "y": 2305.1, "z": 90.7},
             {"x": -284.3, "y": 2320.8, "z": 96.6},
             {"x": -275.5, "y": 2321.7, "z": 96.2}
-          ]
-        },
-        {
-          "entries": [3854],
-          "positions": [
-            {"x": -251.632, "y": 2322.94, "z": 96.8213}
-          ]
-        },
-        {
-          "entries": [3854, 3854, 61970],
-          "positions": [
-            {"x": -248.522, "y": 2337.56, "z": 96.8226},
-            {"x": -243.699, "y": 2335.67, "z": 96.8226},
-            {"x": -249.887, "y": 2344.07, "z": 96.8225}
-          ],
-          "radius": 8,
-          "approach": [
-            {"x": -248.5, "y": 2321, "z": 97}
-          ]
-        },
-        {
-          "entries": [61970, 3855, 3854],
-          "positions": [
-            {"x": -244.5, "y": 2358.42, "z": 96.8226},
-            {"x": -251.34, "y": 2353.74, "z": 96.8227},
-            {"x": -254.049, "y": 2355.36, "z": 96.8226}
-          ],
-          "radius": 8,
-          "approach": [
-            {"x": -250.7, "y": 2332.5, "z": 96.9}
-          ]
-        },
-        {
-          "entries": [3855, 3855],
-          "positions": [
-            {"x": -263.506, "y": 2359.65, "z": 96.8225},
-            {"x": -262.689, "y": 2363.17, "z": 96.8225}
-          ]
-        },
-        {
-          "entries": [61970, 3854, 3855, 3855],
-          "positions": [
-            {"x": -247.62, "y": 2383.15, "z": 96.8225},
-            {"x": -250.191, "y": 2391.31, "z": 96.8227},
-            {"x": -248.518, "y": 2394.53, "z": 96.8226},
-            {"x": -249.284, "y": 2396.23, "z": 96.8227}
-          ],
-          "radius": 14
-        },
-        {
-          "entries": [61970, 61970, 61970, 4075],
-          "positions": [
-            {"x": -242.85, "y": 2373.06, "z": 96.9808},
-            {"x": -239.725, "y": 2371.8, "z": 97.004},
-            {"x": -237.445, "y": 2377.14, "z": 96.8226},
-            {"x": -242.656, "y": 2384.2, "z": 96.8226}
-          ],
-          "radius": 18
-        },
-        {
-          "entries": [61970, 3855, 61970, 61970, 4075, 4075, 3855, 3855],
-          "positions": [
-            {"x": -230.825, "y": 2356.38, "z": 96.8225},
-            {"x": -231.63, "y": 2344.95, "z": 96.8226},
-            {"x": -226.078, "y": 2369.39, "z": 97.0967},
-            {"x": -224.315, "y": 2362.71, "z": 97.0434},
-            {"x": -225.681, "y": 2376.06, "z": 96.892},
-            {"x": -224.002, "y": 2349.58, "z": 96.8226},
-            {"x": -218.162, "y": 2341.28, "z": 96.823},
-            {"x": -216.051, "y": 2344.55, "z": 96.8226}
-          ],
-          "radius": 24
-        },
-        {
-          "entries": [61969],
-          "positions": [
-            {"x": -224.8, "y": 2390.77, "z": 97.5873}
-          ]
-        },
-        {
-          "entries": [3855],
-          "positions": [
-            {"x": -235.151, "y": 2399.28, "z": 96.8227}
-          ]
-        },
-        {
-          "entries": [3855],
-          "positions": [
-            {"x": -210.335, "y": 2388.55, "z": 96.8225}
-          ]
-        },
-        {
-          "entries": [3855, 3855],
-          "positions": [
-            {"x": -203.796, "y": 2377.59, "z": 96.8225},
-            {"x": -205.371, "y": 2374.13, "z": 96.8225}
-          ]
-        },
-        {
-          "entries": [3854],
-          "positions": [
-            {"x": -226.54, "y": 2344.31, "z": 96.8225}
           ]
         },
         {
@@ -406,12 +312,6 @@
       "to": {"x": -225.113, "y": 2303.42, "z": 94.6767},
       "pull_groups": [
         {
-          "entries": [14682],
-          "positions": [
-            {"x": -225.113, "y": 2303.42, "z": 94.6767}
-          ]
-        },
-        {
           "entries": [2110],
           "positions": [
             {"x": -212.2, "y": 2295.34, "z": 96.0127}
@@ -430,7 +330,10 @@
             {"x": -256.649, "y": 2241.38, "z": 100.892},
             {"x": -259.918, "y": 2242.56, "z": 100.977}
           ],
-          "radius": 26
+          "radius": 26,
+          "approach": [
+            {"x": -236.106, "y": 2262.93, "z": 102.328}
+          ]
         },
         {
           "entries": [3877],
@@ -511,13 +414,12 @@
           ]
         },
         {
-          "entries": [3862, 3853, 10000, 3862, 3862],
+          "entries": [3862, 3853, 10000, 3862],
           "positions": [
-            {"x": -228.649, "y": 2157.07, "z": 81.1531},
+            {"x": -220.82, "y": 2153.53, "z": 81.2106},
             {"x": -230.152, "y": 2158.71, "z": 81.2356},
-            {"x": -222.174, "y": 2149.43, "z": 81.0438},
-            {"x": -231.866, "y": 2165.91, "z": 79.8476},
-            {"x": -214.404, "y": 2146.14, "z": 80.9466}
+            {"x": -219.345, "y": 2154.02, "z": 81.2098},
+            {"x": -231.866, "y": 2165.91, "z": 79.8476}
           ],
           "radius": 19
         },
@@ -615,7 +517,7 @@
       ],
       "boss": {
         "entry": 4279,
-        "position": {"x": -236.708, "y": 2146.08, "z": 100.112},
+        "position": {"x": -242.75, "y": 2134.47, "z": 100.112},
         "first": [3866, 3868]
       },
       "notes": [
@@ -624,7 +526,7 @@
       ]
     },
     {
-      "name": "fenrus_the_devourer",
+      "name": "tower_lower",
       "to": {"x": -182.666, "y": 2158.29, "z": 97.85251},
       "pull_groups": [
         {
@@ -652,30 +554,6 @@
           ]
         },
         {
-          "entries": [2529],
-          "positions": [
-            {"x": -172.131, "y": 2180.1, "z": 109.786}
-          ]
-        },
-        {
-          "entries": [3859],
-          "positions": [
-            {"x": -181.282, "y": 2189.59, "z": 113.5}
-          ]
-        },
-        {
-          "entries": [3859],
-          "positions": [
-            {"x": -164.462, "y": 2192.41, "z": 138.287}
-          ]
-        },
-        {
-          "entries": [3859],
-          "positions": [
-            {"x": -140.88, "y": 2182.66, "z": 110.256}
-          ]
-        },
-        {
           "entries": [3863, 3859, 2110],
           "positions": [
             {"x": -150.907, "y": 2182.17, "z": 99.9595},
@@ -697,6 +575,12 @@
           ]
         },
         {
+          "entries": [3859],
+          "positions": [
+            {"x": -140.88, "y": 2182.66, "z": 110.256}
+          ]
+        },
+        {
           "entries": [2529, 3863, 3863],
           "positions": [
             {"x": -128.054, "y": 2179.05, "z": 112.778},
@@ -715,14 +599,86 @@
           ]
         }
       ],
+      "notes": [
+        "Forever round 2026-12-01: the tower's lower packs (the A and B mesh components of the tower stair) are their own leg so the run pulls them before the two stair seams are crossed in the fenrus leg's via."
+      ]
+    },
+    {
+      "name": "fenrus_the_devourer",
+      "to": {"x": -138.666, "y": 2164.17, "z": 128.976},
+      "via": [
+        {"x": -175.73, "y": 2182.09, "z": 96.647},
+        {"x": -170.667, "y": 2176, "z": 94.576},
+        {"x": -161.314, "y": 2170.7, "z": 94.043},
+        {"x": -149.632, "y": 2167.96, "z": 94.043},
+        {"x": -140.372, "y": 2167.27, "z": 97.038},
+        {"x": -149.595, "y": 2173.73, "z": 100.074},
+        {"x": -155.928, "y": 2180.86, "z": 104.33},
+        {"x": -148.096, "y": 2184.7, "z": 108.549},
+        {
+          "x": -137.372,
+          "y": 2180.64,
+          "z": 112.534,
+          "direct": true,
+          "check_skip": "tower stair riser (Karrz's chain hop 81): the route ends 10.5 yd below the same x,y at the next crumb, so the two tower-stair mesh components meet only over this riser, as at our leg-6 stair top; the run crosses it as a straight walk."
+        },
+        {"x": -126.278, "y": 2176.28, "z": 113.613},
+        {"x": -115.781, "y": 2172.08, "z": 110.126},
+        {"x": -105.634, "y": 2167.48, "z": 105.528},
+        {"x": -111.405, "y": 2160.59, "z": 102.064},
+        {"x": -123.376, "y": 2159.78, "z": 102.194},
+        {
+          "x": -134.896,
+          "y": 2161.9,
+          "z": 106.209,
+          "direct": true,
+          "check_skip": "tower stair riser (Karrz's chain hop 87): the route ends 8.9 yd below the same x,y at the next crumb; the same two-component seam as hop 81, crossed as a straight walk."
+        },
+        {"x": -146.132, "y": 2165.86, "z": 108.864},
+        {"x": -157.367, "y": 2169.82, "z": 111.109},
+        {"x": -168.603, "y": 2173.78, "z": 109.509},
+        {"x": -174.447, "y": 2183.56, "z": 110.829},
+        {"x": -182.667, "y": 2184.02, "z": 115.322},
+        {"x": -175.809, "y": 2180.46, "z": 119.689},
+        {"x": -180.55, "y": 2186.44, "z": 123.918},
+        {"x": -178.529, "y": 2178.93, "z": 128.275},
+        {"x": -166.933, "y": 2180.27, "z": 129.509},
+        {"x": -158.393, "y": 2172.15, "z": 129.081},
+        {"x": -151.056, "y": 2162.66, "z": 129.067},
+        {"x": -138.666, "y": 2164.17, "z": 128.976}
+      ],
+      "pull_groups": [
+        {
+          "entries": [2529],
+          "positions": [
+            {"x": -172.131, "y": 2180.1, "z": 109.786}
+          ],
+          "approach": [
+            {"x": -172.131, "y": 2180.1, "z": 109.786}
+          ]
+        },
+        {
+          "entries": [3859],
+          "positions": [
+            {"x": -181.282, "y": 2189.59, "z": 113.5}
+          ],
+          "approach": [
+            {"x": -181.282, "y": 2189.59, "z": 113.5}
+          ]
+        },
+        {
+          "entries": [3859],
+          "positions": [
+            {"x": -164.462, "y": 2192.41, "z": 138.287}
+          ],
+          "approach": [
+            {"x": -164.462, "y": 2192.41, "z": 138.287}
+          ]
+        }
+      ],
       "boss": {
         "entry": 4274,
-        "position": {"x": -135.609, "y": 2168.66, "z": 128.779},
-        "approach": [
-          {"x": -145.07, "y": 2182.13, "z": 110.3},
-          {"x": -150, "y": 2175, "z": 128.27},
-          {"x": -152, "y": 2168, "z": 128.69}
-        ]
+        "position": {"x": -135.609, "y": 2168.66, "z": 128.779}
       },
       "after_boss": [
         {
@@ -755,6 +711,20 @@
     {
       "name": "wolf_master_nandos",
       "to": {"x": -121.846, "y": 2162.59, "z": 138.697},
+      "via": [
+        {"x": -126.89, "y": 2166.47, "z": 129.125},
+        {"x": -122.133, "y": 2175.61, "z": 130.561},
+        {"x": -124.138, "y": 2187.05, "z": 132.251},
+        {"x": -131.591, "y": 2195.85, "z": 133.834},
+        {"x": -142.503, "y": 2199.93, "z": 135.819},
+        {"x": -154.154, "y": 2198.49, "z": 136.978},
+        {"x": -163.461, "y": 2191.37, "z": 138.425},
+        {"x": -165.042, "y": 2181.67, "z": 138.843},
+        {"x": -153.467, "y": 2183.41, "z": 138.914},
+        {"x": -141.808, "y": 2183.78, "z": 138.843},
+        {"x": -133.741, "y": 2175.29, "z": 138.843},
+        {"x": -126.147, "y": 2166.67, "z": 138.843}
+      ],
       "pull_groups": [
         {
           "entries": [2529],
@@ -770,12 +740,6 @@
             {"x": -118.703, "y": 2173.42, "z": 155.762},
             {"x": -139.407, "y": 2182.91, "z": 155.762},
             {"x": -149.213, "y": 2163.18, "z": 155.762}
-          ]
-        },
-        {
-          "entries": [2529],
-          "positions": [
-            {"x": -106.86, "y": 2133.2, "z": 145.004}
           ]
         }
       ],
@@ -805,11 +769,21 @@
           "positions": [
             {"x": -90.1872, "y": 2131.41, "z": 145.004}
           ]
+        },
+        {
+          "entries": [2529],
+          "positions": [
+            {"x": -106.86, "y": 2133.2, "z": 145.004}
+          ]
         }
       ],
       "boss": {
         "entry": 4275,
-        "position": {"x": -76.7541, "y": 2152.41, "z": 155.792}
+        "position": {"x": -76.7541, "y": 2152.41, "z": 155.792},
+        "approach": [
+          {"x": -81.548, "y": 2146.2, "z": 152.648},
+          {"x": -82.665, "y": 2157.45, "z": 156.087}
+        ]
       }
     }
   ]

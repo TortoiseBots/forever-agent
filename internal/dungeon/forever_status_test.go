@@ -88,8 +88,10 @@ func TestSharedPlansKeepTurtleContent(t *testing.T) {
 	}{
 		// Deadmines' Defias Companions (3450) are summoned by the old server's scripts; ForeverCore's summon none.
 		{"deadmines", map[uint32]int{3450: 8}},
-		// Sever (14682) and Prelate Ironmane (61969) are Turtle bosses, the Spectral Clerics (61970) the court's casters.
-		{"shadowfang_keep", map[uint32]int{14682: 1, 61969: 1, 61970: 9}},
+		// Shadowfang Keep's Turtle-only east upper court (Sever 14682, Prelate Ironmane 61969, the Spectral Clerics
+		// 61970 and its Rat 4075) was dropped by the 2026-12-01 Forever re-anchor: every row takes a ForeverCore spawn
+		// of its entry (TestForeverShadowfangKeepRowsMatchTheCoreSpawns), so the plan no longer keeps Turtle content.
+		{"shadowfang_keep", nil},
 		// The Velthelaxx the Defiler wing: the boss (62530) and its members (62528, 62529).
 		{"blackfathom_deeps", map[uint32]int{62528: 5, 62529: 9, 62530: 1}},
 		// Razorfen Kraul's Turtle-only units: Bramblehide Rootshaper (9), its Gnarled Bramblehide (5) and Rotthorn (1).
@@ -187,9 +189,10 @@ func TestSharedPlansKeepTurtleContent(t *testing.T) {
 		}
 		// A plan with Turtle-only units cannot be cleared for Forever, so it says refused. Wailing Caverns has no such
 		// unit, and its three core spawn rows and the off-tiles point were re-placed in the #301 plan round; the Naralex
-		// event (#314) has none either and exports since gossip and hold rows are carried. Those two are the exported ones.
+		// event (#314) has none either and exports since gossip and hold rows are carried. Shadowfang Keep dropped its
+		// Turtle-only court rows in the 2026-12-01 re-anchor. Those three are the exported ones.
 		want := ForeverRefused
-		if tc.plan == "wailing_caverns" || tc.plan == "wailing_caverns-extra" {
+		if tc.plan == "wailing_caverns" || tc.plan == "wailing_caverns-extra" || tc.plan == "shadowfang_keep" {
 			want = ForeverExported
 		}
 		if word, _, _ := strings.Cut(p.ForeverStatus, " "); word != want {

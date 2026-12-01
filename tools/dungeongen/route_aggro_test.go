@@ -331,7 +331,7 @@ var routeAggroKnownFailing = map[string]int{
 	"razorfen_kraul": 342, "dire_maul_north": 46, "windhorn_canyon": 436, "upper_blackrock_spire": 459,
 	"blackfathom_deeps": 311, "gnomeregan": 182, "lower_blackrock_spire": 818, "stormwind_vault": 421, // gnomeregan 359 -> 182 (route order fix 2026-11-12): the short route enters each wing once and drops 89 packs, so fewer walked segments pass a later pack. The round-2 re-add measured 191 and is gone (issue #1542 round 3, 2026-11-13): the lower-deck 6212/6232 pack's only walk is the 265 yd lower-deck loop, which crosses leg 3's own pull groups 13-14 and the dropped packs at -724 698 and -706 693, so the pin is back to 182.
 	"frostmane_hollow": 149, "dire_maul_east": 97, "dire_maul_west": 189, "razorfen_downs": 379, "sunken_temple": 337, // dire_maul_west 199 -> 189: the revanchion to and the immol'thar stand move out of aggro, dropping their passes.
-	"scarlet_armory": 99, "scarlet_cathedral": 215, "scarlet_graveyard": 220, "scarlet_library": 154, "shadowfang_keep": 383,
+	"scarlet_armory": 99, "scarlet_cathedral": 215, "scarlet_graveyard": 220, "scarlet_library": 154, "shadowfang_keep": 413, // Forever round 2026-12-01: the re-anchored tower legs and the dropped east upper court (was 383).
 	"stormwind_stockade": 180, "stratholme_live": 135, "stratholme_undead": 294, // newly hand-maintained: straight-segment counts for the draft routes.
 	// newly hand-maintained (waypoint lint fixes): measured route passes of the four drafts.
 	// Re-pinned for the TB plan reconcile: razorfen_kraul 256 -> 309 and dire_maul_north 36 -> 57 (ported/split legs and TB's
