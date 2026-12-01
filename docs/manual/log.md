@@ -1,5 +1,9 @@
 # Directory Update Log
 
+## 2026-12-01
+
+* **Fix**: The `inv` snapshot and its `keyring` array in [items and inventory](player-actions/items-and-inventory.md) now decode the 144 inventory slots of core 0.1.40 (key ring 112-143) as well as the 108 of 0.1.39: a key picked up on a 0.1.40 realm is listed with `location: keyring` in its own `keyring` rows, never as a backpack item, and the slots a 0.1.39 realm leaves empty stay empty, so one decoder reads both layouts.
+
 ## 2026-11-30
 
 * **Fix**: `forever-agent trials leftovers` in [trials](testing/trials.md) refuses the listing as incomplete when two records of one instance agree on the give but carry a different restoration state (worn, equip slot, equip pending, displaced pieces, undo order, or the grant and pending link), the conflict adoption already fails closed on, so the two copies can no longer show as one normal row that looks safe to clean up.

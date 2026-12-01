@@ -249,6 +249,7 @@ func (t *Tracker) applyBought(inv *Inventory) {
 	for _, it := range inv.buyback {
 		if _, ok := t.bought[it.GUID]; ok {
 			it.Container, it.Slot = BackpackContainer, SlotUnknown
+			it.Location = LocationNone
 			inv.Items = append(inv.Items, it)
 			continue
 		}
@@ -397,6 +398,7 @@ func (t *Tracker) apply(inv *Inventory, now time.Time) {
 			// A placement fills a row the snapshot cannot place; a row the snapshot places is the server's word.
 			if pl, ok := t.placements[it.GUID]; ok && t.placementAgrees(it, pl.pos) {
 				it.Container, it.Slot = pl.pos.Container, pl.pos.Slot
+				it.Location = locationAt(it.Container, it.Slot)
 			}
 		}
 		if v := verdicts[it.GUID]; v != nil {
@@ -404,9 +406,11 @@ func (t *Tracker) apply(inv *Inventory, now time.Time) {
 			switch {
 			case v.unknown:
 				it.Container, it.Slot = BackpackContainer, SlotUnknown
+				it.Location = LocationNone
 				it.direct = it.ContainedIn.IsZero() || it.ContainedIn == t.self
 			case v.predicted != nil && t.placementAgrees(it, *v.predicted):
 				it.Container, it.Slot = v.predicted.Container, v.predicted.Slot
+				it.Location = locationAt(it.Container, it.Slot)
 			}
 		}
 		rows = append(rows, it)

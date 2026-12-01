@@ -2,14 +2,15 @@
 // the items the world model learns from later blocks.
 //
 // The source is objects.Info. The receiver's own player create carries ActivePlayerData::WriteCreate
-// (UpdateFields.cpp:5398-5411): the 145 InvSlots, whose first 108 are the player's real slots and whose last 37 the
-// Classic client still reads, and Coinage. Every item is its own object: ItemData::WriteCreate
+// (UpdateFields.cpp:5398-5411): the 145 InvSlots the Classic client reads (0.1.39.1 fills the first 108, 0.1.40
+// fills 144; slots 112..143 are the key ring) and Coinage. Every item is its own object: ItemData::WriteCreate
 // (UpdateFields.cpp:268-331) names its owner and container (ContainedIn), its stack count and its durability, and a
 // bag adds ContainerData::WriteCreate (UpdateFields.cpp:519-526) with its slots.
 //
-// Item positions follow Player.h:719-841: equipment 0-18, the four bag slots 30-33, the backpack 35-62 (the
-// container byte 255 means "the player's own slots", INVENTORY_SLOT_BAG_0) and the bag contents as (bag slot, index
-// inside the bag). Player::GetItemByPos (Player.cpp:10493-10500) is the same mapping.
+// Item positions follow Player.h:719-841: equipment 0-18, the four bag slots 30-33, the backpack 35-62, the bank
+// 63-71, the buyback 72-83 and the key ring 112-143 (the container byte 255 means "the player's own slots",
+// INVENTORY_SLOT_BAG_0) and the bag contents as (bag slot, index inside the bag). Player::GetItemByPos
+// (Player.cpp:10493-10500) is the same mapping.
 package items
 
 import (
@@ -35,6 +36,11 @@ const (
 	FirstBankSlot uint8 = 63
 	// FirstBuybackSlot is BUYBACK_SLOT_START (Player.h:808) and BuybackSlots its size (72-83).
 	FirstBuybackSlot uint8 = 72
+	// FirstKeyringSlot is KEYRING_SLOT_START and KeyringSlots the size of the key ring 112-143 (Player.h, 0.1.40).
+	FirstKeyringSlot uint8 = 112
+	KeyringSlots           = 32
+	// LastKeyringSlot is KEYRING_SLOT_END-1.
+	LastKeyringSlot uint8 = FirstKeyringSlot + KeyringSlots - 1
 
 	// BackpackContainer is INVENTORY_SLOT_BAG_0: the container byte that means the player's own slot array.
 	BackpackContainer uint8 = 255
@@ -48,9 +54,41 @@ const (
 	// SlotUnknown is the slot of an item the model holds but the last snapshot does not place: an item that
 	// arrived after the login create (a vendor purchase, a loot, a GM `.additem`). The item's own block names its
 	// owner and container but no slot; the push result that follows the gain names it, and the next login
-	// snapshot places it. 0xFF is not a real slot: the player's own slots end at 107.
+	// snapshot places it. 0xFF is not a real slot: the player's own slots end at 143 (the key ring).
 	SlotUnknown uint8 = 0xFF
 )
+
+// Location is where the inventory model holds an item. The carried rows (equipment, bag slots, backpack) are the
+// inventory proper; the bank, the buyback and the key ring are separate kinds, never listed as carried.
+type Location uint8
+
+const (
+	// LocationNone is an item the model holds but cannot place (SlotUnknown).
+	LocationNone Location = iota
+	// LocationCarried is an item in the equipment, a bag slot or the backpack.
+	LocationCarried
+	// LocationBank is an item in the bank slots 63-71.
+	LocationBank
+	// LocationBuyback is an item in the vendor buyback slots 72-83.
+	LocationBuyback
+	// LocationKeyring is an item in the key ring 112-143 (KEYRING_SLOT_START..END).
+	LocationKeyring
+)
+
+// String names the location in the serve output.
+func (l Location) String() string {
+	switch l {
+	case LocationCarried:
+		return "carried"
+	case LocationBank:
+		return "bank"
+	case LocationBuyback:
+		return "buyback"
+	case LocationKeyring:
+		return "keyring"
+	}
+	return "none"
+}
 
 // Item is one item the inventory holds.
 type Item struct {
@@ -75,6 +113,8 @@ type Item struct {
 	// where it is (items.Tracker): Container and Slot then hold the client's own best guess (or SlotUnknown once the
 	// guess's deadline passed), and no destructive action may trust them.
 	Unconfirmed bool
+	// Location is the part of the inventory the item is in. A key-ring item is LocationKeyring, never carried.
+	Location Location
 
 	// direct is set on an unplaced item whose own data names the character itself as its container.
 	direct bool
@@ -110,7 +150,7 @@ type Inventory struct {
 	Stale       bool
 	StaleReason string
 
-	bank, buyback []Item
+	bank, buyback, keyring []Item
 }
 
 // Snapshot reads the inventory out of the world model. self is the character's own GUID (the ThisIsYou block's).
@@ -142,7 +182,8 @@ func Snapshot(w *objects.World, self wire.GUID) Inventory {
 		carried := n < int(FirstBackpackSlot)+BackpackSlots
 		bank := n >= int(FirstBankSlot) && n < int(FirstBuybackSlot)
 		buyback := n >= int(FirstBuybackSlot) && n < int(FirstBuybackSlot)+BuybackSlots
-		if !carried && !bank && !buyback {
+		keyring := n >= int(FirstKeyringSlot) && n <= int(LastKeyringSlot)
+		if !carried && !bank && !buyback && !keyring {
 			placed[guid] = true
 			continue
 		}
@@ -155,16 +196,26 @@ func Snapshot(w *objects.World, self wire.GUID) Inventory {
 		placed[guid] = true
 		touch = append(touch, guid)
 		it.Container, it.Slot = BackpackContainer, slot
+		if keyring {
+			// The key ring is neither carried nor a bag: it gets its own rows, and bag, bank, buyback,
+			// FreeSlot and the actions (which iterate Items) never see it.
+			it.Location = LocationKeyring
+			inv.keyring = append(inv.keyring, it)
+			continue
+		}
 		if bank || buyback {
 			// Bank and buyback slots are not carried items (Player::GetItemByPos hides buyback, Player.cpp:10497).
 			if bank {
+				it.Location = LocationBank
 				inv.bank = append(inv.bank, it)
-				inv.bank = append(inv.bank, bagChildren(w, guid, slot, placed, &touch)...)
+				inv.bank = append(inv.bank, bagChildren(w, guid, slot, LocationBank, placed, &touch)...)
 			} else {
+				it.Location = LocationBuyback
 				inv.buyback = append(inv.buyback, it)
 			}
 			continue
 		}
+		it.Location = LocationCarried
 		switch {
 		case n < EquippedSlots:
 			inv.Equipped[n] = guid
@@ -175,7 +226,7 @@ func Snapshot(w *objects.World, self wire.GUID) Inventory {
 		}
 		inv.Items = append(inv.Items, it)
 		// A bag's own slots name its contents (ContainerData::Slots).
-		inv.Items = append(inv.Items, bagChildren(w, guid, slot, placed, &touch)...)
+		inv.Items = append(inv.Items, bagChildren(w, guid, slot, LocationCarried, placed, &touch)...)
 	}
 	// Items that arrived after the login snapshot: owned by the character and contained in it or in a bag, and not
 	// placed above.
@@ -200,8 +251,9 @@ func Snapshot(w *objects.World, self wire.GUID) Inventory {
 	return inv
 }
 
-// bagChildren lists the items a bag's own slots name that still belong in it, placed at (bagSlot, index).
-func bagChildren(w *objects.World, bagGUID wire.GUID, bagSlot uint8, placed map[wire.GUID]bool, touch *[]wire.GUID) []Item {
+// bagChildren lists the items a bag's own slots name that still belong in it, placed at (bagSlot, index) and in the
+// location of the bag itself (carried, or the bank for a tab bag).
+func bagChildren(w *objects.World, bagGUID wire.GUID, bagSlot uint8, loc Location, placed map[wire.GUID]bool, touch *[]wire.GUID) []Item {
 	bag, ok := w.Object(bagGUID)
 	if !ok || bag.Info.Container == nil {
 		return nil
@@ -220,6 +272,7 @@ func bagChildren(w *objects.World, bagGUID wire.GUID, bagSlot uint8, placed map[
 		placed[childGUID] = true
 		*touch = append(*touch, childGUID)
 		child.Container, child.Slot = bagSlot, uint8(j)
+		child.Location = loc
 		out = append(out, child)
 	}
 	return out
@@ -321,6 +374,30 @@ func (inv Inventory) Bank() []Item { return append([]Item(nil), inv.bank...) }
 
 // Buyback is the items in the vendor buyback slots 72-83. They are not carried either.
 func (inv Inventory) Buyback() []Item { return append([]Item(nil), inv.buyback...) }
+
+// Keyring is the items in the key ring slots 112-143. They are not carried either: a key never shows as a backpack
+// row, and the bag, bank and buyback code paths that iterate slots skip them.
+func (inv Inventory) Keyring() []Item { return append([]Item(nil), inv.keyring...) }
+
+// locationAt names the part of the inventory a position belongs to: a key-ring, bank or buyback slot has its own
+// kind, a bag's inside and every other own slot are carried, and an unknown slot has none.
+func locationAt(container, slot uint8) Location {
+	if slot == SlotUnknown {
+		return LocationNone
+	}
+	if container != BackpackContainer {
+		return LocationCarried
+	}
+	switch {
+	case slot >= FirstKeyringSlot && slot <= LastKeyringSlot:
+		return LocationKeyring
+	case slot >= FirstBuybackSlot && slot < FirstBuybackSlot+BuybackSlots:
+		return LocationBuyback
+	case slot >= FirstBankSlot && slot < FirstBuybackSlot:
+		return LocationBank
+	}
+	return LocationCarried
+}
 
 func lessGUID(a, b wire.GUID) bool {
 	if a.Low != b.Low {

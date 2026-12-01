@@ -26,6 +26,9 @@ type ServeItem struct {
 	// Placed is false for an item that arrived after the login snapshot: its slot is not known until the next
 	// snapshot or the push result that names it.
 	Placed bool `json:"placed"`
+	// Location is where the model holds the item: carried or keyring (none for an unplaced item). A key-ring row
+	// is in the answer's keyring array, never in items.
+	Location string `json:"location,omitempty"`
 	// Unconfirmed is true while an own move touched the item and the server has not confirmed where it is: its
 	// position is the client's guess (or unknown, once the guess expired).
 	Unconfirmed bool `json:"unconfirmed,omitempty"`
@@ -46,6 +49,8 @@ type ServeInventory struct {
 	Coinage uint64          `json:"coinage"`
 	Items   []ServeItem     `json:"items"`
 	Quests  []ServeQuestLog `json:"quest_log,omitempty"`
+	// Keyring is the items in the key ring slots 112-143. They are not carried (they never appear in Items).
+	Keyring []ServeItem `json:"keyring,omitempty"`
 	// FreeSlot is the first empty backpack slot (35-62); 0 when the backpack is full or unknown.
 	FreeSlot int `json:"free_slot,omitempty"`
 	// Stale is true when the client lost an inventory change it could not decode: positions may be wrong until the
@@ -54,22 +59,31 @@ type ServeInventory struct {
 	StaleReason string `json:"stale_reason,omitempty"`
 }
 
+// serveItemRow turns one model row into the method's row.
+func serveItemRow(it items.Item) ServeItem {
+	return ServeItem{
+		GUID:          GUID(it.GUID),
+		Container:     int(it.Container),
+		Slot:          int(it.Slot),
+		Entry:         it.Entry,
+		Count:         it.Count,
+		Durability:    it.Durability,
+		MaxDurability: it.MaxDurability,
+		Placed:        it.Placed(),
+		Location:      it.Location.String(),
+		Unconfirmed:   it.Unconfirmed,
+	}
+}
+
 // inventoryRows turns the model's inventory into the method's rows.
 func inventoryRows(inv items.Inventory) ServeInventory {
 	out := ServeInventory{Known: inv.Known, Coinage: inv.Coinage, Items: make([]ServeItem, 0, len(inv.Items)),
 		Stale: inv.Stale, StaleReason: inv.StaleReason}
 	for _, it := range inv.Items {
-		out.Items = append(out.Items, ServeItem{
-			GUID:          GUID(it.GUID),
-			Container:     int(it.Container),
-			Slot:          int(it.Slot),
-			Entry:         it.Entry,
-			Count:         it.Count,
-			Durability:    it.Durability,
-			MaxDurability: it.MaxDurability,
-			Placed:        it.Placed(),
-			Unconfirmed:   it.Unconfirmed,
-		})
+		out.Items = append(out.Items, serveItemRow(it))
+	}
+	for _, it := range inv.Keyring() {
+		out.Keyring = append(out.Keyring, serveItemRow(it))
 	}
 	for slot, q := range inv.QuestLog {
 		if q.QuestID == 0 {
@@ -125,6 +139,9 @@ func (s *session) actInvStep(ctx context.Context, a *actState, step ActStep) err
 // printInventory writes the inventory in the act runner's line shape.
 func (s *session) printInventory(inv items.Inventory) {
 	s.opts.logf("inv: %d item(s), %d copper", len(inv.Items), inv.Coinage)
+	if keys := inv.Keyring(); len(keys) != 0 {
+		s.opts.logf("inv: %d key ring item(s)", len(keys))
+	}
 	if inv.Stale {
 		s.opts.logf("inv: STALE: %s; positions may be wrong until the next login or map change", inv.StaleReason)
 	}
@@ -134,6 +151,8 @@ func (s *session) printInventory(inv items.Inventory) {
 			where = "slot unknown (a move of it was not confirmed by the server)"
 		} else if !it.Placed() {
 			where = "slot unknown (arrived after the snapshot)"
+		} else if it.Location == items.LocationKeyring {
+			where = fmt.Sprintf("key ring slot %d", it.Slot)
 		} else if it.Container != items.BackpackContainer {
 			where = fmt.Sprintf("bag slot %d, slot %d", it.Container, it.Slot)
 		}
@@ -145,6 +164,13 @@ func (s *session) printInventory(inv items.Inventory) {
 			durability = fmt.Sprintf(", durability %d/%d", it.Durability, it.MaxDurability)
 		}
 		s.opts.logf("  entry %-6d count %-4d %s%s  %v", it.Entry, it.Count, where, durability, GUID(it.GUID))
+	}
+	for _, it := range inv.Keyring() {
+		durability := ""
+		if it.MaxDurability != 0 {
+			durability = fmt.Sprintf(", durability %d/%d", it.Durability, it.MaxDurability)
+		}
+		s.opts.logf("  entry %-6d count %-4d key ring slot %d%s  %v", it.Entry, it.Count, it.Slot, durability, GUID(it.GUID))
 	}
 	if free, ok := inv.FreeSlot(); ok {
 		s.opts.logf("inv: first free backpack slot %d", free)
