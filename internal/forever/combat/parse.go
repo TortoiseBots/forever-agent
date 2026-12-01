@@ -432,6 +432,11 @@ type SpellTarget struct {
 	Name     string
 }
 
+// CastFlagPending is CAST_FLAG_PENDING (Spell.h:94): a triggered spell's visible start/go. The core sets it for a
+// cast that is not from the client and is triggered (Spell::SendSpellStart); the cast it belongs to may run
+// beside the player's own cast, so the spell state must not take it for the running one.
+const CastFlagPending uint32 = 0x00000001
+
 // SpellCast is SpellCastData (SpellPackets.h:340-386, writer SpellPackets.cpp:415-464).
 type SpellCast struct {
 	Caster       wire.GUID
@@ -1190,6 +1195,17 @@ func parseAuraData(b *wire.Buffer) (AuraData, error) {
 }
 
 // ---- cooldowns ----
+
+// Cooldown flags of SMSG_SPELL_COOLDOWN (SpellHistory.h:51-56).
+const (
+	// CooldownFlagIncludeGCD starts the named spell's global cooldown in addition to the packet's own
+	// cooldown: an in-combat weapon swap sends its swap spell with a zero duration and this flag (Player::EquipItem).
+	CooldownFlagIncludeGCD uint8 = 0x1
+	// CooldownFlagLossOfControlUI marks a school lockout (LockSpellSchool): the packet carries the lockout time
+	// for every spell of the school even when the spell's own cooldown is longer, so the client shows it only in
+	// the loss-of-control UI.
+	CooldownFlagLossOfControlUI uint8 = 0x4
+)
 
 // Cooldowns is SMSG_SPELL_COOLDOWN (SpellPackets.cpp:671-689).
 type Cooldowns struct {
