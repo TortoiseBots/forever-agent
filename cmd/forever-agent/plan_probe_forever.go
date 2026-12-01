@@ -26,16 +26,16 @@ import (
 // tile set prove nothing about the other. Anything the Forever inputs do not carry (linked-pack and patrol tables: the
 // spawn list has no groups, links or waypoints) is skipped with a note, never guessed.
 
-// foreverProbePaths adapts the v16 planner to the probe's old-server query surface. ServerPath is the only piece that
-// changes generation: the 1.12 core's exact query cannot run on Forever tiles, so the Forever walker (PathTo) stands in.
-// The two disagree by construction off the mesh or past a gap; planProbeForeverRouteVerdict names that plainly. Every
-// other query (offline plan, floors, nearest, polygons, cut) is the planner's own answer on its own tiles.
+// foreverProbePaths adapts the v16 planner to the probe's query surface. ServerPath is the only piece that changes
+// generation: the 1.12 core's exact query cannot run on Forever tiles, so ForeverCore's own PathGenerator query does
+// (Planner.ForeverServerPath: the module's lead-move query, smoothed, with its own budgets). Every other query (offline
+// plan, floors, nearest, polygons, cut) is the planner's own answer on its own tiles.
 type foreverProbePaths struct {
 	pl *navmesh.Planner
 }
 
 func (f *foreverProbePaths) ServerPath(mapID uint32, from, to navmesh.Vec3) (navmesh.ServerPath, error) {
-	return planProbeForeverRoute(f.pl, mapID, from, to)
+	return f.pl.ForeverServerPath(mapID, from, to, navmesh.ForeverPathOptions{})
 }
 
 func (f *foreverProbePaths) Plan(mapID uint32, from, to navmesh.Vec3) (navmesh.Path, error) {
@@ -58,59 +58,31 @@ func (f *foreverProbePaths) Polygons(mapID uint32, x0, y0, x1, y1 float32) ([]na
 	return f.pl.Polygons(mapID, x0, y0, x1, y1)
 }
 
-// planProbeForeverRoute runs one hop on the v16 tiles and renders the Forever walker's answer as the probe's server
-// query. A complete walk is a normal server path; a partial one keeps the reach it has as an incomplete path whose end
-// is where the walker stopped; a walk with no corridor is NOPATH from its start. The distances are the walker's own
-// (start/goal distance to the mesh), in the server query's fields.
-func planProbeForeverRoute(pl *navmesh.Planner, mapID uint32, from, to navmesh.Vec3) (navmesh.ServerPath, error) {
-	route, err := pl.PathTo(mapID, from, to)
-	if err != nil {
-		return navmesh.ServerPath{}, err
+// planProbeForeverServerReasons names what ForeverCore's own answer says about one hop, in the three finding
+// words the plan tools use for it: "server nopath" (no corridor, or no mmap tile for an end), "server partial"
+// (the path ends before the row), and "server end off" (a complete path whose end stands over MaxMoveEndOffset
+// from the row). Each names the point and the distance the probe would report; the module's CheckMove verdict
+// is quoted where it says something the type does not. pullLike keeps the pull and boss rows' standoff: the run
+// leader walks to its stand, not to the mob's point, so a path ending within the row's radius plus the move's
+// own end offset is the module's own geometry, not a mismatch.
+func planProbeForeverServerReasons(sp navmesh.ServerPath, from, to navmesh.Vec3, pullLike bool, radius float32) []string {
+	verdict := navmesh.ServerMoveVerdict(sp, from, to, 0)
+	end, short := sp.ActualEnd, foreverDist3(sp.ActualEnd, to)
+	switch {
+	case sp.Type&navmesh.PathNotUsingPath != 0:
+		return []string{fmt.Sprintf("server nopath (no mmap tile holds an end: the 2-point shortcut from %.1f %.1f %.1f, %.1f yd from the row; `cmd move` %s)",
+			from[0], from[1], from[2], foreverDist3(from, to), verdict)}
+	case sp.Type&navmesh.PathNoPath != 0:
+		return []string{fmt.Sprintf("server nopath (from %.1f %.1f %.1f, %.1f yd from the row; `cmd move` %s)",
+			from[0], from[1], from[2], foreverDist3(from, to), verdict)}
+	case sp.Type&navmesh.PathIncomplete != 0:
+		return []string{fmt.Sprintf("server partial (the path ends at %.1f %.1f %.1f, %.1f yd short of the row; `cmd move` %s)",
+			end[0], end[1], end[2], short, verdict)}
+	case verdict == "off-mesh" && !(pullLike && short <= float64(radius)+navmesh.MaxMoveEndOffset):
+		return []string{fmt.Sprintf("server end off (the path ends at %.1f %.1f %.1f, %.1f yd from the row; `cmd move` %s)",
+			end[0], end[1], end[2], short, verdict)}
 	}
-	sp := navmesh.ServerPath{ActualEnd: route.End, StartDist: route.StartDistance, EndDist: route.EndDistance}
-	for i := 1; i < len(route.Points); i++ {
-		sp.Length += float32(foreverDist3(route.Points[i-1], route.Points[i]))
-	}
-	switch route.Kind {
-	case navmesh.RouteComplete:
-		if len(route.Points) == 0 {
-			sp.Type = navmesh.PathNoPath
-			sp.ActualEnd = from
-			return sp, nil
-		}
-		sp.Type = navmesh.PathNormal
-		sp.Points = append([]navmesh.Vec3(nil), route.Points...)
-		sp.ActualEnd = route.Points[len(route.Points)-1]
-	case navmesh.RoutePartial:
-		sp.Type = navmesh.PathIncomplete
-		sp.Points = append([]navmesh.Vec3(nil), route.Points...)
-		if len(route.Points) > 0 {
-			sp.ActualEnd = route.Points[len(route.Points)-1]
-		} else {
-			sp.ActualEnd = route.Start
-		}
-	default:
-		sp.Type = navmesh.PathNoPath
-		sp.ActualEnd = from
-	}
-	return sp, nil
-}
-
-// planProbeForeverVerdict reads the walk behind a Forever-mode server answer the way the module would: a complete
-// walk is the CheckMove verdict on its own end; a partial walk is unreachable when the walker made no progress from
-// the start and "partial" otherwise; no corridor is NOPATH. Partial has no old-server verdict, so the probe's own
-// word for it is reported (the reasons name the walk, never the 1.12 query).
-func planProbeForeverVerdict(sp navmesh.ServerPath, from, to navmesh.Vec3) string {
-	if sp.Type&navmesh.PathNoPath != 0 {
-		return "NOPATH"
-	}
-	if sp.Type&navmesh.PathIncomplete != 0 {
-		if float64(foreverDist3(sp.ActualEnd, from)) <= navmesh.NoProgressYd {
-			return "unreachable"
-		}
-		return "partial"
-	}
-	return navmesh.ServerMoveVerdict(sp, from, to, 0)
+	return nil
 }
 
 func foreverDist3(a, b navmesh.Vec3) float64 {
@@ -342,28 +314,37 @@ func (f *foreverProbe) walk(rows planexport.Rows, fromStep int) ([]planprobe.Seg
 		}
 		from := navmesh.Vec3{a.X, a.Y, a.Z}
 		to := navmesh.Vec3{b.X, b.Y, b.Z}
-		sp, err := f.paths.ServerPath(rows.Plan.Map, from, to)
-		if err != nil {
-			return nil, nil, nil, err
+		// The replay loads a 3-tile margin while the offline walk stops at 1 when its path is whole:
+		// a tile only the replay reads can be unreadable. The segment's server answer is then
+		// unproven and reported (a warning), never a failed report: the offline, floor and surface
+		// checks still say what they say.
+		sp, spErr := f.paths.ServerPath(rows.Plan.Map, from, to)
+		verdict := ""
+		if spErr == nil {
+			verdict = navmesh.ServerMoveVerdict(sp, from, to, 0)
 		}
-		verdict := planProbeForeverVerdict(sp, from, to)
 		seg := planprobe.Segment{
 			From: planprobe.End{Step: k, Leg: a.Leg, Seq: a.Seq, Kind: a.Kind, Comment: a.Comment, X: a.X, Y: a.Y, Z: a.Z},
 			To:   planprobe.End{Step: num, Leg: b.Leg, Seq: b.Seq, Kind: b.Kind, Comment: b.Comment, X: b.X, Y: b.Y, Z: b.Z},
 		}
 		seg.Straight = r2f(float32(foreverDist3(from, to)))
-		endShort := float32(foreverDist3(sp.ActualEnd, to))
-		seg.Server = planprobe.Server{Type: sp.Type, Verdict: verdict, Length: r2f(sp.Length), EndShort: r2f(endShort),
-			StartPoly: r2f(sp.StartDist), EndPoly: r2f(sp.EndDist)}
+		endShort := float32(0)
+		seg.Ratio = 1
+		if spErr == nil {
+			endShort = float32(foreverDist3(sp.ActualEnd, to))
+			seg.Server = planprobe.Server{Type: sp.Type, Verdict: verdict, Length: r2f(sp.Length), EndShort: r2f(endShort),
+				StartPoly: r2f(sp.StartDist), EndPoly: r2f(sp.EndDist)}
+			if seg.Straight >= 1 {
+				seg.Ratio = r2f(sp.Length / seg.Straight)
+			}
+		} else {
+			seg.Server.Verdict = "unproven"
+		}
 		offline, err := f.paths.Plan(rows.Plan.Map, from, to)
 		if err != nil {
 			return nil, nil, nil, err
 		}
 		seg.Offline = planprobe.Offline{Status: string(offline.Status), Length: r2f(offline.Length)}
-		seg.Ratio = 1
-		if seg.Straight >= 1 {
-			seg.Ratio = r2f(sp.Length / seg.Straight)
-		}
 		floors, err := f.paths.Floors(rows.Plan.Map, to[0], to[1], to[2]-40, to[2]+40)
 		if err != nil {
 			return nil, nil, nil, err
@@ -390,15 +371,10 @@ func (f *foreverProbe) walk(rows planexport.Rows, fromStep int) ([]planprobe.Seg
 		if !pullLike && seg.Point.FloorDZ > 5 {
 			bad = append(bad, fmt.Sprintf("no floor within 5 yd (row z %.2f, floor %.2f)", b.Z, foreverProbeNearestZ(floors, to[2])))
 		}
-		switch {
-		case sp.Type&navmesh.PathNoPath != 0:
-			bad = append(bad, "server NOPATH")
-		case verdict == "unreachable":
-			bad = append(bad, "server unreachable")
-		case verdict == "partial":
-			bad = append(bad, fmt.Sprintf("server partial (the Forever walk stops %.1f yd short of the row)", endShort))
-		case verdict == "off-mesh" && !(pullLike && float64(endShort) <= float64(foreverProbeRadius(b))+5):
-			bad = append(bad, fmt.Sprintf("server off-mesh (end %.1f yd from the row)", endShort))
+		if spErr != nil {
+			warn = append(warn, fmt.Sprintf("server query failed (%v): the server answer is unproven", spErr))
+		} else {
+			bad = append(bad, planProbeForeverServerReasons(sp, from, to, pullLike, foreverProbeRadius(b))...)
 		}
 		if seg.Ratio > 1.6 {
 			warn = append(warn, fmt.Sprintf("path %.2fx the straight line", seg.Ratio))
@@ -427,7 +403,7 @@ func (f *foreverProbe) walk(rows planexport.Rows, fromStep int) ([]planprobe.Seg
 		if seg.Point.FloorsHere >= 2 {
 			warn = append(warn, fmt.Sprintf("multi-floor x,y: the row's z picks floor z=%.2f", b.Z))
 		}
-		if (offline.Status == navmesh.Complete) != (sp.Type&(navmesh.PathNoPath|navmesh.PathIncomplete) == 0) {
+		if spErr == nil && (offline.Status == navmesh.Complete) != (sp.Type&(navmesh.PathNoPath|navmesh.PathIncomplete) == 0) {
 			warn = append(warn, fmt.Sprintf("offline %s, server %s", offline.Status, verdict))
 		}
 		if seg.Hop {

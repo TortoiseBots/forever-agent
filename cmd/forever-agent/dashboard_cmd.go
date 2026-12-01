@@ -343,8 +343,14 @@ func dashNav(p *navmesh.Planner, format navmesh.Format) dashboard.Nav {
 }
 
 // dashForeverNav is a v16 planner as the dashboard's checks take it (dungeon.Navmesh, the routeedit floor snaps and the planner's own
-// generation), without ServerQuerier.
+// generation). It offers dungeon.ForeverServerQuerier, not the 1.12 ServerQuerier: the plan check then replays ForeverCore's own
+// PathGenerator query per hop (the module's lead-move query) and its divergences are warnings, which a save carries but no issue it
+// makes can refuse.
 type dashForeverNav struct{ p *navmesh.Planner }
+
+func (n dashForeverNav) ForeverServerPath(mapID uint32, from, to navmesh.Vec3) (navmesh.ServerPath, error) {
+	return n.p.ForeverServerPath(mapID, from, to, navmesh.ForeverPathOptions{})
+}
 
 func (n dashForeverNav) Plan(mapID uint32, from, to navmesh.Vec3) (navmesh.Path, error) {
 	return n.p.Plan(mapID, from, to)

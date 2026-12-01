@@ -4,10 +4,12 @@ title: Editing a route on the dashboard
 description: Turn on the dashboard's route editor, save a navmesh-checked version of a plan's route, and move that version into the repository.
 tags: [bots-and-raids, dashboard, route-editor, plans]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-24T21:52:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T15:00:00Z }
 sources:
   - id: dashboard-cmd
     resource: cmd/forever-agent/dashboard_cmd.go
+  - id: plancheck
+    resource: internal/dungeon/plancheck.go
   - id: routeedit
     resource: internal/routeedit/store.go
   - id: edit-server
@@ -67,7 +69,10 @@ add a point there, click a point and press Delete to remove it, and Ctrl+Z / Ctr
 (packs, bosses, steps, legs, and `direct` or `check_skip` via points) are grey and cannot be moved.
 
 Save asks for the editing token. The server applies your edits to a copy of the base file it reads itself, snaps each
-point to the navmesh floor, and runs the plan check on the whole plan.
+point to the navmesh floor, and runs the plan check on the whole plan. On a ForeverCore mesh (`--mmaps-format forever`)
+that check also replays ForeverCore's own path query per hop, as the module's lead-move judge does, and carries its
+`server partial`, `server nopath` and `server end off` findings as warnings: they are shown with the check's other
+warnings, and never make an edit refused (only a new plan-check issue does).
 
 # 4. Read the save answer
 

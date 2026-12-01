@@ -4,14 +4,18 @@ title: Plan tools
 description: Check, lint, probe, stage, export, scout and compare a dungeon plan offline, before it costs a run.
 tags: [dungeons, tools, checks, export]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-30T14:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T15:00:00Z }
 sources:
   - id: plan-check
     resource: cmd/forever-agent/plan_check_cmd.go
+  - id: plancheck
+    resource: internal/dungeon/plancheck.go
   - id: plan-export-walkpoints
     resource: internal/planexport/walkpoints.go
   - id: plan-probe-cmd
     resource: cmd/forever-agent/plan_probe_cmd.go
+  - id: plan-probe-forever
+    resource: cmd/forever-agent/plan_probe_forever.go
   - id: trash-check-cmd
     resource: cmd/forever-agent/trash_check_cmd.go
   - id: stage-check-cmd
@@ -59,7 +63,7 @@ lints below.
 ```bash
 forever-agent plan-check [--dir dungeons] --mmaps DIR [--from-leg N [--from-pull-group N]] \
     [--spawns DIR] [--floor-aware] [--approach-hops] \
-    [--forever [--spawns DIR|FILE] [--parent MAP=PARENT]...] [--strict] [--json] <plan>...
+    [--forever [--spawns DIR|FILE] [--parent MAP=PARENT]... [--server-strict]] [--strict] [--json] <plan>...
 ```
 
 | Flag | Default | Meaning |
@@ -73,6 +77,7 @@ forever-agent plan-check [--dir dungeons] --mmaps DIR [--from-leg N [--from-pull
 | `--approach-hops` | off | Build them with the approach hops (`plan-export --approach-hops`). |
 | `--forever` | off | Read `--mmaps` as the 16-format files and `--spawns` as a ForeverCore world export (a map folder or a root of `map<N>` folders) or a TSV spawn list. |
 | `--parent` | none | With `--forever`: the server's parent-map rule, `MAP=PARENT` (repeatable), the rule the live player-led run plans with. Refused without `--forever`. |
+| `--server-strict` | off | With `--forever`: a hop the server's own `PathGenerator` query cannot walk whole fails the check (the `server partial`, `server nopath` and `server end off` findings below). By default they are warnings. Refused without `--forever`, and with `--sql` (there are no hops to query). |
 | `--strict` | off | Any lint finding fails the check, not only an error-severity one. |
 | `--json` | off | Print the report as JSON. |
 
@@ -95,7 +100,8 @@ Each failing line names the leg, its name, the part (`via 2`, `direct via 1`, `t
 trigger's stand outside it), `needs a mapping walk` (the point is marked `needs_walk`), `in an avoid box`, `cut by an
 avoid box`, `server unreachable` (the server's own query refuses the hop), `hop inside the arrival radius` (the
 point is within 3 yd of the one before, so the run never sends the move) and `key` (a keyed object without its
-item, or an item nothing provides). Warnings are `needless direct`, `estimated patrol period` and `pack spread` (a
+item, or an item nothing provides). Warnings are `needless direct`, `estimated patrol period`, `server partial`,
+`server nopath`, `server end off` and `server query failed` (the ForeverCore findings below) and `pack spread` (a
 pull group whose members stand more than 20 yd apart, `PackSpreadYd`, on spawns the world data does not link as one
 pack: a `creature_groups` group that aggros together, or a `creature_linking` edge with an aggro flag, is what links a
 real pack — a formation-only group and a plain link are not one — and no stand is in the sight of both, so the tank may
@@ -124,6 +130,26 @@ hop whose route is not `complete` fails the check with `walk points the run's ow
 there with `walk:none` (no polygon in either box) or `walk:partial` (the point more than 7 yd from the mesh, the
 client's `FAR_FROM_POLY` rule, or no corridor to it), and the line names the route's own reason. Give such a pull group
 an `approach` point on the floor instead: the run then stands where the plan says.
+
+The check also replays ForeverCore's own path query on every hop it walks as a run-leader move: a via, a leg's `to`, a
+step's stand, a pull group's or boss's approach point, and a hold's spot. That is the same `PathGenerator` query,
+with a fresh corridor and a bot player's budgets, that the bot module's lead-move judge makes, and the module's
+`CheckMove` verdict on its answer. (A pull group's or boss's look hop is the driver's own look walk, not a
+run-leader move, so it is not queried.) Three findings come from it, each naming the point and the distance:
+
+- `server partial`: the path is `incomplete` and ends short of the row (a polygon or point budget runs out, the
+  corridor stops at the goal's polygon, or the goal stands more than 7 yd from its polygon).
+- `server nopath`: the query finds no corridor at all, or no mmap tile holds an end, and it walks the 2-point
+  shortcut instead.
+- `server end off`: the path is complete but its end stands more than 5 yd (`MaxMoveEndOffset`) from the row, which
+  the module answers `off-mesh`.
+
+They are warnings: a plan with only these findings still exits `0`. `--server-strict` makes them failures (exit
+`11`), for a run that must be able to walk the core's own answer. The offline walk judges first, so a hop the offline
+planner already fails is not queried again, and a server finding does not move the party: the hops after it are
+checked from the row the plan gives. The replay reads one tile further than the offline walk may need; a tile only it
+reads that cannot be read leaves the offline answer standing as the warning `server query failed`, or fails the hop
+under `--server-strict` (its server answer is then unproven).
 
 When `--from-leg` (and with it `--from-pull-group`) starts the check inside the plan, the walk and the lints start there
 too: the party is placed at that leg's start (or at the pull group's gather spot), the first checked row is measured from
@@ -163,6 +189,14 @@ forever-agent plan-probe --forever --sql FILE [--plan NAME] --mmaps DIR --spawns
   file holds several.
 - `--out DIR` writes `probe-<plan>.json` and `probe-<plan>.txt`.
 - `--from-step N` keeps only the segments that end at run-leader step N or later.
+
+With `--forever` the server query is ForeverCore's own `PathGenerator` replay (the module's lead-move query: smoothed
+4-yd points, a fresh corridor, a bot player's budgets) and the report's verdict is the module's `CheckMove`. Its bad
+segment reasons are `server nopath` (no corridor, or no mmap tile for an end), `server partial` (the path ends short of
+the row) and `server end off` (a complete path whose end stands more than 5 yd from the row); each names the point and the
+distance. A pull or boss row's complete path may end at its stand, within the row's radius plus that 5-yd offset,
+without a `server end off`. A replay that cannot run at all marks the segment's server verdict `unproven` with the
+warning `server query failed`; the rest of the report is still written.
 
 Exit codes: `0` no bad segment, `20` at least one bad segment, `1` the navmesh could not answer, `2` a usage error.
 The report is `tb-plan-probe` version 1 with a verdict per segment (`ok`, `warn`, `bad`) and its counts.

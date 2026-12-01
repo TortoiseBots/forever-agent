@@ -75,6 +75,11 @@ Errors you will see: `navmesh: this forever-agent was built without cgo, so it h
 - The server's own path query can be replayed: `ServerPath` plus `ServerMoveVerdict` answer from the same tiles the
   way the core's `PathGenerator` does. A hop the offline planner accepts and the server refuses shows up as
   `server unreachable`.
+- On a ForeverCore mesh the replay is ForeverCore's own query: `ForeverServerPath` fills the same answer from a fresh
+  `PathGenerator` (smoothed 4-yd points, the bot player's or a real player's budgets). `plan-check --forever` and the
+  dashboard's plan check ask it per hop and report `server partial`, `server nopath` and `server end off` with the
+  point and the distance; they are warnings unless `plan-check --server-strict` asks for failures, and a replay that
+  cannot run at all is the warning `server query failed`. A single hop's raw answer is `forever path-check --server`.
 
 # Avoid boxes
 
