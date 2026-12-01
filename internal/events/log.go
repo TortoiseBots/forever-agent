@@ -72,6 +72,9 @@ const (
 	// KindGameObject is a game object changing: data.change is state, flags, dyn_flags, animation, reset,
 	// spawn or destroyed (see the README, "Game objects"); the object is the source.
 	KindGameObject = "gameobject"
+	// KindCinematic is SMSG_TRIGGER_CINEMATIC: data.cinematic_id. The packet carries no object, so the row has no
+	// source of its own (a camera object's use sends it, GameObject.cpp:3034-3035).
+	KindCinematic = "cinematic"
 	// Self state changes seen in the player's own update fields.
 	KindMount       = "mount"        // UNIT_FIELD_MOUNTDISPLAYID went to or from 0: data.mounted
 	KindMountResult = "mount_result" // SMSG_MOUNTRESULT and SMSG_DISMOUNTRESULT: data.result

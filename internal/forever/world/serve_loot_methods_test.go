@@ -16,6 +16,7 @@ import (
 	"github.com/pjerra/forever-agent/internal/events"
 	"github.com/pjerra/forever-agent/internal/forever/combat"
 	"github.com/pjerra/forever-agent/internal/forever/loot"
+	"github.com/pjerra/forever-agent/internal/forever/npc"
 	"github.com/pjerra/forever-agent/internal/forever/objects"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
 	"github.com/pjerra/forever-agent/internal/forever/worldconn"
@@ -28,6 +29,8 @@ var (
 	lootChest   = wire.GUID{Low: 0xB001, High: uint64(objects.TypeGameObject) << 58}
 	lootDoor    = wire.GUID{Low: 0xB002, High: uint64(objects.TypeGameObject) << 58}
 	lootFarObj  = wire.GUID{Low: 0xB003, High: uint64(objects.TypeGameObject) << 58}
+	lootUnsel   = wire.GUID{Low: 0xB004, High: uint64(objects.TypeGameObject) << 58}
+	lootCamera  = wire.GUID{Low: 0xB005, High: uint64(objects.TypeGameObject) << 58}
 	lootIDA     = wire.GUID{Low: 0x900A, High: 15 << 58}
 	lootIDB     = wire.GUID{Low: 0x900B, High: 15 << 58}
 	lootIDChest = wire.GUID{Low: 0x900C, High: 15 << 58}
@@ -41,6 +44,8 @@ type lootOwnerDef struct {
 	door   bool // a use changes the object's state and opens no window
 	refuse bool // the open is answered with a refusal
 	rolls  []fakeItemDef
+	// use, when set, is the whole answer to a game object use (a gossip menu, a quest panel, a spell).
+	use func()
 }
 
 // lootFakeVote is one CMSG_LOOT_ROLL the fake saw.
@@ -135,6 +140,38 @@ func (l *lootWorld) deliver(core uint32, payload []byte) {
 	}
 }
 
+// deliverNPC feeds one gossip or quest-list packet through the session's NPC handler.
+func (l *lootWorld) deliverNPC(core uint32, payload []byte) {
+	l.t.Helper()
+	if err := l.s.handleNPC(worldconn.Packet{Core: core, Name: wire.ServerName(core), Payload: payload}); err != nil {
+		l.t.Fatalf("%s: %v", wire.ServerName(core), err)
+	}
+}
+
+// deliverQuest feeds one quest-giver packet through the session's quest handler.
+func (l *lootWorld) deliverQuest(core uint32, payload []byte) {
+	l.t.Helper()
+	if err := l.s.handleQuest(worldconn.Packet{Core: core, Name: wire.ServerName(core), Payload: payload}); err != nil {
+		l.t.Fatalf("%s: %v", wire.ServerName(core), err)
+	}
+}
+
+// deliverVendor feeds one vendor packet through the session's vendor handler.
+func (l *lootWorld) deliverVendor(core uint32, payload []byte) {
+	l.t.Helper()
+	if err := l.s.handleVendor(worldconn.Packet{Core: core, Name: wire.ServerName(core), Payload: payload}); err != nil {
+		l.t.Fatalf("%s: %v", wire.ServerName(core), err)
+	}
+}
+
+// deliverTrainer feeds one trainer packet through the session's trainer handler.
+func (l *lootWorld) deliverTrainer(core uint32, payload []byte) {
+	l.t.Helper()
+	if err := l.s.handleTrainer(worldconn.Packet{Core: core, Name: wire.ServerName(core), Payload: payload}); err != nil {
+		l.t.Fatalf("%s: %v", wire.ServerName(core), err)
+	}
+}
+
 func (l *lootWorld) answer(_ *itemWorld, core uint32, payload []byte) {
 	switch core {
 	case wire.CMSGLootUnit, wire.CMSGGameObjUse:
@@ -202,6 +239,8 @@ func (l *lootWorld) answer(_ *itemWorld, core uint32, payload []byte) {
 // openOwner answers a chest, a door or a refusal the way the use packet and a successful lock-opening cast do.
 func (l *lootWorld) openOwner(o *lootOwnerDef, g wire.GUID) {
 	switch {
+	case o.use != nil:
+		o.use()
 	case o.door:
 		u, err := objects.ParseUpdateObjectForBuild(fakeGameObjectState(g, 0, 0), 70707)
 		if err != nil {
@@ -606,6 +645,135 @@ func TestServeUseObjectOutcomes(t *testing.T) {
 	}
 }
 
+// TestServeUseObjectAnswersWiderSet: a use answers a gossip menu, a vendor or trainer list, a quest panel, or a spell
+// the object casts (or the player casts at it), not only loot and state changes (G1-3).
+func TestServeUseObjectAnswersWiderSet(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name   string
+		goType int8
+		answer func(l *lootWorld, obj wire.GUID)
+		want   string
+	}{
+		{name: "gossip", answer: func(l *lootWorld, obj wire.GUID) {
+			l.deliverNPC(wire.SMSGGossipMessage, buildGossipMessage(obj, 42, 1, npc.GossipOptionVendor, "hi"))
+		}, want: events.KindGossip},
+		{name: "vendor list", answer: func(l *lootWorld, obj wire.GUID) {
+			l.deliverVendor(wire.SMSGVendorInventory, vendorListPayload(obj, nil))
+		}, want: events.KindVendorList},
+		{name: "trainer list", answer: func(l *lootWorld, obj wire.GUID) {
+			l.deliverTrainer(wire.SMSGTrainerList, trainerListPayload(obj, 1, nil))
+		}, want: events.KindTrainerList},
+		{name: "quest list", answer: func(l *lootWorld, obj wire.GUID) {
+			l.deliverNPC(wire.SMSGQuestGiverQuestList, questListFor(obj, "Greetings."))
+		}, want: events.KindQuestList},
+		{name: "quest details", answer: func(l *lootWorld, obj wire.GUID) {
+			l.deliverQuest(wire.SMSGQuestGiverQuestDetails, questDetailsFrom(obj, 1001, 0, 0, "Quest"))
+		}, want: events.KindQuestDetails},
+		{name: "object casts", answer: func(l *lootWorld, obj wire.GUID) {
+			l.server(wire.SMSGSpellStart, buildSpellStart(obj, obj, combat.CastGUID(0, 772, 1), 772, 0, combat.SpellTarget{Unit: itemSelf}))
+		}, want: events.KindSpellStart},
+		{name: "player casts at the object", answer: func(l *lootWorld, obj wire.GUID) {
+			l.server(wire.SMSGSpellGo, buildSpellGo(itemSelf, itemSelf, combat.CastGUID(0, 772, 2), 772, 0, combat.SpellTarget{Unit: obj}))
+		}, want: events.KindSpellGo},
+		// A spellcaster object and a trap with playerCast make the character cast the spell on itself
+		// (GameObject.cpp:2849-2853, :3240-3269), so the source and target are both the character. Only those
+		// object types can, so the test uses one instead of a door (see TestServeUseObjectLeavesAStaleSelfCastUnconfirmed).
+		{name: "player casts it on itself", goType: 22, answer: func(l *lootWorld, obj wire.GUID) {
+			l.server(wire.SMSGSpellGo, buildSpellGo(itemSelf, itemSelf, combat.CastGUID(0, 772, 4), 772, 0, combat.SpellTarget{Unit: itemSelf}))
+		}, want: events.KindSpellGo},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLootWorld(t)
+			l.place(fakeGameObjectCreate(fakePacked(lootDoor), 0, 1, 0, 0, 17153, 0, tc.goType))
+			l.owners[lootDoor] = &lootOwnerDef{use: func() { tc.answer(l, lootDoor) }}
+			res, err := l.s.serveUseObject(ctx, serveUseObjectParams{GUID: GUID(lootDoor)})
+			if err != nil || !res.OK || res.Outcome != tc.want || res.Event == nil || res.Event.Kind != tc.want {
+				t.Fatalf("%s: %+v %v", tc.name, res, err)
+			}
+		})
+	}
+}
+
+// TestServeUseObjectIgnoresAnUnrelatedSpell: a cast from another unit in the window is not the object's answer.
+func TestServeUseObjectIgnoresAnUnrelatedSpell(t *testing.T) {
+	l := newLootWorld(t)
+	l.place(fakeGameObjectCreate(fakePacked(lootDoor), 0, 1, 0, 0, 17153, 0, 0))
+	other := wire.GUID{Low: 0x5151, High: uint64(objects.TypeUnit) << 58}
+	l.owners[lootDoor] = &lootOwnerDef{use: func() {
+		l.server(wire.SMSGSpellStart, buildSpellStart(other, other, combat.CastGUID(0, 772, 3), 772, 0, combat.SpellTarget{Unit: itemSelf}))
+	}}
+	res, err := l.s.serveUseObject(context.Background(), serveUseObjectParams{GUID: GUID(lootDoor), WaitMS: 30})
+	if err != nil || res.OK || res.Outcome != "none" || res.Event != nil {
+		t.Fatalf("another unit's spell answered %+v %v", res, err)
+	}
+}
+
+// TestServeUseObjectLeavesAStaleSelfCastUnconfirmed: a self-cast confirms a use only when the object is one whose
+// use makes the character cast on itself and the character had no cast of its own in flight when the use went out.
+// A cast that was already running when the use went out, or a self-cast during a door use, is not the object's
+// answer (GameObject.cpp:2848-2853, :3240-3269, :3630-3652).
+func TestServeUseObjectLeavesAStaleSelfCastUnconfirmed(t *testing.T) {
+	castID := combat.CastGUID(0, 772, 5)
+	cases := []struct {
+		name   string
+		goType int8
+	}{
+		{name: "silent door use", goType: 0},
+		{name: "spellcaster use with a cast in flight", goType: 22},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLootWorld(t)
+			l.place(fakeGameObjectCreate(fakePacked(lootDoor), 0, 1, 0, 0, 17153, 0, tc.goType))
+			// The character's own cast was already in flight when the use went out.
+			l.server(wire.SMSGSpellStart, buildSpellStart(itemSelf, itemSelf, castID, 772, 1500, combat.SpellTarget{Unit: itemSelf}))
+			l.s.fight.castOpen, l.s.fight.castSpell = true, 772
+			l.owners[lootDoor] = &lootOwnerDef{use: func() {
+				l.server(wire.SMSGSpellGo, buildSpellGo(itemSelf, itemSelf, castID, 772, 0, combat.SpellTarget{Unit: itemSelf}))
+			}}
+			res, err := l.s.serveUseObject(context.Background(), serveUseObjectParams{GUID: GUID(lootDoor), WaitMS: 30})
+			if err != nil || res.OK || res.Outcome != "none" || res.Event != nil {
+				t.Fatalf("a stale self-cast answered %+v %v", res, err)
+			}
+		})
+	}
+}
+
+// TestServeUseObjectCinematic: a camera object (type 13) answers with SMSG_TRIGGER_CINEMATIC and no object update
+// (GameObject.cpp:3023-3042). The packet is the whole answer, so the use reports the cinematic outcome and its id
+// instead of waiting out the budget and reporting silence.
+func TestServeUseObjectCinematic(t *testing.T) {
+	l := newLootWorld(t)
+	l.place(fakeGameObjectCreate(fakePacked(lootCamera), 0, 1, 0, 0, 17600, 0, 13))
+	l.owners[lootCamera] = &lootOwnerDef{use: func() {
+		l.server(wire.SMSGTriggerCinematic, buildTriggerCinematic(41))
+	}}
+	res, err := l.s.serveUseObject(context.Background(), serveUseObjectParams{GUID: GUID(lootCamera)})
+	if err != nil || !res.OK || res.Outcome != events.KindCinematic {
+		t.Fatalf("camera: %+v %v", res, err)
+	}
+	if res.Event == nil || res.Event.Kind != events.KindCinematic {
+		t.Fatalf("camera event %+v", res.Event)
+	}
+	if got := res.Event.Data["cinematic_id"]; got != uint32(41) {
+		t.Fatalf("cinematic id %v", got)
+	}
+	if res.Object.GUID != GUID(lootCamera) || res.Object.State != 0 {
+		t.Fatalf("the camera changed: %+v", res.Object)
+	}
+}
+
+// buildTriggerCinematic is SMSG_TRIGGER_CINEMATIC: the cinematic id and the conversation GUID
+// (MiscPackets.cpp:187-193).
+func buildTriggerCinematic(id uint32) []byte {
+	w := wire.NewWriter()
+	w.WriteU32(id)
+	wire.WritePackedGUID(w, wire.GUID{})
+	return w.Bytes()
+}
+
 func TestServeUseObjectNoAnswerHintsTheDistance(t *testing.T) {
 	l := newLootWorld(t)
 	l.place(fakeGameObjectCreate(fakePacked(lootFarObj), 0, 30, 0, 0, 2842, 1, 3)) // not in the fake's table: silence
@@ -615,6 +783,41 @@ func TestServeUseObjectNoAnswerHintsTheDistance(t *testing.T) {
 	}
 	if !strings.Contains(res.Hint, "30.0 yd away") {
 		t.Fatalf("hint %q", res.Hint)
+	}
+}
+
+// TestServeGameObjectRowHints: a row carries the display id, CreatedBy, locked (GO_FLAG_LOCKED) and a usable hint that
+// reads the type and flags the core's use checks, so a plan can skip a generic, unselectable or in-use object before a
+// use.
+func TestServeGameObjectRowHints(t *testing.T) {
+	l := newLootWorld(t)
+	// A packed GUID whose type byte is absent reads as empty (wire.ReadPackedGUID), so name a unit.
+	createdBy := wire.GUID{Low: 0x1234, High: uint64(objects.TypePlayer) << 58}
+	l.place(fakeGameObjectCreateFields(fakePacked(lootDoor), 0, 1, 0, 0, 17153, 0, 0, 1369, 0x2, createdBy))
+	l.place(fakeGameObjectCreateFields(fakePacked(lootChest), 0, 2, 0, 0, 2842, 0, 3, 99, 0x1, wire.GUID{}))
+	l.place(fakeGameObjectCreateFields(fakePacked(lootFarObj), 0, 3, 0, 0, 2842, 0, 5, 98, 0, wire.GUID{}))
+	// The flags the core writes to a group-loot chest the receiver may not loot: locked and not selectable
+	// (ViewerDependentValues.h:620-629).
+	l.place(fakeGameObjectCreateFields(fakePacked(lootUnsel), 0, 4, 0, 0, 2842, 0, 3, 97, 0x2|0x10, wire.GUID{}))
+	rows, err := l.s.serveGameObjects(serveGameObjectsParams{})
+	if err != nil || len(rows) != 4 {
+		t.Fatalf("rows %+v %v", rows, err)
+	}
+	door := rows[0]
+	if door.DisplayID != 1369 || door.Flags != 0x2 || !door.Locked || !door.Usable {
+		t.Fatalf("locked door row %+v", door)
+	}
+	if door.CreatedBy == nil || *door.CreatedBy != GUID(createdBy) {
+		t.Fatalf("the door's created_by is %v", door.CreatedBy)
+	}
+	if inUse := rows[1]; inUse.Usable || inUse.Locked || inUse.CreatedBy != nil {
+		t.Fatalf("in-use chest row %+v", inUse)
+	}
+	if generic := rows[2]; generic.Usable {
+		t.Fatalf("a generic object is usable: %+v", generic)
+	}
+	if unsel := rows[3]; unsel.Usable || !unsel.Locked {
+		t.Fatalf("an unselectable chest row %+v", unsel)
 	}
 }
 

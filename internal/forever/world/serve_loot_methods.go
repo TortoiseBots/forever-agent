@@ -23,8 +23,10 @@ import (
 	"time"
 
 	"github.com/pjerra/forever-agent/internal/events"
+	"github.com/pjerra/forever-agent/internal/forever/items"
 	"github.com/pjerra/forever-agent/internal/forever/loot"
 	"github.com/pjerra/forever-agent/internal/forever/objects"
+	"github.com/pjerra/forever-agent/internal/forever/quest"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
 	"github.com/pjerra/forever-agent/internal/rpc"
 )
@@ -147,7 +149,10 @@ type ServeOpenObjectResult struct {
 	Left   []ServeLootItem  `json:"left,omitempty"`
 }
 
-// ServeGameObject is one row of gameobjects (and use_object's object).
+// ServeGameObject is one row of gameobjects (and use_object's object). Flags is GAMEOBJECT_FLAGS and Locked its
+// GO_FLAG_LOCKED bit; Usable is the hint GOUsable reads from the type and flags. DisplayID and CreatedBy are the
+// object's own update fields. ForeverCore's GameObjectData has no dynamic-flags field (UpdateFields.h:1525-1566), so
+// the row carries no dyn_flags.
 type ServeGameObject struct {
 	GUID       GUID    `json:"guid"`
 	Entry      int32   `json:"entry"`
@@ -162,9 +167,35 @@ type ServeGameObject struct {
 	Distance2D float32 `json:"distance_2d"`
 	State      int     `json:"state"`
 	Flags      uint32  `json:"flags"`
+	Locked     bool    `json:"locked"`
+	Usable     bool    `json:"usable"`
+	DisplayID  int32   `json:"display_id"`
+	CreatedBy  *GUID   `json:"created_by,omitempty"`
 }
 
-// ServeUseObjectResult is use_object's answer. Outcome is the answering event's kind, "state_changed" or "none".
+// The GameObjectFlags bits the row uses (SharedDefines.h:3237-3255).
+const (
+	goFlagInUse         uint32 = 0x00000001
+	goFlagInteractCond  uint32 = 0x00000004
+	goFlagNotSelectable uint32 = 0x00000010
+	goFlagInMultiUse    uint32 = 0x00200000
+	// goTypeGeneric is GAMEOBJECT_TYPE_GENERIC (SharedDefines.h:3165-3215): GameObject::Use has no case for it, so a
+	// use of one does nothing.
+	goTypeGeneric int8 = 5
+)
+
+// GOUsable is a hint, from what the update fields say, that CMSG_GAMEOBJ_USE can do something: a generic object's use
+// falls through the core's type switch, and an object in use, in a multi-use lock, condition-gated or not selectable
+// takes no use (the core marks a group-loot chest the receiver may not loot NOT_SELECTABLE,
+// ViewerDependentValues.h:620-629). Reach and the object's own conditions (a key, a quest, a faction) are checked by
+// the server alone.
+func GOUsable(typ int8, flags uint32) bool {
+	return typ != goTypeGeneric && flags&(goFlagInUse|goFlagInteractCond|goFlagNotSelectable|goFlagInMultiUse) == 0
+}
+
+// ServeUseObjectResult is use_object's answer. Outcome is the answering event's kind (loot_open, loot_error, gossip,
+// quest_list, quest_details, quest_request_items, quest_offer_reward, vendor_list, trainer_list, spell_start,
+// spell_go, cinematic), "state_changed" or "none".
 // Ritual says the object is a summoning ritual (game object type 18): a use that answers "none" there is the
 // ritual waiting for its other users, not a failed use (GameObject.cpp:3195-3235).
 type ServeUseObjectResult struct {
@@ -689,6 +720,199 @@ func (s *session) serveOpenObject(parent context.Context, p serveOpenObjectParam
 
 // ---- use_object ----
 
+// useAnswerState is the interaction a use can open that has no event row of its own: the vendor list and the quest
+// giver's list and panels are kept as the session's last answer, so a new pointer after the use is that answer.
+type useAnswerState struct {
+	vendor  *items.VendorInventory
+	list    *quest.QuestList
+	details *quest.Details
+	request *quest.RequestItems
+	offer   *quest.OfferReward
+}
+
+// useAnswersNow snapshots those pointers before a use.
+func (s *session) useAnswersNow() useAnswerState {
+	return useAnswerState{
+		vendor:  s.vendor.inv,
+		list:    s.actQuest,
+		details: s.quest.details,
+		request: s.quest.request,
+		offer:   s.quest.offer,
+	}
+}
+
+// useAnswerRule is what ties a use's answer to the object: the object's GUID and type, and whether the character
+// already had a cast of its own in flight when the use went out. A self-cast is evidence only for the object types
+// whose use makes the player cast on itself, and a cast that was already running when the use went out may be its
+// own go, so it is left unconfirmed.
+type useAnswerRule struct {
+	object   wire.GUID
+	goType   int8
+	castOpen bool
+}
+
+// The game object types the use matcher reads (SharedDefines.h:3165-3215).
+const (
+	// goTypeTrap's playerCast makes the user cast the spell on itself (GameObject.cpp:2852).
+	goTypeTrap int8 = 6
+	// goTypeGoober's playerCast casts on the user; without it the object casts (GameObject.cpp:3017-3019).
+	goTypeGoober int8 = 10
+	// goTypeCamera's use sends SMSG_TRIGGER_CINEMATIC and returns, changing no state (GameObject.cpp:3023-3042).
+	goTypeCamera int8 = 13
+	// goTypeSpellCaster leaves the default caster, the user, so the player casts on itself (GameObject.cpp:2693,
+	// :3240-3268, :3648-3652).
+	goTypeSpellCaster int8 = 22
+	// goTypeMeetingStone's accepted use leaves the default caster too (GameObject.cpp:3273-3300).
+	goTypeMeetingStone int8 = 23
+	// goTypeGatheringNode's spell is cast by the default caster, the user (GameObject.cpp:3557-3602).
+	goTypeGatheringNode int8 = 50
+)
+
+// selfCastOpen reports whether the character has a cast of its own in flight: the fight's pending Cast, or the
+// model's record of the character's own SMSG_SPELL_START. Its go would arrive in the use window like a self-cast
+// the object's use made, which is why the rule reads a self-cast as ambiguous then.
+func (s *session) selfCastOpen() bool {
+	if s.fight != nil && s.fight.castOpen {
+		return true
+	}
+	if s.world == nil {
+		return false
+	}
+	if cs, ok := s.world.Combat(s.selfGUID()); ok && cs.Cast != nil {
+		return true
+	}
+	return false
+}
+
+// selfCastAnswersUse reports whether a use of this object type makes the character cast a spell on itself: a trap's
+// playerCast, a goober's playerCast, a ritual's anim spell (GameObject.cpp:3188), a spellcaster, a meeting stone and
+// a gathering node's spell. For any other type a self-cast in the window belongs to something else (a pending cast,
+// a proc), not to this use.
+func selfCastAnswersUse(goType int8) bool {
+	switch goType {
+	case goTypeTrap, goTypeGoober, goTypeRitual, goTypeSpellCaster, goTypeMeetingStone, goTypeGatheringNode:
+		return true
+	}
+	return false
+}
+
+// useAnswered reports whether something after since answers a use of the object: an event the object answered (a
+// menu, a quest list, a vendor or trainer list, a spell it cast or the player cast, a camera's cinematic), or a
+// vendor list or quest panel this use opened. A player's spell at the object counts; a self-cast counts only for the
+// object types whose use makes the player cast on itself, and only when the character had no cast in flight
+// (useAnswerRule). A state change stays the caller's own check.
+func (s *session) useAnswered(since uint64, rule useAnswerRule, before useAnswerState) bool {
+	return s.useAnswerEvent(since, rule) != nil || s.useAnswerPanel(before, rule.object) != ""
+}
+
+// useAnswerKind reports whether an event kind answers a use of a game object. The spells are matched by their GUIDs,
+// the rest by their source; a cinematic carries no source.
+func useAnswerKind(kind string) bool {
+	switch kind {
+	case events.KindLootOpen, events.KindLootError, events.KindGossip,
+		events.KindQuestList, events.KindVendorList, events.KindTrainerList,
+		events.KindSpellStart, events.KindSpellGo, events.KindCinematic:
+		return true
+	}
+	return false
+}
+
+// useAnswerEvent is the first event after since that answers a use of the object, or nil.
+func (s *session) useAnswerEvent(since uint64, rule useAnswerRule) *Event {
+	log := s.EventLog()
+	obj, self := eventGUID(rule.object), eventGUID(s.selfGUID())
+	for {
+		rows, next, _, more := log.Since(since, EventPageMax)
+		for i := range rows {
+			e := &rows[i]
+			if !useAnswerKind(e.Kind) {
+				continue
+			}
+			var answers bool
+			switch e.Kind {
+			case events.KindSpellStart, events.KindSpellGo:
+				switch {
+				case e.SourceGUID == obj, e.SourceGUID == self && e.TargetGUID == obj:
+					answers = true
+				case e.SourceGUID == self && e.TargetGUID == self:
+					answers = selfCastAnswersUse(rule.goType) && !rule.castOpen
+				}
+			case events.KindCinematic:
+				// Only a camera object's use sends one (GameObject.cpp:3035); the packet names no object, so any
+				// other use of a cinematic in the window would be guessed at.
+				answers = rule.goType == goTypeCamera
+			default:
+				answers = e.SourceGUID == obj
+			}
+			if answers {
+				r := *e
+				return &r
+			}
+		}
+		if !more {
+			return nil
+		}
+		since = next
+	}
+}
+
+// useAnswerPanel names the kind of a vendor list or quest panel this use opened, or "" when none did. The panel must
+// name the object itself as its giver or vendor.
+func (s *session) useAnswerPanel(before useAnswerState, object wire.GUID) string {
+	now := s.useAnswersNow()
+	switch {
+	case now.vendor != before.vendor && now.vendor != nil && now.vendor.Vendor == object:
+		return events.KindVendorList
+	case now.details != before.details && now.details != nil && now.details.Giver == object:
+		return events.KindQuestDetails
+	case now.request != before.request && now.request != nil && now.request.Giver == object:
+		return events.KindQuestRequestItems
+	case now.offer != before.offer && now.offer != nil && now.offer.Giver == object:
+		return events.KindQuestOfferReward
+	case now.list != before.list && now.list != nil && now.list.Giver == object:
+		return events.KindQuestList
+	}
+	return ""
+}
+
+// useAnswerPanelEvent writes the event for the panel useAnswerPanel names.
+func (s *session) useAnswerPanelEvent(before useAnswerState, object wire.GUID) *Event {
+	now := s.useAnswersNow()
+	switch s.useAnswerPanel(before, object) {
+	case events.KindVendorList:
+		return s.methodEvent(events.KindVendorList, object, map[string]any{
+			"count": len(now.vendor.Items), "empty": now.vendor.Reason == items.VendorInventoryReasonEmpty,
+		}, "")
+	case events.KindQuestDetails:
+		d := now.details
+		return s.methodEvent(events.KindQuestDetails, object, map[string]any{
+			"quest_id": d.QuestID, "title": d.Title, "objectives": questObjectives(d.Objectives),
+		}, "")
+	case events.KindQuestRequestItems:
+		r := now.request
+		return s.methodEvent(events.KindQuestRequestItems, object, map[string]any{
+			"quest_id": r.QuestID, "completable": r.StatusFlags == requestItemsReady,
+		}, "")
+	case events.KindQuestOfferReward:
+		o := now.offer
+		choices := []int32{}
+		for _, c := range offeredChoices(o) {
+			choices = append(choices, c.Item.ItemID)
+		}
+		return s.methodEvent(events.KindQuestOfferReward, object, map[string]any{
+			"quest_id": o.QuestID, "choices": choices, "money": o.Rewards.Money,
+		}, "")
+	case events.KindQuestList:
+		l := now.list
+		quests := make([]map[string]any, 0, len(l.Quests))
+		for _, q := range l.Quests {
+			quests = append(quests, map[string]any{"quest_id": q.QuestID, "title": q.Title})
+		}
+		return s.methodEvent(events.KindQuestList, object, map[string]any{"quests": quests}, "")
+	}
+	return nil
+}
+
 func (s *session) serveUseObject(parent context.Context, p serveUseObjectParams) (ServeUseObjectResult, error) {
 	obj, err := s.serveGameObjectTarget(p.GUID)
 	if err != nil {
@@ -713,6 +937,9 @@ func (s *session) serveUseObject(parent context.Context, p serveUseObjectParams)
 	s.restoreRolls(snap)
 	s.report.Loot = LootReport{}
 	before, seen := s.gameObjectNow(obj.GUID), obj.Info.HasGameObject
+	beforeAnswers := s.useAnswersNow()
+	// The rule is taken before the use goes out: a cast already in flight then is not this use's answer.
+	rule := useAnswerRule{object: obj.GUID, goType: obj.Info.GOType, castOpen: s.selfCastOpen()}
 	link := s.transport()
 	if err := link.Send(wire.CMSGGameObjUse, loot.BuildGameObjUse(obj.GUID)); err != nil {
 		return res, fmt.Errorf("world: CMSG_GAME_OBJ_USE: %w", err)
@@ -725,7 +952,7 @@ func (s *session) serveUseObject(parent context.Context, p serveUseObjectParams)
 	answered := func() bool {
 		return s.loot.window != nil || s.loot.refusal != nil ||
 			stateChangedFrom(before, seen, s.gameObjectNow(obj.GUID)) ||
-			s.firstEventSince(res.Since, events.KindGossip, events.KindQuestList, events.KindGameObject) != nil
+			s.useAnswered(res.Since, rule, beforeAnswers)
 	}
 	// The wait is the call's own budget, on the caller's context: running out of it is the answer "none", not an error.
 	if _, err := s.lootWait(parent, "the object's answer", time.Until(deadline), answered); err != nil {
@@ -745,7 +972,9 @@ func (s *session) serveUseObject(parent context.Context, p serveUseObjectParams)
 		res.Outcome = events.KindLootError
 		res.Event = s.lootFailed(obj.GUID, map[string]any{"reason": s.loot.refusal.Failure}, "loot refused: "+loot.ErrorName(s.loot.refusal.Failure))
 	default:
-		if ev := s.firstEventSince(res.Since, events.KindGossip, events.KindQuestList, events.KindGameObject); ev != nil {
+		if ev := s.useAnswerEvent(res.Since, rule); ev != nil {
+			res.Outcome, res.OK, res.Event = ev.Kind, true, ev
+		} else if ev := s.useAnswerPanelEvent(beforeAnswers, obj.GUID); ev != nil {
 			res.Outcome, res.OK, res.Event = ev.Kind, true, ev
 		} else if stateChangedFrom(before, seen, s.gameObjectNow(obj.GUID)) {
 			res.Outcome, res.OK = "state_changed", true
@@ -797,12 +1026,19 @@ func gameObjectTypeName(t int8) string {
 func (s *session) serveGameObjectRow(o *objects.Object, now time.Time) ServeGameObject {
 	x, y, z := o.Position(now)
 	sx, sy, sz := s.MoverX(), s.MoverY(), s.MoverZ()
+	var createdBy *GUID
+	if !o.Info.GOCreatedBy.IsZero() {
+		by := GUID(o.Info.GOCreatedBy)
+		createdBy = &by
+	}
 	return ServeGameObject{
 		GUID: GUID(o.GUID), Entry: o.Info.Entry, Name: s.world.Name(o),
 		Type: int(o.Info.GOType), TypeName: gameObjectTypeName(o.Info.GOType),
 		X: x, Y: y, Z: z, O: o.O,
 		Distance: objects.Distance(sx, sy, sz, x, y, z), Distance2D: objects.Distance(sx, sy, 0, x, y, 0),
 		State: int(o.Info.GOState), Flags: o.Info.GOFlags,
+		Locked: o.Info.GOFlags&goFlagLocked != 0, Usable: GOUsable(o.Info.GOType, o.Info.GOFlags),
+		DisplayID: o.Info.GODisplayID, CreatedBy: createdBy,
 	}
 }
 
