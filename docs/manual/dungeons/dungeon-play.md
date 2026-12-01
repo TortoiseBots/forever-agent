@@ -56,7 +56,7 @@ role should, and the milestone's rule turns the run and the judge's findings int
 | `PREPARE` | Reads its own character: alive, on the outer map and within 300 yd of the plan's portal, not already inside the instance. If a group is already formed, this character must lead it and be its only member that is not one of the named bots. |
 | `FORM` | Adds the four bots in order and waits for each to come online, then sets the loot method (group loot, uncommon threshold) and reads the tank's max health. A module refusal stops the run by its code. A raid group is converted after its first bot is online and laid out after its last add ([below](#a-player-led-raid)). |
 | `TRAVEL` | Walks to the plan's portal and waits until every bot stands within 30 yd (a straggler gets a follow order at 20 s; the run stops at 60 s). |
-| `ENTER` | Takes the entrance trigger, waits for the group on the plan's map, and summons any bot still outside (a summon on cooldown is waited out once). |
+| `ENTER` | Takes the entrance trigger, waits for the group on the plan's map, and summons any bot still outside (a summon on cooldown is waited out once). A player-led raid then gathers at the entrance, every living member within `PlayRaidEntryYd` (35 yd) of the leader, before its first walk ([below](#a-player-led-raid)). |
 | `LEG_WALK` | Walks each leg in segments of at most 15 yd, staying out of the plan's avoid boxes, holding for a live patrol on the way (20 yd, 120 s, with a stillness test so a static hostile is not waited for forever). Before it leaves the stand a fight ended on, and between every segment, it checks the party ([below](#the-party-gate)). A live unit of a group's patrol counts as that group only when it stands on the patrol's path (10 yd, `PatrolPathYd`; the path is the loop the plan lists, its closing leg included): the same entry 100 yd off the path is another fight's add, not this patrol. A patrol the plan gives no path keeps the entry-only rule. |
 | `PULL` / `FIGHT` | Marks the skull, orders the attack, attacks itself 1.5 s after the tank has the skull, re-orders the tank if the skull breaks to a non-tank, and ends the fight when no living unit on a party member remains. |
 | `REST` / `LOOT` / `STEPS` | Rests between packs, loots the kills, and runs the plan's steps between the packs and the leg's boss. |
@@ -146,6 +146,15 @@ two subgroups, or names more than five members into one subgroup.
    layout that cannot be satisfied — more than five members named into one subgroup, a member that is not in the
    party, one member named for two subgroups — is refused by `dungeon-play` before anything is sent, and by the run
    (which sends nothing and stops it `raid-move`, with the reason in a `raid_layout_refused` event) by the same rule.
+
+Before its first walk the raid gathers on the entrance's safe ground: every living member within `PlayRaidEntryYd`
+(**35 yd**, the walk's own follow distance), on the same straggler ladder a leg's walk uses — one follow order after
+`FollowAt` (30 s), one summon after `SummonAt` (90 s), and the named `straggler:...` stop at `StopAt` (150 s). The
+leader does not walk during the gather, and a dead member is handed to the regroup like any other wait; once the
+recovery is done the run returns to `ENTER` and finishes the gather before its first walk. `raid_gather`
+records how many bots were far at the start and the farthest whole yards, `raid_gathered` the seconds the gather took;
+a raid already together at the entrance records neither. The gather also starts the first leg with a fresh party-gate
+episode, so the first pull's gather runs its own hold (`regroup_hold` with `why: "gather"`) instead of skipping it.
 
 Everything else is the player run it already was, over the raid's roster: the party gate reads every member, the
 straggler ladder and regroups follow one bot at a time, rest reads the whole group's bars, and the trace names each
