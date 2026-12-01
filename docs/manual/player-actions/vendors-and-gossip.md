@@ -4,7 +4,7 @@ title: Vendors and gossip
 description: Open a vendor, buy and sell items, and read and choose the options of an NPC's gossip menu.
 tags: [player-actions, vendors, gossip, npc]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-24T20:35:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T10:00:00Z }
 sources:
   - id: npc-methods
     resource: internal/forever/world/serve_npc_methods.go
@@ -72,11 +72,21 @@ The creature must carry a vendor flag, or the call is refused:
 | `item_entry` | number | - | Buy this item (only when exactly one row sells it). |
 | `muid` | number | - | Or name the row by id. Exactly one of `item_entry` and `muid` is required. |
 | `count` | number | 1 | How many items, 1-255. The price is the row's price for `count` items rounded up by stack. |
+| `bag` | number | 255 | Destination container: `255` for the backpack, `30`-`33` for a carried bag. |
+| `slot` | number | - | Destination slot: `35`-`62` in the backpack, `0`-`98` inside a bag. Needs `bag` when it names a bag. |
 
-Purchases always go to the backpack: `bag` and `slot` are refused (`buy places the item in the backpack on this
-server (bag and slot are not accepted)`). The list is read first when this vendor's list is not cached, and the
-success answer only counts when the inventory then holds more of the item. A refusal is `ok: false` with a
-`vendor_buy_failed` event carrying the server's reason (no money, full bags, sold out).
+Without `bag` and `slot` the purchase goes to the backpack and the server picks the free slot (`NullSlot`). With
+them it goes to the named destination, which is how a purchase fits when the backpack is full but a bag has room:
+the packet's container is the bag item's own GUID and the slot is the index inside it (the core resolves a container
+GUID to its bag slot, `ItemHandler.cpp:589-593`). The server tries the named slot first and falls back to any other
+free place when that slot cannot take the whole quantity (a full slot, or a stack that fills up), so the slot is a
+preference, not a guarantee, and the success answer still says only that the inventory holds more of the item. A bag
+this character does not carry, a slot outside the ranges above, and `bag` without `slot` are refused before any
+packet, as RPC errors. A `bag` destination is also refused while the inventory is stale (a server change the client
+could not read), and no purchase is sent: the bag's container GUID comes from that mapping, which may name a bag the
+server has since moved to another slot, and the server would store the purchase in the bag that GUID names. The list
+is read first when this vendor's list is not cached. A refusal is `ok: false` with a `vendor_buy_failed` event
+carrying the server's reason (no money, full bags, sold out).
 
 # sell
 
@@ -98,9 +108,26 @@ the stack leaving the carried inventory into a buyback slot (72-83).
 
 `gossip_hello` talks to the NPC and answers its menu or its quest list. The NPC needs the gossip flag or the
 quest-giver flag; otherwise the refusal names what it lacks. The answer's `menu` is
-`{menu_id, options: [{id, text}], quests: [{quest_id, title}]}`. A quest-only NPC answers quests and no options; a
-quest giver with exactly one quest and no gossip option opens that quest directly (the core does that itself), and
-the call's event is then the quest's details or its turn-in screen.
+`{menu_id, options: [{id, npc, flags, cost, text}], quests: [{quest_id, title}]}`. A quest-only NPC answers quests
+and no options; a quest giver with exactly one quest and no gossip option opens that quest directly (the core does
+that itself), and the call's event is then the quest's details or its turn-in screen.
+
+`npc` is the option's server-side kind (the core's `GossipOptionNpc`), which does not depend on the client's
+language - pick a vendor or trainer row by it instead of matching `text`:
+
+| `npc` | Kind | `npc` | Kind |
+|---|---|---|---|
+| 0 | none (a plain action) | 8 | guild tabard |
+| 1 | vendor | 9 | battlemaster |
+| 2 | taxi | 10 | auctioneer |
+| 3 | trainer | 11 | talent master |
+| 4 | spirit healer | 12 | stable master |
+| 5 | binder | 14 | guild banker |
+| 6 | banker | 15 | spellclick |
+| 7 | petition | 18 | mailbox |
+
+`flags` is the option's own flags byte and `cost` its money cost in copper. Neither changes what `gossip_select`
+does: it chooses the option by `id`.
 
 `gossip_select` chooses one option (`option` is the option's `id` from the menu) and answers the menu that is open
 afterwards - the same menu when the option opened a submenu, none (`ok: true`, no `menu`) when it opened nothing,
