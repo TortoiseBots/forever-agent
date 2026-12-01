@@ -174,7 +174,7 @@ func TestForeverServerPathBudgets(t *testing.T) {
 }
 
 // TestForeverServerPathPointBudgetKeepsTheType pins the source's point-budget rule
-// (PathGenerator.cpp:1408-1433): when the CORRIDOR was found whole and only the smooth point budget runs
+// (PathGenerator.cpp:1698-1727): when the CORRIDOR was found whole and only the smooth point budget runs
 // out with more than 16 yd of progress, FindSmoothPath trims one point and returns DT_SUCCESS, so
 // BuildPointPath never reaches its INCOMPLETE branch and the type stays NORMAL with a short ActualEnd.
 func TestForeverServerPathPointBudgetKeepsTheType(t *testing.T) {
@@ -286,6 +286,57 @@ func maxPointZ(pts []Vec3) float32 {
 		best = max(best, q[2])
 	}
 	return best
+}
+
+// TestForeverServerPathAvoidsMagma pins PathGenerator::CreateFilter's player area costs
+// (PathGenerator.cpp:1258-1265): NAV_AREA_MAGMA_SLIME costs 10.0, so a lava corridor is not a shortcut
+// worth taking when a ground detour exists. The magma corridor is about 40 yd long; the flat detour round
+// it is about 54 yd, so at the old cost of 1.0 the query cut straight across the lava.
+func TestForeverServerPathAvoidsMagma(t *testing.T) {
+	polys := []navfixture.Poly{
+		navfixture.Square(10, 10, 18, 18, 0), // start pad
+		navfixture.Square(18, 10, 34, 18, 0), // the lava corridor
+		navfixture.Square(34, 10, 50, 18, 0), // the far ground
+		navfixture.Square(50, 10, 58, 18, 0), // goal pad
+		// The ground detour: two connectors and a corridor below y 2.
+		{{10, 2, 0}, {18, 2, 0}, {18, 10, 0}, {10, 10, 0}},
+	}
+	for x0 := float32(10); x0 < 58; x0 += 8 {
+		polys = append(polys, navfixture.Poly{{x0, -2, 0}, {x0 + 8, -2, 0}, {x0 + 8, 2, 0}, {x0, 2, 0}})
+	}
+	polys = append(polys, navfixture.Poly{{50, 2, 0}, {58, 2, 0}, {58, 10, 0}, {50, 10, 0}})
+	flags := make([]uint16, len(polys))
+	for i := range flags {
+		flags[i] = 0x01 // ground
+	}
+	flags[1] = 0x08 // NAV_MAGMA_SLIME: area 8, cost 10.0
+	dir := navfixture.WriteForeverDir(t, 79, polys, flags)
+	p := NewForeverPlanner(dir, nil)
+	defer p.Close()
+	from, to := Vec3{12, 12, 0}, Vec3{52, 12, 0}
+	for _, o := range []ForeverPathOptions{{}, {RealPlayer: true}} {
+		sp := testForeverPath(t, p, 79, from, to, o)
+		if sp.Type != PathNormal {
+			t.Fatalf("%+v: type 0x%02x, want normal", o, sp.Type)
+		}
+		if d := dist3D(sp.Points[len(sp.Points)-1], to); d > 0.01 {
+			t.Fatalf("%+v: end %s is %.2f yd from the goal", o, fmtVec(sp.Points[len(sp.Points)-1]), d)
+		}
+		if sp.Length < 45 {
+			t.Fatalf("%+v: %.1f yd is the lava route, not the detour", o, sp.Length)
+		}
+		minY := float32(1e30)
+		for _, q := range sp.Points[1 : len(sp.Points)-1] {
+			minY = min(minY, q[1])
+			// The lava corridor is x 18..34 at y 10..18; the ground detour joins the pads at y 2..10.
+			if q[0] > 17.5 && q[0] < 34.5 && q[1] > 9.5 {
+				t.Fatalf("%+v: point %s runs through the lava corridor", o, fmtVec(q))
+			}
+		}
+		if minY > 2 {
+			t.Fatalf("%+v: lowest interior y %.1f, want the detour below y 2", o, minY)
+		}
+	}
 }
 
 // TestForeverServerPathRefusals is part of test 9: each planner refuses the other generation's query,

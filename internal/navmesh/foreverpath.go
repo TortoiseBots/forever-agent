@@ -6,7 +6,7 @@ import (
 )
 
 // ForeverPathOptions are the PathGenerator inputs the server takes from its config and the unit's
-// session (PathGenerator.cpp:150-185, :923-1035). The zero value is a bot player with the slope cost
+// session (PathGenerator.cpp:125-157, :1205-1322). The zero value is a bot player with the slope cost
 // off, which is the server's default (Pathfinding.SlopeCoefficient = 0.0).
 type ForeverPathOptions struct {
 	// SlopeCoefficient is Pathfinding.SlopeCoefficient: a segment on a 30-degree slope costs

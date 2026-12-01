@@ -133,7 +133,7 @@ func TestFlagTables(t *testing.T) {
 		t.Fatalf("forever %+v, want %+v", f, TerrainFlags{Ground: ground, Steep: steep, Water: water, Magma: liquid, Slime: liquid, Road: road})
 	}
 	// The server's player filter includes ground, steep, water, magma/slime and road and excludes nothing
-	// (PathGenerator.cpp:957-990). This package's safe walk filter is that set without the damaging liquids; steep
+	// (PathGenerator.cpp:1205-1325). This package's safe walk filter is that set without the damaging liquids; steep
 	// stays in because the server's own player filter keeps it (see Format.WalkFilter), and road must stay in or a
 	// road polygon is a hole.
 	if got := Forever.WalkFilter(); got != (Filter{Include: ground | steep | water | road, Exclude: liquid}) {

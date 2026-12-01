@@ -115,9 +115,9 @@ a usage error.
 With `--server` those lines come first, then ForeverCore's own answer:
 
 ```text
-path-check: server path: type 0x84 (incomplete|far_from_poly_end), 74 point(s), 120 poly(s), 296.0 yd
-path-check: server end 30.00 30.00 0.00 (10.0 yd from the goal)
-path-check: server point 0/74: 12.00 12.00 0.00
+path-check: server path: type 0x01 (normal), 19 point(s), 19 poly(s), 68.2 yd
+path-check: server end 48.00 48.00 0.00 (0.0 yd from the goal)
+path-check: server point 0/19: 12.00 12.00 0.00
 ```
 
 - `type` is the core's raw `PATHFIND_*` bit set, with the names it holds joined by `|`:
@@ -125,7 +125,7 @@ path-check: server point 0/74: 12.00 12.00 0.00
   | Bit | Name | Meaning |
   |---|---|---|
   | `0x01` | `normal` | the corridor reaches the goal |
-  | `0x02` | `shortcut` | the 2-point straight line; not produced: a grounded walker has no swimming case |
+  | `0x02` | `shortcut` | the 2-point straight line; a failed smooth path sets it with `nopath` (`0x0A`) |
   | `0x04` | `incomplete` | the path ends short of the goal |
   | `0x08` | `nopath` | no corridor; the 2-point shortcut is returned |
   | `0x10` | `not_using_path` | a map tile is missing for an end |
@@ -153,10 +153,23 @@ polygon search, and its budgets and partial-keep rules. It can therefore be shor
 Start and goal more than 7 yd from the mesh are clamped to their polygon's surface and flagged
 `far_from_poly_start`/`far_from_poly_end`.
 
-Known difference from the live server: the replay has no terrain height normalization (Z is the mesh
-Z, while the server drops a path point up to 6 yd onto the terrain), does no liquid sampling (the
-module samples liquid itself), and never reuses the previous corridor (each replay is the module's
-fresh `PathGenerator` for one hop).
+Known differences from the live server:
+
+- No terrain height normalization: Z is the mesh Z, while the server drops a path point up to 6 yd onto
+  the terrain.
+- No dive or straight swim for a destination under water: the server builds that leg from terrain and
+  liquid samples (`BuildPointPath`), so its path reaches a point below the water polygons; the replay
+  ends on the surface polygon.
+- No liquid-route avoidance: for a bot whose liquid policy says so, the module has `CalculatePath`
+  search a land-only route and keep it when it is dry (`PlayerbotV2Scripts.cpp`'s
+  `PathGenerator::SetLiquidRouteCheck`); the replay keeps the first route, liquid polygons included.
+- No closed-door avoidance: the module installs `PathGenerator::SetClosedDoorCheck`, so a bot's path
+  leaves out the polygon under a closed door and searches again (and answers `nopath` when the goal is
+  only behind one); the navmesh has no door state, so the replay's corridor crosses the door.
+- No swim-depth adjustment: the module installs `PathGenerator::SetWaterRouteAdjust`, which lowers a
+  bot's deep-water points to its swim z instead of the water polygon's surface; the replay keeps the
+  surface Z.
+- No previous corridor: each replay is the module's fresh `PathGenerator` for one hop.
 
 # minimap-extract
 

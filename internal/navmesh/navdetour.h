@@ -64,8 +64,8 @@ int nd_find_path(void* h, const float* start, const float* end, unsigned short i
                  float* out, int max_points, int* count, float* goal);
 
 // nd_route plans the Forever client's walk route the way PathGenerator::BuildPolyPath does for a bot
-// player: GetPolyByLocation's 3 x 5 x 3 yd search box, then 3 x 50 x 3 (PathGenerator.cpp:341-355), a
-// 512-poly/512-point budget (PathGenerator.cpp:128-137), a goal over 7 yd from the mesh clamped to its
+// player: GetPolyByLocation's 3 x 5 x 3 yd search box, then 3 x 50 x 3 (PathGenerator.cpp:425-493), a
+// 512-poly/512-point budget (PathGenerator.h:38-43), a goal over 7 yd from the mesh clamped to its
 // polygon and the route marked partial, and Detour's straight path as the corners (not the server's
 // smooth path). *kind: 0 complete (normal), 1 partial (incomplete), 2 none (nopath). *snappedStart and
 // *snappedEnd are the points on the mesh the route runs between; *flags is the OR of every corridor

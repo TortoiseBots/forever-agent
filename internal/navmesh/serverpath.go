@@ -11,10 +11,10 @@ import "errors"
 // ForeverServerPath fills the same struct from ForeverCore's PathGenerator
 // (SMOOTHED 4-yd points and its own budgets), and sets Polys.
 //
-// The core's PathType bits (PathFinder.h; ForeverCore adds the last four, PathGenerator.h:55-61).
+// The core's PathType bits (PathFinder.h; ForeverCore adds the last four, PathGenerator.h:53-61).
 const (
 	PathNormal     = 0x1
-	PathShortcut   = 0x2 // unused: no swimming modelled
+	PathShortcut   = 0x2 // the 2-point straight line; ForeverServerPath sets it with PathNoPath (0x0A)
 	PathIncomplete = 0x4
 	PathNoPath     = 0x8
 	// ForeverCore only.

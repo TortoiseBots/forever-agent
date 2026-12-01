@@ -502,9 +502,9 @@ extern "C" int nd_find_path(void* h, const float* start, const float* end, unsig
 
 const int ROUTE_MAX_POLYS = 512;   // PathGenerator.h MAX_PATH_LENGTH (a bot player)
 const int ROUTE_MAX_POINTS = 512;  // PathGenerator.h MAX_POINT_PATH_LENGTH
-const float FAR_FROM_POLY = 7.0f;  // PathGenerator.cpp:419-420
+const float FAR_FROM_POLY = 7.0f;  // PathGenerator.cpp:569
 
-// PathGenerator::PreferPolyAtHeight (PathGenerator.cpp:350-370): of the polygons the point stands
+// PathGenerator::PreferPolyAtHeight (PathGenerator.cpp:392-424): of the polygons the point stands
 // over, take the one whose surface is nearest in height. A unit on a ledge two yards above a lava
 // floor must not be put on the lava.
 static dtPolyRef preferPolyAtHeight(dtNavMeshQuery* q, const float* point, const float* extents,
@@ -537,7 +537,7 @@ static dtPolyRef preferPolyAtHeight(dtNavMeshQuery* q, const float* point, const
     return bestRef;
 }
 
-// PathGenerator::GetPolyByLocation (PathGenerator.cpp:329-359) without the old-path lookup this
+// PathGenerator::GetPolyByLocation (PathGenerator.cpp:425-493) without the old-path lookup this
 // client has none of: a 3 x 5 x 3 yd box, then 3 x 50 x 3 yd. FLT_MAX when neither finds a polygon.
 static dtPolyRef polyByLocation(dtNavMeshQuery* q, const float* point, const dtQueryFilter& f, float* closest,
                                 float* dist) {
@@ -591,7 +591,7 @@ extern "C" int nd_route(void* h, const float* start, const float* end, unsigned 
     bool farStart = *sdist > FAR_FROM_POLY;
     bool farEnd = *edist > FAR_FROM_POLY;
     if (farEnd) {
-        // PathGenerator.cpp:455-462: the route ends on the goal polygon, not the asked point, and the
+        // PathGenerator.cpp:604-623: the route ends on the goal polygon, not the asked point, and the
         // answer is incomplete.
         float clamped[3];
         if (dtStatusSucceed(n->route->closestPointOnPoly(eref, e, clamped, nullptr)))
@@ -619,7 +619,7 @@ extern "C" int nd_route(void* h, const float* start, const float* end, unsigned 
         return 0;
     }
     // PathGenerator::BuildPointPath marks the answer incomplete when the point budget is hit
-    // (PathGenerator.cpp:791-805).
+    // (PathGenerator.cpp:960-988).
     if (npts >= max_points)
         *kind = 1;
     for (int i = 0; i < npts; ++i) {
@@ -903,7 +903,7 @@ extern "C" int nd_server_path(void* h, const float* start, const float* end, flo
 }
 
 // ---- ForeverCore's server query: CalculatePathImpl -> BuildPolyPath -> BuildPointPath for ONE fresh
-// query (PathGenerator.cpp:190-300, :366-720, :736-860, :1140-1460). A grounded
+// query (PathGenerator.cpp:287-347, :495-902, :905-1133, :1471-1748). A grounded
 // walker: no previous corridor, no raycast, no straight path, no flying/swimming/falling case, no liquid
 // route check, and the map's force flags are empty. NormalizePath (terrain height) is not ported: Z stays
 // the mesh Z. GPL core, ported like the 1.12 query above, not copied verbatim. ----
@@ -915,8 +915,8 @@ const int FC_DEFAULT_POLYS = 74;      // PathGenerator.h DEFAULT_PATH_LENGTH (a 
 const int FC_DEFAULT_POINTS = 74;     // PathGenerator.h DEFAULT_POINT_PATH_LENGTH
 const float FC_SMOOTH_STEP = 4.0f;    // PathGenerator.h SMOOTH_PATH_STEP_SIZE
 const float FC_SMOOTH_SLOP = 0.3f;    // PathGenerator.h SMOOTH_PATH_SLOP
-const float FC_FAR_FROM_POLY = 7.0f;  // PathGenerator.cpp:419-420
-const int FC_STEER_POINTS = 8;        // PathGenerator.cpp:1145-1148
+const float FC_FAR_FROM_POLY = 7.0f;  // PathGenerator.cpp:569
+const int FC_STEER_POINTS = 8;        // PathGenerator.cpp:1438
 const unsigned FC_PT_NORMAL = 0x01;          // PathGenerator.h PATHFIND_NORMAL
 const unsigned FC_PT_SHORTCUT = 0x02;        // PATHFIND_SHORTCUT
 const unsigned FC_PT_INCOMPLETE = 0x04;      // PATHFIND_INCOMPLETE
@@ -924,8 +924,10 @@ const unsigned FC_PT_NOPATH = 0x08;          // PATHFIND_NOPATH
 const unsigned FC_PT_NOT_USING_PATH = 0x10;  // PATHFIND_NOT_USING_PATH
 const unsigned FC_PT_FARFROMPOLY_START = 0x40;  // PATHFIND_FARFROMPOLY_START
 const unsigned FC_PT_FARFROMPOLY_END = 0x80;    // PATHFIND_FARFROMPOLY_END
+const int FC_AREA_MAGMA_SLIME = 8;   // MMapDefines.h NAV_AREA_MAGMA_SLIME
+const float FC_HAZARD_LIQUID_COST = 10.0f;  // PathGenerator.cpp:1264 kHazardLiquidCost
 
-// dtQueryFilterTC::ComputeSlopeMultiplier (dtQueryFilterTC.cpp:161-188): the Y-delta over the
+// dtQueryFilterTC::ComputeSlopeMultiplier (dtQueryFilterTC.cpp:171-197): the Y-delta over the
 // horizontal distance, 1.0 for a flat or vertical segment, clamped to 1..2.
 float fcSlopeMultiplier(const float* pa, const float* pb, float coefficient) {
     const float dx = pb[0] - pa[0], dy = pb[1] - pa[1], dz = pb[2] - pa[2];
@@ -941,13 +943,17 @@ float fcSlopeMultiplier(const float* pa, const float* pb, float coefficient) {
     return factor;
 }
 
-// dtQueryFilterTC::getCost (dtQueryFilterTC.cpp:191-213): dist * areaCost * slope. Every area
-// cost is 1.0 here: PathGenerator sets the road cost to 1.0 unless Pathfinding.PreferRoads is on (out of
-// scope; a dungeon disables the road bonus anyway, PathGenerator.cpp:1000-1015), and the pet liquid cost
-// is a creature rule.
+// dtQueryFilterTC::getCost (dtQueryFilterTC.cpp:201-223): dist * areaCost * slope. PathGenerator's player
+// branch sets the magma/slime area to kHazardLiquidCost, 10.0 (PathGenerator.cpp:1258-1265): a path for a
+// player keeps out of lava where ground goes round, which matters in the lava dungeons. Every caller of this
+// entry is a player (a bot player or a real player: only the budgets differ), so both get that override;
+// road costs stay 1.0 unless Pathfinding.PreferRoads is on (out of scope; a dungeon disables the road bonus
+// anyway, PathGenerator.cpp:1284-1322), and the pet liquid cost is a creature rule.
 class FcFilter : public dtQueryFilter {
 public:
-    explicit FcFilter(float slope) : _slope(slope) {}
+    explicit FcFilter(float slope) : _slope(slope) {
+        setAreaCost(FC_AREA_MAGMA_SLIME, FC_HAZARD_LIQUID_COST);
+    }
     float getCost(const float* pa, const float* pb, dtPolyRef, const dtMeshTile*, const dtPoly*,
                   dtPolyRef, const dtMeshTile*, const dtPoly* curPoly, dtPolyRef, const dtMeshTile*,
                   const dtPoly*) const override {
@@ -958,7 +964,7 @@ private:
     float _slope;
 };
 
-// PathGenerator::CorridorSurfaceFilter (PathGenerator.cpp:79-110): the base filter plus the corridor's
+// PathGenerator::CorridorSurfaceFilter (PathGenerator.cpp:86-110): the base filter plus the corridor's
 // polygons, so moveAlongSurface cannot stray to the floor beside the corridor.
 class FcCorridorFilter : public dtQueryFilter {
 public:
@@ -985,7 +991,7 @@ private:
     uint32_t& _count;
 };
 
-// PathGenerator::HaveTile (PathGenerator.cpp:1079-1093).
+// PathGenerator::HaveTile (PathGenerator.cpp:1370-1384).
 bool haveTile(dtNavMesh* mesh, const float* p) {
     if (!mesh)
         return false;
@@ -996,7 +1002,7 @@ bool haveTile(dtNavMesh* mesh, const float* p) {
     return mesh->getTileAt(tx, ty, 0) != nullptr;
 }
 
-// PathGenerator::BuildShortcut (PathGenerator.cpp:905-921): the asked start and the current actual end,
+// PathGenerator::BuildShortcut (PathGenerator.cpp:1187-1203): the asked start and the current actual end,
 // with no Z normalization.
 void fcShortcut(const float* startPoint, const float* actualEnd, float* out, int maxPoints, int* count) {
     int n = 0;
@@ -1011,7 +1017,7 @@ void fcShortcut(const float* startPoint, const float* actualEnd, float* out, int
     *count = n;
 }
 
-// PathGenerator::RemoveNearCoincidentPathPoints (PathGenerator.cpp:880-902): drop an interior point closer
+// PathGenerator::RemoveNearCoincidentPathPoints (PathGenerator.cpp:1163-1185): drop an interior point closer
 // than 0.1 yd to the one before it, keep the start and the destination, leave a 2-point path alone.
 void removeNearCoincident(float* pts, int& count) {
     if (count <= 2)
@@ -1040,7 +1046,7 @@ void removeNearCoincident(float* pts, int& count) {
     count = kept;
 }
 
-// PathGenerator::GetSteerTarget (PathGenerator.cpp:1140-1178), including the height it started from.
+// PathGenerator::GetSteerTarget (PathGenerator.cpp:1431-1469), including the height it started from.
 bool fcSteer(dtNavMeshQuery* q, const float* startPos, const float* endPos, float minTargetDist,
              const dtPolyRef* path, uint32_t pathSize, float* steerPos, unsigned char& steerPosFlag,
              dtPolyRef& steerPosRef, float& steerPosHeight) {
@@ -1069,11 +1075,11 @@ bool fcSteer(dtNavMeshQuery* q, const float* startPos, const float* endPos, floa
     return true;
 }
 
-// PathGenerator::FindSmoothPath (PathGenerator.cpp:1180-1460). maxPath is the poly budget (the FC core
+// PathGenerator::FindSmoothPath (PathGenerator.cpp:1471-1748). maxPath is the poly budget (the FC core
 // passes _polyPathLimit to FixupCorridor), maxSmoothPathSize the point budget. The partial-keep rules are
 // the source's: a budget-exhausted walk with more than 16 yd of net progress is trimmed by one point and
-// returned as DT_SUCCESS (PathGenerator.cpp:1408-1433); a mid-corridor surface failure with the same
-// progress is returned as DT_SUCCESS|DT_PARTIAL_RESULT (PathGenerator.cpp:1448-1459).
+// returned as DT_SUCCESS (PathGenerator.cpp:1698-1727); a mid-corridor surface failure with the same
+// progress is returned as DT_SUCCESS|DT_PARTIAL_RESULT (PathGenerator.cpp:1739-1748).
 dtStatus fcSmooth(dtNavMeshQuery* q, const dtQueryFilter& f, const float* startPos, const float* endPos,
                   const dtPolyRef* polyPath, uint32_t polyPathSize, float* smoothPath, int* smoothPathSize,
                   uint32_t maxSmoothPathSize, uint32_t maxPath) {
@@ -1128,7 +1134,7 @@ dtStatus fcSmooth(dtNavMeshQuery* q, const dtQueryFilter& f, const float* startP
         }
         np = fixupCorridor(polys, np, maxPath, visited, nvisited);
         if (dtStatusFailed(q->getPolyHeight(polys[0], result, &result[1]))) {
-            // The source logs the miss and keeps the moved point (PathGenerator.cpp:1310-1313).
+            // The source logs the miss and keeps the moved point (PathGenerator.cpp:1578-1579).
         }
         result[1] += 0.5f;
         dtVcopy(iterPos, result);
@@ -1166,7 +1172,7 @@ dtStatus fcSmooth(dtNavMeshQuery* q, const dtQueryFilter& f, const float* startP
                 iterPos[1] += 0.5f;
             }
         } else if (!endOfPath && !offMeshConnection && steerPosRef != 0 && steerPosRef != polys[0]) {
-            // PathGenerator.cpp:1350-1385: the walk slid along the edge into the next corridor polygon.
+            // PathGenerator.cpp:1656-1687: the walk slid along the edge into the next corridor polygon.
             uint32_t back = ns;
             const uint32_t lowest = ns > 6 ? ns - 6 : 0;
             while (back > lowest && !inRangeYZX(&smoothPath[(back - 1) * 3], iterPos, FC_SMOOTH_SLOP, 1000.0f))
@@ -1212,7 +1218,7 @@ dtStatus fcSmooth(dtNavMeshQuery* q, const dtQueryFilter& f, const float* startP
     return DT_SUCCESS;
 }
 
-// PathGenerator::BuildPointPath (PathGenerator.cpp:736-860) without NormalizePath (no terrain heights
+// PathGenerator::BuildPointPath (PathGenerator.cpp:905-1133) without NormalizePath (no terrain heights
 // offline). Fills out (WoW), actualEnd (Detour) and the type bits through the pointer.
 void fcBuildPointPath(dtNavMeshQuery* q, const dtQueryFilter& f, uint32_t polyLimit, const dtPolyRef* polyPath,
                       uint32_t polyLen, const float* startPoint, const float* endPoint, uint32_t pointLimit,
@@ -1224,20 +1230,20 @@ void fcBuildPointPath(dtNavMeshQuery* q, const dtQueryFilter& f, uint32_t polyLi
                                  pointLimit, polyLimit);
     *polyCount = (int)polyLen;
     if (polyLen == 1 && pointCount == 1) {
-        // PathGenerator.cpp:775-780: the smooth walk stood still in a one-polygon corridor.
+        // PathGenerator.cpp:943-950: the smooth walk stood still in a one-polygon corridor.
         dtVcopy(&pts[3], endPoint);
         pointCount++;
     } else if (pointCount < 2 || dtStatusFailed(st)) {
-        // PathGenerator.cpp:781-790: BuildShortcut (type SHORTCUT) then NOPATH.
+        // PathGenerator.cpp:951-962: BuildShortcut (type SHORTCUT) then NOPATH.
         pathType = FC_PT_SHORTCUT | FC_PT_NOPATH;
         fcShortcut(startPoint, actualEnd, out, maxPoints, count);
         *polyCount = 0;
         return;
     } else if ((uint32_t)pointCount >= pointLimit || dtStatusDetail(st, DT_PARTIAL_RESULT)) {
-        // PathGenerator.cpp:791-822: keep the truncated corridor and flag it INCOMPLETE.
+        // PathGenerator.cpp:960-988: keep the truncated corridor and flag it INCOMPLETE.
         pathType |= FC_PT_INCOMPLETE;
     }
-    // The special case and both success branches end the same way (PathGenerator.cpp:824-843).
+    // The special case and both success branches end the same way (PathGenerator.cpp:990-1000).
     removeNearCoincident(pts, pointCount);
     dtVcopy(actualEnd, &pts[(pointCount - 1) * 3]);
     int n = pointCount < maxPoints ? pointCount : maxPoints;
@@ -1268,8 +1274,9 @@ extern "C" int nd_forever_server_path(void* h, const float* start, const float* 
     const uint32_t polyLimit = bot_player ? FC_MAX_POLYS : FC_DEFAULT_POLYS;
     const uint32_t pointLimit = bot_player ? FC_MAX_POINTS : FC_DEFAULT_POINTS;
     // PathGenerator::CreateFilter's player branch plus UpdateFilter with no map force flags and
-    // _avoidWater false (PathGenerator.cpp:957-990, :1036-1058): ground, steep, water, magma/slime and
-    // road, nothing excluded. The same numbers as navmesh.Format.ServerPlayerFilter.
+    // _avoidWater false (PathGenerator.cpp:1205-1352): ground, steep, water, magma/slime and road, nothing
+    // excluded, and the magma/slime area at kHazardLiquidCost (10.0). The same flags as
+    // navmesh.Format.ServerPlayerFilter.
     FcFilter f(slope);
     f.setIncludeFlags(0x01 | 0x02 | 0x04 | 0x08 | 0x10);
     f.setExcludeFlags(0);
@@ -1279,14 +1286,14 @@ extern "C" int nd_forever_server_path(void* h, const float* start, const float* 
     dtVcopy(actualEnd, endPoint);
     toWow(actualEnd, actual_end);
 
-    // CalculatePathImpl (PathGenerator.cpp:212-220): a missing start or goal tile is NOT_USING_PATH.
+    // CalculatePathImpl (PathGenerator.cpp:311-317): a missing start or goal tile is NOT_USING_PATH.
     if (!haveTile(n->mesh, startPoint) || !haveTile(n->mesh, endPoint)) {
         fcShortcut(startPoint, actualEnd, out, max_points, count);
         *type = FC_PT_NORMAL | FC_PT_NOT_USING_PATH;
         return 0;
     }
 
-    // BuildPolyPath (PathGenerator.cpp:366-470): GetPolyByLocation twice, then the far-from-poly clamp.
+    // BuildPolyPath (PathGenerator.cpp:495-902): GetPolyByLocation twice, then the far-from-poly clamp.
     float distStart = FLT_MAX, distEnd = FLT_MAX, nearest[3];
     dtPolyRef startPoly = polyByLocation(n->route, startPoint, f, nearest, &distStart);
     dtPolyRef endPoly = polyByLocation(n->route, endPoint, f, nearest, &distEnd);
@@ -1304,7 +1311,7 @@ extern "C" int nd_forever_server_path(void* h, const float* start, const float* 
     bool endFar = distEnd > FC_FAR_FROM_POLY;
     unsigned pathType = FC_PT_NORMAL;
     if (startFar || endFar) {
-        // PathGenerator.cpp:419-462: clamp the goal to its polygon's surface and start incomplete.
+        // PathGenerator.cpp:604-623: clamp the goal to its polygon's surface and start incomplete.
         float clamped[3];
         if (dtStatusSucceed(n->route->closestPointOnPoly(endPoly, endPoint, clamped, nullptr))) {
             dtVcopy(endPoint, clamped);
@@ -1316,7 +1323,7 @@ extern "C" int nd_forever_server_path(void* h, const float* start, const float* 
     }
 
     if (startPoly == endPoly) {
-        // PathGenerator.cpp:470-490: a one-polygon corridor.
+        // PathGenerator.cpp:629-646: a one-polygon corridor.
         dtPolyRef polys[1] = {startPoly};
         if (startFar || endFar) {
             pathType = FC_PT_INCOMPLETE;
@@ -1327,7 +1334,7 @@ extern "C" int nd_forever_server_path(void* h, const float* start, const float* 
         fcBuildPointPath(n->route, f, polyLimit, polys, 1, startPoint, endPoint, pointLimit, pathType,
                          actualEnd, out, max_points, count, poly_count);
     } else {
-        // PathGenerator.cpp:585-720, the fresh-query branch: findPath with the polygon budget.
+        // PathGenerator.cpp:774-873, the fresh-query branch: findPath with the polygon budget.
         dtPolyRef polys[FC_MAX_POLYS];
         int np = 0;
         dtStatus st = n->route->findPath(startPoly, endPoly, startPoint, endPoint, &f, polys, &np,

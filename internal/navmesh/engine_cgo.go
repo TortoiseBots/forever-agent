@@ -4,7 +4,7 @@ package navmesh
 
 /*
 // DT_VIRTUAL_QUERYFILTER lets a filter subclass override passFilter/getCost, as ForeverCore's own
-// Detour build does (its CorridorSurfaceFilter and dtQueryFilterTC need it; PathGenerator.cpp:79-140,
+// Detour build does (its CorridorSurfaceFilter and dtQueryFilterTC need it; PathGenerator.cpp:86-110,
 // dtQueryFilterTC.h:55-85). The default filter asks the same questions, so every existing query keeps
 // its answer.
 #cgo CXXFLAGS: -std=c++17 -O2 -DDT_VIRTUAL_QUERYFILTER=1 -I${SRCDIR}/detour/Include
