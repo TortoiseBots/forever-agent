@@ -87,7 +87,7 @@ func holyRig(t *testing.T, known ...uint32) (*rig, *fakeGame) {
 
 func amountOf(id uint32, level uint32) float64 {
 	m, _ := spells.Lookup(id)
-	return healAmount(m, level)
+	return healAmount(&Ctx{}, m, level)
 }
 
 // ---- triage ----

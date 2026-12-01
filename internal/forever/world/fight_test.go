@@ -349,12 +349,14 @@ func (f *fightWorld) Send(core uint32, payload []byte) error {
 		if f.castSpell != 0 && req.SpellID != f.castSpell {
 			return errors.New("unexpected spell id")
 		}
-		// A request either names the unit target or carries no target at all (a self cast); nothing else.
+		// A request names the unit target, carries no target at all (a self cast), or names a ground point
+		// (a destination spell); nothing else.
 		switch {
 		case req.Target.Flags == 0 && req.Target.Unit.IsZero():
 		case req.Target.Flags == combat.TargetFlagUnit && req.Target.Unit == f.target:
+		case req.Target.Flags == combat.TargetFlagDest && req.Target.Dst != nil:
 		default:
-			return fmt.Errorf("the cast's target is %#x/%v, want the unit target or nothing", req.Target.Flags, req.Target.Unit)
+			return fmt.Errorf("the cast's target is %#x/%v, want the unit target, a destination or nothing", req.Target.Flags, req.Target.Unit)
 		}
 		f.lastCastTarget = req.Target
 		f.castSpellID = req.SpellID
@@ -603,8 +605,24 @@ func readClientCast(t *testing.T, p []byte) combat.CastRequest {
 	hasSrc, hasDst, hasOrient, hasMap := b.ReadBit(), b.ReadBit(), b.ReadBit(), b.ReadBit()
 	nameLen := int(b.ReadBits(7))
 	b.FlushBits()
-	if hasSrc || hasDst || hasOrient || hasMap {
-		t.Fatalf("an optional target part is set: %v %v %v %v", hasSrc, hasDst, hasOrient, hasMap)
+	loc := func() *combat.TargetLocation {
+		l := &combat.TargetLocation{Transport: wire.ReadPackedGUID(b)}
+		l.X, l.Y, l.Z = b.ReadFloat32(), b.ReadFloat32(), b.ReadFloat32()
+		return l
+	}
+	if hasSrc {
+		r.Target.Src = loc()
+	}
+	if hasDst {
+		r.Target.Dst = loc()
+	}
+	if hasOrient {
+		o := b.ReadFloat32()
+		r.Target.Orient = &o
+	}
+	if hasMap {
+		m := b.ReadI32()
+		r.Target.MapID = &m
 	}
 	r.Target.Name = b.ReadString(nameLen)
 	// MissileTrajectory: Pitch and Speed (SpellPackets.cpp:243-288 reads both).

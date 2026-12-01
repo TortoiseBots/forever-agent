@@ -141,6 +141,15 @@ func ObjectTarget(guid wire.GUID) SpellTarget {
 // (Spell.cpp:104-110 with CheckSrc/CheckDst at :7600-7604, and SpellCastTargets::Update).
 func SelfTarget() SpellTarget { return SpellTarget{} }
 
+// TargetFlagDest is TARGET_FLAG_DEST_LOCATION (SpellDefines.h:318): the target block carries the destination's
+// coordinates in its Dst field.
+const TargetFlagDest uint32 = 0x00000040
+
+// DestTarget is the target block of a ground spell at a point: Blizzard, Flamestrike, Consecration, Rain of Fire.
+func DestTarget(x, y, z float32) SpellTarget {
+	return SpellTarget{Flags: TargetFlagDest, Dst: &TargetLocation{X: x, Y: y, Z: z}}
+}
+
 // BuildSetAdvancedCombatLogging is CMSG_SET_ADVANCED_COMBAT_LOGGING: one bit, most significant first, then the
 // flush (ClientConfigPackets.cpp:77-80 reads Bits<1>(Enable)). The server's handler stores the flag on the player
 // (MiscHandler.cpp:1237-1240), and Object.cpp:1126-1148 then sends such a player the full log packet, whose

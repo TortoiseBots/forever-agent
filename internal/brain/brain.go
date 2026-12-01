@@ -87,6 +87,9 @@ type Config struct {
 	Now       func() time.Time
 	// NewTicker makes the tick channel; the tests give a channel they feed by hand.
 	NewTicker func(d time.Duration) (<-chan time.Time, func())
+	// Data is the spell data the brain reads: nil is the Turtle table (internal/spells). A brain on
+	// another server (the Forever session) injects that server's table here.
+	Data SpellData
 }
 
 // DefaultConfig is the live engine: 200 ms ticks.
@@ -119,6 +122,9 @@ func (c Config) withDefaults() Config {
 			t := time.NewTicker(d)
 			return t.C, t.Stop
 		}
+	}
+	if c.Data == nil {
+		c.Data = TurtleData{}
 	}
 	return c
 }
@@ -236,6 +242,7 @@ func (m *memory) settling(now time.Time) bool {
 type Brain struct {
 	g          Game
 	cfg        Config
+	data       SpellData // the spell data the rules read; cfg.Data, never nil
 	p          Params
 	strategies []*Strategy
 	names      []string // the strategies as they were asked for, presets expanded
@@ -280,6 +287,7 @@ func assemble(g Game, cfg Config, p Params, strats []*Strategy, names []string) 
 	}
 	b := &Brain{g: g, cfg: cfg.withDefaults(), p: p, strategies: strats, names: names, actions: map[string]*Action{},
 		mem: &memory{holds: map[uint32]hold{}, aholds: map[string]hold{}, eholds: map[uint32]time.Time{}}, vals: valueCache{}, restOK: func() bool { return true }, lock: NewMoveLock()}
+	b.data = b.cfg.Data
 	b.mem.stat.reset()
 	for _, s := range strats {
 		for _, a := range s.Actions {
@@ -332,7 +340,7 @@ func (b *Brain) Strategies() []string { return slices.Clone(b.names) }
 func (b *Brain) newCtx(now time.Time) *Ctx {
 	b.tick++
 	c := &Ctx{G: b.g, Now: now, Tick: b.tick, Spells: b.g.Spells(), P: b.p, vals: b.vals, mem: b.mem, RestOK: b.restOK(), lock: b.lock, b: b,
-		byID: map[world.GUID]*world.Unit{}}
+		Data: b.data, byID: map[world.GUID]*world.Unit{}}
 	c.Self, c.SelfOK = b.g.Self()
 	c.Units = b.g.Units()
 	c.Party = b.g.Party()
@@ -642,7 +650,7 @@ func castable(c *Ctx, a *Action, m *memory) (bool, string) {
 	if why, held := m.held(id, c.Now); held {
 		return false, "held:" + why
 	}
-	meta, ok := spells.Lookup(id)
+	meta, ok := c.Meta(id)
 	if !ok {
 		return false, "no_meta"
 	}

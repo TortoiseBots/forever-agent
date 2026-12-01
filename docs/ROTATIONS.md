@@ -1,7 +1,9 @@
 # Rotations: the file format and how to A/B one
 
-> **Turtle only.** A rotation is Turtle-stack data (`rotation`, the Turtle brain); a Forever server has no replacement
-> yet, and `forever-agent help` says so. The Turtle stack is listed in [docs/turtle/README.md](turtle/README.md).
+> **Both stacks.** The brain that plays a rotation runs on Forever too: `brain_start` on a `forever serve` daemon plays
+> the character with the server's own spell data, and a Forever rotation names Forever spells (checked with
+> `rotation check --forever`). The Turtle daemon plays the same files with the Turtle spell table. The Turtle-stack
+> test and tuning tools (`pulltest`, `tune-diff`) stay Turtle only; see [docs/turtle/README.md](turtle/README.md).
 
 A rotation is the priority list of one class and spec for the agent's own character, as a JSON file the bot brain plays instead of the Go
 strategy it replaces. The full reference is [Rotation file format](manual/turtle/combat/reference-rotation-format.md); this is the short version, and the recipe to test a change.

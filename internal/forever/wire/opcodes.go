@@ -223,13 +223,17 @@ const (
 	SMSGCooldownEvent        uint32 = 0x450165
 	// SMSG_AI_REACTION 0x450161 (CombatPackets.h:124-133): the unit that reacted and the reaction as a
 	// uint32; HOSTILE marks the pull moment (Unit.cpp:6242).
-	SMSGAIReaction      uint32 = 0x450161
-	SMSGClearCooldown   uint32 = 0x450166
-	SMSGClearCooldowns  uint32 = 0x670015
-	SMSGPowerUpdate     uint32 = 0x45017E
-	SMSGSpellDelayed    uint32 = 0x670032
-	SMSGLogXPGain       uint32 = 0x450190
-	SMSGDeathReleaseLoc uint32 = 0x45017F
+	SMSGAIReaction     uint32 = 0x450161
+	SMSGClearCooldown  uint32 = 0x450166
+	SMSGClearCooldowns uint32 = 0x670015
+	SMSGPowerUpdate    uint32 = 0x45017E
+	SMSGSpellDelayed   uint32 = 0x670032
+	// SMSG_SPELL_CHANNEL_START and _UPDATE 0x670022/0x670023 (Opcodes.h:2363-2364): the caster and the
+	// channel's duration, then its time left; the spell state's channel view (#313 piece 1 phase 4).
+	SMSGSpellChannelStart  uint32 = 0x670022
+	SMSGSpellChannelUpdate uint32 = 0x670023
+	SMSGLogXPGain          uint32 = 0x450190
+	SMSGDeathReleaseLoc    uint32 = 0x45017F
 	// The core-gains round (Opcodes.h:922, 1262, 1466-1472, 1675, 2162, 2361-2384, 2415-2417): the advanced
 	// combat log flag, the pushed threat lists, the encounter packets and the combat-log kinds this round decodes.
 	CMSGSetAdvancedCombatLogging uint32 = 0x3D0193

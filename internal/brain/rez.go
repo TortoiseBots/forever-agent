@@ -167,7 +167,7 @@ func rezPending(c *Ctx, g world.GUID) bool {
 		if u.Casting.EndsInMS != nil && *u.Casting.EndsInMS < -500 {
 			continue
 		}
-		if m, ok := spells.Lookup(u.Casting.SpellID); ok && m.Flags.Has(spells.FlagResurrect) {
+		if m, ok := c.Meta(u.Casting.SpellID); ok && m.Flags.Has(spells.FlagResurrect) {
 			return true
 		}
 	}
@@ -219,7 +219,7 @@ func calcRez(c *Ctx) rezPlan {
 	if !ok || !c.SelfOK || len(c.Party) == 0 {
 		return rezPlan{}
 	}
-	meta, ok := spells.Lookup(id)
+	meta, ok := c.Meta(id)
 	if !ok || !meta.Flags.Has(spells.FlagResurrect) {
 		return rezPlan{}
 	}
@@ -228,7 +228,7 @@ func calcRez(c *Ctx) rezPlan {
 	if combat != rebirth { // Rebirth in a fight, everything else out of it
 		return rezPlan{}
 	}
-	if f, barred := rezBarredForms[spells.Name(id)]; (barred && HasAura(&c.Self, f.Aura)) || !haveReagents(c, meta) {
+	if f, barred := rezBarredForms[c.SpellName(id)]; (barred && HasAura(&c.Self, f.Aura)) || !haveReagents(c, meta) {
 		return rezPlan{}
 	}
 	tank := ValTank.Get(c)
@@ -337,7 +337,7 @@ func noteRezSeen(c *Ctx) {
 	if first || !fresh || cs.LastFailure == nil {
 		return
 	}
-	if m, ok := spells.Lookup(cs.LastFailure.SpellID); ok && m.Flags.Has(spells.FlagResurrect) {
+	if m, ok := c.Meta(cs.LastFailure.SpellID); ok && m.Flags.Has(spells.FlagResurrect) {
 		r.refused(cs.LastFailure.SpellID, c.Now.Add(-30*time.Second))
 	}
 }

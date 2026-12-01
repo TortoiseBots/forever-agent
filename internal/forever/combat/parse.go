@@ -1453,3 +1453,43 @@ func parseKnownSpells(b *wire.Buffer) (KnownSpells, error) {
 	}
 	return v, nil
 }
+
+// ---- channels ----
+
+// SpellChannelStart is SMSG_SPELL_CHANNEL_START (SpellPackets.cpp:899-916): the caster's GUID, the
+// spell, its two visual ids and how long it channels, then the optional interrupt immunities and
+// heal prediction, which are not read.
+type SpellChannelStart struct {
+	Caster   wire.GUID
+	SpellID  int32
+	Duration uint32
+}
+
+// ParseSpellChannelStart reads the head of SMSG_SPELL_CHANNEL_START. The optional tail is not
+// read: the caller needs the caster and the duration only, and the packet's bit block follows them.
+func ParseSpellChannelStart(p []byte) (SpellChannelStart, error) {
+	b := wire.NewReader(p)
+	v := SpellChannelStart{Caster: guid(b), SpellID: b.ReadI32()}
+	b.ReadI32() // Visual.spellXSpellVisualID
+	b.ReadI32() // Visual.scriptVisualID
+	v.Duration = b.ReadU32()
+	if err := b.Err(); err != nil {
+		return v, fmt.Errorf("combat: %w", err)
+	}
+	return v, nil
+}
+
+// SpellChannelUpdate is SMSG_SPELL_CHANNEL_UPDATE (SpellPackets.cpp:918-925): the caster, the
+// time the channel has left, and the unit that broke it (zero when it ended by itself).
+type SpellChannelUpdate struct {
+	Caster    wire.GUID
+	Remaining int32
+	FailedBy  wire.GUID
+}
+
+// ParseSpellChannelUpdate reads SMSG_SPELL_CHANNEL_UPDATE.
+func ParseSpellChannelUpdate(p []byte) (SpellChannelUpdate, error) {
+	b := wire.NewReader(p)
+	v := SpellChannelUpdate{Caster: guid(b), Remaining: b.ReadI32(), FailedBy: guid(b)}
+	return v, exactly(b)
+}

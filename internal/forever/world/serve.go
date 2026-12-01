@@ -26,8 +26,10 @@ import (
 	"github.com/pjerra/forever-agent/internal/forever/fpreflight"
 	"github.com/pjerra/forever-agent/internal/forever/objects"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
+	"github.com/pjerra/forever-agent/internal/foreverspells"
 	"github.com/pjerra/forever-agent/internal/navmesh"
 	"github.com/pjerra/forever-agent/internal/rpc"
+	"github.com/pjerra/forever-agent/internal/spellstate"
 )
 
 // ServeConfig is what a serving session needs besides the world options.
@@ -254,6 +256,13 @@ type serveState struct {
 	// outlives a session like the RPC listener: a re-entry re-registers its prefixes on the new session. The loop
 	// goroutine owns it.
 	addon *serveAddonHost
+	// brain is the client brain on this daemon (#313 piece 1 phase 4): one controller over the session, started
+	// by brain_start and closed when the daemon ends.
+	brain *serveBrain
+	// brainState and brainSpells are the current session's spell state and spell data, published at install so
+	// the brain's own goroutine reads them without the loop (the state is safe for concurrent reads).
+	brainState  atomic.Pointer[spellstate.State]
+	brainSpells atomic.Pointer[foreverspells.Table]
 }
 
 type serveCall struct {
@@ -355,6 +364,9 @@ func (s *session) serve(ctx context.Context, cfg *ServeConfig) error {
 		st.opts.logf("record: writing %s", rec.path())
 	}
 
+	st.brain = newServeBrain(st)
+	defer st.brain.Close()
+
 	srv := rpc.NewServer()
 	if cfg.Token == "" {
 		srv.DisableAuth()
@@ -428,6 +440,11 @@ func (st *serveState) install(s *session, epoch uint64) {
 	st.epoch.Store(epoch)
 	st.resetCommander(s)
 	st.onlineSince = time.Now()
+	// The brain's views are made here, on the loop, before the session is published: its spell state and
+	// table, and the event log its goroutine appends to, all exist before the first load can see them.
+	st.brainState.Store(s.ownSpellState())
+	st.brainSpells.Store(s.spellTable())
+	s.EventLog()
 	st.session.Store(s)
 	// The session is in the world: the map recorder keeps the run from here until teardown.
 	s.mapRec = newServeMapRecorder(st)

@@ -128,11 +128,11 @@ func effectAmount(e spells.Effect, m spells.Meta, level uint32) float64 {
 
 // healAmount is what a heal spell heals in all, without bonus healing: a direct heal's value, or a periodic heal's value per tick
 // over the aura's duration (the tick is 3 s).
-func healAmount(m spells.Meta, level uint32) float64 {
+func healAmount(c *Ctx, m spells.Meta, level uint32) float64 {
 	var total float64
 	for _, e := range m.Effects {
 		switch {
-		case e.Effect == 10 || (e.Effect == 77 && scriptHeal(m)): // SPELL_EFFECT_HEAL, or the script effect of Flash of Light
+		case e.Effect == 10 || (e.Effect == 77 && scriptHeal(c, m)): // SPELL_EFFECT_HEAL, or the script effect of Flash of Light
 			total += effectAmount(e, m, level)
 		case e.Effect == 6 && e.Aura == 8 && m.DurationMS > 0: // apply aura: periodic heal
 			total += effectAmount(e, m, level) * float64(m.DurationMS) / float64(hotTick.Milliseconds())
@@ -142,10 +142,10 @@ func healAmount(m spells.Meta, level uint32) float64 {
 }
 
 // healDirectAmount is what a heal spell heals at once, without its heal over time.
-func healDirectAmount(m spells.Meta, level uint32) float64 {
+func healDirectAmount(c *Ctx, m spells.Meta, level uint32) float64 {
 	var total float64
 	for _, e := range m.Effects {
-		if e.Effect == 10 || (e.Effect == 77 && scriptHeal(m)) { // SPELL_EFFECT_HEAL
+		if e.Effect == 10 || (e.Effect == 77 && scriptHeal(c, m)) { // SPELL_EFFECT_HEAL
 			total += effectAmount(e, m, level)
 		}
 	}
@@ -196,8 +196,8 @@ func healOptions(c *Ctx, kit *HealKit) []healOption {
 	for _, name := range names {
 		ranks := c.Spells.Ranks(name) // lowest first
 		for i, id := range ranks {
-			m, ok := spells.Lookup(id)
-			if !ok || !isHealSpell(m) {
+			m, ok := c.Meta(id)
+			if !ok || !isHealSpell(c, m) {
 				continue
 			}
 			if i != len(ranks)-1 && int(m.Level) < int(c.Self.Level)-healRankWindow {
@@ -206,9 +206,9 @@ func healOptions(c *Ctx, kit *HealKit) []healOption {
 			if _, held := c.mem.held(id, c.Now); held || !Affordable(c, m) {
 				continue
 			}
-			amount := healAmount(m, c.Self.Level)
+			amount := healAmount(c, m, c.Self.Level)
 			if slices.Contains(kit.DirectOnly, name) {
-				amount = healDirectAmount(m, c.Self.Level)
+				amount = healDirectAmount(c, m, c.Self.Level)
 			}
 			out = append(out, healOption{ID: id, Name: name, Level: m.Level, Amount: amount, Cost: spellCost(c, m),
 				CastMS: m.CastMS, Fast: slices.Contains(kit.Fast, name), Multi: slices.Contains(kit.Multi, name)})
@@ -463,14 +463,14 @@ func incomingHeal(c *Ctx, g world.GUID) float64 {
 		if target != g {
 			return
 		}
-		m, ok := spells.Lookup(spell)
-		if !ok || !isHealSpell(m) || m.Flags.Has(spells.FlagAura) {
+		m, ok := c.Meta(spell)
+		if !ok || !isHealSpell(c, m) || m.Flags.Has(spells.FlagAura) {
 			return
 		}
 		if endsIn != nil && *endsIn < -500 {
 			return
 		}
-		sum += healAmount(m, c.Self.Level)
+		sum += healAmount(c, m, c.Self.Level)
 	}
 	for _, m := range c.Party {
 		if u, ok := c.Unit(m.GUID); ok && u.Casting != nil && m.GUID != c.Self.GUID {
@@ -600,7 +600,7 @@ func calcDispel(c *Ctx) DispelPlan {
 			if !a.Harmful || slices.ContainsFunc(noDispel, func(n string) bool { return strings.EqualFold(n, a.Name) }) || tacticNoDispel(c, a) {
 				continue
 			}
-			m, ok := spells.Lookup(a.SpellID)
+			m, ok := c.Meta(a.SpellID)
 			if !ok || m.Dispel == 0 || c.mem.heal.dispelTried(dispelKey{u.GUID, a.SpellID}, c.Now) {
 				continue
 			}
@@ -628,7 +628,7 @@ func calcDispel(c *Ctx) DispelPlan {
 				continue
 			}
 			// The dispel's own range, not the heal's: Dispel Magic, Cure Disease and Abolish Disease reach 30 yd.
-			if sm, ok := spells.Lookup(spell); ok && sm.RangeMax > 0 && float64(u.Distance) > float64(sm.RangeMax)-dispelSlack {
+			if sm, ok := c.Meta(spell); ok && sm.RangeMax > 0 && float64(u.Distance) > float64(sm.RangeMax)-dispelSlack {
 				if urgent && far == nil && float64(u.Distance) <= healReach+float64(sm.RangeMax) {
 					far = u
 				}

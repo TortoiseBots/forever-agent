@@ -972,9 +972,10 @@ func registerServeMethods(srv *rpc.Server, st *serveState) {
 	registerBankMethods(srv, st)
 	registerAddonHostMethods(srv, st)
 
-	registerDungeonMethods(srv, st) // #216: dungeon_run/status/stop/pause/resume and plan_check
-	registerBotViewMethods(srv, st) // #216: bot_view
-	registerTBMMethods(srv, st)     // #216: tbm, tbm_handshake, tbm_send
+	registerDungeonMethods(srv, st)         // #216: dungeon_run/status/stop/pause/resume and plan_check
+	registerBotViewMethods(srv, st)         // #216: bot_view
+	registerTBMMethods(srv, st)             // #216: tbm, tbm_handshake, tbm_send
+	registerBrainMethods(srv, st, st.brain) // #313 piece 1 phase 4: brain_start/status/stop on Forever
 	// #216: the old names this server refuses answer -32003 with their
 	// documented reason (serve_rpc_methods.go); no name is left "not ported".
 	registerRefusedMethods(srv)

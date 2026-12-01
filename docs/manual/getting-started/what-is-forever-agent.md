@@ -104,7 +104,7 @@ The Turtle packages and the old documentation are under `docs/turtle/`.
 | `walk-preflight` | none yet: [raid-autopilot](../bots-and-raids/raid-autopilot.md) `--forever` is the Forever path |
 | `trace-score` | none: it reads a 1.12 run trace |
 | `pulltest`, `tune-diff` | none: Turtle test and tuning tools |
-| `rotation` | none: the Turtle brain |
+| `rotation` | `rotation check --forever` and `rotation show --forever`; the brain itself runs on a `forever serve` daemon ([the client brain](../daemon/brain.md)) |
 | `fight-score`, `dashboard-replay` | none: they read Turtle dashboard recordings |
 
 Every other command works on both stacks, or takes `--forever` where its Forever mode differs; the pages of this

@@ -103,7 +103,7 @@ func TestShamanSpellData(t *testing.T) {
 		}
 	}
 	for _, id := range []uint32{shHW1, shLHW1, shChainHeal} {
-		if m := mustMeta(id); !m.Flags.Has(spells.FlagHeal) || healDirectAmount(m, 40) == 0 || healAmount(m, 40) != healDirectAmount(m, 40) {
+		if m := mustMeta(id); !m.Flags.Has(spells.FlagHeal) || healDirectAmount(&Ctx{}, m, 40) == 0 || healAmount(&Ctx{}, m, 40) != healDirectAmount(&Ctx{}, m, 40) {
 			t.Errorf("%s: %+v", spells.Name(id), m)
 		}
 	}

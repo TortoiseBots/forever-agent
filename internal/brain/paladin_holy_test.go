@@ -102,8 +102,8 @@ func TestHolyPaladinHealsWithHolyLightAndKeepsFlashOfLightForLowHealth(t *testin
 		t.Fatalf("%+v", d)
 	}
 	// Flash of Light heals through a script effect in this data: the amount is counted all the same.
-	if m, _ := spells.Lookup(plFoL5); healAmount(m, 50) < 250 || !isHealSpell(m) || m.Flags.Has(spells.FlagHeal) {
-		t.Fatalf("%+v %v", m, healAmount(m, 50))
+	if m, _ := spells.Lookup(plFoL5); healAmount(&Ctx{}, m, 50) < 250 || !isHealSpell(&Ctx{}, m) || m.Flags.Has(spells.FlagHeal) {
+		t.Fatalf("%+v %v", m, healAmount(&Ctx{}, m, 50))
 	}
 }
 
@@ -597,7 +597,7 @@ func TestHolyPaladinSpellData(t *testing.T) {
 	}
 	for _, id := range []uint32{19750, plFoL3, plFoL5, 51743} {
 		m, _ := spells.Lookup(id)
-		if m.Flags.Has(spells.FlagHeal) || m.Effects[0].Effect != 77 || !isHealSpell(m) {
+		if m.Flags.Has(spells.FlagHeal) || m.Effects[0].Effect != 77 || !isHealSpell(&Ctx{}, m) {
 			t.Errorf("Flash of Light %d: %+v", id, m)
 		}
 	}

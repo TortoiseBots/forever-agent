@@ -766,6 +766,17 @@ func (s *session) Attack(ctx context.Context, guid wire.GUID, hooks ...FightHook
 // timeout; a refusal the server gives by name is the outcome, not an error. The wait is bounded by castWaitMax
 // whatever the start names, and the pending state is cleared on every exit.
 func (s *session) Cast(ctx context.Context, spellID int32, target wire.GUID, window RangeWindow) (string, error) {
+	block := combat.SelfTarget()
+	if !target.IsZero() {
+		block = combat.UnitTarget(target)
+	}
+	return s.castAt(ctx, spellID, target, block, window)
+}
+
+// castAt sends CMSG_CAST_SPELL for one spell with the target block the caller built (a unit, the caster or a
+// ground point, castport.go) and waits for its go or failure, as Cast does. A zero target skips the range and
+// facing checks.
+func (s *session) castAt(ctx context.Context, spellID int32, target wire.GUID, targetBlock combat.SpellTarget, window RangeWindow) (string, error) {
 	if s.mover == nil {
 		return "", errors.New("world: no mover (the character's create block never arrived)")
 	}
@@ -777,7 +788,6 @@ func (s *session) Cast(ctx context.Context, spellID int32, target wire.GUID, win
 			return "", err
 		}
 	}
-	targetBlock := combat.SelfTarget()
 	if !target.IsZero() {
 		t, err := s.liveUnit(target)
 		if err != nil {
@@ -798,7 +808,6 @@ func (s *session) Cast(ctx context.Context, spellID int32, target wire.GUID, win
 				return "", fmt.Errorf("world: facing the target: %w", err)
 			}
 		}
-		targetBlock = combat.UnitTarget(target)
 	}
 	s.castSerial++
 	castID := combat.CastGUID(s.world.MapID(), spellID, s.castSerial)
