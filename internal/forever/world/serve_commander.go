@@ -311,10 +311,10 @@ func (s *session) serveCommander(ctx context.Context, st *serveState, p serveCom
 			return ServeCommander{}, &rpc.Error{Code: rpc.CodeInvalidParams, Message: "commander cmd: verb is required"}
 		}
 		// cmd forwards a raw `.tb <verb> <args>` line, so `cmd run start|resume` starts a run like the typed
-		// verb does: it must not do so beside a running brain.
-		if strings.EqualFold(strings.TrimSpace(p.Verb), "run") && len(p.Args) > 0 {
+		// verb does, and the module resolves abbreviations: it must not do so beside a running brain.
+		if strings.TrimSpace(p.Verb) != "" && len(p.Args) > 0 && moduleWordIs(strings.ToLower(strings.TrimSpace(p.Verb)), "run") {
 			sub := strings.ToLower(strings.TrimSpace(p.Args[0]))
-			if sub == "start" || sub == "resume" {
+			if moduleWordIs(sub, "start") || moduleWordIs(sub, "resume") {
 				if err := st.brainDriverError("commander cmd"); err != nil {
 					return ServeCommander{}, err
 				}
@@ -352,7 +352,7 @@ func (s *session) serveCommander(ctx context.Context, st *serveState, p serveCom
 		// The reason words of `run stop` are several, the plan and the event sequence one; the controller's
 		// checks are the module's own grammar's. A start or resume drives the character, so it refuses beside a
 		// running brain (dungeon_run does the same at its own door).
-		if verb == "start" || verb == "resume" {
+		if moduleWordIs(verb, "start") || moduleWordIs(verb, "resume") {
 			if err := st.brainDriverError("commander run " + verb); err != nil {
 				return ServeCommander{}, err
 			}

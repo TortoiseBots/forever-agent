@@ -221,6 +221,40 @@ func TestCastPortCancelsAQueuedRequestWhenTheCallerGivesUp(t *testing.T) {
 	if n := f.countCore(wire.CMSGCancelQueuedSpell); n != 1 {
 		t.Fatalf("%d queued-spell cancel packet(s), want 1", n)
 	}
+	// The queue is cleared before the active cancel: a request that becomes active in between is caught by the
+	// second packet.
+	q, c := -1, -1
+	for i, core := range f.sentCores() {
+		if core == wire.CMSGCancelQueuedSpell && q < 0 {
+			q = i
+		}
+		if core == wire.CMSGCancelCast && c < 0 {
+			c = i
+		}
+	}
+	if q < 0 || c < 0 || q > c {
+		t.Fatalf("the cancels went out as %v, want the queued-spell cancel first", f.sentCores())
+	}
+}
+
+// TestCastAbandonRecancelsAStartThatLandsDuringTheDrain: if the server's START arrives after the cancel went out
+// (the queued request became the current spell), that spell is cancelled too, by the id the server named.
+func TestCastAbandonRecancelsAStartThatLandsDuringTheDrain(t *testing.T) {
+	f, s := portSession(t, 116)
+	f.castSpell = 116
+	f.castStartDelay = 500 * time.Millisecond
+	f.castNoAnswer = true
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var once sync.Once
+	f.beforeWait = func(time.Time) { once.Do(cancel) }
+	_, err := s.CastPort(ctx, 116, f.target)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("an abandoned cast answered %v", err)
+	}
+	if n := f.countCore(wire.CMSGCancelCast); n != 2 {
+		t.Fatalf("%d cancel packet(s), want 2 (the request, then the start that landed during the drain)", n)
+	}
 }
 
 func TestCastPortCastsAtAUnit(t *testing.T) {

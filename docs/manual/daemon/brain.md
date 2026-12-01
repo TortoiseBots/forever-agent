@@ -44,9 +44,10 @@ may still drive the character, and only a character the module does not hold at 
 exclusion holds the other way too: `follow_start`, `dungeon_run`, `dungeon_resume` and the commander's `run start`
 and `run resume` refuse with `-32003` while the brain runs ("brain_stop it first"), and `dungeon_run` checks once
 more on the session thread after its preflight, so a brain started during the preflight still blocks the run. The
-raw doors refuse the same commands: `gm` and `bot` with a `.tb run start` or `.tb run resume` line (a leading
-`!` included) and the commander's `cmd run start`/`resume` answer `-32003` and send nothing. `brain_start` also
-refuses while a `brain_stop` is still ending the brain's spell, which the driver guard covers too.
+raw doors refuse the same commands: `gm`, `bot` and `chat` with a `.tb run start` or `.tb run resume` line (a
+leading `!` and abbreviated command words included) and the commander's `cmd run start`/`resume` answer `-32003`
+and send nothing. `brain_start` also refuses while a `brain_stop` is still ending the brain's spell, which the
+driver guard covers too.
 `brain_status` and `brain_stop` are answered on the RPC thread whether or not a session is live, so a brain can be
 stopped during a reconnect and does not resume when the replacement session comes online. A brain that was not
 stopped outlives a reconnect on purpose: its controller belongs to the daemon, not the link, so a cast sent while
@@ -103,12 +104,14 @@ A refusal the server names is the cast's outcome (the state records it, and the 
 A cast that went out and is then abandoned (a stop, a timeout, a dead link) is cancelled on the core with
 `CMSG_CANCEL_CAST` before the call returns, and its late answers are dropped, so a spell the brain stopped does not
 land afterwards. A request the core queued but has not begun (a cast sent in the tail of a cooldown) answers no
-cancel-cast, so the queued-spell cancel (`CMSG_CANCEL_QUEUED_SPELL`) is sent as well when no start was seen.
+cancel-cast, so the queued-spell cancel (`CMSG_CANCEL_QUEUED_SPELL`) goes first, the active cancel after it, and a
+start that lands during the stop's drain is cancelled again by the id the server named.
 `brain_stop` also ends a cast's wait at once when the brain's three-second action budget already ran out under it,
 and cancels whatever spell the character still has in flight on the loop — a channel included, which outlives the
 cast that started it. The driver guard stays held until that loop call returns, at most two seconds; a call the
 loop does not reach in that window answers an ended context, so it sends nothing when it runs later and cannot
-touch the next driver's spell.
+touch the next driver's spell. A stop of a brain that is not running sends nothing at all, so a stop retry after
+another driver took over cannot interrupt that driver's spell.
 
 # Spell data and rotations
 

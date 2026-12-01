@@ -544,6 +544,9 @@ type serveBrain struct {
 	// cleanup has run: the controller is already not running then, and a driver that started in that gap could
 	// have its own spell cancelled by the cleanup.
 	stopping atomic.Bool
+	// stopMu serializes the stop sequence: two stops at once must not clear the guard while the other's cleanup
+	// still runs.
+	stopMu sync.Mutex
 }
 
 // newServeBrain builds the daemon's brain over st; the controller starts idle.
@@ -640,8 +643,9 @@ func (st *serveState) brainDriverError(name string) error {
 
 // moduleRunDrives reports whether a raw module command line starts or resumes a run: `.tb run start` and
 // `.tb run resume` make the module drive the character just as the typed verbs do, so the raw doors (gm, bot,
-// commander cmd) must refuse them beside a running brain too. The core accepts a leading `.` or `!` as the
-// command mark and the bot door also takes `.bot`, so every spelling is read the same way.
+// chat, commander cmd) must refuse them beside a running brain too. The core accepts a leading `.` or `!` as the
+// command mark, the bot door also takes `.bot`, and its command parser resolves a prefix, so every spelling is
+// read the same way.
 func moduleRunDrives(text string) bool {
 	f := strings.Fields(strings.ToLower(text))
 	if len(f) < 2 {
@@ -653,7 +657,17 @@ func moduleRunDrives(text string) bool {
 	default:
 		return false
 	}
-	return len(f) >= 2 && f[0] == "run" && (f[1] == "start" || f[1] == "resume")
+	if len(f) < 2 || !moduleWordIs(f[0], "run") {
+		return false
+	}
+	return moduleWordIs(f[1], "start") || moduleWordIs(f[1], "resume")
+}
+
+// moduleWordIs reports whether a typed command word is that word or a prefix of it: the core's parser resolves
+// prefixes, so `ru start` reaches `run start`. A short prefix may be ambiguous and refused by the core anyway;
+// refusing it beside a running brain costs nothing, while missing it lets a run drive.
+func moduleWordIs(word, full string) bool {
+	return word != "" && len(word) <= len(full) && strings.HasPrefix(full, word)
 }
 
 // start serves brain_start: the parameters are the Turtle daemon's, and the brain refuses bad ones as it
@@ -749,6 +763,13 @@ func registerBrainMethods(srv *rpc.Server, st *serveState, b *serveBrain) {
 	srv.Register("brain_stop", rpc.Typed(func(_ context.Context, _ serveEmpty) (brain.Status, error) {
 		if b == nil {
 			return needBrain()
+		}
+		b.stopMu.Lock()
+		defer b.stopMu.Unlock()
+		// A brain that is not running owns no spell: an idle stop, or a retry after another driver took over,
+		// must not touch whatever is being cast now.
+		if !b.ctl.Running() {
+			return b.ctl.Stop(), nil
 		}
 		// A cast waiting now ends with the stop (its wait may already have outlived the tick's own deadline), so
 		// the controller does not sit on it and the spell does not outlive the stop on the server.

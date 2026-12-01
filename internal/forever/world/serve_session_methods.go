@@ -640,6 +640,13 @@ func registerServeMethods(srv *rpc.Server, st *serveState) {
 		return s.serveTarget(p)
 	}))
 	srv.Register("chat", serveCallTyped(st, func(s *session, ctx context.Context, p serveChatParams) (serveEmpty, error) {
+		// Chat text reaches the core's command parser too, so a `.tb` run start or resume hides behind it: the
+		// brain owns the character, and the message must not start a run beside it.
+		if moduleRunDrives(p.Text) {
+			if err := st.brainDriverError("chat"); err != nil {
+				return serveEmpty{}, err
+			}
+		}
 		return serveEmpty{}, s.serveChat(ctx, p.Type, p.Text, p.To)
 	}))
 	srv.Register("join_channel", serveCallTyped(st, func(s *session, ctx context.Context, p serveChannelParams) (ServeChannelJoin, error) {

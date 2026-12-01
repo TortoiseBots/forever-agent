@@ -503,7 +503,10 @@ func TestModuleRunDrives(t *testing.T) {
 		{"!tb run start Tanka ragefire_chasm", true},
 		{"!TB run resume Tanka", true},
 		{".bot run start Tanka ragefire_chasm", true},
+		{".tb ru start Tanka ragefire_chasm", true},
+		{".tb run res Tanka", true},
 		{".tb run status all", false},
+		{".tb rebind Tanka", false},
 		{".tb run stop Tanka", false},
 		{".tb order party stay", false},
 		{".tb run", false},
@@ -571,6 +574,54 @@ func TestServeBotRawRunRefusesWhileTheBrainRuns(t *testing.T) {
 		}
 	}
 	a.mustCall(t, "brain_stop", nil)
+}
+
+// TestServeChatRawRunRefusesWhileTheBrainRuns: chat text reaches the core's command parser, so a `.tb` run
+// start through the chat method is refused beside a running brain and the message is not sent.
+func TestServeChatRawRunRefusesWhileTheBrainRuns(t *testing.T) {
+	f := newFakeServer(t)
+	f.serveMode = true
+	f.serveCommander = brainRunScene("stopped")
+	defer f.close()
+	steps := &stepLog{}
+	a := startServeDaemon(t, f, steps)
+	waitServeState(t, a, "online", steps)
+	defer func() {
+		a.stop(t)
+		f.wait(t)
+	}()
+	var bs brain.Status
+	json.Unmarshal(a.mustCall(t, "brain_start", map[string]any{"strategies": []string{"frost_mage"}}), &bs)
+	if !bs.Running {
+		t.Fatalf("brain_start: %+v", bs)
+	}
+	a.mustFail(t, "chat", map[string]any{"type": "say", "text": ".tb ru start Tanka ragefire_chasm"}, -32003, "brain_start is driving the character")
+	for _, ln := range f.serveTBLines() {
+		if strings.HasPrefix(ln, ".tb ru start") {
+			t.Fatalf("a raw run started beside the brain: %q", ln)
+		}
+	}
+	a.mustCall(t, "brain_stop", nil)
+}
+
+// TestServeBrainStopIdleSendsNoCancel: a brain that never ran owns no spell, so an idle stop (or a retry after
+// another driver took over) sends no cancel and cannot interrupt that driver's spell.
+func TestServeBrainStopIdleSendsNoCancel(t *testing.T) {
+	f := newFakeServer(t)
+	f.serveMode = true
+	f.serveCommander = brainRunScene("stopped")
+	defer f.close()
+	steps := &stepLog{}
+	a := startServeDaemon(t, f, steps)
+	waitServeState(t, a, "online", steps)
+	defer func() {
+		a.stop(t)
+		f.wait(t)
+	}()
+	a.mustCall(t, "brain_stop", nil)
+	if n := f.cancelCount(); n != 0 {
+		t.Fatalf("%d cancel packet(s) from an idle stop", n)
+	}
 }
 
 // TestServeFollowStartRefusesWhileTheBrainRuns: the other start order — the brain runs first, and follow_start
