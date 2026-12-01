@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -597,5 +598,258 @@ func TestPlayRaidJoinedBossEndsTheRunAfterTheFight(t *testing.T) {
 	}
 	if !afterFight {
 		t.Fatalf("raid_boss_reached events = %+v; want the fight's own (after_fight)", events)
+	}
+}
+
+// raidRosterNames is every bot of a raid group, in FORM's order.
+func raidRosterNames(group *PlayRaid) []string {
+	names := append(append([]string{}, group.Tanks...), group.Healers...)
+	return append(names, group.DPS...)
+}
+
+// raidEntryScript is a raid test's group port over the fake: the fake's own roster, with the bots' places scripted
+// from the first read on the instance map. BotPos alone cannot place a bot far only after the entrance trigger (a
+// bot far on the portal map stops TRAVEL), and the map change is when the live run's raid strung out.
+type raidEntryScript struct {
+	*PlayFake
+	started bool
+	start   func(f *PlayFake)
+}
+
+// Roster is the fake's roster, with the script started on the raid's first read inside the instance.
+func (g *raidEntryScript) Roster() []PartyMember {
+	if !g.started && g.SelfMap == g.Route.Map {
+		g.started = true
+		g.start(g.PlayFake)
+	}
+	return g.PlayFake.Roster()
+}
+
+// TestPlayRaidEntryGathersBeforeFirstWalk: a raid whose bots are 200 yd behind on the instance map gathers at the
+// entrance before the leader walks: no pull_stand and no leg walk until every one of the 19 stands within
+// PlayRaidEntryYd, one raid_gather and one raid_gathered, then the run is the run it was.
+func TestPlayRaidEntryGathersBeforeFirstWalk(t *testing.T) {
+	group := raidGroup(14) // nineteen bots beside the leader
+	far := append(append(append([]string{}, group.Tanks...), group.Healers...), group.DPS[:7]...)
+	rig := newRaidRig(t, group, true, nil)
+	var entry time.Time
+	earlyWalks := 0
+	rig.fake.OnWalk = func(f *PlayFake, to Vec3) {
+		if f.SelfMap == f.Route.Map && !entry.IsZero() && f.Clock.Now().Before(entry.Add(32*time.Second)) {
+			earlyWalks++
+		}
+	}
+	script := &raidEntryScript{PlayFake: rig.fake}
+	script.start = func(f *PlayFake) {
+		entry = f.Clock.Now()
+		for _, name := range far {
+			key := strings.ToLower(name)
+			f.BotPos[key] = Vec3{210, 0, 0} // 200 yd from the entrance
+			f.Stuck[key] = true             // the follow order does not move a bot that walks by itself
+		}
+		// The twelve walk in over 40 s, 25 yd per 5 s; once they stand with the leader they follow it.
+		for step := 1; step <= 8; step++ {
+			f.Clock.After(time.Duration(step*5)*time.Second, func() {
+				x := float32(210 - 25*step)
+				for _, name := range far {
+					f.BotPos[strings.ToLower(name)] = Vec3{x, 0, 0}
+				}
+				if step == 8 {
+					for _, name := range far {
+						key := strings.ToLower(name)
+						delete(f.Stuck, key)
+						f.Moved[key] = true
+					}
+				}
+			})
+		}
+	}
+	rig.ports.Group = script
+	rig.cfg.Out = t.TempDir()
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "clear" {
+		t.Fatalf("stop = %q; want clear after the gather (states %v)", res.Stop, res.States)
+	}
+	gather := playTraceEvents(t, res, "raid_gather")
+	if len(gather) != 1 {
+		t.Fatalf("raid_gather events = %d; want one", len(gather))
+	}
+	if bots, _ := gather[0].D["bots"].(float64); int(bots) != len(far) {
+		t.Fatalf("raid_gather bots = %v; want %d", gather[0].D["bots"], len(far))
+	}
+	if yd, _ := gather[0].D["yd"].(float64); int(yd) != 200 {
+		t.Fatalf("raid_gather yd = %v; want 200", gather[0].D["yd"])
+	}
+	gathered := playTraceEvents(t, res, "raid_gathered")
+	if len(gathered) != 1 {
+		t.Fatalf("raid_gathered events = %d; want one", len(gathered))
+	}
+	if s, _ := gathered[0].D["s"].(float64); s < 30 || s > 42 {
+		t.Fatalf("raid_gathered s = %v; want the walk in of about 40 s", gathered[0].D["s"])
+	}
+	if gather[0].T > gathered[0].T {
+		t.Fatalf("raid_gathered at %d before raid_gather at %d", gathered[0].T, gather[0].T)
+	}
+	for _, ev := range playTraceEvents(t, res, "pull_stand") {
+		if ev.T < gathered[0].T {
+			t.Fatalf("pull_stand at %d before the raid gathered at %d", ev.T, gathered[0].T)
+		}
+	}
+	if earlyWalks != 0 {
+		t.Fatalf("the leader walked %d time(s) before the raid was together", earlyWalks)
+	}
+	if len(rig.fake.Walks) == 0 {
+		t.Fatal("the run never walked the leg after the gather")
+	}
+}
+
+// TestPlayRaidEntryGatherStopsStraggler: one bot stays 200 yd away: the ladder follows it at 30 s, tries the summon
+// at 90 s and stops the run at 150 s naming it, and the leader never walks a leg.
+func TestPlayRaidEntryGatherStopsStraggler(t *testing.T) {
+	group := raidGroup(14)
+	stray := group.DPS[0]
+	rig := newRaidRig(t, group, true, nil)
+	script := &raidEntryScript{PlayFake: rig.fake}
+	script.start = func(f *PlayFake) {
+		key := strings.ToLower(stray)
+		f.BotPos[key] = Vec3{210, 0, 0} // 200 yd from the entrance, and it stays there
+		f.Stuck[key] = true
+	}
+	rig.ports.Group = script
+	rig.cfg.Out = t.TempDir()
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if !strings.HasPrefix(res.Stop, "straggler") {
+		t.Fatalf("stop = %q; want a straggler stop", res.Stop)
+	}
+	if !strings.Contains(res.Stop, "@200yd") {
+		t.Fatalf("stop = %q; want the straggler's 200 yd", res.Stop)
+	}
+	if n := playCountLines(rig.fake.Actions, ".bot follow "+stray); n != 1 {
+		t.Fatalf("follow orders for %s = %d; want one at the ladder's 30 s", stray, n)
+	}
+	if n := playCountLines(rig.fake.Actions, ".bot summon "+stray); n != 1 {
+		t.Fatalf("summon orders for %s = %d; want one at the ladder's 90 s", stray, n)
+	}
+	if len(rig.fake.Walks) != 0 {
+		t.Fatalf("the leader walked %d time(s) before the raid gathered", len(rig.fake.Walks))
+	}
+	gather := playTraceEvents(t, res, "raid_gather")
+	if len(gather) != 1 {
+		t.Fatalf("raid_gather events = %d; want one naming the straggler", len(gather))
+	}
+	if len(playTraceEvents(t, res, "raid_gathered")) != 0 {
+		t.Fatal("raid_gathered was recorded although the raid never came together")
+	}
+}
+
+// TestPlayRaidEntryNoGatherWhenTogether: a raid already within PlayRaidEntryYd at the entrance records neither event:
+// the normal case stays silent.
+func TestPlayRaidEntryNoGatherWhenTogether(t *testing.T) {
+	rig := newRaidRig(t, raidGroup(12), true, nil)
+	rig.cfg.Out = t.TempDir()
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "clear" {
+		t.Fatalf("stop = %q; want clear (states %v)", res.Stop, res.States)
+	}
+	if n := len(playTraceEvents(t, res, "raid_gather")) + len(playTraceEvents(t, res, "raid_gathered")); n != 0 {
+		t.Fatalf("the raid entered together and %d gather event(s) were recorded", n)
+	}
+	if len(playTraceEvents(t, res, "entered")) != 1 {
+		t.Fatal("the run did not record its entrance")
+	}
+}
+
+// TestPlayPartyEntryUnchanged: the five-bot party keeps its entrance exactly: a bot 200 yd behind on the instance map
+// gets no raid gather, and the run walks its first leg and stops on its own straggler ladder as before.
+func TestPlayPartyEntryUnchanged(t *testing.T) {
+	rig := newPlayRig(t, nil)
+	script := &raidEntryScript{PlayFake: rig.fake}
+	script.start = func(f *PlayFake) {
+		key := strings.ToLower(playBots[3])
+		f.BotPos[key] = Vec3{10, 0, 200} // 200 yd from the entrance, off the leg's line
+		f.Stuck[key] = true
+	}
+	rig.ports.Group = script
+	rig.cfg.Out = t.TempDir()
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if n := len(playTraceEvents(t, res, "raid_gather")) + len(playTraceEvents(t, res, "raid_gathered")); n != 0 {
+		t.Fatalf("a five-bot party recorded %d raid gather event(s)", n)
+	}
+	if !slices.Contains(res.States, StateLegWalk) {
+		t.Fatalf("states = %v; want the party's own leg walk", res.States)
+	}
+	if !strings.HasPrefix(res.Stop, "straggler") {
+		t.Fatalf("stop = %q; want the party's own straggler stop", res.Stop)
+	}
+}
+
+// TestPlayRaidFirstPullGatherAfterSpentEpisode (part B): a gate that spent its episode before the raid's first leg
+// leaves p.regroupSince set; the entry gather clears it, so the first pull's gather runs its own hold (regroup_hold
+// with why "gather") instead of returning at once.
+func TestPlayRaidFirstPullGatherAfterSpentEpisode(t *testing.T) {
+	group := raidGroup(12)
+	rig := newRaidRig(t, group, true, nil)
+	for _, b := range rig.fake.GoldenOwner.Bots {
+		b.Online, b.InParty = true, true // the group FORM leaves behind
+	}
+	// The walk gate spends its attempts before the raid enters: every bot stands 100 yd back and does not follow.
+	for _, name := range raidRosterNames(group) {
+		key := strings.ToLower(name)
+		rig.fake.BotPos[key] = Vec3{0, 0, 0}
+		rig.fake.Stuck[key] = true
+	}
+	rig.cfg.Out = t.TempDir()
+	p := newPlayRun(rig.route, rig.ports, rig.cfg)
+	if !p.holdGate(context.Background(), "walk") {
+		t.Fatal("the walk gate stopped the run instead of spending its attempts")
+	}
+	if p.regroupSince.IsZero() {
+		t.Fatal("the spent walk gate left no episode to clear")
+	}
+	// The party comes back and the raid enters: the entry gather starts the first leg with a fresh episode.
+	for _, name := range raidRosterNames(group) {
+		rig.fake.Moved[strings.ToLower(name)] = true
+	}
+	if next := p.enter(context.Background()); next != StateLegWalk {
+		t.Fatalf("enter = %q; want LEG_WALK", next)
+	}
+	if !p.regroupSince.IsZero() {
+		t.Fatal("the entry gather left the spent episode set: the first pull's gather would skip its hold")
+	}
+	// The pull's stand is the entrance itself, so the gather begins where the leader already stands (no approach walk
+	// between the entry gather and the pull's own gather).
+	rig.route.Legs[0].Groups[0].Approach = []Vec3{{10, 0, 0}}
+	// The party is left behind again right before the first pull's gather, and comes back while it holds.
+	for _, name := range raidRosterNames(group) {
+		key := strings.ToLower(name)
+		delete(rig.fake.Moved, key)
+		rig.fake.BotPos[key] = Vec3{-90, 0, 0} // 100 yd from the entrance at (10, 0, 0)
+		rig.fake.Stuck[key] = true
+	}
+	rig.fake.Clock.After(10*time.Second, func() {
+		for _, name := range raidRosterNames(group) {
+			rig.fake.Moved[strings.ToLower(name)] = true
+		}
+	})
+	g, ok := p.route.GroupByID(0)
+	if !ok {
+		t.Fatal("the test plan has no pull group 0")
+	}
+	if !p.pullApproach(context.Background(), g) {
+		t.Fatal("the first pull's gather did not finish")
+	}
+	p.finish()
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	gathered := false
+	for _, hold := range events(tf, "regroup_hold") {
+		if why, _ := hold.D["why"].(string); why == "gather" {
+			gathered = true
+		}
+	}
+	if !gathered {
+		t.Fatal("the first pull's gather skipped its hold after the spent episode")
 	}
 }
