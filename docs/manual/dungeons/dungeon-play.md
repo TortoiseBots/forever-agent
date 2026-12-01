@@ -84,10 +84,12 @@ A player run follows the plan inside the fight:
   and its icon is taken off the server (`cc_clear`, `target`).
 - **Boss tactics.** The boss's `first` entries are killed first, then its tactics `kill_first` entries, then the boss;
   a `kill_first` add that joins the fight after the pull while the boss still lives takes the skull over, so the order
-  holds for a summon too; a `never_target` entry is never the skull or the cross, and once the boss and every unit of
-  that order are down an engaged `never_target` add no longer keeps the fight open (the run does not wait for a target
-  it may not attack). A unit of that entry is never a stranger pull on the leg and no new fight is joined on it: an
-  add that outlived the boss is left alone instead of becoming the next pull.
+  holds for a summon too, but only a unit the order ranks strictly above the skull in hand takes it over: several live
+  units of one `first` or `kill_first` entry never move the skull, which stays on its unit — and the tank's and the
+  damage dealers' orders with it — until that unit dies; a `never_target` entry is never the skull or the cross, and
+  once the boss and every unit of that order are down an engaged `never_target` add no longer keeps the fight open
+  (the run does not wait for a target it may not attack). A unit of that entry is never a stranger pull on the leg and
+  no new fight is joined on it: an add that outlived the boss is left alone instead of becoming the next pull.
   `interrupt`, `dispel` and `no_dispel` stay the server module's own bots' work.
 - **The leader's move out.** In a boss fight, when a live unit casts a `move_out` spell (by id, or by name through the
   Forever spell table) and the leader stands within its `yards`, it stops swinging and walks to `yards + 3 yd`

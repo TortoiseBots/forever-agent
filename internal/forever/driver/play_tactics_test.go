@@ -782,6 +782,144 @@ func TestPlaySummonedKillFirstPreemptsBoss(t *testing.T) {
 	}
 }
 
+// skullMarksBefore is every skull the fake was told to mark before at, in order: the fake writes one "mark" action per
+// Marks entry, so the two lists pair up.
+func skullMarksBefore(f *PlayFake, at time.Time) []wire.GUID {
+	var out []wire.GUID
+	j := 0
+	for _, a := range f.Actions {
+		if a.Line != "mark" {
+			continue
+		}
+		if j < len(f.Marks) && a.At.Before(at) && f.Marks[j].Mark == party.MarkSkull {
+			out = append(out, f.Marks[j].Target)
+		}
+		j++
+	}
+	return out
+}
+
+// TestPlayBossSkullHoldsTieUntilDeath: three live units of one `first` entry whose nearest changes every pass are a
+// tie in the boss order: the skull stays on the unit it was pulled with until that unit dies, so the marks and the
+// tank's and the damage dealers' orders are not rewritten for a nearer unit of the same entry.
+func TestPlayBossSkullHoldsTieUntilDeath(t *testing.T) {
+	boss := fightGUID(80)
+	pythons := []wire.GUID{fightGUID(81), fightGUID(82), fightGUID(83)}
+	plan := tacticsBossPlan()
+	plan.Legs[0].Boss.First = []uint32{210}
+	var diedAt time.Time
+	served := map[string]bool{}
+	rig := newPlayFightRig(t, plan, func(f *PlayFake) {
+		f.AddUnit(Unit{GUID: boss, Entry: 200, Pos: Vec3{60, 0, 0}, HP: 100000, MaxHP: 100000})
+		for i, g := range pythons {
+			f.AddUnit(Unit{GUID: g, Entry: 210, Pos: Vec3{60, float32(4 + 4*i), 0}, HP: 2000, MaxHP: 2000})
+		}
+		f.OnFightTick = func(f *PlayFake) {
+			// The nearest of the three changes every pass: the view serves them in another order.
+			var live []int
+			for i, u := range f.units {
+				if u.Entry == 210 && !u.Dead {
+					live = append(live, i)
+				}
+			}
+			if len(live) > 1 {
+				vals := make([]Unit, len(live))
+				for k, i := range live {
+					vals[k] = f.units[i]
+				}
+				for k, i := range live {
+					f.units[i] = vals[(k+1)%len(live)]
+				}
+			}
+		}
+		f.OnUnits = func(f *PlayFake) {
+			var order []string
+			for _, u := range f.units {
+				if u.Entry != 210 {
+					continue
+				}
+				order = append(order, u.GUID.String())
+				if u.GUID == pythons[0] && u.Dead && diedAt.IsZero() {
+					diedAt = f.Clock.Now()
+				}
+			}
+			served[strings.Join(order, ",")] = true
+		}
+	})
+	rig.cfg.Out = t.TempDir()
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "clear" {
+		t.Fatalf("stop = %q; want clear", res.Stop)
+	}
+	if diedAt.IsZero() {
+		t.Fatal("the skull's unit never died")
+	}
+	if len(served) < 2 {
+		t.Fatalf("the view served %d orders of the three units; want the nearest to change", len(served))
+	}
+	marks := skullMarksBefore(rig.fake, diedAt)
+	if len(marks) == 0 {
+		t.Fatal("the skull was never marked before its unit died")
+	}
+	for _, g := range marks {
+		if g != pythons[0] {
+			t.Fatalf("skull marks before the skull died = %v; want only %v (one entry never outranks another)", marks, pythons[0])
+		}
+	}
+}
+
+// TestPlayBossSkullTakesHigherRank: a kill_first add that joins the fight ranks strictly above the kill_first unit in
+// hand, so the skull is taken over once and comes back to that unit when the add dies; the unit already in hand ranks
+// by its entry, never by being nearer.
+func TestPlayBossSkullTakesHigherRank(t *testing.T) {
+	boss, later, higher := fightGUID(80), fightGUID(81), fightGUID(82)
+	plan := tacticsBossPlan()
+	plan.Legs[0].Boss.Tactics = &tactics.Tactics{KillFirst: []uint32{220, 230}}
+	rig := newPlayFightRig(t, plan, func(f *PlayFake) {
+		f.AddUnit(Unit{GUID: boss, Entry: 200, Pos: Vec3{60, 0, 0}, HP: 100000, MaxHP: 100000})
+		ticks := 0
+		f.OnFightTick = func(f *PlayFake) {
+			ticks++
+			switch ticks {
+			case 1:
+				// The later kill_first entry joins the fight on the tank: it outranks the boss.
+				f.AddUnit(Unit{GUID: later, Entry: 230, Pos: Vec3{60, 4, 0}, HP: 40000, MaxHP: 40000, Target: wire.GUID{Low: 0x200}})
+			case 3:
+				// The kill_first entry listed before it joins too: it takes the skull from it.
+				f.AddUnit(Unit{GUID: higher, Entry: 220, Pos: Vec3{60, 8, 0}, HP: 2000, MaxHP: 2000, Target: wire.GUID{Low: 0x200}})
+			}
+		}
+	})
+	rig.cfg.Out = t.TempDir()
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "clear" {
+		t.Fatalf("stop = %q; want clear", res.Stop)
+	}
+	var skulls []wire.GUID
+	for _, m := range rig.fake.Marks {
+		if m.Mark == party.MarkSkull {
+			skulls = append(skulls, m.Target)
+		}
+	}
+	if len(skulls) < 3 || skulls[0] != boss {
+		t.Fatalf("skull marks = %v; want the boss first and then the higher-ranked add", skulls)
+	}
+	taken := 0
+	for i, g := range skulls {
+		if g != higher {
+			continue
+		}
+		taken++
+		// The add takes the skull from the unit it outranks and gives it back when it dies.
+		if i == 0 || skulls[i-1] != later || i+1 == len(skulls) || skulls[i+1] != later {
+			t.Fatalf("skull marks = %v; want the higher-ranked add between two marks on the unit it outranks", skulls)
+		}
+	}
+	if taken != 1 {
+		t.Fatalf("the higher-ranked add took the skull %d times; want once (marks %v)", taken, skulls)
+	}
+}
+
 // TestPlayMoveOutReadsTheWorldAgain: the boss dies during the leader's move out; the loop reads the world again before
 // it orders anything, so no attack is sent at the dead boss and the fight ends clear.
 func TestPlayMoveOutReadsTheWorldAgain(t *testing.T) {

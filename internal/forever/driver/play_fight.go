@@ -2476,9 +2476,11 @@ func (p *playRun) fight(ctx context.Context) string {
 			}
 		}
 		// A tactics kill_first add that joins the fight after the pull outranks a living boss: the plan's order is
-		// first, then those adds, then the boss. Its skull is taken over as soon as it engages the party.
+		// first, then those adds, then the boss. Its skull is taken over as soon as it engages the party, and only by a
+		// unit the order ranks strictly above the skull in hand: the nearest of several live units of one entry is no
+		// takeover, so a pack of one `first` entry never gets its skull re-marked and its orders re-sent each pass.
 		if p.bossRun && !p.skullGone(units) {
-			if next, cross := p.bossNext(units); !next.GUID.IsZero() && next.GUID != p.skull {
+			if next, cross := p.bossNext(units); !next.GUID.IsZero() && next.GUID != p.skull && p.bossTakeover(next, units) {
 				if !p.setSkull(ctx, next, cross, swinging) {
 					return ""
 				}
@@ -3232,6 +3234,46 @@ func (p *playRun) bossNext(units []Unit) (Unit, Unit) {
 		}
 	}
 	return p.bossOrder(leg.Boss, pool)
+}
+
+// bossRank is a unit's place in the boss fight's order (bossOrder): the leg's First entries in the plan's order, then
+// the boss's tactics kill_first entries in theirs, then the boss itself, then the rest of the pull. A lower tier or
+// index ranks first, and every unit of one entry shares a rank, so the nearest of several live units of one entry
+// never outranks the one in hand.
+func bossRank(b *Boss, u Unit) (tier, index int) {
+	for i, e := range b.First {
+		if u.Entry == e {
+			return 0, i
+		}
+	}
+	if b.Tactics != nil {
+		for i, e := range b.Tactics.KillFirst {
+			if u.Entry == e {
+				return 1, i
+			}
+		}
+	}
+	if u.Entry == b.Entry {
+		return 2, 0
+	}
+	return 3, 0
+}
+
+// bossTakeover says whether the boss fight's order puts next strictly before the skull in hand: a unit of a First or
+// kill_first entry listed ahead of the skull's, or a kill_first add before the boss. A tie (another live unit of the
+// skull's own entry) is no takeover, so the skull stays on the unit it was pulled with until that unit dies.
+func (p *playRun) bossTakeover(next Unit, units []Unit) bool {
+	leg := p.leg()
+	if leg == nil || leg.Boss == nil {
+		return false
+	}
+	cur, ok := unitByGUID(units, p.skull)
+	if !ok {
+		return false
+	}
+	nt, ni := bossRank(leg.Boss, next)
+	ct, ci := bossRank(leg.Boss, cur)
+	return nt < ct || (nt == ct && ni < ci)
 }
 
 // setSkull moves the fight's marks and orders to a new skull with the cross beside it: both icons, the tank (a pack
