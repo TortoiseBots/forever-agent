@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pjerra/forever-agent/internal/forever/objects"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
 	"github.com/pjerra/forever-agent/internal/foreverspells"
 )
@@ -124,19 +125,18 @@ func TestServeOpenObjectRefusesAKnownSpellThatDoesNotOpenLocks(t *testing.T) {
 	}
 }
 
-// TestServeOpenObjectCastsAnUnlearnedLockSpell: ForeverCore lets a cast name the object's own lock spell even when
-// the character does not know it (Player.cpp ExecutePendingSpellCastRequest); the explicit override passes it on and
-// the core is the one that checks it is this object's lock.
-func TestServeOpenObjectCastsAnUnlearnedLockSpell(t *testing.T) {
+// TestServeOpenObjectRefusesAnUnlearnedSpellOnALockedObject: the object create data carries no lock id, so an
+// unlearned spell cannot be verified against this object's lock; it is refused before any packet (fail closed),
+// even though the core would cast an object's own lock spell without the book.
+func TestServeOpenObjectRefusesAnUnlearnedSpellOnALockedObject(t *testing.T) {
 	l := openingWorld(t)
 	learn(t, l, 6477)
-	l.lockedChest(lootChest, lootIDChest, 2, 0, twoItems()...)
-	res, err := l.s.serveOpenObject(context.Background(), serveOpenObjectParams{GUID: GUID(lootChest), SpellID: 1804})
-	if err != nil || !res.OK || res.Window == nil {
-		t.Fatalf("open_object with an unlearned lock spell: %+v %v", res, err)
+	l.lockedChest(lootChest, lootIDChest, 2, 0)
+	if _, err := l.s.serveOpenObject(context.Background(), serveOpenObjectParams{GUID: GUID(lootChest), SpellID: 1804}); err == nil || !strings.Contains(err.Error(), "knows") {
+		t.Fatalf("an unlearned spell answered %v", err)
 	}
-	if len(l.casts) != 1 || l.casts[0].spell != 1804 {
-		t.Fatalf("casts %+v", l.casts)
+	if len(l.sent) != 0 {
+		t.Fatalf("%d packet(s) sent", len(l.sent))
 	}
 }
 
@@ -170,13 +170,60 @@ func TestCastOpenAtCancelsWhenTheContextEndsMidCast(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	l.onCast = func(*lootWorld, int32, wire.GUID) { cancel() }
+	sctx, scancel := context.WithCancel(context.Background())
+	l.s.ctx = sctx
+	l.onCast = func(*lootWorld, int32, wire.GUID) {
+		// The caller and the session both end while the cast is still running: the cleanup write must not ride
+		// either context.
+		scancel()
+		cancel()
+	}
 	err := l.s.castOpenAt(ctx, o, 6477, func() bool { return false })
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("castOpenAt answered %v", err)
 	}
 	if l.count(wire.CMSGCancelCast) != 1 {
 		t.Fatalf("%d cancel packet(s)", l.count(wire.CMSGCancelCast))
+	}
+}
+
+// TestOpenCastIgnoresAnUnrelatedLootWindow: another owner's window must not end the cast wait, or the cast would
+// be forgotten while the core still runs it.
+func TestOpenCastIgnoresAnUnrelatedLootWindow(t *testing.T) {
+	l := openingWorld(t)
+	learn(t, l, 6477)
+	l.lockedChest(lootChest, lootIDChest, 2, 0)
+	other := wire.GUID{Low: 0x7777, High: uint64(objects.TypeGameObject) << 58}
+	l.onCast = func(f *lootWorld, _ int32, _ wire.GUID) {
+		f.deliver(wire.SMSGLootResponse, fakeLootWindow(other, lootIDChest, 0, 0, nil))
+	}
+	res, err := l.s.serveOpenObject(context.Background(), serveOpenObjectParams{GUID: GUID(lootChest)})
+	if err != nil || res.OK {
+		t.Fatalf("an unrelated window ended the open: %+v %v", res, err)
+	}
+	if l.count(wire.CMSGCancelCast) != 1 {
+		t.Fatalf("%d cancel packet(s)", l.count(wire.CMSGCancelCast))
+	}
+}
+
+// TestOpenCastHonoursTheEndedContextBeforeTheFallbackUse: a refusal that lands as the caller's deadline ends must
+// not reach the use fallback, which would act on the object after the method reported the timeout.
+func TestOpenCastHonoursTheEndedContextBeforeTheFallbackUse(t *testing.T) {
+	l := openingWorld(t)
+	learn(t, l, 6477)
+	l.lockedChest(lootChest, lootIDChest, 2, 0)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	l.onCast = func(f *lootWorld, spell int32, _ wire.GUID) {
+		f.server(wire.SMSGCastFailed, buildCastFailed(wire.EmptyGUID, spell, 13))
+		cancel()
+	}
+	res, err := l.s.serveOpenObject(ctx, serveOpenObjectParams{GUID: GUID(lootChest)})
+	if res.OK {
+		t.Fatalf("the open reported success after the deadline: %+v %v", res, err)
+	}
+	if n := l.count(wire.CMSGGameObjUse) + l.count(wire.CMSGGameObjReportUse); n != 0 {
+		t.Fatalf("%d use packet(s) sent after the deadline", n)
 	}
 }
 

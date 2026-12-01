@@ -368,9 +368,21 @@ func (s *session) lootTargetWith(ctx context.Context, target *objects.Object, sp
 		return s.loot.window != nil || s.loot.refusal != nil ||
 			stateChangedFrom(before, seen, s.gameObjectNow(target.GUID))
 	}
+	// castFound is the answer a cast may end on: a window or refusal for another owner is not this object's
+	// answer, and ending the cast wait on one would forget the cast while it is still running (the owner checks
+	// below would then report the mismatch only after the damage was done).
+	castFound := func() bool {
+		if r := s.loot.refusal; r != nil && r.Owner == target.GUID {
+			return true
+		}
+		if w := s.loot.window; w != nil && w.Owner == target.GUID {
+			return true
+		}
+		return stateChangedFrom(before, seen, s.gameObjectNow(target.GUID))
+	}
 
 	if r.Kind == "game object" {
-		if err := s.openGameObject(ctx, target, spell, found); err != nil {
+		if err := s.openGameObject(ctx, target, spell, castFound); err != nil {
 			return release, err
 		}
 	} else {

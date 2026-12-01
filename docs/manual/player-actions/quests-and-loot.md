@@ -209,12 +209,11 @@ does it: by casting a lock-opening spell at it. The spells are the character's k
 name is `Pick Lock` (the rogue's Lockpicking spell), `Opening` or `Opening - No Text`, tried in id order; a cast the
 server refuses as `bad targets` (the lock names a type this spell does not open) or `low cast level` (the lock skill
 is too low) moves on to the next one.
-`spell_id` names the one spell to try instead. A spell the character knows must be one of those lock-opening spells;
-a known spell with another effect is refused before any packet. A spell the character does not know is passed on for
-a locked object as that object's own lock spell: the core casts it only when it is this object's lock spell and
-cancels it otherwise. A character with no known `Pick Lock` or `Opening` spell leaves a locked object to the use
-packet, and a locked object whose opening casts were all refused falls back to the use packet, so nothing this core
-opens with a use is lost.
+`spell_id` names the one spell to try instead, and it must be one of those lock-opening spells in the character's
+spell book. Any other spell - known with another effect, or not known - is refused before any packet, because the
+object create data carries no lock id to verify an unlearned object lock spell against. A character with no known
+`Pick Lock` or `Opening` spell leaves a locked object to the use packet, and a locked object whose opening casts were
+all refused falls back to the use packet, so nothing this core opens with a use is lost.
 
 A door or lever answers `ok: true` with no window and a state change event. When a spell named with `spell_id` was
 refused, the answer is `ok: false` and the event text names the spell with its result.

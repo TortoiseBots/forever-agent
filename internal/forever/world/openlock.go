@@ -4,10 +4,10 @@ package world
 // lock-opening spell at the object (TARGET_FLAG_GAMEOBJECT) instead of relying on CMSG_GAME_OBJ_USE. On ForeverCore
 // the spell's OPEN_LOCK effect checks the lock and calls GameObject::Use, which sends the loot window or moves the
 // door (SpellEffects.cpp EffectOpenLock; CanOpenLock at Spell.cpp:9061-9133). The core also casts a spell the
-// character does not know when it is the object's own lock spell (Player.cpp ExecutePendingSpellCastRequest): the
-// automatic path only names spells the character knows, while an explicit spell_id may be unlearned and the core
-// then casts it only for that object's lock. A refused cast falls back to the use packet, so an object this core
-// still opens with a use is not lost.
+// character does not know when it is the object's own lock spell (Player.cpp ExecutePendingSpellCastRequest), but
+// the object create data carries no lock id, so this client cannot verify an unlearned spell against the object's
+// lock: it only names spells the character knows, and an explicit spell_id outside them is refused. A refused cast
+// falls back to the use packet, so an object this core still opens with a use is not lost.
 //
 // Which spells open a lock comes from the Forever spell data itself: the names file lists every spell, and the
 // generic lock-opening spells are the rogue's "Pick Lock" (the Lockpicking spell, Player.cpp:3404) and the ones
@@ -96,13 +96,17 @@ func (s *session) openGameObject(ctx context.Context, target *objects.Object, sp
 			}
 		}
 	}
+	// A caller whose deadline ended gets no use packet either: the core would act on the object after the timeout.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	link := s.transport()
-	if err := link.Send(wire.CMSGGameObjUse, loot.BuildGameObjUse(target.GUID)); err != nil {
+	if err := s.sendLinkCtx(ctx, link, wire.CMSGGameObjUse, loot.BuildGameObjUse(target.GUID)); err != nil {
 		return fmt.Errorf("world: CMSG_GAME_OBJ_USE: %w", err)
 	}
 	// The real client follows the use with the report-use packet in the same tick; the core only runs the
 	// object's OnReportUse and the use criteria (SpellHandler.cpp:218-229), so its answer is not waited for.
-	_ = link.Send(wire.CMSGGameObjReportUse, loot.BuildGameObjReportUse(target.GUID))
+	_ = s.sendLinkCtx(ctx, link, wire.CMSGGameObjReportUse, loot.BuildGameObjReportUse(target.GUID))
 	return nil
 }
 
@@ -160,6 +164,15 @@ func (s *session) lockOpeningSpell(id int32) bool {
 		strings.EqualFold(name, lockOpeningSpellNameNoText)
 }
 
+// sendLinkCtx writes through link on ctx: when the transport is the session itself the socket write rides the
+// caller's context; a test transport has no context of its own and answers at once.
+func (s *session) sendLinkCtx(ctx context.Context, link objects.Sender, core uint32, payload []byte) error {
+	if st, ok := link.(*session); ok && st == s {
+		return s.SendCtx(ctx, core, payload)
+	}
+	return link.Send(core, payload)
+}
+
 // castOpenAt casts one lock-opening spell at the object and waits for found() (the object's answer) or the cast's
 // refusal. The cast is the fight log's own so a start or failure that arrives after the wait cannot be read as the
 // next cast's (castReset on every exit).
@@ -184,14 +197,8 @@ func (s *session) castOpenAt(ctx context.Context, target *objects.Object, spell 
 	defer s.fight.castReset()
 	req := combat.CastRequest{CastID: castID, SpellID: spell, Target: combat.ObjectTarget(target.GUID)}
 	// The write rides the operation's context, so a send that would start after the caller gave up is refused
-	// instead of reaching the core. A test transport has no context of its own and answers at once.
-	var err error
-	if st, ok := link.(*session); ok && st == s {
-		err = s.SendCtx(ctx, wire.CMSGCastSpell, combat.BuildCastSpell(req))
-	} else {
-		err = link.Send(wire.CMSGCastSpell, combat.BuildCastSpell(req))
-	}
-	if err != nil {
+	// instead of reaching the core.
+	if err := s.sendLinkCtx(ctx, link, wire.CMSGCastSpell, combat.BuildCastSpell(req)); err != nil {
 		return fmt.Errorf("world: CMSG_CAST_SPELL: %w", err)
 	}
 	deadline := link.Now().Add(openCastWait)
@@ -203,15 +210,15 @@ func (s *session) castOpenAt(ctx context.Context, target *objects.Object, spell 
 		if found() {
 			return nil
 		}
+		if err := ctx.Err(); err != nil {
+			s.abandonOpenCast(ctx, spell, castID)
+			return err
+		}
 		if !went && s.fight.castSeq > before {
 			if s.fight.castCode != 0 || s.fight.castResult != "success" {
 				return &openCastError{spell: spell, code: s.fight.castCode, result: s.fight.castResult}
 			}
 			went = true
-		}
-		if err := ctx.Err(); err != nil {
-			s.abandonOpenCast(ctx, spell, castID)
-			return err
 		}
 		if !link.Now().Before(deadline) {
 			// This generation is abandoned: quarantine the spell so its late START/GO/FAILURE cannot complete the
@@ -232,15 +239,15 @@ func (s *session) castOpenAt(ctx context.Context, target *objects.Object, spell 
 }
 
 // abandonOpenCast ends a cast the caller gave up on: it asks the core to cancel it, then reads the answers for one
-// bounded period so a window the cast still opens is released instead of held. The context is detached from the
-// caller's (which has ended) and bounded, the way releaseLeftover runs.
+// bounded period. One detached, bounded context covers the cancel write and the drain: the caller's context has
+// ended, and the session's may have ended too. A window that arrives in the drain is released by the caller's own
+// release, the single owner of that cleanup (the caller always runs it after an open error).
 func (s *session) abandonOpenCast(ctx context.Context, spell int32, castID wire.GUID) {
-	if err := s.CancelCast(spell, castID); err != nil {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), openCastCleanupWait)
+	defer cancel()
+	if err := s.sendOnCtx(cctx, sideInstance, wire.CMSGCancelCast, combat.BuildCancelCast(castID, spell)); err != nil {
 		s.opts.logf("world: CMSG_CANCEL_CAST: %v", err)
 	}
 	link := s.transport()
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), openCastCleanupWait)
-	defer cancel()
 	_ = link.WaitUntil(cctx, link.Now().Add(openCastCleanupWait))
-	s.releaseLeftover(s.loot.window)
 }
