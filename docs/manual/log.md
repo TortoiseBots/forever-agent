@@ -1,5 +1,9 @@
 # Directory Update Log
 
+## 2026-12-01
+
+* **Update**: [The add-on protocol](bots-and-raids/addon-protocol.md) now documents replaying a captured exchange offline: `forever tbm-check --tbm-raw` writes case `recv` records, `make tbm-contract-forever-raw RAW=FILE` replays them through the pinned add-on and compares the add-on's state with the agent reader's hello fields, roster, ack, err and problem counts, the synthetic sample always runs under `TestForeverRawReplay`, and a real capture stays outside the repository.
+
 ## 2026-11-30
 
 * **Fix**: `forever-agent trials leftovers` in [trials](testing/trials.md) refuses the listing as incomplete when two records of one instance agree on the give but carry a different restoration state (worn, equip slot, equip pending, displaced pieces, undo order, or the grant and pending link), the conflict adoption already fails closed on, so the two copies can no longer show as one normal row that looks safe to clean up.

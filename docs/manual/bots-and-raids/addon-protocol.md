@@ -4,7 +4,7 @@ title: The add-on protocol
 description: How the agent exchanges add-on messages with a server's bot module and how to check that exchange.
 tags: [bots-and-raids, addon, protocol, bot-module]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-24T23:40:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T10:00:00Z }
 sources:
   - id: addonmsg
     resource: internal/forever/addonmsg/addonmsg.go
@@ -12,6 +12,10 @@ sources:
     resource: contract/tbm/v1/CONTRACT.md
   - id: tbm-proto
     resource: internal/forever/tbmproto/proto.go
+  - id: tbm-expect
+    resource: internal/forever/tbmproto/expect.go
+  - id: tbm-contract-forever
+    resource: tools/tbmcontract/forever/contract_test.go
   - id: tbm-client
     resource: internal/forever/tbmclient/client.go
   - id: pbc
@@ -147,9 +151,13 @@ count, a message type in capitals, and the payload. The payload is itself a list
 # Checking the exchange: `forever tbm-check`
 
 The protocol itself is pinned by the contract's case files, which the reader and
-encoder are tested against. This repository does not yet record a live run of the
-exchange: `tbm-check` is the command that makes one, and its first run is what
-proves a module's hello and command answers end to end.
+encoder are tested against. A live run is recorded with
+`forever tbm-check --tbm-raw FILE`, which appends every accepted message to the
+file as case `recv` records, and `make tbm-contract-forever-raw RAW=FILE`
+replays those records through the same pinned add-on and compares its state with
+the expect lines the agent's reader derives. The repository ships only a
+synthetic sample, `tools/tbmcontract/forever/testdata/raw-sample.txt`: a capture
+is private and stays outside the repository.
 
 ```
 forever-agent forever tbm-check [--rest host:port] [--rpc host:port] [--ca FILE]
@@ -188,6 +196,27 @@ tbm "action follow": roster=0 committed=false altbots=0 botstate=3 acks=1 errs=0
 A problem line (`problem[0]: stream-count`) is the protocol telling you a message
 did not hold together; the command still ran, so read the problem before you
 trust the counts.
+
+# Replaying a capture offline: `make tbm-contract-forever-raw`
+
+A capture written by `--tbm-raw` holds one case `recv` record per accepted
+message. `make tbm-contract-forever-raw RAW=FILE` replays it through the pinned
+add-on, exactly as `make tbm-contract-forever` replays the written cases, and
+compares the add-on's state with the expect lines the agent's own reader
+derives from the same records:
+
+- the hello it read: `hello.complete`, `hello.transport`, `hello.proto`,
+  `hello.min_addon`, `hello.version`, `hello.caps`, `hello.check`, the verb set
+  and the module and add-on versions;
+- `roster.count`, `ack.count` and `err.count`;
+- `problems.count`, the reader's own problem list.
+
+`RAW` takes a space-separated list, so several captures replay in one run. A
+mismatch prints the expect path, the add-on's value and the reader's value and
+fails the run. The command needs `lua5.1` and the pinned add-on, and skips with
+a message without them; with no `RAW` it still replays the synthetic sample, so
+CI covers the path. Never commit a real capture: it names the server's own
+characters and messages.
 
 # The raw transport: `forever addon-check`
 
