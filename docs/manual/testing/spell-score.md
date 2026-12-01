@@ -42,7 +42,7 @@ forever-agent forever spell-score [--json] [--min-active 30] [--fail-unknown] [-
 | `--min-active` | `30` | seconds a member must be alive and in combat before its core list is judged |
 | `--fail-unknown` | false | fail a member that cast a spell neither the oracle row nor the spell table names |
 | `--oracle` | the embedded Forever oracle | a directory holding `_common.json` and one `<class>.json` per class |
-| `--spells` | the embedded spell table | a directory holding `spells.tsv` and `names.tsv` (or `names.tsv.gz`) |
+| `--spells` | the embedded spell table | a directory holding `spells.tsv` (format v1 or v2) and `names.tsv` (or `names.tsv.gz`) |
 
 Each input is a watch folder or a watch trace file, both read the same way the [bug hunter](bug-hunter.md) reads them.
 
@@ -148,7 +148,7 @@ forever-agent forever spell-score --oracle ./testdata/oracle --spells ./testdata
 
 # Common problems
 
-- **`no Forever spell table in this build; pass --spells`** — the build carries no generated spell data; point `--spells` at a directory with `spells.tsv` and `names.tsv`.
+- **`no Forever spell table in this build; pass --spells`** — the build carries no generated spell data; point `--spells` at a directory with `spells.tsv` (v1 or v2) and `names.tsv`.
 - **Everyone `not judged: 4 s active of 30 s`** — the recording is shorter than the threshold, or the party was out of combat for most of it. Lower `--min-active` or use a longer fight.
 - **A member fails on a spell you did not expect** — the spell table assigns that id to another class; check the id and name in the fight's combat log. A custom spell with no class is off the wrong-class check.
 - **`not a watch trace` style errors** — pass a watch folder or a trace `.jsonl`, not a `.combatlog.jsonl`.
