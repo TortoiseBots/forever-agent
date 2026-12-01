@@ -4,7 +4,7 @@ title: Navmesh and maps
 description: The mmap files every check and walk plans on, how the two generations differ, and the commands that draw maps, extract minimaps and read client data.
 tags: [dungeons, navmesh, maps, minimaps]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-29T21:40:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T09:00:00Z }
 sources:
   - id: planner
     resource: internal/navmesh/planner.go
@@ -150,8 +150,10 @@ most 64 KiB. A malformed or oversized file gives no reasons at all. Control char
 the text is cut at 160 characters. A reason is not private: it is returned by `GET /api/minimap/<map id>` and shown
 in the page's picker, so write text that every viewer of the dashboard may read.
 
-An empty folder still answers the three unavailable slots. The route answers 404 only when there is no usable folder
-(the configured `--minimap-dir` is missing or not a directory) or the id in the path is not a number. A picture is
+An empty folder still answers the three unavailable slots. The agent checks `--minimap-dir` once at startup: a path
+that is not a folder then is dropped with a stderr note, and every `GET /api/minimap/<map id>` in that run answers
+404, just as it does for an id in the path that is not an unsigned 32-bit decimal integer. A folder that is removed
+after startup is not checked again: the route still answers 200 with the three unavailable slots. A picture is
 served from `/minimap/<map id>[.<kind>[-<n>f]].png`; `<map id>.status.json` is never served.
 
 # casc-cat

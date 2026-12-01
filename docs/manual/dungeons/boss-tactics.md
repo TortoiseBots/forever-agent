@@ -4,7 +4,7 @@ title: Boss tactics
 description: Add kill-first, never-target, interrupt, dispel, no-dispel and move-out rules to a plan boss, and know which run mode plays them.
 tags: [dungeons, plans, tactics, combat]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-29T21:35:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T09:00:00Z }
 sources:
   - id: tactics-go
     resource: internal/tactics/tactics.go
@@ -106,11 +106,21 @@ hostile and is in combat; it switches off when none of them is. The brain logs t
 | `interrupt` | A cast on the list gets the highest interrupt priority, above a heal or crowd control. The class's own interrupt spell is used; a cast the spell data marks uninterruptible, or one that is nearly finished, is still left. |
 | `dispel` | A listed aura ranks above every other dispel and is not held back by the healer's mana-saving rule. The healer still needs 20% mana to dispel at all, the class must have a dispel for the aura's type, and the aura must be in its dispel range. |
 | `no_dispel` | The healer never dispels the listed aura. If a spell also appears in `dispel`, `no_dispel` wins. |
-| `move_out` with `cast` | While an enemy casts the spell, a circle of `yards` round that caster is a hazard. Every role but a tank leaves it; a tanking character holds its ground. |
-| `move_out` with `ground` | The ground effect (dynamic object) of the spell is a hazard whoever cast it, with its own radius; every role leaves it. |
+| `move_out` with `cast` | While an enemy casts the spell, a circle of `yards` round that caster is a hazard. A tanking character holds its ground; every other role leaves it if it can (see [Escape reach](#escape-reach)). |
+| `move_out` with `ground` | The ground effect (dynamic object) of the spell is a hazard whoever cast it, with its own radius; every role, a tank included, leaves it if it can (see [Escape reach](#escape-reach)). |
+
+# Escape reach
+
+A `move_out` rule marks a hazard; leaving it is a conditional attempt, not a promise. The brain takes the hazard the
+character stands in and looks for a standing point 5, 8, 11 or 14 yd from the character that is 2 yd clear of every
+hazard it sees, snaps onto the navmesh and needs a clear line to it. With no such point — a circle the character
+cannot leave within 14 yd of its own position, or a reachable mesh spot that stays inside another hazard — the
+character stays where it is. A cast circle never marks a tank, so a tank only makes the attempt for a ground effect.
 
 # Authoring limits
 
+- `move_out` decides where the character tries to walk, not that it can: keep a `cast` circle's `yards` and a ground
+  effect's radius inside what a 14 yd walk from the character can clear, or it stays in the hazard.
 - The rules bend the character's existing behaviour; they do not add a spell the class does not have. A warrior
   without a dispel cannot dispel, and a damage preset without an interrupt cannot interrupt.
 - The block is read once from the plan for the run; editing the plan file does not change a run already under way.
