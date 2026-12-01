@@ -1215,3 +1215,76 @@ func TestRouteParserIgnoresOtherTables(t *testing.T) {
 		t.Fatalf("rows %+v, want only the route table's row", r.rows)
 	}
 }
+
+func TestRouteParserRefusesAKeyUpdate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "routes.sql")
+	js := "UPDATE playerbot_dungeon_routes SET seq = 7 WHERE map_id = 189 AND seq = 1;"
+	if err := os.WriteFile(path, []byte(js), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseRouteFiles([]string{path}, 189); err == nil || !strings.Contains(err.Error(), "seq") {
+		t.Fatalf("err %v, want a refusal of a seq key change", err)
+	}
+}
+
+func TestSwappedViaKeepsADirectStepsLaunchPoint(t *testing.T) {
+	// A direct step may launch from an ordinary waypoint: the swap must keep it, or the straight line starts somewhere
+	// else. The crumb 60 is within the direct limits of both points, so validation alone would accept the move.
+	ours := []dungeon.Waypoint{{Point: dungeon.Point{X: 50}}, {Point: dungeon.Point{X: 60}, Direct: true}}
+	ch := testChain() // crumbs at 30 and 60
+	cand := &candidate{idx: []int{0, 1}}
+	via, err := swappedVia(ours, ch, cand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for i := 1; i < len(via); i++ {
+		if via[i].Direct && !via[i].GMCross {
+			if via[i-1] != ours[0] {
+				t.Fatalf("via %+v, want the launch point 50 right before the direct step", via)
+			}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("via %+v, want the direct step kept", via)
+	}
+	if err := validateVia(189, dungeon.Point{}, dungeon.Point{X: 100}, via); err != nil {
+		t.Fatalf("the kept block does not load: %v", err)
+	}
+}
+
+func TestSpawnAuditKeepsTheLastContentOfALeg(t *testing.T) {
+	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"step","to":{"x":100,"y":0,"z":0},"pull_groups":[{"entries":[2],"positions":[{"x":20,"y":0,"z":0}]}],
+		 "steps":[{"wait_for":{"hostiles_gone":{"radius":5}}}]},
+		{"name":"mid","to":{"x":200,"y":0,"z":0},"pull_groups":[{"entries":[2],"positions":[{"x":200,"y":0,"z":0}]}]},
+		{"name":"boss","to":{"x":300,"y":0,"z":0},"boss":{"entry":2,"position":{"x":300,"y":0,"z":0}}}]}`)
+	w := &worldspawn.World{Spawns: []worldspawn.Spawn{{Entry: 1, Pos: dungeon.Point{X: 0}}}}
+	audit := auditSpawns(p, w, nil)
+	// Leg 0 keeps its step, so its group may go; leg 1 is nothing but its group and its `to`, so it folds into leg 2
+	// (the movement is kept as a via point); leg 2's boss is its only content and must stay.
+	if len(p.Legs) != 2 || p.Legs[0].Name != "step" || p.Legs[1].Name != "boss" {
+		t.Fatalf("legs %+v, want step and boss", p.Legs)
+	}
+	if len(p.Legs[0].PullGroups) != 0 {
+		t.Fatalf("leg 0 groups %+v, want the group dropped (the step remains)", p.Legs[0].PullGroups)
+	}
+	if got := p.Legs[1].Via; len(got) != 1 || got[0].Point != (dungeon.Point{X: 200}) {
+		t.Fatalf("via %+v, want the folded leg's to at the front", got)
+	}
+	if p.Legs[1].Boss == nil {
+		t.Fatal("the boss that was its leg's only content was removed")
+	}
+	notes := strings.Join(audit.report.Notes, "\n")
+	if !strings.Contains(notes, "only content") {
+		t.Fatalf("notes %q, want the kept last content listed", notes)
+	}
+	b, err := dungeon.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validatePlan(b); err != nil {
+		t.Fatalf("the audited plan does not load: %v", err)
+	}
+}

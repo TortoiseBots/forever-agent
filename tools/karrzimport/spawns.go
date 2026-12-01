@@ -185,6 +185,16 @@ func auditSpawns(p *dungeon.Plan, w *worldspawn.World, sums map[uint32]bool) spa
 				dropEntry(r.entry, name)
 			}
 			if len(keptRows) == 0 {
+				// The loader refuses a leg with no pull group, step, boss or after-boss step. Removing the group is
+				// only safe when the leg keeps another piece of content, or when what is left is nothing but its `to`
+				// and the next leg can take it (the fold after this loop).
+				keeps := len(kept) > 0 || len(l.Steps) > 0 || len(l.AfterBoss) > 0 || bossSurvives(l.Boss, idx, sums)
+				if !keeps && !legFoldable(p, li, l) {
+					audit.report.Notes = append(audit.report.Notes,
+						fmt.Sprintf("leg %d (%s): pull group %d has no spawn on the map but is the leg's only content, so it was kept for a hand", li, name, gi+1))
+					kept = append(kept, g)
+					continue
+				}
 				audit.report.Notes = append(audit.report.Notes,
 					fmt.Sprintf("leg %d (%s): pull group %d was removed (all of its entries have no spawn on the map)", li, name, gi+1))
 				continue
@@ -212,11 +222,18 @@ func auditSpawns(p *dungeon.Plan, w *worldspawn.World, sums map[uint32]bool) spa
 				continue
 			}
 			if !idx.has(be) && !sums[be] && b.NoSpawn == "" {
-				dropEntry(b.Entry, name)
-				audit.report.Notes = append(audit.report.Notes,
-					fmt.Sprintf("leg %d (%s): boss %d has no spawn on the map and the plan does not say no_spawn: the boss was removed", li, name, b.Entry))
-				l.Boss = nil
-				continue
+				keeps := len(l.PullGroups) > 0 || len(l.Steps) > 0 || len(l.AfterBoss) > 0
+				if !keeps && !legFoldable(p, li, l) {
+					// The boss is the leg's only content: removing him would leave a leg the loader refuses.
+					audit.report.Notes = append(audit.report.Notes,
+						fmt.Sprintf("leg %d (%s): boss %d has no spawn on the map but is the leg's only content, so it was kept for a hand", li, name, b.Entry))
+				} else {
+					dropEntry(b.Entry, name)
+					audit.report.Notes = append(audit.report.Notes,
+						fmt.Sprintf("leg %d (%s): boss %d has no spawn on the map and the plan does not say no_spawn: the boss was removed", li, name, b.Entry))
+					l.Boss = nil
+					continue
+				}
 			}
 			if b.NoSpawn != "" {
 				audit.report.Notes = append(audit.report.Notes,
@@ -304,6 +321,31 @@ func rebuiltPairing(rows []pullRow) ([]uint32, []dungeon.Point) {
 		np--
 	}
 	return entries, positions[:np]
+}
+
+// bossSurvives says the spawn audit keeps the boss: he has a map spawn or is summoned, the plan says no_spawn, or he
+// carries a hold (a scripted fight).
+func bossSurvives(b *dungeon.Boss, idx *spawnIndex, sums map[uint32]bool) bool {
+	if b == nil {
+		return false
+	}
+	if b.NoSpawn != "" || b.Hold != nil {
+		return true
+	}
+	be := spawnEntry(nil, b.Entry)
+	return idx.has(be) || sums[be]
+}
+
+// legFoldable says what is left of the leg would be nothing but its `to` and the next leg can take it: both the pull
+// groups and the boss go, and the leg has no walk points, steps, leave row, skip, leftover entries, optional item or
+// notes. The folder after the audit moves the `to` into the next leg's via and removes the leg; a last leg cannot fold,
+// so its remaining content stays.
+func legFoldable(p *dungeon.Plan, li int, l *dungeon.Leg) bool {
+	if li == len(p.Legs)-1 {
+		return false
+	}
+	return len(l.Via) == 0 && len(l.Steps) == 0 && len(l.AfterBoss) == 0 && len(l.Leave) == 0 &&
+		len(l.Skip) == 0 && len(l.LeftoverEntries) == 0 && l.Optional == nil && len(l.Notes) == 0
 }
 
 // countUnspawned is how many of a group's rows have neither a map spawn nor a summon.

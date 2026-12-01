@@ -530,7 +530,8 @@ func walkSkipped(w dungeon.Waypoint) bool {
 
 // swappedVia builds the leg's new via: the candidate's crumbs with every special block of ours kept in its place.
 // A special block is a run of consecutive special waypoints (an `exact` waypoint and the `direct` step it launches
-// stay together), so no crumb is ever inserted into a special hop.
+// stay together), so no crumb is ever inserted into a special hop. A direct step that launches from an ordinary
+// waypoint of ours takes that waypoint into its block: moving the launch point would move the straight line.
 func swappedVia(ours []dungeon.Waypoint, ch *chain, cand *candidate) ([]dungeon.Waypoint, error) {
 	crumbs := make([]dungeon.Waypoint, 0, len(cand.idx))
 	for _, i := range cand.idx {
@@ -546,24 +547,30 @@ func swappedVia(ours []dungeon.Waypoint, ch *chain, cand *candidate) ([]dungeon.
 	if !hasSpecial {
 		return crumbs, nil
 	}
-	var blocks [][]dungeon.Waypoint
+	type block struct{ lo, hi int } // ours[lo:hi]
+	var blocks []block
 	for i := 0; i < len(ours); i++ {
 		if !isSpecial(ours[i]) {
 			continue
 		}
-		var block []dungeon.Waypoint
+		lo := i
 		for i < len(ours) && isSpecial(ours[i]) {
-			block = append(block, ours[i])
 			i++
 		}
-		blocks = append(blocks, block)
+		// A direct step starts where the party stands: when it is the block's first waypoint, an ordinary waypoint of
+		// ours before it is its launch point, and the block starts there. A gm_cross has no launch point (the party
+		// is moved onto it), and an `exact` one is already the block's first point.
+		if lo > 0 && ours[lo].Direct && !ours[lo].GMCross && !isSpecial(ours[lo-1]) {
+			lo--
+		}
+		blocks = append(blocks, block{lo: lo, hi: i})
 	}
 	out := make([]dungeon.Waypoint, 0, len(crumbs)+len(ours))
 	pos := 0
-	for _, block := range blocks {
-		idx := nearestCrumbFrom(crumbs, pos, block[0].Point)
+	for _, b := range blocks {
+		idx := nearestCrumbFrom(crumbs, pos, ours[b.lo].Point)
 		out = append(out, crumbs[pos:idx]...)
-		out = append(out, block...)
+		out = append(out, ours[b.lo:b.hi]...)
 		pos = idx
 	}
 	out = append(out, crumbs[pos:]...)

@@ -367,7 +367,14 @@ func updateRows(stmt string, mapID uint32, file string, byKey map[int]crumb) err
 		if err != nil {
 			return fmt.Errorf("UPDATE %s: %w", col, err)
 		}
-		assign[col] = v
+		switch col {
+		case "position_x", "position_y", "position_z":
+			assign[col] = v
+		default:
+			// A key change (seq, map_id, difficulty) cannot be replayed by a reader that keys its rows by seq: refuse
+			// it rather than leave the row where it was and credit the file for a move it never made.
+			return fmt.Errorf("UPDATE SET %s: this tool reads position_x, position_y and position_z, so a key it cannot replay is refused", col)
+		}
 	}
 	for seq, c := range byKey {
 		if !f.seqMatches(seq) {

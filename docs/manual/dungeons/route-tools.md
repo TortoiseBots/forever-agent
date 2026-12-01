@@ -268,7 +268,7 @@ go run ./tools/karrzimport --plan dungeons/NAME.json --routes FILE [--routes FIL
 | Flag | Default | Meaning |
 |---|---|---|
 | `--plan` | required | The plan JSON to update. |
-| `--routes` | required | A route SQL file; repeat it in migration order. Rows of the plan's map and difficulty 0 are collected across the files: a `DELETE` for the map clears what came before, an `UPDATE ... WHERE map_id AND seq` patches one row, and `INSERT` adds rows. A dump's `LOCK`/`UNLOCK TABLES` wrapper is skipped; a statement whose target is another table (a backup, a log) is not read, and any other statement on the route table (`REPLACE`, `TRUNCATE`, ...) is refused, never skipped. |
+| `--routes` | required | A route SQL file; repeat it in migration order. Rows of the plan's map and difficulty 0 are collected across the files: a `DELETE` for the map clears what came before, an `UPDATE ... WHERE map_id AND seq` patches one row's position (a `SET` on a key such as `seq`, `map_id` or `difficulty` is refused: the reader cannot replay a renumbering), and `INSERT` adds rows. A dump's `LOCK`/`UNLOCK TABLES` wrapper is skipped; a statement whose target is another table (a backup, a log) is not read, and any other statement on the route table (`REPLACE`, `TRUNCATE`, ...) is refused, never skipped. |
 | `--map` | the plan's | The map id whose rows are read. |
 | `--seq` | the chain nearest the entrance | The row `seq` range to use, inclusive (`A-B`). Without it the rows split at jumps over 60 yd and the component nearest the plan's `entrance` is taken. |
 | `--tactics` | none | The `DungeonTacticsData_<dungeon>.cpp` file whose `kMobs_*` rows are read. |
@@ -287,7 +287,8 @@ the nearest crumb within 60 yd of the start and the nearest within 80 yd of the 
 (a source chain may run a leg backwards); a candidate whose walked path is more than 3 x the straight line + 80 yd is
 refused. Our leg is walked first and kept untouched when it walks. Only when it fails and the candidate walks
 completely do the crumbs replace the leg's plain `via`; a `direct`, `exact` or `check_skip` waypoint of ours and its
-special hop are kept. "Completely" includes the connectors: the walk from the leg's start into its first crumb and
+special hop are kept, and so is the ordinary waypoint a direct step launches from (moving it would move the step's
+straight line). "Completely" includes the connectors: the walk from the leg's start into its first crumb and
 from its last crumb to the leg's `to`, and the final via with the special hops in place. Otherwise our leg stays and
 is flagged. The hop into an `exact` waypoint is walked, since the lead bot must stand on it before the direct step is
 sent, even when the point also carries `check_skip`, and the route must reach it within the driver's 1.5 yd; a
@@ -296,8 +297,9 @@ missing or broken map, not a failed hop) is not called ours: it is noted `walk: 
 and a chain whose floor or hop lookup fails stops the run with an error before anything is written.
 
 The spawn audit removes what the map does not have: a pull-group entry with no spawn of its own on the map (and not a
-boss summon) leaves the group, an empty group goes, a boss with no spawn loses his boss (a boss with `no_spawn` is
-kept, and a leg left with nothing moves its `to` into the next leg's start). A pull group's `alt_entries["forever"]`
+boss summon) leaves the group, and a boss with no spawn loses his boss (a boss with `no_spawn` is kept). A leg that
+would be left with nothing keeps its last pull group or boss instead, since the plan format needs one; a leg that loses
+everything but its `to` moves that `to` into the next leg's start and goes (the last leg keeps its content). A pull group's `alt_entries["forever"]`
 is read as plan-export and the driver read it: the entry that mapping names is the one looked up in the map's spawns,
 so a Turtle entry already mapped to a spawned Forever entry is kept rather than dropped as Turtle-only, and a dropped
 entry's mapping goes with it. A pull group or boss that carries a hold is a scripted event: its units are the event's
