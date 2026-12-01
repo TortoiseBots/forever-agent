@@ -1,8 +1,9 @@
 // Package foreverspells reads the Forever spell data (Classic 1.60 DB2): one row
 // per class ability and crowd-control aura with its cooldown, category, GCD and
-// mechanic numbers, plus every SpellName id and name. The data files are
-// generated (tools/foreverspellgen, round R2) and embedded in the binary; until
-// the lead commits them Default returns an empty table.
+// mechanic numbers, plus a v2 file's school, attributes, cast time, duration, both
+// range pairs, power cost, prevention, interrupt flags and effects, and every
+// SpellName id and name. The data files are generated (tools/foreverspellgen) and
+// embedded in the binary.
 package foreverspells
 
 import (
