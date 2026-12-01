@@ -57,6 +57,21 @@ const (
 	// the arrival radius (DungeonRunPolicy.h kArriveYd) of the point before it, so the
 	// run counts it reached (WalkTo returns "arrived") and the party stays behind.
 	ReasonArriveSwallowed = "hop inside the arrival radius"
+
+	// ReasonServerPartial is a hop ForeverCore's own PathGenerator query cuts short: the
+	// answer is INCOMPLETE, and the path ends before the row (a polygon or point budget,
+	// a corridor that stops at the end's poly, or a goal off its polygon).
+	ReasonServerPartial = "server partial"
+	// ReasonServerNoPath is a hop ForeverCore's own query cannot corridor at all: NOPATH
+	// (or the 2-point shortcut when a start or goal has no tile).
+	ReasonServerNoPath = "server nopath"
+	// ReasonServerEndOff is a hop whose complete path ends more than MaxMoveEndOffset
+	// (5 yd) from the ordered point: the module's CheckMove answers "off-mesh".
+	ReasonServerEndOff = "server end off"
+	// ReasonServerQueryFailed is a hop ForeverCore's own query could not answer at all (a
+	// tile it loads beyond the offline walk's window is unreadable): the offline walk's
+	// answer stands, and the hop's server answer is unproven.
+	ReasonServerQueryFailed = "server query failed"
 )
 
 // ArriveYd is the run leader's arrival radius: within it of its point a move counts as
@@ -67,6 +82,16 @@ const ArriveYd = 3.0
 // query; *navmesh.Planner implements it. The test fakes compile without it.
 type ServerQuerier interface {
 	ServerPath(mapID uint32, from, to navmesh.Vec3) (navmesh.ServerPath, error)
+}
+
+// ForeverServerQuerier is the optional part of a Navmesh that replays ForeverCore's own
+// PathGenerator query for one fresh hop, which is how the bot module's lead-move judge
+// asks (TbRunOrders.cpp: a fresh PathGenerator, CalculatePath(forceDest false)); the plan
+// check's --forever wrapper and the dashboard's Forever wrapper implement it. Its answer
+// is a finding, never the 1.12 server query's failure: a hop the offline plan takes but
+// the core cuts short is a warning unless CheckOptions.ServerStrict asks for a failure.
+type ForeverServerQuerier interface {
+	ForeverServerPath(mapID uint32, from, to navmesh.Vec3) (navmesh.ServerPath, error)
 }
 
 // Navmesh is what the plan check asks of the navmesh; navmesh.Planner is one.
@@ -323,6 +348,10 @@ type CheckOptions struct {
 	// PackLinked reports whether two of the plan's points stand on spawns of one world pack (the creature_groups link),
 	// for the pack-spread warning: a nil oracle skips that warning, because no world export was there to read.
 	PackLinked func(a, b Point) bool
+	// ServerStrict makes ForeverCore's own path query's findings (server partial, server nopath, server end
+	// off, and a query that cannot answer at all) failing issues instead of warnings. The 1.12 server
+	// query's failures are not affected: they fail either way. plan-check sets it from --server-strict.
+	ServerStrict bool
 }
 
 // Validate says whether the plan has the leg and pull group the check is to start at (an ErrCheckStart error when not).
@@ -935,6 +964,9 @@ func (c *planChecker) walkGroup(part string, group int, to, from Point) (Point, 
 // incomplete path ends in) when the server refuses it. When the navmesh is not a
 // ServerQuerier, there is no server check and the hop passes.
 func (c *planChecker) serverWalk(part string, group int, to, from Point) (Point, bool, error) {
+	if fq, ok := c.nav.(ForeverServerQuerier); ok {
+		return c.foreverServerWalk(part, group, to, from, fq)
+	}
 	q, ok := c.nav.(ServerQuerier)
 	if !ok {
 		return to, true, nil
@@ -961,6 +993,63 @@ func (c *planChecker) serverWalk(part string, group int, to, from Point) (Point,
 	}
 	c.fail(part, group, to, from, ReasonServerUnreachable, "after 3 incomplete legs the lead stands at %.1f %.1f %.1f, %.1f yd short", cur.X, cur.Y, cur.Z, dist3(cur, to))
 	return cur, false, nil
+}
+
+// foreverServerWalk runs ForeverCore's own PathGenerator query for one hop, the way the module's lead-move
+// judge asks it (one fresh query, no previous corridor), and records the module's CheckMove verdict on the
+// answer. A path the core cuts short (INCOMPLETE), one it cannot corridor (NOPATH), or a complete one whose
+// end stands over MaxMoveEndOffset from the row (CheckMove "off-mesh") is a finding with its end point and
+// distance: a warning by default, a failing issue under CheckOptions.ServerStrict. The check keeps walking
+// from `to`: a Forever answer is reported, never cascaded into the hops after it (the offline plan walks
+// them, and that is what the driver's own route follows).
+func (c *planChecker) foreverServerWalk(part string, group int, to, from Point, q ForeverServerQuerier) (Point, bool, error) {
+	if dist3(from, to) <= ArriveYd {
+		// Inside the arrival radius the run leader sends NO order (WalkTo returns "arrived"), so there
+		// is nothing to query. The offline walk already took the hop and the check keeps its cursor at
+		// the row: a Forever finding is advisory and never moves the party, so this branch must not
+		// change where the hops after it start (the 1.12 branch's arrival rule stays its own).
+		return to, true, nil
+	}
+	sp, err := q.ForeverServerPath(c.p.Map, vec(from), vec(to))
+	if err != nil {
+		// The query loads a 3-tile margin the offline walk may not need (Plan stops at 1
+		// when the path is whole), so a tile the plan never read can be unreadable. The
+		// replay is advisory: the offline answer stands with a warning, or the hop fails
+		// under ServerStrict because its server answer is then unproven.
+		c.serverFinding(part, group, to, from, ReasonServerQueryFailed,
+			"the server's PathGenerator query could not answer (%v): the offline walk's answer stands, the hop's server answer is unproven", err)
+		return to, true, nil
+	}
+	verdict := navmesh.ServerMoveVerdict(sp, vec(from), vec(to), 0)
+	end, short := point(sp.ActualEnd), dist3(point(sp.ActualEnd), to)
+	switch {
+	case sp.Type&navmesh.PathNotUsingPath != 0:
+		c.serverFinding(part, group, to, from, ReasonServerNoPath,
+			"the server's PathGenerator answers NOT_USING_PATH (type 0x%x): no mmap tile holds an end, so it walks the 2-point shortcut from %.1f %.1f %.1f, %.1f yd from the row (`cmd move` %s)",
+			sp.Type, from.X, from.Y, from.Z, dist3(from, to), verdict)
+	case sp.Type&navmesh.PathNoPath != 0:
+		c.serverFinding(part, group, to, from, ReasonServerNoPath,
+			"the server's PathGenerator answers NOPATH (type 0x%x) from %.1f %.1f %.1f, %.1f yd from the row (`cmd move` %s): no corridor joins them",
+			sp.Type, from.X, from.Y, from.Z, dist3(from, to), verdict)
+	case sp.Type&navmesh.PathIncomplete != 0:
+		c.serverFinding(part, group, to, from, ReasonServerPartial,
+			"the server's PathGenerator answers INCOMPLETE (type 0x%x): the path ends at %.1f %.1f %.1f, %.1f yd short of the row (`cmd move` %s)",
+			sp.Type, end.X, end.Y, end.Z, short, verdict)
+	case verdict == "off-mesh":
+		c.serverFinding(part, group, to, from, ReasonServerEndOff,
+			"the server's PathGenerator answers a complete path (type 0x%x) that ends at %.1f %.1f %.1f, %.1f yd from the row (`cmd move` %s)",
+			sp.Type, end.X, end.Y, end.Z, short, verdict)
+	}
+	return to, true, nil
+}
+
+// serverFinding records one Forever server query finding: an issue under ServerStrict, a warning otherwise.
+func (c *planChecker) serverFinding(part string, group int, at, from Point, reason, format string, a ...any) {
+	if c.opt.ServerStrict {
+		c.fail(part, group, at, from, reason, format, a...)
+		return
+	}
+	c.warn(part, at, from, reason, format, a...)
 }
 
 // pathReason is the reason a path that is not complete gives: the goal off the mesh, else unreachable.

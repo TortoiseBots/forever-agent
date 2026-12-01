@@ -527,3 +527,38 @@ func TestPlanCheckForeverFromLegSkipsTheEarlierLints(t *testing.T) {
 		t.Fatalf("with --from-leg 1 the leg-0 aggro finding is still reported:\n%s", out.String())
 	}
 }
+
+// TestPlanCheckServerStrictNeedsForever: --server-strict is the Forever server query's rule; on a Turtle mesh the 1.12
+// server query already fails the check, so the flag is a usage error there.
+func TestPlanCheckServerStrictNeedsForever(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := planCheckCmd([]string{"--mmaps", "unused", "--server-strict", "someplan"}, &out, &errOut)
+	if code != exitUsage {
+		t.Fatalf("exit %d, want %d", code, exitUsage)
+	}
+	if !strings.Contains(errOut.String(), "--server-strict") || !strings.Contains(errOut.String(), "--forever") {
+		t.Fatalf("stderr does not name the flag and --forever: %q", errOut.String())
+	}
+}
+
+// TestPlanCheckForeverServerStrictOnACleanPlan: a plan whose hops ForeverCore's own query takes whole passes with
+// --server-strict (the flag only turns its three findings into failures, it adds none).
+func TestPlanCheckForeverServerStrictOnACleanPlan(t *testing.T) {
+	dir := t.TempDir()
+	plan := `{"version": 1, "name": "clean", "map": 43,
+  "entrance": {"x": 10, "y": 10, "z": 0},
+  "legs": [{"name": "one", "to": {"x": 30, "y": 30, "z": 0},
+    "pull_groups": [{"entries": [1], "positions": [{"x": 50, "y": 50, "z": 0}], "radius": 5}]}]}`
+	if err := os.WriteFile(filepath.Join(dir, "clean.json"), []byte(plan), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mmaps := navfixture.WriteForeverDir(t, 43, []navfixture.Poly{navfixture.Square(0, 0, 100, 100, 0)}, nil)
+	var out, errOut bytes.Buffer
+	code := planCheckCmd([]string{"--dir", dir, "--mmaps", mmaps, "--forever", "--server-strict", "clean"}, &out, &errOut)
+	if code != exitOK {
+		t.Fatalf("exit %d, want %d\n%s%s", code, exitOK, out.String(), errOut.String())
+	}
+	if strings.Contains(out.String(), "server partial") || strings.Contains(out.String(), "server nopath") || strings.Contains(out.String(), "server end off") {
+		t.Fatalf("a clean plan reported a server finding:\n%s", out.String())
+	}
+}
