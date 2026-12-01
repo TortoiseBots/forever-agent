@@ -987,7 +987,7 @@ func decodeInterrupts(f *db2.File) ([]SpellInterrupt, []string, error) {
 		if err != nil {
 			return fmt.Errorf("SpellInterrupts %d: %v", r.ID, err)
 		}
-		flags, err := f.Int(r, interruptFlagsField)
+		flags, err := f.Uint(r, interruptFlagsField)
 		if err != nil {
 			return fmt.Errorf("SpellInterrupts %d: %v", r.ID, err)
 		}
@@ -999,8 +999,8 @@ func decodeInterrupts(f *db2.File) ([]SpellInterrupt, []string, error) {
 			return fmt.Errorf("SpellInterrupts %d: no channel interrupt flags", r.ID)
 		}
 		out = append(out, SpellInterrupt{
-			Spell: r.Parent, DifficultyID: diff, InterruptFlags: flags,
-			ChannelInterruptFlags: int64(int32(channels[0])),
+			Spell: r.Parent, DifficultyID: diff, InterruptFlags: int64(flags),
+			ChannelInterruptFlags: int64(channels[0]),
 		})
 		return nil
 	})

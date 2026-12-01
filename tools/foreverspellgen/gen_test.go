@@ -294,6 +294,28 @@ func TestBuildMeta(t *testing.T) {
 	}
 }
 
+// TestBuildChannelFlagsHighBit: a channel interrupt flag above 2^31 (leaving combat) is a 32-bit
+// mask, not a negative number.
+func TestBuildChannelFlagsHighBit(t *testing.T) {
+	const high = 0x80000008
+	in := Inputs{
+		Names:      map[uint32]string{5143: "Arcane Missiles"},
+		Skills:     []SkillLineAbility{{ID: 1, SkillLine: 237, Spell: 5143}},
+		Misc:       []SpellMisc{{Spell: 5143, Attr1: 0x4}},
+		Interrupts: []SpellInterrupt{{Spell: 5143, ChannelInterruptFlags: high}},
+	}
+	rows, _, _, err := Build(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].ChannelInterruptFlags != high {
+		t.Fatalf("rows = %+v; want channel flags %#x", rows, high)
+	}
+	if !rows[0].Flags().Has(spells.FlagMoveInterrupts) {
+		t.Error("channel flags 0x80000008 do not report move_interrupts")
+	}
+}
+
 func TestBuildEffectDuplicate(t *testing.T) {
 	in := metaInputs()
 	in.Effects = []SpellEffect{
