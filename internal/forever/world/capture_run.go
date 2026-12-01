@@ -97,6 +97,12 @@ func repoRefusal(path, what string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %s: %w", what, path, err)
 	}
+	// The writer follows symlinks when it creates the folder, so the check does too: the longest existing part of
+	// the path is resolved and the missing tail appended.
+	abs, err = resolveExisting(abs)
+	if err != nil {
+		return fmt.Errorf("%s: %s: %w", what, path, err)
+	}
 	for dir := abs; ; dir = filepath.Dir(dir) {
 		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
 			return fmt.Errorf("%s: %s is inside the git work tree %s; a %s is written outside a repository", what, path, dir, what)
@@ -106,6 +112,28 @@ func repoRefusal(path, what string) error {
 		}
 	}
 	return nil
+}
+
+// resolveExisting resolves the symlinks of the longest existing prefix of path and appends the part that is not
+// there yet, so a folder about to be created inside a symlinked checkout is checked where it will really land.
+func resolveExisting(path string) (string, error) {
+	tail := ""
+	cur := path
+	for {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			return filepath.Join(resolved, tail), nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return path, nil
+		}
+		tail = filepath.Join(filepath.Base(cur), tail)
+		cur = parent
+	}
 }
 
 // CheckCaptureDir is captureRepoRefusal for a command that validates its --capture-dir before it logs in.

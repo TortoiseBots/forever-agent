@@ -5,6 +5,8 @@ package world
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -87,6 +89,13 @@ func TestServeRecordWritesFramesMobsAndMapChange(t *testing.T) {
 	f, err := trace.Read(rec.path())
 	if err != nil {
 		t.Fatalf("the record: %v", err)
+	}
+	fi, err := os.Stat(rec.path())
+	if err != nil {
+		t.Fatalf("the record file: %v", err)
+	}
+	if perm := fi.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("the record's mode is %v, want 0600: it holds positions", perm)
 	}
 	if f.Header.Map != 389 {
 		t.Fatalf("header map %d, want the map at the start (389)", f.Header.Map)
@@ -185,6 +194,26 @@ func TestServeRecordStopsAtTheFrameCap(t *testing.T) {
 	}
 	if len(lines) == 0 || !strings.Contains(strings.Join(lines, "\n"), "record") {
 		t.Fatalf("the cap logged no line: %v", lines)
+	}
+}
+
+// TestCheckRecordDirFollowsSymlinkedAncestors: the writer follows a symlink when it creates the folder, so the
+// repository guard resolves the existing part of the path: a new folder beneath a link into a checkout is refused.
+func TestCheckRecordDirFollowsSymlinkedAncestors(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(repo, link); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	err := CheckRecordDir(filepath.Join(link, "new", "dir"))
+	if err == nil || !strings.Contains(err.Error(), "git work tree") {
+		t.Fatalf("a record beneath a symlink into a work tree was accepted: %v", err)
+	}
+	if err := CheckRecordDir(filepath.Join(t.TempDir(), "record")); err != nil {
+		t.Fatalf("a record outside a repository was refused: %v", err)
 	}
 }
 

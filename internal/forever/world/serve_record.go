@@ -12,6 +12,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os"
 	"sync"
 	"time"
 
@@ -59,6 +60,7 @@ type serveRecordRecorder struct {
 
 	mu      sync.Mutex
 	frames  int
+	written int
 	lastMap uint32
 	haveMap bool
 	capped  bool
@@ -80,7 +82,12 @@ func newServeRecordRecorderAt(dir string, st *serveState, start time.Time, every
 		max = ServeRecordMaxFrames
 	}
 	runID := "serve-" + start.UTC().Format("20060102T150405Z")
-	w, err := trace.Open(trace.Options{Dir: dir, RunID: runID, FrameEvery: every, Src: trace.Producer})
+	// A record holds positions and is private: its folder is created for its owner only and the trace file itself
+	// is opened 0600.
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("record: %w", err)
+	}
+	w, err := trace.Open(trace.Options{Dir: dir, RunID: runID, FrameEvery: every, Src: trace.Producer, Perm: 0o600})
 	if err != nil {
 		return nil, fmt.Errorf("record: %w", err)
 	}
@@ -177,8 +184,20 @@ func (r *serveRecordRecorder) sample(now time.Time) bool {
 	for _, m := range read.infos {
 		r.w.Mob(ms, m)
 	}
-	r.w.Frame(trace.Frame{Via: "session", Envelope: trace.Envelope{T: ms}, Self: &read.self, Mobs: read.mobs})
+	if r.w.Frame(trace.Frame{Via: "session", Envelope: trace.Envelope{T: ms}, Self: &read.self, Mobs: read.mobs}) {
+		r.written++
+	}
 	r.frames++
+	// A failed write or the writer's own size bound ends the record: nothing more can be persisted, and the log
+	// says what happened with the count that really reached the file.
+	if err := r.w.Err(); err != nil {
+		r.finishLocked("write_error", false)
+		return false
+	}
+	if r.w.Truncated() {
+		r.finishLocked("size_cap", false)
+		return false
+	}
 	return true
 }
 
@@ -206,13 +225,26 @@ func (r *serveRecordRecorder) finishLocked(reason string, capped bool) {
 			Counters: map[string]any{},
 		})
 	}
-	_ = r.w.Close()
-	if r.st != nil {
-		if capped {
-			r.st.opts.logf("record: %d frames, the cap reached; the record closed", r.frames)
-		} else {
-			r.st.opts.logf("record: %d frames written", r.frames)
-		}
+	// The end row and the close are writes too: a disk that filled here leaves a record without its closing
+	// record, and the log must say so instead of reporting a normal stop.
+	err := r.w.Err()
+	if cerr := r.w.Close(); err == nil {
+		err = cerr
+	}
+	if r.st == nil {
+		return
+	}
+	if err != nil {
+		r.st.opts.logf("record: %d frames written, the record's end failed: %v", r.written, err)
+		return
+	}
+	switch {
+	case capped:
+		r.st.opts.logf("record: %d frames written, the cap reached; the record closed", r.written)
+	case reason == "size_cap":
+		r.st.opts.logf("record: %d frames written, the size bound stopped the record", r.written)
+	default:
+		r.st.opts.logf("record: %d frames written", r.written)
 	}
 }
 
@@ -257,10 +289,15 @@ func (s *session) serveRecordFrame(now time.Time) (recordRead, bool) {
 		self:  trace.Self{X: px, Y: py, Z: pz, Map: mapID, Alive: alive},
 	}
 	// The hostile filter is the model's faction lookup, asked once per template here (the session caches the DB
-	// answers): a template the server cannot name is left out instead of guessed.
+	// answers): a template the server cannot name is left out instead of guessed. A unit outside the record's reach
+	// never pays the lookup.
 	hostile := map[int32]bool{}
 	for _, o := range s.world.Units(px, py, pz) {
 		if !o.Info.HasUnit || o.GUID == self || o.GUID.Type() == wire.TypePlayer {
+			continue
+		}
+		ux, uy, uz := o.Position(now)
+		if math.Hypot(float64(ux-px), float64(uy-py)) > ServeRecordYd {
 			continue
 		}
 		tmpl := o.Info.FactionTemplate
@@ -270,10 +307,6 @@ func (s *session) serveRecordFrame(now time.Time) (recordRead, bool) {
 			hostile[tmpl] = h
 		}
 		if !h {
-			continue
-		}
-		ux, uy, uz := o.Position(now)
-		if math.Hypot(float64(ux-px), float64(uy-py)) > ServeRecordYd {
 			continue
 		}
 		pct := 0

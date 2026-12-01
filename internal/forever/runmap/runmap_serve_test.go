@@ -133,6 +133,34 @@ func TestLoadServeRecordTwoMapsIsTwoRuns(t *testing.T) {
 	}
 }
 
+// TestLoadServeRecordMapZeroIsAMap: map 0 is a map (and the trace omits a zero map in JSON), so a record there is
+// drawn from its frames like any other, not left to the plan-less watch path.
+func TestLoadServeRecordMapZeroIsAMap(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, serveRun+".jsonl")
+	// The first frame states map 0; the second omits the field, as the writer's omitempty does.
+	b := fmt.Sprintf(`{"v":1,"k":"header","run":"%[1]s","src":"agent","t":0,"schema":"bt-trace","scope":"party",`+
+		`"start_unix":1700000000,"interval_ms":1000,"map":0,"instance":0,"caps":[],`+
+		`"source":"forever_serve_map","mode":"serve","start":"2023-11-14T22:13:20Z"}
+{"v":1,"k":"frame","run":"%[1]s","src":"agent","t":0,"via":"session","self":{"x":10,"y":20,"z":0,"map":0,"al":true},"bots":[],"mobs":[]}
+{"v":1,"k":"frame","run":"%[1]s","src":"agent","t":1000,"via":"session","self":{"x":14,"y":20,"z":0,"al":true},"bots":[],"mobs":[]}
+{"v":1,"k":"end","run":"%[1]s","src":"agent","t":1000,"reason":"stopped","seconds":1,"ended":"2023-11-14T22:13:21Z","counters":{}}
+`, serveRun)
+	if err := os.WriteFile(path, []byte(b), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := LoadRuns(dir, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].Run.Map != 0 {
+		t.Fatalf("%d run(s) %+v, want the one on map 0", len(runs), runs)
+	}
+	if len(runs[0].Run.Tracks) != 1 || len(runs[0].Run.Tracks[0].Samples) < 2 || !runs[0].Run.Tracks[0].Leader {
+		t.Fatalf("tracks %+v, want the character's route on map 0", runs[0].Run.Tracks)
+	}
+}
+
 // TestLoadServeRecordWithoutHostiles: a record whose frames carry no hostiles still draws the route.
 func TestLoadServeRecordWithoutHostiles(t *testing.T) {
 	dir := t.TempDir()

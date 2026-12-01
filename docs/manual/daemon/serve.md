@@ -256,8 +256,9 @@ and the process exits after `--disconnect-grace` with exit code `5`.
 `--record DIR` writes one trace of the session for `forever run-map`: a header with the character's map, then one
 frame a second with the character's position and map and the hostile units within 100 yd (entry, position, health
 percent and whether they are dead), and a `map_change` event each time the map changes. One trace is written per
-serve; a reconnect continues the same file. The record stops after 86,400 frames (a day at one frame a second) and
-logs one line when it does; Ctrl-C or a logout closes it with an end record.
+serve; a reconnect continues the same file. The record stops after 86,400 frames (a day at one frame a second), or
+earlier when the trace reaches its 32 MiB bound, and logs one line with the frames written when it does; Ctrl-C or a
+logout closes it with an end record.
 
 The record holds the character's positions, so it is a private file: `--record` is refused inside a git work tree,
 like `--capture-dir`, and the folder belongs outside any repository. Drawing it needs no login and no plan:

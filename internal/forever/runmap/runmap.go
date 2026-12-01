@@ -188,12 +188,13 @@ func LoadRuns(dir string, o Options) ([]*Loaded, error) {
 }
 
 // selfMaps are the maps a record's frames name for the character, in the order they first appear. A frame without a
-// Self (a dungeon watch) names none.
+// Self (a dungeon watch) names none; map 0 is a map too (East of the world's continents), and the trace omits a zero
+// map field in its JSON, so Self alone decides.
 func selfMaps(rec *bughunt.Run) []uint32 {
 	seen := map[uint32]bool{}
 	var out []uint32
 	for _, f := range rec.Frames {
-		if f.Self == nil || f.Self.Map == 0 || seen[f.Self.Map] {
+		if f.Self == nil || seen[f.Self.Map] {
 			continue
 		}
 		seen[f.Self.Map] = true
