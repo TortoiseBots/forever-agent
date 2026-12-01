@@ -131,6 +131,58 @@ func TestServeEventLogPagingAndWaits(t *testing.T) {
 	f.wait(t)
 }
 
+// TestServeEventLogFilteredWaitSkipsRejectedRows: a filtered long poll wakes on unrelated rows, scans past them
+// without answering, and returns only the first matching row, with next past the rows the filter rejected.
+func TestServeEventLogFilteredWaitSkipsRejectedRows(t *testing.T) {
+	f := newFakeServer(t)
+	f.serveMode = true
+	defer f.close()
+	steps := &stepLog{}
+	a := startServeDaemon(t, f, steps)
+	waitServeState(t, a, "online", steps)
+	start := eventPage(t, a, 0, 0).Next
+
+	done := make(chan testEventPage, 1)
+	go func() {
+		var page testEventPage
+		json.Unmarshal(a.mustCall(t, "event_log", map[string]any{"since": start, "kinds": []string{"chat"}, "wait_ms": 15000}), &page)
+		done <- page
+	}()
+	// Unrelated system rows wake the poll; the filter must skip each without answering.
+	for range 3 {
+		a.mustCall(t, "gm", map[string]any{"text": "test"})
+		waitEvent(t, a, start, func(e Event) bool {
+			return e.Kind == "system" && strings.Contains(e.Text, "SERVE-GM-ANSWER")
+		})
+		select {
+		case p := <-done:
+			t.Fatalf("the filtered wait answered an unrelated row: %+v", p)
+		default:
+		}
+	}
+	rejected := eventPage(t, a, start, 0)
+	var lastRejected uint64
+	for _, e := range rejected.Events {
+		lastRejected = max(lastRejected, e.Seq)
+	}
+
+	a.mustCall(t, "chat", map[string]any{"type": "say", "text": "the filtered one"})
+	select {
+	case got := <-done:
+		if len(got.Events) != 1 || got.Events[0].Kind != "chat" || got.Events[0].Text != "the filtered one" {
+			t.Fatalf("the filtered wait answered %+v", got)
+		}
+		if got.Events[0].Seq <= lastRejected || got.Next < got.Events[0].Seq {
+			t.Fatalf("the page next %d does not pass the rejected rows (last %d) and the match %d",
+				got.Next, lastRejected, got.Events[0].Seq)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the filtered wait did not answer the matching row")
+	}
+	a.stop(t)
+	f.wait(t)
+}
+
 // TestEventLogAcrossReconnect: the ring outlives a dropped link: the history is still readable and the new session's
 // events continue the same seq axis.
 func TestEventLogAcrossReconnect(t *testing.T) {

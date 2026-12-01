@@ -1927,20 +1927,45 @@ func (st *serveState) serveEventLog(ctx context.Context, p serveEventLogParams) 
 		return ServeEventPage{}, err
 	}
 	filter := EventFilter{Kinds: p.Kinds, PartyOnly: p.PartyOnly}
-	snap, err := st.eventLogSnapshot(p.Since, limit, filter)
+	// A filtered wait scans from the cursor its last read reached, not from the caller's since: rows a filter
+	// rejected are never scanned twice under the ring lock. Dropped accumulates because each read reports only the
+	// rows below its own cursor.
+	cursor, dropped, epoch := p.Since, 0, ""
+	read := func() (eventLogSnapshot, error) {
+		snap, err := st.eventLogSnapshot(cursor, limit, filter)
+		if err != nil {
+			return eventLogSnapshot{}, err
+		}
+		if epoch == "" {
+			epoch = snap.page.Epoch
+		} else if snap.page.Epoch != epoch {
+			// The log was replaced by another life: the cursor cannot address it, so read it from its beginning
+			// and tell the caller with reset.
+			if snap, err = st.eventLogSnapshot(0, limit, filter); err != nil {
+				return eventLogSnapshot{}, err
+			}
+			epoch, dropped = snap.page.Epoch, 0
+			snap.page.Reset = true
+		}
+		dropped += snap.page.Dropped
+		snap.page.Dropped = dropped
+		return snap, nil
+	}
+	snap, err := read()
 	if err != nil {
 		return ServeEventPage{}, err
 	}
 	if len(snap.page.Events) > 0 || wait == 0 || snap.page.Reset {
 		return snap.page, nil
 	}
+	cursor = snap.page.Next
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	for {
 		select {
 		case <-snap.changed:
 		case <-timer.C:
-			snap, err = st.eventLogSnapshot(p.Since, limit, filter)
+			snap, err = read()
 			if err != nil {
 				return ServeEventPage{}, err
 			}
@@ -1950,13 +1975,14 @@ func (st *serveState) serveEventLog(ctx context.Context, p serveEventLogParams) 
 		case <-st.done:
 			return ServeEventPage{}, ErrLinkLost
 		}
-		snap, err = st.eventLogSnapshot(p.Since, limit, filter)
+		snap, err = read()
 		if err != nil {
 			return ServeEventPage{}, err
 		}
 		if len(snap.page.Events) > 0 || snap.page.Reset {
 			return snap.page, nil
 		}
+		cursor = snap.page.Next
 	}
 }
 
