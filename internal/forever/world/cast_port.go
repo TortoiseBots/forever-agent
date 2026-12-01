@@ -64,7 +64,8 @@ var destTargets = []int16{
 //   - a spell that is not in the spellbook (ErrSpellNotKnown);
 //   - a cast or channel the spell state says is running (ErrCastRunning): channels are fed into the state
 //     from SMSG_SPELL_CHANNEL_START/_UPDATE, so a channel counts even though it is no cast;
-//   - a running global cooldown (ErrGCDRunning).
+//   - the spell's own global cooldown group running (ErrGCDRunning); a spell outside it is not
+//     held by another spell's global cooldown.
 //
 // The target block is what the spell's own implicit targets say: the caster for a self spell, the unit for a
 // spell that names a unit, a ground point for a destination spell (the target's position, or the character's
