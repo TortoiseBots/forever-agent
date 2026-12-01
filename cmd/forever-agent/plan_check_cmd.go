@@ -84,6 +84,14 @@ func planCheckCmd(args []string, stdout, stderr io.Writer) int {
 	if *sqlFile != "" {
 		return planLintCmd(*sqlFile, *planFlag, *spawns, *dir, planner, *strict, *asJSON, *forever, stdout, stderr)
 	}
+	// ForeverCore's replay reads a 3-tile margin and the planner keeps it, so it must not share the planner the
+	// offline walk uses: an extra tile loaded by one hop's replay could change a later hop's answer, and so the
+	// check's own verdict, without --server-strict.
+	var replay *navmesh.Planner
+	if *forever {
+		replay = navmesh.NewForeverPlanner(*mmaps, parents)
+		defer replay.Close()
+	}
 	var results []planCheckReport
 	failed := false
 	for _, n := range fs.Args() {
@@ -105,7 +113,7 @@ func planCheckCmd(args []string, stdout, stderr io.Writer) int {
 		opt.PackLinked = planlint.PackLinkOracle(packWorld(*dir, *spawns, p.Map, *forever))
 		var nav dungeon.Navmesh = planner
 		if *forever {
-			nav = foreverNav{p: planner}
+			nav = foreverNav{p: planner, replay: replay}
 		}
 		res, err := dungeon.CheckPlanWith(p, nav, opt)
 		if err != nil {
@@ -363,12 +371,15 @@ func lintResult(res planexport.Result, planner *navmesh.Planner, dir, spawnDir s
 // for one fresh hop, which is how the module's lead-move judge asks. Its findings are warnings unless --server-strict.
 type foreverNav struct {
 	p *navmesh.Planner
+	// replay is a second planner on the same tiles: ForeverCore's query loads a wider margin, which must not
+	// reach the walker's planner and change a later offline answer.
+	replay *navmesh.Planner
 	// opts are the server's PathGenerator inputs: the zero value is its default (a bot player, slope cost off).
 	opts navmesh.ForeverPathOptions
 }
 
 func (n foreverNav) ForeverServerPath(mapID uint32, from, to navmesh.Vec3) (navmesh.ServerPath, error) {
-	return n.p.ForeverServerPath(mapID, from, to, n.opts)
+	return n.replay.ForeverServerPath(mapID, from, to, n.opts)
 }
 
 func (n foreverNav) Plan(mapID uint32, from, to navmesh.Vec3) (navmesh.Path, error) {

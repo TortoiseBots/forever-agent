@@ -144,7 +144,7 @@ func dashboardCmd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 			return exitUsage
 		}
 		defer planner.Close()
-		p.SetNavmesh(dashNav(planner, format), mm)
+		p.SetNavmesh(dashNav(planner, format, nil), mm)
 		scenePlanner, err := openDashNav(mm, format, parents)
 		if err != nil {
 			fmt.Fprintln(stderr, "dashboard:", err)
@@ -163,12 +163,15 @@ func dashboardCmd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		if src == "" && len(planDirs) > 0 {
 			src = planDirs[0]
 		}
-		ed, planner, err := newEditor(p, src, expandHome(*editDir), expandHome(*editTokens), expandHome(*editMmaps), splitList(*editAllow), format, parents)
+		ed, planner, replay, err := newEditor(p, src, expandHome(*editDir), expandHome(*editTokens), expandHome(*editMmaps), splitList(*editAllow), format, parents)
 		if err != nil {
 			fmt.Fprintln(stderr, "dashboard: --edit:", err)
 			return exitUsage
 		}
 		defer planner.Close()
+		if replay != nil {
+			defer replay.Close()
+		}
 		scenePlanner, err := openDashNav(expandHome(*editMmaps), format, parents)
 		if err != nil {
 			fmt.Fprintln(stderr, "dashboard:", err)
@@ -267,31 +270,44 @@ func checkControlTokens(controlPath string, control *routeedit.Tokens, editPath 
 
 // newEditor sets up the route editor: the token file, the versions folder, the navmesh the plans are checked on, and the check that the folders
 // stay clear of every slot's plan folder. The planner is the caller's to close.
-func newEditor(p *dashboard.Poller, source, editDir, tokens, mmaps string, allowDefault []string, format navmesh.Format, parents map[uint32]uint32) (*dashboard.Editor, *navmesh.Planner, error) {
+func newEditor(p *dashboard.Poller, source, editDir, tokens, mmaps string, allowDefault []string, format navmesh.Format, parents map[uint32]uint32) (*dashboard.Editor, *navmesh.Planner, *navmesh.Planner, error) {
 	if mmaps == "" {
-		return nil, nil, errors.New("--mmaps-dir is needed: the navmesh folder of the server the plans are run on")
+		return nil, nil, nil, errors.New("--mmaps-dir is needed: the navmesh folder of the server the plans are run on")
 	}
 	if source == "" {
-		return nil, nil, errors.New("--edit-source (or a --plans-dir) is needed")
+		return nil, nil, nil, errors.New("--edit-source (or a --plans-dir) is needed")
 	}
 	tk, err := routeedit.LoadTokens(tokens)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	store, err := routeedit.NewStore(editDir)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	planner, err := openDashNav(mmaps, format, parents)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	ed, err := dashboard.NewEditor(p, dashboard.EditConfig{Source: source, Store: store, Tokens: tk, Nav: dashNav(planner, format), Mmaps: mmaps, AllowDefaultDir: allowDefault})
+	// ForeverCore's replay reads a 3-tile margin and the planner keeps it, so the editor's check gets a second
+	// planner on the same tiles: its query must not change a later offline answer or the save's verdict.
+	var replay *navmesh.Planner
+	if format == navmesh.Forever {
+		replay, err = openDashNav(mmaps, format, parents)
+		if err != nil {
+			planner.Close()
+			return nil, nil, nil, err
+		}
+	}
+	ed, err := dashboard.NewEditor(p, dashboard.EditConfig{Source: source, Store: store, Tokens: tk, Nav: dashNav(planner, format, replay), Mmaps: mmaps, AllowDefaultDir: allowDefault})
 	if err != nil {
 		planner.Close()
-		return nil, nil, err
+		if replay != nil {
+			replay.Close()
+		}
+		return nil, nil, nil, err
 	}
-	return ed, planner, nil
+	return ed, planner, replay, nil
 }
 
 // openDashNav opens the navmesh the plan view draws and the editor checks plans on. The generation is the one named, never guessed: the folder
@@ -335,9 +351,9 @@ func dashNavFormatName(f navmesh.Format) string {
 // dashNav is the planner as the plan view and the editor take it: the Turtle planner itself, and a Forever one behind dashForeverNav. A
 // v16 tile set cannot replay the 1.12 core's own path query, so the wrapper offers no ServerPath and the plan check plans every hop with
 // the v16 walk instead of refusing the plan: the same rule plan-check --forever applies with its foreverNav.
-func dashNav(p *navmesh.Planner, format navmesh.Format) dashboard.Nav {
+func dashNav(p *navmesh.Planner, format navmesh.Format, replay *navmesh.Planner) dashboard.Nav {
 	if format == navmesh.Forever {
-		return dashForeverNav{p}
+		return dashForeverNav{p: p, replay: replay}
 	}
 	return p
 }
@@ -346,10 +362,20 @@ func dashNav(p *navmesh.Planner, format navmesh.Format) dashboard.Nav {
 // generation). It offers dungeon.ForeverServerQuerier, not the 1.12 ServerQuerier: the plan check then replays ForeverCore's own
 // PathGenerator query per hop (the module's lead-move query) and its divergences are warnings, which a save carries but no issue it
 // makes can refuse.
-type dashForeverNav struct{ p *navmesh.Planner }
+type dashForeverNav struct {
+	p *navmesh.Planner
+	// replay is a second planner on the same tiles, for the editor's check. ForeverCore's query loads a wider
+	// margin than the offline walk, and the planner keeps it: sharing would let a replay change a later offline
+	// answer. The plan view (which offers no replay query) may pass nil.
+	replay *navmesh.Planner
+}
 
 func (n dashForeverNav) ForeverServerPath(mapID uint32, from, to navmesh.Vec3) (navmesh.ServerPath, error) {
-	return n.p.ForeverServerPath(mapID, from, to, navmesh.ForeverPathOptions{})
+	q := n.replay
+	if q == nil {
+		q = n.p
+	}
+	return q.ForeverServerPath(mapID, from, to, navmesh.ForeverPathOptions{})
 }
 
 func (n dashForeverNav) Plan(mapID uint32, from, to navmesh.Vec3) (navmesh.Path, error) {
