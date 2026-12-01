@@ -287,7 +287,9 @@ the nearest crumb within 60 yd of the start and the nearest within 80 yd of the 
 (a source chain may run a leg backwards); a candidate whose walked path is more than 3 x the straight line + 80 yd is
 refused. Our leg is walked first and kept untouched when it walks. Only when it fails and the candidate walks
 completely do the crumbs replace the leg's plain `via`; a `direct`, `exact` or `check_skip` waypoint of ours and its
-special hop are kept. Otherwise our leg stays and is flagged.
+special hop are kept. "Completely" includes the connectors: the walk from the leg's start into its first crumb and
+from its last crumb to the leg's `to`, and the final via with the special hops in place. Otherwise our leg stays and
+is flagged.
 
 The spawn audit removes what the map does not have: a pull-group entry with no spawn of its own on the map (and not a
 boss summon) leaves the group, an empty group goes, a boss with no spawn loses his boss (a boss with `no_spawn` is
@@ -297,8 +299,11 @@ within the module's 15 yd plan match is never moved: it is listed in the report 
 The tactics merge appends, after the plan's own entries and without duplicates, `cc_priority` from the non-boss
 entries flagged as crowd-control priority, `kill_first` from the non-boss entries with priority 4 or more (highest
 first), `fleers` from the entries that flee, and each boss's `tactics.kill_first` from his summons, minus the
-summons that never join his fight (that list is reused from TortoiseBots' converter, with credit). An entry with no
-spawn on the map is skipped, except a summon. Interrupts, dispels and move-out rules are not written: those are the
+summons that never join his fight (that list is reused from TortoiseBots' converter, with credit). An entry in
+both lists (the source gives it crowd-control priority and kill priority 4 or more, or the plan already lists it as
+kill_first) goes into `cc_always` as well: the plan format's meaning of that pair is "sheep one, kill the rest", and
+the loader refuses the overlap without it. An entry
+with no spawn on the map is skipped, except a summon. Interrupts, dispels and move-out rules are not written: those are the
 bot module's boss-tactic rows.
 
 The tool never changes a pull group's or a boss's position, an approach point, a step, a hold, a gossip, a door, a

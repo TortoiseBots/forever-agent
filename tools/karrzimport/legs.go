@@ -266,11 +266,12 @@ func (ch *chain) findCandidate(start, end dungeon.Point) (*candidate, string) {
 	return nil, joinReasons(why)
 }
 
+// nearestIn returns the nearest crumb's position in the component and its distance.
 func nearestIn(comp []int, crumbs []crumb, at dungeon.Point) (int, float64) {
-	best, bestD := comp[0], math.Inf(1)
-	for _, i := range comp {
+	best, bestD := 0, math.Inf(1)
+	for pos, i := range comp {
 		if d := dist3(at, crumbs[i].P); d < bestD {
-			best, bestD = i, d
+			best, bestD = pos, d
 		}
 	}
 	return best, bestD
@@ -416,13 +417,33 @@ func legWalk(p *dungeon.Plan, ch *chain, w walkRouter, mapID uint32, rep *report
 		if err == nil {
 			err = validateVia(mapID, start, l.To, via)
 		}
+		var finalPlanned int
+		var finalOK bool
+		var finalIssue string
+		if err == nil {
+			// The route that will be written, special hops included: the bare crumb walk is not enough, because a
+			// reinserted direct or exact waypoint changes the hop on each side of it.
+			pts := make([]dungeon.Point, 0, len(via)+1)
+			special := make([]bool, 0, len(via)+1)
+			for _, wp := range via {
+				pts = append(pts, wp.Point)
+				special = append(special, isSpecial(wp))
+			}
+			pts = append(pts, l.To)
+			special = append(special, false)
+			finalPlanned, finalOK, finalIssue, err = walkPoints(w, mapID, start, pts, special)
+		}
+		if err == nil && !finalOK {
+			err = fmt.Errorf("the swapped walk fails: %s", finalIssue)
+		}
 		if err != nil {
 			lr.Source = "ours (Karrz crumbs do not walk)"
-			lr.Reason = "the swapped walk does not load: " + err.Error()
+			lr.Reason = err.Error()
 			setLegWalkNote(l, "walk: ours (Karrz crumbs do not walk)")
 			rep.Legs = append(rep.Legs, lr)
 			continue
 		}
+		lr.HisPlanned, lr.HisOK, lr.HisIssue = finalPlanned, finalOK, finalIssue
 		l.Via = via
 		first, last := ch.crumbs[cand.idx[0]], ch.crumbs[cand.idx[len(cand.idx)-1]]
 		lr.CrumbSeqs = cand.seqs(ch)

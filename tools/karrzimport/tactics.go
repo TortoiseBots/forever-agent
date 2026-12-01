@@ -260,6 +260,7 @@ var notFightAdds = map[[3]uint32]string{
 // tacticsMerge is what mergeTactics changed, for the report.
 type tacticsMerge struct {
 	CCPriority []uint32
+	CCAlways   []uint32
 	KillFirst  []uint32
 	Fleers     []uint32
 	Boss       []bossTacticsAdd
@@ -306,6 +307,14 @@ func mergeTactics(p *dungeon.Plan, t *tacticsFile, spawns *spawnIndex) tacticsMe
 
 	out.CCPriority = appendMissing(&p.CCPriority, cc, "cc_priority", spawned, &out.Skipped)
 	out.KillFirst = appendMissing(&p.KillFirst, kill, "kill_first", spawned, &out.Skipped)
+	// The plan loader refuses an entry in kill_first that is also in cc_priority unless it is in cc_always too: the
+	// documented meaning of that pair is "sheep one, kill the rest". The source flags many casters with both.
+	for _, e := range p.KillFirst {
+		if containsEntry(p.CCPriority, e) && !containsEntry(p.CCAlways, e) {
+			p.CCAlways = append(p.CCAlways, e)
+			out.CCAlways = append(out.CCAlways, e)
+		}
+	}
 	out.Fleers = appendMissing(&p.Fleers, fleers, "fleers", spawned, &out.Skipped)
 
 	for li := range p.Legs {

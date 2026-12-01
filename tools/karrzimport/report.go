@@ -60,24 +60,30 @@ func countDropped(ds []unitDrop) int {
 }
 
 func countTactics(t tacticsMerge) int {
-	n := len(t.CCPriority) + len(t.KillFirst) + len(t.Fleers)
+	n := len(t.CCPriority) + len(t.CCAlways) + len(t.KillFirst) + len(t.Fleers)
 	for _, b := range t.Boss {
 		n += len(b.Added)
 	}
 	return n
 }
 
+// reportJSONPath is the JSON report beside a markdown one.
+func reportJSONPath(md string) string {
+	return strings.TrimSuffix(md, filepath.Ext(md)) + ".json"
+}
+
 // writeReport writes the markdown (and the .json beside it).
 func writeReport(path string, r *report) error {
-	if err := os.WriteFile(path, markdownReport(r), 0o644); err != nil {
-		return err
-	}
-	jp := strings.TrimSuffix(path, filepath.Ext(path)) + ".json"
+	jp := reportJSONPath(path)
 	b, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(jp, append(b, '\n'), 0o644)
+	// The JSON first: a failure there must not leave a report that claims a run whose JSON is missing.
+	if err := os.WriteFile(jp, append(b, '\n'), 0o644); err != nil {
+		return err
+	}
+	return os.WriteFile(path, markdownReport(r), 0o644)
 }
 
 func markdownReport(r *report) []byte {
@@ -166,6 +172,7 @@ func markdownReport(r *report) []byte {
 
 	fmt.Fprintf(&b, "\n## Tactics added\n\n")
 	fmt.Fprintf(&b, "- cc_priority: %s\n", entryText(r.Tactics.CCPriority))
+	fmt.Fprintf(&b, "- cc_always: %s\n", entryText(r.Tactics.CCAlways))
 	fmt.Fprintf(&b, "- kill_first: %s\n", entryText(r.Tactics.KillFirst))
 	fmt.Fprintf(&b, "- fleers: %s\n", entryText(r.Tactics.Fleers))
 	for _, bt := range r.Tactics.Boss {

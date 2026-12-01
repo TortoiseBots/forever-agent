@@ -248,6 +248,10 @@ func run(c *config) (*report, error) {
 		if err != nil {
 			return nil, fmt.Errorf("spawns: %w", err)
 		}
+		if len(spawns.Spawns) == 0 {
+			// An object-only TSV would look like a map where every creature is Turtle-only: never let that prune a plan.
+			return nil, fmt.Errorf("spawns: %s has no creature rows for map %d; refusing to audit", c.spawnsPath, c.mapID)
+		}
 	}
 	var summons map[uint32]bool
 	if tac != nil {
@@ -272,7 +276,11 @@ func run(c *config) (*report, error) {
 	rep.Provenance = setProvenance(p, used, c.sourceCommit)
 	rep.Commands = nextCommands(p, c)
 
-	// 5. Write the plan, validate the bytes, and write the report.
+	// 5. Write the plan, validate the bytes, and write the report. A report path that aliases an input or the plan
+	// would overwrite the very file the run is about; refuse it before anything is written.
+	if err := checkOutputs(c); err != nil {
+		return nil, err
+	}
 	out, err := dungeon.Marshal(p)
 	if err != nil {
 		return nil, err
@@ -331,4 +339,78 @@ func main() {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
+}
+
+// checkOutputs refuses a report destination that aliases an input or the plan. The JSON report sits beside the
+// markdown one (foo.md -> foo.json), so a plan named foo.json would otherwise be replaced by the report, even in a
+// dry run.
+func checkOutputs(c *config) error {
+	if c.reportPath == "" {
+		return nil
+	}
+	md := canonicalPath(c.reportPath)
+	js := canonicalPath(reportJSONPath(c.reportPath))
+	if md == js {
+		return fmt.Errorf("--report %s: the markdown and JSON report paths are the same file", c.reportPath)
+	}
+	protected := []string{c.planPath, c.outPath, c.tacticsPath}
+	protected = append(protected, c.routeFiles...)
+	protected = append(protected, spawnInputFiles(c.spawnsPath, c.mapID)...)
+	for _, p := range protected {
+		if p == "" {
+			continue
+		}
+		cp := canonicalPath(p)
+		if md == cp || js == cp || sameFile(c.reportPath, p) || sameFile(reportJSONPath(c.reportPath), p) {
+			return fmt.Errorf("--report %s: its JSON report (%s) would overwrite %s; choose another report path", c.reportPath, reportJSONPath(c.reportPath), p)
+		}
+	}
+	return nil
+}
+
+// spawnInputFiles lists every file loadSpawns reads for spec: the TSV itself, or the export folder's files.
+func spawnInputFiles(spec string, mapID uint32) []string {
+	if spec == "" {
+		return nil
+	}
+	st, err := os.Stat(spec)
+	if err != nil {
+		return nil
+	}
+	if !st.IsDir() {
+		return []string{spec}
+	}
+	dir := ""
+	switch {
+	case hasCreatures(filepath.Join(spec, fmt.Sprintf("map%d", mapID))):
+		dir = filepath.Join(spec, fmt.Sprintf("map%d", mapID))
+	case hasCreatures(spec):
+		dir = spec
+	default:
+		return nil
+	}
+	out := make([]string, 0, 7)
+	for _, name := range []string{"creatures.tsv", "gameobjects.tsv", "groups.tsv", "movement.tsv", "movement_template.tsv", "entrances.tsv", "portals.tsv"} {
+		out = append(out, filepath.Join(dir, name))
+	}
+	return out
+}
+
+// sameFile reports whether two paths name the same file on disk (a hard link or a path spelled another way).
+func sameFile(a, b string) bool {
+	sa, errA := os.Stat(a)
+	sb, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(sa, sb)
+}
+
+// canonicalPath is the absolute path with symlinks resolved when the file exists.
+func canonicalPath(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return filepath.Clean(p)
+	}
+	if r, err := filepath.EvalSymlinks(abs); err == nil {
+		return r
+	}
+	return abs
 }

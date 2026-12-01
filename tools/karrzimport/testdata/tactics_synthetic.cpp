@@ -14,5 +14,6 @@ constexpr MobTactic kMobs_t[] = {
     { 102, "Caster", 30, 30, 1, 7, 8, 2, Mob::Caster | Mob::CcPriority, 0, Cc::Polymorph, 3, 0x0u, 0x0u, kSpells_t_100, 0, nullptr, 0, "" },
     { 103, "High", 30, 30, 1, 7, 1, 2, Mob::Flees, 0, Cc::Polymorph, 5, 0x0u, 0x0u, nullptr, 0, nullptr, 0, "" },
     { 104, "Mid", 30, 30, 1, 7, 1, 2, Mob::None, 0, Cc::Polymorph, 4, 0x0u, 0x0u, nullptr, 0, nullptr, 0, "" },
+    { 105, "Both", 30, 30, 1, 7, 8, 1, Mob::Caster | Mob::CcPriority, 0, Cc::Polymorph, 5, 0x0u, 0x0u, nullptr, 0, nullptr, 0, "" },
     { 4274, "Synthetic Arugal", 30, 30, 1, 7, 1, 1, Mob::Boss, 0, Cc::None, 1, 0x0u, 0x0u, nullptr, 0, kSummons_t_4274, 2, "" },
 };

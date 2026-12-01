@@ -163,24 +163,38 @@ func insertRows(stmt string, mapID uint32, file string, byKey map[int]crumb) err
 	return nil
 }
 
+// whereFilter is the supported WHERE conditions of a route statement: map_id, difficulty and seq, each with = or
+// IN. A condition on another column is refused rather than silently ignored.
+type whereFilter struct {
+	hasMap, hasSeq, hasDiff bool
+	maps                    map[uint32]bool
+	seqs                    map[int]bool
+	diff                    int
+	impossible              bool
+}
+
+func (f whereFilter) mapMatches(m uint32) bool { return !f.hasMap || f.maps[m] }
+func (f whereFilter) seqMatches(s int) bool    { return !f.hasSeq || f.seqs[s] }
+func (f whereFilter) diffMatches(d int) bool   { return !f.hasDiff || f.diff == d }
+
 // deleteRows applies `DELETE FROM ... WHERE map_id ...`: a map-level delete clears everything read before it.
 func deleteRows(stmt string, mapID uint32, byKey map[int]crumb) error {
 	where, ok := whereClause(stmt)
 	if !ok {
 		return fmt.Errorf("DELETE from playerbot_dungeon_routes has no WHERE map_id")
 	}
-	maps, hasMap, diff, hasDiff, err := whereValues(where)
+	f, err := parseWhere(where)
 	if err != nil {
 		return err
 	}
-	if !hasMap {
+	if !f.hasMap {
 		return fmt.Errorf("DELETE from playerbot_dungeon_routes has no map_id condition")
 	}
-	if !maps[mapID] {
+	if !f.mapMatches(mapID) || f.impossible {
 		return nil
 	}
 	for seq := range byKey {
-		if !hasDiff || diff == 0 {
+		if f.seqMatches(seq) && f.diffMatches(0) {
 			delete(byKey, seq)
 		}
 	}
@@ -197,19 +211,15 @@ func updateRows(stmt string, mapID uint32, file string, byKey map[int]crumb) err
 	if !ok {
 		return fmt.Errorf("UPDATE playerbot_dungeon_routes has no WHERE map_id")
 	}
-	maps, hasMap, diff, hasDiff, err := whereValues(where)
+	f, err := parseWhere(where)
 	if err != nil {
 		return err
 	}
-	if !hasMap || !maps[mapID] {
-		return nil
+	if !f.hasMap {
+		return fmt.Errorf("UPDATE playerbot_dungeon_routes has no map_id condition")
 	}
-	if hasDiff && diff != 0 {
+	if !f.mapMatches(mapID) || f.impossible || !f.diffMatches(0) {
 		return nil
-	}
-	seqs, hasSeq, err := whereSeqs(where)
-	if err != nil {
-		return err
 	}
 	assign := map[string]float64{}
 	for _, a := range splitTop(set, ',') {
@@ -225,7 +235,7 @@ func updateRows(stmt string, mapID uint32, file string, byKey map[int]crumb) err
 		assign[col] = v
 	}
 	for seq, c := range byKey {
-		if hasSeq && !seqs[seq] {
+		if !f.seqMatches(seq) {
 			continue
 		}
 		if v, ok := assign["position_x"]; ok {
@@ -243,83 +253,151 @@ func updateRows(stmt string, mapID uint32, file string, byKey map[int]crumb) err
 	return nil
 }
 
-// whereValues reads the map_id and difficulty conditions of a WHERE clause.
-func whereValues(where string) (maps map[uint32]bool, hasMap bool, difficulty int, hasDiff bool, err error) {
-	maps = map[uint32]bool{}
-	low := strings.ToLower(where)
-	if i := indexWord(low, "map_id"); i >= 0 {
-		hasMap = true
-		rest := strings.TrimSpace(where[i+len("map_id"):])
-		restLow := strings.ToLower(rest)
-		switch {
-		case strings.HasPrefix(restLow, "="):
-			n, e := parseInt(scalarToken(rest[1:]))
-			if e != nil {
-				return nil, true, 0, false, fmt.Errorf("WHERE map_id: %w", e)
-			}
-			maps[uint32(n)] = true
-		case strings.HasPrefix(restLow, "in"):
-			open := strings.Index(rest, "(")
-			close := strings.Index(rest, ")")
+// parseWhere reads the WHERE clause of a route statement.
+func parseWhere(where string) (whereFilter, error) {
+	f := whereFilter{}
+	for _, cond := range splitWhereAnd(where) {
+		cond = strings.TrimSpace(cond)
+		if cond == "" {
+			continue
+		}
+		low := strings.ToLower(cond)
+		colEnd := -1
+		inOp := false
+		if i := indexWord(low, "in"); i >= 0 {
+			colEnd, inOp = i, true
+		} else if i := strings.IndexByte(cond, '='); i >= 0 {
+			colEnd = i
+		}
+		if colEnd < 0 {
+			return f, fmt.Errorf("WHERE condition %q has neither = nor IN", cond)
+		}
+		col := strings.ToLower(strings.Trim(strings.TrimSpace(cond[:colEnd]), "`"))
+		rest := cond[colEnd:]
+		var values []int
+		if inOp {
+			open := strings.IndexByte(rest, '(')
+			close := strings.IndexByte(rest, ')')
 			if open < 0 || close < open {
-				return nil, true, 0, false, fmt.Errorf("WHERE map_id IN has no list")
+				return f, fmt.Errorf("WHERE %s IN has no list", col)
+			}
+			if extra := strings.TrimSpace(rest[close+1:]); extra != "" {
+				return f, fmt.Errorf("WHERE %s: unexpected %q after the list (only AND-joined map_id, seq and difficulty predicates are read)", col, extra)
 			}
 			for _, v := range strings.Split(rest[open+1:close], ",") {
-				n, e := parseInt(v)
-				if e != nil {
-					return nil, true, 0, false, fmt.Errorf("WHERE map_id IN: %w", e)
+				n, err := parseInt(v)
+				if err != nil {
+					return f, fmt.Errorf("WHERE %s IN: %w", col, err)
 				}
-				maps[uint32(n)] = true
+				values = append(values, n)
 			}
+		} else {
+			eq := strings.IndexByte(rest, '=')
+			raw := rest[eq+1:]
+			n, err := parseInt(scalarToken(raw))
+			if err != nil {
+				return f, fmt.Errorf("WHERE %s: %w", col, err)
+			}
+			if extra := trailingScalar(raw); extra != "" {
+				return f, fmt.Errorf("WHERE %s: unexpected %q after the value (only AND-joined map_id, seq and difficulty predicates are read)", col, extra)
+			}
+			values = []int{n}
+		}
+		if len(values) == 0 {
+			return f, fmt.Errorf("WHERE %s has an empty list", col)
+		}
+		switch col {
+		case "map_id":
+			set := map[uint32]bool{}
+			for _, v := range values {
+				set[uint32(v)] = true
+			}
+			if f.hasMap {
+				for m := range f.maps {
+					if !set[m] {
+						delete(f.maps, m)
+					}
+				}
+			} else {
+				f.maps, f.hasMap = set, true
+			}
+		case "seq":
+			set := map[int]bool{}
+			for _, v := range values {
+				set[v] = true
+			}
+			if f.hasSeq {
+				for sq := range f.seqs {
+					if !set[sq] {
+						delete(f.seqs, sq)
+					}
+				}
+			} else {
+				f.seqs, f.hasSeq = set, true
+			}
+		case "difficulty":
+			if len(values) != 1 {
+				return f, fmt.Errorf("WHERE difficulty IN takes one value")
+			}
+			if f.hasDiff && f.diff != values[0] {
+				f.impossible = true
+			}
+			f.diff, f.hasDiff = values[0], true
 		default:
-			return nil, true, 0, false, fmt.Errorf("WHERE map_id condition is not = or IN")
+			return f, fmt.Errorf("WHERE column %q is not one this tool reads (map_id, seq, difficulty)", col)
 		}
 	}
-	if i := indexWord(low, "difficulty"); i >= 0 {
-		rest := strings.TrimSpace(where[i+len("difficulty"):])
-		if strings.HasPrefix(rest, "=") {
-			n, e := parseInt(scalarToken(rest[1:]))
-			if e != nil {
-				return nil, hasMap, 0, false, fmt.Errorf("WHERE difficulty: %w", e)
-			}
-			difficulty, hasDiff = n, true
-		}
-	}
-	return maps, hasMap, difficulty, hasDiff, nil
+	return f, nil
 }
 
-// whereSeqs reads a `seq = N` or `seq IN (...)` condition.
-func whereSeqs(where string) (map[int]bool, bool, error) {
-	low := strings.ToLower(where)
-	i := indexWord(low, "seq")
-	if i < 0 {
-		return nil, false, nil
-	}
-	rest := strings.TrimSpace(where[i+len("seq"):])
-	restLow := strings.ToLower(rest)
-	out := map[int]bool{}
-	switch {
-	case strings.HasPrefix(restLow, "="):
-		n, err := parseInt(scalarToken(rest[1:]))
-		if err != nil {
-			return nil, false, fmt.Errorf("WHERE seq: %w", err)
-		}
-		out[n] = true
-	case strings.HasPrefix(restLow, "in"):
-		open := strings.Index(rest, "(")
-		close := strings.Index(rest, ")")
-		if open < 0 || close < open {
-			return nil, false, fmt.Errorf("WHERE seq IN has no list")
-		}
-		for _, v := range strings.Split(rest[open+1:close], ",") {
-			n, err := parseInt(v)
-			if err != nil {
-				return nil, false, fmt.Errorf("WHERE seq IN: %w", err)
+// splitWhereAnd splits a WHERE clause on the AND keyword outside quotes and parentheses.
+func splitWhereAnd(s string) []string {
+	var out []string
+	depth := 0
+	var quote byte
+	start := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == '\\' {
+				i++
+				continue
 			}
-			out[n] = true
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"', '`':
+			quote = c
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case 'a', 'A':
+			if depth == 0 && wordAt(s, i, "and") {
+				out = append(out, s[start:i])
+				i += len("and") - 1
+				start = i + 1
+			}
 		}
 	}
-	return out, true, nil
+	out = append(out, s[start:])
+	return out
+}
+
+// wordAt says word (lowercase) starts at i with identifier boundaries (case-insensitive on the text).
+func wordAt(s string, i int, word string) bool {
+	if i+len(word) > len(s) {
+		return false
+	}
+	if !strings.EqualFold(s[i:i+len(word)], word) {
+		return false
+	}
+	before := i == 0 || !isIdent(s[i-1])
+	after := i+len(word) == len(s) || !isIdent(s[i+len(word)])
+	return before && after
 }
 
 func setClause(stmt string) (string, bool) {
@@ -364,6 +442,16 @@ func indexWord(low, word string) int {
 
 func isIdent(b byte) bool {
 	return b == '_' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
+}
+
+// trailingScalar is whatever follows the first scalar token, trimmed.
+func trailingScalar(raw string) string {
+	s := strings.TrimSpace(raw)
+	i := strings.IndexAny(s, " \t\r\n,)")
+	if i < 0 {
+		return ""
+	}
+	return strings.TrimSpace(s[i:])
 }
 
 // scalarToken is the value up to the next space, comma or closing parenthesis.
@@ -495,7 +583,8 @@ func splitSQLStatements(s string) []string {
 	return out
 }
 
-// stripSQLComments removes `-- ...` and `/* ... */` comments outside quotes (MySQL's # comment too).
+// stripSQLComments removes `-- ...`, `// ...`, `# ...` and `/* ... */` comments outside quotes. It serves both the SQL
+// migrations and the C++ tactics tables.
 func stripSQLComments(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -524,6 +613,11 @@ func stripSQLComments(s string) string {
 			}
 			b.WriteByte('\n')
 		case c == '#':
+			for i < len(s) && s[i] != '\n' {
+				i++
+			}
+			b.WriteByte('\n')
+		case c == '/' && i+1 < len(s) && s[i+1] == '/':
 			for i < len(s) && s[i] != '\n' {
 				i++
 			}

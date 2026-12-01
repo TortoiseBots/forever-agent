@@ -56,6 +56,42 @@ func TestRouteParserInsertDeleteUpdate(t *testing.T) {
 	}
 }
 
+func TestRouteParserSequenceScopedDelete(t *testing.T) {
+	r, err := parseRouteFiles([]string{"testdata/routes_a.sql", "testdata/routes_c.sql"}, 189)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seqs []int
+	for _, c := range r.rows {
+		seqs = append(seqs, c.Seq)
+	}
+	if want := []int{0, 2, 4}; !reflect.DeepEqual(seqs, want) {
+		t.Fatalf("seqs %v, want %v (only 1 and 3 deleted)", seqs, want)
+	}
+}
+
+func TestRouteParserRefusesATrailingOrClause(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "routes.sql")
+	js := "DELETE FROM playerbot_dungeon_routes WHERE map_id = 189 AND seq = 1 OR seq = 3;"
+	if err := os.WriteFile(path, []byte(js), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseRouteFiles([]string{path}, 189); err == nil || !strings.Contains(err.Error(), "unexpected") {
+		t.Fatalf("err %v, want a refusal of the trailing OR clause", err)
+	}
+}
+
+func TestRouteParserRefusesAnUnknownWhereColumn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "routes.sql")
+	js := "DELETE FROM playerbot_dungeon_routes WHERE map_id = 189 AND position_x = 1;"
+	if err := os.WriteFile(path, []byte(js), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseRouteFiles([]string{path}, 189); err == nil || !strings.Contains(err.Error(), "position_x") {
+		t.Fatalf("err %v, want a refusal of the unknown WHERE column", err)
+	}
+}
+
 func TestRouteParserOtherMapIgnored(t *testing.T) {
 	r, err := parseRouteFiles([]string{"testdata/routes_a.sql"}, 33)
 	if err != nil {
@@ -101,6 +137,16 @@ func TestFindCandidateLimits(t *testing.T) {
 	ch = chainOf(crumbAt(0, 0, 55), crumbAt(1, 10, 55))
 	if cand, why := ch.findCandidate(start, dungeon.Point{X: 10}); cand != nil || !strings.Contains(why, "3 x") {
 		t.Fatalf("candidate %+v, why %q", cand, why)
+	}
+
+	// The candidates are looked up in a component that does not start at crumb 0.
+	first := make([]crumb, 12)
+	for i := range first {
+		first[i] = crumbAt(i, float32(i), 900)
+	}
+	ch = chainOf(append(first, crumbAt(12, 0, 0), crumbAt(13, 50, 0))...)
+	if cand, why := ch.findCandidate(start, dungeon.Point{X: 50}); cand == nil || why != "" {
+		t.Fatalf("second component: candidate %+v, why %q", cand, why)
 	}
 
 	// His chain runs backwards: the span is taken in chain order.
@@ -259,6 +305,106 @@ func TestSpawnAuditNeverMovesAndListsReanchorRows(t *testing.T) {
 	}
 }
 
+func TestSpawnAuditKeepsEachSurvivorsPosition(t *testing.T) {
+	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"a","to":{"x":100,"y":0,"z":0},"pull_groups":[
+			{"entries":[1,2],"positions":[{"x":10,"y":0,"z":0},{"x":20,"y":0,"z":0}]}]}]}`)
+	w := &worldspawn.World{Spawns: []worldspawn.Spawn{{Entry: 2, Pos: dungeon.Point{X: 20}}}}
+	auditSpawns(p, w, nil)
+	g := p.Legs[0].PullGroups[0]
+	if len(g.Entries) != 1 || g.Entries[0] != 2 {
+		t.Fatalf("entries %v, want [2]", g.Entries)
+	}
+	if len(g.Positions) != 1 || g.Positions[0] != (dungeon.Point{X: 20}) {
+		t.Fatalf("positions %v, want the surviving row's own point 20", g.Positions)
+	}
+}
+
+func TestSpawnAuditKeepsEverySurvivingUnit(t *testing.T) {
+	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"a","to":{"x":100,"y":0,"z":0},"pull_groups":[
+			{"entries":[1,2,2],"positions":[{"x":10,"y":0,"z":0}]}]}]}`)
+	w := &worldspawn.World{Spawns: []worldspawn.Spawn{{Entry: 2, Pos: dungeon.Point{X: 10}}}}
+	auditSpawns(p, w, nil)
+	g := p.Legs[0].PullGroups[0]
+	if want := []uint32{2, 2}; !reflect.DeepEqual(g.Entries, want) {
+		t.Fatalf("entries %v, want %v (two surviving units)", g.Entries, want)
+	}
+	if len(g.Positions) != 1 || g.Positions[0] != (dungeon.Point{X: 10}) {
+		t.Fatalf("positions %v", g.Positions)
+	}
+}
+
+func TestReportPathCannotOverwriteASpawnInput(t *testing.T) {
+	dir := t.TempDir()
+	tsv := filepath.Join(dir, "spawns.tsv")
+	if err := os.WriteFile(tsv, []byte("1\t2\t0\t0\t0\t0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c := &config{
+		planPath: filepath.Join(dir, "plan.json"), outPath: filepath.Join(dir, "plan.json"),
+		spawnsPath: tsv, reportPath: tsv,
+	}
+	if err := checkOutputs(c); err == nil {
+		t.Fatal("a report path on the spawn TSV was accepted")
+	}
+}
+
+func TestLegWalkRejectsAFinalRouteThatDoesNotWalk(t *testing.T) {
+	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"a","to":{"x":100,"y":0,"z":0},"via":[
+			{"x":5,"y":0,"z":0},{"x":5,"y":0,"z":0,"exact":true},{"x":8,"y":0,"z":0,"direct":true},{"x":90,"y":0,"z":0}],
+		 "pull_groups":[{"entries":[1],"positions":[{"x":99,"y":0,"z":0}]}]}]}`)
+	walker := fakeWalker{walkable: func(from, to navmesh.Vec3) bool {
+		// Ours fails (8 -> 90), the bare crumb span walks, but the hop out of the direct block to the first crumb
+		// (8 -> 30) does not.
+		return !(from[0] == 8 && (to[0] == 90 || to[0] == 30)) &&
+			!(from[0] == 0 && from[1] == 0 && from[2] == 0 && to[0] == 100)
+	}}
+	rep := &report{}
+	legWalk(p, testChain(), walker, 189, rep)
+	if rep.Legs[0].Source != "ours (Karrz crumbs do not walk)" {
+		t.Fatalf("source %q (reason %q)", rep.Legs[0].Source, rep.Legs[0].Reason)
+	}
+	if !strings.Contains(rep.Legs[0].Reason, "the swapped walk fails") {
+		t.Fatalf("reason %q", rep.Legs[0].Reason)
+	}
+	if len(p.Legs[0].Via) != 4 {
+		t.Fatalf("ours must stay: %v", p.Legs[0].Via)
+	}
+}
+
+func TestReportPathCannotOverwriteThePlan(t *testing.T) {
+	dir := t.TempDir()
+	plan := filepath.Join(dir, "foo.json")
+	c := &config{planPath: plan, outPath: plan, reportPath: filepath.Join(dir, "foo.md")}
+	if err := checkOutputs(c); err == nil {
+		t.Fatal("a report beside foo.json overwrote the plan")
+	}
+	c.reportPath = filepath.Join(dir, "report.md")
+	if err := checkOutputs(c); err != nil {
+		t.Fatalf("a separate report path: %v", err)
+	}
+}
+
+func TestObjectOnlySpawnListIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	plan := filepath.Join(dir, "t.json")
+	js := `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"a","to":{"x":100,"y":0,"z":0},"pull_groups":[{"entries":[1],"positions":[{"x":90,"y":0,"z":0}]}]}]}`
+	if err := os.WriteFile(plan, []byte(js), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tsv := filepath.Join(dir, "spawns.tsv")
+	if err := os.WriteFile(tsv, []byte("1\t2\t0\t0\t0\t0\tobject\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := run(&config{planPath: plan, routeFiles: []string{"testdata/routes_a.sql"}, spawnsPath: tsv, sourceCommit: defaultSourceCommit})
+	if err == nil || !strings.Contains(err.Error(), "no creature rows") {
+		t.Fatalf("err %v, want a refusal of an object-only spawn list", err)
+	}
+}
+
 func TestTacticsMergeOrderAndSkips(t *testing.T) {
 	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},
 		"cc_priority":[999],"kill_first":[104],"legs":[
@@ -268,11 +414,14 @@ func TestTacticsMergeOrderAndSkips(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := mergeTactics(p, tf, nil)
-	if want := []uint32{999, 102}; !reflect.DeepEqual(p.CCPriority, want) {
+	if want := []uint32{999, 102, 105}; !reflect.DeepEqual(p.CCPriority, want) {
 		t.Errorf("cc_priority %v, want %v", p.CCPriority, want)
 	}
-	if want := []uint32{104, 103}; !reflect.DeepEqual(p.KillFirst, want) {
+	if want := []uint32{104, 103, 105}; !reflect.DeepEqual(p.KillFirst, want) {
 		t.Errorf("kill_first %v, want %v (highest first, the existing entry kept)", p.KillFirst, want)
+	}
+	if want := []uint32{105}; !reflect.DeepEqual(p.CCAlways, want) {
+		t.Errorf("cc_always %v, want %v (the kill_first entry that is also a CC priority)", p.CCAlways, want)
 	}
 	if want := []uint32{101, 103}; !reflect.DeepEqual(p.Fleers, want) {
 		t.Errorf("fleers %v, want %v", p.Fleers, want)
@@ -366,8 +515,11 @@ func TestRunIsIdempotent(t *testing.T) {
 	if len(out.Notes) != 1 || !strings.Contains(out.Notes[0], "GPL-2.0, used with permission.") {
 		t.Fatalf("plan notes %v", out.Notes)
 	}
-	if !reflect.DeepEqual(out.CCPriority, []uint32{102}) || !reflect.DeepEqual(out.KillFirst, []uint32{103, 104}) {
+	if !reflect.DeepEqual(out.CCPriority, []uint32{102, 105}) || !reflect.DeepEqual(out.KillFirst, []uint32{103, 105, 104}) {
 		t.Fatalf("lists cc %v kill %v", out.CCPriority, out.KillFirst)
+	}
+	if !reflect.DeepEqual(out.CCAlways, []uint32{105}) {
+		t.Fatalf("cc_always %v, want [105] (it is in both lists)", out.CCAlways)
 	}
 	if got := out.Legs[0].Notes; len(got) != 0 {
 		t.Fatalf("a run without --mmaps must not write a walk note: %v", got)
@@ -420,6 +572,7 @@ func TestTacticsParserRows(t *testing.T) {
 		{Entry: 102, CC: true, Priority: 3},
 		{Entry: 103, Flees: true, Priority: 5},
 		{Entry: 104, Priority: 4},
+		{Entry: 105, CC: true, Priority: 5},
 		{Entry: 4274, Boss: true, Priority: 1, Summons: []uint32{4275, 9999}},
 	}
 	if len(tf.mobs) != len(want) {

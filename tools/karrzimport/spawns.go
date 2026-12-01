@@ -140,22 +140,36 @@ func auditSpawns(p *dungeon.Plan, w *worldspawn.World, sums map[uint32]bool) spa
 		name := legName(l, li)
 		kept := l.PullGroups[:0]
 		for gi, g := range l.PullGroups {
-			var entries []uint32
-			for _, e := range g.Entries {
-				if !idx.has(e) && !sums[e] {
-					dropEntry(e, name)
+			rows := groupRows(g)
+			var keptRows []pullRow
+			for _, r := range rows {
+				if !idx.has(r.entry) && !sums[r.entry] {
+					dropEntry(r.entry, name)
 					continue
 				}
-				entries = append(entries, e)
+				keptRows = append(keptRows, r)
+				if d, ok := idx.nearest(r.entry, r.at); ok && d > planNearYd {
+					audit.report.Reanchor = append(audit.report.Reanchor, reanchorRow{
+						Entry: r.entry, Leg: name, Group: gi + 1, Part: "pull group", Yd: d})
+				}
 			}
-			g.Entries = entries
-			if pullEmpty(g) {
+			if len(keptRows) == 0 {
+				if g.Hold != nil && len(g.Hold.Entries) > 0 {
+					// The hold carries a scripted event the tool must not touch: its own entries keep the group.
+					g.Entries = nil
+					kept = append(kept, g)
+					continue
+				}
 				audit.report.Notes = append(audit.report.Notes,
 					fmt.Sprintf("leg %d (%s): pull group %d was removed (all of its entries have no spawn on the map)", li, name, gi+1))
 				continue
 			}
+			if len(keptRows) == len(rows) {
+				kept = append(kept, g) // nothing dropped: leave the group's own slices as they are
+				continue
+			}
+			g.Entries, g.Positions = rebuiltPairing(keptRows)
 			kept = append(kept, g)
-			audit.report.Reanchor = append(audit.report.Reanchor, reanchorGroups(name, gi+1, g, idx)...)
 		}
 		l.PullGroups = kept
 		if b := l.Boss; b != nil {
@@ -204,10 +218,15 @@ func auditSpawns(p *dungeon.Plan, w *worldspawn.World, sums map[uint32]bool) spa
 	return audit
 }
 
-// reanchorGroups lists the rows of one pull group whose entry has spawns on the map but none within planNearYd of the
-// row's point. The pairing is the exported rows' own: entry k stands at position min(k, last).
-func reanchorGroups(name string, group int, g dungeon.PullGroup, idx *spawnIndex) []reanchorRow {
-	var out []reanchorRow
+// pullRow is one exported unit row of a pull group: the pairing the module and the exporter use, entry k at
+// position min(k, last).
+type pullRow struct {
+	entry uint32
+	at    dungeon.Point
+}
+
+// groupRows expands a pull group into the rows the exporter writes for it.
+func groupRows(g dungeon.PullGroup) []pullRow {
 	if len(g.Entries) == 0 || len(g.Positions) == 0 {
 		return nil
 	}
@@ -215,22 +234,34 @@ func reanchorGroups(name string, group int, g dungeon.PullGroup, idx *spawnIndex
 	if len(g.Positions) > n {
 		n = len(g.Positions)
 	}
+	rows := make([]pullRow, 0, n)
 	for k := 0; k < n; k++ {
-		entry := g.Entries[min(k, len(g.Entries)-1)]
-		at := g.Positions[min(k, len(g.Positions)-1)]
-		d, ok := idx.nearest(entry, at)
-		if !ok || d <= planNearYd {
-			continue
-		}
-		out = append(out, reanchorRow{Entry: entry, Leg: name, Group: group, Part: "pull group", Yd: d})
+		rows = append(rows, pullRow{
+			entry: g.Entries[min(k, len(g.Entries)-1)],
+			at:    g.Positions[min(k, len(g.Positions)-1)],
+		})
 	}
-	return out
+	return rows
 }
 
-// pullEmpty says a pull group has nothing left to pull: no entries of its own and no hold entries. A hold carries a
-// scripted event the tool must not touch, so it keeps its group even when the group's own entries were dropped.
-func pullEmpty(g dungeon.PullGroup) bool {
-	return len(g.Entries) == 0 && (g.Hold == nil || len(g.Hold.Entries) == 0)
+// rebuiltPairing turns the surviving rows back into entries and positions without moving any row: every surviving unit
+// keeps one entry and its own point. Positions use the format's repeat-tail rule; entries never compress.
+func rebuiltPairing(rows []pullRow) ([]uint32, []dungeon.Point) {
+	n := len(rows)
+	// One entry per surviving unit: the length of Entries is the unit count, so a repeated entry is a second unit,
+	// never padding to drop.
+	entries := make([]uint32, n)
+	positions := make([]dungeon.Point, n)
+	for i, r := range rows {
+		entries[i], positions[i] = r.entry, r.at
+	}
+	// Positions may be fewer than entries: a slice shorter than n repeats its last element, so trim a tail equal to
+	// its neighbour. The loader refuses more positions than entries, and the trim never crosses that.
+	np := n
+	for np > 1 && positions[np-2] == positions[np-1] {
+		np--
+	}
+	return entries, positions[:np]
 }
 
 // legEmpty says the leg carries nothing but its `to`: no walk points, pulls, steps, boss, leave row, skip, optional
