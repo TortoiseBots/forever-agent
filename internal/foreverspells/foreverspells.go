@@ -271,6 +271,7 @@ func parseSpells(t *Table, r io.Reader) (string, error) {
 	columns, fields := spellsColumns, 14
 	if v2 {
 		columns, fields = spellsColumnsV2, 30
+		t.meta = true
 	}
 	if !next() {
 		return "", fmt.Errorf("spells.tsv: line 2: want %q", columns)
@@ -325,7 +326,6 @@ func parseSpells(t *Table, r io.Reader) (string, error) {
 			if err := parseMeta(fs[14:], &spell); err != nil {
 				return "", fmt.Errorf("spells.tsv: line %d: %v", line, err)
 			}
-			t.meta = true
 		}
 		t.byID[id] = spell
 		addName(id, name)
