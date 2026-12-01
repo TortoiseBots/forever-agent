@@ -8,6 +8,7 @@ package world
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -1079,9 +1080,25 @@ func TestServeDeathPairsTheCorpsePointWithItsMap(t *testing.T) {
 		t.Fatalf("CorpseLocation: %v", err)
 	}
 	out := f.s.serveDeath()
-	if out.CorpseMap != 0 || out.CorpseX != 1000 || out.CorpseY != 2000 || out.CorpseZ != 50 {
-		t.Fatalf("death_status corpse = map %d at %.0f %.0f %.0f, want the entrance point on map 0",
-			out.CorpseMap, out.CorpseX, out.CorpseY, out.CorpseZ)
+	if out.CorpseMap == nil || *out.CorpseMap != 0 || out.CorpseX == nil || *out.CorpseX != 1000 ||
+		out.CorpseY == nil || *out.CorpseY != 2000 || out.CorpseZ == nil || *out.CorpseZ != 50 {
+		t.Fatalf("death_status corpse = %+v, want the entrance point on map 0", out)
+	}
+	// Map 0 and coordinates are emitted as present zeros, never dropped by omitempty.
+	raw, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"corpse_map":0`) || !strings.Contains(string(raw), `"corpse_x":1000`) {
+		t.Fatalf("the split-map point omits a zero map or its coordinates: %s", raw)
+	}
+	// No known corpse emits none of the four fields.
+	raw, err = json.Marshal(newDeathWorld(t).s.serveDeath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "corpse_map") || strings.Contains(string(raw), "corpse_x") {
+		t.Fatalf("an unknown corpse emitted a point: %s", raw)
 	}
 }
 

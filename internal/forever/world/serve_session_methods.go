@@ -138,10 +138,12 @@ type ServeDeath struct {
 	// ResurrectOffer is the offer behind Resurrect, omitted when there is none: an expired offer is no offer.
 	ResurrectOffer *ServeResurrectOffer `json:"resurrect_offer,omitempty"`
 	ReclaimInMS    int64                `json:"reclaim_in_ms,omitempty"`
-	CorpseMap      int32                `json:"corpse_map,omitempty"`
-	CorpseX        float32              `json:"corpse_x,omitempty"`
-	CorpseY        float32              `json:"corpse_y,omitempty"`
-	CorpseZ        float32              `json:"corpse_z,omitempty"`
+	// The corpse point is emitted as a whole when it is known, even for map 0 and zero coordinates: pointers tell a
+	// present zero from an absent field.
+	CorpseMap *int32   `json:"corpse_map,omitempty"`
+	CorpseX   *float32 `json:"corpse_x,omitempty"`
+	CorpseY   *float32 `json:"corpse_y,omitempty"`
+	CorpseZ   *float32 `json:"corpse_z,omitempty"`
 }
 
 // ServeAcceptSummon is accept_summon's result: the summoner whose offer was answered, and the bit that went out
@@ -2090,7 +2092,10 @@ func (s *session) serveDeath() ServeDeath {
 	r := s.deathReport()
 	out := ServeDeath{
 		Phase: r.Phase, Released: r.Released,
-		CorpseMap: r.Corpse.ShowMapID, CorpseX: r.Corpse.X, CorpseY: r.Corpse.Y, CorpseZ: r.Corpse.Z,
+	}
+	if r.HasCorpse {
+		corpseMap, corpseX, corpseY, corpseZ := r.Corpse.ShowMapID, r.Corpse.X, r.Corpse.Y, r.Corpse.Z
+		out.CorpseMap, out.CorpseX, out.CorpseY, out.CorpseZ = &corpseMap, &corpseX, &corpseY, &corpseZ
 	}
 	// An expired offer is no offer: report the one the session would still let a caller answer.
 	if o := s.deathState().liveOffer(now); o != nil {
