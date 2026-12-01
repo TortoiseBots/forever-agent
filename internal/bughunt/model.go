@@ -26,6 +26,16 @@ type Frame struct {
 	GC         bool
 	GCSince    float64
 	HasGCSince bool
+	// Self is the character a frame's writer plays, where the record carries it (a player run, a serve record):
+	// where it stood and its map. It is never a character's name.
+	Self *Self
+}
+
+// Self is the frame writer's own character: its position, its map and whether it was alive.
+type Self struct {
+	X, Y, Z float64
+	Map     uint32
+	Alive   bool
 }
 
 // Pet is one party member's pet in a frame.
