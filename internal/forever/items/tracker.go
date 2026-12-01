@@ -481,13 +481,36 @@ func (t *Tracker) apply(inv *Inventory, now time.Time) {
 // the item is in the character itself, a bag slot means it is inside something closer than the character. An item
 // whose own block has not arrived names no container and agrees with either.
 func (t *Tracker) placementAgrees(it Item, pos Pos) bool {
-	if it.ContainedIn.IsZero() {
+	return t.posAgrees(it.ContainedIn, pos)
+}
+
+// posAgrees reports whether an item's own container allows a position: zero (its block names none yet) agrees with
+// either, the character's own GUID agrees with a player slot, and anything else agrees with a bag.
+func (t *Tracker) posAgrees(containedIn wire.GUID, pos Pos) bool {
+	if containedIn.IsZero() {
 		return true
 	}
 	if pos.Container == BackpackContainer {
-		return it.ContainedIn == t.self
+		return containedIn == t.self
 	}
-	return it.ContainedIn != t.self
+	return containedIn != t.self
+}
+
+// ItemMoved applies the container one item's own block named. A key-ring kind the push named is spent the moment the
+// item says it moved elsewhere, as is its placement: the slot update that would name the new position is one this
+// client may not decode, so the next Sync must not put the key back in the key ring.
+func (t *Tracker) ItemMoved(guid, containedIn wire.GUID) {
+	if guid.IsZero() {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if pos, ok := t.keyring[guid]; ok && !t.posAgrees(containedIn, pos) {
+		delete(t.keyring, guid)
+	}
+	if pl, ok := t.placements[guid]; ok && !t.posAgrees(containedIn, pl.pos) {
+		delete(t.placements, guid)
+	}
 }
 
 // Push applies one SMSG_ITEM_PUSH_RESULT: a gain that names its slot places the item there, and one that merged

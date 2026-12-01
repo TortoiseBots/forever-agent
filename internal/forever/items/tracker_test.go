@@ -658,6 +658,31 @@ func TestTrackerPushIntoTheKeyRingKeepsItOutOfItems(t *testing.T) {
 	}
 }
 
+// TestTrackerItemContainerSpendsTheKeyRingKind proves an item's own container update spends a pushed key-ring kind
+// at once, so two contradictory updates between two inventory reads cannot leave a key classified as key-ring.
+func TestTrackerItemContainerSpendsTheKeyRingKind(t *testing.T) {
+	w := trackerWorld(t)
+	tr := NewTracker()
+	start := time.Unix(4700, 0)
+	tr.Sync(w, selfGUID, start)
+	key := wire.GUID{Low: 0x0A0A, High: 0x4000000000000000}
+	apply(t, w, itemCreate(key, 2345, 1, 0, 0, selfGUID, selfGUID))
+	if err := tr.Push(PushResult{PlayerGUID: selfGUID, Slot: BackpackContainer, SlotInBag: int32(FirstKeyringSlot), ItemGUID: key, Quantity: 1}, start); err != nil {
+		t.Fatal(err)
+	}
+	// The item's own blocks put it inside a bag and back in the character before any inventory read; neither move
+	// produced a slot this client could decode.
+	tr.ItemMoved(key, bagGUID)
+	tr.ItemMoved(key, selfGUID)
+	inv := tr.Sync(w, selfGUID, start.Add(time.Second))
+	if keys := inv.Keyring(); len(keys) != 0 {
+		t.Fatalf("the item's own container did not spend the kind: %+v", keys)
+	}
+	if rows := inv.Find(2345); len(rows) != 1 || rows[0].Placed() {
+		t.Fatalf("the key after its container moved back is %+v", rows)
+	}
+}
+
 // TestTrackerPlacementAgreementAndReset proves a bag placement for an item the item's own block says the character
 // contains is not applied, a destroy forgets the guess, and Reset clears every guess.
 func TestTrackerPlacementAgreementAndReset(t *testing.T) {

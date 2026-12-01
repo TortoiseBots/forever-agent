@@ -2052,6 +2052,17 @@ func (i *Info) ChangedContainerSlots() (map[int]wire.GUID, bool) {
 	return out, out != nil
 }
 
+// ChangedItemContainer returns the container an item's own block named (UF::ItemData::ContainedIn), and whether the
+// block carried it: a values update that moves an item says where to, even when the slot update naming the new
+// position is one this client cannot decode. The live inventory spends a key-ring kind the push named when the item
+// says it moved elsewhere.
+func (i *Info) ChangedItemContainer() (wire.GUID, bool) {
+	if i.Item == nil || !i.f.ContainedIn {
+		return wire.GUID{}, false
+	}
+	return i.Item.ContainedIn, true
+}
+
 // ChangedInvSlots returns the item slots a values block carried, and whether it carried any. A create carries the
 // whole array as InvSlots instead, and reports false here. The session feeds these to the live inventory: they are
 // the server's own word on where the character's items are after a move it accepted.
