@@ -271,16 +271,16 @@ func TestServeClientTypesMatchTheDaemon(t *testing.T) {
 		SameMap: true, InWorld: true}, new(serveclient.LOS))
 }
 
-// TestStatusKeysPinContract pins ServeStatus's JSON keys and verifies that every TA StatusInfo JSON key except the
-// TA-stack counters unknown_opcodes and last_seq exists on ServeStatus.
+// TestStatusKeysPinContract pins ServeStatus's JSON keys; every TA StatusInfo JSON key has a counterpart here.
 func TestStatusKeysPinContract(t *testing.T) {
 	pinned := []string{
 		"addon", "base_time", "character", "combo_points", "combo_target", "dead", "error", "fall_land_z", "fall_ms",
 		"falling",
-		"gcd_ms", "ghost", "guid", "guild", "guild_name", "health", "in_combat", "latency_ms", "level", "locale", "map",
+		"gcd_ms", "ghost", "guid", "guild", "guild_name", "health", "in_combat", "last_seq", "latency_ms", "level",
+		"locale", "map",
 		"max_health", "max_power", "mono_ms", "o", "on_taxi", "parse_errors", "power", "power_type",
 		"reconnect_attempt", "reconnect_limit", "server_packets", "state", "target", "team",
-		"teleport_seq", "wall_offset_ms", "x", "y", "z", "z_unknown",
+		"teleport_seq", "unknown_opcodes", "wall_offset_ms", "x", "y", "z", "z_unknown",
 	}
 	got := jsonKeys(reflect.TypeFor[ServeStatus]())
 	if !slices.Equal(got, pinned) {
@@ -291,9 +291,6 @@ func TestStatusKeysPinContract(t *testing.T) {
 		have[k] = true
 	}
 	for _, k := range jsonKeys(reflect.TypeFor[taworld.StatusInfo]()) {
-		if k == "unknown_opcodes" || k == "last_seq" {
-			continue
-		}
 		if !have[k] {
 			t.Errorf("TA StatusInfo JSON key %q missing from ServeStatus", k)
 		}

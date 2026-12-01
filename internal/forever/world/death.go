@@ -66,8 +66,9 @@ const (
 	// teleport; both are several server ticks, not minutes.
 	releaseWait = 10 * time.Second
 	graveWait   = 10 * time.Second
-	// corpseQueryWait bounds the answer to CMSG_QUERY_CORPSE_LOCATION_FROM_CLIENT (the server answers at once).
-	corpseQueryWait = 3 * time.Second
+	// corpseQueryWait bounds the answer to CMSG_QUERY_CORPSE_LOCATION_FROM_CLIENT. The server answers at once, but
+	// 5 s is the old daemon's own window and costs a slow link nothing: a missed answer only means "no corpse".
+	corpseQueryWait = 5 * time.Second
 	// reclaimAnswerWait bounds the wait for the resurrection a reclaim causes; a refusal is silent, so this is how
 	// long a silent server is given before the reclaim is called refused.
 	reclaimAnswerWait = 3 * time.Second
@@ -132,6 +133,10 @@ var (
 	ErrCorpseUnknown = errors.New("world: the corpse's location is not known")
 	// ErrCorpseOnAnotherMap is a corpse the client cannot reach without a map change.
 	ErrCorpseOnAnotherMap = errors.New("world: the corpse is on another map")
+	// ErrCorpseRefresh is a corpse point whose coordinates are the show map's entrance, not the corpse's own point:
+	// once the ghost stands on the corpse's map, the query must be answered again there before the point can be
+	// walked to or reclaimed.
+	ErrCorpseRefresh = errors.New("world: the corpse's point is on another map: query the corpse again")
 	// ErrCorpseOnTransport is a corpse the server placed on a transport: the answer's coordinates are the
 	// transport's offsets, and this client models no transport, so the corpse is neither walked to nor reclaimed.
 	ErrCorpseOnTransport = errors.New("world: the corpse is on a transport (not supported)")
@@ -166,10 +171,14 @@ var (
 	ErrSpiritHealerRefused = errors.New("world: the spirit healer did not resurrect the character")
 )
 
-// CorpsePoint is where a corpse is.
+// CorpsePoint is where a corpse is. MapID is the corpse's own map and ShowMapID the map the position is on: the map
+// the client may show, which is the corpse's map unless the corpse lies inside another map (a dungeon), where the
+// position is that map's entrance and ShowMapID is the entrance map. MapID and ShowMapID are equal for a world
+// corpse.
 type CorpsePoint struct {
-	X, Y, Z float32
-	MapID   int32
+	X, Y, Z   float32
+	MapID     int32
+	ShowMapID int32
 }
 
 // ResurrectOffer is a pending SMSG_RESURRECT_REQUEST.
@@ -388,7 +397,7 @@ func (s *session) observeSelf(now time.Time) {
 func (s *session) deathPoint(now time.Time, why string) {
 	d := s.deathState()
 	if !d.hasCorpse && s.mover != nil {
-		p := CorpsePoint{X: s.mover.X, Y: s.mover.Y, Z: s.mover.Z, MapID: int32(s.world.MapID())}
+		p := CorpsePoint{X: s.mover.X, Y: s.mover.Y, Z: s.mover.Z, MapID: int32(s.world.MapID()), ShowMapID: int32(s.world.MapID())}
 		if !validPoint(p) {
 			d.ignoredNumbers++
 			s.deathStep(now, "%s at a position this client cannot use (%.1f %.1f %.1f): the corpse is unknown", why, p.X, p.Y, p.Z)
@@ -671,10 +680,10 @@ func (s *session) handleDeath(p worldconn.Packet) error {
 			return nil
 		}
 		d.corpseValid = true
-		d.corpse = CorpsePoint{X: c.X, Y: c.Y, Z: c.Z, MapID: c.ActualMapID}
+		d.corpse = CorpsePoint{X: c.X, Y: c.Y, Z: c.Z, MapID: c.MapID, ShowMapID: c.ActualMapID}
 		d.hasCorpse = true
 		d.corpseSeen = true
-		s.deathStep(now, "the corpse is on map %d at %.1f %.1f %.1f", c.ActualMapID, c.X, c.Y, c.Z)
+		s.deathStep(now, "the corpse is on map %d at %.1f %.1f %.1f (shown on map %d)", c.MapID, c.X, c.Y, c.Z, c.ActualMapID)
 	case wire.SMSGCorpseTransportQuery:
 		a, err := death.ParseCorpseTransportAnswer(p.Payload)
 		if err != nil {
@@ -848,7 +857,7 @@ func (s *session) Release(ctx context.Context) error {
 	// already a ghost has no such point (observeSelf left it unknown), so the release keeps the unknown and the
 	// corpse query below is the only source.
 	if validPoint(CorpsePoint{X: s.mover.X, Y: s.mover.Y, Z: s.mover.Z}) && (!d.hasCorpse || d.sawDeath) {
-		d.corpse = CorpsePoint{X: s.mover.X, Y: s.mover.Y, Z: s.mover.Z, MapID: int32(s.world.MapID())}
+		d.corpse = CorpsePoint{X: s.mover.X, Y: s.mover.Y, Z: s.mover.Z, MapID: int32(s.world.MapID()), ShowMapID: int32(s.world.MapID())}
 		d.hasCorpse = true
 		d.corpseSeen = true
 	}
@@ -996,9 +1005,14 @@ func (s *session) RunToCorpse(ctx context.Context) error {
 	if !validPoint(d.corpse) {
 		return ErrCorpseUnknown
 	}
-	if int32(s.world.MapID()) != d.corpse.MapID {
-		return fmt.Errorf("%w: the corpse is on map %d: walk to its entrance (this client does not change maps by walking)",
-			ErrCorpseOnAnotherMap, d.corpse.MapID)
+	// The stored X/Y/Z belong to ShowMapID. On a split point (a dungeon corpse) they are the entrance, so after the
+	// ghost enters the corpse's own map the point is stale and must be answered again there.
+	if cur := int32(s.world.MapID()); cur != d.corpse.ShowMapID {
+		if cur == d.corpse.MapID && d.corpse.ShowMapID != d.corpse.MapID {
+			return ErrCorpseRefresh
+		}
+		return fmt.Errorf("%w: the corpse's location is on map %d: walk to its entrance (this client does not change maps by walking)",
+			ErrCorpseOnAnotherMap, d.corpse.ShowMapID)
 	}
 	from := [3]float32{s.MoverX(), s.MoverY(), s.MoverZ()}
 	dist := objects.Distance(from[0], from[1], from[2], d.corpse.X, d.corpse.Y, d.corpse.Z)
@@ -1053,6 +1067,11 @@ func (s *session) ReclaimCorpse(ctx context.Context) error {
 	if int32(s.world.MapID()) != d.corpse.MapID {
 		return fmt.Errorf("%w: the corpse is on map %d: walk to its entrance (this client does not change maps by walking)",
 			ErrCorpseOnAnotherMap, d.corpse.MapID)
+	}
+	// A split point's coordinates are the show map's entrance, not the corpse's own position: the distance check
+	// would measure against the wrong point, so the query must be answered again on the corpse's map.
+	if d.corpse.ShowMapID != d.corpse.MapID {
+		return ErrCorpseRefresh
 	}
 	if dist := objects.Distance(s.MoverX(), s.MoverY(), s.MoverZ(), d.corpse.X, d.corpse.Y, d.corpse.Z); dist > ReclaimRadius {
 		return fmt.Errorf("%w: %.1f yd away (the radius is %d)", ErrCorpseTooFar, dist, ReclaimRadius)

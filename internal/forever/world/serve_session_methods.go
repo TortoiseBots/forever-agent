@@ -116,18 +116,34 @@ type ServeAttack struct {
 	Reason   string `json:"reason,omitempty"`
 }
 
+// ServeResurrectOffer is the open resurrection offer death_status reports: who offers (a player or creature GUID),
+// the name the server sent for a creature (empty for a player, which this client already knows), whether accepting
+// costs resurrection sickness (a spirit healer), whether the server's own ten-second countdown applies, and how long
+// the offer is still answerable.
+type ServeResurrectOffer struct {
+	Caster      GUID   `json:"caster"`
+	Name        string `json:"name,omitempty"`
+	Sickness    bool   `json:"sickness"`
+	Timer       bool   `json:"timer"`
+	ExpiresInMS int64  `json:"expires_in_ms,omitempty"`
+}
+
 // ServeDeath is death_status's result.
 type ServeDeath struct {
-	Dead        bool    `json:"dead"`
-	Ghost       bool    `json:"ghost"`
-	Phase       string  `json:"phase"`
-	Released    bool    `json:"released"`
-	Resurrect   bool    `json:"resurrect"`
-	ReclaimInMS int64   `json:"reclaim_in_ms,omitempty"`
-	CorpseMap   int32   `json:"corpse_map,omitempty"`
-	CorpseX     float32 `json:"corpse_x,omitempty"`
-	CorpseY     float32 `json:"corpse_y,omitempty"`
-	CorpseZ     float32 `json:"corpse_z,omitempty"`
+	Dead      bool   `json:"dead"`
+	Ghost     bool   `json:"ghost"`
+	Phase     string `json:"phase"`
+	Released  bool   `json:"released"`
+	Resurrect bool   `json:"resurrect"`
+	// ResurrectOffer is the offer behind Resurrect, omitted when there is none: an expired offer is no offer.
+	ResurrectOffer *ServeResurrectOffer `json:"resurrect_offer,omitempty"`
+	ReclaimInMS    int64                `json:"reclaim_in_ms,omitempty"`
+	// The corpse point is emitted as a whole when it is known, even for map 0 and zero coordinates: pointers tell a
+	// present zero from an absent field.
+	CorpseMap *int32   `json:"corpse_map,omitempty"`
+	CorpseX   *float32 `json:"corpse_x,omitempty"`
+	CorpseY   *float32 `json:"corpse_y,omitempty"`
+	CorpseZ   *float32 `json:"corpse_z,omitempty"`
 }
 
 // ServeAcceptSummon is accept_summon's result: the summoner whose offer was answered, and the bit that went out
@@ -137,13 +153,16 @@ type ServeAcceptSummon struct {
 	Accepted bool `json:"accepted"`
 }
 
-// ServeCorpse is corpse_query's result.
+// ServeCorpse is corpse_query's result: the map and position the ghost walks to, and the map the corpse is really
+// on. The two differ when the corpse lies inside another map (a dungeon): the position is then the dungeon's
+// entrance on Map, the map the client may show, and CorpseMap names the dungeon, so the ghost must take the portal.
 type ServeCorpse struct {
-	Found bool    `json:"found"`
-	Map   int32   `json:"map"`
-	X     float32 `json:"x"`
-	Y     float32 `json:"y"`
-	Z     float32 `json:"z"`
+	Found     bool    `json:"found"`
+	Map       int32   `json:"map"`
+	CorpseMap int32   `json:"corpse_map"`
+	X         float32 `json:"x"`
+	Y         float32 `json:"y"`
+	Z         float32 `json:"z"`
 }
 
 // ServeChatEvent is one chat_log row.
@@ -422,9 +441,13 @@ type serveEventsParams struct {
 }
 
 type serveEventLogParams struct {
-	Since  uint64 `json:"since"`
-	Limit  int    `json:"limit,omitempty"`
-	WaitMS int    `json:"wait_ms,omitempty"`
+	Since uint64 `json:"since"`
+	// Kinds keeps only these event kinds (empty or absent keeps every kind); a kind the log never writes matches
+	// nothing rather than being refused, as the old daemon's tail did.
+	Kinds     []string `json:"kinds,omitempty"`
+	PartyOnly bool     `json:"party_only,omitempty"`
+	Limit     int      `json:"limit,omitempty"`
+	WaitMS    int      `json:"wait_ms,omitempty"`
 }
 
 // ServeEventPage is event_log's result: the events above since, oldest first, at most the limit; next is the seq to
@@ -910,11 +933,7 @@ func registerServeMethods(srv *rpc.Server, st *serveState) {
 		return serveEmpty{}, s.Release(ctx)
 	}))
 	srv.Register("corpse_query", serveCallTyped(st, func(s *session, ctx context.Context, _ serveEmpty) (ServeCorpse, error) {
-		p, err := s.CorpseLocation(ctx)
-		if err != nil {
-			return ServeCorpse{}, err
-		}
-		return ServeCorpse{Found: true, Map: p.MapID, X: p.X, Y: p.Y, Z: p.Z}, nil
+		return s.serveCorpse(ctx)
 	}))
 	srv.Register("reclaim_corpse", serveCallTyped(st, func(s *session, ctx context.Context, _ serveEmpty) (serveEmpty, error) {
 		return serveEmpty{}, s.ReclaimCorpse(ctx)
@@ -1858,8 +1877,9 @@ func (st *serveState) serveEvents(ctx context.Context, p serveEventsParams) (Ser
 	}
 }
 
-// serveEventLogBounds validates event_log's arguments: a negative limit and a wait_ms outside 0..2,000 are refused
-// and a limit of 0 or above EventPageMax is the page maximum.
+// serveEventLogBounds validates event_log's arguments: a negative limit and a wait_ms outside 0..25,000 are refused
+// and a limit of 0 or above EventPageMax is the page maximum. The wait runs off the session goroutine on the ring's
+// own signal (the same 25 s chat_log and the old daemon's tail allowed), so a long poll holds no queue.
 func serveEventLogBounds(p serveEventLogParams) (limit int, wait time.Duration, err error) {
 	if p.Limit < 0 {
 		return 0, 0, errors.New("event_log: limit must not be negative")
@@ -1869,8 +1889,8 @@ func serveEventLogBounds(p serveEventLogParams) (limit int, wait time.Duration, 
 		limit = EventPageMax
 	}
 	wait = time.Duration(p.WaitMS) * time.Millisecond
-	if wait < 0 || wait > 2*time.Second {
-		return 0, 0, errors.New("event_log: wait_ms must be 0 to 2000")
+	if wait < 0 || wait > 25*time.Second {
+		return 0, 0, errors.New("event_log: wait_ms must be 0 to 25000")
 	}
 	return limit, wait, nil
 }
@@ -1884,12 +1904,12 @@ type eventLogSnapshot struct {
 	changed <-chan struct{}
 }
 
-func (st *serveState) eventLogSnapshot(since uint64, limit int) (eventLogSnapshot, error) {
+func (st *serveState) eventLogSnapshot(since uint64, limit int, filter EventFilter) (eventLogSnapshot, error) {
 	s := st.session.Load()
 	if s == nil {
 		return eventLogSnapshot{}, ErrLinkLost
 	}
-	r := s.EventLog().Read(since, limit)
+	r := s.EventLog().ReadFilter(since, limit, filter)
 	events := r.Rows
 	if events == nil {
 		events = []Event{}
@@ -1908,20 +1928,46 @@ func (st *serveState) serveEventLog(ctx context.Context, p serveEventLogParams) 
 	if err != nil {
 		return ServeEventPage{}, err
 	}
-	snap, err := st.eventLogSnapshot(p.Since, limit)
+	filter := EventFilter{Kinds: p.Kinds, PartyOnly: p.PartyOnly}
+	// A filtered wait scans from the cursor its last read reached, not from the caller's since: rows a filter
+	// rejected are never scanned twice under the ring lock. Dropped accumulates because each read reports only the
+	// rows below its own cursor.
+	cursor, dropped, epoch := p.Since, 0, ""
+	read := func() (eventLogSnapshot, error) {
+		snap, err := st.eventLogSnapshot(cursor, limit, filter)
+		if err != nil {
+			return eventLogSnapshot{}, err
+		}
+		if epoch == "" {
+			epoch = snap.page.Epoch
+		} else if snap.page.Epoch != epoch {
+			// The log was replaced by another life: the cursor cannot address it, so read it from its beginning
+			// and tell the caller with reset.
+			if snap, err = st.eventLogSnapshot(0, limit, filter); err != nil {
+				return eventLogSnapshot{}, err
+			}
+			epoch, dropped = snap.page.Epoch, 0
+			snap.page.Reset = true
+		}
+		dropped += snap.page.Dropped
+		snap.page.Dropped = dropped
+		return snap, nil
+	}
+	snap, err := read()
 	if err != nil {
 		return ServeEventPage{}, err
 	}
 	if len(snap.page.Events) > 0 || wait == 0 || snap.page.Reset {
 		return snap.page, nil
 	}
+	cursor = snap.page.Next
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	for {
 		select {
 		case <-snap.changed:
 		case <-timer.C:
-			snap, err = st.eventLogSnapshot(p.Since, limit)
+			snap, err = read()
 			if err != nil {
 				return ServeEventPage{}, err
 			}
@@ -1931,13 +1977,14 @@ func (st *serveState) serveEventLog(ctx context.Context, p serveEventLogParams) 
 		case <-st.done:
 			return ServeEventPage{}, ErrLinkLost
 		}
-		snap, err = st.eventLogSnapshot(p.Since, limit)
+		snap, err = read()
 		if err != nil {
 			return ServeEventPage{}, err
 		}
 		if len(snap.page.Events) > 0 || snap.page.Reset {
 			return snap.page, nil
 		}
+		cursor = snap.page.Next
 	}
 }
 
@@ -2039,10 +2086,24 @@ func (s *session) serveChatLog(ctx context.Context, p serveChatLogParams) (Serve
 }
 
 func (s *session) serveDeath() ServeDeath {
+	// The death flow timestamps its offer and reclaim deadline on the link's clock, so the countdowns are read on
+	// that same clock.
+	now := s.transport().Now()
 	r := s.deathReport()
 	out := ServeDeath{
-		Phase: r.Phase, Released: r.Released, Resurrect: r.Offer != nil,
-		CorpseMap: r.Corpse.MapID, CorpseX: r.Corpse.X, CorpseY: r.Corpse.Y, CorpseZ: r.Corpse.Z,
+		Phase: r.Phase, Released: r.Released,
+	}
+	if d := s.deathState(); d.hasCorpse {
+		corpseMap, corpseX, corpseY, corpseZ := r.Corpse.ShowMapID, r.Corpse.X, r.Corpse.Y, r.Corpse.Z
+		out.CorpseMap, out.CorpseX, out.CorpseY, out.CorpseZ = &corpseMap, &corpseX, &corpseY, &corpseZ
+	}
+	// An expired offer is no offer: report the one the session would still let a caller answer.
+	if o := s.deathState().liveOffer(now); o != nil {
+		row := ServeResurrectOffer{Caster: GUID(o.Offerer), Name: o.Name, Sickness: o.Sickness, Timer: o.UseTimer}
+		if left := o.Expires.Sub(now); left > 0 {
+			row.ExpiresInMS = left.Milliseconds()
+		}
+		out.Resurrect, out.ResurrectOffer = true, &row
 	}
 	if s.world != nil {
 		if d, ok := s.world.DeathOf(s.selfOrMover()); ok {
@@ -2050,9 +2111,19 @@ func (s *session) serveDeath() ServeDeath {
 		}
 	}
 	if !r.ReclaimEnd.IsZero() {
-		if left := r.ReclaimEnd.Sub(s.Now()); left > 0 {
+		if left := r.ReclaimEnd.Sub(now); left > 0 {
 			out.ReclaimInMS = left.Milliseconds()
 		}
 	}
 	return out
+}
+
+// serveCorpse answers corpse_query: the point the ghost walks to (on the map the answer shows) and the corpse's own
+// map, which differ when the corpse lies inside a dungeon.
+func (s *session) serveCorpse(ctx context.Context) (ServeCorpse, error) {
+	p, err := s.CorpseLocation(ctx)
+	if err != nil {
+		return ServeCorpse{}, err
+	}
+	return ServeCorpse{Found: true, Map: p.ShowMapID, CorpseMap: p.MapID, X: p.X, Y: p.Y, Z: p.Z}, nil
 }
