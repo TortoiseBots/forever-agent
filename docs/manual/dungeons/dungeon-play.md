@@ -78,18 +78,26 @@ A player run follows the plan inside the fight:
   cross, a unit owned by someone, a leg's boss entry, the current boss's `first` entry, a `kill_first` entry that is
   not also `cc_always`, or a `no_cc` entry. Only a party bot whose class is Mage or Rogue crowd-controls in the
   module: with neither in the party no Moon is marked, and one `cc_no_class` event says so for the whole run. A mark
-  is a `cc_mark` event (`entry`, `pack_size`, `why`: `always` or `priority`).
+  is a `cc_mark` event (`entry`, `pack_size`, `why`: `always` or `priority`). A pull's retry recomputes the skull and
+  cross with the Moon excluded (a sight pick that names it is dropped), so a party that moved or a member that left
+  never turns the crowd-control target into the skull or the cross; a Moon that dies or leaves the pull is cleared.
 - **Boss tactics.** The boss's `first` entries are killed first, then its tactics `kill_first` entries, then the boss;
-  a `never_target` entry is never the skull or the cross. `interrupt`, `dispel` and `no_dispel` stay the server
-  module's own bots' work.
+  a `never_target` entry is never the skull or the cross, and once the boss and every unit of that order are down an
+  engaged `never_target` add no longer keeps the fight open (the run does not wait for a target it may not attack). A
+  unit of that entry is never a stranger pull on the leg and no new fight is joined on it: an add that outlived the
+  boss is left alone instead of becoming the next pull.
+  `interrupt`, `dispel` and `no_dispel` stay the server module's own bots' work.
 - **The leader's move out.** In a boss fight, when a live unit casts a `move_out` spell (by id, or by name through the
   Forever spell table) and the leader stands within its `yards`, it stops swinging and walks to `yards + 3 yd`
-  (`PlayMoveOutMarginYd`) from the caster along a complete navmesh route, spending at most **4 s**
-  (`PlayMoveOutWalk`). It then waits for the cast to end, at most **4 s** (`PlayMoveOutHold`), and swings again. A
-  point in an avoid box, a route the navmesh cannot complete and a direction that cannot be found are
-  `move_out_skipped` (`why`: `avoid`, `path` or `direction`) and never stop the run; a done move is a `move_out`
-  event (`entry`, `spell`, `yd_before`, `yd_after`). One move answers one cast. A `ground` rule is not run, and the
-  route notes it once (`move_out ground is not run by player runs`).
+  (`PlayMoveOutMarginYd`) from the caster along a complete navmesh route, every segment of the route checked against
+  the plan's avoid boxes before the swing stops, spending at most **4 s** (`PlayMoveOutWalk`). It then waits for the
+  cast to end, at most **4 s** (`PlayMoveOutHold`), and swings again. A direction that cannot be found, a route the
+  navmesh cannot complete, a route that crosses an avoid box, a walk a knockback (`ErrAirborne`), a map change or the
+  move's clock ended, and a walk that ended inside the rule's circle are all `move_out_skipped` (`why`: `direction`,
+  `path`, `avoid`, `walk` or `not-out`) and never stop the run; a walk that failed after the swing stopped starts it
+  again. A done move is a `move_out` event (`entry`, `spell`, `yd_before`, `yd_after`), recorded only when the leader
+  really stands outside the rule's circle. One move answers one cast. A `ground` rule is not run, and the route notes
+  it once (`move_out ground is not run by player runs`).
 
 A plan boss killed as an add in another fight is recorded killed when a fight's view shows it dead, so the run neither
 pulls it again nor fails `bosses-alive` on it.

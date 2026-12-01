@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/pjerra/forever-agent/internal/dungeon"
+	"github.com/pjerra/forever-agent/internal/forever/objects"
 	"github.com/pjerra/forever-agent/internal/forever/party"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
 	"github.com/pjerra/forever-agent/internal/foreverspells"
@@ -500,6 +501,213 @@ func TestPlayMoveOutOutsideYards(t *testing.T) {
 	}
 	if fake.Stops != 0 || len(fake.Walks) != 0 || p.stopReason != "" {
 		t.Fatalf("stops = %d walks = %d stop = %q; want nothing done", fake.Stops, len(fake.Walks), p.stopReason)
+	}
+}
+
+// TestPlayMoveOutCrossedPathSkipped: a complete route whose ends are clear but whose polyline crosses an avoid box
+// between its waypoints is not walked, and the swing is never stopped for it.
+func TestPlayMoveOutCrossedPathSkipped(t *testing.T) {
+	plan := tacticsBossPlan()
+	plan.Legs[0].Boss.Tactics = &tactics.Tactics{MoveOut: []tactics.MoveOut{
+		{Cast: &tactics.SpellRef{ID: fireNovaID}, Yards: 8},
+	}}
+	plan.Avoid = []dungeon.AvoidBox{{Min: dungeon.Point{X: 52, Y: -2, Z: -5}, Max: dungeon.Point{X: 54, Y: 2, Z: 5}}}
+	p, fake, dir := tacticsMoveOutRig(t, plan, func(f *PlayFake) {
+		f.PathFunc = func(from, to Vec3) navmesh.Route {
+			return navmesh.Route{Kind: navmesh.RouteComplete, Points: []Vec3{from, {53, 0, 0}, to}}
+		}
+	})
+	fake.SelfPos = Vec3{60, 0, 0}
+	fake.AddUnit(castUnit(fightGUID(80)))
+	if p.moveOut(context.Background(), fake.Units()) {
+		t.Fatal("moveOut walked a route that crosses an avoid box")
+	}
+	if p.stopReason != "" {
+		t.Fatalf("stop = %q; want the run to go on", p.stopReason)
+	}
+	if fake.Stops != 0 || len(fake.Walks) != 0 {
+		t.Fatalf("stops = %d walks = %d; want the swing and the walk untouched", fake.Stops, len(fake.Walks))
+	}
+	if why := moveOutSkipWhy(t, p, dir); why != "avoid" {
+		t.Fatalf("move_out_skipped why = %q; want avoid", why)
+	}
+}
+
+// TestPlayMoveOutWalkFailureSkipped: a walk a knockback refuses (ErrAirborne) or one whose deadline ended is a
+// move_out_skipped and never a walk stop; the swing the move stopped is started again and no move_out is recorded.
+func TestPlayMoveOutWalkFailureSkipped(t *testing.T) {
+	cases := []struct {
+		name string
+		walk func(ctx context.Context) error
+	}{
+		{"airborne", func(context.Context) error { return objects.ErrAirborne }},
+		{"deadline", func(context.Context) error { return context.DeadlineExceeded }},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			plan := tacticsBossPlan()
+			plan.Legs[0].Boss.Tactics = &tactics.Tactics{MoveOut: []tactics.MoveOut{
+				{Cast: &tactics.SpellRef{ID: fireNovaID}, Yards: 8},
+			}}
+			guid := fightGUID(80)
+			p, fake, dir := tacticsMoveOutRig(t, plan, func(f *PlayFake) { f.WalkBlock = c.walk })
+			fake.SelfPos = Vec3{60, 0, 0}
+			fake.AddUnit(castUnit(guid))
+			p.skull = guid
+			if p.moveOut(context.Background(), fake.Units()) {
+				t.Fatal("moveOut reported a move its walk never made")
+			}
+			if p.stopReason != "" {
+				t.Fatalf("stop = %q; want the run to go on", p.stopReason)
+			}
+			if fake.Stops != 1 {
+				t.Fatalf("stops = %d; want the swing stopped once", fake.Stops)
+			}
+			if fake.Attacked != guid {
+				t.Fatalf("attacked = %v; want the swing restored on %v", fake.Attacked, guid)
+			}
+			events := moveOutEvents(t, p, dir)
+			why := ""
+			for _, ev := range events {
+				switch ev.Ev {
+				case "move_out":
+					t.Fatal("a walk that never arrived recorded move_out")
+				case "move_out_skipped":
+					why, _ = ev.D["why"].(string)
+				}
+			}
+			if why != "walk" {
+				t.Fatalf("move_out_skipped why = %q; want walk", why)
+			}
+		})
+	}
+}
+
+// TestPlayMoveOutEndedInsideCircleSkipped: a walk that ends inside the rule's yards is no move: it is skipped as
+// not-out, the swing is restored, and no move_out is recorded.
+func TestPlayMoveOutEndedInsideCircleSkipped(t *testing.T) {
+	plan := tacticsBossPlan()
+	plan.Legs[0].Boss.Tactics = &tactics.Tactics{MoveOut: []tactics.MoveOut{
+		{Cast: &tactics.SpellRef{ID: fireNovaID}, Yards: 8},
+	}}
+	guid := fightGUID(80)
+	p, fake, dir := tacticsMoveOutRig(t, plan, func(f *PlayFake) {
+		f.PathFunc = func(from, to Vec3) navmesh.Route {
+			// A complete route that ends where the leader already stands: the mover arrives, in the cast's circle.
+			return navmesh.Route{Kind: navmesh.RouteComplete, Points: []Vec3{from, from}}
+		}
+	})
+	fake.SelfPos = Vec3{60, 0, 0}
+	fake.AddUnit(castUnit(guid))
+	p.skull = guid
+	if p.moveOut(context.Background(), fake.Units()) {
+		t.Fatal("moveOut reported success without leaving the cast's circle")
+	}
+	if p.stopReason != "" {
+		t.Fatalf("stop = %q; want the run to go on", p.stopReason)
+	}
+	if fake.Attacked != guid {
+		t.Fatalf("attacked = %v; want the swing restored on %v", fake.Attacked, guid)
+	}
+	if why := moveOutSkipWhy(t, p, dir); why != "not-out" {
+		t.Fatalf("move_out_skipped why = %q; want not-out", why)
+	}
+}
+
+// moveOutEvents finishes a move-out rig's record and reads its trace.
+func moveOutEvents(t *testing.T, p *playRun, dir string) []trace.Event {
+	t.Helper()
+	p.rec.Finish(p.now(), "test", "")
+	tf, err := trace.Read(filepath.Join(dir, "moveout.jsonl"))
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	return tf.Events
+}
+
+// moveOutSkipWhy is the why of the rig's first move_out_skipped event, "" when there is none.
+func moveOutSkipWhy(t *testing.T, p *playRun, dir string) string {
+	t.Helper()
+	for _, ev := range moveOutEvents(t, p, dir) {
+		if ev.Ev == "move_out_skipped" {
+			why, _ := ev.D["why"].(string)
+			return why
+		}
+	}
+	return ""
+}
+
+// TestPlayNeverTargetAddEndsFight: an engaged never_target add that outlives the boss does not hold the fight open to
+// its cap: once the boss and every target of the order are down the fight ends (a run that stops clear) instead of
+// ending in fight-timeout.
+func TestPlayNeverTargetAddEndsFight(t *testing.T) {
+	boss, protected := fightGUID(80), fightGUID(83)
+	plan := tacticsBossPlan()
+	plan.Legs[0].Boss.Tactics = &tactics.Tactics{NeverTarget: []uint32{230}}
+	rig := newPlayFightRig(t, plan, func(f *PlayFake) {
+		f.AddUnit(Unit{GUID: boss, Entry: 200, Pos: Vec3{60, 0, 0}, HP: 2000, MaxHP: 2000})
+		// A protected add with health the fight's 10 min cannot take down. It turns on the tank once the boss fight is
+		// under way: engaged before it, it would drag the party into a joined fight instead of the boss's own pull.
+		f.AddUnit(Unit{GUID: protected, Entry: 230, Pos: Vec3{60, 4, 0}, HP: 2000000, MaxHP: 2000000})
+		once := true
+		f.OnFightTick = func(f *PlayFake) {
+			if !once {
+				return
+			}
+			once = false
+			for i := range f.units {
+				if f.units[i].GUID == protected {
+					f.units[i].Target = wire.GUID{Low: 0x200}
+				}
+			}
+		}
+	})
+	rig.cfg.Out = t.TempDir()
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "clear" {
+		seen := map[string]int{}
+		if tf, err := trace.Read(res.Trace); err == nil {
+			for _, ev := range tf.Events {
+				seen[ev.Ev]++
+			}
+		}
+		t.Fatalf("stop = %q; want clear (the protected add does not keep the fight open); events %v", res.Stop, seen)
+	}
+	if marks := marksOn(rig.fake, protected); len(marks) != 0 {
+		t.Fatalf("the never_target unit was marked %v; want no mark", marks)
+	}
+}
+
+// TestPlayRetryMarksKeepMoon: the marks a pull retry recomputes never promote the fight's Moon to the skull or the
+// cross while another unit of the pull can take the mark, and a sight pick that names the Moon is dropped.
+func TestPlayRetryMarksKeepMoon(t *testing.T) {
+	plan := tacticsPackPlan(nil, nil, []uint32{11322}, nil,
+		[]uint32{11319, 11320, 11321, 11322},
+		[]dungeon.Point{{X: 30, Y: 0}, {X: 40, Y: 0}, {X: 40, Y: 4}, {X: 30, Y: 4}})
+	route := mustPlayRoute(t, plan)
+	moon := Unit{GUID: fightGUID(1), Entry: 11322, Pos: Vec3{20, 0, 0}}
+	other := Unit{GUID: fightGUID(2), Entry: 11320, Pos: Vec3{40, 0, 0}}
+	third := Unit{GUID: fightGUID(3), Entry: 11321, Pos: Vec3{40, 4, 0}}
+	members := []Unit{moon, other, third}
+	p := &playRun{route: route, moon: moon.GUID}
+	skull, cross := p.skullAndCross(members)
+	if skull.GUID == moon.GUID || cross.GUID == moon.GUID {
+		t.Fatalf("marks = %v/%v; want neither on the Moon %v", skull.GUID, cross.GUID, moon.GUID)
+	}
+	// The sight pick is the Moon: a retry re-reading the pick must not take it.
+	p.skullPick = moon.GUID
+	skull, _ = p.skullAndCross(members)
+	if skull.GUID == moon.GUID {
+		t.Fatalf("skull = %v; want the sight pick on the Moon dropped", skull.GUID)
+	}
+	if !p.skullPick.IsZero() {
+		t.Fatalf("skullPick = %v; want the pick on the Moon dropped", p.skullPick)
+	}
+	// A Moon that left the pull is no Moon any more.
+	p.moon = fightGUID(99)
+	p.skullAndCross(members)
+	if !p.moon.IsZero() {
+		t.Fatalf("moon = %v; want a Moon that left the pull cleared", p.moon)
 	}
 }
 

@@ -66,6 +66,32 @@ func (b Box) Contains(p Vec3) bool {
 	return p[0] >= b.Min[0] && p[0] <= b.Max[0] && p[1] >= b.Min[1] && p[1] <= b.Max[1] && p[2] >= b.Min[2] && p[2] <= b.Max[2]
 }
 
+// Hits reports whether the segment from a to c touches the box: an end inside it counts, and so does a segment that
+// only grazes a face (the slab test's interval is closed). A degenerate segment is the point it names.
+func (b Box) Hits(a, c Vec3) bool {
+	lo, hi := 0.0, 1.0
+	for i := range 3 {
+		from, d := float64(a[i]), float64(c[i])-float64(a[i])
+		if d == 0 {
+			if from < float64(b.Min[i]) || from > float64(b.Max[i]) {
+				return false
+			}
+			continue
+		}
+		t1 := (float64(b.Min[i]) - from) / d
+		t2 := (float64(b.Max[i]) - from) / d
+		if t1 > t2 {
+			t1, t2 = t2, t1
+		}
+		lo = math.Max(lo, t1)
+		hi = math.Min(hi, t2)
+		if lo > hi {
+			return false
+		}
+	}
+	return true
+}
+
 // Route is the part of a dungeon plan the driver runs: the legs, their packs and patrols, and the boss of each leg.
 type Route struct {
 	Name         string
@@ -666,6 +692,23 @@ func (r *Route) InAvoid(p Vec3) (Box, bool) {
 	for _, b := range r.Avoid {
 		if b.Contains(p) {
 			return b, true
+		}
+	}
+	return Box{}, false
+}
+
+// InAvoidPath reports the first avoid box that holds a point of the polyline or that one of its segments crosses. A
+// route whose every end is clear can still cut a corner of the box between two waypoints, so a walk's whole polyline
+// is checked before it is walked.
+func (r *Route) InAvoidPath(points []Vec3) (Box, bool) {
+	for _, b := range r.Avoid {
+		if len(points) == 1 && b.Contains(points[0]) {
+			return b, true
+		}
+		for i := 1; i < len(points); i++ {
+			if b.Hits(points[i-1], points[i]) {
+				return b, true
+			}
 		}
 	}
 	return Box{}, false

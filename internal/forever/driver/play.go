@@ -1598,7 +1598,7 @@ func (p *playRun) strangerNear(yd float64) (Unit, bool) {
 		if d > yd || d >= bestD {
 			continue
 		}
-		if p.skipListed(u.Entry) || u.Flags&UnitNotAttackable != 0 || p.notHostile(u) {
+		if p.skipListed(u.Entry) || p.leftAlone(u.Entry) || u.Flags&UnitNotAttackable != 0 || p.notHostile(u) {
 			continue
 		}
 		best, bestD = u, d

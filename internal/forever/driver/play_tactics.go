@@ -32,6 +32,13 @@ const (
 // is the pull's boss (nil for a pack or a stranger): its First entries are never Moon. It reports false when the
 // mark failed, which stops the run the way a failed skull mark does.
 func (p *playRun) markMoon(ctx context.Context, members []Unit, skull, cross Unit, boss *Boss) bool {
+	// A Moon that died or left the pull is cleared first: a later attempt or pull marks a new one instead of leaving
+	// the party's crowd-control icon on a unit that is no longer here.
+	if !p.moon.IsZero() {
+		if u, ok := unitByGUID(members, p.moon); !ok || u.Dead || u.Friendly {
+			p.moon = wire.GUID{}
+		}
+	}
 	if !p.hasCCClass() {
 		// The module's own crowd control is its mage's and rogue's kits: with neither in the party no Moon is marked,
 		// and the run says so once, not once per pull.
@@ -175,10 +182,11 @@ func (p *playRun) bossMoveOuts() []tactics.MoveOut {
 }
 
 // moveOut answers one poll of a boss fight: when a live hostile within the rule's yards is casting its spell, the
-// leader stops swinging and walks out to the plan's yards plus PlayMoveOutMarginYd (a complete navmesh route, never a
-// point in an avoid box), then waits out the cast for PlayMoveOutHold at most. It reports true when it walked away,
-// so the fight swings again at once; a skipped move reports false and leaves the swing alone. One move answers one
-// cast: the same caster is left alone until its cast changed.
+// leader stops swinging and walks out to the plan's yards plus PlayMoveOutMarginYd (a complete navmesh route, its whole
+// polyline clear of the avoid boxes), then waits out the cast for PlayMoveOutHold at most. It reports true when it left
+// the cast's circle, so the fight swings again at once; a skipped move reports false, and one whose walk failed or
+// ended short starts the swing again before it returns. One move answers one cast: the same caster is left alone until
+// its cast changed.
 func (p *playRun) moveOut(ctx context.Context, units []Unit) bool {
 	rules := p.bossMoveOuts()
 	if len(rules) == 0 {
@@ -213,18 +221,16 @@ func (p *playRun) moveOut(ctx context.Context, units []Unit) bool {
 	return false
 }
 
-// leaveCast walks the leader out of one cast. A point the plan's avoid boxes hold, a route the navmesh cannot
-// complete and a rule whose direction cannot be found are skipped with move_out_skipped: they never stop the run
-// (agentWalkTo would, and a partial path is no reason to end a run).
+// leaveCast walks the leader out of one cast. Every skip is a move_out_skipped and never stops the run: a direction
+// that cannot be found, a route the navmesh cannot complete, a point or a segment of the route in an avoid box (the
+// whole polyline is checked before the swing stops, so the leader never walks into one), and a walk a knockback
+// (ErrAirborne), a map change or the move's own clock ended. The leader's distance to the caster is read again after
+// the walk: a move that did not leave the rule's circle is no move, its swing is started again, and it is skipped.
 func (p *playRun) leaveCast(ctx context.Context, caster Unit, mo tactics.MoveOut, yd float64) bool {
 	spell := mo.Cast.String()
 	to, ok := p.moveOutPoint(caster, mo)
 	if !ok {
-		p.rec.Event(p.now(), "move_out_skipped", map[string]any{"entry": caster.Entry, "spell": spell, "why": "direction"})
-		return false
-	}
-	if _, bad := p.route.InAvoid(to); bad {
-		p.rec.Event(p.now(), "move_out_skipped", map[string]any{"entry": caster.Entry, "spell": spell, "why": "avoid"})
+		p.skipMoveOut(caster, spell, "direction")
 		return false
 	}
 	route, err := p.ports.Walker.Path(p.self, to)
@@ -232,22 +238,36 @@ func (p *playRun) leaveCast(ctx context.Context, caster Unit, mo tactics.MoveOut
 		if errors.Is(err, ErrLinkLost) {
 			p.linkLost()
 		} else {
-			p.rec.Event(p.now(), "move_out_skipped", map[string]any{"entry": caster.Entry, "spell": spell, "why": "path"})
+			p.skipMoveOut(caster, spell, "path")
 		}
 		return false
 	}
 	if route.Kind != navmesh.RouteComplete || len(route.Points) < 2 {
-		p.rec.Event(p.now(), "move_out_skipped", map[string]any{"entry": caster.Entry, "spell": spell, "why": "path"})
+		p.skipMoveOut(caster, spell, "path")
+		return false
+	}
+	if _, bad := p.route.InAvoidPath(route.Points); bad {
+		p.skipMoveOut(caster, spell, "avoid")
 		return false
 	}
 	_ = p.ports.Player.StopAttack()
-	p.agentWalkPath(ctx, route.Points, p.now().Add(PlayMoveOutWalk))
-	if p.stopReason != "" || p.lost {
+	walked, ok := p.moveOutWalk(ctx, route.Points, p.now().Add(PlayMoveOutWalk))
+	if !ok {
+		return false // the run is stopping (link loss, cancellation) or the fight's own stop
+	}
+	if !walked {
+		p.skipMoveOut(caster, spell, "walk")
+		p.returnToSwing()
 		return false
 	}
 	after := dist3(p.self, caster.Pos)
 	if u, ok := unitByGUID(p.ports.World.Units(), caster.GUID); ok {
 		after = dist3(p.self, u.Pos)
+	}
+	if after <= float64(mo.YardsOf()) {
+		p.skipMoveOut(caster, spell, "not-out")
+		p.returnToSwing()
+		return false
 	}
 	p.rec.Event(p.now(), "move_out", map[string]any{
 		"entry": caster.Entry, "spell": spell, "yd_before": yd, "yd_after": after,
@@ -263,6 +283,61 @@ func (p *playRun) leaveCast(ctx context.Context, caster Unit, mo tactics.MoveOut
 		}
 	}
 	return true
+}
+
+// moveOutWalk walks one path out of a cast inside the move's clock: the run's own walk segments, and every ending read
+// as the move's, never the run's. walked is false for a walk that ended before the path did (a knockback's ErrAirborne,
+// a map change, a slow walker's deadline); ok is false when the run itself is stopping (a lost link or a cancelled
+// run), so the caller emits no skip for a move the run never made.
+func (p *playRun) moveOutWalk(ctx context.Context, points []Vec3, deadline time.Time) (walked, ok bool) {
+	left := deadline.Sub(p.now())
+	if left <= 0 {
+		return false, true
+	}
+	wctx, cancel := context.WithTimeout(ctx, left)
+	defer cancel()
+	for _, seg := range SplitRoute(points, PlaySegmentYd) {
+		if !p.now().Before(deadline) {
+			return false, true
+		}
+		if err := p.ports.Walker.Walk(wctx, seg); err != nil {
+			switch {
+			case errors.Is(err, ErrLinkLost):
+				p.linkLost()
+				return false, false
+			case errors.Is(err, context.Canceled) && ctx.Err() != nil:
+				return false, false
+			default:
+				return false, true
+			}
+		}
+		p.refreshSelf()
+		if _, bad := p.route.InAvoid(p.self); bad {
+			// The polyline was checked box by box: a mover that still ends in one is not walked on.
+			return false, true
+		}
+	}
+	return true, true
+}
+
+// skipMoveOut records one move the leader did not make. Every reason is a skip: no skip stops the run.
+func (p *playRun) skipMoveOut(caster Unit, spell, why string) {
+	p.rec.Event(p.now(), "move_out_skipped", map[string]any{"entry": caster.Entry, "spell": spell, "why": why})
+}
+
+// returnToSwing starts the leader's swing again after a move-out stopped it and did not leave the cast's circle: a dodge
+// the leader never completed leaves the fight exactly as it was.
+func (p *playRun) returnToSwing() {
+	if p.skull.IsZero() {
+		return
+	}
+	if err := p.ports.Player.Attack(p.skull); err != nil {
+		if errors.Is(err, ErrLinkLost) {
+			p.linkLost()
+		} else {
+			p.stop("attack")
+		}
+	}
 }
 
 // moveOutPoint is the point the leader walks to: the caster plus the unit vector toward the leader, times the rule's
