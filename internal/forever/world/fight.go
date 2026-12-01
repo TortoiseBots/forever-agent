@@ -187,6 +187,7 @@ type fightLog struct {
 	// clamped deadline on the client's clock.
 	castSeq      uint64
 	castResult   string
+	castCode     int32 // the SpellCastResult number of castResult; 0 when the cast went off
 	castEnds     time.Time
 	castOpen     bool
 	castStarted  bool
@@ -337,6 +338,8 @@ func (f *fightLog) beginCast(spellID int32, clientID wire.GUID) {
 	f.castSpell = spellID
 	f.castClientID = clientID
 	f.castID = wire.EmptyGUID
+	f.castResult = ""
+	f.castCode = 0
 	f.castEnds = time.Time{}
 }
 
@@ -348,6 +351,8 @@ func (f *fightLog) castReset() {
 	f.castSpell = 0
 	f.castClientID = wire.EmptyGUID
 	f.castID = wire.EmptyGUID
+	f.castResult = ""
+	f.castCode = 0
 	f.castEnds = time.Time{}
 }
 
@@ -393,6 +398,7 @@ func (f *fightLog) castGo(c *combat.SpellCast) {
 	f.castStarted = false
 	f.castSeq++
 	f.castResult = "success"
+	f.castCode = 0
 	f.castCount++
 	if len(f.casts) < maxFightRows {
 		f.casts = append(f.casts, FightRow{SpellID: c.SpellID, Result: "success", At: f.elapsed()})
@@ -420,6 +426,7 @@ func (f *fightLog) castFail(spellID int32, castID wire.GUID, reason, arg1 int32,
 	f.castStarted = false
 	f.castSeq++
 	f.castResult = combat.SpellFailureResult(reason, arg1)
+	f.castCode = reason
 	if len(f.casts) < maxFightRows {
 		f.casts = append(f.casts, FightRow{SpellID: spellID, Result: f.castResult, At: f.elapsed()})
 	}

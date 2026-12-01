@@ -10,6 +10,9 @@ import "github.com/pjerra/forever-agent/internal/forever/wire"
 const (
 	// TargetFlagUnit is TARGET_FLAG_UNIT: the target block carries a unit GUID.
 	TargetFlagUnit uint32 = 0x00000002
+	// TargetFlagObject is TARGET_FLAG_GAMEOBJECT (SpellDefines.h:323): the target block carries a game object's GUID
+	// in its Unit field, which SpellCastTargets resolves into m_targets.GetGOTarget().
+	TargetFlagObject uint32 = 0x00000800
 )
 
 // CastGUID builds a well-formed HighGuid::Cast GUID (ObjectGuid.cpp:922-931): type 47 in bits 58-63, the map id in
@@ -126,6 +129,12 @@ func writeSpellTarget(b *wire.Buffer, t SpellTarget) {
 // UnitTarget is the target block of a cast at one unit.
 func UnitTarget(guid wire.GUID) SpellTarget {
 	return SpellTarget{Flags: TargetFlagUnit, Unit: guid}
+}
+
+// ObjectTarget is the target block of a cast at one game object: the GUID travels in the Unit field under
+// TARGET_FLAG_GAMEOBJECT, the way SpellCastTargets::Write lays it out (Spell.cpp:153).
+func ObjectTarget(guid wire.GUID) SpellTarget {
+	return SpellTarget{Flags: TargetFlagObject, Unit: guid}
 }
 
 // SelfTarget is the target block of a self cast: no flags and no GUID, which the server resolves to the caster

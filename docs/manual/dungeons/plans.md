@@ -4,7 +4,7 @@ title: Dungeon plans
 description: What a dungeon plan file is, every field it can carry, and what its status and forever_status mean.
 tags: [dungeons, plans, reference, format]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-30T14:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T06:30:00Z }
 sources:
   - id: plan-go
     resource: internal/dungeon/plan.go
@@ -18,6 +18,8 @@ sources:
     resource: tools/dungeongen/main.go
   - id: play-core
     resource: internal/forever/driver/play.go
+  - id: lock-opening
+    resource: internal/forever/world/openlock.go
 ---
 
 # What a plan is
@@ -227,8 +229,10 @@ whose power is not mana, counts as short.
 
 # Keys and items
 
-A `use_object` on a locked object does nothing for a bot that does not carry the key, and the run is refused
-`no-item` at the step. The plan check reports two halves of that gap as issues with the reason `key`: a locked
+A locked object in a `use_object` or `loot_object` step is opened by casting a lock-opening spell at it: the agent
+tries the character's known spells named `Pick Lock` or `Opening` in the Forever spell data, moving on when the server
+answers `bad targets` or `low cast level`, and falls back to the use packet when every cast is refused. A bot that
+knows none needs the key; the plan check reports two halves of that gap as issues with the reason `key`: a locked
 object the plan names without `requires_item`, and a `requires_item` that no earlier step or boss loot provides. The
 objects whose lock is known are the Zul'Farrak troll cages (Executioner's Key, item 8444) and Uldaman's Keystone
 (Staff of Prehistoria, item 7733).

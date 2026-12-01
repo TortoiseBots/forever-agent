@@ -7,7 +7,8 @@ package world
 //
 // Packet layouts are the ones internal/forever/loot already pins against the core; this file only sequences them
 // (CMSG_LOOT_UNIT LootPackets.cpp:48, CMSG_LOOT_ITEM :79, CMSG_LOOT_RELEASE :113, CMSG_LOOT_MONEY :118,
-// CMSG_LOOT_ROLL :140, CMSG_GAME_OBJ_USE and CMSG_GAME_OBJ_REPORT_USE GameObjectPackets.cpp:21-29).
+// CMSG_LOOT_ROLL :140, CMSG_GAME_OBJ_USE and CMSG_GAME_OBJ_REPORT_USE GameObjectPackets.cpp:21-29). A locked object
+// is opened with a lock-opening cast instead (openlock.go).
 //
 // Preconditions (bad parameters, an unknown or distant object, a live creature, a missing window) are RPC errors
 // raised before the call's own packet. Once a packet went out the call answers a result: ok false with the failure
@@ -57,7 +58,9 @@ type serveLootCloseParams struct {
 }
 
 type serveOpenObjectParams struct {
-	GUID    GUID  `json:"guid"`
+	GUID GUID `json:"guid"`
+	// SpellID is the lock-opening spell to cast at the object; 0 picks the character's known "Opening" spells for a
+	// locked object and sends the use packet otherwise (openlock.go).
 	SpellID int32 `json:"spell_id,omitempty"`
 	Take    bool  `json:"take,omitempty"`
 	WaitMS  int   `json:"wait_ms,omitempty"`
@@ -368,11 +371,12 @@ func (s *session) restoreRolls(snap rollSnapshot) {
 	}
 }
 
-// methodOpen opens the target's window with lootTarget on a fresh loot report, keeping the open rolls.
-func (s *session) methodOpen(ctx context.Context, target *objects.Object) (func(), error) {
+// methodOpen opens the target's window with lootTargetWith on a fresh loot report, keeping the open rolls. spell is
+// the lock-opening spell the caller named (0 picks the known Opening spells of a locked object, openlock.go).
+func (s *session) methodOpen(ctx context.Context, target *objects.Object, spell int32) (func(), error) {
 	snap := s.snapshotRolls()
 	s.report.Loot = LootReport{}
-	release, err := s.lootTarget(ctx, target)
+	release, err := s.lootTargetWith(ctx, target, spell)
 	s.restoreRolls(snap)
 	return release, err
 }
@@ -384,7 +388,7 @@ func openFailure(err error) (text string, data map[string]any, stop error) {
 	switch {
 	case errors.As(err, &refusal):
 		return err.Error(), map[string]any{"reason": refusal.Reason}, nil
-	case errors.Is(err, ErrNoLootWindow):
+	case errors.Is(err, ErrNoLootWindow), errors.Is(err, errOpenCast), errors.Is(err, errOpenCastNoAnswer):
 		return err.Error(), map[string]any{}, nil
 	}
 	return "", nil, err
@@ -418,7 +422,7 @@ func (s *session) serveLoot(parent context.Context, p serveLootParams) (ServeLoo
 		res.Event = s.lootFailed(target.GUID, map[string]any{}, "the held loot window could not be released first: "+refusal)
 		return res, nil
 	}
-	release, err := s.methodOpen(ctx, target)
+	release, err := s.methodOpen(ctx, target, 0)
 	if err != nil {
 		release()
 		text, data, stop := openFailure(err)
@@ -633,12 +637,20 @@ func (s *session) serveGameObjectTarget(guid GUID) (*objects.Object, error) {
 }
 
 func (s *session) serveOpenObject(parent context.Context, p serveOpenObjectParams) (ServeOpenObjectResult, error) {
-	if p.SpellID != 0 {
-		return ServeOpenObjectResult{}, errors.New("objects open with CMSG_GAME_OBJ_USE on this server (spell_id is not accepted)")
+	if p.SpellID < 0 {
+		return ServeOpenObjectResult{}, errors.New("spell_id must be 0 (pick a known Opening spell) or a spell id")
 	}
 	obj, err := s.serveGameObjectTarget(p.GUID)
 	if err != nil {
 		return ServeOpenObjectResult{}, err
+	}
+	if p.SpellID > 0 {
+		switch {
+		case !s.spellbook().known[p.SpellID]:
+			return ServeOpenObjectResult{}, fmt.Errorf("spell %d is not one this character knows, so it is not cast", p.SpellID)
+		case !s.lockOpeningSpell(p.SpellID):
+			return ServeOpenObjectResult{}, fmt.Errorf("spell %d is a known spell but not one that opens locks, so it is not cast", p.SpellID)
+		}
 	}
 	ctx, cancel, err := methodCtx(parent, p.WaitMS, methodWaitDefaultMS, methodWaitMaxMS)
 	if err != nil {
@@ -652,7 +664,7 @@ func (s *session) serveOpenObject(parent context.Context, p serveOpenObjectParam
 		res.Event = s.lootFailed(obj.GUID, map[string]any{}, "the held loot window could not be released first: "+refusal)
 		return res, nil
 	}
-	release, err := s.methodOpen(ctx, obj)
+	release, err := s.methodOpen(ctx, obj, p.SpellID)
 	if err != nil {
 		release()
 		text, data, stop := openFailure(err)
