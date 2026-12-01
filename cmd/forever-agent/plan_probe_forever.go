@@ -254,8 +254,13 @@ func planProbeForever(mmaps, sqlFile, planFlag, spawnsFile, dir string, fromStep
 	w, notes := fw.World, fw.Notes
 	pl := navmesh.NewForeverPlanner(mmaps, nil)
 	defer pl.Close()
+	// The ForeverCore replay reads a 3-tile margin and the planner keeps those tiles, so it must not share the
+	// walker's planner: an extra tile loaded by one hop's replay could change a later hop's PathTo answer, and the
+	// report's existing verdicts must not depend on the added query.
+	replay := navmesh.NewForeverPlanner(mmaps, nil)
+	defer replay.Close()
 	paths := &foreverProbePaths{pl: pl}
-	fp := &foreverProbe{pl: pl, paths: paths, serverStrict: serverStrict}
+	fp := &foreverProbe{pl: pl, replay: replay, paths: paths, serverStrict: serverStrict}
 	segments, _, perNotes, err := fp.walk(rows, fromStep)
 	if err != nil {
 		return probeUnavailable(stderr, err)
@@ -336,6 +341,9 @@ func foreverProbePlans(reps []planexport.ForeverReport) string {
 type foreverProbe struct {
 	pl    *navmesh.Planner
 	paths *foreverProbePaths
+	// replay is a second planner on the same tiles: ForeverCore's query loads a wider margin, which must not
+	// reach the walker's planner and change a later hop's answer.
+	replay *navmesh.Planner
 	// serverStrict makes ForeverCore's own query's findings fail the segment instead of warning (--server-strict).
 	serverStrict bool
 }
@@ -440,9 +448,9 @@ func (f *foreverProbe) walk(rows planexport.Rows, fromStep int) ([]planprobe.Seg
 		case verdict == "off-mesh" && !(pullLike && float64(endShort) <= float64(foreverProbeRadius(b))+5):
 			bad = append(bad, fmt.Sprintf("server off-mesh (end %.1f yd from the row)", endShort))
 		}
-		// ForeverCore's own PathGenerator query is an added finding, never the segment's verdict: the walker's
-		// answer above is the probe's own and the report reads the same unless --server-strict asks otherwise.
-		fsp, ferr := f.pl.ForeverServerPath(rows.Plan.Map, from, to, navmesh.ForeverPathOptions{})
+		// ForeverCore's own PathGenerator query is added to the walker's findings: a warning by default, a failing
+		// reason under --server-strict. It never replaces seg.Server, which stays the walker's own answer.
+		fsp, ferr := f.replay.ForeverServerPath(rows.Plan.Map, from, to, navmesh.ForeverPathOptions{})
 		var serverFindings []string
 		if ferr != nil {
 			// The replay loads a 3-tile margin while the offline walk stops at 1 when its path is whole:
