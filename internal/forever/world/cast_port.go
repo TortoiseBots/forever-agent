@@ -13,6 +13,7 @@ import (
 	"github.com/pjerra/forever-agent/internal/forever/wire"
 	"github.com/pjerra/forever-agent/internal/foreverspells"
 	"github.com/pjerra/forever-agent/internal/spells"
+	"github.com/pjerra/forever-agent/internal/spellstate"
 )
 
 // Why the port refuses a cast before sending anything.
@@ -76,24 +77,34 @@ func (s *session) CastPort(ctx context.Context, spellID uint32, target wire.GUID
 	if !ok {
 		return "", fmt.Errorf("cast: spell %d: %w", spellID, ErrSpellUnknown)
 	}
-	if !s.spellbook().known[int32(spellID)] {
-		return "", fmt.Errorf("cast: spell %d (%s): %w", spellID, sp.Name, ErrSpellNotKnown)
-	}
 	// A previous attempt that gave up quarantines its spell; the wait processes that attempt's late answers,
-	// so a channel start or a cooldown they report is seen by the checks below. Checking first and waiting
-	// afterwards would send the cast on a state the quarantine wait has just changed.
+	// so a channel start, a cooldown or a spellbook change they carry is seen by the checks below. Checking
+	// first and waiting afterwards would send the cast on a state the quarantine wait has just changed.
 	link := s.transport()
 	if until, ok := s.fight.quarantinedUntil(int32(spellID), link.Now()); ok {
 		if err := link.WaitUntil(ctx, until); err != nil {
 			return "", err
 		}
 	}
+	if !s.spellbook().known[int32(spellID)] {
+		return "", fmt.Errorf("cast: spell %d (%s): %w", spellID, sp.Name, ErrSpellNotKnown)
+	}
 	st := s.ownSpellState()
 	if cs := st.CastState(); cs.Cast.State != "idle" {
 		return "", fmt.Errorf("cast: spell %d: %w (%s of spell %d)", spellID, ErrCastRunning, cs.Cast.State, cs.Cast.SpellID)
 	}
-	if _, left := st.GCD(); left > 0 {
-		return "", fmt.Errorf("cast: spell %d: %w (%d ms left)", spellID, ErrGCDRunning, left.Milliseconds())
+	// The spell state's own verdict for this spell: its global cooldown group, its cooldown and its
+	// category's. A spell outside the running group (an off-GCD interrupt) is not held by another
+	// spell's global cooldown, which is the core's rule too.
+	if left, why := st.Remaining(spellID); left > 0 {
+		switch why {
+		case spellstate.WhyGCD:
+			return "", fmt.Errorf("cast: spell %d: %w (%d ms left)", spellID, ErrGCDRunning, left.Milliseconds())
+		case spellstate.WhyNotReady:
+			return "", fmt.Errorf("cast: spell %d: not ready: the server refused it a moment ago (%d ms left)", spellID, left.Milliseconds())
+		default:
+			return "", fmt.Errorf("cast: spell %d: not ready: %s (%d ms left)", spellID, why, left.Milliseconds())
+		}
 	}
 	block, err := s.castPortTarget(sp, target)
 	if err != nil {

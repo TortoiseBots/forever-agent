@@ -15,6 +15,7 @@ import (
 	"github.com/pjerra/forever-agent/internal/events"
 	"github.com/pjerra/forever-agent/internal/forever/combat"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
+	"github.com/pjerra/forever-agent/internal/forever/worldconn"
 	"github.com/pjerra/forever-agent/internal/foreverspells"
 )
 
@@ -28,6 +29,7 @@ id	name	class	skill_line	rank	level	recovery_ms	category_recovery_ms	category	gc
 300	Ground Spell	mage	6	0	1	0	0	0	1500	133	0	0	0	4	0	0	0	0	0	30	0	30	0	0	0	0	0	0	2:0:10:87:0
 400	Channel Spell	mage	6	0	1	0	0	0	1500	133	0	0	0	16	0	0	0	5000	0	30	0	30	0	0	0	0	0	0	3:0:10:87:0
 500	Resurrect Spell	mage	6	0	1	0	0	0	1500	133	0	0	0	16	0	0	2000	0	0	30	0	30	0	100	0	0	0	0	18:0:0:21:0
+550	Counterspell	mage	6	0	1	0	0	0	0	0	0	0	0	16	0	0	0	0	0	30	0	30	0	0	0	0	0	0	68:0:0:6:0
 `
 
 const portNamesTSV = `# forever-spell-names v1 source=TEST-SCHEMA
@@ -38,6 +40,7 @@ id	name
 300	Ground Spell
 400	Channel Spell
 500	Resurrect Spell
+550	Counterspell
 `
 
 func portSpellTable(t *testing.T) *foreverspells.Table {
@@ -339,5 +342,62 @@ func TestCastCanceledAfterSendIsQuarantined(t *testing.T) {
 	f.beforeWait = nil
 	if _, err := s.CastPort(context.Background(), 116, wire.EmptyGUID); err == nil || !strings.Contains(err.Error(), "no answer") {
 		t.Fatalf("the retry: %v", err)
+	}
+}
+
+// buildUnlearned writes SMSG_UNLEARNED_SPELLS: the count and the ids (SpellPackets.cpp).
+func buildUnlearned(ids ...int32) []byte {
+	b := wire.NewWriter()
+	b.WriteU32(uint32(len(ids)))
+	for _, id := range ids {
+		b.WriteU32(uint32(id))
+	}
+	b.WriteBit(false) // SuppressMessaging
+	b.WriteBit(false) // TraitGrantedByAura
+	b.FlushBits()
+	return b.Bytes()
+}
+
+// TestCastPortAllowsAnOffGCDSpellDuringAnotherGCD: the port holds a spell by its own global cooldown group,
+// so an off-GCD interrupt may go while a normal spell's cooldown runs.
+func TestCastPortAllowsAnOffGCDSpellDuringAnotherGCD(t *testing.T) {
+	f, s := portSession(t, 116, 550)
+	f.castSpell = 550
+	s.ownSpellState().CastStarted(116, 0, 0) // the normal spell's GCD starts; its cast is over at once
+	s.ownSpellState().CastWent(116)
+	if _, left := s.ownSpellState().GCD(); left <= 0 {
+		t.Fatal("no global cooldown is running")
+	}
+	if _, err := s.CastPort(context.Background(), 116, f.target); !errors.Is(err, ErrGCDRunning) {
+		t.Fatalf("a spell of the running group: %v", err)
+	}
+	outcome, err := s.CastPort(context.Background(), 550, f.target)
+	if err != nil || outcome != "success" {
+		t.Fatalf("an off-GCD spell during the global cooldown: %q %v", outcome, err)
+	}
+}
+
+// TestCastPortRechecksTheSpellbookAfterTheQuarantineWait: a spell unlearned while the port waits out a
+// previous attempt's quarantine is refused, and nothing is sent.
+func TestCastPortRechecksTheSpellbookAfterTheQuarantineWait(t *testing.T) {
+	f, s := portSession(t, 116)
+	f.castSpell = 116
+	s.fight.quarantineCast(116, f.Now())
+	injected := false
+	f.beforeWait = func(time.Time) {
+		if injected {
+			return
+		}
+		injected = true
+		s.handleCombat(worldconn.Packet{Core: wire.SMSGUnlearnedSpells, Payload: buildUnlearned(116)})
+	}
+	if _, err := s.CastPort(context.Background(), 116, wire.EmptyGUID); !errors.Is(err, ErrSpellNotKnown) {
+		t.Fatalf("CastPort of a spell unlearned during the quarantine wait: %v", err)
+	}
+	if !injected {
+		t.Fatal("the port never waited out the quarantine")
+	}
+	if f.castSeen {
+		t.Fatal("the cast was sent for a spell the book had lost")
 	}
 }

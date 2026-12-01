@@ -216,7 +216,14 @@ func (s *session) reactionsFor(templates []int32) map[int32]bool {
 	}
 	records, err := s.fetchRecords(tables.TableFactionTemplate, ids)
 	if err != nil {
-		return out
+		// The fetch failed (no reply, a dead link): keep what the cache already holds instead of
+		// reporting every unit as friendly, which would hide the fight from the brain.
+		records = map[uint32][]byte{}
+		for _, id := range ids {
+			if data, found, ok := s.dbCache().Get(tables.TableFactionTemplate, id); ok && found {
+				records[id] = data
+			}
+		}
 	}
 	for _, id := range ids {
 		data, ok := records[id]
