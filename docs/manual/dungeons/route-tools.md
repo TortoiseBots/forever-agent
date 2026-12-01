@@ -268,7 +268,7 @@ go run ./tools/karrzimport --plan dungeons/NAME.json --routes FILE [--routes FIL
 | Flag | Default | Meaning |
 |---|---|---|
 | `--plan` | required | The plan JSON to update. |
-| `--routes` | required | A route SQL file; repeat it in migration order. Rows of the plan's map and difficulty 0 are collected across the files: a `DELETE` for the map clears what came before, an `UPDATE ... WHERE map_id AND seq` patches one row, and `INSERT` adds rows. |
+| `--routes` | required | A route SQL file; repeat it in migration order. Rows of the plan's map and difficulty 0 are collected across the files: a `DELETE` for the map clears what came before, an `UPDATE ... WHERE map_id AND seq` patches one row, and `INSERT` adds rows. A dump's `LOCK`/`UNLOCK TABLES` wrapper is skipped; any other statement on the route table (`REPLACE`, `TRUNCATE`, ...) is refused, never skipped. |
 | `--map` | the plan's | The map id whose rows are read. |
 | `--seq` | the chain nearest the entrance | The row `seq` range to use, inclusive (`A-B`). Without it the rows split at jumps over 60 yd and the component nearest the plan's `entrance` is taken. |
 | `--tactics` | none | The `DungeonTacticsData_<dungeon>.cpp` file whose `kMobs_*` rows are read. |
@@ -289,15 +289,18 @@ refused. Our leg is walked first and kept untouched when it walks. Only when it 
 completely do the crumbs replace the leg's plain `via`; a `direct`, `exact` or `check_skip` waypoint of ours and its
 special hop are kept. "Completely" includes the connectors: the walk from the leg's start into its first crumb and
 from its last crumb to the leg's `to`, and the final via with the special hops in place. Otherwise our leg stays and
-is flagged. A leg whose own walk the tiles cannot answer (a missing or broken map, not a failed hop) is not called
-ours: it is noted `walk: unchecked` and listed in the report, and a chain whose floor or hop lookup fails stops the
-run with an error before anything is written.
+is flagged. The hop into an `exact` waypoint is walked, since the lead bot must stand on it before the direct step is
+sent; a `direct`, `gm_cross` or `check_skip` point's own hop is not. A leg whose own walk the tiles cannot answer (a
+missing or broken map, not a failed hop) is not called ours: it is noted `walk: unchecked` and listed in the report,
+and a chain whose floor or hop lookup fails stops the run with an error before anything is written.
 
 The spawn audit removes what the map does not have: a pull-group entry with no spawn of its own on the map (and not a
 boss summon) leaves the group, an empty group goes, a boss with no spawn loses his boss (a boss with `no_spawn` is
 kept, and a leg left with nothing moves its `to` into the next leg's start). A pull group's `alt_entries["forever"]`
 is read as plan-export and the driver read it: the entry that mapping names is the one looked up in the map's spawns,
-so a Turtle entry already mapped to a spawned Forever entry is kept rather than dropped as Turtle-only. A row whose
+so a Turtle entry already mapped to a spawned Forever entry is kept rather than dropped as Turtle-only, and a dropped
+entry's mapping goes with it. A group that carries a hold is a scripted event: its entries are the event's own units
+and need not stand on the map, so the tool keeps such a group exactly as written instead of emptying it. A row whose
 entry has spawns but none within the module's 15 yd plan match is never moved: it is listed in the report for a hand
 re-anchor.
 
@@ -309,8 +312,8 @@ summons that never join his fight (that list is reused from TortoiseBots' conver
 refuses an entry in both `kill_first` and `cc_priority` unless `cc_always` names it too, so an entry the source flags
 both ways goes into `kill_first` and not into `cc_priority`. Where the source's crowd-control entry is already the
 plan's own `kill_first` (or its kill entry is already the plan's own `cc_priority`), the plan's list wins: nothing is
-added and the report lists the entry with `conflict: kept ours`. An entry with no spawn on the map is skipped, except
-a summon. Interrupts, dispels and move-out rules are not written: those are the bot module's boss-tactic rows.
+added and the report lists the entry with `conflict: kept ours`; the rule does not look at `cc_always`, so a second
+run on the same output adds nothing. An entry with no spawn on the map is skipped, except a summon. Interrupts, dispels and move-out rules are not written: those are the bot module's boss-tactic rows.
 
 The tool never changes a pull group's or a boss's position, an approach point, a step, a hold, a gossip, a door, a
 patrol or an event. It writes one plan-level note naming the source files and the commit (replaced, never

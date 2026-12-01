@@ -996,3 +996,100 @@ func TestProvenanceReplacesTheOtherSubjectsVariant(t *testing.T) {
 		t.Fatal("the note change was not reported")
 	}
 }
+
+func TestLegWalkWalksIntoAnExactLaunchPoint(t *testing.T) {
+	// The hop into an exact waypoint is the launch of the direct step: it must be walked. The crumb span walks and
+	// the direct block is kept, so only a judgment of that hop can refuse the swap.
+	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"a","to":{"x":100,"y":0,"z":0},"via":[
+			{"x":5,"y":0,"z":0,"exact":true},{"x":8,"y":0,"z":0,"direct":true}],
+		 "pull_groups":[{"entries":[1],"positions":[{"x":99,"y":0,"z":0}]}]}]}`)
+	walker := fakeWalker{walkable: func(from, to navmesh.Vec3) bool {
+		if from[0] == 0 && from[1] == 0 && from[2] == 0 && to[0] == 5 {
+			return false
+		}
+		return !(from[0] == 8 && from[1] == 0 && from[2] == 0 && to[0] == 100)
+	}}
+	rep := &report{}
+	legWalk(p, testChain(), walker, 189, rep)
+	if rep.Legs[0].Source != "ours (Karrz crumbs do not walk)" {
+		t.Fatalf("source %q (reason %q): the swap was certified over an unreachable exact launch point", rep.Legs[0].Source, rep.Legs[0].Reason)
+	}
+	if len(p.Legs[0].Via) != 2 {
+		t.Fatalf("ours must stay: %+v", p.Legs[0].Via)
+	}
+}
+
+func TestSpawnAuditPrunesAltEntriesOfDroppedRows(t *testing.T) {
+	js := `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"a","to":{"x":100,"y":0,"z":0},"pull_groups":[
+			{"entries":[11372,11350],"positions":[{"x":20,"y":0,"z":0},{"x":22,"y":0,"z":0}],
+			 "alt_entries":{"forever":{"11372":11371,"11350":11351}}}]},
+		{"name":"b","to":{"x":200,"y":0,"z":0},"pull_groups":[
+			{"entries":[11372],"positions":[{"x":150,"y":0,"z":0}],
+			 "alt_entries":{"forever":{"11372":11371}},
+			 "hold":{"instance_data":1,"spot":{"x":150,"y":0,"z":0},"radius":20,"timeout_s":60,"entries":[9]}}]}]}`
+	p := parseTestPlan(t, js)
+	w := &worldspawn.World{Spawns: []worldspawn.Spawn{
+		{Entry: 11351, Pos: dungeon.Point{X: 22}},
+		{Entry: 9, Pos: dungeon.Point{X: 150}},
+	}}
+	auditSpawns(p, w, nil)
+	if got := p.Legs[0].PullGroups[0].Entries; !reflect.DeepEqual(got, []uint32{11350}) {
+		t.Fatalf("entries %v, want [11350]", got)
+	}
+	if m := p.Legs[0].PullGroups[0].AltEntries["forever"]; !reflect.DeepEqual(m, map[uint32]uint32{11350: 11351}) {
+		t.Fatalf("alt_entries %+v, want only the surviving 11350", p.Legs[0].PullGroups[0].AltEntries)
+	}
+	// The hold is an event: its group's entries stay as written (a script spawns them, and the format needs one), and
+	// so does the mapping that names them.
+	if g := p.Legs[1].PullGroups[0]; len(g.Entries) != 1 || g.Entries[0] != 11372 || len(g.AltEntries["forever"]) != 1 {
+		t.Fatalf("hold group %+v, want it kept as written", g)
+	}
+	b, err := dungeon.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validatePlan(b); err != nil {
+		t.Fatalf("the audited plan does not load: %v", err)
+	}
+}
+
+func TestTacticsMergeWithCCAlwaysIsStableAcrossRuns(t *testing.T) {
+	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},
+		"cc_always":[105],"legs":[{"name":"a","to":{"x":100,"y":0,"z":0},
+		"boss":{"entry":100,"position":{"x":100,"y":0,"z":0}}}]}`)
+	tf, err := parseTacticsFile("testdata/tactics_synthetic.cpp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mergeTactics(p, tf, nil)
+	first := clonePlan(p)
+	mergeTactics(p, tf, nil)
+	if !reflect.DeepEqual(first, p) {
+		t.Fatalf("a second merge changed the plan:\nfirst %+v\nsecond %+v", first, p)
+	}
+	if containsEntry(p.CCPriority, 105) {
+		t.Fatalf("cc_priority %v, want no 105: it is in kill_first", p.CCPriority)
+	}
+	if !containsEntry(p.KillFirst, 105) {
+		t.Fatalf("kill_first %v, want 105", p.KillFirst)
+	}
+}
+
+func TestRouteParserSkipsATableLockWrapper(t *testing.T) {
+	js := "LOCK TABLES `playerbot_dungeon_routes` WRITE;\n" +
+		"INSERT INTO playerbot_dungeon_routes (map_id, difficulty, seq, position_x, position_y, position_z) VALUES (189,0,0,1,2,3);\n" +
+		"UNLOCK TABLES;\n"
+	path := filepath.Join(t.TempDir(), "dump.sql")
+	if err := os.WriteFile(path, []byte(js), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, err := parseRouteFiles([]string{path}, 189)
+	if err != nil {
+		t.Fatalf("a dump's table-lock wrapper was refused: %v", err)
+	}
+	if len(r.rows) != 1 || r.rows[0].Seq != 0 {
+		t.Fatalf("rows %+v, want the insert", r.rows)
+	}
+}

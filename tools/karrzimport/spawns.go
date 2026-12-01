@@ -158,10 +158,10 @@ func auditSpawns(p *dungeon.Plan, w *worldspawn.World, sums map[uint32]bool) spa
 		kept := l.PullGroups[:0]
 		for gi, g := range l.PullGroups {
 			rows := groupRows(g)
-			var keptRows []pullRow
+			var keptRows, lostRows []pullRow
 			for _, r := range rows {
 				if !idx.has(r.served) && !sums[r.served] {
-					dropEntry(r.entry, name)
+					lostRows = append(lostRows, r)
 					continue
 				}
 				keptRows = append(keptRows, r)
@@ -172,20 +172,30 @@ func auditSpawns(p *dungeon.Plan, w *worldspawn.World, sums map[uint32]bool) spa
 			}
 			if len(keptRows) == 0 {
 				if g.Hold != nil && len(g.Hold.Entries) > 0 {
-					// The hold carries a scripted event the tool must not touch: its own entries keep the group.
-					g.Entries = nil
+					// The hold is a scripted event and the tool must not drop it: its entries are the event's own
+					// units and need not stand on the map (a script spawns them), and the plan format needs at least
+					// one entry, so the group stays exactly as written. Nothing is reported as dropped.
+					audit.report.Notes = append(audit.report.Notes,
+						fmt.Sprintf("leg %d (%s): pull group %d carries a hold; its entries have no spawn on the map, so the event was kept as written", li, name, gi+1))
 					kept = append(kept, g)
 					continue
+				}
+				for _, r := range lostRows {
+					dropEntry(r.entry, name)
 				}
 				audit.report.Notes = append(audit.report.Notes,
 					fmt.Sprintf("leg %d (%s): pull group %d was removed (all of its entries have no spawn on the map)", li, name, gi+1))
 				continue
 			}
-			if len(keptRows) == len(rows) {
+			for _, r := range lostRows {
+				dropEntry(r.entry, name)
+			}
+			if len(lostRows) == 0 {
 				kept = append(kept, g) // nothing dropped: leave the group's own slices as they are
 				continue
 			}
 			g.Entries, g.Positions = rebuiltPairing(keptRows)
+			pruneAltEntries(&g, g.Entries)
 			kept = append(kept, g)
 		}
 		l.PullGroups = kept
@@ -286,6 +296,31 @@ func rebuiltPairing(rows []pullRow) ([]uint32, []dungeon.Point) {
 		np--
 	}
 	return entries, positions[:np]
+}
+
+// pruneAltEntries keeps only the alternate entries of group entries that survived. The loader refuses an
+// alt_entries key that the group's entries do not name, so a dropped row must take its mappings, on every server, with
+// it; a group left with no entries loses them all.
+func pruneAltEntries(g *dungeon.PullGroup, entries []uint32) {
+	if len(g.AltEntries) == 0 {
+		return
+	}
+	for server, m := range g.AltEntries {
+		kept := make(map[uint32]uint32, len(m))
+		for e, alt := range m {
+			if containsEntry(entries, e) {
+				kept[e] = alt
+			}
+		}
+		if len(kept) == 0 {
+			delete(g.AltEntries, server)
+			continue
+		}
+		g.AltEntries[server] = kept
+	}
+	if len(g.AltEntries) == 0 {
+		g.AltEntries = nil
+	}
 }
 
 // legEmpty says the leg carries nothing but its `to`: no walk points, pulls, steps, boss, leave row, skip, optional

@@ -319,7 +319,10 @@ func mergeTactics(p *dungeon.Plan, t *tacticsFile, spawns *spawnIndex) tacticsMe
 		}
 	}
 	out.CCPriority = appendMissing(&p.CCPriority, cc, "cc_priority", spawned, func(e uint32) string {
-		if containsEntry(p.KillFirst, e) && !containsEntry(p.CCAlways, e) {
+		// A plan's own cc_always makes an overlap legal, but copying a CC flag into a list that already kills the
+		// entry first must not depend on which run added the kill entry: the first and the second run would
+		// disagree.
+		if containsEntry(p.KillFirst, e) {
 			return "conflict: kept ours (the plan's kill_first already has it)"
 		}
 		if killAdd[e] {

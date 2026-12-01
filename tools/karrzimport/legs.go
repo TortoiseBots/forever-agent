@@ -294,13 +294,14 @@ func joinReasons(rs []string) string {
 	return out
 }
 
-// walkPoints plans the hops start -> points..., reporting the count and the first failure. A point marked special is
+// walkPoints plans the hops start -> points..., reporting the count and the first failure. A point marked skipped is
 // exempt from the walk (a direct step, a check_skip hop or a gm_cross): the party stands there, but no route is asked
-// for. A hop within the run's arrival radius plans nothing.
-func walkPoints(w walkRouter, mapID uint32, start dungeon.Point, points []dungeon.Point, special []bool) (planned int, ok bool, first string, err error) {
+// for. An exact point is not skipped: it is where the direct step is launched from, so the walk into it is judged. A
+// hop within the run's arrival radius plans nothing.
+func walkPoints(w walkRouter, mapID uint32, start dungeon.Point, points []dungeon.Point, skipped []bool) (planned int, ok bool, first string, err error) {
 	cur := start
 	for i, p := range points {
-		if special != nil && special[i] {
+		if skipped != nil && skipped[i] {
 			cur = p
 			continue
 		}
@@ -362,14 +363,14 @@ func legWalk(p *dungeon.Plan, ch *chain, w walkRouter, mapID uint32, rep *report
 			continue
 		}
 		pts := make([]dungeon.Point, 0, len(l.Via)+1)
-		special := make([]bool, 0, len(l.Via)+1)
+		skipped := make([]bool, 0, len(l.Via)+1)
 		for _, wp := range l.Via {
 			pts = append(pts, wp.Point)
-			special = append(special, isSpecial(wp))
+			skipped = append(skipped, walkSkipped(wp))
 		}
 		pts = append(pts, l.To)
-		special = append(special, false)
-		planned, ok, issue, err := walkPoints(w, mapID, start, pts, special)
+		skipped = append(skipped, false)
+		planned, ok, issue, err := walkPoints(w, mapID, start, pts, skipped)
 		lr.OurPlanned, lr.OurOK, lr.OurIssue = planned, ok, issue
 		if err != nil {
 			// The planner could not answer, so nothing about this leg was judged: it is not "ours" (walked) and not
@@ -435,14 +436,14 @@ func legWalk(p *dungeon.Plan, ch *chain, w walkRouter, mapID uint32, rep *report
 			// The route that will be written, special hops included: the bare crumb walk is not enough, because a
 			// reinserted direct or exact waypoint changes the hop on each side of it.
 			pts := make([]dungeon.Point, 0, len(via)+1)
-			special := make([]bool, 0, len(via)+1)
+			skipped := make([]bool, 0, len(via)+1)
 			for _, wp := range via {
 				pts = append(pts, wp.Point)
-				special = append(special, isSpecial(wp))
+				skipped = append(skipped, walkSkipped(wp))
 			}
 			pts = append(pts, l.To)
-			special = append(special, false)
-			finalPlanned, finalOK, finalIssue, err = walkPoints(w, mapID, start, pts, special)
+			skipped = append(skipped, false)
+			finalPlanned, finalOK, finalIssue, err = walkPoints(w, mapID, start, pts, skipped)
 		}
 		if err == nil && !finalOK {
 			err = fmt.Errorf("the swapped walk fails: %s", finalIssue)
@@ -498,9 +499,17 @@ func nearPoint(a, b dungeon.Point) bool {
 	return dist3(a, b) < 0.01
 }
 
-// isSpecial says whether a waypoint is one of ours the walk does not judge and the swap must keep.
+// isSpecial says whether a waypoint is one of ours the swap must keep as a block, with the hop it launches: a direct
+// or gm_cross step, an exact launch point or a check_skip hop.
 func isSpecial(w dungeon.Waypoint) bool {
 	return w.Direct || w.GMCross || w.Exact || w.CheckSkip != ""
+}
+
+// walkSkipped says the hop into a waypoint is not asked of the planner: a direct or gm_cross destination, whose step
+// is a line, or a check_skip hop. An exact waypoint is walked to: the lead bot must stand on it before the step is
+// sent, so its approach has to be reachable.
+func walkSkipped(w dungeon.Waypoint) bool {
+	return w.Direct || w.GMCross || w.CheckSkip != ""
 }
 
 // swappedVia builds the leg's new via: the candidate's crumbs with every special block of ours kept in its place.

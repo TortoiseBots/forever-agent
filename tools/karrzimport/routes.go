@@ -3,7 +3,9 @@ package main
 // Reading Karrz's route rows. The data is one or more SQL migrations whose playerbot_dungeon_routes rows are written in
 // three shapes, all of which appear in the branch: one-line and multi-line INSERTs with a column list (with or without
 // the `{SHARED}.` prefix or backticks), DELETE statements that reset a map, and UPDATE statements that patch one seq.
-// Only rows of our map and difficulty 0 matter; every other statement in a migration is ignored.
+// Only rows of our map and difficulty 0 matter. A dump's LOCK/UNLOCK TABLES wrapper is skipped; any other statement
+// that names the route table is refused, never skipped, so a file that says more than this tool reads cannot be taken
+// for a complete one.
 
 import (
 	"fmt"
@@ -69,6 +71,9 @@ func parseRouteFiles(files []string, mapID uint32) (*route, error) {
 				if err := updateRows(t, mapID, from, byKey); err != nil {
 					return nil, fmt.Errorf("%s: %w", from, err)
 				}
+			case "lock", "unlock":
+				// A dump's table-lock wrapper names the table but changes no row: it is skipped. Everything else
+				// unknown is refused below.
 			default:
 				// REPLACE, TRUNCATE and every other kind is refused rather than skipped: a statement that names the
 				// table would change the rows this tool reads, and reading less than the file says is worse than a
