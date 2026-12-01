@@ -687,6 +687,9 @@ func mergeInfo(dst *Info, src Info) {
 	if f.GOFlags {
 		dst.GOFlags = src.GOFlags
 	}
+	if f.GOCreatedBy {
+		dst.GOCreatedBy = src.GOCreatedBy
+	}
 	if f.GOFaction {
 		dst.GOFaction = src.GOFaction
 	}

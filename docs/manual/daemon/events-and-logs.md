@@ -4,7 +4,7 @@ title: Events and logs
 description: Read the combat log, the session's ordered event stream and the chat log, with cursors and long-poll waits.
 tags: [daemon, events, logs, combat, chat]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-29T21:30:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T10:00:00Z }
 sources:
   - id: combatlog
     resource: internal/forever/world/combatlog.go
@@ -139,6 +139,7 @@ still advances to the ring's end, so the next poll does not re-scan the ring.
 | `channel_notify` | Channel join, leave, kick and password answers. |
 | `gossip`, `gossip_complete` | An NPC's menu, and its close. |
 | `gameobject` | A game object changed: `data.change` is `state`, `flags`, `dyn_flags`, `animation`, `reset`, `spawn` or `destroyed`. |
+| `cinematic` | A camera object's use started a cinematic (SMSG_TRIGGER_CINEMATIC): `data.cinematic_id`. The packet names no object, so the row has no source. |
 | `vendor_list`, `vendor_buy`, `vendor_buy_failed`, `vendor_sell`, `vendor_sell_failed` | Vendor lists and purchases. |
 | `trainer_list`, `trainer_trained`, `trainer_failed`, `spell_learned`, `spell_removed`, `spell_superseded` | Trainer and spellbook changes. |
 | `cooldown_start`, `cooldown_end`, `cooldown_clear`, `combo_points` | The agent's own spell cooldowns and combo points. |

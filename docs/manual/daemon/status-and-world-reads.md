@@ -148,7 +148,9 @@ Lists game objects in view (doors, chests, levers, mailboxes, ...), nearest firs
 | `limit` | int | `100` | Page size. |
 
 A row: `guid`, `entry`, `name`, `type`, `type_name`, `x`, `y`, `z`, `o`, `distance`, `distance_2d`,
-`state`, `flags`.
+`state`, `flags`, `locked`, `usable`, `display_id`, `created_by`. `locked` is the `GO_FLAG_LOCKED` bit, `usable` a
+hint from the type and flags (false for a generic, in-use, condition-gated or not-selectable object), and `created_by`
+the unit that summoned the object, left out when none did. The core's object block carries no dynamic flags.
 
 Using or opening one is on [quests and loot](../player-actions/quests-and-loot.md).
 

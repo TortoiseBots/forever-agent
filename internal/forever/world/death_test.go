@@ -639,7 +639,12 @@ func buildResurrectOffer(o death.ResurrectOffer) []byte {
 }
 
 // buildGossipMessage is SMSG_GOSSIP_MESSAGE (NPCPackets.cpp:109-135 with the option writer at :42-72).
-func buildGossipMessage(unit wire.GUID, menu int32, optionID int32, npc uint32, text string) []byte {
+func buildGossipMessage(unit wire.GUID, menu, optionID int32, npc uint32, text string) []byte {
+	return buildGossipOptionMessage(unit, menu, optionID, npc, 0, 0, text)
+}
+
+// buildGossipOptionMessage is buildGossipMessage with the option's own flags byte and money cost.
+func buildGossipOptionMessage(unit wire.GUID, menu, optionID int32, npc uint32, flags int8, cost uint64, text string) []byte {
 	b := wire.NewWriter()
 	wire.WritePackedGUID(b, unit)
 	b.WriteI32(menu)
@@ -649,8 +654,8 @@ func buildGossipMessage(unit wire.GUID, menu int32, optionID int32, npc uint32, 
 	b.WriteU32(0) // no quest text
 	b.WriteI32(optionID)
 	b.WriteU32(npc)
-	b.WriteU8(0)  // option flags
-	b.WriteU64(0) // cost
+	b.WriteU8(uint8(flags)) // option flags
+	b.WriteU64(cost)
 	b.WriteU32(0) // language
 	b.WriteU32(0) // no treasure
 	b.WriteI32(0) // flags

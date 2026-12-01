@@ -137,6 +137,8 @@ type Info struct {
 	GODisplayID   int32
 	GOFlags       uint32
 	GOFaction     int32
+	// GOCreatedBy is the unit that summoned the object (GameObjectData::CreatedBy): a mage's ritual, a hunter's trap.
+	GOCreatedBy wire.GUID
 
 	// corpse (CorpseData), dynamic object (DynamicObjectData), area trigger (AreaTriggerData)
 	HasCorpse        bool
@@ -187,7 +189,7 @@ type Fields struct {
 	Guild, ComboTarget, CurrentAreaID                             bool
 	MountDisplayID, NativeDisplayID                               bool
 	PetNumber, CreatedBySpell, CreatureFamily, PetFlags           bool
-	GOState, GOType, GODisplayID, GOFlags, GOFaction              bool
+	GOState, GOType, GODisplayID, GOFlags, GOFaction, GOCreatedBy bool
 	Owner, CorpseDisplayID, Caster, SpellID, DynRadius            bool
 	Vendor                                                        bool
 	ItemOwner, ContainedIn, StackCount, Durability, MaxDurability bool
@@ -330,7 +332,7 @@ func (f *Fields) all() {
 		Guild: true, ComboTarget: true, CurrentAreaID: true,
 		MountDisplayID: true, NativeDisplayID: true,
 		PetNumber: true, CreatedBySpell: true, CreatureFamily: true, PetFlags: true,
-		GOState: true, GOType: true, GODisplayID: true, GOFlags: true, GOFaction: true,
+		GOState: true, GOType: true, GODisplayID: true, GOFlags: true, GOFaction: true, GOCreatedBy: true,
 		Owner: true, CorpseDisplayID: true, Caster: true, SpellID: true, DynRadius: true,
 		Vendor:    true,
 		ItemOwner: true, ContainedIn: true, StackCount: true, Durability: true, MaxDurability: true,
@@ -1223,7 +1225,8 @@ func (i *Info) readGameObjectCreate(b *wire.Buffer) error {
 		return parseFail(ReasonCountOverLimit, "objects: game object create names %d state world effects", worldEffects)
 	}
 	b.Skip(4 * worldEffects)
-	i.guid(b) // CreatedBy
+	i.GOCreatedBy = i.guid(b)
+	i.f.GOCreatedBy = true
 	i.guid(b) // GuildGUID
 	i.GOFlags = b.ReadU32()
 	i.f.GOFlags = true
@@ -1320,7 +1323,8 @@ func (i *Info) readGameObjectUpdate(b *wire.Buffer) error {
 		}
 	}
 	if has(10) {
-		i.guid(b) // CreatedBy
+		i.GOCreatedBy = i.guid(b)
+		i.f.GOCreatedBy = true
 	}
 	if has(11) {
 		i.guid(b) // GuildGUID
