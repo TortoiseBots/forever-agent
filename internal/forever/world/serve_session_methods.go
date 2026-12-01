@@ -693,6 +693,13 @@ func registerServeMethods(srv *rpc.Server, st *serveState) {
 		return st.serveTrialUnits(p)
 	}))
 	srv.Register("gm", serveCallTyped(st, func(s *session, ctx context.Context, p serveGMTextParams) (ServeCommand, error) {
+		// The raw line reaches the module like any other, so a run start or resume hides behind it: the brain
+		// owns the character, and the line must not start a run beside it.
+		if moduleRunDrives(p.Text) {
+			if err := st.brainDriverError("gm"); err != nil {
+				return ServeCommand{}, err
+			}
+		}
 		if err := s.serveGMUnitLine("gm", p.Text); err != nil {
 			return ServeCommand{}, err
 		}

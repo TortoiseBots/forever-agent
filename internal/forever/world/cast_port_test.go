@@ -182,6 +182,26 @@ func TestChannelPacketsReachTheSpellState(t *testing.T) {
 	}
 }
 
+// TestCancelOwnSpellEndsAnActiveChannel: a channel outlives the cast that started it, so the stop cancels it by
+// spell id; an idle character sends nothing.
+func TestCancelOwnSpellEndsAnActiveChannel(t *testing.T) {
+	f, s := portSession(t, 400)
+	f.server(wire.SMSGSpellChannelStart, buildChannelStart(f.self, 400, 3000))
+	if err := s.cancelOwnSpell(context.Background()); err != nil {
+		t.Fatalf("cancelOwnSpell during a channel: %v", err)
+	}
+	if n := f.countCore(wire.CMSGCancelCast); n != 1 {
+		t.Fatalf("%d cancel packet(s) during a channel, want 1", n)
+	}
+	f.server(wire.SMSGSpellChannelUpdate, buildChannelUpdate(f.self, 0))
+	if err := s.cancelOwnSpell(context.Background()); err != nil {
+		t.Fatalf("cancelOwnSpell on an idle character: %v", err)
+	}
+	if n := f.countCore(wire.CMSGCancelCast); n != 1 {
+		t.Fatalf("%d cancel packet(s) after the channel ended, want still 1", n)
+	}
+}
+
 func TestCastPortCastsAtAUnit(t *testing.T) {
 	f, s := portSession(t, 116)
 	f.castSpell = 116

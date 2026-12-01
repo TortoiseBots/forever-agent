@@ -43,7 +43,9 @@ module whose status read fails while the caller is still waiting refuses the sta
 may still drive the character, and only a character the module does not hold at all reads as a bare session. The
 exclusion holds the other way too: `follow_start`, `dungeon_run`, `dungeon_resume` and the commander's `run start`
 and `run resume` refuse with `-32003` while the brain runs ("brain_stop it first"), and `dungeon_run` checks once
-more on the session thread after its preflight, so a brain started during the preflight still blocks the run.
+more on the session thread after its preflight, so a brain started during the preflight still blocks the run. The
+raw doors refuse the same commands: `gm` with a `.tb run start` or `.tb run resume` line and the commander's
+`cmd run start`/`resume` answer `-32003` and send nothing.
 `brain_status` and `brain_stop` are answered on the RPC thread whether or not a session is live, so a brain can be
 stopped during a reconnect and does not resume when the replacement session comes online. A brain that was not
 stopped outlives a reconnect on purpose: its controller belongs to the daemon, not the link, so a cast sent while
@@ -100,7 +102,8 @@ A refusal the server names is the cast's outcome (the state records it, and the 
 A cast that went out and is then abandoned (a stop, a timeout, a dead link) is cancelled on the core with
 `CMSG_CANCEL_CAST` before the call returns, and its late answers are dropped, so a spell the brain stopped does not
 land afterwards. `brain_stop` also ends a cast's wait at once when the brain's three-second action budget already
-ran out under it, so the stop neither waits for the spell nor leaves it to the server.
+ran out under it, and cancels whatever spell the character still has in flight on the loop — a channel included,
+which outlives the cast that started it — so the stop neither waits for the spell nor leaves it to the server.
 
 # Spell data and rotations
 

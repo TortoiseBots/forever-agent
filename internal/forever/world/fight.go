@@ -882,6 +882,18 @@ func (s *session) CancelCast(spellID int32, castID wire.GUID) error {
 	return s.transport().Send(wire.CMSGCancelCast, combat.BuildCancelCast(castID, spellID))
 }
 
+// cancelOwnSpell ends the spell the character has in flight when a driver stops: the core cancels a non-melee cast
+// and a channel by spell id (SpellHandler.cpp:258-268), so the empty cast id is enough. A channel outlives the cast
+// that started it (its GO is the cast's success), and a stopped brain must not leave one ticking for the next
+// driver; an idle character sends nothing.
+func (s *session) cancelOwnSpell(ctx context.Context) error {
+	cs := s.ownSpellState().CastState().Cast
+	if cs.State == "idle" || cs.SpellID == 0 {
+		return nil
+	}
+	return s.sendOnCtx(ctx, sideInstance, wire.CMSGCancelCast, combat.BuildCancelCast(wire.EmptyGUID, int32(cs.SpellID)))
+}
+
 // abandonCast ends a cast Cast gave up on: it asks the core to cancel the spell and drains the answer for one
 // bounded period on a context of its own (the caller's has ended, and the session's may have ended too). Without
 // it a cancelled Cast leaves the core to finish the spell alone, and a driver that starts after the stop inherits

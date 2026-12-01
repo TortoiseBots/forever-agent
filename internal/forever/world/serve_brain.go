@@ -10,7 +10,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pjerra/forever-agent/internal/brain"
@@ -300,7 +302,15 @@ func (g *brainGame) Cast(ctx context.Context, spell uint32, target neutral.GUID)
 		untrack := g.brain.trackCast(cancel)
 		defer untrack()
 	}
+	// done closes when the loop's own call ends, cleanup included (the cancel packet an abandoned cast sends).
+	// The queue hands a cancelled call back before the loop is done with it, so a stop that returned here would
+	// report a cancel it had not yet sent; waiting for a call the loop had started is what makes the answer true.
+	// A call not yet started needs no wait: the loop runs it before any other action on the character.
+	done := make(chan struct{})
+	var started atomic.Bool
 	_, err := g.call(cctx, func(s *session) (any, error) {
+		started.Store(true)
+		defer close(done)
 		outcome, err := s.CastPort(cctx, spell, to)
 		if err != nil {
 			return nil, err
@@ -310,6 +320,12 @@ func (g *brainGame) Cast(ctx context.Context, spell uint32, target neutral.GUID)
 		}
 		return nil, nil
 	})
+	if cctx.Err() != nil && started.Load() {
+		select {
+		case <-done:
+		case <-time.After(castAbandonWait):
+		}
+	}
 	return err
 }
 
@@ -617,6 +633,17 @@ func (st *serveState) brainDriverError(name string) error {
 	return &rpc.Error{Code: rpc.CodeGame, Message: name + ": brain_start is driving the character (brain_stop it first)"}
 }
 
+// moduleRunDrives reports whether a raw module command line starts or resumes a run: `.tb run start` and
+// `.tb run resume` make the module drive the character just as the typed verbs do, so the raw doors (gm,
+// commander cmd) must refuse them beside a running brain too.
+func moduleRunDrives(text string) bool {
+	f := strings.Fields(strings.ToLower(text))
+	if len(f) < 3 || (f[0] != ".tb" && f[0] != "tb") || f[1] != "run" {
+		return false
+	}
+	return f[2] == "start" || f[2] == "resume"
+}
+
 // start serves brain_start: the parameters are the Turtle daemon's, and the brain refuses bad ones as it
 // does there (ErrRunning is a game error, the rest invalid parameters).
 func (b *serveBrain) start(p serveBrainStartParams) (brain.Status, error) {
@@ -705,6 +732,15 @@ func registerBrainMethods(srv *rpc.Server, st *serveState, b *serveBrain) {
 		// A cast waiting now ends with the stop (its wait may already have outlived the tick's own deadline), so
 		// the controller does not sit on it and the spell does not outlive the stop on the server.
 		b.cancelCasts()
-		return b.ctl.Stop(), nil
+		status := b.ctl.Stop()
+		// A channel the brain started is not a cast wait any more (its GO was the cast's answer), and a cast the
+		// loop had not reached is not cancelled by its own cleanup: the stop cancels whatever spell the character
+		// still has in flight, on the loop and after the brain's own calls, so no driver inherits it.
+		if s := b.st.session.Load(); s != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), castAbandonWait)
+			_, _ = b.st.call(ctx, func(s *session) (any, error) { return nil, s.cancelOwnSpell(ctx) })
+			cancel()
+		}
+		return status, nil
 	}))
 }

@@ -211,6 +211,7 @@ func TestBrainAdapterCastAtAnUnknownTarget(t *testing.T) {
 func TestServeBrainMethodsOnTheDaemon(t *testing.T) {
 	f := newFakeServer(t)
 	f.serveMode = true
+	f.serveCommander = brainRunScene("stopped")
 	defer f.close()
 	steps := &stepLog{}
 	a := startServeDaemon(t, f, steps)
@@ -253,6 +254,7 @@ func TestServeBrainMethodsOnTheDaemon(t *testing.T) {
 func TestServeBrainStopWhileReconnecting(t *testing.T) {
 	f := newFakeServer(t)
 	f.serveMode = true
+	f.serveCommander = brainRunScene("stopped")
 	f.realmLoop = true
 	f.serveReconnects = 3
 	fastReconnect(t, f, 200*time.Millisecond)
@@ -376,6 +378,7 @@ func TestServeBrainStartRefusesWhileADungeonRunDrives(t *testing.T) {
 func TestServeBrainStartRefusesWhileAFollowRuns(t *testing.T) {
 	f := newFakeServer(t)
 	f.serveMode = true
+	f.serveCommander = brainRunScene("stopped")
 	defer f.close()
 	steps := &stepLog{}
 	a := startServeDaemonWith(t, f, steps, followNavDir(t, 60))
@@ -471,11 +474,61 @@ func TestServeCommanderRunStartRefusesWhileTheBrainRuns(t *testing.T) {
 	a.mustCall(t, "brain_stop", nil)
 }
 
+// TestModuleRunDrives recognises the raw lines that start a module run, whatever their case or spacing.
+func TestModuleRunDrives(t *testing.T) {
+	for _, tc := range []struct {
+		line string
+		want bool
+	}{
+		{".tb run start Tanka ragefire_chasm", true},
+		{".tb run resume Tanka", true},
+		{"  .TB  Run  START Tanka", true},
+		{".tb run status all", false},
+		{".tb run stop Tanka", false},
+		{".tb order party stay", false},
+		{".tb run", false},
+		{"run start Tanka ragefire_chasm", false},
+	} {
+		if got := moduleRunDrives(tc.line); got != tc.want {
+			t.Errorf("moduleRunDrives(%q) = %v, want %v", tc.line, got, tc.want)
+		}
+	}
+}
+
+// TestServeGMRawRunRefusesWhileTheBrainRuns: the raw gm line reaches the module like the typed verbs, so it must
+// not start a run beside a running brain, and the line must not be sent.
+func TestServeGMRawRunRefusesWhileTheBrainRuns(t *testing.T) {
+	f := newFakeServer(t)
+	f.serveMode = true
+	f.serveCommander = brainRunScene("stopped")
+	defer f.close()
+	steps := &stepLog{}
+	a := startServeDaemon(t, f, steps)
+	waitServeState(t, a, "online", steps)
+	defer func() {
+		a.stop(t)
+		f.wait(t)
+	}()
+	var bs brain.Status
+	json.Unmarshal(a.mustCall(t, "brain_start", map[string]any{"strategies": []string{"frost_mage"}}), &bs)
+	if !bs.Running {
+		t.Fatalf("brain_start: %+v", bs)
+	}
+	a.mustFail(t, "gm", map[string]any{"text": ".tb run start Tanka ragefire_chasm"}, -32003, "brain_start is driving the character")
+	for _, ln := range f.serveTBLines() {
+		if strings.HasPrefix(ln, ".tb run start") {
+			t.Fatalf("a raw run started beside the brain: %q", ln)
+		}
+	}
+	a.mustCall(t, "brain_stop", nil)
+}
+
 // TestServeFollowStartRefusesWhileTheBrainRuns: the other start order — the brain runs first, and follow_start
 // refuses instead of moving the character beside it.
 func TestServeFollowStartRefusesWhileTheBrainRuns(t *testing.T) {
 	f := newFakeServer(t)
 	f.serveMode = true
+	f.serveCommander = brainRunScene("stopped")
 	defer f.close()
 	steps := &stepLog{}
 	a := startServeDaemonWith(t, f, steps, followNavDir(t, 60))

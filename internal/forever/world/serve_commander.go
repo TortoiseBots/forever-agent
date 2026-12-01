@@ -310,6 +310,16 @@ func (s *session) serveCommander(ctx context.Context, st *serveState, p serveCom
 		if strings.TrimSpace(p.Verb) == "" {
 			return ServeCommander{}, &rpc.Error{Code: rpc.CodeInvalidParams, Message: "commander cmd: verb is required"}
 		}
+		// cmd forwards a raw `.tb <verb> <args>` line, so `cmd run start|resume` starts a run like the typed
+		// verb does: it must not do so beside a running brain.
+		if strings.EqualFold(strings.TrimSpace(p.Verb), "run") && len(p.Args) > 0 {
+			sub := strings.ToLower(strings.TrimSpace(p.Args[0]))
+			if sub == "start" || sub == "resume" {
+				if err := st.brainDriverError("commander cmd"); err != nil {
+					return ServeCommander{}, err
+				}
+			}
+		}
 		wait, budget := commanderWait(p.WaitMS)
 		callCtx, cancel := context.WithTimeout(ctx, wait+budget)
 		defer cancel()
