@@ -185,8 +185,8 @@ func TestParseV2(t *testing.T) {
 	if got := channel.Flags(); !got.Has(spells.FlagChanneled | spells.FlagMoveInterrupts) {
 		t.Errorf("Arcane Missiles flags = %v; want channeled and move_interrupts", got.Names())
 	}
-	if got := frost.Flags(); !got.Has(spells.FlagDamage | spells.FlagHarmful) {
-		t.Errorf("Frostbolt flags = %v; want damage and harmful", got.Names())
+	if got := frost.Flags(); !got.Has(spells.FlagDamage) {
+		t.Errorf("Frostbolt flags = %v; want damage", got.Names())
 	}
 	polymorph, ok := tab.Lookup(118)
 	if !ok || polymorph.DurationMS != -1 {
@@ -203,6 +203,46 @@ func TestParseV2ColumnCount(t *testing.T) {
 		t.Error("a 29-column v2 row was accepted")
 	} else if !strings.Contains(err.Error(), "spells.tsv: line 3") {
 		t.Errorf("error %q does not name line 3", err)
+	}
+}
+
+// TestParseV2BadNumbers: each malformed v2 number or effects column is a clean error naming the
+// line and the column.
+func TestParseV2BadNumbers(t *testing.T) {
+	names := "# forever-spell-names v1 source=WOWSTATIC_1_60_1_70399\nid\tname\n116\tFrostbolt\n"
+	head := "# forever-spells v2 source=WOWSTATIC_1_60_1_70399\n" + spellsColumnsV2 + "\n"
+	withColumn := func(i int, value string) string {
+		fs := strings.Split(frostV2Row, "\t")
+		fs[i] = value
+		return strings.Join(fs, "\t")
+	}
+	cases := []struct {
+		name   string
+		column int
+		value  string
+		want   string
+	}{
+		{"non-numeric school", 14, "x", "school_mask"},
+		{"school out of range", 14, "256", "school_mask"},
+		{"non-numeric range", 19, "far", "range_min"},
+		{"non-numeric power", 23, "mana", "power"},
+		{"power out of range", 23, "128", "power"},
+		{"too many effects", 29, "2:0:1:6:0,2:0:1:6:0,2:0:1:6:0,2:0:1:6:0", "effects"},
+		{"effect group field count", 29, "2:0:1:6", "effects"},
+		{"empty effects", 29, "", "effects"},
+	}
+	for _, c := range cases {
+		_, err := Parse(strings.NewReader(head+withColumn(c.column, c.value)+"\n"), strings.NewReader(names))
+		if err == nil {
+			t.Errorf("%s: accepted", c.name)
+			continue
+		}
+		if !strings.Contains(err.Error(), "spells.tsv: line 3") {
+			t.Errorf("%s: error %q does not name line 3", c.name, err)
+		}
+		if !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: error %q does not name %q", c.name, err, c.want)
+		}
 	}
 }
 
@@ -231,21 +271,19 @@ func TestFlags(t *testing.T) {
 		{"combo duration", Spell{Attr1: 0x400000}, spells.FlagComboPoints},
 		{"combo off", Spell{Attr1: 0x200000}, 0},
 		{"harmful debuff attribute", Spell{Attr0: 0x04000000}, spells.FlagHarmful},
-		{"harmful target", Spell{Effects: []Effect{{Target: 6}}}, spells.FlagHarmful},
-		{"harmful area target", Spell{Effects: []Effect{{Target: 15}}}, spells.FlagHarmful},
-		{"harmful dest area target", Spell{Effects: []Effect{{Target: 16}}}, spells.FlagHarmful},
-		{"harmful cone target", Spell{Effects: []Effect{{Target: 24}}}, spells.FlagHarmful},
-		{"harmful other target", Spell{Effects: []Effect{{Target: 25}}}, 0},
+		{"harmful off", Spell{Attr0: 0x08000000}, 0},
+		{"enemy target is not harmful", Spell{Effects: []Effect{{Effect: 2, Target: 6}}}, spells.FlagDamage},
 		{"not in combat", Spell{Attr0: 0x10000000}, spells.FlagNotInCombat},
 		{"not in combat off", Spell{Attr0: 0x20000000}, 0},
 		{"stealth only", Spell{Attr0: 0x20000}, spells.FlagStealthOnly},
 		{"stealth only off", Spell{Attr0: 0x10000}, 0},
 		{"move interrupts cast", Spell{InterruptFlags: 1}, spells.FlagMoveInterrupts},
-		{"move interrupts channel", Spell{Attr1: 0x4, ChannelInterruptFlags: 8}, spells.FlagChanneled | spells.FlagMoveInterrupts},
+		{"move interrupts channel", Spell{ChannelInterruptFlags: 8}, spells.FlagMoveInterrupts},
 		{"move interrupts off", Spell{InterruptFlags: 0x2}, 0},
-		{"channel interrupt without channel", Spell{ChannelInterruptFlags: 8}, 0},
-		{"interruptible", Spell{Prevention: 1}, spells.FlagInterruptible},
-		{"interruptible off", Spell{Prevention: 2}, 0},
+		{"interruptible cast", Spell{InterruptFlags: 4}, spells.FlagInterruptible},
+		{"interruptible channel", Spell{ChannelInterruptFlags: 4}, spells.FlagInterruptible},
+		{"interruptible off", Spell{InterruptFlags: 0x2}, 0},
+		{"prevention is not interruptible", Spell{Prevention: 1}, 0},
 		{"auto repeat", Spell{Attr2: 0x20}, spells.FlagAutoRepeat},
 		{"auto repeat off", Spell{Attr2: 0x10}, 0},
 		{"cooldown on fade", Spell{Attr0: 0x02000000}, spells.FlagCooldownOnFade},
@@ -256,22 +294,34 @@ func TestFlags(t *testing.T) {
 		{"damage effect percent", Spell{Effects: []Effect{{Effect: 31}}}, spells.FlagDamage},
 		{"damage effect normal", Spell{Effects: []Effect{{Effect: 58}}}, spells.FlagDamage},
 		{"damage effect normalized", Spell{Effects: []Effect{{Effect: 121}}}, spells.FlagDamage},
+		{"heal effect", Spell{Effects: []Effect{{Effect: 10}}}, spells.FlagHeal},
+		{"heal max health", Spell{Effects: []Effect{{Effect: 67}}}, spells.FlagHeal},
+		{"heal mechanical", Spell{Effects: []Effect{{Effect: 75}}}, spells.FlagHeal},
+		{"heal off", Spell{Effects: []Effect{{Effect: 2}}}, spells.FlagDamage},
+		{"aura", Spell{Effects: []Effect{{Effect: 6}}}, spells.FlagAura},
+		{"aura persistent area", Spell{Effects: []Effect{{Effect: 27}}}, spells.FlagAura},
+		{"aura party", Spell{Effects: []Effect{{Effect: 35}}}, spells.FlagAura},
+		{"aura raid", Spell{Effects: []Effect{{Effect: 65}}}, spells.FlagAura},
+		{"aura friend", Spell{Effects: []Effect{{Effect: 128}}}, spells.FlagAura},
+		{"aura enemy", Spell{Effects: []Effect{{Effect: 129}}}, spells.FlagAura},
+		{"aura owner", Spell{Effects: []Effect{{Effect: 143}}}, spells.FlagAura},
+		{"play music is not an aura", Spell{Effects: []Effect{{Effect: 132}}}, 0},
+		{"unlearn specialization is not an aura", Spell{Effects: []Effect{{Effect: 133}}}, 0},
+		{"aura off", Spell{Effects: []Effect{{Effect: 2, Aura: 3}}}, spells.FlagDamage},
 		{"damage aura", Spell{Effects: []Effect{{Effect: 6, Aura: 3}}}, spells.FlagAura | spells.FlagDamage},
 		{"damage aura leech", Spell{Effects: []Effect{{Effect: 6, Aura: 53}}}, spells.FlagAura | spells.FlagDamage},
 		{"damage aura percent", Spell{Effects: []Effect{{Effect: 6, Aura: 89}}}, spells.FlagAura | spells.FlagDamage},
-		{"damage off", Spell{Effects: []Effect{{Effect: 10}}}, spells.FlagHeal},
-		{"heal effect", Spell{Effects: []Effect{{Effect: 10}}}, spells.FlagHeal},
+		{"damage aura on persistent area aura", Spell{Effects: []Effect{{Effect: 27, Aura: 3}}}, spells.FlagAura | spells.FlagDamage},
 		{"heal aura", Spell{Effects: []Effect{{Effect: 6, Aura: 8}}}, spells.FlagAura | spells.FlagHeal},
-		{"heal off", Spell{Effects: []Effect{{Effect: 2}}}, spells.FlagDamage},
-		{"aura", Spell{Effects: []Effect{{Effect: 6}}}, spells.FlagAura},
-		{"aura off", Spell{Effects: []Effect{{Effect: 2}}}, spells.FlagDamage},
+		{"heal aura health", Spell{Effects: []Effect{{Effect: 6, Aura: 20}}}, spells.FlagAura | spells.FlagHeal},
 		{"dispel", Spell{Effects: []Effect{{Effect: 38}}}, spells.FlagDispel},
+		{"dispel mechanic", Spell{Effects: []Effect{{Effect: 108}}}, spells.FlagDispel},
 		{"dispel off", Spell{Effects: []Effect{{Effect: 6}}}, spells.FlagAura},
 		{"interrupt", Spell{Effects: []Effect{{Effect: 68}}}, spells.FlagInterrupt},
-		{"interrupt off", Spell{Effects: []Effect{{Effect: 67}}}, 0},
+		{"interrupt off", Spell{Effects: []Effect{{Effect: 69}}}, 0},
 		{"resurrect", Spell{Effects: []Effect{{Effect: 18}}}, spells.FlagResurrect},
 		{"resurrect new", Spell{Effects: []Effect{{Effect: 329}}}, spells.FlagResurrect},
-		{"resurrect off", Spell{Effects: []Effect{{Effect: 113}}}, 0},
+		{"resurrect off (113 is cancel conversation)", Spell{Effects: []Effect{{Effect: 113}}}, 0},
 		{"energize", Spell{Effects: []Effect{{Effect: 30}}}, spells.FlagEnergize},
 		{"energize off", Spell{Effects: []Effect{{Effect: 29}}}, 0},
 		{"taunt", Spell{Effects: []Effect{{Effect: 114}}}, spells.FlagTaunt},

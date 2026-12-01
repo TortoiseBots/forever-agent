@@ -70,7 +70,9 @@ func (s Spell) Passive() bool { return s.Attr0&0x00000040 != 0 }
 // CooldownOnEvent reports SPELL_ATTR0_COOLDOWN_ON_EVENT (:463).
 func (s Spell) CooldownOnEvent() bool { return s.Attr0&0x02000000 != 0 }
 
-// The numbers Spell.Flags reads, each with the ForeverCore line it mirrors.
+// The numbers Spell.Flags reads, each with the ForeverCore line it mirrors. The effect and
+// aura ids are ForeverCore's; where internal/spells.FlagsOf (the brain's rule set) names a
+// 1.12 id that ForeverCore uses for another effect, the comment says so.
 const (
 	attr0Ranged          = 0x00000002              // SharedDefines.h:439 SPELL_ATTR0_USES_RANGED_SLOT
 	attr0NextSwing       = 0x00000004 | 0x00000400 // SharedDefines.h:440,448 SPELL_ATTR0_ON_NEXT_SWING_NO_DAMAGE, SPELL_ATTR0_ON_NEXT_SWING
@@ -84,49 +86,50 @@ const (
 	attr1ComboPoints = 0x00100000 | 0x00400000 // SharedDefines.h:495,497 SPELL_ATTR1_FINISHING_MOVE_DAMAGE, SPELL_ATTR1_FINISHING_MOVE_DURATION
 	attr2AutoRepeat  = 0x00000020              // SharedDefines.h:517 SPELL_ATTR2_AUTO_REPEAT
 
-	interruptMovement      = 0x00000001 // SpellDefines.h:62 SPELL_INTERRUPT_MOVEMENT (SpellInterrupts.InterruptFlags)
-	channelInterruptMoving = 0x00000008 // SpellDefines.h:83 SPELL_AURA_INTERRUPT_MOVING (SpellInterrupts.ChannelInterruptFlags)
-	preventionSilence      = 0x00000001 // SharedDefines.h:3159 SPELL_PREVENTION_TYPE_SILENCE (SpellCategories.PreventionType)
+	// SpellInterrupts.InterruptFlags and ChannelInterruptFlags are SpellAuraInterruptFlags masks
+	// (SpellDefines.h:77-115). FlagsOf tests bit 0 of the cast flags and bit 3 of the channel
+	// flags for move_interrupts, and bit 2 of either for interruptible.
+	interruptHostileAction = 0x00000001 // SpellDefines.h:80 HostileActionReceived
+	interruptAction        = 0x00000004 // SpellDefines.h:82 Action
+	interruptMoving        = 0x00000008 // SpellDefines.h:83 Moving
 
-	effectSchoolDamage     = 2   // SharedDefines.h:1350 SPELL_EFFECT_SCHOOL_DAMAGE
-	effectApplyAura        = 6   // SharedDefines.h:1354 SPELL_EFFECT_APPLY_AURA
-	effectHealthLeech      = 9   // SharedDefines.h:1357 SPELL_EFFECT_HEALTH_LEECH
-	effectHeal             = 10  // SharedDefines.h:1358 SPELL_EFFECT_HEAL
-	effectWeaponNoSchool   = 17  // SharedDefines.h:1365 SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL
-	effectResurrect        = 18  // SharedDefines.h:1366 SPELL_EFFECT_RESURRECT
-	effectEnergize         = 30  // SharedDefines.h:1378 SPELL_EFFECT_ENERGIZE
-	effectWeaponPercent    = 31  // SharedDefines.h:1379 SPELL_EFFECT_WEAPON_PERCENT_DAMAGE
-	effectDispel           = 38  // SharedDefines.h:1386 SPELL_EFFECT_DISPEL
-	effectWeaponDamage     = 58  // SharedDefines.h:1406 SPELL_EFFECT_WEAPON_DAMAGE
-	effectInterruptCast    = 68  // SharedDefines.h:1416 SPELL_EFFECT_INTERRUPT_CAST
-	effectAttackMe         = 114 // SharedDefines.h:1462 SPELL_EFFECT_ATTACK_ME
-	effectNormalizedWeapon = 121 // SharedDefines.h:1469 SPELL_EFFECT_NORMALIZED_WEAPON_DMG
-	effectResurrectNew     = 329 // SharedDefines.h:1677 SPELL_EFFECT_RESURRECT_NEW
+	effectSchoolDamage          = 2   // SharedDefines.h:1350 SPELL_EFFECT_SCHOOL_DAMAGE
+	effectApplyAura             = 6   // SharedDefines.h:1354 SPELL_EFFECT_APPLY_AURA
+	effectHealthLeech           = 9   // SharedDefines.h:1357 SPELL_EFFECT_HEALTH_LEECH
+	effectHeal                  = 10  // SharedDefines.h:1358 SPELL_EFFECT_HEAL
+	effectWeaponNoSchool        = 17  // SharedDefines.h:1365 SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL
+	effectResurrect             = 18  // SharedDefines.h:1366 SPELL_EFFECT_RESURRECT
+	effectPersistentAreaAura    = 27  // SharedDefines.h:1375 SPELL_EFFECT_PERSISTENT_AREA_AURA
+	effectEnergize              = 30  // SharedDefines.h:1378 SPELL_EFFECT_ENERGIZE
+	effectWeaponPercent         = 31  // SharedDefines.h:1379 SPELL_EFFECT_WEAPON_PERCENT_DAMAGE
+	effectApplyAreaAuraParty    = 35  // SharedDefines.h:1383 SPELL_EFFECT_APPLY_AREA_AURA_PARTY
+	effectDispel                = 38  // SharedDefines.h:1386 SPELL_EFFECT_DISPEL
+	effectWeaponDamage          = 58  // SharedDefines.h:1406 SPELL_EFFECT_WEAPON_DAMAGE
+	effectApplyAreaAuraRaid     = 65  // SharedDefines.h:1413 SPELL_EFFECT_APPLY_AREA_AURA_RAID; the brain's 132 is PLAY_MUSIC (:1480)
+	effectHealMaxHealth         = 67  // SharedDefines.h:1415 SPELL_EFFECT_HEAL_MAX_HEALTH
+	effectInterruptCast         = 68  // SharedDefines.h:1416 SPELL_EFFECT_INTERRUPT_CAST
+	effectHealMechanical        = 75  // SharedDefines.h:1423 SPELL_EFFECT_HEAL_MECHANICAL
+	effectDispelMechanic        = 108 // SharedDefines.h:1456 SPELL_EFFECT_DISPEL_MECHANIC
+	effectAttackMe              = 114 // SharedDefines.h:1462 SPELL_EFFECT_ATTACK_ME
+	effectNormalizedWeapon      = 121 // SharedDefines.h:1469 SPELL_EFFECT_NORMALIZED_WEAPON_DMG
+	effectApplyAreaAuraFriend   = 128 // SharedDefines.h:1476 SPELL_EFFECT_APPLY_AREA_AURA_FRIEND
+	effectApplyAreaAuraEnemy    = 129 // SharedDefines.h:1477 SPELL_EFFECT_APPLY_AREA_AURA_ENEMY
+	effectApplyAreaAuraOwner    = 143 // SharedDefines.h:1491 SPELL_EFFECT_APPLY_AREA_AURA_OWNER; the brain's 133 is UNLEARN_SPECIALIZATION (:1481)
+	effectResurrectNew          = 329 // SharedDefines.h:1677 SPELL_EFFECT_RESURRECT_NEW; the brain's 113 is CANCEL_CONVERSATION (:1461)
 
 	auraPeriodicDamage        = 3  // SpellAuraDefines.h:90 SPELL_AURA_PERIODIC_DAMAGE
 	auraPeriodicHeal          = 8  // SpellAuraDefines.h:95 SPELL_AURA_PERIODIC_HEAL
 	auraModTaunt              = 11 // SpellAuraDefines.h:98 SPELL_AURA_MOD_TAUNT
+	auraObsModHealth          = 20 // SpellAuraDefines.h:107 SPELL_AURA_OBS_MOD_HEALTH
 	auraPeriodicLeech         = 53 // SpellAuraDefines.h:140 SPELL_AURA_PERIODIC_LEECH
 	auraPeriodicDamagePercent = 89 // SpellAuraDefines.h:176 SPELL_AURA_PERIODIC_DAMAGE_PERCENT
-
-	targetUnitTargetEnemy   = 6  // SharedDefines.h:2973 TARGET_UNIT_TARGET_ENEMY
-	targetUnitSrcAreaEnemy  = 15 // SharedDefines.h:2978 TARGET_UNIT_SRC_AREA_ENEMY
-	targetUnitDestAreaEnemy = 16 // SharedDefines.h:2979 TARGET_UNIT_DEST_AREA_ENEMY
-	targetUnitConeEnemy     = 24 // SharedDefines.h:2986 TARGET_UNIT_CONE_ENEMY_24
 )
 
-// hostileTarget reports one of the spell's enemy targets: a direct, area or cone enemy target.
-func hostileTarget(target int16) bool {
-	switch target {
-	case targetUnitTargetEnemy, targetUnitSrcAreaEnemy, targetUnitDestAreaEnemy, targetUnitConeEnemy:
-		return true
-	}
-	return false
-}
-
 // Flags reports what the spell is, from its attributes and effects, in the bit names of
-// internal/spells (the Flags the Turtle table uses). The rules mirror SharedDefines.h,
-// SpellAuraDefines.h and SpellDefines.h; see the constants above for the lines.
+// internal/spells (the Flags the Turtle table uses). The rule set is internal/spells.FlagsOf's,
+// effect for effect, with ForeverCore's effect and aura ids; an aura's damage, heal or taunt
+// counts only when the effect applies that aura, and the interrupt bits are the ones
+// ForeverCore's SpellAuraInterruptFlags gives (SpellDefines.h:77-115).
 func (s Spell) Flags() spells.Flags {
 	var fl spells.Flags
 	set := func(cond bool, f spells.Flags) {
@@ -142,22 +145,26 @@ func (s Spell) Flags() spells.Flags {
 	set(s.Attr0&attr0Debuff != 0, spells.FlagHarmful)
 	set(s.Attr0&attr0NotInCombat != 0, spells.FlagNotInCombat)
 	set(s.Attr0&attr0StealthOnly != 0, spells.FlagStealthOnly)
-	set(s.InterruptFlags&interruptMovement != 0 ||
-		(s.Attr1&attr1Channeled != 0 && s.ChannelInterruptFlags&channelInterruptMoving != 0), spells.FlagMoveInterrupts)
-	set(s.Prevention&preventionSilence != 0, spells.FlagInterruptible)
+	set(s.InterruptFlags&interruptHostileAction != 0 ||
+		s.ChannelInterruptFlags&interruptMoving != 0, spells.FlagMoveInterrupts)
+	set(s.InterruptFlags&interruptAction != 0 ||
+		s.ChannelInterruptFlags&interruptAction != 0, spells.FlagInterruptible)
 	set(s.Attr2&attr2AutoRepeat != 0, spells.FlagAutoRepeat)
 	set(s.Attr0&attr0CooldownOnEvent != 0, spells.FlagCooldownOnFade)
 	for _, e := range s.Effects {
-		set(hostileTarget(e.Target), spells.FlagHarmful)
+		appliesAura := false
 		switch e.Effect {
 		case effectSchoolDamage, effectHealthLeech, effectWeaponNoSchool, effectWeaponPercent,
 			effectWeaponDamage, effectNormalizedWeapon:
 			fl |= spells.FlagDamage
-		case effectHeal:
+		case effectHeal, effectHealMaxHealth, effectHealMechanical:
 			fl |= spells.FlagHeal
-		case effectApplyAura:
+		case effectApplyAura, effectPersistentAreaAura, effectApplyAreaAuraParty,
+			effectApplyAreaAuraRaid, effectApplyAreaAuraFriend, effectApplyAreaAuraEnemy,
+			effectApplyAreaAuraOwner:
 			fl |= spells.FlagAura
-		case effectDispel:
+			appliesAura = true
+		case effectDispel, effectDispelMechanic:
 			fl |= spells.FlagDispel
 		case effectInterruptCast:
 			fl |= spells.FlagInterrupt
@@ -168,13 +175,15 @@ func (s Spell) Flags() spells.Flags {
 		case effectAttackMe:
 			fl |= spells.FlagTaunt
 		}
-		switch e.Aura {
-		case auraPeriodicDamage, auraPeriodicLeech, auraPeriodicDamagePercent:
-			fl |= spells.FlagDamage
-		case auraPeriodicHeal:
-			fl |= spells.FlagHeal
-		case auraModTaunt:
-			fl |= spells.FlagTaunt
+		if appliesAura {
+			switch e.Aura {
+			case auraPeriodicDamage, auraPeriodicLeech, auraPeriodicDamagePercent:
+				fl |= spells.FlagDamage
+			case auraPeriodicHeal, auraObsModHealth:
+				fl |= spells.FlagHeal
+			case auraModTaunt:
+				fl |= spells.FlagTaunt
+			}
 		}
 	}
 	return fl
