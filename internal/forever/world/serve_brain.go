@@ -540,6 +540,10 @@ type serveBrain struct {
 	mu       sync.Mutex
 	casts    map[uint64]context.CancelFunc
 	nextCast uint64
+	// stopping holds the driver guard from the moment brain_stop takes the brain until its loop-side spell
+	// cleanup has run: the controller is already not running then, and a driver that started in that gap could
+	// have its own spell cancelled by the cleanup.
+	stopping atomic.Bool
 }
 
 // newServeBrain builds the daemon's brain over st; the controller starts idle.
@@ -618,10 +622,11 @@ func (b *serveBrain) driverError(ctx context.Context, s *session) error {
 	return nil
 }
 
-// brainRunning says whether a client brain is driving the character now: the other driver starts (follow_start,
-// dungeon_run) refuse beside it, the way brain_start refuses beside them.
+// brainRunning says whether a client brain owns the character now: the other driver starts (follow_start,
+// dungeon_run) refuse beside it, the way brain_start refuses beside them. A brain whose stop is still ending its
+// spell owns the character too, until the stop's cleanup has run.
 func (st *serveState) brainRunning() bool {
-	return st.brain != nil && st.brain.ctl.Running()
+	return st.brain != nil && (st.brain.stopping.Load() || st.brain.ctl.Running())
 }
 
 // brainDriverError refuses a run verb that would drive the character beside a running brain. `name` is the
@@ -634,14 +639,21 @@ func (st *serveState) brainDriverError(name string) error {
 }
 
 // moduleRunDrives reports whether a raw module command line starts or resumes a run: `.tb run start` and
-// `.tb run resume` make the module drive the character just as the typed verbs do, so the raw doors (gm,
-// commander cmd) must refuse them beside a running brain too.
+// `.tb run resume` make the module drive the character just as the typed verbs do, so the raw doors (gm, bot,
+// commander cmd) must refuse them beside a running brain too. The core accepts a leading `.` or `!` as the
+// command mark and the bot door also takes `.bot`, so every spelling is read the same way.
 func moduleRunDrives(text string) bool {
 	f := strings.Fields(strings.ToLower(text))
-	if len(f) < 3 || (f[0] != ".tb" && f[0] != "tb") || f[1] != "run" {
+	if len(f) < 2 {
 		return false
 	}
-	return f[2] == "start" || f[2] == "resume"
+	switch f[0] {
+	case ".tb", "!tb", "tb", ".bot", "!bot", "bot":
+		f = f[1:]
+	default:
+		return false
+	}
+	return len(f) >= 2 && f[0] == "run" && (f[1] == "start" || f[1] == "resume")
 }
 
 // start serves brain_start: the parameters are the Turtle daemon's, and the brain refuses bad ones as it
@@ -693,6 +705,9 @@ func registerBrainMethods(srv *rpc.Server, st *serveState, b *serveBrain) {
 		if st.lifecycle() != serveOnline {
 			return brain.Status{}, st.actionError()
 		}
+		if b.stopping.Load() {
+			return brain.Status{}, &rpc.Error{Code: rpc.CodeGame, Message: "brain_start: a brain_stop is still ending the brain's spell (brain_status shows it idle); try again"}
+		}
 		if err := b.driverError(ctx, s); err != nil {
 			return brain.Status{}, err
 		}
@@ -707,6 +722,12 @@ func registerBrainMethods(srv *rpc.Server, st *serveState, b *serveBrain) {
 		bs, err := b.start(p)
 		if err != nil {
 			return brain.Status{}, err
+		}
+		// A stop that began while the controller was starting would otherwise be undone by this start: the brain
+		// is stopped again, before the stop's cleanup runs under it.
+		if b.stopping.Load() {
+			b.ctl.Stop()
+			return brain.Status{}, &rpc.Error{Code: rpc.CodeGame, Message: "brain_start: a brain_stop is still ending the brain's spell; try again"}
 		}
 		// A cancel that landed while the controller was committing would otherwise leave a brain running that
 		// the caller was told nothing about: the start it asked for is undone instead.
@@ -731,16 +752,19 @@ func registerBrainMethods(srv *rpc.Server, st *serveState, b *serveBrain) {
 		}
 		// A cast waiting now ends with the stop (its wait may already have outlived the tick's own deadline), so
 		// the controller does not sit on it and the spell does not outlive the stop on the server.
+		b.stopping.Store(true)
 		b.cancelCasts()
 		status := b.ctl.Stop()
 		// A channel the brain started is not a cast wait any more (its GO was the cast's answer), and a cast the
 		// loop had not reached is not cancelled by its own cleanup: the stop cancels whatever spell the character
-		// still has in flight, on the loop and after the brain's own calls, so no driver inherits it.
+		// still has in flight, on the loop and after the brain's own calls, so no driver inherits it. The guard
+		// stays held until this call is done.
 		if s := b.st.session.Load(); s != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), castAbandonWait)
 			_, _ = b.st.call(ctx, func(s *session) (any, error) { return nil, s.cancelOwnSpell(ctx) })
 			cancel()
 		}
+		b.stopping.Store(false)
 		return status, nil
 	}))
 }

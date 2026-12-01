@@ -74,6 +74,9 @@ const (
 	CMSGAttackStop   uint32 = 0x3D011D
 	CMSGCastSpell    uint32 = 0x3D0174
 	CMSGCancelCast   uint32 = 0x3D0177
+	// CMSGCancelQueuedSpell is the empty packet that cancels a cast request the core queued but has not begun
+	// (Opcodes.h:174, HandleCancelQueuedSpellOpcode: CancelPendingCastRequest, SpellHandler.cpp:365-368).
+	CMSGCancelQueuedSpell uint32 = 0x3D002B
 	// CMSGCancelMountAura is the empty packet that cancels the character's mount aura (Opcodes.h:173,
 	// SpellHandler.cpp:338 RemoveAurasByType(SPELL_AURA_MOUNTED)).
 	CMSGCancelMountAura uint32 = 0x3D0153
@@ -615,6 +618,7 @@ var clientNames = map[uint32]string{
 	CMSGAttackStop:                     "CMSG_ATTACK_STOP",
 	CMSGCastSpell:                      "CMSG_CAST_SPELL",
 	CMSGCancelCast:                     "CMSG_CANCEL_CAST",
+	CMSGCancelQueuedSpell:              "CMSG_CANCEL_QUEUED_SPELL",
 
 	CMSGCreateCharacter:                "CMSG_CREATE_CHARACTER",
 	CMSGCheckCharacterNameAvailability: "CMSG_CHECK_CHARACTER_NAME_AVAILABILITY",

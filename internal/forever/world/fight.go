@@ -887,6 +887,9 @@ func (s *session) CancelCast(spellID int32, castID wire.GUID) error {
 // that started it (its GO is the cast's success), and a stopped brain must not leave one ticking for the next
 // driver; an idle character sends nothing.
 func (s *session) cancelOwnSpell(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return ctx.Err() // the stop's own bound ran out: a late cancel must not touch what drives now
+	}
 	cs := s.ownSpellState().CastState().Cast
 	if cs.State == "idle" || cs.SpellID == 0 {
 		return nil
@@ -902,14 +905,20 @@ func (s *session) abandonCast(ctx context.Context, spellID int32) {
 	if !s.fight.castOpen {
 		return // a go or a failure already ended it
 	}
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), castAbandonWait)
+	defer cancel()
 	id := s.fight.castID
 	if !s.fight.castStarted {
 		id = s.fight.castClientID // no start seen: the id this client sent is the only one there is
 	}
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), castAbandonWait)
-	defer cancel()
 	if err := s.sendOnCtx(cctx, sideInstance, wire.CMSGCancelCast, combat.BuildCancelCast(id, spellID)); err != nil {
 		return
+	}
+	// A request the core queued but has not begun (a cast sent in the tail of a global cooldown) is not the
+	// current spell, so CMSG_CANCEL_CAST alone does nothing to it: the queued-spell cancel is what stops it from
+	// firing later under whoever drives next.
+	if !s.fight.castStarted {
+		_ = s.sendOnCtx(cctx, sideInstance, wire.CMSGCancelQueuedSpell, nil)
 	}
 	link := s.transport()
 	_ = link.WaitUntil(cctx, link.Now().Add(castAbandonWait))

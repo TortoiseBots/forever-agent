@@ -730,6 +730,13 @@ func registerServeMethods(srv *rpc.Server, st *serveState) {
 		return s.serveGMAura(ctx, p)
 	}))
 	srv.Register("bot", serveCallTyped(st, func(s *session, ctx context.Context, p serveBotParams) (ServeCommand, error) {
+		// The bot door forwards a raw `.tb` line, so a run start or resume hides behind it: the brain owns the
+		// character, and the line must not start a run beside it.
+		if moduleRunDrives(p.Line) {
+			if err := st.brainDriverError("bot"); err != nil {
+				return ServeCommand{}, err
+			}
+		}
 		rep, err := s.serveBot(ctx, p.Line, time.Duration(p.WaitMS)*time.Millisecond, p.MaxLines)
 		if err != nil {
 			return ServeCommand{}, err

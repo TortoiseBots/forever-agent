@@ -474,6 +474,23 @@ func TestServeCommanderRunStartRefusesWhileTheBrainRuns(t *testing.T) {
 	a.mustCall(t, "brain_stop", nil)
 }
 
+// TestBrainDriverGuardHoldsThroughAStop: the controller reports not running as soon as the stop begins, but the
+// character is still the brain's until the stop's spell cleanup has run: no other driver may start in that gap.
+func TestBrainDriverGuardHoldsThroughAStop(t *testing.T) {
+	st := &serveState{}
+	st.brain = newServeBrain(st)
+	if err := st.brainDriverError("follow_start"); err != nil {
+		t.Fatalf("a fresh brain owns the character: %v", err)
+	}
+	st.brain.stopping.Store(true)
+	if !st.brainRunning() {
+		t.Fatal("a stopping brain released the character before its cleanup")
+	}
+	if err := st.brainDriverError("follow_start"); err == nil {
+		t.Fatal("a driver start passed a stopping brain")
+	}
+}
+
 // TestModuleRunDrives recognises the raw lines that start a module run, whatever their case or spacing.
 func TestModuleRunDrives(t *testing.T) {
 	for _, tc := range []struct {
@@ -483,11 +500,15 @@ func TestModuleRunDrives(t *testing.T) {
 		{".tb run start Tanka ragefire_chasm", true},
 		{".tb run resume Tanka", true},
 		{"  .TB  Run  START Tanka", true},
+		{"!tb run start Tanka ragefire_chasm", true},
+		{"!TB run resume Tanka", true},
+		{".bot run start Tanka ragefire_chasm", true},
 		{".tb run status all", false},
 		{".tb run stop Tanka", false},
 		{".tb order party stay", false},
 		{".tb run", false},
 		{"run start Tanka ragefire_chasm", false},
+		{".tb", false},
 	} {
 		if got := moduleRunDrives(tc.line); got != tc.want {
 			t.Errorf("moduleRunDrives(%q) = %v, want %v", tc.line, got, tc.want)
@@ -515,6 +536,35 @@ func TestServeGMRawRunRefusesWhileTheBrainRuns(t *testing.T) {
 		t.Fatalf("brain_start: %+v", bs)
 	}
 	a.mustFail(t, "gm", map[string]any{"text": ".tb run start Tanka ragefire_chasm"}, -32003, "brain_start is driving the character")
+	a.mustFail(t, "gm", map[string]any{"text": "!tb run resume Tanka"}, -32003, "brain_start is driving the character")
+	for _, ln := range f.serveTBLines() {
+		if strings.HasPrefix(ln, ".tb run start") {
+			t.Fatalf("a raw run started beside the brain: %q", ln)
+		}
+	}
+	a.mustCall(t, "brain_stop", nil)
+}
+
+// TestServeBotRawRunRefusesWhileTheBrainRuns: the bot door forwards a raw `.tb` line too, so a run start or
+// resume through it refuses beside a running brain and nothing is sent.
+func TestServeBotRawRunRefusesWhileTheBrainRuns(t *testing.T) {
+	f := newFakeServer(t)
+	f.serveMode = true
+	f.serveCommander = brainRunScene("stopped")
+	defer f.close()
+	steps := &stepLog{}
+	a := startServeDaemon(t, f, steps)
+	waitServeState(t, a, "online", steps)
+	defer func() {
+		a.stop(t)
+		f.wait(t)
+	}()
+	var bs brain.Status
+	json.Unmarshal(a.mustCall(t, "brain_start", map[string]any{"strategies": []string{"frost_mage"}}), &bs)
+	if !bs.Running {
+		t.Fatalf("brain_start: %+v", bs)
+	}
+	a.mustFail(t, "bot", map[string]any{"line": ".tb run start Tanka ragefire_chasm"}, -32003, "brain_start is driving the character")
 	for _, ln := range f.serveTBLines() {
 		if strings.HasPrefix(ln, ".tb run start") {
 			t.Fatalf("a raw run started beside the brain: %q", ln)

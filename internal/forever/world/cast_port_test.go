@@ -202,6 +202,27 @@ func TestCancelOwnSpellEndsAnActiveChannel(t *testing.T) {
 	}
 }
 
+// TestCastPortCancelsAQueuedRequestWhenTheCallerGivesUp: a cast the core queued but has not begun (a request sent
+// in the tail of a cooldown) does not answer CMSG_CANCEL_CAST, so the queued-spell cancel is what keeps it from
+// firing later.
+func TestCastPortCancelsAQueuedRequestWhenTheCallerGivesUp(t *testing.T) {
+	f, s := portSession(t, 116)
+	f.castSpell = 116
+	f.castStartDelay = time.Hour // the core holds the request; no start has come
+	f.castNoAnswer = true
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var once sync.Once
+	f.beforeWait = func(time.Time) { once.Do(cancel) }
+	_, err := s.CastPort(ctx, 116, f.target)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("an abandoned queued cast answered %v", err)
+	}
+	if n := f.countCore(wire.CMSGCancelQueuedSpell); n != 1 {
+		t.Fatalf("%d queued-spell cancel packet(s), want 1", n)
+	}
+}
+
 func TestCastPortCastsAtAUnit(t *testing.T) {
 	f, s := portSession(t, 116)
 	f.castSpell = 116
