@@ -80,12 +80,14 @@ A player run follows the plan inside the fight:
   module: with neither in the party no Moon is marked, and one `cc_no_class` event says so for the whole run. A mark
   is a `cc_mark` event (`entry`, `pack_size`, `why`: `always` or `priority`). A pull's retry recomputes the skull and
   cross with the Moon excluded (a sight pick that names it is dropped), so a party that moved or a member that left
-  never turns the crowd-control target into the skull or the cross; a Moon that dies or leaves the pull is cleared.
+  never turns the crowd-control target into the skull or the cross; a Moon that dies or leaves the pull is cleared,
+  and its icon is taken off the server (`cc_clear`, `target`).
 - **Boss tactics.** The boss's `first` entries are killed first, then its tactics `kill_first` entries, then the boss;
-  a `never_target` entry is never the skull or the cross, and once the boss and every unit of that order are down an
-  engaged `never_target` add no longer keeps the fight open (the run does not wait for a target it may not attack). A
-  unit of that entry is never a stranger pull on the leg and no new fight is joined on it: an add that outlived the
-  boss is left alone instead of becoming the next pull.
+  a `kill_first` add that joins the fight after the pull while the boss still lives takes the skull over, so the order
+  holds for a summon too; a `never_target` entry is never the skull or the cross, and once the boss and every unit of
+  that order are down an engaged `never_target` add no longer keeps the fight open (the run does not wait for a target
+  it may not attack). A unit of that entry is never a stranger pull on the leg and no new fight is joined on it: an
+  add that outlived the boss is left alone instead of becoming the next pull.
   `interrupt`, `dispel` and `no_dispel` stay the server module's own bots' work.
 - **The leader's move out.** In a boss fight, when a live unit casts a `move_out` spell (by id, or by name through the
   Forever spell table) and the leader stands within its `yards`, it stops swinging and walks to `yards + 3 yd`

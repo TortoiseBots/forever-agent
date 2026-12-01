@@ -36,7 +36,9 @@ func (p *playRun) markMoon(ctx context.Context, members []Unit, skull, cross Uni
 	// the party's crowd-control icon on a unit that is no longer here.
 	if !p.moon.IsZero() {
 		if u, ok := unitByGUID(members, p.moon); !ok || u.Dead || u.Friendly {
-			p.moon = wire.GUID{}
+			if !p.clearMoon() {
+				return false
+			}
 		}
 	}
 	if !p.hasCCClass() {
@@ -57,6 +59,27 @@ func (p *playRun) markMoon(ctx context.Context, members []Unit, skull, cross Uni
 	}
 	p.moon = u.GUID
 	p.rec.Event(p.now(), "cc_mark", map[string]any{"entry": u.Entry, "pack_size": len(members), "why": why})
+	return true
+}
+
+// clearMoon takes the party's Moon icon off and forgets it: a Moon that died or left the pull is no crowd-control
+// target for the module's mage and rogue, so no mark is left behind for the next pull or for a unit the party is not
+// fighting. A clear that fails stops the run like any other mark. It reports false when the run must stop.
+func (p *playRun) clearMoon() bool {
+	if p.moon.IsZero() {
+		return true
+	}
+	target := p.moon
+	if err := p.ports.Group.Mark(wire.EmptyGUID, party.MarkMoon); err != nil {
+		if errors.Is(err, ErrLinkLost) {
+			p.linkLost()
+		} else {
+			p.stop("mark")
+		}
+		return false
+	}
+	p.moon = wire.GUID{}
+	p.rec.Event(p.now(), "cc_clear", map[string]any{"target": target.String()})
 	return true
 }
 

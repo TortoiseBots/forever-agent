@@ -679,17 +679,24 @@ func TestPlayNeverTargetAddEndsFight(t *testing.T) {
 }
 
 // TestPlayRetryMarksKeepMoon: the marks a pull retry recomputes never promote the fight's Moon to the skull or the
-// cross while another unit of the pull can take the mark, and a sight pick that names the Moon is dropped.
+// cross while another unit of the pull can take the mark, a sight pick that names the Moon is dropped, and a Moon
+// that left the pull has its icon taken off the server.
 func TestPlayRetryMarksKeepMoon(t *testing.T) {
 	plan := tacticsPackPlan(nil, nil, []uint32{11322}, nil,
 		[]uint32{11319, 11320, 11321, 11322},
 		[]dungeon.Point{{X: 30, Y: 0}, {X: 40, Y: 0}, {X: 40, Y: 4}, {X: 30, Y: 4}})
 	route := mustPlayRoute(t, plan)
+	clock := NewVClock(time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC))
+	fake := NewPlayFake(route, clock, "Ownerchar", playBots[:]...)
+	rec, err := NewPlayRecorder(t.TempDir(), "moon-retry", route.Name, route.Map, 0, clock.Now(), nil)
+	if err != nil {
+		t.Fatalf("recorder: %v", err)
+	}
 	moon := Unit{GUID: fightGUID(1), Entry: 11322, Pos: Vec3{20, 0, 0}}
 	other := Unit{GUID: fightGUID(2), Entry: 11320, Pos: Vec3{40, 0, 0}}
 	third := Unit{GUID: fightGUID(3), Entry: 11321, Pos: Vec3{40, 4, 0}}
 	members := []Unit{moon, other, third}
-	p := &playRun{route: route, moon: moon.GUID}
+	p := &playRun{route: route, moon: moon.GUID, ports: PlayPorts{Group: fake, Clock: clock}, rec: rec}
 	skull, cross := p.skullAndCross(members)
 	if skull.GUID == moon.GUID || cross.GUID == moon.GUID {
 		t.Fatalf("marks = %v/%v; want neither on the Moon %v", skull.GUID, cross.GUID, moon.GUID)
@@ -703,11 +710,20 @@ func TestPlayRetryMarksKeepMoon(t *testing.T) {
 	if !p.skullPick.IsZero() {
 		t.Fatalf("skullPick = %v; want the pick on the Moon dropped", p.skullPick)
 	}
-	// A Moon that left the pull is no Moon any more.
+	// A Moon that left the pull is no Moon any more, and its icon comes off.
 	p.moon = fightGUID(99)
 	p.skullAndCross(members)
 	if !p.moon.IsZero() {
 		t.Fatalf("moon = %v; want a Moon that left the pull cleared", p.moon)
+	}
+	cleared := false
+	for _, m := range moonMarks(fake) {
+		if m.Target.IsZero() {
+			cleared = true
+		}
+	}
+	if !cleared {
+		t.Fatalf("Moon marks = %v; want the icon taken off (an empty target)", moonMarks(fake))
 	}
 }
 
@@ -727,5 +743,90 @@ func TestPlayTacticsNote(t *testing.T) {
 		if strings.Contains(n, "crowd control") {
 			t.Fatalf("notes = %q; want no crowd-control note", route.Notes)
 		}
+	}
+}
+
+// TestPlaySummonedKillFirstPreemptsBoss: a tactics kill_first add that joins the fight after the boss is already the
+// skull takes the skull over while the boss still lives, so the plan's order (first, then those adds, then the boss)
+// holds for a summon too, and the boss becomes the skull again once the add is down.
+func TestPlaySummonedKillFirstPreemptsBoss(t *testing.T) {
+	boss, add := fightGUID(80), fightGUID(82)
+	plan := tacticsBossPlan()
+	plan.Legs[0].Boss.Tactics = &tactics.Tactics{KillFirst: []uint32{220}}
+	rig := newPlayFightRig(t, plan, func(f *PlayFake) {
+		f.AddUnit(Unit{GUID: boss, Entry: 200, Pos: Vec3{60, 0, 0}, HP: 40000, MaxHP: 40000})
+		ticks := 0
+		f.OnFightTick = func(f *PlayFake) {
+			ticks++
+			if ticks != 3 {
+				return
+			}
+			// The boss summons its kill_first add once the fight is under way: it is not in the pull's set.
+			f.AddUnit(Unit{GUID: add, Entry: 220, Pos: Vec3{60, 4, 0}, HP: 2000, MaxHP: 2000, Target: wire.GUID{Low: 0x200}})
+		}
+	})
+	rig.cfg.Out = t.TempDir()
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "clear" {
+		t.Fatalf("stop = %q; want clear", res.Stop)
+	}
+	var skulls []wire.GUID
+	for _, m := range rig.fake.Marks {
+		if m.Mark == party.MarkSkull {
+			skulls = append(skulls, m.Target)
+		}
+	}
+	want := []wire.GUID{boss, add, boss}
+	if len(skulls) < len(want) || !slices.Equal(skulls[:len(want)], want) {
+		t.Fatalf("skulls = %v; want %v (the summoned add before the living boss)", skulls, want)
+	}
+}
+
+// TestPlayMoveOutReadsTheWorldAgain: the boss dies during the leader's move out; the loop reads the world again before
+// it orders anything, so no attack is sent at the dead boss and the fight ends clear.
+func TestPlayMoveOutReadsTheWorldAgain(t *testing.T) {
+	boss := fightGUID(80)
+	plan := tacticsBossPlan()
+	plan.Legs[0].Boss.Tactics = &tactics.Tactics{MoveOut: []tactics.MoveOut{
+		{Cast: &tactics.SpellRef{ID: fireNovaID}, Yards: 8},
+	}}
+	casting := false
+	attacksAtDeath := -1
+	rig := newPlayFightRig(t, plan, func(f *PlayFake) {
+		f.AddUnit(Unit{GUID: boss, Entry: 200, Pos: Vec3{60, 0, 0}, HP: 20000, MaxHP: 20000})
+		ticks := 0
+		f.OnFightTick = func(f *PlayFake) {
+			ticks++
+			if ticks == 3 {
+				f.SetCast(boss, fireNovaID)
+				casting = true
+			}
+		}
+		f.OnWalk = func(f *PlayFake, to Vec3) {
+			if !casting {
+				return
+			}
+			for i := range f.units {
+				if f.units[i].GUID == boss {
+					f.units[i].Dead = true
+					f.units[i].HP = 0
+					f.units[i].Target = wire.GUID{}
+					f.units[i].Cast = 0
+				}
+			}
+			f.StopAttack()
+			attacksAtDeath = len(f.agentAttacks)
+		}
+	})
+	rig.cfg.Out = t.TempDir()
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "clear" {
+		t.Fatalf("stop = %q; want clear", res.Stop)
+	}
+	if attacksAtDeath < 0 {
+		t.Fatal("the leader never walked out of the boss's cast")
+	}
+	if len(rig.fake.agentAttacks) != attacksAtDeath {
+		t.Fatalf("the leader attacked %d times after the boss died; want none", len(rig.fake.agentAttacks)-attacksAtDeath)
 	}
 }
