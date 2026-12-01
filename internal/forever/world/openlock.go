@@ -9,9 +9,10 @@ package world
 // the use packet, so an object this core still opens with a use is not lost.
 //
 // Which spells open a lock comes from the Forever spell data itself: the names file lists every spell, and the
-// generic lock-opening spells are the ones named "Opening" (and "Opening - No Text"); a spell the character's book
-// does not hold is never tried. A refusal that another Opening spell may not share - SPELL_FAILED_BAD_TARGETS (the
-// lock names another type) or SPELL_FAILED_LOW_CASTLEVEL (the lock skill is short) - moves on to the next one.
+// generic lock-opening spells are the rogue's "Pick Lock" (the Lockpicking spell, Player.cpp:3404) and the ones
+// named "Opening" (and "Opening - No Text"); a spell the character's book does not hold is never tried. A refusal
+// that another opening spell may not share - SPELL_FAILED_BAD_TARGETS (the lock names another type) or
+// SPELL_FAILED_LOW_CASTLEVEL (the lock skill is short) - moves on to the next one.
 
 import (
 	"context"
@@ -29,9 +30,11 @@ import (
 )
 
 const (
-	// lockOpeningSpellName and lockOpeningSpellNameNoText are the Forever spell names of the generic lock-opening
-	// spells (names.tsv, tools/foreverspellgen). The numbered "Opening <something>" spells open one object and are
-	// not general lock pickers.
+	// lockPickSpellName is the Forever name of the rogue's Lockpicking spell (ForeverCore Player.cpp:3404: Pick
+	// Lock 1804 is the spell of Lockpicking 633); lockOpeningSpellName and lockOpeningSpellNameNoText are the
+	// generic Opening spells (names.tsv, tools/foreverspellgen). The numbered "Opening <something>" spells open one
+	// object and are not general lock pickers.
+	lockPickSpellName          = "Pick Lock"
 	lockOpeningSpellName       = "Opening"
 	lockOpeningSpellNameNoText = "Opening - No Text"
 
@@ -129,7 +132,7 @@ func (s *session) knownLockOpeningSpells() []int32 {
 	book := s.spellbook()
 	seen := make(map[int32]bool, 4)
 	var out []int32
-	for _, name := range []string{lockOpeningSpellName, lockOpeningSpellNameNoText} {
+	for _, name := range []string{lockPickSpellName, lockOpeningSpellName, lockOpeningSpellNameNoText} {
 		for _, id := range table.IDsByName(name) {
 			if id > math.MaxInt32 || seen[int32(id)] || !book.known[int32(id)] {
 				continue
@@ -147,6 +150,13 @@ func (s *session) knownLockOpeningSpells() []int32 {
 // next cast's (castReset on every exit).
 func (s *session) castOpenAt(ctx context.Context, target *objects.Object, spell int32, found func() bool) error {
 	link := s.transport()
+	// A spell whose previous open cast gave up is not sent inside its quarantine window: its late answers would
+	// otherwise be read as this cast's. This is the rule Cast follows (fight.go).
+	if until, ok := s.fight.quarantinedUntil(spell, link.Now()); ok {
+		if err := link.WaitUntil(ctx, until); err != nil {
+			return err
+		}
+	}
 	s.castSerial++
 	castID := combat.CastGUID(s.world.MapID(), spell, s.castSerial)
 	before := s.fight.castSeq
@@ -175,6 +185,9 @@ func (s *session) castOpenAt(ctx context.Context, target *objects.Object, spell 
 			return err
 		}
 		if !link.Now().Before(deadline) {
+			// This generation is abandoned: quarantine the spell so its late START/GO/FAILURE cannot complete the
+			// next open cast of the same spell. Cast does the same on its own timeout (fight.go).
+			s.fight.quarantineCast(spell, link.Now())
 			return fmt.Errorf("%w: spell %d", errOpenCastNoAnswer, spell)
 		}
 		next := link.Now().Add(100 * time.Millisecond)

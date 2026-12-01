@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pjerra/forever-agent/internal/forever/wire"
 	"github.com/pjerra/forever-agent/internal/foreverspells"
@@ -27,6 +28,7 @@ func openingWorld(t *testing.T) *lootWorld {
 		strings.NewReader(
 			"# forever-spell-names v1 source=TEST\n"+
 				"id\tname\n"+
+				"1804\tPick Lock\n"+
 				"3365\tOpening\n"+
 				"6477\tOpening\n"+
 				"6478\tOpening\n"+
@@ -59,6 +61,52 @@ func TestServeOpenObjectCastsTheNamedSpellAtTheObject(t *testing.T) {
 	}
 	if l.count(wire.CMSGGameObjUse) != 0 || l.count(wire.CMSGGameObjReportUse) != 0 {
 		t.Fatal("a spell open also sent the use packet")
+	}
+}
+
+func TestServeOpenObjectLockedChestCastsTheRoguesPickLock(t *testing.T) {
+	l := openingWorld(t)
+	learn(t, l, 1804)
+	l.lockedChest(lootChest, lootIDChest, 2, 0, twoItems()...)
+	res, err := l.s.serveOpenObject(context.Background(), serveOpenObjectParams{GUID: GUID(lootChest)})
+	if err != nil || !res.OK || res.Window == nil {
+		t.Fatalf("open_object: %+v %v", res, err)
+	}
+	if len(l.casts) != 1 || l.casts[0].spell != 1804 || l.casts[0].flags != 0x800 || l.casts[0].target != lootChest {
+		t.Fatalf("casts %+v", l.casts)
+	}
+	if l.count(wire.CMSGGameObjUse) != 0 {
+		t.Fatal("a locked chest was opened with the use packet")
+	}
+}
+
+// TestOpenCastWaitsOutTheQuarantineOfASpellItGaveUpOn: a cast that drew no answer is abandoned, and its late packets
+// must not be read as the next open's. The next cast of that spell waits the quarantine window out (fight.go).
+func TestOpenCastWaitsOutTheQuarantineOfASpellItGaveUpOn(t *testing.T) {
+	l := openingWorld(t)
+	learn(t, l, 6477)
+	l.lockedChest(lootChest, lootIDChest, 2, 0, twoItems()...)
+	l.onCast = func(*lootWorld, int32, wire.GUID) {} // the server never answers
+	res, err := l.s.serveOpenObject(context.Background(), serveOpenObjectParams{GUID: GUID(lootChest)})
+	if err != nil || res.OK {
+		t.Fatalf("a cast with no answer: %+v %v", res, err)
+	}
+	firstEnd := l.now
+	if _, ok := l.s.fight.quarantinedUntil(6477, firstEnd); !ok {
+		t.Fatal("the abandoned spell is not quarantined")
+	}
+	l.onCast = nil
+	if res, err = l.s.serveOpenObject(context.Background(), serveOpenObjectParams{GUID: GUID(lootChest)}); err != nil || !res.OK {
+		t.Fatalf("the second open: %+v %v", res, err)
+	}
+	var sentAt time.Time
+	for _, p := range l.sent {
+		if p.core == wire.CMSGCastSpell {
+			sentAt = p.at
+		}
+	}
+	if sentAt.Sub(firstEnd) < castQuarantineWindow {
+		t.Fatalf("the spell was sent again after %v, inside its %v quarantine", sentAt.Sub(firstEnd), castQuarantineWindow)
 	}
 }
 
