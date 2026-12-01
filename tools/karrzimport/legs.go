@@ -28,6 +28,7 @@ const (
 	floatAboveYd   = 2.0  // a crumb more than this above its floor is dropped
 	floorBandYd    = 10.0 // how far up and down the floor lookup looks
 	arriveYd       = 2.0  // the run's arrival radius: a nearer hop plans no path
+	exactArriveYd  = 1.5  // the driver's directArrive: an exact launch point is stood on within this many yards
 )
 
 // walkRouter is the client's own route (navmesh.Planner.PathTo); tests use a fake.
@@ -294,28 +295,58 @@ func joinReasons(rs []string) string {
 	return out
 }
 
-// walkPoints plans the hops start -> points..., reporting the count and the first failure. A point marked skipped is
+// hopPoint is one point of a planned hop chain: skipWalk exempts the hop into it (a direct step, a check_skip hop or
+// a gm_cross), and exact marks a launch point, which is always walked and must be reached within exactArriveYd.
+type hopPoint struct {
+	p        dungeon.Point
+	skipWalk bool
+	exact    bool
+}
+
+// hopPointsOf builds a leg's hop chain: its via, then its `to`.
+func hopPointsOf(via []dungeon.Waypoint, to dungeon.Point) []hopPoint {
+	out := make([]hopPoint, 0, len(via)+1)
+	for _, w := range via {
+		out = append(out, hopPoint{p: w.Point, skipWalk: walkSkipped(w), exact: w.Exact})
+	}
+	return append(out, hopPoint{p: to})
+}
+
+// walkPoints plans the hops start -> points..., reporting the count and the first failure. A point marked skipWalk is
 // exempt from the walk (a direct step, a check_skip hop or a gm_cross): the party stands there, but no route is asked
-// for. An exact point is not skipped: it is where the direct step is launched from, so the walk into it is judged. A
-// hop within the run's arrival radius plans nothing.
-func walkPoints(w walkRouter, mapID uint32, start dungeon.Point, points []dungeon.Point, skipped []bool) (planned int, ok bool, first string, err error) {
+// for. An exact point is not skipped: it is where the direct step is launched from, so the walk into it is judged
+// against the driver's own arrival tolerance. A hop within the run's arrival radius plans nothing.
+func walkPoints(w walkRouter, mapID uint32, start dungeon.Point, points []hopPoint) (planned int, ok bool, first string, err error) {
 	cur := start
-	for i, p := range points {
-		if skipped != nil && skipped[i] {
-			cur = p
+	for i, hp := range points {
+		if hp.skipWalk {
+			cur = hp.p
 			continue
 		}
-		if dist3(cur, p) <= arriveYd {
+		d := dist3(cur, hp.p)
+		if hp.exact {
+			// The exact arrival tolerance replaces the run's: an exact point the leader already stands on needs no
+			// walk, and one it stands within arriveYd of is still walked.
+			if d == 0 {
+				continue
+			}
+		} else if d <= arriveYd {
 			continue
 		}
 		planned++
-		route, err := w.PathTo(mapID, navVec(cur), navVec(p))
+		route, err := w.PathTo(mapID, navVec(cur), navVec(hp.p))
 		if err != nil {
 			return planned, false, "", err
 		}
 		if route.Kind != navmesh.RouteComplete {
 			return planned, false, fmt.Sprintf("hop %d to %.1f %.1f %.1f answers walk:%s%s",
-				i+1, p.X, p.Y, p.Z, route.Kind, reasonSuffix(route.Reason)), nil
+				i+1, hp.p.X, hp.p.Y, hp.p.Z, route.Kind, reasonSuffix(route.Reason)), nil
+		}
+		if hp.exact {
+			if end := pointOfVec(route.End); dist3(end, hp.p) > exactArriveYd {
+				return planned, false, fmt.Sprintf("hop %d ends %.1f yd from its exact point; the driver stands within %.1f",
+					i+1, dist3(end, hp.p), exactArriveYd), nil
+			}
 		}
 		cur = pointOfVec(route.End)
 	}
@@ -362,15 +393,7 @@ func legWalk(p *dungeon.Plan, ch *chain, w walkRouter, mapID uint32, rep *report
 			rep.Legs = append(rep.Legs, lr)
 			continue
 		}
-		pts := make([]dungeon.Point, 0, len(l.Via)+1)
-		skipped := make([]bool, 0, len(l.Via)+1)
-		for _, wp := range l.Via {
-			pts = append(pts, wp.Point)
-			skipped = append(skipped, walkSkipped(wp))
-		}
-		pts = append(pts, l.To)
-		skipped = append(skipped, false)
-		planned, ok, issue, err := walkPoints(w, mapID, start, pts, skipped)
+		planned, ok, issue, err := walkPoints(w, mapID, start, hopPointsOf(l.Via, l.To))
 		lr.OurPlanned, lr.OurOK, lr.OurIssue = planned, ok, issue
 		if err != nil {
 			// The planner could not answer, so nothing about this leg was judged: it is not "ours" (walked) and not
@@ -405,14 +428,12 @@ func legWalk(p *dungeon.Plan, ch *chain, w walkRouter, mapID uint32, rep *report
 			rep.Legs = append(rep.Legs, lr)
 			continue
 		}
-		hisPts := make([]dungeon.Point, 0, len(cand.idx)+2)
-		hisPts = append(hisPts, start)
+		hisPts := make([]hopPoint, 0, len(cand.idx)+1)
 		for _, i := range cand.idx {
-			hisPts = append(hisPts, ch.crumbs[i].P)
+			hisPts = append(hisPts, hopPoint{p: ch.crumbs[i].P})
 		}
-		hisPts = append(hisPts, l.To)
-		hisPts = hisPts[1:] // walkPoints takes the start separately
-		hisPlanned, hisOK, hisIssue, err := walkPoints(w, mapID, start, hisPts, nil)
+		hisPts = append(hisPts, hopPoint{p: l.To})
+		hisPlanned, hisOK, hisIssue, err := walkPoints(w, mapID, start, hisPts)
 		lr.HisPlanned, lr.HisOK, lr.HisIssue = hisPlanned, hisOK, hisIssue
 		if err != nil || !hisOK {
 			lr.Source = "ours (Karrz crumbs do not walk)"
@@ -435,15 +456,7 @@ func legWalk(p *dungeon.Plan, ch *chain, w walkRouter, mapID uint32, rep *report
 		if err == nil {
 			// The route that will be written, special hops included: the bare crumb walk is not enough, because a
 			// reinserted direct or exact waypoint changes the hop on each side of it.
-			pts := make([]dungeon.Point, 0, len(via)+1)
-			skipped := make([]bool, 0, len(via)+1)
-			for _, wp := range via {
-				pts = append(pts, wp.Point)
-				skipped = append(skipped, walkSkipped(wp))
-			}
-			pts = append(pts, l.To)
-			skipped = append(skipped, false)
-			finalPlanned, finalOK, finalIssue, err = walkPoints(w, mapID, start, pts, skipped)
+			finalPlanned, finalOK, finalIssue, err = walkPoints(w, mapID, start, hopPointsOf(via, l.To))
 		}
 		if err == nil && !finalOK {
 			err = fmt.Errorf("the swapped walk fails: %s", finalIssue)
@@ -506,9 +519,12 @@ func isSpecial(w dungeon.Waypoint) bool {
 }
 
 // walkSkipped says the hop into a waypoint is not asked of the planner: a direct or gm_cross destination, whose step
-// is a line, or a check_skip hop. An exact waypoint is walked to: the lead bot must stand on it before the step is
-// sent, so its approach has to be reachable.
+// is a line, or a check_skip hop. An exact waypoint is walked to even when it also carries check_skip: the lead bot
+// must stand on it before the step is sent, so its approach has to be reachable.
 func walkSkipped(w dungeon.Waypoint) bool {
+	if w.Exact {
+		return false
+	}
 	return w.Direct || w.GMCross || w.CheckSkip != ""
 }
 

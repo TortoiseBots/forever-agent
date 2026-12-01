@@ -2,6 +2,7 @@
 
 ## 2026-12-02
 
+* **Fix**: `karrzimport` in [Route tools](dungeons/route-tools.md#karrzimport) keeps a hold's event rows whatever the map spawns (a pull group or a boss with a hold is never pruned, since a script may spawn its units), walks the hop into an `exact` launch point even when it also carries `check_skip` and requires the driver's 1.5 yd there, writes the plan through a temporary file renamed into place so a failed write cannot destroy the original, and reads only the route table's own identifier (a backup table or a mention in a literal is not route data).
 * **Fix**: `karrzimport` in [Route tools](dungeons/route-tools.md#karrzimport) keeps every pull on a failed hop check, names only what a run derived, and never writes `cc_always`: a planner error stops the run with nothing written, a leg it cannot judge is noted `walk: unchecked`, the plan note claims route points only with `--mmaps` and the tactics lists only with `--tactics`, the spawn audit reads a pull group's `alt_entries["forever"]` so a Turtle entry is not dropped while its Forever entry spawns, an entry the source flags both crowd-control and kill priority goes into `kill_first` alone, a plan entry that conflicts with the plan's own list is skipped as `conflict: kept ours`, and a `REPLACE`/`TRUNCATE`-style statement on the route table is refused instead of skipped.
 
 ## 2026-12-01

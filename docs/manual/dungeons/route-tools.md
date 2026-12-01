@@ -268,7 +268,7 @@ go run ./tools/karrzimport --plan dungeons/NAME.json --routes FILE [--routes FIL
 | Flag | Default | Meaning |
 |---|---|---|
 | `--plan` | required | The plan JSON to update. |
-| `--routes` | required | A route SQL file; repeat it in migration order. Rows of the plan's map and difficulty 0 are collected across the files: a `DELETE` for the map clears what came before, an `UPDATE ... WHERE map_id AND seq` patches one row, and `INSERT` adds rows. A dump's `LOCK`/`UNLOCK TABLES` wrapper is skipped; any other statement on the route table (`REPLACE`, `TRUNCATE`, ...) is refused, never skipped. |
+| `--routes` | required | A route SQL file; repeat it in migration order. Rows of the plan's map and difficulty 0 are collected across the files: a `DELETE` for the map clears what came before, an `UPDATE ... WHERE map_id AND seq` patches one row, and `INSERT` adds rows. A dump's `LOCK`/`UNLOCK TABLES` wrapper is skipped; a statement whose target is another table (a backup, a log) is not read, and any other statement on the route table (`REPLACE`, `TRUNCATE`, ...) is refused, never skipped. |
 | `--map` | the plan's | The map id whose rows are read. |
 | `--seq` | the chain nearest the entrance | The row `seq` range to use, inclusive (`A-B`). Without it the rows split at jumps over 60 yd and the component nearest the plan's `entrance` is taken. |
 | `--tactics` | none | The `DungeonTacticsData_<dungeon>.cpp` file whose `kMobs_*` rows are read. |
@@ -290,7 +290,8 @@ completely do the crumbs replace the leg's plain `via`; a `direct`, `exact` or `
 special hop are kept. "Completely" includes the connectors: the walk from the leg's start into its first crumb and
 from its last crumb to the leg's `to`, and the final via with the special hops in place. Otherwise our leg stays and
 is flagged. The hop into an `exact` waypoint is walked, since the lead bot must stand on it before the direct step is
-sent; a `direct`, `gm_cross` or `check_skip` point's own hop is not. A leg whose own walk the tiles cannot answer (a
+sent, even when the point also carries `check_skip`, and the route must reach it within the driver's 1.5 yd; a
+`direct`, `gm_cross` or plain `check_skip` point's own hop is not. A leg whose own walk the tiles cannot answer (a
 missing or broken map, not a failed hop) is not called ours: it is noted `walk: unchecked` and listed in the report,
 and a chain whose floor or hop lookup fails stops the run with an error before anything is written.
 
@@ -299,10 +300,10 @@ boss summon) leaves the group, an empty group goes, a boss with no spawn loses h
 kept, and a leg left with nothing moves its `to` into the next leg's start). A pull group's `alt_entries["forever"]`
 is read as plan-export and the driver read it: the entry that mapping names is the one looked up in the map's spawns,
 so a Turtle entry already mapped to a spawned Forever entry is kept rather than dropped as Turtle-only, and a dropped
-entry's mapping goes with it. A group that carries a hold is a scripted event: its entries are the event's own units
-and need not stand on the map, so the tool keeps such a group exactly as written instead of emptying it. A row whose
-entry has spawns but none within the module's 15 yd plan match is never moved: it is listed in the report for a hand
-re-anchor.
+entry's mapping goes with it. A pull group or boss that carries a hold is a scripted event: its units are the event's
+own and need not stand on the map, so the tool keeps it exactly as written instead of pruning or emptying it. A row
+whose entry has spawns but none within the module's 15 yd plan match is never moved: it is listed in the report for a
+hand re-anchor.
 
 The tactics merge writes `cc_priority`, `kill_first` and `fleers` only (and each boss's `tactics.kill_first`); it
 never writes `cc_always`. It appends, after the plan's own entries and without duplicates, `cc_priority` from the
@@ -319,7 +320,9 @@ The tool never changes a pull group's or a boss's position, an approach point, a
 patrol or an event. It writes one plan-level note naming the source files and the commit (replaced, never
 duplicated, on a re-run), and it names only what the run derived: route points with `--mmaps` and the tactics lists
 with `--tactics`, so a run without `--mmaps` never claims route points, and a run that derived neither writes no note
-at all. It writes exactly one `walk:` note per leg (`walk: ours`, `walk: Karrz <file> seq A-B`,
+at all. The plan is written through a temporary file in its own directory and renamed into place, so a failed or
+interrupted write leaves the previous plan as it was (it is rewritten in place by default). It writes exactly one
+`walk:` note per leg (`walk: ours`, `walk: Karrz <file> seq A-B`,
 `walk: ours (Karrz crumbs do not walk)`, or `walk: unchecked`). A second run on its own output changes nothing; the
 report lists each leg's walk source, the crumbs used and dropped, the hop results, the units dropped, the rows for a
 hand re-anchor, the tactics entries added, the entries skipped and why, and the plan-export, plan-check and

@@ -55,31 +55,53 @@ func parseRouteFiles(files []string, mapID uint32) (*route, error) {
 		from := baseName(path)
 		for _, stmt := range splitSQLStatements(stripSQLComments(string(b))) {
 			t := strings.TrimSpace(stmt)
-			if t == "" || !strings.Contains(strings.ToLower(t), "playerbot_dungeon_routes") {
+			if t == "" {
 				continue
 			}
-			switch keyword(t) {
+			kind := keyword(t)
+			// Dispatch on the table the statement actually writes or reads: a longer name (a backup table) or a
+			// mention inside a literal is not this table's rows.
+			onTable := strings.EqualFold(statementTable(kind, t), routeTableName)
+			switch kind {
 			case "insert":
+				if !onTable {
+					continue
+				}
 				if err := insertRows(t, mapID, from, byKey); err != nil {
 					return nil, fmt.Errorf("%s: %w", from, err)
 				}
 			case "delete":
+				if !onTable {
+					continue
+				}
 				if err := deleteRows(t, mapID, byKey); err != nil {
 					return nil, fmt.Errorf("%s: %w", from, err)
 				}
 			case "update":
+				if !onTable {
+					continue
+				}
 				if err := updateRows(t, mapID, from, byKey); err != nil {
 					return nil, fmt.Errorf("%s: %w", from, err)
 				}
 			case "lock", "unlock":
-				// A dump's table-lock wrapper names the table but changes no row: it is skipped. Everything else
-				// unknown is refused below.
+				// A dump's table-lock wrapper changes no row: it is skipped. Everything else unknown is refused
+				// below.
+			case "replace", "truncate", "create", "alter", "drop":
+				// A statement that would change the rows this tool reads is refused rather than skipped.
+				if !onTable {
+					continue
+				}
+				return nil, fmt.Errorf("%s: %s statement on %s is not read (this tool reads INSERT, DELETE and UPDATE): refusing it rather than skipping it",
+					from, kind, routeTableName)
 			default:
-				// REPLACE, TRUNCATE and every other kind is refused rather than skipped: a statement that names the
-				// table would change the rows this tool reads, and reading less than the file says is worse than a
-				// refusal.
-				return nil, fmt.Errorf("%s: %s statement on playerbot_dungeon_routes is not read (this tool reads INSERT, DELETE and UPDATE): refusing it rather than skipping it",
-					from, keyword(t))
+				// An unknown kind is refused when it names the route table as a whole identifier, so a write this
+				// tool cannot read never goes unnoticed.
+				if !namesRouteTable(t) {
+					continue
+				}
+				return nil, fmt.Errorf("%s: %s statement on %s is not read (this tool reads INSERT, DELETE and UPDATE): refusing it rather than skipping it",
+					from, kind, routeTableName)
 			}
 		}
 	}
@@ -89,6 +111,108 @@ func parseRouteFiles(files []string, mapID uint32) (*route, error) {
 	}
 	sort.Slice(r.rows, func(i, j int) bool { return r.rows[i].Seq < r.rows[j].Seq })
 	return r, nil
+}
+
+// routeTableName is the one table this tool reads.
+const routeTableName = "playerbot_dungeon_routes"
+
+// statementTable is the table a statement writes or reads: the identifier after INTO, FROM, UPDATE, TABLE or TABLES,
+// with a schema prefix and quoting removed. "" when the statement names no table this reader can see.
+func statementTable(kind, stmt string) string {
+	low := strings.ToLower(stmt)
+	after := func(word string) string {
+		if i := indexWord(low, word); i >= 0 {
+			return stmt[i+len(word):]
+		}
+		return ""
+	}
+	switch kind {
+	case "insert", "replace":
+		return tableName(after("into"))
+	case "delete":
+		return tableName(after("from"))
+	case "update":
+		return tableName(after("update"))
+	case "lock":
+		return tableName(after("tables"))
+	case "truncate":
+		if name := tableName(after("table")); name != "" {
+			return name
+		}
+		return tableName(after("truncate"))
+	case "create", "alter", "drop":
+		return tableName(after("table"))
+	}
+	return ""
+}
+
+// tableName reads a possibly schema-qualified table name at the start of s and returns its last component, without
+// quoting; "" when there is none.
+func tableName(s string) string {
+	s = strings.TrimSpace(s)
+	for range 4 {
+		name, rest := readIdent(s) // `{SHARED}.` and a quoted schema read as identifiers too
+		if name == "" {
+			return ""
+		}
+		switch strings.ToLower(name) {
+		case "if", "not", "exists", "low_priority", "ignore", "quick", "delayed", "high_priority":
+			s = strings.TrimSpace(rest)
+			continue
+		}
+		rest = strings.TrimSpace(rest)
+		if strings.HasPrefix(rest, ".") {
+			s = strings.TrimSpace(rest[1:])
+			continue
+		}
+		return name
+	}
+	return ""
+}
+
+// readIdent reads one SQL identifier at the start of s (spaces skipped): a backtick- or quote-quoted name, a
+// `{SCHEMA}` placeholder, or a bare name, and returns it with the rest of the statement.
+func readIdent(s string) (name, rest string) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", ""
+	}
+	switch s[0] {
+	case '{':
+		if i := strings.IndexByte(s, '}'); i >= 0 {
+			return s[1:i], s[i+1:]
+		}
+		return "", s
+	case '`', '"', '\'':
+		q := s[0]
+		if i := strings.IndexByte(s[1:], q); i >= 0 {
+			return s[1 : 1+i], s[2+i:]
+		}
+		return "", s
+	}
+	i := 0
+	for i < len(s) && isIdent(s[i]) {
+		i++
+	}
+	return s[:i], s[i:]
+}
+
+// namesRouteTable says s names the route table as a whole identifier: not a longer name such as a backup table, and
+// not inside a quoted literal.
+func namesRouteTable(s string) bool {
+	low := strings.ToLower(s)
+	for from := 0; ; {
+		i := strings.Index(low[from:], routeTableName)
+		if i < 0 {
+			return false
+		}
+		i += from
+		end := i + len(routeTableName)
+		if (i == 0 || !isIdent(low[i-1])) && (end == len(low) || !isIdent(low[end])) {
+			return true
+		}
+		from = i + 1
+	}
 }
 
 func keyword(s string) string {

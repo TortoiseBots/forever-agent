@@ -157,6 +157,17 @@ func auditSpawns(p *dungeon.Plan, w *worldspawn.World, sums map[uint32]bool) spa
 		name := legName(l, li)
 		kept := l.PullGroups[:0]
 		for gi, g := range l.PullGroups {
+			if g.Hold != nil {
+				// A hold is a scripted event. Its units are the event's own and need not stand on the map (a script
+				// spawns them), and the plan format needs at least one entry, so nothing is pruned from it. Its
+				// positions are scripted spawn points, not rows the 15 yd match can judge.
+				if lost := countUnspawned(groupRows(g), idx, sums); lost > 0 {
+					audit.report.Notes = append(audit.report.Notes,
+						fmt.Sprintf("leg %d (%s): pull group %d carries a hold; %d of its rows have no map spawn, so the event was kept as written", li, name, gi+1, lost))
+				}
+				kept = append(kept, g)
+				continue
+			}
 			rows := groupRows(g)
 			var keptRows, lostRows []pullRow
 			for _, r := range rows {
@@ -170,25 +181,13 @@ func auditSpawns(p *dungeon.Plan, w *worldspawn.World, sums map[uint32]bool) spa
 						Entry: r.entry, Leg: name, Group: gi + 1, Part: "pull group", Yd: d})
 				}
 			}
+			for _, r := range lostRows {
+				dropEntry(r.entry, name)
+			}
 			if len(keptRows) == 0 {
-				if g.Hold != nil && len(g.Hold.Entries) > 0 {
-					// The hold is a scripted event and the tool must not drop it: its entries are the event's own
-					// units and need not stand on the map (a script spawns them), and the plan format needs at least
-					// one entry, so the group stays exactly as written. Nothing is reported as dropped.
-					audit.report.Notes = append(audit.report.Notes,
-						fmt.Sprintf("leg %d (%s): pull group %d carries a hold; its entries have no spawn on the map, so the event was kept as written", li, name, gi+1))
-					kept = append(kept, g)
-					continue
-				}
-				for _, r := range lostRows {
-					dropEntry(r.entry, name)
-				}
 				audit.report.Notes = append(audit.report.Notes,
 					fmt.Sprintf("leg %d (%s): pull group %d was removed (all of its entries have no spawn on the map)", li, name, gi+1))
 				continue
-			}
-			for _, r := range lostRows {
-				dropEntry(r.entry, name)
 			}
 			if len(lostRows) == 0 {
 				kept = append(kept, g) // nothing dropped: leave the group's own slices as they are
@@ -203,6 +202,15 @@ func auditSpawns(p *dungeon.Plan, w *worldspawn.World, sums map[uint32]bool) spa
 			// A boss carries no alt_entries (dungeon.Boss), so its own entry is the map's; the helper keeps one rule
 			// for every entry the audit looks up.
 			be := spawnEntry(nil, b.Entry)
+			if b.Hold != nil {
+				// The boss's hold is a scripted event: a script may spawn him, so a missing map spawn never removes
+				// the fight, and his point is the event's spot rather than a row to re-anchor.
+				if !idx.has(be) && !sums[be] {
+					audit.report.Notes = append(audit.report.Notes,
+						fmt.Sprintf("leg %d (%s): boss %d carries a hold and has no spawn on the map, so the fight was kept as written", li, name, b.Entry))
+				}
+				continue
+			}
 			if !idx.has(be) && !sums[be] && b.NoSpawn == "" {
 				dropEntry(b.Entry, name)
 				audit.report.Notes = append(audit.report.Notes,
@@ -296,6 +304,17 @@ func rebuiltPairing(rows []pullRow) ([]uint32, []dungeon.Point) {
 		np--
 	}
 	return entries, positions[:np]
+}
+
+// countUnspawned is how many of a group's rows have neither a map spawn nor a summon.
+func countUnspawned(rows []pullRow, idx *spawnIndex, sums map[uint32]bool) int {
+	n := 0
+	for _, r := range rows {
+		if !idx.has(r.served) && !sums[r.served] {
+			n++
+		}
+	}
+	return n
 }
 
 // pruneAltEntries keeps only the alternate entries of group entries that survived. The loader refuses an

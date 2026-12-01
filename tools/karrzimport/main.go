@@ -307,7 +307,7 @@ func run(c *config) (*report, error) {
 	if !c.dryRun {
 		old, readErr := os.ReadFile(c.outPath)
 		if readErr != nil || string(old) != string(out) {
-			if err := os.WriteFile(c.outPath, out, 0o644); err != nil {
+			if err := writeFileAtomic(c.outPath, out); err != nil {
 				return nil, err
 			}
 		}
@@ -318,6 +318,37 @@ func run(c *config) (*report, error) {
 		}
 	}
 	return rep, nil
+}
+
+// writeFileAtomic replaces path with b through a temporary file in the same directory, then renames it into place:
+// an interrupted or failed write leaves the previous file as it was. The plan defaults to being rewritten in place,
+// so a truncated original would otherwise be gone for good.
+func writeFileAtomic(path string, b []byte) error {
+	mode := os.FileMode(0o644)
+	if st, err := os.Stat(path); err == nil {
+		mode = st.Mode().Perm()
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp) // a no-op after a successful rename
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, mode); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // validatePlan loads the plan bytes, so the loader judges exactly what is written.

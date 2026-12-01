@@ -1026,25 +1026,36 @@ func TestSpawnAuditPrunesAltEntriesOfDroppedRows(t *testing.T) {
 			{"entries":[11372,11350],"positions":[{"x":20,"y":0,"z":0},{"x":22,"y":0,"z":0}],
 			 "alt_entries":{"forever":{"11372":11371,"11350":11351}}}]},
 		{"name":"b","to":{"x":200,"y":0,"z":0},"pull_groups":[
-			{"entries":[11372],"positions":[{"x":150,"y":0,"z":0}],
-			 "alt_entries":{"forever":{"11372":11371}},
-			 "hold":{"instance_data":1,"spot":{"x":150,"y":0,"z":0},"radius":20,"timeout_s":60,"entries":[9]}}]}]}`
+			{"entries":[11372,11350],"positions":[{"x":150,"y":0,"z":0}],
+			 "alt_entries":{"forever":{"11372":11371,"11350":11351}},
+			 "hold":{"instance_data":1,"spot":{"x":150,"y":0,"z":0},"radius":20,"timeout_s":60}}]},
+
+		{"name":"c","to":{"x":300,"y":0,"z":0},"boss":{"entry":4242,"position":{"x":300,"y":0,"z":0},
+			 "hold":{"spot":{"x":300,"y":0,"z":0},"radius":20,"timeout_s":60}}}]}`
 	p := parseTestPlan(t, js)
-	w := &worldspawn.World{Spawns: []worldspawn.Spawn{
-		{Entry: 11351, Pos: dungeon.Point{X: 22}},
-		{Entry: 9, Pos: dungeon.Point{X: 150}},
-	}}
-	auditSpawns(p, w, nil)
+	w := &worldspawn.World{Spawns: []worldspawn.Spawn{{Entry: 11351, Pos: dungeon.Point{X: 22}}}}
+	audit := auditSpawns(p, w, nil)
 	if got := p.Legs[0].PullGroups[0].Entries; !reflect.DeepEqual(got, []uint32{11350}) {
 		t.Fatalf("entries %v, want [11350]", got)
 	}
 	if m := p.Legs[0].PullGroups[0].AltEntries["forever"]; !reflect.DeepEqual(m, map[uint32]uint32{11350: 11351}) {
 		t.Fatalf("alt_entries %+v, want only the surviving 11350", p.Legs[0].PullGroups[0].AltEntries)
 	}
-	// The hold is an event: its group's entries stay as written (a script spawns them, and the format needs one), and
-	// so does the mapping that names them.
-	if g := p.Legs[1].PullGroups[0]; len(g.Entries) != 1 || g.Entries[0] != 11372 || len(g.AltEntries["forever"]) != 1 {
-		t.Fatalf("hold group %+v, want it kept as written", g)
+	// A hold is an event: a mixed group (one row with a map spawn, one without) keeps every row, and so does its
+	// mapping; the plan format needs an entry, so emptying it would be invalid anyway.
+	if g := p.Legs[1].PullGroups[0]; !reflect.DeepEqual(g.Entries, []uint32{11372, 11350}) || len(g.AltEntries["forever"]) != 2 {
+		t.Fatalf("hold group %+v, want it kept exactly as written", g)
+	}
+	// A boss with a hold may be spawned by its script: a missing map spawn never removes the fight.
+	if p.Legs[2].Boss == nil {
+		t.Fatalf("the hold boss was removed")
+	}
+	notes := strings.Join(audit.report.Notes, "\n")
+	if !strings.Contains(notes, "carries a hold") || !strings.Contains(notes, "kept as written") {
+		t.Fatalf("notes %q, want the kept hold events listed", notes)
+	}
+	if len(audit.report.Dropped) != 1 || audit.report.Dropped[0].Entry != 11372 || audit.report.Dropped[0].Count != 1 {
+		t.Fatalf("drops %+v, want only leg a's 11372", audit.report.Dropped)
 	}
 	b, err := dungeon.Marshal(p)
 	if err != nil {
@@ -1091,5 +1102,116 @@ func TestRouteParserSkipsATableLockWrapper(t *testing.T) {
 	}
 	if len(r.rows) != 1 || r.rows[0].Seq != 0 {
 		t.Fatalf("rows %+v, want the insert", r.rows)
+	}
+}
+
+// endWalker returns a complete route that ends at end, whatever the goal: the exact arrival tolerance is judged on the
+// route's end.
+type endWalker struct{ end navmesh.Vec3 }
+
+func (e endWalker) PathTo(mapID uint32, from, to navmesh.Vec3) (navmesh.Route, error) {
+	return navmesh.Route{Kind: navmesh.RouteComplete, End: e.end, Start: from}, nil
+}
+
+func TestWalkPointsWalksIntoAnExactCheckSkipPoint(t *testing.T) {
+	// An exact point is where the direct step is launched from: its check_skip does not exempt the walk into it.
+	w := dungeon.Waypoint{Point: dungeon.Point{X: 10}, Exact: true, CheckSkip: "ramp lip"}
+	if walkSkipped(w) {
+		t.Fatal("an exact waypoint's hop is skipped")
+	}
+	w = dungeon.Waypoint{Point: dungeon.Point{X: 10}, CheckSkip: "ramp lip"}
+	if !walkSkipped(w) {
+		t.Fatal("a plain check_skip hop is walked")
+	}
+	walker := fakeWalker{walkable: func(navmesh.Vec3, navmesh.Vec3) bool { return false }}
+	_, ok, _, err := walkPoints(walker, 189, dungeon.Point{}, hopPointsOf([]dungeon.Waypoint{
+		{Point: dungeon.Point{X: 10}, Exact: true, CheckSkip: "ramp lip"},
+		{Point: dungeon.Point{X: 12}, Direct: true},
+	}, dungeon.Point{X: 100}))
+	if err != nil || ok {
+		t.Fatalf("ok %v err %v, want the unreachable exact point to fail the walk", ok, err)
+	}
+}
+
+func TestWalkPointsExactNeedsTheArrivalTolerance(t *testing.T) {
+	exact := dungeon.Point{X: 10}
+	points := []hopPoint{{p: exact, exact: true}}
+	// 1.6 yd short: the driver would not stand on the point and refuses the direct step.
+	_, ok, first, err := walkPoints(endWalker{end: navmesh.Vec3{8.4, 0, 0}}, 189, dungeon.Point{}, points)
+	if err != nil || ok || !strings.Contains(first, "exact point") {
+		t.Fatalf("ok %v first %q err %v, want a refusal 1.6 yd short", ok, first, err)
+	}
+	// 1.5 yd: the driver's own tolerance.
+	_, ok, first, err = walkPoints(endWalker{end: navmesh.Vec3{8.5, 0, 0}}, 189, dungeon.Point{}, points)
+	if err != nil || !ok {
+		t.Fatalf("ok %v first %q err %v, want 1.5 yd accepted", ok, first, err)
+	}
+	// A plain point keeps the run's 2 yd radius: a route ending 1.6 yd out is fine.
+	_, ok, _, err = walkPoints(endWalker{end: navmesh.Vec3{8.4, 0, 0}}, 189, dungeon.Point{}, []hopPoint{{p: exact}})
+	if err != nil || !ok {
+		t.Fatalf("ok %v err %v, want a plain point to keep the 2 yd radius", ok, err)
+	}
+}
+
+func TestWalkPointsAlwaysWalksAnExactPoint(t *testing.T) {
+	// The leader stands 1 yd from the exact point: a plain point plans nothing there, the exact one is still walked.
+	planned, ok, _, err := walkPoints(endWalker{end: navmesh.Vec3{10, 0, 0}}, 189, dungeon.Point{X: 9},
+		[]hopPoint{{p: dungeon.Point{X: 10}, exact: true}})
+	if err != nil || !ok || planned != 1 {
+		t.Fatalf("planned %d ok %v err %v, want the hop planned", planned, ok, err)
+	}
+}
+
+func TestWriteFileAtomicKeepsTheOriginalOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "plan.json")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "keep"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(target, []byte("new")); err == nil {
+		t.Fatal("replacing a non-empty directory was accepted")
+	}
+	if st, err := os.Stat(target); err != nil || !st.IsDir() {
+		t.Fatalf("the target changed after a failed write: %v %v", st, err)
+	}
+	if ents, err := os.ReadDir(dir); err != nil || len(ents) != 1 {
+		t.Fatalf("a temporary file was left behind: %v %v", ents, err)
+	}
+
+	file := filepath.Join(dir, "ok.json")
+	if err := os.WriteFile(file, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(file, []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(file)
+	if err != nil || string(b) != "new" {
+		t.Fatalf("content %q err %v, want new", b, err)
+	}
+	if st, err := os.Stat(file); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v err %v, want 0600 kept", st.Mode().Perm(), err)
+	}
+}
+
+func TestRouteParserIgnoresOtherTables(t *testing.T) {
+	js := "INSERT INTO playerbot_dungeon_routes_backup (map_id, difficulty, seq, position_x, position_y, position_z) VALUES (189,0,0,9,9,9);\n" +
+		"DELETE FROM playerbot_dungeon_routes_backup WHERE map_id = 189;\n" +
+		"LOCK TABLES playerbot_dungeon_routes_backup WRITE;\n" +
+		"INSERT INTO audit_log (note) VALUES ('playerbot_dungeon_routes');\n" +
+		"INSERT INTO `{SHARED}`.`playerbot_dungeon_routes` (map_id, difficulty, seq, position_x, position_y, position_z) VALUES (189,0,0,1,2,3);\n"
+	path := filepath.Join(t.TempDir(), "dump.sql")
+	if err := os.WriteFile(path, []byte(js), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, err := parseRouteFiles([]string{path}, 189)
+	if err != nil {
+		t.Fatalf("another table's rows were treated as route data: %v", err)
+	}
+	if len(r.rows) != 1 || r.rows[0].Seq != 0 || r.rows[0].P.X != 1 {
+		t.Fatalf("rows %+v, want only the route table's row", r.rows)
 	}
 }
