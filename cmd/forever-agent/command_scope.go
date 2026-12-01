@@ -40,15 +40,16 @@ var commandScopes = map[string]commandScope{
 	"pulltest":         {Turtle: true, Forever: "none"},
 	"fight-score":      {Turtle: true, Forever: "none: Turtle dashboard recordings"},
 	"dashboard-replay": {Turtle: true, Forever: "none: Turtle dashboard recordings"},
-	"rotation":         {Turtle: true, Forever: "none: Turtle brain"},
 	"raid-walk":        {Turtle: true, Forever: "none yet (#108)"},
 	"raid-suite":       {Turtle: true, Forever: "none yet (#108)"},
 	"walk-preflight":   {Turtle: true, Forever: "none yet (#108)"},
 
 	// Both stacks. raid-autopilot is one of them since #108 R4: --forever supervises `forever raid-watch` runs;
-	// decisions reads the Turtle dashboard's captures or, with --leader/--run, the module's rows of one run.
+	// decisions reads the Turtle dashboard's captures or, with --leader/--run, the module's rows of one run;
+	// rotation reads files only and checks them against either stack's spell data (#313 p1 p2).
 	"decisions":       {},
 	"raid-autopilot":  {},
+	"rotation":        {},
 	"fleet":           {},
 	"dashboard":       {},
 	"minimap-extract": {},

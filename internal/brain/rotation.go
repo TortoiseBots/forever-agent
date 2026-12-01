@@ -183,8 +183,47 @@ var rotationName = func(s string) bool {
 	return true
 }
 
-// ParseRotation reads a rotation file's bytes and checks it (Validate).
-func ParseRotation(data []byte) (*Rotation, error) {
+// SpellRow is the part of a spell's data a rotation is checked against: the rank the data numbers
+// it as (the N of "Rank N"; 0 for a name with one id), the character level it is learnt at, and the
+// class word the data gives it. The Turtle table holds no class for a spell and answers "" there.
+type SpellRow struct {
+	Rank  int
+	Level int
+	Class string
+}
+
+// SpellSource is the spell data a rotation file is checked against: the Turtle table
+// (internal/spells) by default, the Forever spell table with rotation check --forever or --spells
+// DIR. A source that names no class for its spells (the Turtle table) cannot tell another class's
+// spell apart, and that check is skipped for it.
+type SpellSource interface {
+	// Name is the spell's name, "" when the data does not name the id.
+	Name(id uint32) string
+	// IDsByName are the ids of a name, case-insensitive.
+	IDsByName(name string) []uint32
+	// Lookup is one spell's row, false for an id the data does not hold.
+	Lookup(id uint32) (SpellRow, bool)
+}
+
+// TurtleSpells is the Turtle spell data (internal/spells): the source every Turtle rotation is
+// checked against, and the default of Validate, ParseRotation and rotation show.
+type TurtleSpells struct{}
+
+func (TurtleSpells) Name(id uint32) string { return spells.Name(id) }
+
+func (TurtleSpells) IDsByName(name string) []uint32 { return spells.IDsByName(name) }
+
+func (TurtleSpells) Lookup(id uint32) (SpellRow, bool) {
+	m, ok := spells.Lookup(id)
+	return SpellRow{Rank: int(m.Rank), Level: int(m.Level)}, ok
+}
+
+// ParseRotation reads a rotation file's bytes and checks it against the Turtle spell data.
+func ParseRotation(data []byte) (*Rotation, error) { return ParseRotationWith(data, nil) }
+
+// ParseRotationWith reads a rotation file's bytes and checks it against src; a nil src is the
+// Turtle table (rotation check --forever passes a source over the Forever data).
+func ParseRotationWith(data []byte, src SpellSource) (*Rotation, error) {
 	var r Rotation
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
@@ -194,15 +233,23 @@ func ParseRotation(data []byte) (*Rotation, error) {
 	if d.More() {
 		return nil, errors.New("rotation file: more than one value")
 	}
-	if err := r.Validate(); err != nil {
+	if err := r.ValidateWith(src); err != nil {
 		return nil, err
 	}
 	r.sha = shortSHA(data)
 	return &r, nil
 }
 
-// Validate checks the rotation against the formats rules and the spell data.
-func (r *Rotation) Validate() error {
+// Validate checks the rotation against the format rules and the Turtle spell data.
+func (r *Rotation) Validate() error { return r.ValidateWith(nil) }
+
+// ValidateWith checks the rotation against the format rules and the spell data of src; a nil src
+// is the Turtle table. A source that names the class of its spells also refuses a spell of another
+// class (the Forever table does; the Turtle table has no class column).
+func (r *Rotation) ValidateWith(src SpellSource) error {
+	if src == nil {
+		src = TurtleSpells{}
+	}
 	bad := func(path, format string, a ...any) error {
 		return fmt.Errorf("rotation %q: %s: %s", r.Name, path, fmt.Sprintf(format, a...))
 	}
@@ -253,7 +300,7 @@ func (r *Rotation) Validate() error {
 			return bad(path, "id used twice")
 		}
 		ids[p.ID] = true
-		if err := p.validate(r.Class); err != nil {
+		if err := p.validate(r.Class, src); err != nil {
 			return bad(path, "%v", err)
 		}
 	}
@@ -267,7 +314,7 @@ func (r *Rotation) Validate() error {
 	return nil
 }
 
-func (p *Priority) validate(class string) error {
+func (p *Priority) validate(class string, src SpellSource) error {
 	switch p.Kind {
 	case "", "cast", "next_swing":
 		if (p.Spell == "") == (p.SpellID == 0) {
@@ -315,16 +362,37 @@ func (p *Priority) validate(class string) error {
 	}
 	name := p.Spell
 	if p.SpellID != 0 {
-		if name = spells.Name(p.SpellID); name == "" {
+		if name = src.Name(p.SpellID); name == "" {
 			return fmt.Errorf("spell_id %d is not in the spell data", p.SpellID)
 		}
 	}
 	if name != "" {
-		ids := spells.IDsByName(name)
+		ids := src.IDsByName(name)
 		if len(ids) == 0 {
 			return fmt.Errorf("no spell is named %q", name)
 		}
-		if first := FirstRankLevels(name); p.Level > 0 && !p.Talent && !slices.Contains(first, p.Level) {
+		cands := ids // the ids the file's class can cast: the name's ids, narrowed by class below
+		pinned := false
+		if p.SpellID != 0 && len(sourceClasses(src, ids)) > 0 {
+			// A classed source (the Forever table) reads an explicit id on its own: its row answers the
+			// class, and the id alone is what its level and rank are checked against. An id that source
+			// does not hold (a name-only id) has no row to read, and the name's ids answer instead. The
+			// Turtle table names no class, and its checks stay as they were.
+			if _, ok := src.Lookup(p.SpellID); ok {
+				cands, pinned = []uint32{p.SpellID}, true
+			}
+		}
+		if class != "" {
+			if m, ok := src.Lookup(p.SpellID); p.SpellID != 0 && ok && m.Class != "" && m.Class != class {
+				return fmt.Errorf("%s: a %s spell, and the file is for a %s", name, m.Class, class)
+			}
+			if !pinned { // a name: the file's class's chain, never another class's rows
+				if cands = classIDs(src, ids, class); len(cands) == 0 {
+					return fmt.Errorf("%s: a %s spell, and the file is for a %s", name, strings.Join(sourceClasses(src, ids), "/"), class)
+				}
+			}
+		}
+		if first := firstRankLevelsOf(src, cands); p.Level > 0 && !p.Talent && !slices.Contains(first, p.Level) {
 			return fmt.Errorf("%s: the first rank is learned at level %v in the spell data, the file says %d", name, first, p.Level)
 		}
 		if p.Level == 0 && !p.Talent && p.SpellID == 0 {
@@ -332,8 +400,8 @@ func (p *Priority) validate(class string) error {
 		}
 		if p.Rank > 0 {
 			found := false
-			for _, id := range ids {
-				if m, ok := spellMeta(id); ok && int(m.Rank) == p.Rank {
+			for _, id := range cands {
+				if m, ok := src.Lookup(id); ok && m.Rank == p.Rank {
 					found = true
 					break
 				}
@@ -343,27 +411,71 @@ func (p *Priority) validate(class string) error {
 			}
 		}
 	}
-	return p.When.validate()
+	return p.When.validate(src)
 }
 
-// FirstRankLevels are the character levels at which the first rank of a spell is learned: the levels of the spells of that name with
+// classIDs narrows a name's ids to the rows of one class: the spells a file of that class can cast.
+// A name shared by several classes keeps only that class's chain, so its levels and ranks are the
+// class's own. A source that names no class for any of the ids (the Turtle table, a names-only
+// name) has nothing to narrow, and every id stays.
+func classIDs(src SpellSource, ids []uint32, class string) []uint32 {
+	if class == "" {
+		return ids
+	}
+	var classed, ofClass []uint32
+	for _, id := range ids {
+		m, ok := src.Lookup(id)
+		if !ok || m.Class == "" {
+			continue
+		}
+		classed = append(classed, id)
+		if m.Class == class {
+			ofClass = append(ofClass, id)
+		}
+	}
+	if len(classed) == 0 {
+		return ids
+	}
+	return ofClass
+}
+
+// sourceClasses are the class words the source names for a name's spell ids, ascending and without
+// repeats; none when the source has no class for any of them (the Turtle table, a names-only id).
+func sourceClasses(src SpellSource, ids []uint32) []string {
+	var out []string
+	for _, id := range ids {
+		if m, ok := src.Lookup(id); ok && m.Class != "" && !slices.Contains(out, m.Class) {
+			out = append(out, m.Class)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// FirstRankLevels are the character levels at which the first rank of a spell is learned in the
+// Turtle spell data; firstRankLevelsOf is the same check against any source.
+func FirstRankLevels(name string) []int {
+	return firstRankLevelsOf(TurtleSpells{}, spells.IDsByName(name))
+}
+
+// firstRankLevelsOf are the character levels at which the first rank of a spell is learned: the levels of the given spells with
 // "Rank 1" in the spell data, or, for a name with no such spell (a talent, a spell without ranks), the levels of the rankless ones. The
 // data holds creatures' copies of the same name too, which is why there can be more than one; a file's level must be one of them.
-func FirstRankLevels(name string) []int {
+func firstRankLevelsOf(src SpellSource, ids []uint32) []int {
 	var ranked, rankless []int
 	add := func(l *[]int, v int) {
 		if !slices.Contains(*l, v) {
 			*l = append(*l, v)
 		}
 	}
-	for _, id := range spells.IDsByName(name) {
-		m, ok := spellMeta(id)
+	for _, id := range ids {
+		m, ok := src.Lookup(id)
 		switch {
 		case !ok || m.Level == 0:
 		case m.Rank == 1:
-			add(&ranked, int(m.Level))
+			add(&ranked, m.Level)
 		case m.Rank == 0:
-			add(&rankless, int(m.Level))
+			add(&rankless, m.Level)
 		}
 	}
 	out := ranked
@@ -374,7 +486,7 @@ func FirstRankLevels(name string) []int {
 	return out
 }
 
-func (w *Conditions) validate() error {
+func (w *Conditions) validate(src SpellSource) error {
 	switch w.State {
 	case "", "combat", "rest", "any":
 	default:
@@ -402,7 +514,7 @@ func (w *Conditions) validate() error {
 	}
 	for _, l := range auras {
 		for _, a := range l {
-			if !spells.HasName(a) {
+			if len(src.IDsByName(a)) == 0 {
 				return fmt.Errorf("when: no aura is named %q", a)
 			}
 		}
@@ -942,25 +1054,32 @@ func checkRotationActions(strats []*Strategy) error {
 
 // ---- spell data for show ----
 
-// RankAt is the spell id of the rank of a spell name that a character of that level casts: the highest rank whose level is at most
-// the character's, 0 when none is. Spells that share the name but have no rank (passives, talents' own effects) are passed over.
+// RankAt is the spell id of the rank of a spell name that a character of that level casts in the Turtle spell data: the highest rank
+// whose level is at most the character's, 0 when none is. Spells that share the name but have no rank (passives, talents' own effects)
+// are passed over.
 func RankAt(name string, level int) uint32 {
+	return rankAt(TurtleSpells{}, spells.IDsByName(name), level)
+}
+
+// rankAt is RankAt over the given ids of any spell source (rotation show --forever reads the Forever
+// table this way, with the file's class's ids).
+func rankAt(src SpellSource, ids []uint32, level int) uint32 {
 	var best, firstRankless uint32
 	bestRank, ranked := -1, false
-	for _, id := range spells.IDsByName(name) { // lowest id first
-		m, ok := spellMeta(id)
+	for _, id := range ids { // lowest id first
+		m, ok := src.Lookup(id)
 		if !ok || m.Level == 0 {
 			continue
 		}
 		if m.Rank == 0 {
-			if firstRankless == 0 && int(m.Level) <= level {
+			if firstRankless == 0 && m.Level <= level {
 				firstRankless = id
 			}
 			continue
 		}
 		ranked = true
-		if int(m.Level) <= level && int(m.Rank) > bestRank {
-			best, bestRank = id, int(m.Rank)
+		if m.Level <= level && m.Rank > bestRank {
+			best, bestRank = id, m.Rank
 		}
 	}
 	if !ranked {
@@ -969,8 +1088,14 @@ func RankAt(name string, level int) uint32 {
 	return best
 }
 
-// Describe lists the rotation, highest first, with the spell cast at the level (0: the entry alone).
-func (r *Rotation) Describe(level int) string {
+// Describe lists the rotation against the Turtle spell data, highest first, with the spell cast at the level (0: the entry alone).
+func (r *Rotation) Describe(level int) string { return r.DescribeWith(nil, level) }
+
+// DescribeWith is Describe against src; a nil src is the Turtle table.
+func (r *Rotation) DescribeWith(src SpellSource, level int) string {
+	if src == nil {
+		src = TurtleSpells{}
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "rotation %s (%s %s) sha %s, replaces %s\n", r.Name, r.Class, r.Spec, r.sha, strings.Join(r.Replaces, ", "))
 	if r.Mode == "add" {
@@ -982,16 +1107,17 @@ func (r *Rotation) Describe(level int) string {
 	for i, p := range r.Priorities {
 		spell := p.Spell
 		if p.SpellID != 0 {
-			spell = fmt.Sprintf("#%d %s", p.SpellID, spells.Name(p.SpellID))
+			spell = fmt.Sprintf("#%d %s", p.SpellID, src.Name(p.SpellID))
 		}
 		if spell == "" {
 			spell = "(" + orDefault(p.Kind, "cast") + ")"
 		}
 		fmt.Fprintf(&b, "%2d. %-22s %-24s band %-9s target %-9s", i+1, p.ID, spell, orDefault(p.Band, "normal"), orDefault(p.Target, "fight"))
 		if level > 0 && p.Spell != "" {
-			switch id := RankAt(p.Spell, level); {
+			// The rank cast is the file's class's chain: a name another class shares does not lend it its ranks.
+			switch id := rankAt(src, classIDs(src, src.IDsByName(p.Spell), r.Class), level); {
 			case id != 0:
-				m, _ := spellMeta(id)
+				m, _ := src.Lookup(id)
 				fmt.Fprintf(&b, " level %d: id %d rank %d", level, id, m.Rank)
 			case p.Talent:
 				fmt.Fprintf(&b, " level %d: talent", level)
