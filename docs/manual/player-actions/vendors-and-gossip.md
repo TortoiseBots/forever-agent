@@ -78,11 +78,12 @@ The creature must carry a vendor flag, or the call is refused:
 Without `bag` and `slot` the purchase goes to the backpack and the server picks the free slot (`NullSlot`). With
 them it goes to the named destination, which is how a purchase fits when the backpack is full but a bag has room:
 the packet's container is the bag item's own GUID and the slot is the index inside it (the core resolves a container
-GUID to its bag slot, `ItemHandler.cpp:589-593`). A bag this character does not carry, a slot outside the ranges
-above, and `bag` without `slot` are refused before any packet, as RPC errors. The list is read first when this
-vendor's list is not cached, and the success answer only counts when the inventory then holds more of the item. A
-refusal is `ok: false` with a `vendor_buy_failed` event carrying the server's reason (no money, full bags, sold
-out).
+GUID to its bag slot, `ItemHandler.cpp:589-593`). The server tries the named slot first and falls back to any other
+free place when that slot cannot take the whole quantity (a full slot, or a stack that fills up), so the slot is a
+preference, not a guarantee, and the success answer still says only that the inventory holds more of the item. A bag
+this character does not carry, a slot outside the ranges above, and `bag` without `slot` are refused before any
+packet, as RPC errors. The list is read first when this vendor's list is not cached. A refusal is `ok: false` with a
+`vendor_buy_failed` event carrying the server's reason (no money, full bags, sold out).
 
 # sell
 

@@ -29,6 +29,7 @@ var (
 	lootChest   = wire.GUID{Low: 0xB001, High: uint64(objects.TypeGameObject) << 58}
 	lootDoor    = wire.GUID{Low: 0xB002, High: uint64(objects.TypeGameObject) << 58}
 	lootFarObj  = wire.GUID{Low: 0xB003, High: uint64(objects.TypeGameObject) << 58}
+	lootUnsel   = wire.GUID{Low: 0xB004, High: uint64(objects.TypeGameObject) << 58}
 	lootIDA     = wire.GUID{Low: 0x900A, High: 15 << 58}
 	lootIDB     = wire.GUID{Low: 0x900B, High: 15 << 58}
 	lootIDChest = wire.GUID{Low: 0x900C, High: 15 << 58}
@@ -616,6 +617,11 @@ func TestServeUseObjectAnswersWiderSet(t *testing.T) {
 		{"player casts at the object", func(l *lootWorld, obj wire.GUID) {
 			l.server(wire.SMSGSpellGo, buildSpellGo(itemSelf, itemSelf, combat.CastGUID(0, 772, 2), 772, 0, combat.SpellTarget{Unit: obj}))
 		}, events.KindSpellGo},
+		// A spellcaster object and a trap with playerCast make the character cast the spell on itself
+		// (GameObject.cpp:2849-2853, :3240-3269), so the source and target are both the character.
+		{"player casts it on itself", func(l *lootWorld, obj wire.GUID) {
+			l.server(wire.SMSGSpellGo, buildSpellGo(itemSelf, itemSelf, combat.CastGUID(0, 772, 4), 772, 0, combat.SpellTarget{Unit: itemSelf}))
+		}, events.KindSpellGo},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -630,16 +636,17 @@ func TestServeUseObjectAnswersWiderSet(t *testing.T) {
 	}
 }
 
-// TestServeUseObjectIgnoresAnUnrelatedSpell: a buff on the player in the window is not the object's answer.
+// TestServeUseObjectIgnoresAnUnrelatedSpell: a cast from another unit in the window is not the object's answer.
 func TestServeUseObjectIgnoresAnUnrelatedSpell(t *testing.T) {
 	l := newLootWorld(t)
 	l.place(fakeGameObjectCreate(fakePacked(lootDoor), 0, 1, 0, 0, 17153, 0, 0))
+	other := wire.GUID{Low: 0x5151, High: uint64(objects.TypeUnit) << 58}
 	l.owners[lootDoor] = &lootOwnerDef{use: func() {
-		l.server(wire.SMSGSpellStart, buildSpellStart(itemSelf, itemSelf, combat.CastGUID(0, 772, 3), 772, 0, combat.SpellTarget{Unit: itemSelf}))
+		l.server(wire.SMSGSpellStart, buildSpellStart(other, other, combat.CastGUID(0, 772, 3), 772, 0, combat.SpellTarget{Unit: itemSelf}))
 	}}
 	res, err := l.s.serveUseObject(context.Background(), serveUseObjectParams{GUID: GUID(lootDoor), WaitMS: 30})
 	if err != nil || res.OK || res.Outcome != "none" || res.Event != nil {
-		t.Fatalf("an unrelated spell answered %+v %v", res, err)
+		t.Fatalf("another unit's spell answered %+v %v", res, err)
 	}
 }
 
@@ -656,7 +663,8 @@ func TestServeUseObjectNoAnswerHintsTheDistance(t *testing.T) {
 }
 
 // TestServeGameObjectRowHints: a row carries the display id, CreatedBy, locked (GO_FLAG_LOCKED) and a usable hint that
-// reads the type and flags the core's use checks, so a plan can skip a generic or in-use object before a use.
+// reads the type and flags the core's use checks, so a plan can skip a generic, unselectable or in-use object before a
+// use.
 func TestServeGameObjectRowHints(t *testing.T) {
 	l := newLootWorld(t)
 	// A packed GUID whose type byte is absent reads as empty (wire.ReadPackedGUID), so name a unit.
@@ -664,8 +672,11 @@ func TestServeGameObjectRowHints(t *testing.T) {
 	l.place(fakeGameObjectCreateFields(fakePacked(lootDoor), 0, 1, 0, 0, 17153, 0, 0, 1369, 0x2, createdBy))
 	l.place(fakeGameObjectCreateFields(fakePacked(lootChest), 0, 2, 0, 0, 2842, 0, 3, 99, 0x1, wire.GUID{}))
 	l.place(fakeGameObjectCreateFields(fakePacked(lootFarObj), 0, 3, 0, 0, 2842, 0, 5, 98, 0, wire.GUID{}))
+	// The flags the core writes to a group-loot chest the receiver may not loot: locked and not selectable
+	// (ViewerDependentValues.h:620-629).
+	l.place(fakeGameObjectCreateFields(fakePacked(lootUnsel), 0, 4, 0, 0, 2842, 0, 3, 97, 0x2|0x10, wire.GUID{}))
 	rows, err := l.s.serveGameObjects(serveGameObjectsParams{})
-	if err != nil || len(rows) != 3 {
+	if err != nil || len(rows) != 4 {
 		t.Fatalf("rows %+v %v", rows, err)
 	}
 	door := rows[0]
@@ -680,6 +691,9 @@ func TestServeGameObjectRowHints(t *testing.T) {
 	}
 	if generic := rows[2]; generic.Usable {
 		t.Fatalf("a generic object is usable: %+v", generic)
+	}
+	if unsel := rows[3]; unsel.Usable || !unsel.Locked {
+		t.Fatalf("an unselectable chest row %+v", unsel)
 	}
 }
 

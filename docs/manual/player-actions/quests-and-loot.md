@@ -217,12 +217,14 @@ A door or lever answers `ok: true` with no window and a state change event.
 | `gossip` | The object answered with a menu. |
 | `quest_list`, `quest_details`, `quest_request_items`, `quest_offer_reward` | A quest giver's list, or one of its panels. |
 | `vendor_list` / `trainer_list` | The object opened a vendor's or a trainer's list. |
-| `spell_start` / `spell_go` | The object cast a spell, or the character cast one at the object. |
+| `spell_start` / `spell_go` | The object cast a spell, or the character cast one at the object or on itself (a game object whose use makes the player cast, a spellcaster object or a trap's player cast). |
 | `none` | Nothing came back within `wait_ms` (default 4000 ms). |
 
-Every outcome except `none` names the object as the event's source (a spell may instead be the character's own cast
-with the object as its target), so an unrelated spell or menu from another unit in the window is not taken for the
-object's answer.
+The gossip, quest, vendor, trainer and spell outcomes name the object as the event's source (a spell may instead be
+the character's own cast, at the object or on itself), so a menu or spell from another unit in the window is not
+taken for the object's answer. An object's own cast also counts when it is the object's reaction in the window
+rather than this use's (a trap firing on its own); the event's `source` and `target` say which unit the spell
+touched. A loot window and a state change are the session's own evidence.
 
 When the outcome is `none`, `hint` says why it may have failed: the object is too far (this call never walks) or it
 is locked. A summoning ritual (object type 18) answers `none` on purpose when it waits for its other users; the
@@ -237,9 +239,10 @@ result marks it with `ritual: true`.
 
 `flags` is the object's `GAMEOBJECT_FLAGS` word and `locked` its `GO_FLAG_LOCKED` bit (the object needs a key, a spell
 or an event). `usable` is a hint that a use can do something: false for a generic object (the core's use has no case
-for one) and for an object in use, in a multi-use lock or condition-gated; reach and the object's own conditions stay
-the server's to check. `created_by` is the unit that summoned the object (a ritual, a trap) and is left out when
-nothing did. ForeverCore's object update block has no dynamic-flags field, so a row carries no `dyn_flags`.
+for one) and for an object in use, in a multi-use lock, condition-gated or not selectable (a group-loot chest the
+character may not loot); reach and the object's own conditions stay the server's to check. `created_by` is the unit
+that summoned the object (a ritual, a trap) and is left out when nothing did. ForeverCore's object update block has
+no dynamic-flags field, so a row carries no `dyn_flags`.
 
 ## roll
 

@@ -172,19 +172,22 @@ type ServeGameObject struct {
 
 // The GameObjectFlags bits the row uses (SharedDefines.h:3237-3255).
 const (
-	goFlagInUse        uint32 = 0x00000001
-	goFlagInteractCond uint32 = 0x00000004
-	goFlagInMultiUse   uint32 = 0x00200000
+	goFlagInUse         uint32 = 0x00000001
+	goFlagInteractCond  uint32 = 0x00000004
+	goFlagNotSelectable uint32 = 0x00000010
+	goFlagInMultiUse    uint32 = 0x00200000
 	// goTypeGeneric is GAMEOBJECT_TYPE_GENERIC (SharedDefines.h:3165-3215): GameObject::Use has no case for it, so a
 	// use of one does nothing.
 	goTypeGeneric int8 = 5
 )
 
 // GOUsable is a hint, from what the update fields say, that CMSG_GAMEOBJ_USE can do something: a generic object's use
-// falls through the core's type switch, and an object in use, in a multi-use lock or condition-gated takes no use.
-// Reach and the object's own conditions (a key, a quest, a faction) are checked by the server alone.
+// falls through the core's type switch, and an object in use, in a multi-use lock, condition-gated or not selectable
+// takes no use (the core marks a group-loot chest the receiver may not loot NOT_SELECTABLE,
+// ViewerDependentValues.h:620-629). Reach and the object's own conditions (a key, a quest, a faction) are checked by
+// the server alone.
 func GOUsable(typ int8, flags uint32) bool {
-	return typ != goTypeGeneric && flags&(goFlagInUse|goFlagInteractCond|goFlagInMultiUse) == 0
+	return typ != goTypeGeneric && flags&(goFlagInUse|goFlagInteractCond|goFlagNotSelectable|goFlagInMultiUse) == 0
 }
 
 // ServeUseObjectResult is use_object's answer. Outcome is the answering event's kind (loot_open, loot_error, gossip,
@@ -727,9 +730,10 @@ func (s *session) useAnswersNow() useAnswerState {
 }
 
 // useAnswered reports whether something after since answers a use of object: an event the object answered (a menu, a
-// quest list, a vendor or trainer list, a spell it cast or the player cast at it), or a vendor list or quest panel
-// this use opened. A spell counts only when the object is its source, or the player is its source and the object its
-// target, so an unrelated buff landing in the window does not. A state change stays the caller's own check.
+// quest list, a vendor or trainer list, a spell it cast or the player cast), or a vendor list or quest panel this use
+// opened. A player's spell counts when it names the object as its target or itself as both (a game object whose use
+// makes the player cast the spell, a trap's player cast, a spellcaster object), so a cast from another unit in the
+// window does not. A state change stays the caller's own check.
 func (s *session) useAnswered(since uint64, object wire.GUID, before useAnswerState) bool {
 	return s.useAnswerEvent(since, object) != nil || s.useAnswerPanel(before, object) != ""
 }
@@ -760,7 +764,7 @@ func (s *session) useAnswerEvent(since uint64, object wire.GUID) *Event {
 			var answers bool
 			switch e.Kind {
 			case events.KindSpellStart, events.KindSpellGo:
-				answers = e.SourceGUID == obj || (e.SourceGUID == self && e.TargetGUID == obj)
+				answers = e.SourceGUID == obj || (e.SourceGUID == self && (e.TargetGUID == obj || e.TargetGUID == self))
 			default:
 				answers = e.SourceGUID == obj
 			}
