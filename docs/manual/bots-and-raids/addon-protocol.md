@@ -209,7 +209,10 @@ derives from the same records:
   `hello.min_addon`, `hello.version`, `hello.caps`, `hello.check`, the verb set
   and the module and add-on versions;
 - `roster.count`, `ack.count` and `err.count`;
-- `problems.count`, the reader's own problem list.
+- `problems.count`, counted from the add-on's own dropped replies (a structural
+  roster error, a malformed action, a Lua failure); the reader's `problem.N`
+  codes are carried in the case but not compared, because the add-on's codes
+  differ.
 
 `RAW` takes a space-separated list, so several captures replay in one run. A
 mismatch prints the expect path, the add-on's value and the reader's value and
