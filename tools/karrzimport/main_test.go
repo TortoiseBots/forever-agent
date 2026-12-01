@@ -1396,3 +1396,36 @@ func TestTacticsMergeKeepsTheBossNeverTarget(t *testing.T) {
 		t.Fatalf("the merged plan does not load: %v", err)
 	}
 }
+
+func TestSpawnAuditFoldsConsecutiveEmptyLegs(t *testing.T) {
+	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"a","to":{"x":100,"y":0,"z":0},"pull_groups":[{"entries":[2],"positions":[{"x":20,"y":0,"z":0}]}]},
+		{"name":"b","to":{"x":200,"y":0,"z":0},"pull_groups":[{"entries":[2],"positions":[{"x":200,"y":0,"z":0}]}]},
+		{"name":"c","to":{"x":300,"y":0,"z":0},"pull_groups":[{"entries":[1],"positions":[{"x":300,"y":0,"z":0}]}]}]}`)
+	w := &worldspawn.World{Spawns: []worldspawn.Spawn{{Entry: 1, Pos: dungeon.Point{X: 300}}}}
+	auditSpawns(p, w, nil)
+	if len(p.Legs) != 1 || p.Legs[0].Name != "c" {
+		t.Fatalf("legs %+v, want only c", p.Legs)
+	}
+	want := []dungeon.Waypoint{{Point: dungeon.Point{X: 100}}, {Point: dungeon.Point{X: 200}}}
+	if !reflect.DeepEqual(p.Legs[0].Via, want) {
+		t.Fatalf("via %+v, want both folded destinations in order", p.Legs[0].Via)
+	}
+	if b, err := dungeon.Marshal(p); err != nil {
+		t.Fatal(err)
+	} else if err := validatePlan(b); err != nil {
+		t.Fatalf("the folded plan does not load: %v", err)
+	}
+}
+
+func TestRouteParserRefusesAnUpsertClause(t *testing.T) {
+	js := "INSERT INTO playerbot_dungeon_routes (map_id, difficulty, seq, position_x, position_y, position_z) VALUES (189,0,0,1,2,3);\n" +
+		"INSERT INTO playerbot_dungeon_routes (map_id, difficulty, seq, position_x, position_y, position_z) VALUES (189,0,0,20,2,3) ON DUPLICATE KEY UPDATE position_x = 30;\n"
+	path := filepath.Join(t.TempDir(), "routes.sql")
+	if err := os.WriteFile(path, []byte(js), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseRouteFiles([]string{path}, 189); err == nil || !strings.Contains(strings.ToLower(err.Error()), "duplicate") {
+		t.Fatalf("err %v, want a refusal of the upsert clause", err)
+	}
+}

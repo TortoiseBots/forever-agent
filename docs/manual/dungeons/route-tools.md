@@ -268,7 +268,7 @@ go run ./tools/karrzimport --plan dungeons/NAME.json --routes FILE [--routes FIL
 | Flag | Default | Meaning |
 |---|---|---|
 | `--plan` | required | The plan JSON to update. |
-| `--routes` | required | A route SQL file; repeat it in migration order. Rows of the plan's map and difficulty 0 are collected across the files: a `DELETE` for the map clears what came before, an `UPDATE ... WHERE map_id AND seq` patches one row's position (a `SET` on a key such as `seq`, `map_id` or `difficulty` is refused: the reader cannot replay a renumbering), and `INSERT` adds rows. A dump's `LOCK`/`UNLOCK TABLES` wrapper is skipped; a statement whose target is another table (a backup, a log) is not read, and any other statement on the route table (`REPLACE`, `TRUNCATE`, ...) is refused, never skipped. |
+| `--routes` | required | A route SQL file; repeat it in migration order. Rows of the plan's map and difficulty 0 are collected across the files: a `DELETE` for the map clears what came before, an `UPDATE ... WHERE map_id AND seq` patches one row's position (a `SET` on a key such as `seq`, `map_id` or `difficulty` is refused: the reader cannot replay a renumbering), and `INSERT` adds rows (an `ON DUPLICATE KEY UPDATE` clause is refused: an upsert is not replayed). A dump's `LOCK`/`UNLOCK TABLES` wrapper is skipped; a statement whose target is another table (a backup, a log) is not read, and any other statement on the route table (`REPLACE`, `TRUNCATE`, ...) is refused, never skipped. |
 | `--map` | the plan's | The map id whose rows are read. It must be the plan's own map: the spawn audit and the walk are the plan's map, so another value is refused. |
 | `--seq` | the chain nearest the entrance | The row `seq` range to use, inclusive (`A-B`). Without it the rows split at jumps over 60 yd and the component nearest the plan's `entrance` is taken. |
 | `--tactics` | none | The `DungeonTacticsData_<dungeon>.cpp` file whose `kMobs_*` rows are read. |
@@ -301,7 +301,8 @@ boss summon) leaves the group, and a boss with no spawn loses his boss (a boss w
 would be left with nothing keeps its last pull group or boss instead, since the plan format needs one. A leg that loses
 everything but its `to` moves that `to` into the next leg's start and goes, when the next leg is neither optional nor
 skipped by export and the leg carries no other behavior (a rest gate, a loot switch, `needs_walk`, the Forever check);
-otherwise the content stays. A last leg keeps its content. A pull group's `alt_entries["forever"]`
+a run of such legs folds together, in order, into the first leg that keeps content, and otherwise the content stays. A
+last leg keeps its content. A pull group's `alt_entries["forever"]`
 is read as plan-export and the driver read it: the entry that mapping names is the one looked up in the map's spawns,
 so a Turtle entry already mapped to a spawned Forever entry is kept rather than dropped as Turtle-only, and a dropped
 entry's mapping goes with it. A pull group or boss that carries a hold is a scripted event: its units are the event's

@@ -253,6 +253,11 @@ func insertRows(stmt string, mapID uint32, file string, byKey map[int]crumb) err
 	}
 	diffIdx, hasDiff := idx["difficulty"]
 	body := stmt[vi+len("values"):]
+	// A suffix after the tuple list (ON DUPLICATE KEY UPDATE, ON CONFLICT, ...) changes which value wins; this reader
+	// does not replay it, so the statement is refused rather than read as a plain insert.
+	if tail := strings.TrimSpace(afterTuples(body)); tail != "" {
+		return fmt.Errorf("INSERT: %q follows the VALUES tuples; an upsert clause is not read", tail)
+	}
 	for _, tuple := range splitTuples(body) {
 		vals := splitTop(tuple, ',')
 		get := func(i int) string {
@@ -660,6 +665,41 @@ func splitTop(s string, sep byte) []string {
 	}
 	out = append(out, s[start:])
 	return out
+}
+
+// afterTuples returns what follows the last top-level `(...)` group of s.
+func afterTuples(s string) string {
+	depth := 0
+	var quote byte
+	end := -1
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == '\\' {
+				i++
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"', '`':
+			quote = c
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				end = i + 1
+			}
+		}
+	}
+	if end < 0 {
+		return s
+	}
+	return s[end:]
 }
 
 // splitTuples returns the top-level `(...)` groups of a VALUES body.

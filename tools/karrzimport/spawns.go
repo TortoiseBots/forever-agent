@@ -258,18 +258,36 @@ func auditSpawns(p *dungeon.Plan, w *worldspawn.World, sums map[uint32]bool) spa
 	}
 
 	// A leg left with nothing but its `to` moves that `to` into the next leg's start. The walk rule is the driver's
-	// own: the next leg starts where the previous one ended.
-	for li := 0; li < len(p.Legs); li++ {
+	// own: the next leg starts where the previous one ended. A run of such legs folds together, in order, into the
+	// first leg that keeps content: folding them one at a time would leave the second with a via but nothing to run,
+	// which the loader refuses.
+	for li := 0; li < len(p.Legs); {
 		l := &p.Legs[li]
 		if !legEmpty(l) || !legFoldable(p, li, l) {
+			li++
 			continue
 		}
-		next := &p.Legs[li+1]
-		next.Via = append([]dungeon.Waypoint{{Point: l.To}}, next.Via...)
-		audit.report.Notes = append(audit.report.Notes,
-			fmt.Sprintf("leg %d (%s): left with nothing; its to moved into leg %d's via front", li, legName(l, li), li+1))
-		p.Legs = append(p.Legs[:li], p.Legs[li+1:]...)
-		li--
+		j := li
+		var tos []dungeon.Point
+		for j < len(p.Legs) && legEmpty(&p.Legs[j]) && legFoldable(p, j, &p.Legs[j]) {
+			tos = append(tos, p.Legs[j].To)
+			j++
+		}
+		if j == len(p.Legs) {
+			// Unreachable for a loaded plan (a last leg is never foldable), but never remove a leg with no successor.
+			li++
+			continue
+		}
+		for k := li; k < j; k++ {
+			audit.report.Notes = append(audit.report.Notes,
+				fmt.Sprintf("leg %d (%s): left with nothing; its to moved into leg %d's via front", k, legName(&p.Legs[k], k), li))
+		}
+		via := make([]dungeon.Waypoint, 0, len(tos)+len(p.Legs[j].Via))
+		for _, to := range tos {
+			via = append(via, dungeon.Waypoint{Point: to})
+		}
+		p.Legs[j].Via = append(via, p.Legs[j].Via...)
+		p.Legs = append(p.Legs[:li], p.Legs[j:]...)
 	}
 
 	audit.report.Dropped = dropped
