@@ -853,7 +853,7 @@ func (s *session) Release(ctx context.Context) error {
 	// already a ghost has no such point (observeSelf left it unknown), so the release keeps the unknown and the
 	// corpse query below is the only source.
 	if validPoint(CorpsePoint{X: s.mover.X, Y: s.mover.Y, Z: s.mover.Z}) && (!d.hasCorpse || d.sawDeath) {
-		d.corpse = CorpsePoint{X: s.mover.X, Y: s.mover.Y, Z: s.mover.Z, MapID: int32(s.world.MapID())}
+		d.corpse = CorpsePoint{X: s.mover.X, Y: s.mover.Y, Z: s.mover.Z, MapID: int32(s.world.MapID()), ShowMapID: int32(s.world.MapID())}
 		d.hasCorpse = true
 		d.corpseSeen = true
 	}
