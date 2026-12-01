@@ -353,9 +353,9 @@ func updateRows(stmt string, mapID uint32, file string, byKey map[int]crumb) err
 	if !f.hasMap {
 		return fmt.Errorf("UPDATE playerbot_dungeon_routes has no map_id condition")
 	}
-	if !f.mapMatches(mapID) || f.impossible || !f.diffMatches(0) {
-		return nil
-	}
+	// The SET columns are judged before the WHERE filter: a key change on a row outside the selection now can bring
+	// the row into it (a difficulty 1 row moved to 0), so skipping the statement unfiltered would silently read less
+	// than the file says.
 	assign := map[string]float64{}
 	for _, a := range splitTop(set, ',') {
 		eq := strings.IndexByte(a, '=')
@@ -375,6 +375,9 @@ func updateRows(stmt string, mapID uint32, file string, byKey map[int]crumb) err
 			// it rather than leave the row where it was and credit the file for a move it never made.
 			return fmt.Errorf("UPDATE SET %s: this tool reads position_x, position_y and position_z, so a key it cannot replay is refused", col)
 		}
+	}
+	if !f.mapMatches(mapID) || f.impossible || !f.diffMatches(0) {
+		return nil
 	}
 	for seq, c := range byKey {
 		if !f.seqMatches(seq) {

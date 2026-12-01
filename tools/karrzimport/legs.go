@@ -492,10 +492,16 @@ func legWalkNote(l *dungeon.Leg) string {
 // the conversion's walk, with any special waypoint of ours still in place around them.
 func viaHasCrumbs(via []dungeon.Waypoint, ch *chain, cand *candidate) bool {
 	var plain []dungeon.Point
-	for _, w := range via {
-		if !isSpecial(w) {
-			plain = append(plain, w.Point)
+	for i, w := range via {
+		if isSpecial(w) {
+			continue
 		}
+		// The ordinary waypoint a direct step launches from is ours, not a crumb: the swap kept it, and a rerun must
+		// recognize its own output.
+		if i+1 < len(via) && via[i+1].Direct && !via[i+1].GMCross {
+			continue
+		}
+		plain = append(plain, w.Point)
 	}
 	if len(plain) != len(cand.idx) {
 		return false

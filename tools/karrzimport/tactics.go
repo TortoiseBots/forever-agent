@@ -360,10 +360,23 @@ func mergeTactics(p *dungeon.Plan, t *tacticsFile, spawns *spawnIndex) tacticsMe
 		if len(want) == 0 {
 			continue
 		}
+		// The plan's own never_target wins: the loader refuses an entry in both lists, and the plan's decision not to
+		// touch a unit is deliberate.
+		var carries []uint32
+		for _, e := range want {
+			if b.Tactics != nil && containsEntry(b.Tactics.NeverTarget, e) {
+				out.Skipped = append(out.Skipped, tacticsSkip{Entry: e, List: "tactics.kill_first", Reason: "conflict: kept ours (the boss tactics' never_target has it)"})
+				continue
+			}
+			carries = append(carries, e)
+		}
+		if len(carries) == 0 {
+			continue
+		}
 		if b.Tactics == nil {
 			b.Tactics = &tactics.Tactics{}
 		}
-		added := appendUnique(&b.Tactics.KillFirst, want)
+		added := appendUnique(&b.Tactics.KillFirst, carries)
 		if len(added) > 0 {
 			out.Boss = append(out.Boss, bossTacticsAdd{Leg: li, Boss: b.Entry, Added: added})
 		}

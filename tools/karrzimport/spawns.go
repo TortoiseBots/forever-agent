@@ -181,9 +181,6 @@ func auditSpawns(p *dungeon.Plan, w *worldspawn.World, sums map[uint32]bool) spa
 						Entry: r.entry, Leg: name, Group: gi + 1, Part: "pull group", Yd: d})
 				}
 			}
-			for _, r := range lostRows {
-				dropEntry(r.entry, name)
-			}
 			if len(keptRows) == 0 {
 				// The loader refuses a leg with no pull group, step, boss or after-boss step. Removing the group is
 				// only safe when the leg keeps another piece of content, or when what is left is nothing but its `to`
@@ -195,9 +192,15 @@ func auditSpawns(p *dungeon.Plan, w *worldspawn.World, sums map[uint32]bool) spa
 					kept = append(kept, g)
 					continue
 				}
+				for _, r := range lostRows {
+					dropEntry(r.entry, name)
+				}
 				audit.report.Notes = append(audit.report.Notes,
 					fmt.Sprintf("leg %d (%s): pull group %d was removed (all of its entries have no spawn on the map)", li, name, gi+1))
 				continue
+			}
+			for _, r := range lostRows {
+				dropEntry(r.entry, name)
 			}
 			if len(lostRows) == 0 {
 				kept = append(kept, g) // nothing dropped: leave the group's own slices as they are
@@ -258,7 +261,7 @@ func auditSpawns(p *dungeon.Plan, w *worldspawn.World, sums map[uint32]bool) spa
 	// own: the next leg starts where the previous one ended.
 	for li := 0; li < len(p.Legs); li++ {
 		l := &p.Legs[li]
-		if !legEmpty(l) || li == len(p.Legs)-1 {
+		if !legEmpty(l) || !legFoldable(p, li, l) {
 			continue
 		}
 		next := &p.Legs[li+1]
@@ -336,16 +339,24 @@ func bossSurvives(b *dungeon.Boss, idx *spawnIndex, sums map[uint32]bool) bool {
 	return idx.has(be) || sums[be]
 }
 
-// legFoldable says what is left of the leg would be nothing but its `to` and the next leg can take it: both the pull
-// groups and the boss go, and the leg has no walk points, steps, leave row, skip, leftover entries, optional item or
-// notes. The folder after the audit moves the `to` into the next leg's via and removes the leg; a last leg cannot fold,
-// so its remaining content stays.
+// legFoldable says what is left of the leg would be nothing but its `to` and the next leg can take it as it ran: both
+// the pull groups and the boss go, the leg has no walk points, steps, leave row, skip, leftover entries, optional item,
+// notes or leg-level behavior (export skip, rest gate, loot switch, needs_walk, the Forever check), and the next leg is
+// neither optional nor skipped by export. The folder after the audit moves the `to` into the next leg's via and removes
+// the leg; a last leg cannot fold, so its remaining content stays.
 func legFoldable(p *dungeon.Plan, li int, l *dungeon.Leg) bool {
-	if li == len(p.Legs)-1 {
+	if li >= len(p.Legs)-1 {
 		return false
 	}
+	next := &p.Legs[li+1]
+	if next.Optional != nil || next.SkipExport {
+		return false // the moved point would run and export only with the next leg
+	}
+	if l.Optional != nil || l.SkipExport || l.Rest != nil || l.CompanionsLoot != nil || l.NeedsWalk || l.ForeverChecked {
+		return false // a leg-level behavior the fold cannot carry
+	}
 	return len(l.Via) == 0 && len(l.Steps) == 0 && len(l.AfterBoss) == 0 && len(l.Leave) == 0 &&
-		len(l.Skip) == 0 && len(l.LeftoverEntries) == 0 && l.Optional == nil && len(l.Notes) == 0
+		len(l.Skip) == 0 && len(l.LeftoverEntries) == 0 && len(l.Notes) == 0
 }
 
 // countUnspawned is how many of a group's rows have neither a map spawn nor a summon.

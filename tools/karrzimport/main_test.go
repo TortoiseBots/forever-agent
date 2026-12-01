@@ -1288,3 +1288,111 @@ func TestSpawnAuditKeepsTheLastContentOfALeg(t *testing.T) {
 		t.Fatalf("the audited plan does not load: %v", err)
 	}
 }
+
+func TestRunRefusesAMapOverrideThatIsNotThePlansMap(t *testing.T) {
+	dir := t.TempDir()
+	plan := filepath.Join(dir, "synthetic.json")
+	js := `{"version":1,"name":"synthetic","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"one","to":{"x":100,"y":0,"z":0},"pull_groups":[{"entries":[1],"positions":[{"x":99,"y":0,"z":0}]}]}]}`
+	if err := os.WriteFile(plan, []byte(js), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config{planPath: plan, routeFiles: []string{"testdata/routes_a.sql"},
+		mapID: 33, mapSet: true, sourceCommit: defaultSourceCommit}
+	_, err := run(cfg)
+	if err == nil || !strings.Contains(err.Error(), "--map 33") {
+		t.Fatalf("err %v, want a refusal of the wrong map", err)
+	}
+	b, err := os.ReadFile(plan)
+	if err != nil || string(b) != js {
+		t.Fatalf("the plan changed: %v", err)
+	}
+}
+
+func TestRouteParserRefusesAKeyUpdateItWouldFilterOut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "routes.sql")
+	js := "UPDATE playerbot_dungeon_routes SET difficulty = 0 WHERE map_id = 189 AND difficulty = 1;"
+	if err := os.WriteFile(path, []byte(js), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseRouteFiles([]string{path}, 189); err == nil || !strings.Contains(err.Error(), "difficulty") {
+		t.Fatalf("err %v, want a refusal of the difficulty change (its row is outside the filter)", err)
+	}
+}
+
+func TestSpawnAuditDoesNotFoldIntoASkippedLeg(t *testing.T) {
+	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"gone","to":{"x":100,"y":0,"z":0},"pull_groups":[{"entries":[2],"positions":[{"x":20,"y":0,"z":0}]}]},
+		{"name":"next","to":{"x":200,"y":0,"z":0},"skip_export":true,
+		 "pull_groups":[{"entries":[1],"positions":[{"x":200,"y":0,"z":0}]}]}]}`)
+	w := &worldspawn.World{Spawns: []worldspawn.Spawn{{Entry: 1, Pos: dungeon.Point{X: 200}}}}
+	audit := auditSpawns(p, w, nil)
+	// The next leg is skipped by export: its `to` cannot carry the removed leg's travel, so the group stays instead.
+	if len(p.Legs) != 2 || len(p.Legs[0].PullGroups) != 1 {
+		t.Fatalf("legs %+v, want the group kept (the next leg is skipped by export)", p.Legs)
+	}
+	if !strings.Contains(strings.Join(audit.report.Notes, "\n"), "only content") {
+		t.Fatalf("notes %v, want the kept content listed", audit.report.Notes)
+	}
+	if len(audit.report.Dropped) != 0 {
+		t.Fatalf("drops %+v, want none: the group was kept", audit.report.Dropped)
+	}
+	if b, err := dungeon.Marshal(p); err != nil {
+		t.Fatal(err)
+	} else if err := validatePlan(b); err != nil {
+		t.Fatalf("the audited plan does not load: %v", err)
+	}
+}
+
+func TestLegWalkSwapWithADirectLaunchPointIsIdempotent(t *testing.T) {
+	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"a","to":{"x":100,"y":0,"z":0},"via":[
+			{"x":5,"y":0,"z":0},{"x":8,"y":0,"z":0,"direct":true}],
+		 "pull_groups":[{"entries":[1],"positions":[{"x":99,"y":0,"z":0}]}]}]}`)
+	walker := fakeWalker{walkable: func(from, to navmesh.Vec3) bool {
+		return !(from[0] == 8 && from[1] == 0 && from[2] == 0 && to[0] == 100)
+	}}
+	rep := &report{}
+	legWalk(p, testChain(), walker, 189, rep)
+	if !strings.HasPrefix(rep.Legs[0].Source, "Karrz") {
+		t.Fatalf("source %q (reason %q), want the swap", rep.Legs[0].Source, rep.Legs[0].Reason)
+	}
+	if len(p.Legs[0].Via) < 2 || p.Legs[0].Via[1].Direct != true || p.Legs[0].Via[0].Point != (dungeon.Point{X: 5}) {
+		t.Fatalf("via %+v, want the launch point before the direct step", p.Legs[0].Via)
+	}
+	first := clonePlan(p)
+	source := rep.Legs[0].Source
+	rep2 := &report{}
+	legWalk(p, testChain(), walker, 189, rep2)
+	if !reflect.DeepEqual(first, p) || rep2.Legs[0].Source != source {
+		t.Fatalf("a second pass changed the plan or its source: %+v / %q", p.Legs[0].Via, rep2.Legs[0].Source)
+	}
+}
+
+func TestTacticsMergeKeepsTheBossNeverTarget(t *testing.T) {
+	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"a","to":{"x":100,"y":0,"z":0},"boss":{"entry":100,"position":{"x":100,"y":0,"z":0},
+		 "tactics":{"never_target":[901]}}}]}`)
+	tf, err := parseTacticsFile("testdata/tactics_synthetic.cpp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := mergeTactics(p, tf, nil)
+	if got := p.Legs[0].Boss.Tactics.KillFirst; !reflect.DeepEqual(got, []uint32{902}) {
+		t.Fatalf("boss kill_first %v, want [902]: 901 is the plan's never_target", got)
+	}
+	found := false
+	for _, s := range out.Skipped {
+		if s.Entry == 901 && s.List == "tactics.kill_first" && strings.Contains(s.Reason, "never_target") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("skipped %+v, want 901 reported as a never_target conflict", out.Skipped)
+	}
+	if b, err := dungeon.Marshal(p); err != nil {
+		t.Fatal(err)
+	} else if err := validatePlan(b); err != nil {
+		t.Fatalf("the merged plan does not load: %v", err)
+	}
+}

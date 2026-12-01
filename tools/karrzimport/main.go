@@ -185,9 +185,12 @@ func run(c *config) (*report, error) {
 	if err != nil {
 		return nil, fmt.Errorf("plan: %w", err)
 	}
-	if !c.mapSet {
-		c.mapID = p.Map
+	// The plan's map decides the routes, the spawns and the tiles: an override that differs would audit the plan
+	// against another dungeon's map. --map only names the plan's own map.
+	if c.mapSet && c.mapID != p.Map {
+		return nil, fmt.Errorf("--map %d is not the plan's map %d: the routes, spawns and tiles are the plan's map", c.mapID, p.Map)
 	}
+	c.mapID = p.Map
 	if c.outPath == "" {
 		c.outPath = c.planPath
 	}

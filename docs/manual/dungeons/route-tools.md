@@ -269,7 +269,7 @@ go run ./tools/karrzimport --plan dungeons/NAME.json --routes FILE [--routes FIL
 |---|---|---|
 | `--plan` | required | The plan JSON to update. |
 | `--routes` | required | A route SQL file; repeat it in migration order. Rows of the plan's map and difficulty 0 are collected across the files: a `DELETE` for the map clears what came before, an `UPDATE ... WHERE map_id AND seq` patches one row's position (a `SET` on a key such as `seq`, `map_id` or `difficulty` is refused: the reader cannot replay a renumbering), and `INSERT` adds rows. A dump's `LOCK`/`UNLOCK TABLES` wrapper is skipped; a statement whose target is another table (a backup, a log) is not read, and any other statement on the route table (`REPLACE`, `TRUNCATE`, ...) is refused, never skipped. |
-| `--map` | the plan's | The map id whose rows are read. |
+| `--map` | the plan's | The map id whose rows are read. It must be the plan's own map: the spawn audit and the walk are the plan's map, so another value is refused. |
 | `--seq` | the chain nearest the entrance | The row `seq` range to use, inclusive (`A-B`). Without it the rows split at jumps over 60 yd and the component nearest the plan's `entrance` is taken. |
 | `--tactics` | none | The `DungeonTacticsData_<dungeon>.cpp` file whose `kMobs_*` rows are read. |
 | `--spawns` | none | The map's ForeverCore world export folder (as `tools/dungeongen/export-forever.sh` writes it) or a TSV spawn list. Without it the spawn audit is skipped. |
@@ -298,8 +298,10 @@ and a chain whose floor or hop lookup fails stops the run with an error before a
 
 The spawn audit removes what the map does not have: a pull-group entry with no spawn of its own on the map (and not a
 boss summon) leaves the group, and a boss with no spawn loses his boss (a boss with `no_spawn` is kept). A leg that
-would be left with nothing keeps its last pull group or boss instead, since the plan format needs one; a leg that loses
-everything but its `to` moves that `to` into the next leg's start and goes (the last leg keeps its content). A pull group's `alt_entries["forever"]`
+would be left with nothing keeps its last pull group or boss instead, since the plan format needs one. A leg that loses
+everything but its `to` moves that `to` into the next leg's start and goes, when the next leg is neither optional nor
+skipped by export and the leg carries no other behavior (a rest gate, a loot switch, `needs_walk`, the Forever check);
+otherwise the content stays. A last leg keeps its content. A pull group's `alt_entries["forever"]`
 is read as plan-export and the driver read it: the entry that mapping names is the one looked up in the map's spawns,
 so a Turtle entry already mapped to a spawned Forever entry is kept rather than dropped as Turtle-only, and a dropped
 entry's mapping goes with it. A pull group or boss that carries a hold is a scripted event: its units are the event's
@@ -316,7 +318,9 @@ refuses an entry in both `kill_first` and `cc_priority` unless `cc_always` names
 both ways goes into `kill_first` and not into `cc_priority`. Where the source's crowd-control entry is already the
 plan's own `kill_first` (or its kill entry is already the plan's own `cc_priority`), the plan's list wins: nothing is
 added and the report lists the entry with `conflict: kept ours`; the rule does not look at `cc_always`, so a second
-run on the same output adds nothing. An entry with no spawn on the map is skipped, except a summon. Interrupts, dispels and move-out rules are not written: those are the bot module's boss-tactic rows.
+run on the same output adds nothing. A summon the boss's own `tactics.never_target` names is not added to his
+`kill_first` (the loader refuses the overlap) and is listed as a conflict. An entry with no spawn on the map is
+skipped, except a summon. Interrupts, dispels and move-out rules are not written: those are the bot module's boss-tactic rows.
 
 The tool never changes a pull group's or a boss's position, an approach point, a step, a hold, a gossip, a door, a
 patrol or an event. It writes one plan-level note naming the source files and the commit (replaced, never
