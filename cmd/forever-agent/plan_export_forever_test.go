@@ -76,20 +76,20 @@ func TestPlanExportForeverReport(t *testing.T) {
 func TestPlanExportForeverRefusesABadField(t *testing.T) {
 	dir := t.TempDir()
 	plans := t.TempDir()
-	plan := `{"version":1,"name":"gossipcave","status":"live-checked","map":70,"entrance":{"x":0,"y":0,"z":0},"legs":[{"name":"a","to":{"x":1,"y":0,"z":0},"steps":[{"gossip":{"npc":7607,"near":{"x":12,"y":0,"z":0},"text":"blow","by":"tank"}}]}]}`
-	if err := os.WriteFile(filepath.Join(plans, "gossipcave.json"), []byte(plan), 0o644); err != nil {
+	plan := `{"version":1,"name":"leftovercave","status":"live-checked","map":70,"entrance":{"x":0,"y":0,"z":0},"legs":[{"name":"a","to":{"x":1,"y":0,"z":0},"leftover_entries":[7607],"boss":{"entry":7608,"position":{"x":5,"y":0,"z":0}}}]}`
+	if err := os.WriteFile(filepath.Join(plans, "leftovercave.json"), []byte(plan), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, _, errs := runExport("--forever", "--dir", plans, "--out", dir+"/", "gossipcave")
-	if code != exitUsage || !strings.Contains(errs, "legs[0].steps[0].gossip") {
+	code, _, errs := runExport("--forever", "--dir", plans, "--out", dir+"/", "leftovercave")
+	if code != exitUsage || !strings.Contains(errs, "legs[0].leftover_entries") {
 		t.Fatalf("exit %d: %q", code, errs)
 	}
 	if fs, _ := filepath.Glob(filepath.Join(dir, "*")); len(fs) != 0 {
 		t.Fatalf("a file was written for a refused plan: %v", fs)
 	}
 	// The report names the same field and writes nothing.
-	code, out, _ := runExport("--forever", "--report", "--dir", plans, "gossipcave")
-	if code != exitOK || !strings.Contains(out, "status=refused") || !strings.Contains(out, "refused legs[0].steps[0].gossip") {
+	code, out, _ := runExport("--forever", "--report", "--dir", plans, "leftovercave")
+	if code != exitOK || !strings.Contains(out, "status=refused") || !strings.Contains(out, "refused legs[0].leftover_entries") {
 		t.Fatalf("report: %d %q", code, out)
 	}
 }

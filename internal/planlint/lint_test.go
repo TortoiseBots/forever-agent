@@ -1,6 +1,7 @@
 package planlint
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -136,6 +137,135 @@ func TestLintAggro(t *testing.T) {
 	w := worldOf(worldspawn.Spawn{GUID: 1, Entry: 11, Name: "guard", LevelMax: 60, DetectionYd: 20, Faction: 14,
 		Pos: dungeon.Point{X: 10, Y: 0, Z: 0}})
 	wantOnly(t, lintOne(t, rowsOf(move(0, 0, 0), pull(50, 0, 0, 999)), fakeNav{}, w), LintAggro)
+}
+
+// TestLintFromARowDoesNotCountThePacksBeforeIt: a run placed at a row inside the plan did not pull the packs the rows
+// before it pull, so a stand after the start that lies inside one of those packs' aggro is still a finding. The pull at
+// row 0 takes the guard at (10, 0); the run starts at row 1 (the stand), 10 yd from it.
+func TestLintFromARowDoesNotCountThePacksBeforeIt(t *testing.T) {
+	w := worldOf(worldspawn.Spawn{GUID: 1, Entry: 11, Name: "guard", LevelMax: 60, DetectionYd: 20, Faction: 14,
+		Pos: dungeon.Point{X: 10, Y: 0, Z: 0}})
+	rows := rowsOf(pull(10, 0, 0, 11), move(0, 0, 0), pull(50, 0, 0, 999))
+	if fs := lintOne(t, rows, fakeNav{}, w); len(fs) != 0 {
+		t.Fatalf("the whole plan reports %v; the guard stands where its own pull takes it", fs)
+	}
+	fs, err := Lint(rows, fakeNav{}, Options{Map: 1, Level: 60, World: w,
+		Start: &Start{Row: 1, Point: dungeon.Point{X: 0, Y: 0, Z: 0}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOnly(t, fs, LintAggro)
+}
+
+// TestLintStandLeavesOutOnlyItsOwnPack: a stand leaves out the pack its pull row takes, not every spawn of the row's
+// entries. A pack of the same entry that stands outside the row's reach is another pack, and its aggro at the stand is a
+// finding (a partial run placed at the stand body-pulls it).
+func TestLintStandLeavesOutOnlyItsOwnPack(t *testing.T) {
+	w := worldOf(
+		worldspawn.Spawn{GUID: 1, Entry: 11, Name: "target", LevelMax: 60, DetectionYd: 20, Faction: 14,
+			Pos: dungeon.Point{X: 50, Y: 0, Z: 0}},
+		worldspawn.Spawn{GUID: 2, Entry: 11, Name: "other", LevelMax: 60, DetectionYd: 20, Faction: 14,
+			Pos: dungeon.Point{X: 10, Y: 0, Z: 0}},
+	)
+	// The move at (0, 0) is the stand for the pull at (50, 0) listing entry 11; the other pack of that entry stands 10
+	// yd from the stand and 40 yd from the pull's point, so the pull's reach does not take it.
+	wantOnly(t, lintOne(t, rowsOf(move(0, 0, 0), pull(50, 0, 0, 11)), fakeNav{}, w), LintAggro)
+}
+
+// TestLintStartSkipsTheRowsBeforeIt: a run placed inside the plan starts at its start row, so a navmesh read only a
+// skipped row needs cannot abort the check of the part the run walks. The skipped row stands where the mesh answers an
+// error; the start row's stand is inside the guard's aggro and is reported.
+func TestLintStartSkipsTheRowsBeforeIt(t *testing.T) {
+	w := worldOf(worldspawn.Spawn{GUID: 1, Entry: 11, Name: "guard", LevelMax: 60, DetectionYd: 20, Faction: 14,
+		Pos: dungeon.Point{X: 10, Y: 0, Z: 0}})
+	rows := rowsOf(move(10, 0, 0), move(0, 0, 0), pull(50, 0, 0, 999))
+	nav := fakeNav{floors: func(x, y, lo, hi float32) ([]navmesh.Floor, error) {
+		if x == 10 {
+			return nil, errors.New("corrupt tile")
+		}
+		return nil, nil
+	}}
+	fs, err := Lint(rows, nav, Options{Map: 1, Level: 60, World: w, Start: &Start{Row: 1, Point: dungeon.Point{X: 0, Y: 0, Z: 0}}})
+	if err != nil {
+		t.Fatalf("the check read a row before its start: %v", err)
+	}
+	wantOnly(t, fs, LintAggro)
+}
+
+// TestLintStartCountsOnlyThePullsTheRunMakes: a run placed inside the plan starts at its start row, so a spawn the skipped
+// pull row would have owned is not counted as already pulled. The retained pull owns it and its two bodies exceed the
+// row's own ceiling; with the whole plan's rows the pull owns nothing and the joiner lint stays silent.
+func TestLintStartCountsOnlyThePullsTheRunMakes(t *testing.T) {
+	w := worldOf(
+		worldspawn.Spawn{GUID: 1, Entry: 11, Name: "a", LevelMax: 60, DetectionYd: 20, Faction: 14, Pos: dungeon.Point{X: 0, Y: 25, Z: 0}},
+		worldspawn.Spawn{GUID: 2, Entry: 11, Name: "b", LevelMax: 60, DetectionYd: 20, Faction: 14, Pos: dungeon.Point{X: 0, Y: 26, Z: 0}},
+	)
+	row := func(x, y float32, item uint32) planexport.StepRow {
+		return planexport.StepRow{Kind: planexport.KindPull, X: x, Y: y, Z: 0, Radius: 30, Entries: []uint32{11}, Item: item}
+	}
+	rows := rowsOf(row(1, 0, 0), move(0, 1, 0), row(1, 50, 1))
+	fs, err := Lint(rows, fakeNav{}, Options{Map: 1, Level: 60, World: w, Start: &Start{Row: 1, Point: dungeon.Point{X: 0, Y: 1, Z: 0}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOnly(t, fs, LintJoiners)
+	if fs[0].Severity != SeverityError {
+		t.Fatalf("finding %v, want an error: the bodies are over the row's 1", fs[0])
+	}
+}
+
+// serverNav is fakeNav with the server's own query for the reach and arrival lints.
+type serverNav struct {
+	fakeNav
+	server func(from, to navmesh.Vec3) (navmesh.ServerPath, error)
+}
+
+func (n serverNav) ServerPath(_ uint32, from, to navmesh.Vec3) (navmesh.ServerPath, error) {
+	return n.server(from, to)
+}
+
+func (n serverNav) Plan(_ uint32, from, to navmesh.Vec3) (navmesh.Path, error) {
+	return navmesh.Path{}, nil
+}
+
+// TestLintStartChecksTheFirstHop: the first row a run placed inside the plan checks is walked from the party's start
+// point, so the server's NOPATH answer for that hop is reported. The rows before the start are not read.
+func TestLintStartChecksTheFirstHop(t *testing.T) {
+	nav := serverNav{server: func(from, to navmesh.Vec3) (navmesh.ServerPath, error) {
+		if from[0] == 10 {
+			return navmesh.ServerPath{Type: navmesh.PathNoPath}, nil
+		}
+		return navmesh.ServerPath{Type: navmesh.PathNormal, ActualEnd: to}, nil
+	}}
+	rows := rowsOf(move(100, 0, 0), move(0, 1, 0), pull(50, 0, 0, 999))
+	fs, err := Lint(rows, nav, Options{Map: 1, Level: 60, Start: &Start{Row: 1, Point: dungeon.Point{X: 10}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOnly(t, fs, LintReach)
+	if fs[0].Step != 2 {
+		t.Fatalf("finding %v, want the start row", fs[0])
+	}
+}
+
+// TestLintStartKeepsThePatrolsAlive: a patrol a skipped pull row lists is still alive for a run placed inside the plan,
+// so a stand near its lane is a finding. The whole plan exempts it (the earlier pull takes it).
+func TestLintStartKeepsThePatrolsAlive(t *testing.T) {
+	w := &worldspawn.World{Map: 1,
+		Spawns: []worldspawn.Spawn{{GUID: 1, Entry: 7, Name: "patroller", LevelMax: 60, DetectionYd: 20, Faction: 14,
+			Pos: dungeon.Point{X: 0, Y: 0, Z: 0}}},
+		Patrols: []worldspawn.Patrol{{Entries: []uint32{7}, SpawnGUIDs: []uint64{1},
+			Path: []dungeon.Point{{X: 0, Y: 0, Z: 0}, {X: 100, Y: 0, Z: 0}}}}}
+	rows := rowsOf(pull(0, 1, 0, 7), move(0, 20, 0), pull(50, 0, 0, 999))
+	if fs := lintOne(t, rows, fakeNav{}, w); len(fs) != 0 {
+		t.Fatalf("whole-plan findings %v, want none: the first pull takes the patrol", fs)
+	}
+	fs, err := Lint(rows, fakeNav{}, Options{Map: 1, Level: 60, World: w,
+		Start: &Start{Row: 1, Point: dungeon.Point{X: 0, Y: 20}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOnly(t, fs, LintPatrol)
 }
 
 // A point 2 yd from a patrol lane whose patroller no row pulls.

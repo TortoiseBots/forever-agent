@@ -494,10 +494,10 @@ func testFailedReVerifySkipsTheLogout(t *testing.T) {
 	s.tbFn = func(line string) []string {
 		switch {
 		case strings.HasPrefix(line, ".tb party"):
-			// The first read is the teardown's own check; every later one is
-			// a re-verification immediately before a send, and it no longer
-			// names the hire.
-			if parties.Add(1) == 1 {
+			// The clear gate and the release check both see the hire; every
+			// later read is a re-verification immediately before a send, and
+			// it no longer names the hire.
+			if parties.Add(1) <= 2 {
 				return hireRoster("Acmd", "Bheal")
 			}
 			return hireRoster("Acmd")
@@ -553,9 +553,9 @@ func testFailedReVerifySkipsTheRetry(t *testing.T) {
 	}
 	s.tbFn = func(line string) []string {
 		if strings.HasPrefix(line, ".tb party") {
-			// The teardown's own check and the check before the first send
-			// see the hire; the check before the retry does not.
-			if parties.Add(1) <= 2 {
+			// The clear gate, the release check and the check before the
+			// first send see the hire; the check before the retry does not.
+			if parties.Add(1) <= 3 {
 				return hireRoster("Acmd", "Bheal")
 			}
 			return hireRoster("Acmd")

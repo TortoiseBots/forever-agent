@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,7 +62,7 @@ func buildPlan(t *testing.T, name string) (*dungeon.Plan, planexport.Result) {
 func TestPlanCheckForeverDeadminesObjects(t *testing.T) {
 	p, res := buildPlan(t, "deadmines")
 	w := foreverWorld(t, deadminesForeverSpawns, 36)
-	if fs := planlint.CheckObjects(res.Rows, res.Origins, p, w, foreverServer); len(fs) != 0 {
+	if fs := planlint.CheckObjects(res.Rows, res.Origins, p, w, foreverServer, 0); len(fs) != 0 {
 		t.Fatalf("findings %v, want none", fs)
 	}
 }
@@ -79,7 +81,7 @@ func TestPlanCheckForeverDeadminesMissingDoors(t *testing.T) {
 		_ = rows
 	}
 	w := foreverWorld(t, strings.Join(kept, "\n"), 36)
-	fs := planlint.CheckObjects(res.Rows, res.Origins, p, w, foreverServer)
+	fs := planlint.CheckObjects(res.Rows, res.Origins, p, w, foreverServer, 0)
 	if len(fs) != 2 {
 		t.Fatalf("findings %v, want the two missing doors", fs)
 	}
@@ -90,6 +92,57 @@ func TestPlanCheckForeverDeadminesMissingDoors(t *testing.T) {
 		if !strings.Contains(f.Detail, "16400") && !strings.Contains(f.Detail, "16399") {
 			t.Fatalf("finding %+v names no forever entry", f)
 		}
+	}
+}
+
+// TestLintRowsFromARowSkipsTheEarlierObjects: the object pass honours the run's start too. One Heavy Door's object is gone
+// (the first use_object row fails on the whole plan); a run that starts at the last object row never opens it.
+func TestLintRowsFromARowSkipsTheEarlierObjects(t *testing.T) {
+	p, res := buildPlan(t, "deadmines")
+	var kept []string
+	for _, line := range strings.Split(deadminesForeverSpawns, "\n") {
+		if strings.HasPrefix(line, "30026183\t") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	path := filepath.Join(t.TempDir(), "spawns.tsv")
+	if err := os.WriteFile(path, []byte(strings.Join(kept, "\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mesh := navfixture.WriteForeverDir(t, 36, []navfixture.Poly{navfixture.Square(-800, -800, 0, 0, 0)}, nil)
+	pl := navmesh.NewForeverPlanner(mesh, nil)
+	t.Cleanup(pl.Close)
+	objects := func(start *planlint.Start) int {
+		t.Helper()
+		fs, _, err := lintRows(res.Rows, res.Origins, pl, "", path, p, true, start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, f := range fs {
+			if f.Lint == planlint.LintObjects {
+				n++
+			}
+		}
+		return n
+	}
+	if n := objects(nil); n == 0 {
+		t.Fatalf("no objects findings on the whole plan, want the missing door's rows")
+	}
+	last := -1
+	for i, s := range res.Rows.Steps {
+		switch s.Kind {
+		case planexport.KindOpen, planexport.KindOpenProof, planexport.KindUseOn, planexport.KindLoot, planexport.KindWaitObject:
+			last = i
+		}
+	}
+	if last < 0 {
+		t.Fatal("the plan has no object row")
+	}
+	row := res.Rows.Steps[last]
+	if n := objects(&planlint.Start{Row: last, Point: dungeon.Point{X: row.X, Y: row.Y, Z: row.Z}}); n != 0 {
+		t.Fatalf("%d objects findings from the last object row, want none: the missing door is before the start", n)
 	}
 }
 
@@ -124,7 +177,7 @@ func TestPlanCheckForeverEmptyObjectsFailsDeadminesPassesWailingCaverns(t *testi
 	check := func(plan string, mapID uint32, atX, atY float32) []planlint.Finding {
 		t.Helper()
 		p, res := buildPlan(t, plan)
-		fs, _, err := lintRows(res.Rows, res.Origins, mesh(mapID, atX, atY), "", path, p, true)
+		fs, _, err := lintRows(res.Rows, res.Origins, mesh(mapID, atX, atY), "", path, p, true, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -201,6 +254,148 @@ func TestPlanCheckForeverWalkPointOffTheMesh(t *testing.T) {
 	}
 }
 
+// TestPlanCheckForeverFromPullGroupStartsTheLints: --from-pull-group starts the run at the group's gather spot, so the
+// lints of the leg's own walk and of the groups before it are dropped and the group's own rows are still judged. The leg's
+// `to` stands in the canyon between the two floors, so the start has to be the gather spot (the straight line's standoff,
+// the router has no route from the leg's start), not the leg start.
+func TestPlanCheckForeverFromPullGroupStartsTheLints(t *testing.T) {
+	dir := t.TempDir()
+	plan := `{"version": 1, "name": "fromgroup", "map": 43,
+  "entrance": {"x": 65, "y": 50, "z": 0},
+  "legs": [{"name": "one", "to": {"x": 65, "y": 50, "z": 0},
+    "pull_groups": [
+      {"entries": [9], "positions": [{"x": 30, "y": 50, "z": 0}], "radius": 5, "approach": [{"x": 50, "y": 55, "z": 0}]},
+      {"entries": [2], "positions": [{"x": 140, "y": 50, "z": 0}], "radius": 5, "approach": [{"x": 85, "y": 55, "z": 0}]}]}]}`
+	if err := os.WriteFile(filepath.Join(dir, "fromgroup.json"), []byte(plan), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	spawns := filepath.Join(dir, "spawns.tsv")
+	if err := os.WriteFile(spawns, []byte("guid\tentry\tx\ty\tz\tmovetype\n1\t1\t45\t40\t0\t0\n2\t3\t90\t55\t0\t0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mmaps := navfixture.WriteForeverDir(t, 43, []navfixture.Poly{
+		navfixture.Square(0, 0, 60, 100, 0),
+		navfixture.Square(70, 0, 200, 100, 0),
+	}, nil)
+	aggro := func(t *testing.T, out *bytes.Buffer) []planlint.Finding {
+		t.Helper()
+		var reps []planCheckReport
+		if err := json.Unmarshal(out.Bytes(), &reps); err != nil {
+			t.Fatalf("the report is not JSON: %v\n%s", err, out.String())
+		}
+		if len(reps) != 1 {
+			t.Fatalf("%d reports, want one", len(reps))
+		}
+		var fs []planlint.Finding
+		for _, f := range reps[0].Lints {
+			if f.Lint == planlint.LintAggro {
+				fs = append(fs, f)
+			}
+		}
+		return fs
+	}
+	var out, errOut bytes.Buffer
+	code := planCheckCmd([]string{"--dir", dir, "--mmaps", mmaps, "--forever", "--spawns", spawns, "--json", "fromgroup"}, &out, &errOut)
+	if code != exitPlanCheck {
+		t.Fatalf("without --from-pull-group: exit %d, want %d\n%s%s", code, exitPlanCheck, out.String(), errOut.String())
+	}
+	if fs := aggro(t, &out); len(fs) != 2 {
+		t.Fatalf("without --from-pull-group: %d aggro findings %v, want both groups' stands", len(fs), fs)
+	}
+	out.Reset()
+	errOut.Reset()
+	code = planCheckCmd([]string{"--dir", dir, "--mmaps", mmaps, "--forever", "--spawns", spawns,
+		"--from-leg", "0", "--from-pull-group", "1", "--json", "fromgroup"}, &out, &errOut)
+	if code != exitPlanCheck {
+		t.Fatalf("with --from-pull-group 1: exit %d, want %d\n%s%s", code, exitPlanCheck, out.String(), errOut.String())
+	}
+	fs := aggro(t, &out)
+	if len(fs) != 1 || fs[0].Step != 4 || fs[0].Point != (dungeon.Point{X: 85, Y: 55, Z: 0}) {
+		t.Fatalf("with --from-pull-group 1: aggro findings %v, want the group 2 stand at step 4 only", fs)
+	}
+}
+
+// TestPlanCheckForeverFromPullGroupOnASkippedLegStartsAtTheNextRows: the exporter leaves a skip_export leg out. A check
+// started at one of its pull groups must not fall silent: the lints resume at the first exported row after it, and the
+// note names the resume. The later leg's stand is inside a hostile's aggro, so the resumed lint reports it.
+func TestPlanCheckForeverFromPullGroupOnASkippedLegStartsAtTheNextRows(t *testing.T) {
+	dir := t.TempDir()
+	plan := `{"version": 1, "name": "skipstart", "map": 43,
+  "entrance": {"x": 70, "y": 50, "z": 0},
+  "legs": [
+    {"name": "skipped", "skip_export": true, "to": {"x": 70, "y": 50, "z": 0},
+      "pull_groups": [{"entries": [9], "positions": [{"x": 30, "y": 50, "z": 0}], "radius": 5}]},
+    {"name": "later", "to": {"x": 70, "y": 50, "z": 0},
+      "pull_groups": [{"entries": [2], "positions": [{"x": 88, "y": 50, "z": 0}], "radius": 5,
+        "approach": [{"x": 75, "y": 55, "z": 0}]}]}]}`
+	if err := os.WriteFile(filepath.Join(dir, "skipstart.json"), []byte(plan), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	spawns := filepath.Join(dir, "spawns.tsv")
+	if err := os.WriteFile(spawns, []byte("guid\tentry\tx\ty\tz\tmovetype\n1\t3\t78\t55\t0\t0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mmaps := navfixture.WriteForeverDir(t, 43, []navfixture.Poly{navfixture.Square(0, 0, 100, 100, 0)}, nil)
+	var out, errOut bytes.Buffer
+	code := planCheckCmd([]string{"--dir", dir, "--mmaps", mmaps, "--forever", "--spawns", spawns,
+		"--from-leg", "0", "--from-pull-group", "0", "--json", "skipstart"}, &out, &errOut)
+	if code != exitPlanCheck {
+		t.Fatalf("exit %d, want %d\n%s%s", code, exitPlanCheck, out.String(), errOut.String())
+	}
+	var reps []planCheckReport
+	if err := json.Unmarshal(out.Bytes(), &reps); err != nil {
+		t.Fatalf("the report is not JSON: %v\n%s", err, out.String())
+	}
+	if len(reps) != 1 {
+		t.Fatalf("%d reports, want one", len(reps))
+	}
+	var aggro []planlint.Finding
+	for _, f := range reps[0].Lints {
+		if f.Lint == planlint.LintAggro {
+			aggro = append(aggro, f)
+		}
+	}
+	if len(aggro) != 1 || aggro[0].Point != (dungeon.Point{X: 75, Y: 55, Z: 0}) {
+		t.Fatalf("aggro findings %v, want the later leg's stand", aggro)
+	}
+	for _, want := range []string{"the lints start at leg 1 (later)", "pull group 1 of leg 0 (skipped) has no exported rows"} {
+		if !strings.Contains(reps[0].LintNote, want) {
+			t.Fatalf("lint note %q does not say %q", reps[0].LintNote, want)
+		}
+	}
+}
+
+// TestLintsStartNilPlanner: the start of a --from-pull-group check with no planner (no tiles to plan the gather spot on)
+// still answers the group's start on the straight line, instead of dereferencing the nil router.
+func TestLintsStartNilPlanner(t *testing.T) {
+	dir := t.TempDir()
+	plan := `{"version": 1, "name": "nilplanner", "map": 43,
+  "entrance": {"x": 0, "y": 0, "z": 0},
+  "legs": [{"name": "one", "to": {"x": 0, "y": 0, "z": 0},
+    "pull_groups": [{"entries": [1], "positions": [{"x": 0, "y": 100, "z": 0}], "radius": 5, "approach": [{"x": 0, "y": 90, "z": 0}]}]}]}`
+	path := filepath.Join(dir, "nilplanner.json")
+	if err := os.WriteFile(path, []byte(plan), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p, err := dungeon.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := planexport.Build(p, planexport.Options{Source: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := 0
+	start, _ := lintsStart(p, res, nil, 0, &group)
+	if start == nil || start.Row != 1 {
+		t.Fatalf("start %+v, want row 1 (the group's approach)", start)
+	}
+	// No router: the gather spot is the straight line's 55 yd standoff from the pack, (0, 45).
+	if start.Point.X != 0 || math.Abs(float64(start.Point.Y)-45) > 0.1 || start.Point.Z != 0 {
+		t.Fatalf("start point %v, want the straight line's standoff 0 45 0", start.Point)
+	}
+}
+
 // TestPlanCheckForeverParentTile: a parent-tile map is checked on the same parent rule the live run plans with
 // (mapchange.go:725, s.opts.Parents). The instance map 389 has only its .mmap; its floor is the parent map 0's tile.
 // Without --parent the tile set has nothing for map 389 and the check cannot run; with --parent 389=0 it walks the
@@ -241,5 +436,94 @@ func TestPlanCheckParentNeedsForever(t *testing.T) {
 	code := planCheckCmd([]string{"--dir", "../../dungeons", "--mmaps", t.TempDir(), "--parent", "389=0", "zulfarrak"}, &out, &errOut)
 	if code != exitUsage || !strings.Contains(errOut.String(), "--parent") || !strings.Contains(errOut.String(), "needs --forever") {
 		t.Fatalf("exit %d, err %q; want the --parent/--forever usage error", code, errOut.String())
+	}
+}
+
+// TestPlanCheckForeverFromLegSkipsTheEarlierWalk: --from-leg starts the run inside the plan, with the legs before it only
+// placing the party. The walk check and the lints must not report those legs: without the flag the leg-0 stand is off the
+// mesh and the check stops there; with --from-leg 1 only leg 1's hop is planned and the check passes.
+func TestPlanCheckForeverFromLegSkipsTheEarlierWalk(t *testing.T) {
+	dir := t.TempDir()
+	plan := `{"version": 1, "name": "fromleg", "map": 43,
+  "entrance": {"x": 70, "y": 50, "z": 0},
+  "legs": [
+    {"name": "one", "to": {"x": 70, "y": 50, "z": 0},
+      "pull_groups": [{"entries": [1], "positions": [{"x": 30, "y": 50, "z": 0}], "radius": 10}]},
+    {"name": "two", "to": {"x": 190, "y": 50, "z": 0},
+      "pull_groups": [{"entries": [2], "positions": [{"x": 188, "y": 50, "z": 0}], "radius": 5}]}]}`
+	if err := os.WriteFile(filepath.Join(dir, "fromleg.json"), []byte(plan), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Two floors with the canyon between them: the stand the run computes for the leg-0 pack from the entrance lands
+	// in the gap (the walkhole fixture), while leg 1 walks on the entrance's floor. Leg 1's `to` is 120 yd from the
+	// party's start and 160 yd from the leg-0 pack: its lint must measure the start, not the pack the run never pulls.
+	mmaps := navfixture.WriteForeverDir(t, 43, []navfixture.Poly{
+		navfixture.Square(0, 0, 40, 100, 0),
+		navfixture.Square(60, 0, 300, 100, 0),
+	}, nil)
+	var out, errOut bytes.Buffer
+	code := planCheckCmd([]string{"--dir", dir, "--mmaps", mmaps, "--forever", "fromleg"}, &out, &errOut)
+	if code != exitPlanCheck {
+		t.Fatalf("without --from-leg: exit %d, want %d\n%s%s", code, exitPlanCheck, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "leg 0 (fromleg) pull group 1 stand") {
+		t.Fatalf("without --from-leg the leg-0 walk failure is not reported:\n%s", out.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	code = planCheckCmd([]string{"--dir", dir, "--mmaps", mmaps, "--forever", "--from-leg", "1", "fromleg"}, &out, &errOut)
+	if code != exitOK {
+		t.Fatalf("with --from-leg 1: exit %d, want %d\n%s%s", code, exitOK, out.String(), errOut.String())
+	}
+	text := out.String()
+	if !strings.Contains(text, "1 walk hops planned with the run's route") {
+		t.Fatalf("with --from-leg 1 the leg-1 hop is not planned:\n%s", text)
+	}
+	if strings.Contains(text, "leg 0") {
+		t.Fatalf("with --from-leg 1 a leg-0 point is still reported:\n%s", text)
+	}
+}
+
+// TestPlanCheckForeverFromLegSkipsTheEarlierLints: the lints of the legs before --from-leg are dropped too. A spawn stands
+// in the aggro of a leg-0 stand, which fails the check; with --from-leg 1 it is not judged.
+func TestPlanCheckForeverFromLegSkipsTheEarlierLints(t *testing.T) {
+	dir := t.TempDir()
+	plan := `{"version": 1, "name": "fromleglint", "map": 43,
+  "entrance": {"x": 70, "y": 50, "z": 0},
+  "legs": [
+    {"name": "one", "to": {"x": 70, "y": 50, "z": 0},
+      "pull_groups": [{"entries": [9], "positions": [{"x": 30, "y": 50, "z": 0}], "radius": 5,
+        "approach": [{"x": 60, "y": 55, "z": 0}]}]},
+    {"name": "two", "to": {"x": 90, "y": 50, "z": 0},
+      "pull_groups": [{"entries": [2], "positions": [{"x": 88, "y": 50, "z": 0}], "radius": 5}]}]}`
+	if err := os.WriteFile(filepath.Join(dir, "fromleglint.json"), []byte(plan), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	spawns := filepath.Join(dir, "spawns.tsv")
+	if err := os.WriteFile(spawns, []byte("guid\tentry\tx\ty\tz\tmovetype\n1\t1\t55\t55\t0\t0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mmaps := navfixture.WriteForeverDir(t, 43, []navfixture.Poly{navfixture.Square(0, 0, 100, 100, 0)}, nil)
+	aggroLine := func(text string) bool {
+		for _, line := range strings.Split(text, "\n") {
+			if strings.HasPrefix(line, "step ") && strings.Contains(line, "aggro") {
+				return true
+			}
+		}
+		return false
+	}
+	var out, errOut bytes.Buffer
+	code := planCheckCmd([]string{"--dir", dir, "--mmaps", mmaps, "--forever", "--spawns", spawns, "fromleglint"}, &out, &errOut)
+	if code != exitPlanCheck || !aggroLine(out.String()) {
+		t.Fatalf("without --from-leg: exit %d, want the aggro failure\n%s%s", code, out.String(), errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	code = planCheckCmd([]string{"--dir", dir, "--mmaps", mmaps, "--forever", "--spawns", spawns, "--from-leg", "1", "fromleglint"}, &out, &errOut)
+	if code != exitOK {
+		t.Fatalf("with --from-leg 1: exit %d, want %d\n%s%s", code, exitOK, out.String(), errOut.String())
+	}
+	if aggroLine(out.String()) {
+		t.Fatalf("with --from-leg 1 the leg-0 aggro finding is still reported:\n%s", out.String())
 	}
 }

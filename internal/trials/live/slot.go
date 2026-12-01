@@ -70,9 +70,10 @@ func LoadSlotsFile(path string) (*SlotsFile, error) {
 
 // BenchCharacters returns the lower-case names of the characters this
 // server's slots file names: each slot's character and its other characters,
-// plus the `forever` block's player. They are the bench-owned accounts of a
-// test server, so their carried items are bench property (see baseline.go).
-// A server the file does not name has no bench characters.
+// the `forever` block's player, and every character of its bot_pool (the hires
+// the trials log in, which are bench-owned too: a partly used stack on one is
+// reset to the run baseline, never refused as another player's). A server the
+// file does not name has no bench characters.
 func (sf *SlotsFile) BenchCharacters(server string) map[string]bool {
 	out := map[string]bool{}
 	if sf == nil {
@@ -96,6 +97,11 @@ func (sf *SlotsFile) BenchCharacters(server string) map[string]bool {
 	}
 	if ext, ok := sf.Forever[server]; ok {
 		add(ext.Player)
+		for _, names := range ext.BotPool {
+			for _, name := range names {
+				add(name)
+			}
+		}
 	}
 	return out
 }

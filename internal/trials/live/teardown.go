@@ -402,28 +402,39 @@ func (r *Runner) waitFull(ctx context.Context, client *Client, guid string) (hp,
 // trialTeardown releases the trial's hires at trial end: stay, free, logout
 // for every character the trial acquired, with the module's own answers
 // ledgered. It returns what it could not prove (items not cleared, a logout
-// the module refused, a session it could not tie to this run, the forced role
-// not cleared): the runner records it and a sweep stops on it. It never
-// changes a verdict. A hire's session is logged out only when the bench's
-// record and the module's live binding still agree it is the session this run
-// logged in (sessions.go): between acquisition and teardown it may have ended
-// and the character logged in again, and that session is not the bench's.
+// the module refused, a session it could not tie to this run, the player's
+// gear not restored, the forced role not cleared). It never changes a verdict.
+// trialTeardownWith also names the CHARACTER each failure left dirty, so the
+// next trial on that character is blocked (blocked.go) while the others run.
+// A hire's session is logged out only when the bench's record and the
+// module's live binding still agree it is the session this run logged in
+// (sessions.go): between acquisition and teardown it may have ended and the
+// character logged in again, and that session is not the bench's.
 func (r *Runner) trialTeardown(ctx context.Context, rep *Repeat, trialID string) []string {
+	problems, _ := r.trialTeardownWith(ctx, rep, trialID)
+	return problems
+}
+
+// trialTeardownWith is trialTeardown plus the per-character block reasons.
+func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID string) ([]string, map[string]string) {
 	if r.dry() {
-		return nil
+		return nil, nil
 	}
 	if rep.Guard != nil {
 		rep.Guard.SetAbort(r.TeardownAbort)
 	}
 	var problems []string
+	blocked := map[string]string{}
 	tb := r.tbOf(rep)
 	// The list is the acquired-character registry (filled at login), never a
 	// filtered setup document: a hire that logged in and then failed its
 	// party identity check is still logged out and cleared here.
 	hires := acquiredHires(rep)
 	prov := &Provisioner{Client: rep.Client, TB: tb, Ledger: rep.Ledger, Server: r.Server,
-		GrantPath: rep.GrantPath, Account: rep.Account, SessionPath: rep.SessionPath, Trial: rep.TrialID,
-		Repeat: rep.Index, Baseline: rep.RunBaseline, OnBench: rep.OnBench, Run: rep.Run}
+		GrantPath: rep.GrantPath, GrantPerCharacter: rep.GrantPerCharacter, Player: rep.Player,
+		Account: rep.Account, SessionPath: rep.SessionPath, Trial: rep.TrialID,
+		Repeat: rep.Index, Baseline: rep.RunBaseline, OnBench: rep.OnBench, Run: rep.Run,
+		Blocked: rep.Blocked}
 	if prov.Server == "" {
 		prov.Server = rep.Server
 	}
@@ -436,12 +447,30 @@ func (r *Runner) trialTeardown(ctx context.Context, rep *Repeat, trialID string)
 	// never touched. A clear that cannot be proved is ledgered, its grants
 	// stay for the next run, and the teardown reports it. No count is read or
 	// used: the server's instance list is the only evidence.
+	//
+	// The clear runs only on a session the bench still owns: `.tb gear show`,
+	// `.tb unequip`, `.tb equip` and `.tb removeitem` all act on whatever
+	// session holds the character now, so a replacement login that appeared
+	// after acquisition would be mutated before the release loop's own check
+	// (sessions.go; the same gate decides both).
 	for _, h := range hires {
-		clearEv, cleared := prov.ClearGiven(ctx, h.name)
+		clearCtx, cancelClear := r.teardownCtx(ctx)
+		if owned, why := prov.benchOwned(clearCtx, h.name); !owned {
+			cancelClear()
+			ev := "left alone: " + why
+			r.logf("%s: items of %s not cleared: %s", trialID, h.name, ev)
+			problems = append(problems, "items of "+h.name+" not cleared: "+ev)
+			blocked[h.name] = "items not cleared: " + ev
+			rep.Ledger.Add(map[string]any{"kind": "items_cleared", "bot": h.name, "ok": false, "evidence": ev})
+			continue
+		}
+		clearEv, cleared := prov.ClearGiven(clearCtx, h.name)
+		cancelClear()
 		rep.Ledger.Add(map[string]any{"kind": "items_cleared", "bot": h.name, "ok": cleared, "evidence": clearEv})
 		if !cleared {
 			r.logf("%s: items of %s not cleared: %s", trialID, h.name, clearEv)
 			problems = append(problems, "items of "+h.name+" not cleared: "+trimReason(clearEv))
+			blocked[h.name] = "items not cleared: " + trimReason(clearEv)
 		}
 	}
 	// The player's own gear goes back, and the kit copies the bench gave are
@@ -455,6 +484,13 @@ func (r *Runner) trialTeardown(ctx context.Context, rep *Repeat, trialID string)
 	if st, serr := rep.Client.StatusOf(restoreCtx); serr == nil {
 		player = st.Character
 	}
+	if player == "" {
+		// The live status read can fail after the setup already moved the
+		// player's gear (a transient read, not a proof nothing moved): the
+		// record names the character the setup used, and the module's own
+		// gear read is proved by that name.
+		player = rep.Player
+	}
 	if player != "" {
 		path := rep.PlayerGearPath
 		if strings.TrimSpace(path) == "" {
@@ -465,8 +501,11 @@ func (r *Runner) trialTeardown(ctx context.Context, rep *Repeat, trialID string)
 		if !ok {
 			r.logf("%s: player gear not restored: %s", trialID, ev)
 			problems = append(problems, "player gear not restored: "+trimReason(ev))
+			blocked[player] = "player gear not restored: " + trimReason(ev)
 		}
-	} else if rep.Guids.Player != "" {
+	} else if rep.Guids.Player != "" || playerGearRecorded(rep.PlayerGearPath) {
+		// A record with moves is a character left changed: the verdict must
+		// say so even when the session's own character cannot be read.
 		problems = append(problems, "player gear not restored: the session's own character cannot be read")
 	}
 	cancelRestore()
@@ -487,6 +526,7 @@ func (r *Runner) trialTeardown(ctx context.Context, rep *Repeat, trialID string)
 			ev := "left alone: " + why
 			r.logf("%s: .tb logout %s: %s", trialID, h.name, ev)
 			problems = append(problems, "logout of "+h.name+" not sent: "+ev)
+			blocked[h.name] = "logout not sent: " + ev
 			rep.Ledger.Add(map[string]any{"kind": "logged_out", "bot": h.name, "guid": "", "reply": []any{},
 				"error": ev})
 			continue
@@ -517,6 +557,7 @@ func (r *Runner) trialTeardown(ctx context.Context, rep *Repeat, trialID string)
 		if !out.sent {
 			r.logf("%s: .tb logout %s: %s", trialID, h.name, ev)
 			problems = append(problems, "logout of "+h.name+" not sent: "+ev)
+			blocked[h.name] = "logout not sent: " + ev
 			rep.Ledger.Add(map[string]any{"kind": "logged_out", "bot": h.name, "guid": guid, "reply": firstLines(lines),
 				"error": ev})
 			continue
@@ -524,6 +565,7 @@ func (r *Runner) trialTeardown(ctx context.Context, rep *Repeat, trialID string)
 		if !proved {
 			r.logf("%s: .tb logout %s: %s", trialID, h.name, ev)
 			problems = append(problems, "logout of "+h.name+" not confirmed: "+ev)
+			blocked[h.name] = "logout not confirmed: " + ev
 		} else {
 			// The session is gone: its bench record is settled. A logout that
 			// could not be proved keeps the record, so the next run may end
@@ -539,8 +581,15 @@ func (r *Runner) trialTeardown(ctx context.Context, rep *Repeat, trialID string)
 	if roleErr != nil {
 		r.logf("%s: role self clear: %v", trialID, roleErr)
 		problems = append(problems, "forced role not cleared: "+trimReason(roleErr.Error()))
+		if player != "" {
+			blocked[player] = "forced role not cleared: " + trimReason(roleErr.Error())
+		}
 	}
-	return problems
+	// One trial is one run for the item baseline: the next trial on this
+	// runner reads its own counts and marks its own gives, never this
+	// trial's Given set or a count read before its gives (baseline.go).
+	rep.RunBaseline.Reset()
+	return problems, blocked
 }
 
 // logoutResult is one attempt series of `.tb logout`: the last send's lines,

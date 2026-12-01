@@ -52,10 +52,10 @@ func TestCheckObjectsPasses(t *testing.T) {
 		{GUID: 30026183, Entry: 17153, Pos: dungeon.Point{X: -262.7, Y: -482.4, Z: 49.4}},
 		{GUID: 30026185, Entry: 17153, Pos: dungeon.Point{X: -290.3, Y: -537.0, Z: 49.4}},
 	}}
-	if fs := CheckObjects(rows, origins, p, old, ""); len(fs) != 0 {
+	if fs := CheckObjects(rows, origins, p, old, "", 0); len(fs) != 0 {
 		t.Fatalf("findings %v, want none", fs)
 	}
-	if fs := CheckObjects(rows, origins, p, objectWorld(), "forever"); len(fs) != 0 {
+	if fs := CheckObjects(rows, origins, p, objectWorld(), "forever", 0); len(fs) != 0 {
 		t.Fatalf("findings %v, want none", fs)
 	}
 }
@@ -67,7 +67,7 @@ func TestCheckObjectsMissingIsAnError(t *testing.T) {
 	w := &worldspawn.World{Map: 36, Objects: []worldspawn.Object{
 		{GUID: 30026183, Entry: 17153, Pos: dungeon.Point{X: -262.7, Y: -482.4, Z: 49.4}},
 	}}
-	fs := CheckObjects(rows, origins, p, w, "forever")
+	fs := CheckObjects(rows, origins, p, w, "forever", 0)
 	if len(fs) != 1 || fs[0].Lint != LintObjects || fs[0].Severity != SeverityError {
 		t.Fatalf("findings %v, want one objects error", fs)
 	}
@@ -81,7 +81,7 @@ func TestCheckObjectsEmptyListFailsPlansWithObjectSteps(t *testing.T) {
 	t.Run("plan with objects fails", func(t *testing.T) {
 		p := objectPlan()
 		rows, origins := objectRows(p)
-		fs := CheckObjects(rows, origins, p, &worldspawn.World{Map: 36}, "forever")
+		fs := CheckObjects(rows, origins, p, &worldspawn.World{Map: 36}, "forever", 0)
 		if len(fs) == 0 {
 			t.Fatalf("no findings, want an error per object row")
 		}
@@ -101,14 +101,14 @@ func TestCheckObjectsEmptyListFailsPlansWithObjectSteps(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if fs := CheckObjects(res.Rows, res.Origins, p, &worldspawn.World{Map: 43}, "forever"); len(fs) != 0 {
+		if fs := CheckObjects(res.Rows, res.Origins, p, &worldspawn.World{Map: 43}, "forever", 0); len(fs) != 0 {
 			t.Fatalf("findings %v, want none", fs)
 		}
 	})
 	t.Run("nil world skips", func(t *testing.T) {
 		p := objectPlan()
 		rows, origins := objectRows(p)
-		if fs := CheckObjects(rows, origins, p, nil, "forever"); len(fs) != 0 {
+		if fs := CheckObjects(rows, origins, p, nil, "forever", 0); len(fs) != 0 {
 			t.Fatalf("findings %v, want none", fs)
 		}
 	})
