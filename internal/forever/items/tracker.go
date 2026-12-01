@@ -139,13 +139,13 @@ type Tracker struct {
 	mu sync.Mutex
 
 	placements map[wire.GUID]placement
+	moves      []*move
+	bagEvents  []bagEvent
 	// keyring holds the items a push result named in the key ring: the kind outlives the placement's slot guess,
 	// because the key ring's own slot update is one the client may not decode, and a key must not come back as a
 	// carried row when the placement expires. A server slot that names the item elsewhere, an own move touching it,
 	// a destroy and Reset clear it.
 	keyring map[wire.GUID]bool
-	moves   []*move
-	bagEvents  []bagEvent
 	// bought holds the items a buyback purchase's price was taken for: the charge is the core's own proof that the
 	// purchase went through (ItemHandler.cpp:521-540 charges before it stores), so a snapshot that still shows one
 	// in a buyback slot is listing a row the server already moved.
@@ -398,7 +398,7 @@ func (t *Tracker) apply(inv *Inventory, now time.Time) {
 			}
 		}
 	}
-	if len(t.placements) == 0 && len(verdicts) == 0 {
+	if len(t.placements) == 0 && len(verdicts) == 0 && len(t.keyring) == 0 {
 		return
 	}
 	rows := inv.Items[:0]
