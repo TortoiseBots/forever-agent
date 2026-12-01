@@ -28,6 +28,8 @@ sources:
     resource: cmd/forever-agent/map_cmd.go
   - id: run-map
     resource: cmd/forever-agent/forever_runmap.go
+  - id: run-map-adapter
+    resource: internal/forever/runmap/runmap.go
 ---
 
 # The mesh is the server's own
@@ -281,16 +283,23 @@ forever-agent map [--capture FILE] [--events FILE] [--report FILE] [--botwatch F
 # Drawing a watch: forever run-map
 
 Draws a finished (or cut-off) `dungeon-watch` folder — its trace, summary and optional combat log — with no login
-and no server. The same writer runs after a watch with `dungeon-watch --map`.
+and no server, or a serve record (`forever serve --record`, see [the serve](../daemon/serve.md#recording-a-session))
+for an open-world session. The same writer runs after a watch with `dungeon-watch --map`.
 
 ```bash
 forever-agent forever run-map DIR [--plan FILE] [--navmesh DIR [--parent MAP=PARENT[,..]]] [--out NAME.svg] \
     [--html] [--names] [--floors auto|off|z1,z2] [--width PX] [--from-s S] [--to-s S] [--force]
 ```
 
-- `--plan` defaults to the summary's plan name under `dungeons/`.
+- `--plan` defaults to the summary's plan name under `dungeons/`. A serve record has no summary, so it has no
+  plan to read; the flag is still accepted for a one-map record and refused for a multi-map one.
 - `--out` is one file name written into `DIR` (no path separator, no `..`); the default is `<run id>.svg`.
 - `--names` labels the routes with the characters' names; the default labels the party slots, so a report shares
   no character name.
 - `--navmesh` adds the floor background; without it the map has none and says so.
 - `--from-s`/`--to-s` keep one stretch of the trace.
+
+A watch's frames carry no map, so its plan names the map. A serve record's frames carry the character's own map: the
+map id comes from them, no flag is needed, and a record that changes map is drawn one map per output, named
+`NAME-map<ID>.svg` (and `NAME-map<ID>.html` with `--html`). Without a plan there is no overlay (no plan legs or
+packs), and the note says `no plan: route and units only`; the route and the units seen are drawn.

@@ -187,7 +187,7 @@ func serveManifest(dir, tokenFile, account, character string, port int, noAuth, 
 }
 
 func foreverServeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	const usage = "usage: forever-agent forever serve [--rest host:port] [--rpc host:port] [--ca FILE] [--server-name NAME] [--build N] [--allow-instance-redirect] --account EMAIL --character NAME [--password-file FILE] [--listen HOST:PORT] [--dir DIR] [--token-file FILE] [--no-auth] [--navmesh DIR] [--parent MAP=PARENT] [--plans-dir DIR] [--disconnect-grace DURATION] [--allow-gm-units] [--addon on|off] [--capture-dir DIR] [--settings FILE] [--force] [--login-budget ADDR] [--create RACE,CLASS[,SEX] (--create-choice OPTION:CHOICE ... | --create-no-appearance)]"
+	const usage = "usage: forever-agent forever serve [--rest host:port] [--rpc host:port] [--ca FILE] [--server-name NAME] [--build N] [--allow-instance-redirect] --account EMAIL --character NAME [--password-file FILE] [--listen HOST:PORT] [--dir DIR] [--token-file FILE] [--no-auth] [--navmesh DIR] [--parent MAP=PARENT] [--plans-dir DIR] [--disconnect-grace DURATION] [--allow-gm-units] [--addon on|off] [--capture-dir DIR] [--record DIR] [--settings FILE] [--force] [--login-budget ADDR] [--create RACE,CLASS[,SEX] (--create-choice OPTION:CHOICE ... | --create-no-appearance)]"
 	fs := flag.NewFlagSet("forever serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var common foreverCommon
@@ -206,6 +206,7 @@ func foreverServeCmd(ctx context.Context, args []string, stdout, stderr io.Write
 	grace := fs.Duration("disconnect-grace", 30*time.Second, "how long the RPC stays up once the reconnect budget is spent (the daemon is offline)")
 	allowGMUnits := fs.Bool("allow-gm-units", false, "test bench: allow gm_kill, gm_set_hp and gm_aura on the guids trial_units registered")
 	captureDir := fs.String("capture-dir", "", "write every packet the combat, chat and party handlers see into a new run directory under this path, from the first login on (one cap for the whole daemon; keep it outside the repository)")
+	recordDir := fs.String("record", "", "write a trace of the session (the character's position, its map and the hostiles within 100 yd) into this folder, one file per serve, for `forever run-map`; keep it outside the repository")
 	createSpec := fs.String("create", "", "create the character on login when the account lacks it: RACE,CLASS[,SEX] (needs --create-choice or --create-no-appearance)")
 	var createChoices charChoiceList
 	fs.Var(&createChoices, "create-choice", "with --create: appearance choice OPTION:CHOICE (repeatable; sent as given)")
@@ -277,6 +278,13 @@ func foreverServeCmd(ctx context.Context, args []string, stdout, stderr io.Write
 	if *captureDir != "" {
 		// Refused before the login: a parent inside a repository ends the daemon at once.
 		if err := world.CheckCaptureDir(*captureDir); err != nil {
+			fmt.Fprintf(stderr, "forever serve: %v\n", err)
+			return exitUsage
+		}
+	}
+	if *recordDir != "" {
+		// The record holds positions, so it is refused inside a repository before the login too.
+		if err := world.CheckRecordDir(*recordDir); err != nil {
 			fmt.Fprintf(stderr, "forever serve: %v\n", err)
 			return exitUsage
 		}
@@ -456,6 +464,7 @@ func foreverServeCmd(ctx context.Context, args []string, stdout, stderr io.Write
 			DisconnectGrace: *grace,
 			AllowGMUnits:    *allowGMUnits,
 			CaptureDir:      *captureDir,
+			RecordDir:       *recordDir,
 			// A reconnect logs in again: the first login's join ticket is spent when the link drops.
 			Relogin: func(ctx context.Context, o world.Options) (world.Options, error) {
 				return reloginThrough(ctx, gate, o, func(lctx context.Context) (*bnet.Result, error) {

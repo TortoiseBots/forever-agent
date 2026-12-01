@@ -209,6 +209,45 @@ func TestDebuffAppliedAfterFightStart(t *testing.T) {
 	}
 }
 
+// TestDebuffNotAppliedInvalidates: when neither apply yields a fresh aura_applied row the repeat
+// ends INVALID with the runner's reason, never a scoreable recording whose HOLD could pass over a
+// debuff that never landed.
+func TestDebuffNotAppliedInvalidates(t *testing.T) {
+	fake := newFakeServe(t)
+	world := newSim(2734, 41, 1000, 0)
+	fake.statusFn = world.status
+	fake.unitsFn = world.unitRows
+	fake.events = []map[string]any{}
+	fake.hook = func(method string, params map[string]any) { world.hook(method, params) }
+	trial := trialA5("debuff", 2, map[string]any{
+		"mobs":   map[string]any{"role": "melee", "count": float64(1), "level_delta": float64(1), "refill": false},
+		"debuff": map[string]any{"spell_id": float64(770)},
+	})
+	fake.ownUnit = map[string]any{"guid": "0x0000000000000001", "name": "Atank",
+		"type": "player", "health": float64(1000), "max_health": float64(1000), "auras": []any{}}
+	rep, _, _ := newRepA5(t, fake, trial, "0x0000000000000001", "")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	rep.Collect.Start(ctx)
+	sit := &LiveSituation{Arenas: arenaA5(), ArenaStateDir: t.TempDir(), Now: time.Now,
+		Mobs: MobTable{"melee": {{Entry: 2734, Name: "Test Stalker", LevelMin: 40, LevelMax: 42}}},
+		Log:  func(line string) { t.Log(line) }}
+	out, err := sit.Run(ctx, rep)
+	rep.Collect.Stop()
+	if err != nil {
+		t.Fatalf("situation: %v", err)
+	}
+	if boolOf(out["ok"]) {
+		t.Fatalf("an unconfirmed debuff scored: %v", out)
+	}
+	if got := strOf(out["ended"]); got != "debuff" {
+		t.Fatalf("ended = %q, want debuff (%v)", got, out)
+	}
+	if reason := strOf(out["invalid_reason"]); !strings.Contains(reason, "no fresh aura_applied") {
+		t.Fatalf("invalid_reason %q does not name the missing aura row", reason)
+	}
+}
+
 // TestCCTargetNeverAttacksTheMarkedMob: every unmarked summon is attacked,
 // the marked one only ever sees the Taunt, and mobs_ready carries the cc
 // evidence.
