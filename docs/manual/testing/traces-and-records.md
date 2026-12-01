@@ -259,8 +259,8 @@ synthetic - the run directory's clock plus 100 ms per record - and the summary o
 | `--out FILE` | stdout | write the events to a file (mode `0600`) instead of stdout |
 | `--force` | off | let `--out` replace an existing file; never a capture file, and `--out` may not be the capture itself |
 
-`--from` later than `--to` is a usage error before the replay and before `--out` is opened: an existing export file is
-left untouched.
+`--from` later than `--to`, or a bound supplied with an empty value, is a usage error before the replay and before
+`--out` is opened: an existing export file is left untouched.
 
 Opcodes the writer never captures (time syncs, movement relays, the map change's own traffic) are counted as skipped
 rather than dispatched, because a capture holding one was edited. The last lines on stderr count the records handled,

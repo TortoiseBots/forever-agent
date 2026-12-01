@@ -40,9 +40,11 @@ func foreverCaptureEventsCmd(args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 	var tFrom, tTo time.Time
-	// Presence is tracked separately from the parsed value: the RFC 3339 zero instant is a valid --to/--from and
-	// must not be read as "unset" (a later --from would then slip past the inverted-window check).
-	hasFrom, hasTo := *from != "", *to != ""
+	// Presence comes from the flag set, not the value: a supplied but empty --from/--to is a usage error, and the
+	// RFC 3339 zero instant is a real bound.
+	supplied := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { supplied[f.Name] = true })
+	hasFrom, hasTo := supplied["from"], supplied["to"]
 	var err error
 	if hasFrom {
 		if tFrom, err = time.Parse(time.RFC3339, *from); err != nil {

@@ -235,6 +235,24 @@ func TestCaptureEventsRefusesAnInvertedWindow(t *testing.T) {
 	if string(raw) != "previous export\n" {
 		t.Fatalf("a zero --to changed the existing export to %q", raw)
 	}
+	// An explicitly empty bound is a usage error, not "unset": neither value may reach the output file.
+	for _, args := range [][]string{
+		{"--from=", "--to", start.Format(time.RFC3339)},
+		{"--from", start.Format(time.RFC3339), "--to="},
+	} {
+		code, out, errOut := runCLI(append(append([]string{"forever", "capture-events"}, args...),
+			"--out", outFile, "--force", dir)...)
+		if code != exitUsage || out != "" {
+			t.Fatalf("%v: exit %d (stdout %q stderr %q)", args, code, out, errOut)
+		}
+		raw, err := os.ReadFile(outFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(raw) != "previous export\n" {
+			t.Fatalf("%v changed the existing export to %q", args, raw)
+		}
+	}
 }
 
 // TestCaptureEventsRefusesMissingRun: a directory with no run is a usage error, never an empty file.
