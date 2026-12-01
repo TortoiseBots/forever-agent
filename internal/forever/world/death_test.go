@@ -578,15 +578,15 @@ func buildMoveSpeed(g wire.GUID, sequence uint32, speed float32) []byte {
 	return b.Bytes()
 }
 
-// buildCorpseLocation is SMSG_CORPSE_LOCATION (QueryPackets.cpp:393-405): the corpse's own map, the map the client
-// may show (the entrance for a corpse inside a dungeon) and the position on that show map.
+// buildCorpseLocation is SMSG_CORPSE_LOCATION (QueryPackets.cpp:393-405): the map the client may show (the entrance
+// for a corpse inside a dungeon, the map the position is on), the corpse's own map, and the position on the show map.
 func buildCorpseLocation(player wire.GUID, at CorpsePoint) []byte {
 	b := wire.NewWriter()
 	b.WriteBit(true)
 	b.FlushBits()
 	wire.WritePackedGUID(b, player)
-	b.WriteI32(at.MapID)
 	b.WriteI32(at.ShowMapID)
+	b.WriteI32(at.MapID)
 	wire.WritePackedGUID(b, wire.EmptyGUID)
 	b.WriteFloat32(at.X)
 	b.WriteFloat32(at.Y)
@@ -601,7 +601,7 @@ func buildCorpseLocationOnTransport(player wire.GUID, at CorpsePoint, transport 
 	b.WriteBit(true)
 	b.FlushBits()
 	wire.WritePackedGUID(b, player)
-	b.WriteI32(at.MapID)
+	b.WriteI32(at.ShowMapID)
 	b.WriteI32(at.MapID)
 	wire.WritePackedGUID(b, transport)
 	b.WriteFloat32(at.X)

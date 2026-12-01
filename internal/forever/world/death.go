@@ -676,10 +676,10 @@ func (s *session) handleDeath(p worldconn.Packet) error {
 			return nil
 		}
 		d.corpseValid = true
-		d.corpse = CorpsePoint{X: c.X, Y: c.Y, Z: c.Z, MapID: c.ActualMapID, ShowMapID: c.MapID}
+		d.corpse = CorpsePoint{X: c.X, Y: c.Y, Z: c.Z, MapID: c.MapID, ShowMapID: c.ActualMapID}
 		d.hasCorpse = true
 		d.corpseSeen = true
-		s.deathStep(now, "the corpse is on map %d at %.1f %.1f %.1f (shown on map %d)", c.ActualMapID, c.X, c.Y, c.Z, c.MapID)
+		s.deathStep(now, "the corpse is on map %d at %.1f %.1f %.1f (shown on map %d)", c.MapID, c.X, c.Y, c.Z, c.ActualMapID)
 	case wire.SMSGCorpseTransportQuery:
 		a, err := death.ParseCorpseTransportAnswer(p.Payload)
 		if err != nil {
