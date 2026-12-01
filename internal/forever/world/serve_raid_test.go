@@ -512,8 +512,40 @@ func TestServeRaidMoveNoReadbackFails(t *testing.T) {
 // member's subgroup. A raid packet this core refuses is answered with nothing, so a replacement raid that arrives
 // during the wait with the member already in the requested subgroup would have answered for a move the server never
 // applied. The readback must be the planned group's own raid roster.
+//
+// The replacement roster names another leader, so the session's printed party line proves the model applied it; the
+// call must still be waiting at that point, or the other roster answered for it.
 func TestServeRaidMoveConfirmRefusesReplacementRaid(t *testing.T) {
 	otherGroup := wire.GUID{Low: 0x5111, High: 0x1B00000000000000}
+
+	// moveWait starts raid_move on its own goroutine and returns its answer, so the test can see the exact moment
+	// the replacement raid's roster reaches the confirmation loop.
+	moveWait := func(a *serveAgent, params map[string]any) <-chan *rpcError {
+		answers := make(chan *rpcError, 1)
+		go func() {
+			_, rerr, err := a.tryCall("raid_move", params)
+			if err != nil {
+				rerr = &rpcError{Message: err.Error()}
+			}
+			answers <- rerr
+		}()
+		return answers
+	}
+	// refusedWhileWaiting waits until the replacement raid's roster is applied (its printed leader is the proof),
+	// requires the call to be still waiting then — an answer before the window ends would mean the other roster
+	// counted as the readback — and checks the call ends with the unapplied-move refusal instead.
+	refusedWhileWaiting := func(t *testing.T, steps *stepLog, answers <-chan *rpcError) {
+		t.Helper()
+		waitFor(t, "the replacement raid's roster", func() bool { return strings.Contains(steps.joined(), "leader Botone") })
+		select {
+		case rerr := <-answers:
+			t.Fatalf("raid_move answered before its confirmation window ended, on the replacement raid's roster: %+v\n%s", rerr, steps.joined())
+		default:
+		}
+		if rerr := <-answers; rerr == nil || rerr.Code != -32003 || !strings.Contains(rerr.Message, "the server did not apply it") {
+			t.Fatalf("raid_move with a replacement raid: %+v, want the unapplied-move refusal\n%s", rerr, steps.joined())
+		}
+	}
 
 	t.Run("plain move", func(t *testing.T) {
 		f := newFakeServer(t)
@@ -529,11 +561,12 @@ func TestServeRaidMoveConfirmRefusesReplacementRaid(t *testing.T) {
 		injectRosterAfter(f, wire.CMSGChangeSubGroup, 1, 100*time.Millisecond, func() {
 			f.groupPartyGUID = otherGroup
 			f.groupSubgroup["botsix"] = 2 // the 0-based wire subgroup: the raid frame's 3
+			f.groupLeaderName = "Botone"  // another leader: its printed roster proves the model applied it
 		})
 		steps := &stepLog{}
 		a := startServeDaemon(t, f, steps)
 		awaitGroup(t, a, steps, 10)
-		a.mustFail(t, "raid_move", map[string]any{"name": "Botsix", "subgroup": 3}, -32003, "the server did not apply it")
+		refusedWhileWaiting(t, steps, moveWait(a, map[string]any{"name": "Botsix", "subgroup": 3}))
 		f.mu.Lock()
 		sent := len(f.groupSeenChange)
 		f.mu.Unlock()
@@ -564,12 +597,12 @@ func TestServeRaidMoveConfirmRefusesReplacementRaid(t *testing.T) {
 			f.groupPartyGUID = otherGroup
 			f.groupSubgroup["botseven"] = 0
 			f.groupSubgroup["botone"] = 1
+			f.groupLeaderName = "Botone" // another leader: its printed roster proves the model applied it
 		})
 		steps := &stepLog{}
 		a := startServeDaemon(t, f, steps)
 		awaitGroup(t, a, steps, 10)
-		a.mustFail(t, "raid_move", map[string]any{"name": "Botseven", "subgroup": 1, "swap_with": "Botone"},
-			-32003, "the server did not apply it")
+		refusedWhileWaiting(t, steps, moveWait(a, map[string]any{"name": "Botseven", "subgroup": 1, "swap_with": "Botone"}))
 		f.mu.Lock()
 		sent := len(f.groupSeenSwap)
 		f.mu.Unlock()
