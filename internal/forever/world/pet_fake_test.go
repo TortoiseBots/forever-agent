@@ -633,3 +633,64 @@ func TestServePetModeOffBarAndRPC(t *testing.T) {
 		t.Fatalf("a removed bar kept the old mode")
 	}
 }
+
+// TestServePetHappiness: a hunter pet's happiness is POWER_HAPPINESS (27) in the creature's power slot 6
+// (StatSystem.cpp:1223-1225), and the state is the core's thirds of the reported maximum (Pet.cpp:952-960): below a
+// third unhappy, at or above two thirds happy, else content. A pet whose maximum is zero (a warlock's, or a unit
+// whose slot never arrived) reports none of the three fields.
+func TestServePetHappiness(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		power int32
+		want  string
+	}{
+		{"starving", 0, "unhappy"},
+		{"unhappy", 200000, "unhappy"},
+		{"below a third", 333333, "unhappy"},
+		{"at a third", 333334, "content"},
+		{"content", 500000, "content"},
+		{"at two thirds", 666666, "content"},
+		{"above two thirds", 666667, "happy"},
+		{"happy", 700000, "happy"},
+		{"full", 1000000, "happy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPetWorld(t)
+			p.apply(fragmentUnitCreate(itemSelf, objects.Info{Entry: 1, Health: 100, MaxHealth: 100, Level: 10, Summon: petTestPet}))
+			info := objects.Info{Entry: petUnitEntry, Health: 80, MaxHealth: 80, Level: 10, SummonedBy: itemSelf}
+			info.Power[6], info.MaxPower[6] = tc.power, 1000000
+			p.apply(fragmentUnitCreate(petTestPet, info))
+
+			got := p.s.servePet()
+			if !got.Present || got.Happiness != tc.power || got.HappinessMax != 1000000 || got.HappinessState != tc.want {
+				t.Fatalf("happiness %d/1000000: %+v, want state %q", tc.power, got, tc.want)
+			}
+		})
+	}
+
+	t.Run("no maximum", func(t *testing.T) {
+		p := newPetWorld(t)
+		p.apply(fragmentUnitCreate(itemSelf, objects.Info{Entry: 1, Health: 100, MaxHealth: 100, Level: 10, Summon: petTestPet}))
+		info := objects.Info{Entry: petUnitEntry, Health: 80, MaxHealth: 80, Level: 10, SummonedBy: itemSelf}
+		info.Power[6] = 500000 // a value without a maximum is not happiness
+		p.apply(fragmentUnitCreate(petTestPet, info))
+
+		got := p.s.servePet()
+		if got.Happiness != 0 || got.HappinessMax != 0 || got.HappinessState != "" {
+			t.Fatalf("a pet with MaxPower[6]=0 reported happiness: %+v", got)
+		}
+		raw, err := json.Marshal(got)
+		if err != nil {
+			t.Fatalf("the pet's JSON: %v", err)
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatalf("the pet's JSON: %v", err)
+		}
+		for _, name := range []string{"happiness", "happiness_max", "happiness_state"} {
+			if _, ok := fields[name]; ok {
+				t.Errorf("a pet with MaxPower[6]=0 carries %q: %s", name, raw)
+			}
+		}
+	})
+}

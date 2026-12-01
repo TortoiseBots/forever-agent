@@ -1,5 +1,9 @@
 # Directory Update Log
 
+## 2026-12-01
+
+* **Update**: `pet` in [Pets](player-actions/pets.md) reports a hunter pet's `happiness`, `happiness_max` and `happiness_state`; a warlock's demon and a pet without the happiness maximum report none of the three.
+
 ## 2026-11-30
 
 * **Fix**: `forever-agent trials leftovers` in [trials](testing/trials.md) refuses the listing as incomplete when two records of one instance agree on the give but carry a different restoration state (worn, equip slot, equip pending, displaced pieces, undo order, or the grant and pending link), the conflict adoption already fails closed on, so the two copies can no longer show as one normal row that looks safe to clean up.

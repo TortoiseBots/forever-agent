@@ -365,6 +365,19 @@ func TestPowerSlotTable(t *testing.T) {
 	}
 }
 
+// TestPowerSlotHappiness pins POWER_HAPPINESS (27) to a creature's slot 6 (StatSystem.cpp:1223-1225) and to no
+// player slot: a player's power array follows the class table, which has no happiness row.
+func TestPowerSlotHappiness(t *testing.T) {
+	unit := Info{Type: TypeUnit, DisplayPower: 2} // a hunter pet's display power is focus, not happiness
+	if slot, ok := unit.PowerSlot(27); !ok || slot != 6 {
+		t.Fatalf("a creature's POWER_HAPPINESS: slot %d, ok %v, want 6, true", slot, ok)
+	}
+	player := Info{Type: TypePlayer, Class: 3} // hunter
+	if slot, ok := player.PowerSlot(27); ok {
+		t.Fatalf("a player's POWER_HAPPINESS: slot %d, want not placed", slot)
+	}
+}
+
 // TestCombatOrphansAreCounted: combat packets for a GUID the model does not hold merge nothing and are counted.
 func TestCombatOrphansAreCounted(t *testing.T) {
 	w := unitWorld(t)

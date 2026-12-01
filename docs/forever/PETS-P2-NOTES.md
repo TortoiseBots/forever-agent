@@ -39,8 +39,13 @@ pet fields on `ServeUnit`, the `owner` parameter of `units`), the `pet`/`pet_act
   `pet_died`, `pet_revived`, and `pet_error` from both refusals (`data.reason` + `data.code` for a cast failure,
   `data.feedback` for an order). A pet announced already dead also gets a `pet_died` row (the Turtle client did the
   same). The last refusal is the `pet` result's `refused` until a new pet is summoned.
-- **Not reported**: `happiness`, `happiness_state` and `loyalty`. The Foreverse model has no power-slot mapping for
-  a hunter pet's happiness, so the fields are absent instead of guessed (the spec's own decision).
+- **Happiness**: `pet` reports a hunter pet's `happiness`, `happiness_max` and `happiness_state`. The value is
+  `POWER_HAPPINESS` (27) in the creature's power slot 6 (`SharedDefines.h:322`, `StatSystem.cpp:1223-1225`); the
+  state is the core's thirds of the reported maximum (`Pet.cpp:952-960`): `unhappy` below a third, `happy` at or
+  above two thirds, else `content`. A warlock's demon, and any pet whose `MaxPower[6]` is zero, reports none of the
+  three fields.
+- **Not reported**: `loyalty`. The client gets it in the stable list (`StablePetInfo::LoyaltyLevel`,
+  `Pet.h:108-119`), not in the unit's fields, so it stays absent instead of guessed.
 
 ## Tests
 
@@ -49,7 +54,8 @@ through `handlePet`, the unit blocks through the dispatch's `applyUpdate` + `Wor
 orders are compared byte for byte with the `pet` package's builders, and the event rows are read from the session's
 own ring. Cases: the owner listing and the `owner` filter; the bar, its three spell buttons and each order's packet;
 the refusals (no pet, mounted, a passive spell autocast, an unknown action, attack with no target, an unknown spell);
-the events; the cleared bar; a malformed pet body counted as a parse error and merged into nothing.
+the events; the cleared bar; a malformed pet body counted as a parse error and merged into nothing; a hunter pet's
+happiness at each third of its reported maximum and a pet whose `MaxPower[6]` is zero reporting none of the fields.
 
 Mutations run by hand, one at a time, each caught by a named test:
 
@@ -59,6 +65,8 @@ Mutations run by hand, one at a time, each caught by a named test:
 | no `pet_dismissed` when the Summon changes to another GUID | `TestServePetEvents` |
 | `enabled` ignoring the mount | `TestServePetRefusals` |
 | a cast allowed on a passive button | `TestServePetRefusals` |
+| `POWER_HAPPINESS` placed outside slot 6 | `TestPowerSlotHappiness` |
+| happiness reported without a maximum | `TestServePetHappiness` |
 
 ## What is not live-proven
 
