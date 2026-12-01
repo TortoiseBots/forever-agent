@@ -40,7 +40,10 @@ func TestDashboardEditSetupRefusesWhatIsNotSafe(t *testing.T) {
 		t.Fatal("no editor")
 	}
 	cases := map[string]func() error{
-		"no mmaps folder": func() error { _, _, _, err := newEditor(p, src, edits, tokens, "", nil, navmesh.MaNGOS, nil); return err },
+		"no mmaps folder": func() error {
+			_, _, _, err := newEditor(p, src, edits, tokens, "", nil, navmesh.MaNGOS, nil)
+			return err
+		},
 		"mmaps is a file": func() error {
 			_, _, _, err := newEditor(p, src, edits, tokens, tokens, nil, navmesh.MaNGOS, nil)
 			return err
