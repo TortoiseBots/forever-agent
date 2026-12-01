@@ -8,6 +8,7 @@
 # The plan and its checks
 
 * [Dungeon plans](plans.md) - What a dungeon plan file is, every field it can carry, and what its status and forever_status mean.
+* [Boss tactics](boss-tactics.md) - Add kill-first, never-target, interrupt, dispel, no-dispel and move-out rules to a plan boss, and know which run mode plays them.
 * [Dungeon notes](dungeon-notes.md) - What the five oldest hand-written plans contain, how far each has been checked, and the facts a first run should know.
 * [Plan tools](plan-tools.md) - Check, lint, probe, stage, export, scout and compare a dungeon plan offline, before it costs a run.
 * [From plan to run leader rows](run-leader-rows.md) - What plan-export writes into the bot module's run leader tables, which plan fields the rows carry, and which they cannot.
