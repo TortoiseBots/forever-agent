@@ -202,14 +202,15 @@ hold, each summoned wave is a pull group whose `hold` carries the flag, and Muta
 
 The boss holds `entry` and `position`. Extras: `first` (entries to kill before the boss, in order), `phase_entries`
 (what the encounter turns into or summons), `team`, `loot_item` (the item the leader must take from the corpse),
-`companions_loot`, `tactics` (a player's extra rules for the fight), `needs_walk`, `radius` (search radius for a
-patrolling boss, default 30), `stand_pull`, `approach`, `hold`, `wait_s` (how long to wait at the point for a
-patrolling boss, 1-600), `skip_unreachable` (why the boss may stand out of reach), `no_spawn` (a non-blank reason the boss has no
-creature spawn row on the map: `plan-export --forever` then leaves out his own unit row and the boss row waits at his
-point for the summon; an explicit empty string is the same as leaving it out, and a `first` add on the same leg is
-refused — the module's boss search accepts any corpse on the step, so a static add's corpse would end the step as if
-the boss died; the refusal lifts when the search matches the boss entry through its spawn data), `summon_open_step` (the 1-based
-`steps` place of the `use_object` that summons the boss, for raid walks).
+`companions_loot`, `tactics` (a player's extra rules for the fight; see [Boss tactics](boss-tactics.md)),
+`needs_walk`, `radius` (search radius for a patrolling boss, default 30), `stand_pull`, `approach`, `hold`, `wait_s`
+(how long to wait at the point for a patrolling boss, 1-600), `skip_unreachable` (why the boss may stand out of
+reach), `no_spawn` (a non-blank reason the boss has no creature spawn row on the map: `plan-export --forever` then
+leaves out his own unit row and the boss row waits at his point for the summon; an explicit empty string is the same
+as leaving it out, and a `first` add on the same leg is refused — the module's boss search accepts any corpse on the
+step, so a static add's corpse would end the step as if the boss died; the refusal lifts when the search matches the
+boss entry through its spawn data), `summon_open_step` (the 1-based `steps` place of the `use_object` that summons
+the boss, for raid walks).
 
 A boss with several spawn spots (a spawn pool, one up per reset) is a member of the pack at every spot and gets no boss
 row of its own: a boss row stands at one point, so on the resets the pool puts the boss at another spot the party walks

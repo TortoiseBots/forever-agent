@@ -4,7 +4,7 @@ title: Navmesh and maps
 description: The mmap files every check and walk plans on, how the two generations differ, and the commands that draw maps, extract minimaps and read client data.
 tags: [dungeons, navmesh, maps, minimaps]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-24T21:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T09:00:00Z }
 sources:
   - id: planner
     resource: internal/navmesh/planner.go
@@ -16,6 +16,8 @@ sources:
     resource: cmd/forever-agent/minimap_cmd.go
   - id: minimap-meta
     resource: internal/minimap/tiles.go
+  - id: minimap-slots
+    resource: internal/dashboard/minimap.go
   - id: casc-cat
     resource: cmd/forever-agent/casc_cmd.go
   - id: map-cmd
@@ -121,6 +123,38 @@ forever-agent minimap-extract --forever --casc <install> --db2 <dbc dir> --maps 
 The `.json` beside each picture says where the pixels lie in world coordinates: `map`, `name`, `source`, `width`,
 `height`, `px_per_yard`, the world edges `north`, `south`, `west`, `east`, the tile count, `from` (`terrain`, `wmo`
 or `terrain+wmo`) and an optional one-line `note` about a known gap in the picture.
+
+# Dashboard picture slots
+
+`forever-agent dashboard --minimap-dir DIR` gives the page three picture slots for each map, in this order: the world
+map, the minimap and the navmesh. A world map with several floors adds one slot per floor directly after the main
+world-map slot. `GET /api/minimap/<map id>` answers the list as JSON; each slot carries `name` (what the picker
+shows: `World map`, `World map 2f`, `Minimap`, `Navmesh`), `source`, `kind`, `floor`, `label`, `available`, `reason`
+(only when it is unavailable), and when a picture is there `url`, `x`, `y`, `w` and `h`, the picture's rectangle in
+the drawing plane.
+
+A slot the folder has no picture for stays in the list with `available: false` and a one-line `reason`, so
+"Minimap (none)" says why instead of disappearing. The reason is the one in `<map id>.status.json` beside the pictures
+when that file names the kind, else the agent's built-in line for it:
+
+| Slot | Built-in reason when the folder has no picture |
+|---|---|
+| World map | `No world map picture: the client has no WorldMapArea row for this map` |
+| Minimap | `No minimap picture: indoor dungeon (the client draws it from WMO tiles, which minimap-extract does not compose yet)` |
+| Navmesh | `No navmesh picture: minimap-extract ran without --mmaps, or the server has no mmaps for this map` |
+
+`<map id>.status.json` maps a kind to its line: `{"minimap": {"reason": "..."}, "navmesh": {"reason": "..."}}`. Only
+`worldmap`, `minimap` and `navmesh` are read, and an empty reason is ignored, so the built-in line stands. The file is
+folder-local and never served as a file; it must be a regular file whose resolved path stays inside the folder, at
+most 64 KiB. A malformed or oversized file gives no reasons at all. Control characters in a reason become spaces and
+the text is cut at 160 characters. A reason is not private: it is returned by `GET /api/minimap/<map id>` and shown
+in the page's picker, so write text that every viewer of the dashboard may read.
+
+An empty folder still answers the three unavailable slots. The agent checks `--minimap-dir` once at startup: a path
+that is not a folder then is dropped with a stderr note, and every `GET /api/minimap/<map id>` in that run answers
+404, just as it does for an id in the path that is not an unsigned 32-bit decimal integer. A folder that is removed
+after startup is not checked again: the route still answers 200 with the three unavailable slots. A picture is
+served from `/minimap/<map id>[.<kind>[-<n>f]].png`; `<map id>.status.json` is never served.
 
 # casc-cat
 
