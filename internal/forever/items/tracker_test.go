@@ -573,6 +573,116 @@ func TestTrackerPushPlacesAGainAndItsFreeSlot(t *testing.T) {
 	}
 }
 
+// TestTrackerPushIntoTheKeyRingKeepsItOutOfItems proves a gain the push result names in the key ring (slot 112) is
+// routed there and never listed as a carried row, even before the next own create: it does not hide the free
+// backpack slot and Find does not see it.
+func TestTrackerPushIntoTheKeyRingKeepsItOutOfItems(t *testing.T) {
+	w := trackerWorld(t)
+	tr := NewTracker()
+	start := time.Unix(4500, 0)
+	tr.Sync(w, selfGUID, start)
+	key := wire.GUID{Low: 0x0909, High: 0x4000000000000000}
+	apply(t, w, itemCreate(key, 1234, 1, 0, 0, selfGUID, selfGUID))
+	if err := tr.Push(PushResult{PlayerGUID: selfGUID, Slot: BackpackContainer, SlotInBag: int32(FirstKeyringSlot), ItemGUID: key, Quantity: 1}, start); err != nil {
+		t.Fatal(err)
+	}
+	inv := tr.Sync(w, selfGUID, start)
+	if rows := inv.Find(1234); len(rows) != 0 {
+		t.Fatalf("the key is listed as carried: %+v", rows)
+	}
+	for _, it := range inv.Items {
+		if it.GUID == key {
+			t.Fatalf("the key is in Items: %+v", it)
+		}
+	}
+	keys := inv.Keyring()
+	if len(keys) != 1 || keys[0].GUID != key || keys[0].Slot != FirstKeyringSlot ||
+		keys[0].Location != LocationKeyring || !keys[0].Placed() {
+		t.Fatalf("Keyring %+v", keys)
+	}
+	if slot, ok := inv.FreeSlot(); !ok || slot != FirstBackpackSlot {
+		t.Fatalf("FreeSlot = %d (%v), want %d", slot, ok, FirstBackpackSlot)
+	}
+	// The placement's slot guess expires, but the kind it named stays: a key ring slot update the client cannot
+	// decode must not return the key to the carried rows.
+	inv = tr.Sync(w, selfGUID, start.Add(placementTTL))
+	if rows := inv.Find(1234); len(rows) != 0 {
+		t.Fatalf("the key returned to the carried rows after the placement expired: %+v", rows)
+	}
+	keys = inv.Keyring()
+	if len(keys) != 1 || keys[0].GUID != key || keys[0].Placed() || keys[0].Location != LocationKeyring {
+		t.Fatalf("Keyring after the placement expired %+v", keys)
+	}
+	if slot, ok := inv.FreeSlot(); !ok || slot != FirstBackpackSlot {
+		t.Fatalf("FreeSlot = %d (%v), want %d", slot, ok, FirstBackpackSlot)
+	}
+	// The server's own position for the item wins: a slot outside the key ring clears the kind for good.
+	tr.ServerSlots(start.Add(placementTTL+time.Second), map[int]wire.GUID{36: key})
+	if keys = tr.Sync(w, selfGUID, start.Add(placementTTL+2*time.Second)).Keyring(); len(keys) != 0 {
+		t.Fatalf("a carried server slot left the key in the key ring: %+v", keys)
+	}
+	// A server slot that is emptied or replaced takes the kind away too: the key moved somewhere the client did
+	// not decode, so an unplaced row is not a key-ring row unless a push said so.
+	again := start.Add(placementTTL + 3*time.Second)
+	if err := tr.Push(PushResult{PlayerGUID: selfGUID, Slot: BackpackContainer, SlotInBag: int32(FirstKeyringSlot), ItemGUID: key, Quantity: 1}, again); err != nil {
+		t.Fatal(err)
+	}
+	if keys = tr.Sync(w, selfGUID, again.Add(time.Second)).Keyring(); len(keys) != 1 {
+		t.Fatalf("the second push did not put the key back in the key ring: %+v", keys)
+	}
+	tr.ServerSlots(again.Add(2*time.Second), map[int]wire.GUID{int(FirstKeyringSlot): {}})
+	if keys = tr.Sync(w, selfGUID, again.Add(3*time.Second)).Keyring(); len(keys) != 0 {
+		t.Fatalf("an emptied key ring slot left the key there: %+v", keys)
+	}
+	// The item's own container contradicts the position the push named: it goes back to the carried rows.
+	if err := tr.Push(PushResult{PlayerGUID: selfGUID, Slot: BackpackContainer, SlotInBag: int32(FirstKeyringSlot), ItemGUID: key, Quantity: 1}, again.Add(4*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	apply(t, w, itemCreate(key, 1234, 1, 0, 0, selfGUID, bagGUID))
+	inv = tr.Sync(w, selfGUID, again.Add(5*time.Second))
+	if keys = inv.Keyring(); len(keys) != 0 {
+		t.Fatalf("a bag container left the key in the key ring: %+v", keys)
+	}
+	if rows := inv.Find(1234); len(rows) != 1 || rows[0].Placed() {
+		t.Fatalf("the key whose own container is a bag is %+v", rows)
+	}
+	// The same item's own container returns to the character with no decoded slot: the spent kind must not come
+	// back and hide it from the carried rows.
+	apply(t, w, itemCreate(key, 1234, 1, 0, 0, selfGUID, selfGUID))
+	inv = tr.Sync(w, selfGUID, again.Add(6*time.Second))
+	if keys = inv.Keyring(); len(keys) != 0 {
+		t.Fatalf("a spent key-ring kind came back: %+v", keys)
+	}
+	if rows := inv.Find(1234); len(rows) != 1 || rows[0].Placed() {
+		t.Fatalf("the key back in the character's own container is %+v", rows)
+	}
+}
+
+// TestTrackerItemContainerSpendsTheKeyRingKind proves an item's own container update spends a pushed key-ring kind
+// at once, so two contradictory updates between two inventory reads cannot leave a key classified as key-ring.
+func TestTrackerItemContainerSpendsTheKeyRingKind(t *testing.T) {
+	w := trackerWorld(t)
+	tr := NewTracker()
+	start := time.Unix(4700, 0)
+	tr.Sync(w, selfGUID, start)
+	key := wire.GUID{Low: 0x0A0A, High: 0x4000000000000000}
+	apply(t, w, itemCreate(key, 2345, 1, 0, 0, selfGUID, selfGUID))
+	if err := tr.Push(PushResult{PlayerGUID: selfGUID, Slot: BackpackContainer, SlotInBag: int32(FirstKeyringSlot), ItemGUID: key, Quantity: 1}, start); err != nil {
+		t.Fatal(err)
+	}
+	// The item's own blocks put it inside a bag and back in the character before any inventory read; neither move
+	// produced a slot this client could decode.
+	tr.ItemMoved(key, bagGUID)
+	tr.ItemMoved(key, selfGUID)
+	inv := tr.Sync(w, selfGUID, start.Add(time.Second))
+	if keys := inv.Keyring(); len(keys) != 0 {
+		t.Fatalf("the item's own container did not spend the kind: %+v", keys)
+	}
+	if rows := inv.Find(2345); len(rows) != 1 || rows[0].Placed() {
+		t.Fatalf("the key after its container moved back is %+v", rows)
+	}
+}
+
 // TestTrackerPlacementAgreementAndReset proves a bag placement for an item the item's own block says the character
 // contains is not applied, a destroy forgets the guess, and Reset clears every guess.
 func TestTrackerPlacementAgreementAndReset(t *testing.T) {
