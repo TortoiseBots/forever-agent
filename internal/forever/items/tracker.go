@@ -141,11 +141,12 @@ type Tracker struct {
 	placements map[wire.GUID]placement
 	moves      []*move
 	bagEvents  []bagEvent
-	// keyring holds the items a push result named in the key ring: the kind outlives the placement's slot guess,
-	// because the key ring's own slot update is one the client may not decode, and a key must not come back as a
-	// carried row when the placement expires. A server slot that names the item elsewhere, an own move touching it,
-	// a destroy and Reset clear it.
-	keyring map[wire.GUID]bool
+	// keyring holds the key-ring position a push result named for its item: the kind outlives the placement's slot
+	// guess, because the key ring's own slot update is one the client may not decode, and a key must not come back
+	// as a carried row when the placement expires. A server slot that empties or replaces that position, a server
+	// slot that names the item elsewhere, an own move touching it, a destroy and Reset clear it, and the item's own
+	// container must still agree with the position.
+	keyring map[wire.GUID]Pos
 	// bought holds the items a buyback purchase's price was taken for: the charge is the core's own proof that the
 	// purchase went through (ItemHandler.cpp:521-540 charges before it stores), so a snapshot that still shows one
 	// in a buyback slot is listing a row the server already moved.
@@ -172,8 +173,8 @@ type Tracker struct {
 
 // NewTracker returns an empty tracker: the first Sync reads the login snapshot.
 func NewTracker() *Tracker {
-	return &Tracker{placements: map[wire.GUID]placement{}, keyring: map[wire.GUID]bool{},
-		bought: map[wire.GUID]time.Time{},
+	return &Tracker{placements: map[wire.GUID]placement{}, keyring: map[wire.GUID]Pos{},
+		bought:  map[wire.GUID]time.Time{},
 		unknown: map[wire.GUID]bool{}, pendingEquip: map[int]bool{}}
 }
 
@@ -183,7 +184,7 @@ func (t *Tracker) Reset() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.placements = map[wire.GUID]placement{}
-	t.keyring = map[wire.GUID]bool{}
+	t.keyring = map[wire.GUID]Pos{}
 	t.bought = map[wire.GUID]time.Time{}
 	t.unknown = map[wire.GUID]bool{}
 	t.pendingEquip = map[int]bool{}
@@ -422,10 +423,13 @@ func (t *Tracker) apply(inv *Inventory, now time.Time) {
 				it.Location = locationAt(it.Container, it.Slot)
 			}
 		}
-		if !it.Placed() && t.keyring[it.GUID] {
-			// The push named the key ring and the placement's slot guess has expired: the key stays a key-ring row
-			// with an unknown slot instead of returning to the carried rows.
-			it.Location = LocationKeyring
+		if !it.Placed() {
+			if pos, ok := t.keyring[it.GUID]; ok && t.placementAgrees(it, pos) {
+				// The push named the key ring and the placement's slot guess has expired: the key stays a key-ring
+				// row with an unknown slot instead of returning to the carried rows, unless its own container says
+				// it moved elsewhere.
+				it.Location = LocationKeyring
+			}
 		}
 		if it.Location == LocationKeyring {
 			// A gain the push named in the key ring belongs there, not in the carried rows: the next own create
@@ -501,9 +505,9 @@ func (t *Tracker) Push(r PushResult, now time.Time) error {
 	t.placements[r.ItemGUID] = placement{pos: Pos{Container: r.Slot, Slot: uint8(slot)}, at: now}
 	if locationAt(r.Slot, uint8(slot)) == LocationKeyring {
 		if t.keyring == nil {
-			t.keyring = map[wire.GUID]bool{}
+			t.keyring = map[wire.GUID]Pos{}
 		}
-		t.keyring[r.ItemGUID] = true
+		t.keyring[r.ItemGUID] = Pos{Container: r.Slot, Slot: uint8(slot)}
 	}
 	return nil
 }
@@ -671,14 +675,21 @@ func (t *Tracker) named(at time.Time, pos Pos, g wire.GUID) {
 			delete(t.placements, pg)
 		}
 	}
+	// The key-ring kind lives at the position the push named: a server slot that is emptied or names another item
+	// takes the previous occupant's kind away.
+	for kg, kpos := range t.keyring {
+		if kpos == pos && (g.IsZero() || kg != g) {
+			delete(t.keyring, kg)
+		}
+	}
 	if !g.IsZero() {
 		delete(t.bought, g)
 		delete(t.unknown, g)
 		if locationAt(pos.Container, pos.Slot) == LocationKeyring {
 			if t.keyring == nil {
-				t.keyring = map[wire.GUID]bool{}
+				t.keyring = map[wire.GUID]Pos{}
 			}
-			t.keyring[g] = true
+			t.keyring[g] = pos
 		} else {
 			delete(t.keyring, g)
 		}
