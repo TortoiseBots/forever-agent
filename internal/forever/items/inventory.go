@@ -38,7 +38,8 @@ const (
 	FirstBuybackSlot uint8 = 72
 	// FirstKeyringSlot is KEYRING_SLOT_START and KeyringSlots the size of the key ring 112-143 (Player.h, 0.1.40).
 	FirstKeyringSlot uint8 = 112
-	KeyringSlots           = 32
+	// KeyringSlots is the size of the key ring 112-143 (KEYRING_SLOT_END-START on the 0.1.40 core).
+	KeyringSlots uint8 = 32
 	// LastKeyringSlot is KEYRING_SLOT_END-1.
 	LastKeyringSlot uint8 = FirstKeyringSlot + KeyringSlots - 1
 
