@@ -292,7 +292,7 @@ func TestServeConvertRaidRefusesAlone(t *testing.T) {
 
 // TestServeConvertRaidRevalidatesAfterPace is #298's second finding, applied to the convert as its recommendation asks:
 // the paced raid commands re-read the group they were planned in. CMSG_CONVERT_RAID names no group — the core converts
-// the convert only from the group it leads (GroupHandler.cpp:489-497) — so a group that replaced this one during the
+// only the group the session leads (GroupHandler.cpp:489-497) — so a group that replaced this one during the
 // wait must not be converted, and another raid's roster must not count as the confirmation. The first subtest reaches
 // a pace wait by leaving the first convert unanswered (its packet still books the pace), the second by injecting a
 // replacement raid roster during the confirmation wait.
@@ -670,7 +670,7 @@ func TestServeAssistantRevalidatesAfterPace(t *testing.T) {
 		f := newFakeServer(t)
 		f.serveMode = true
 		raidScene(f)
-		f.groupSilent = true // the flag is never applied, so the confirmation wait is what the roster reaches
+		f.groupSilent = true // the flag is never applied: only a roster that arrives later could look like the answer
 		defer f.close()
 		oldWait := groupConfirmWait
 		groupConfirmWait = 500 * time.Millisecond
