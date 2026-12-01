@@ -85,18 +85,21 @@ func (b *captureBudget) take(n int) error {
 // errCaptureFull ends the capture of one run: its bounds are reached so the rest is skipped.
 var errCaptureFull = errors.New("capture: the run's bound is reached")
 
-// captureRepoRefusal refuses a capture parent inside a git work tree, naming the work tree's directory. A capture
-// holds a run's identifiers (names, guids, payloads), so it never lands in a repository: it is refused before
-// anything is created, whether or not the parent itself exists yet (a new directory inside a checkout is inside
-// it too). Lstat is used so a repository whose .git is a worktree file counts like one with a directory.
-func captureRepoRefusal(path string) error {
+// captureRepoRefusal refuses a capture parent inside a git work tree.
+func captureRepoRefusal(path string) error { return repoRefusal(path, "capture") }
+
+// repoRefusal refuses a folder inside a git work tree, naming the work tree's directory. A capture (or a record)
+// holds a run's identifiers or positions, so it never lands in a repository: it is refused before anything is
+// created, whether or not the parent itself exists yet (a new directory inside a checkout is inside it too). Lstat
+// is used so a repository whose .git is a worktree file counts like one with a directory.
+func repoRefusal(path, what string) error {
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return fmt.Errorf("capture: %s: %w", path, err)
+		return fmt.Errorf("%s: %s: %w", what, path, err)
 	}
 	for dir := abs; ; dir = filepath.Dir(dir) {
 		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
-			return fmt.Errorf("capture: %s is inside the git work tree %s; a capture is written outside a repository", path, dir)
+			return fmt.Errorf("%s: %s is inside the git work tree %s; a %s is written outside a repository", what, path, dir, what)
 		}
 		if parent := filepath.Dir(dir); parent == dir {
 			break

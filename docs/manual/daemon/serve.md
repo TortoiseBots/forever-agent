@@ -4,7 +4,7 @@ title: forever serve
 description: Run the agent as a session daemon so other programs can drive one logged-in character over a local JSON-RPC socket.
 tags: [daemon, serve, session, rpc, login]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-25T02:45:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T12:00:00Z }
 sources:
   - id: serve-cmd
     resource: cmd/forever-agent/forever_serve.go
@@ -12,6 +12,8 @@ sources:
     resource: cmd/forever-agent/forever_chat.go
   - id: serve-world
     resource: internal/forever/world/serve.go
+  - id: serve-record
+    resource: internal/forever/world/serve_record.go
   - id: serve-create
     resource: cmd/forever-agent/forever_serve_create.go
   - id: rpc-server
@@ -75,6 +77,7 @@ them. The password comes from `--password-file`, the settings file's `password_f
 | `--allow-gm-units` | off | Test-bench mode: allow the GM hands (`gm_kill`, `gm_set_hp`, `gm_aura`, `gm_evade`, `gm_respawn`) on the units `trial_units` registered. |
 | `--addon on\|off` | `on` | `off` never registers an add-on prefix, so the session never speaks TBM or a bot module. |
 | `--capture-dir DIR` | — | Write every packet the combat, chat and party handlers see into a new run directory under this path, from the first login on. Must be outside a git work tree. |
+| `--record DIR` | — | Write one trace of the session — the character's position, its map and the hostile units within 100 yd, one frame a second — for `forever run-map`. Continued across a reconnect; stops after 86,400 frames. Holds positions: the folder must be outside a git work tree. |
 | `--login-budget ADDR` | — | Loopback address of a fleet's shared login budget. Needs its token in `TURTLE_AGENT_LOGIN_BUDGET_TOKEN` (a fleet sets both). |
 | `--create RACE,CLASS[,SEX]` | — | Create the character on login when the account lacks it. Needs `--create-choice` or `--create-no-appearance`. |
 | `--create-choice OPTION:CHOICE` | — | Appearance choice for `--create`. Repeatable, sent as given. |
@@ -206,7 +209,7 @@ a slot dir on a local disk when a run is timed.
 | Code | Meaning |
 |---|---|
 | `0` | Clean end: Ctrl-C, SIGTERM, `logout` or `teardown`. The character was logged out first. |
-| `2` | Bad flags or arguments, or a problem with `--settings`, `--dir`, the token file, `--navmesh` or `--capture-dir`. Nothing was logged in. |
+| `2` | Bad flags or arguments, or a problem with `--settings`, `--dir`, the token file, `--navmesh`, `--capture-dir` or `--record`. Nothing was logged in. |
 | `3` | The login server rejected the login. |
 | `4` | The realm is missing or offline. |
 | `5` | The world server rejected the session, or the reconnect budget was spent (the daemon is offline). |
@@ -248,6 +251,24 @@ socket ends offline instead of logging in forever. While reconnecting:
 When the budget is spent the daemon is `offline`: `status` carries the last error, actions answer `-32002`,
 and the process exits after `--disconnect-grace` with exit code `5`.
 
+# Recording a session
+
+`--record DIR` writes one trace of the session for `forever run-map`: a header with the character's map, then one
+frame a second with the character's position and map and the hostile units within 100 yd (entry, position, health
+percent and whether they are dead), and a `map_change` event each time the map changes. One trace is written per
+serve; a reconnect continues the same file. The record stops after 86,400 frames (a day at one frame a second) and
+logs one line when it does; Ctrl-C or a logout closes it with an end record.
+
+The record holds the character's positions, so it is a private file: `--record` is refused inside a git work tree,
+like `--capture-dir`, and the folder belongs outside any repository. Drawing it needs no login and no plan:
+
+```bash
+forever-agent forever run-map <dir> --html
+```
+
+Every map the record names is drawn once: a record that changes map writes `NAME-map<ID>.svg` (and `.html`) per
+map. See [navmesh and maps](../dungeons/navmesh-and-maps.md#drawing-a-watch-forever-run-map).
+
 # Security
 
 - The listener is loopback only. `--listen` with any other host is refused.
@@ -257,7 +278,8 @@ and the process exits after `--disconnect-grace` with exit code `5`.
 - Requests carrying an `Origin` or `Sec-Fetch-Site` header are refused as browser requests, and so is a
   `Host` that is not loopback.
 - The daemon holds a live session and its sockets. Captures written with `--capture-dir` contain real
-  server traffic: keep them out of the repository.
+  server traffic: keep them out of the repository. A record written with `--record` holds the character's
+  positions: keep it out of the repository too, and share it like a capture.
 
 # Examples
 
@@ -304,6 +326,7 @@ forever-agent forever serve ... --addon off
 | `<dir>/slot.json is for port N, this serve listens on M` | The slot was made for another port. Reuse the same `--listen`, or a fresh directory. |
 | `forever serve: --navmesh <dir> is not a folder` | `--navmesh` must be an existing directory holding the mmaps files. |
 | `capture: <dir> is inside the git work tree ...` | Captures must be written outside a repository. |
+| `record: <dir> is inside the git work tree ...` | A record holds positions and must be written outside a repository. |
 | `rpc: bad reply from the agent: unauthorized: token file no longer matches the agent (restarted?)` | The token file no longer matches the running daemon (a restart replaces it). Re-read the token file, or restart the client. |
 
 # Related

@@ -157,6 +157,12 @@ func watchTracePath(path string) (string, error) {
 // watchFrame is one trace frame in the bug hunter's model.
 func watchFrame(f *trace.Frame, registry map[string]trace.MobInfo) *Frame {
 	out := &Frame{T: float64(f.T) / 1000, Units: map[string]*Unit{}}
+	if f.Self != nil {
+		out.Self = &Self{
+			X: float64(f.Self.X), Y: float64(f.Self.Y), Z: float64(f.Self.Z),
+			Map: f.Self.Map, Alive: f.Self.Alive,
+		}
+	}
 	for _, b := range f.Bots {
 		g := CanonGUID(b.G)
 		if g == "" {

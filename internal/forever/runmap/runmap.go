@@ -63,8 +63,22 @@ func Load(dir string, o Options) (mapview.Run, *mapview.Overlay, error) {
 	return l.Run, l.Overlay, nil
 }
 
-// LoadRun is Load with the run's id.
+// LoadRun is Load with the run's id: the first run of a record that crosses maps.
 func LoadRun(dir string, o Options) (*Loaded, error) {
+	runs, err := LoadRuns(dir, o)
+	if err != nil {
+		return nil, err
+	}
+	if len(runs) == 0 {
+		return nil, fmt.Errorf("%s: the record holds no run to draw", dir)
+	}
+	return runs[0], nil
+}
+
+// LoadRuns reads the folder dir (or one of its trace files) and returns one run per map: a watch record draws its
+// one map, and a serve record (`forever serve --record`), which carries no summary and no plan, names its map in
+// each frame and is drawn one map at a time.
+func LoadRuns(dir string, o Options) ([]*Loaded, error) {
 	rec, err := bughunt.LoadWatchNoCombat(dir, "")
 	if err != nil {
 		return nil, err
@@ -72,15 +86,37 @@ func LoadRun(dir string, o Options) (*Loaded, error) {
 	folder := filepath.Dir(rec.Path)
 	stem := filepath.Join(folder, strings.TrimSuffix(filepath.Base(rec.Path), ".jsonl"))
 	sum, sumNote := readSummary(stem + ".forever-run.json")
+	// A serve record has no summary, so the plan has no name to read, and its frames carry the map the watch's
+	// frames never had.
+	maps := selfMaps(rec)
+	serveRecord := sum == nil && len(maps) > 0
+	if serveRecord && o.PlanPath != "" && len(maps) > 1 {
+		return nil, fmt.Errorf("the record holds %d maps: --plan is refused for a multi-map record", len(maps))
+	}
+	var plan *dungeon.Plan
+	var planNote string
+	if serveRecord {
+		if o.PlanPath != "" {
+			p, err := dungeon.Load(o.PlanPath)
+			if err != nil {
+				return nil, fmt.Errorf("the plan %q: %w", filepath.Base(o.PlanPath), err)
+			}
+			plan = p
+		}
+	} else {
+		plan, planNote, err = resolvePlan(o.PlanPath, sum, folder)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if serveRecord {
+		return loadSelfRuns(rec, maps, plan, o), nil
+	}
 	dmg, dmgSkipped, err := readCombatDamage(stem+".combatlog.jsonl", rec.T0)
 	var dmgNote string
 	if err != nil {
 		// A combat log that cannot be read (all of it, or past some line) never breaks the map: draw with what was read.
 		dmgNote = "combat log not fully read, death labels may lack the blow"
-	}
-	plan, planNote, err := resolvePlan(o.PlanPath, sum, folder)
-	if err != nil {
-		return nil, err
 	}
 	var mapID uint32
 	title := rec.Name
@@ -148,7 +184,95 @@ func LoadRun(dir string, o Options) (*Loaded, error) {
 	if sumNote != "" {
 		run.Notes = append(run.Notes, sumNote)
 	}
-	return &Loaded{Run: run, Overlay: overlay, ID: rec.Name}, nil
+	return []*Loaded{{Run: run, Overlay: overlay, ID: rec.Name}}, nil
+}
+
+// selfMaps are the maps a record's frames name for the character, in the order they first appear. A frame without a
+// Self (a dungeon watch) names none.
+func selfMaps(rec *bughunt.Run) []uint32 {
+	seen := map[uint32]bool{}
+	var out []uint32
+	for _, f := range rec.Frames {
+		if f.Self == nil || f.Self.Map == 0 || seen[f.Self.Map] {
+			continue
+		}
+		seen[f.Self.Map] = true
+		out = append(out, f.Self.Map)
+	}
+	return out
+}
+
+// loadSelfRuns draws a serve record, one run per map: the character's own route from the frames' Self, the hostiles
+// the frames carry, and the plan's overlay where one was named.
+func loadSelfRuns(rec *bughunt.Run, maps []uint32, plan *dungeon.Plan, o Options) []*Loaded {
+	base := time.Unix(int64(rec.T0), 0)
+	shift := 0.0
+	if o.FromS > 0 {
+		shift = o.FromS
+	}
+	p := newParty(rec, o.Names)
+	var out []*Loaded
+	for _, mapID := range maps {
+		var kept []*bughunt.Frame
+		for _, f := range rec.Frames {
+			if f.Self == nil || f.Self.Map != mapID {
+				continue
+			}
+			if f.T < shift || (o.ToS > 0 && f.T > o.ToS) {
+				continue
+			}
+			kept = append(kept, f)
+		}
+		if len(kept) == 0 {
+			continue
+		}
+		cfg := mapview.DefaultConfig()
+		cfg.Map = int(mapID)
+		if plan != nil {
+			cfg.Title = plan.Name
+		}
+		b := mapview.NewBuilder(cfg)
+		b.AddFrame(mapview.Frame{T: base.Add(time.Duration(shift * float64(time.Second))), Map: mapID})
+		step := 1
+		if max := o.maxFrames(); len(kept) > max {
+			step = (len(kept) + max - 1) / max
+		}
+		for i, f := range kept {
+			if step > 1 && i%step != 0 && i != len(kept)-1 {
+				continue
+			}
+			b.AddFrame(selfFrame(f, p, base, mapID))
+		}
+		var bosses []uint32
+		var overlay *mapview.Overlay
+		if plan != nil {
+			bosses = mapview.BossEntries(plan)
+			overlay = mapview.OverlayFromPlan(plan)
+		}
+		run := b.BuildWithBosses(nil, nil, bosses...)
+		if rec.T0 <= 0 {
+			run.Start = time.Time{}
+		}
+		if step > 1 {
+			run.Notes = append(run.Notes, fmt.Sprintf("a long record: every %d. frame is drawn (%d frames kept)", step, len(kept)))
+		}
+		if plan == nil {
+			run.Notes = append(run.Notes, "no plan: route and units only")
+		}
+		out = append(out, &Loaded{Run: run, Overlay: overlay, ID: rec.Name})
+	}
+	return out
+}
+
+// selfFrame converts one frame of a serve record: the character's own position as the leader's route and the
+// hostiles the frame carries.
+func selfFrame(f *bughunt.Frame, p *party, base time.Time, mapID uint32) mapview.Frame {
+	out := p.frame(f, base, mapID)
+	out.Members = append(out.Members, mapview.MemberFrame{
+		Name: "self", Self: true,
+		Pos: mapview.Pos{X: float32(f.Self.X), Y: float32(f.Self.Y), Z: float32(f.Self.Z)},
+	})
+	return out
 }
 
 // readSummary reads the watch's `<run_id>.forever-run.json`; nil and a note say why there is none.
