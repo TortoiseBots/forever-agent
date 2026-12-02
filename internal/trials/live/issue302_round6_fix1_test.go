@@ -573,3 +573,99 @@ func TestGearFailureIsASweepStop(t *testing.T) {
 		t.Fatalf("the error must name the slot: %v", err)
 	}
 }
+
+// A sidecar whose stored identity is not this run's is refused: the file
+// name folds both keys, so a collision must never make one server act on the
+// other's pieces or retire its only recovery record.
+func TestGearRecoverySidecarRefusesAnotherIdentity(t *testing.T) {
+	prov, _, _ := bagProv(t)
+	prov.Server = "test2-recovery-own"
+	prov.Baseline = NewRunBaseline()
+	path := gearRecoveryPath(prov.Server, "Brec")
+	t.Cleanup(func() { _ = os.Remove(path) })
+	if err := saveGearRecovery(path, gearRecoveryFile{Server: "test2-recovery-other", Character: "Brec",
+		Pieces: []gearRecoveryPiece{{Item: 9359, Slot: 15, GUID: "240"}}}); err != nil {
+		t.Fatal(err)
+	}
+	err := prov.benchStart(context.Background(), "Brec", []uint32{9359})
+	if err == nil || !strings.Contains(err.Error(), "another identity") {
+		t.Fatalf("a sidecar of another identity must refuse the start: %v", err)
+	}
+	rec, found, lerr := loadGearRecovery(path)
+	if lerr != nil || !found || rec.Server != "test2-recovery-other" {
+		t.Fatalf("the other identity's sidecar must stay untouched: %+v found=%v err=%v", rec, found, lerr)
+	}
+}
+
+// A recorded original whose slot another instance now holds is not equipped:
+// the module's equip-by-GUID would push the holder out, so the start fails
+// closed and keeps the sidecar for a human.
+func TestGearRecoveryDoesNotDisplaceTheSlotHolder(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	prov.Server = "test2-recovery-occupied"
+	prov.Baseline = NewRunBaseline()
+	bags.setWorn(15, 44)
+	bags.set(2361, 1)
+	own := itemGUID(t, bags, 2361)
+	path := gearRecoveryPath(prov.Server, "Brec")
+	t.Cleanup(func() { _ = os.Remove(path) })
+	if err := saveGearRecovery(path, gearRecoveryFile{Server: prov.Server, Character: "Brec",
+		Pieces: []gearRecoveryPiece{{Item: 9359, Slot: 15, GUID: own}}}); err != nil {
+		t.Fatal(err)
+	}
+	err := prov.benchStart(context.Background(), "Brec", []uint32{9359})
+	if err == nil || !strings.Contains(err.Error(), "which holds instance") {
+		t.Fatalf("an occupied slot must refuse the start: %v", err)
+	}
+	if got := bags.wornAt(15); got != 44 {
+		t.Fatalf("the slot holder must stay worn in slot 15, got %d", got)
+	}
+	if _, found, _ := loadGearRecovery(path); !found {
+		t.Fatal("the sidecar must stay when nothing was put back")
+	}
+}
+
+// The pre-give note is durable evidence for the next run: a restore that
+// cannot prove the hire's own piece back keeps it instead of retiring it.
+func TestGearBeforeStaysWhenTheRestoreCannotBeProved(t *testing.T) {
+	prov, s, bags := bagProv(t)
+	prov.OnBench = func(string) bool { return true }
+	prov.Baseline = NewRunBaseline()
+	bags.setWorn(15, 2361)
+	own := itemGUID(t, bags, 2361)
+	bags.itemSlot[9359] = kitSlotIndex("main_hand")
+	if row := prov.snapshotGearBeforeGive(context.Background(), "Bnpal"); row != nil {
+		t.Fatalf("the pre-trial read must pass: %v", row)
+	}
+	// The give stays in the bags (its slot is taken) and the read after it
+	// is lost, so the record keeps gear_before and no displaced instance.
+	var mu sync.Mutex
+	failGear := false
+	inner := s.tbFn
+	s.tbFn = func(line string) []string {
+		mu.Lock()
+		defer mu.Unlock()
+		if strings.HasPrefix(line, ".tb additem") {
+			failGear = true
+			return inner(line)
+		}
+		if strings.HasPrefix(line, ".tb gear") && failGear {
+			failGear = false
+			return []string{"error code=gateway cmd=gear msg=timeout #T"}
+		}
+		return inner(line)
+	}
+	if _, err := prov.giveItem(context.Background(), "Bnpal", "Wirt's Third Leg", 9359, 1); err != nil {
+		t.Fatalf("the give itself must stand: %v", err)
+	}
+	// The hire's own piece is gone from the character: the final proof
+	// cannot find it, so the restore must fail without retiring the note.
+	bags.set(2361, 0)
+	if ev, ok := prov.ClearGiven(context.Background(), "Bnpal"); ok {
+		t.Fatalf("a restore that cannot prove the own piece back must fail: %s", ev)
+	}
+	grants := readGrants(t, prov.GrantPath)
+	if len(grants) != 1 || grants[0].GearBefore["15"] != own {
+		t.Fatalf("the pre-give note must stay for the next run: %+v", grants)
+	}
+}

@@ -1748,9 +1748,17 @@ func (p *Provisioner) clearEarlierRun(ctx context.Context, character string) ([]
 	// it retired before it could prove them back: they join this start's
 	// originals, and the file is rewritten (or cleared) only after the proof.
 	recPath := gearRecoveryPath(p.Server, character)
-	prevRec, _, rerr := loadGearRecovery(recPath)
+	prevRec, prevFound, rerr := loadGearRecovery(recPath)
 	if rerr != nil {
 		return nil, nil, fmt.Errorf("the earlier gives' gear recovery record cannot be read: %w", rerr)
+	}
+	if prevFound && (!strings.EqualFold(prevRec.Server, p.Server) || !strings.EqualFold(prevRec.Character, character)) {
+		// The file name folds both keys (safeName), so two spellings that
+		// differ only in a folded character land on one path. Acting on the
+		// other identity's pieces would move a stranger's gear, and retiring
+		// the file would destroy the only recovery record it has.
+		return nil, nil, fmt.Errorf("the gear recovery record %s names server %q and character %q, not %q and %q: it belongs to another identity and is left where it is",
+			recPath, prevRec.Server, prevRec.Character, p.Server, character)
 	}
 	// An earlier run's kit piece is taken off and its displaced piece put
 	// back before any count is read: the run baseline is then the hire's own
@@ -1889,12 +1897,52 @@ func (p *Provisioner) clearEarlierRun(ctx context.Context, character string) ([]
 				if _, worn := wornSlotByGUID(slots, o.guid); worn {
 					continue
 				}
+				if o.slot < 0 {
+					// No recorded slot to prove empty: the module's equip by
+					// GUID would choose a slot itself and may push out whatever
+					// holds it, moving a piece no record named.
+					restoreFailed = true
+					mark(o.item)
+					notes = append(notes, fmt.Sprintf("item %d: the earlier give's own piece %s has no recorded slot, so the bench cannot prove its place is free; nothing is put back",
+						o.item, o.guid))
+					continue
+				}
+				if s, occupied := slots[o.slot]; occupied && strings.TrimSpace(s.GUID) != "" {
+					// A piece no earlier give displaced now holds the slot: a
+					// blind equip would push it out and the sidecar would then
+					// be retired with that unrelated piece in the bags.
+					restoreFailed = true
+					mark(o.item)
+					notes = append(notes, fmt.Sprintf("item %d: the earlier give's own piece %s belongs in slot %d, which holds instance %s; nothing is put back",
+						o.item, o.guid, o.slot, s.GUID))
+					continue
+				}
 				tctx, cancel := p.ctxOf(ctx)
 				eres, eerr := p.TB.EquipItemInstance(tctx, character, o.guid)
 				cancel()
 				if p.Ledger != nil {
 					p.Ledger.Add(map[string]any{"kind": "gear_restore", "bot": character, "slot": o.slot,
 						"item_guid": o.guid, "result": eres.Result, "why": eres.Why, "error": errText(eerr)})
+				}
+				if eerr != nil || eres.Result != "equipped" {
+					restoreFailed = true
+					mark(o.item)
+					why := eres.Why
+					if eerr != nil {
+						why = tbErrText(eerr, nil)
+					} else if why == "" {
+						why = "no reason"
+					}
+					notes = append(notes, fmt.Sprintf("item %d: the earlier give's own piece %s cannot be worn again: %s",
+						o.item, o.guid, why))
+					continue
+				}
+				if eres.HasDisplaced && strings.TrimSpace(eres.Displaced) != "" {
+					restoreFailed = true
+					mark(o.item)
+					notes = append(notes, fmt.Sprintf("item %d: putting the earlier give's own piece %s back pushed instance %s out of its slot (an unrelated piece); the record stays for a human",
+						o.item, o.guid, eres.Displaced))
+					continue
 				}
 			}
 			after, aerr := p.gearSlots(ctx, character)
@@ -2907,6 +2955,11 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 	}
 	ok := true
 	var notes []string
+	// A record's pre-give worn slots are the only durable evidence of what
+	// its give could have displaced; they are cleared only once the whole
+	// restore is proved (below), so a crash or a failed proof leaves the
+	// next run the note it needs.
+	var clearAfter []ItemGrant
 	fail := func(format string, args ...any) {
 		ok = false
 		notes = append(notes, fmt.Sprintf(format, args...))
@@ -2928,10 +2981,10 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 			// bags displaced nothing.
 			slot, found := wornSlotByGUID(slots, g.GUID)
 			if !found {
-				if merr := p.grantsFor(character).clearGearBefore(p.Server, character, g.Item, g.GUID); merr != nil {
-					fail("item %d (instance %s): the give's copy is in the bags and its pre-give gear note cannot be cleared (%s)",
-						g.Item, g.GUID, merr)
-				}
+				// The copy is not worn, so it displaced nothing; the note
+				// still waits for the restore's own proof, because a copy
+				// that was equipped and later replaced reads the same here.
+				clearAfter = append(clearAfter, g)
 				continue
 			}
 			worn = true
@@ -3154,8 +3207,8 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 				notes = append(notes, fmt.Sprintf("item %d (instance %s): the off-hand is worn but its record cannot be cleared (%s)", g.Item, g.GUID, merr))
 			}
 		}
-		if merr := p.grantsFor(character).clearGearBefore(p.Server, character, g.Item, g.GUID); merr != nil {
-			notes = append(notes, fmt.Sprintf("item %d (instance %s): the pre-give gear note cannot be cleared (%s)", g.Item, g.GUID, merr))
+		if len(g.GearBefore) > 0 {
+			clearAfter = append(clearAfter, g)
 		}
 	}
 	// The undo is only done when the hire's own pieces are proved worn again.
@@ -3168,6 +3221,16 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 				if _, worn := wornSlotByGUID(slots, guid); !worn {
 					fail("the hire's own piece %s is not worn after the restore", guid)
 				}
+			}
+		}
+	}
+	// Only now, with the restore proved, does each record's pre-give note go:
+	// a failure above keeps it for the next run instead of retiring the only
+	// evidence of the slots that give could have changed.
+	if ok {
+		for _, g := range clearAfter {
+			if merr := p.grantsFor(character).clearGearBefore(p.Server, character, g.Item, g.GUID); merr != nil {
+				fail("item %d (instance %s): the pre-give gear note cannot be cleared (%s)", g.Item, g.GUID, merr)
 			}
 		}
 	}
