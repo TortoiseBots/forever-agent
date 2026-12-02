@@ -92,8 +92,11 @@ type PlayFake struct {
 	Graveyard Vec3
 	// ReleaseAlive makes Release answer like an instance's entrance graveyard: the character is put at the graveyard
 	// ALIVE instead of as a ghost (the core revives it at the teleport), so the recovery walks it back as a living
-	// character.
+	// character. ReviveAfter delays that answer: Release leaves the character dead for that long on the run's clock,
+	// the late revive the release's map change brings.
 	ReleaseAlive bool
+	ReviveAfter  time.Duration
+	releasedAt   time.Time
 
 	units []Unit
 	// objects is the scripted game objects the steps read back (Objects is the PlayerPort's view), and UseNoChange
@@ -1251,8 +1254,15 @@ func (f *PlayFake) Rest(ctx context.Context, limit time.Duration) error {
 	return nil
 }
 
-// Phase is the character's state.
-func (f *PlayFake) Phase() PlayerPhase { return f.SelfPhase }
+// Phase is the character's state. A release whose answer is late (ReviveAfter) reads dead until the run's clock passes
+// the delay, then alive: the instance's entrance graveyard revives with the map change, a poll or two after the release.
+func (f *PlayFake) Phase() PlayerPhase {
+	if f.SelfPhase == PhaseDead && f.ReleaseAlive && f.ReviveAfter > 0 && !f.releasedAt.IsZero() &&
+		!f.Clock.Now().Before(f.releasedAt.Add(f.ReviveAfter)) {
+		f.SelfPhase = PhaseAlive
+	}
+	return f.SelfPhase
+}
 
 // Release makes the character a ghost at the graveyard on the plan's portal map, or alive there when ReleaseAlive
 // scripts an instance's entrance graveyard.
@@ -1261,6 +1271,10 @@ func (f *PlayFake) Release() error {
 	f.SelfPhase = PhaseGhost
 	if f.ReleaseAlive {
 		f.SelfPhase = PhaseAlive
+	}
+	if f.ReleaseAlive && f.ReviveAfter > 0 {
+		f.SelfPhase = PhaseDead
+		f.releasedAt = f.Clock.Now()
 	}
 	if p, mapID := f.portal(); p != nil {
 		f.SelfPos, f.GoldenOwner.SelfMap = f.Graveyard, mapID

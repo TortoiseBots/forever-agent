@@ -121,22 +121,27 @@ sweep is a pull like any other: seen anywhere, the boss is pulled there with its
 interrupted by a pack resumes at the point it stopped on, not at the start.
 
 Still unseen after the whole sweep, the leg writes `boss_missed` (`leg`, `entry`, `waited_s` — the wait and the
-sweep's time — and `swept_points`) and goes on to the next leg: the boss counts not killed, so the record's
-`bosses` map says so, `clear` stays false, and the run's own end checks no boss it missed. A boss without a `patrol`
-is unchanged: a boss the view never shows stops the run `bosses-alive`.
+sweep's time — and `swept_points`) and goes on to the next leg: the boss counts not killed, the record's
+`bosses` map says so, and `clear` stays false. The run's own end still finds him alive, so the run stops
+`bosses-alive` there unless another stop comes first. A boss without a `patrol` is unchanged: a boss the view never
+shows stops the run `bosses-alive` at its leg.
 
 ## The recovery after a release
 
 A release usually leaves a ghost, and the ghost walks back to the portal (a partial navmesh route is walked to its
-end and replanned, and each try must gain on the portal). Two cases end differently:
+end and replanned, and each try must gain on the portal). An alive character's walk back replans the same way. Two
+cases end differently:
 
-- **The walk's end is within the portal's reach** (`PlayArriveYd`, 2 yd): the run sends the entrance trigger anyway,
-  for a ghost or a living character, before it gives up.
+- **The walk's end is within the portal's reach**: the run sends the entrance trigger anyway, for a ghost or a living
+  character, before it gives up. The reach is the plan's `portal.radius` when it gives one (the area trigger's own
+  radius), else `PlayArriveYd` (2 yd).
 - **The server revived the character ALIVE at the entrance graveyard** (an instance's entrance graveyard revives at
-  the teleport): the run records `revived_outside` (`map`) and walks the plan's `outside_route` points and then the
-  portal with its normal walk, takes the entrance trigger, and carries on into the wipe/regroup flow. It never makes
-  a ghost walk for an alive character and never waits for the bots at the portal (they are inside or down); after the
-  map change it goes back to the fight it died in or to the party's recovery, as after any death.
+  the teleport): the run waits up to 5 s for the server's answer before choosing alive over ghost (the revive lands
+  with the map change), then records `revived_outside` (`map`) when the character is outside the instance's map, walks the
+  plan's `outside_route` points and then the portal with its normal walk, takes the entrance trigger, and carries on
+  into the wipe/regroup flow. It never makes a ghost walk for an alive character and never waits for the bots at the
+  portal (they are inside or down); after the map change it goes back to the fight it died in or to the party's
+  recovery, as after any death.
 
 A recovery that cannot reach the portal stops `recover:path` and writes `ghost_path_failed` (`from`, `to`, `left_yd`,
 `kind`, `alive` — whether the character was alive rather than a ghost — and `route_points`, the route's point count).

@@ -49,10 +49,12 @@ func (e *PlanRefusal) Error() string {
 	return fmt.Sprintf("%s: %s is not run by this round", e.Where, e.Field)
 }
 
-// Portal is the entrance portal on the outer map.
+// Portal is the entrance portal on the outer map. Reach is the plan's portal.radius (the area trigger's reach): a walk
+// that ends within it has entered the trigger, so the entrance may be taken from there.
 type Portal struct {
-	Map uint32
-	Pos Vec3
+	Map   uint32
+	Pos   Vec3
+	Reach float64
 }
 
 // Box is a region the party must never stand in or walk through (the plan's avoid boxes: ground that kills although the
@@ -406,7 +408,7 @@ func newRoute(p *dungeon.Plan, mode routeMode, lastLeg string) (*Route, error) {
 		r.Fleers[f] = true
 	}
 	if p.Portal != nil {
-		r.Portal = &Portal{Map: p.Portal.Map, Pos: vec(p.Portal.Point)}
+		r.Portal = &Portal{Map: p.Portal.Map, Pos: vec(p.Portal.Point), Reach: p.Portal.Reach}
 	}
 	for _, pt := range p.OutsideRoute {
 		r.OutsideRoute = append(r.OutsideRoute, vec(pt))

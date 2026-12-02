@@ -220,7 +220,7 @@ func TestWailingCavernsDruidPatrolsAreOnTheirPullRows(t *testing.T) {
 
 func TestWailingCavernsPlanMatchesTheExport(t *testing.T) {
 	p := loadPlan(t, wailingPlan)
-	if p.Map != 43 || p.Name != "wailing_caverns" || p.EntranceTrigger != 228 || p.Portal == nil || p.Portal.Map != 1 {
+	if p.Map != 43 || p.Name != "wailing_caverns" || p.EntranceTrigger != 228 || p.Portal == nil || p.Portal.Map != 1 || p.Portal.Reach != 13 {
 		t.Fatalf("%+v", p)
 	}
 	if lo, hi := p.Band(); lo != 18 || hi != 23 || p.Status != "mapped (not live-checked)" {

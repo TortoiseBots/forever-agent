@@ -65,7 +65,7 @@ pass.
 | `entrance_trigger` | 0 | Area trigger id of the entrance portal; lets a ghost whose corpse lies inside be taken in and revived. |
 | `entrance_tele` | empty | `game_tele` row that puts a character at the entrance inside the instance (letters, digits, `_`). |
 | `outside_tele` | empty | `game_tele` row for the entrance outside, on the outer map. |
-| `portal` | absent | `{"map":N,"x":..,"y":..,"z":..}`: the entrance's area trigger centre on the outer map, where a run without GM rights walks to. |
+| `portal` | absent | `{"map":N,"x":..,"y":..,"z":..,"radius":R}`: the entrance's area trigger on the outer map, where a run without GM rights walks to. `radius` (optional, 1-100) is the trigger's reach: a walk that ends within it has entered the trigger, so the entrance is taken from there; a plan puts the point on the walkable side when the trigger's own centre lies on an isolated navmesh polygon. |
 | `outside_route` | absent | Points on the portal's map a run walks in order before the portal, each hop by the navmesh (`{"x":..,"y":..,"z":..}` each; needs `portal`): the step-wise ground when the mesh does not reach the portal in one route. Both `TRAVEL` and the recovery after a release walk it. |
 | `level_band` | absent | `[low, high]`, `1 <= low <= high <= 60`; the hired party takes the middle. |
 | `tank_min_hp` | absent | Least max health the hired tank should have; below it is a preflight warning. `100`-`20000`. |

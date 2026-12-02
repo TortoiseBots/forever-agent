@@ -54,7 +54,7 @@ func TestParseValid(t *testing.T) {
 // source), and outside_route is a top-level list of points on the portal's map. Both round-trip through Marshal.
 func TestBossPatrolAndOutsideRoute(t *testing.T) {
 	const plan = `{"version":1,"name":"t","map":1,"entrance":{"x":0,"y":0,"z":0},
-	"portal":{"map":1,"x":100,"y":0,"z":0},
+	"portal":{"map":1,"x":100,"y":0,"z":0,"radius":13},
 	"outside_route":[{"x":50,"y":0,"z":0},{"x":80,"y":0,"z":0}],
 	"legs":[{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},
 	 "patrol":{"entries":[4],"path":[{"x":1,"y":0,"z":0},{"x":9,"y":0,"z":0}],"period_s":30,"source":"spawn 7"}}}]}`
@@ -62,7 +62,7 @@ func TestBossPatrolAndOutsideRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Portal == nil || len(p.OutsideRoute) != 2 || p.OutsideRoute[1].X != 80 {
+	if p.Portal == nil || p.Portal.Reach != 13 || len(p.OutsideRoute) != 2 || p.OutsideRoute[1].X != 80 {
 		t.Fatalf("portal %+v outside_route %+v", p.Portal, p.OutsideRoute)
 	}
 	b := p.Legs[0].Boss
@@ -73,7 +73,7 @@ func TestBossPatrolAndOutsideRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"outside_route"`, `"patrol"`, `"period_s": 30`} {
+	for _, want := range []string{`"outside_route"`, `"patrol"`, `"period_s": 30`, `"radius": 13`} {
 		if !strings.Contains(string(out), want) {
 			t.Fatalf("Marshal dropped %s:\n%s", want, out)
 		}
@@ -562,6 +562,20 @@ func TestPullGroupAltEntries(t *testing.T) {
 		b := strings.Replace(src, `"alt_entries":{"forever":{"11372":11371}}`, bad.rep, 1)
 		if _, err := Parse("t.json", []byte(b)); err == nil || !strings.Contains(err.Error(), bad.want) {
 			t.Errorf("%s: err = %v; want %q", bad.name, err, bad.want)
+		}
+	}
+}
+
+// TestPortalRadiusRefused: the portal radius is the area trigger's reach, so 0 (not given), a negative value and one
+// over the plan format's 100 yd bound are refused by name.
+func TestPortalRadiusRefused(t *testing.T) {
+	const tmpl = `{"version":1,"name":"t","map":1,"entrance":{"x":0,"y":0,"z":0},
+	"portal":{"map":1,"x":100,"y":0,"z":0,"radius":%s},
+	"legs":[{"to":{"x":0,"y":0,"z":0}}]}`
+	for _, r := range []string{"0", "-1", "101"} {
+		_, err := Parse("t.json", []byte(fmt.Sprintf(tmpl, r)))
+		if err == nil || !strings.Contains(err.Error(), "portal.radius") {
+			t.Fatalf("radius %s: err = %v; want a portal.radius refusal", r, err)
 		}
 	}
 }

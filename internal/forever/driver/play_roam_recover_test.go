@@ -238,7 +238,7 @@ func TestPlayAliveReleaseWalksTheOutsideRoute(t *testing.T) {
 func TestPlayAliveReleasePartialReachEnters(t *testing.T) {
 	portal := Vec3{100, 0, 0}
 	rig := aliveReleaseRig(t, playFightPlan(), func(from, to Vec3) navmesh.Route {
-		if to == portal && f1(from, to) > 20 {
+		if to == portal && f1(from, to) > 1 {
 			end := Vec3{to[0] + 1, to[1], to[2]}
 			return navmesh.Route{Kind: navmesh.RoutePartial, Points: []Vec3{from, end}, Start: from, End: end}
 		}
@@ -258,7 +258,7 @@ func TestPlayAliveReleasePartialReachEnters(t *testing.T) {
 func TestPlayAliveReleasePartialFarStops(t *testing.T) {
 	portal := Vec3{100, 0, 0}
 	rig := aliveReleaseRig(t, playFightPlan(), func(from, to Vec3) navmesh.Route {
-		if to == portal && f1(from, to) > 20 {
+		if to == portal && f1(from, to) > 1 {
 			end := Vec3{to[0] + 60, to[1], to[2]}
 			return navmesh.Route{Kind: navmesh.RoutePartial, Points: []Vec3{from, end}, Start: from, End: end}
 		}
@@ -333,5 +333,108 @@ func TestPlayTravelWalksTheOutsideRoute(t *testing.T) {
 		if dist3(walks[i], want[i]) > 0.5 {
 			t.Fatalf("walks = %v; want %v", walks, want)
 		}
+	}
+}
+
+// TestPlayAliveReleaseReplansPartialRoute: an alive character's partial route is walked to its end and replanned from
+// there, as the ghost walk does, and the run reaches the portal.
+func TestPlayAliveReleaseReplansPartialRoute(t *testing.T) {
+	portal := Vec3{100, 0, 0}
+	aliveRoutes := 0
+	rig := aliveReleaseRig(t, playFightPlan(), func(from, to Vec3) navmesh.Route {
+		if to == portal && f1(from, to) > 1 {
+			aliveRoutes++
+			if aliveRoutes == 1 {
+				mid := Vec3{from[0] + (to[0]-from[0])/2, from[1] + (to[1]-from[1])/2, from[2]}
+				return navmesh.Route{Kind: navmesh.RoutePartial, Points: []Vec3{from, mid}, Start: from, End: mid}
+			}
+		}
+		return navmesh.Route{Kind: navmesh.RouteComplete, Points: []Vec3{from, to}, Start: from, End: to}
+	}, nil)
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop == "recover:path" {
+		t.Fatal("the alive character's partial route ended recover:path; want it replanned")
+	}
+	if aliveRoutes != 2 {
+		t.Fatalf("the alive route was planned %d times; want the partial one and the replan", aliveRoutes)
+	}
+	if rig.fake.Triggers < 2 {
+		t.Fatalf("triggers = %d; want the entrance taken after the replan", rig.fake.Triggers)
+	}
+}
+
+// TestPlayAliveReleaseWaitsForLateRevive: the server's revive lands a poll or two after the release; the run waits for
+// the answer before choosing alive over ghost, records revived_outside and walks back alive.
+func TestPlayAliveReleaseWaitsForLateRevive(t *testing.T) {
+	rig := aliveReleaseRig(t, playFightPlan(), nil, func(f *PlayFake) {
+		f.ReleaseAlive = true
+		f.ReviveAfter = 2 * time.Second
+	})
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if !rig.fake.Released {
+		t.Fatalf("the character never released (stop %q)", res.Stop)
+	}
+	if evs := playTraceEvents(t, res, "revived_outside"); len(evs) != 1 {
+		t.Fatalf("revived_outside events = %v; want one: the late revive is alive outside", evs)
+	}
+	if evs := playTraceEvents(t, res, "revived"); len(evs) != 0 {
+		t.Fatalf("revived events = %v; want none: the release already revived it alive", evs)
+	}
+	if res.Stop == "recover:path" {
+		t.Fatal("the alive character's walk ended recover:path after the late revive")
+	}
+	if rig.fake.Triggers < 2 {
+		t.Fatalf("triggers = %d; want the entrance taken again after the late revive", rig.fake.Triggers)
+	}
+}
+
+// TestPlayAliveReviveInsideIsNotOutside: an alive character the release leaves on the instance's own map was not
+// revived outside, so the run records no revived_outside.
+func TestPlayAliveReviveInsideIsNotOutside(t *testing.T) {
+	plan := playFightPlan()
+	plan.Portal.Map = plan.Map
+	rig := aliveReleaseRig(t, plan, nil, nil)
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if evs := playTraceEvents(t, res, "revived_outside"); len(evs) != 0 {
+		t.Fatalf("revived_outside events = %v; want none on the instance's own map", evs)
+	}
+}
+
+// TestPlayBossPullResetsTheSweep: the sweep state is spent once a boss is pulled, so a fight that resets waits for him
+// at his point again instead of resuming the sweep.
+func TestPlayBossPullResetsTheSweep(t *testing.T) {
+	rig := newPlayFightRig(t, playRoamPlan(), nil)
+	p := newPlayRun(rig.route, rig.ports, rig.cfg)
+	p.bossSweepOn, p.bossSweepLeg = true, 0
+	if got := p.bossPull(Unit{GUID: fightGUID(7), Entry: 200, Pos: Vec3{80}}); got != StatePull {
+		t.Fatalf("bossPull = %q; want %q", got, StatePull)
+	}
+	if p.bossSweepOn {
+		t.Fatal("the sweep is still on after the pull; a reset boss must wait again")
+	}
+}
+
+// TestPlayAliveReleasePartialWithinTriggerReachEnters: a partial route that ends inside the plan's portal.radius is an
+// arrival, even when it is further than PlayArriveYd from the portal's centre: the trigger fires from its reach.
+func TestPlayAliveReleasePartialWithinTriggerReachEnters(t *testing.T) {
+	portal := Vec3{100, 0, 0}
+	plan := playFightPlan()
+	plan.Portal.Reach = 10
+	rig := aliveReleaseRig(t, plan, func(from, to Vec3) navmesh.Route {
+		if to == portal && f1(from, to) > 1 {
+			end := Vec3{to[0] + 6, to[1], to[2]}
+			return navmesh.Route{Kind: navmesh.RoutePartial, Points: []Vec3{from, end}, Start: from, End: end}
+		}
+		return navmesh.Route{Kind: navmesh.RouteComplete, Points: []Vec3{from, to}, Start: from, End: to}
+	}, nil)
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop == "recover:path" {
+		t.Fatal("the walk ended recover:path although its end was inside the trigger's reach")
+	}
+	if rig.fake.Triggers < 2 {
+		t.Fatalf("triggers = %d; want the entrance taken from the trigger's reach", rig.fake.Triggers)
+	}
+	if evs := playTraceEvents(t, res, "ghost_path_failed"); len(evs) != 0 {
+		t.Fatalf("ghost_path_failed events = %v; want none", evs)
 	}
 }

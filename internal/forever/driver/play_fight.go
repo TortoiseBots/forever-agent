@@ -3140,6 +3140,9 @@ func (p *playRun) bossPull(u Unit) string {
 	p.bossGUID = u.GUID
 	p.bossSince = p.now()
 	clear(p.bossEnc)
+	// The sweep that found him is spent: a boss whose fight resets starts its wait again, and the next pull is a wait
+	// at his point as any other, never a resume of the sweep that met him.
+	p.bossSweepOn = false
 	return StatePull
 }
 

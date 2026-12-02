@@ -35,6 +35,9 @@ const (
 	// recoverDumpAfter is when the wait writes every member's roster row and unit-view reading once: the Run B stall
 	// left no roster in the log, so its cause stays a guess; the next stall shows both sources.
 	recoverDumpAfter = 60 * time.Second
+	// reviveAnswerWait bounds the wait for the server's answer to a release: the phase may still read dead for a poll
+	// or two after the release, because the revive at an instance's entrance graveyard lands with the map change.
+	reviveAnswerWait = 5 * time.Second
 )
 
 // playMaxWipes is the wipe budget's reading of the config (D-14): 0 is the milestone's 2, a negative value is no
@@ -153,15 +156,19 @@ func (p *playRun) ghostRun(ctx context.Context) bool {
 		p.stop("recover")
 		return false
 	}
-	p.refreshSelf()
-	alive := p.ports.Player.Phase() == PhaseAlive
-	if alive {
+	phase, ok := p.awaitRelease(ctx)
+	if !ok {
+		return false
+	}
+	p.refreshSelf() // the revive lands with the map change: where the answer puts the character is read after it
+	alive := phase == PhaseAlive
+	if alive && p.selfMap != p.route.Map {
 		p.rec.Event(p.now(), "revived_outside", map[string]any{"map": p.selfMap})
 	}
 	if p.selfMap == portal.Map {
 		points := append(append([]Vec3(nil), p.route.OutsideRoute...), portal.Pos)
 		for _, pt := range points {
-			if dist3(p.self, pt) <= PlayArriveYd {
+			if dist3(p.self, pt) <= p.walkReach(pt) {
 				continue
 			}
 			if alive {
@@ -195,6 +202,34 @@ func (p *playRun) ghostRun(ctx context.Context) bool {
 	}
 	p.rec.Event(p.now(), "revived", nil)
 	return true
+}
+
+// awaitRelease waits, up to reviveAnswerWait, for the server's answer to a release: alive when it revived the character
+// at an instance's entrance graveyard, a ghost when the release left one. A phase that is already one of the two is the
+// answer; a phase still dead is polled, because the revive and the map change can land a poll or two late.
+func (p *playRun) awaitRelease(ctx context.Context) (PlayerPhase, bool) {
+	deadline := p.now().Add(reviveAnswerWait)
+	for {
+		switch phase := p.ports.Player.Phase(); phase {
+		case PhaseAlive, PhaseGhost:
+			return phase, true
+		}
+		if !p.now().Before(deadline) {
+			return p.ports.Player.Phase(), true
+		}
+		if !p.sleep(ctx, p.lim.Poll) {
+			return p.ports.Player.Phase(), false
+		}
+	}
+}
+
+// walkReach is how near a point a walk may stop and still be an arrival: the plan's portal.radius for the portal (the
+// entrance trigger's reach), PlayArriveYd for every other point.
+func (p *playRun) walkReach(to Vec3) float64 {
+	if p.route.Portal != nil && p.route.Portal.Reach > 0 && to == p.route.Portal.Pos {
+		return p.route.Portal.Reach
+	}
+	return PlayArriveYd
 }
 
 // ghostTries is how many routes a released ghost walks for the portal: a partial route is walked to its end and the
@@ -234,7 +269,7 @@ func (p *playRun) ghostWalk(ctx context.Context, to Vec3) bool {
 			}
 		}
 		p.refreshSelf()
-		if route.Kind == navmesh.RouteComplete || dist3(p.self, to) <= PlayArriveYd {
+		if route.Kind == navmesh.RouteComplete || dist3(p.self, to) <= p.walkReach(to) {
 			return true
 		}
 		if left-dist3(p.self, to) < ghostGainYd || try >= ghostTries {
@@ -244,30 +279,40 @@ func (p *playRun) ghostWalk(ctx context.Context, to Vec3) bool {
 }
 
 // walkAliveOutside walks an alive character to one point of the portal map after a release: the navmesh route cut into
-// segments, with no party polling, no avoid box and no pull, as ghostWalk does. A partial route is walked to its end;
-// an end in the portal's reach is an arrival, and any other end stops the run recover:path, for an alive character
-// cannot take the entrance from where the mesh stopped.
+// segments, with no party polling, no avoid box and no pull, as ghostWalk does. The navmesh only routes to the mesh's
+// edge, so a partial route is walked to its end and the walk replanned from where it stopped, with the same bound and
+// gain rule as the ghost walk; an end in the portal's reach is an arrival, and any other end stops the run recover:path,
+// for an alive character cannot take the entrance from where the mesh stopped.
 func (p *playRun) walkAliveOutside(ctx context.Context, to Vec3) bool {
 	p.refreshSelf()
-	route, err := p.ports.Walker.Path(p.self, to)
-	if err != nil {
-		p.playerErr(err, "recover")
-		return false
+	failed := func(kind string, points int) bool {
+		return p.ghostPathFailed(to, kind, true, points)
 	}
-	if route.Kind == navmesh.RouteNone {
-		return p.ghostPathFailed(to, string(route.Kind), true, len(route.Points))
-	}
-	for _, seg := range SplitRoute(route.Points, PlaySegmentYd) {
-		if err := p.ports.Walker.Walk(ctx, seg); err != nil {
+	for try := 1; ; try++ {
+		from := p.self
+		left := dist3(from, to)
+		route, err := p.ports.Walker.Path(from, to)
+		if err != nil {
 			p.playerErr(err, "recover")
 			return false
 		}
+		if route.Kind == navmesh.RouteNone {
+			return failed(string(route.Kind), len(route.Points))
+		}
+		for _, seg := range SplitRoute(route.Points, PlaySegmentYd) {
+			if err := p.ports.Walker.Walk(ctx, seg); err != nil {
+				p.playerErr(err, "recover")
+				return false
+			}
+		}
+		p.refreshSelf()
+		if route.Kind == navmesh.RouteComplete || dist3(p.self, to) <= p.walkReach(to) {
+			return true
+		}
+		if left-dist3(p.self, to) < ghostGainYd || try >= ghostTries {
+			return failed(string(route.Kind), len(route.Points))
+		}
 	}
-	p.refreshSelf()
-	if route.Kind == navmesh.RouteComplete || dist3(p.self, to) <= PlayArriveYd {
-		return true
-	}
-	return p.ghostPathFailed(to, string(route.Kind), true, len(route.Points))
 }
 
 // ghostPathFailed writes the recovery's failure and stops the run: where it stood, where it was going, how far it came

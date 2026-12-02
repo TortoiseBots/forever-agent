@@ -199,10 +199,12 @@ func (p *Plan) Leaves() []Leave {
 	return out
 }
 
-// Portal is a point of the outer map: the centre of the entrance's area trigger.
+// Portal is a point of the outer map: the centre of the entrance's area trigger. Reach is the trigger's radius when
+// the plan gives it: a walk that ends within it has entered the trigger, so the entrance may be taken from there.
 type Portal struct {
 	Map uint32 `json:"map"`
 	Point
+	Reach float64 `json:"radius,omitempty"`
 }
 
 // Leg is one stretch of the dungeon. The driver walks to To, clears PullGroups in order, runs Steps in order, then
@@ -1014,8 +1016,9 @@ type rawPlan struct {
 }
 
 type rawPortal struct {
-	Map     *uint32 `json:"map"`
+	Map     *uint32  `json:"map"`
 	X, Y, Z *float32
+	Radius  *float32 `json:"radius"`
 }
 
 type rawWaypoint struct {
@@ -1396,6 +1399,13 @@ func Parse(name string, data []byte) (*Plan, error) {
 			c.fail("portal.map", "required (the outer map id)")
 		} else {
 			p.Portal = &Portal{Map: *rp.Portal.Map, Point: c.point("portal", &rawPoint{rp.Portal.X, rp.Portal.Y, rp.Portal.Z})}
+			if rp.Portal.Radius != nil {
+				if r := *rp.Portal.Radius; r <= 0 || r > 100 {
+					c.fail("portal.radius", "%g: the trigger's reach is 1-100 yd", r)
+				} else {
+					p.Portal.Reach = float64(r)
+				}
+			}
 		}
 	}
 	if len(rp.OutsideRoute) > 0 {
