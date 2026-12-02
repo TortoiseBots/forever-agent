@@ -75,6 +75,9 @@ type serveEquipParams struct {
 	// have taken its place, and the move is refused rather than swapping
 	// the wrong copy.
 	ExpectGUID GUID `json:"expect_guid,omitempty"`
+	// DstEmpty refuses the move when the destination slot holds a piece: a
+	// repair must never push an occupant into the bags.
+	DstEmpty bool `json:"dst_empty,omitempty"`
 }
 
 // serveUseItemParams is use_item's parameter object.
@@ -294,6 +297,9 @@ func (s *session) serveEquip(ctx context.Context, p serveEquipParams) (ServeInvI
 	}
 	if p.Dst != nil {
 		args["dst"] = strconv.Itoa(*p.Dst)
+	}
+	if p.DstEmpty {
+		args["dst_empty"] = "1"
 	}
 	if p.ExpectGUID != (GUID{}) {
 		// The act resolves the source again from a fresh inventory read: the

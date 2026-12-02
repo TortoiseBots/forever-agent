@@ -1524,3 +1524,32 @@ func TestPlayerGearSnapshotKeepsAnUntouchedMismatchWhenTheRepairProofFails(t *te
 		t.Fatalf("the repair itself must still have run, slot5=%d", gw.wornEntry(5))
 	}
 }
+
+// TestPlayerGearSnapshotRepairsAOneHanderBesideItsShield: the main-hand repair
+// is allowed when the off hand still wears exactly the piece the snapshot
+// names, because a one-handed weapon leaves it in place.
+func TestPlayerGearSnapshotRepairsAOneHanderBesideItsShield(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	const (
+		mainEntry = int32(1111)
+		offEntry  = int32(9403)
+	)
+	off := gw.wear(16, offEntry)      // the snapshot's off hand, still worn
+	bagged := gw.putBag(mainEntry, 1) // the snapshot's main hand, in the bags
+	st := playerGearState{SnapshotSet: true, Snapshot: map[string]playerGearPiece{
+		slotKey(15): {Slot: 15, Entry: int64(mainEntry), GUID: bagged},
+		slotKey(16): {Slot: 16, Entry: int64(offEntry), GUID: off},
+	}}
+	io := s.playerGearIOOf(rep, "Atank")
+	diff, proved, unproved := io.proveSnapshot(context.Background(), &st)
+	if unproved != "" || !proved || diff != "" {
+		t.Fatalf("a one-hander must be put back beside its shield: diff=%q proved=%v unproved=%q", diff, proved, unproved)
+	}
+	if gw.wornEntry(15) != mainEntry {
+		t.Fatalf("the main hand must wear the snapshot's weapon, slot15=%d", gw.wornEntry(15))
+	}
+	if gw.wornEntry(16) != offEntry || canonGUID(gw.wornGUID(16)) != canonGUID(off) {
+		t.Fatalf("the shield must stay worn, slot16=%d guid %s", gw.wornEntry(16), gw.wornGUID(16))
+	}
+}

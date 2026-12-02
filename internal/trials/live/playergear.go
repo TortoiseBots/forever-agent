@@ -328,10 +328,13 @@ type playerGearIO struct {
 	Ledger *Ledger
 	// Reason is why the bench makes the next move; it goes on the move's
 	// ledger line so an unequip or an equip is never logged with no reason.
-	Reason  string
-	Wait    time.Duration
-	Poll    time.Duration
-	Timeout time.Duration
+	Reason string
+	// EmptyDst makes the next equip refuse when its destination slot holds a
+	// piece: a repair never pushes an occupant into the bags.
+	EmptyDst bool
+	Wait     time.Duration
+	Poll     time.Duration
+	Timeout  time.Duration
 }
 
 func (io *playerGearIO) waitVal() time.Duration {
@@ -626,7 +629,7 @@ func (io *playerGearIO) equip(ctx context.Context, p playerGearPiece) (string, e
 	tctx, cancel := io.ctxOf(ctx)
 	// The row's own position, not just the entry: a second copy of the item
 	// in the bags must never be the one the serve moves.
-	res, err := io.Client.EquipSlotAt(tctx, int32(p.Entry), row.Container, row.Slot, p.Slot, row.GUID)
+	res, err := io.Client.EquipSlotAt(tctx, int32(p.Entry), row.Container, row.Slot, p.Slot, row.GUID, io.EmptyDst)
 	cancel()
 	moved := instanceKey(res.GUID)
 	io.log(map[string]any{"kind": "equip", "player": io.Player, "item": p.Entry,
@@ -995,11 +998,16 @@ func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearSta
 		if got.GUID != "" {
 			continue // same or different instance: the compare below says which
 		}
-		if slot == 15 && slots[16].Item != 0 {
-			// A two-hander put back here releases the off hand, and that
-			// piece is not the one the snapshot says belongs there: never
-			// force it into the bags.
-			continue
+		if slot == 15 {
+			if cur, occupied := slots[16]; occupied {
+				want16, expected := st.snapshotPiece(16)
+				if !expected || instanceKey(cur.GUID) != instanceKey(want16.GUID) {
+					// A two-hander put back here releases the off hand, and
+					// that piece is not one the snapshot accounts for: never
+					// force it into the bags.
+					continue
+				}
+			}
 		}
 		if got.Item != 0 && int64(got.Item) != want.Entry {
 			continue // an unrelated piece holds the slot; never push it out
@@ -1008,8 +1016,9 @@ func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearSta
 			continue // nothing to put back (the compare below names it)
 		}
 		io.Reason = fmt.Sprintf("teardown: put the pre-trial instance %s back in slot %d", want.GUID, slot)
-		repairedSlots[slot] = true
+		io.EmptyDst = true
 		moved, eerr := io.equip(ctx, want)
+		io.EmptyDst = false
 		if eerr != nil {
 			if moved != "" && moved != instanceKey(want.GUID) {
 				// The repair moved another copy: keep the record for a
@@ -1018,6 +1027,9 @@ func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearSta
 			}
 			continue // the compare below names the slot that still differs
 		}
+		// Only a completed equip can have changed the slot; a refused or
+		// unsent one keeps the first read's difference.
+		repairedSlots[slot] = true
 	}
 	if len(repairedSlots) > 0 {
 		next, rerr := io.gearSlots(ctx)

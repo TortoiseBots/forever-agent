@@ -372,6 +372,11 @@ func (s *session) actEquip(ctx context.Context, a *actState, step ActStep) error
 	if err != nil || dst >= items.EquippedSlots {
 		return fmt.Errorf("dst=%q is not an equipment slot 0-18", raw)
 	}
+	if step.Args["dst_empty"] == "1" {
+		if occupant, ok := itemAt(inv, items.OwnPos(uint8(dst))); ok && occupant.GUID != it.GUID {
+			return fmt.Errorf("equip: destination slot %d is occupied by %s; nothing moved", dst, occupant.GUID)
+		}
+	}
 	core := wire.CMSGSwapInvItem
 	var payload []byte
 	if src.Container == items.BackpackContainer {

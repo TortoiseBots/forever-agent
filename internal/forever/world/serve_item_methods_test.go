@@ -423,3 +423,19 @@ func TestActEquipRefusesAnotherCopyThanTheProvedOne(t *testing.T) {
 		t.Fatal("the refused equip sent a packet")
 	}
 }
+
+// A repair asks for an empty destination; the act's own fresh inventory
+// resolution refuses when a piece is there, before any packet.
+func TestActEquipRefusesAnOccupiedDestinationForARepair(t *testing.T) {
+	f := newItemWorld(t)
+	before := len(f.sent)
+	err := f.s.actEquip(context.Background(), &actState{}, ActStep{Verb: "equip", Args: map[string]string{
+		"slot": "36", "dst": "15", "dst_empty": "1",
+	}})
+	if err == nil || !strings.Contains(err.Error(), "occupied") {
+		t.Fatalf("an occupied repair destination must be refused: %v", err)
+	}
+	if len(f.sent) != before {
+		t.Fatal("the refused equip sent a packet")
+	}
+}

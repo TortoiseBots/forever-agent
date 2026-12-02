@@ -583,13 +583,16 @@ func (c *Client) EquipSlot(ctx context.Context, itemEntry int32, dst int) (Equip
 // instance the caller proved in that row; the serve checks it against the row
 // it resolved at dispatch, so a copy swapped into the position between the
 // reads is refused instead of equipped.
-func (c *Client) EquipSlotAt(ctx context.Context, itemEntry int32, bag, slot, dst int, expectGUID string) (EquippedRow, error) {
+func (c *Client) EquipSlotAt(ctx context.Context, itemEntry int32, bag, slot, dst int, expectGUID string, dstEmpty bool) (EquippedRow, error) {
 	params := map[string]any{"item_entry": itemEntry, "bag": bag, "slot": slot}
 	if dst >= 0 {
 		params["dst"] = dst
 	}
 	if g := strings.TrimSpace(expectGUID); strings.HasPrefix(strings.ToLower(g), "0x") {
 		params["expect_guid"] = g
+	}
+	if dstEmpty {
+		params["dst_empty"] = true
 	}
 	return c.equipCall(ctx, params)
 }
