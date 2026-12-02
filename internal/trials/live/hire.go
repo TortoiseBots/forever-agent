@@ -190,10 +190,12 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 				}
 			}
 		}
+		// curDist survives the block: the arrival mark falls back to it when
+		// the units row is missing. curSeen and wrongMap describe the state
+		// proof of THIS pass and are read only inside it.
 		curDist := map[string]float64{}
-		curSeen := map[string]bool{}
-		wrongMap := map[string]bool{}
 		if a != nil {
+			var curSeen, wrongMap map[string]bool
 			curDist, curSeen, wrongMap = trackHirePositions(ctx, tb, r, targets, a, stateDist, seenState)
 			// The hire's own `.tb state` position is the server's record of
 			// where it stands; the units read is the client's model and can
