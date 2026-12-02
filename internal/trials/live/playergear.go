@@ -38,6 +38,7 @@ package live
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -733,12 +734,76 @@ func (io *playerGearIO) give(ctx context.Context, guard *Guard, self string, ent
 	}
 }
 
-// removeUnits removes exactly the units a give sent, and only while the bags
-// hold exactly them AND the instance the give created. A count of 0 means the
-// copy is gone (nothing to do); any other count may hide units the bench did
-// not create, and a stack that no longer holds the give's own GUID may be a
-// different copy of the same item, so nothing is removed in either case.
+// removeUnits destroys the one instance a give created, wherever it lies
+// (worn or in the bags), through the module's instance form
+// `.tb removeitem <character> guid <instance>`. The id form counts units, so
+// a stack that also holds a copy this bench did not create (a loot, a mail,
+// a later give) can never prove the give's own unit is the one removed; the
+// instance form names it. A count of 0 means the copy is gone (nothing to
+// do). A module without the instance form falls back to the old rule: the
+// bags must hold exactly the give's units AND the give's instance.
 func (io *playerGearIO) removeUnits(ctx context.Context, entry int64, units int, guid string) (int, error) {
+	if units <= 0 {
+		return 0, fmt.Errorf("item %d: the give recorded no units", entry)
+	}
+	if strings.TrimSpace(guid) == "" {
+		return 0, fmt.Errorf("item %d: the record names no given instance, so no copy can be proved the give's", entry)
+	}
+	want := instanceKey(guid)
+	items, err := io.items(ctx)
+	if err != nil {
+		return 0, err
+	}
+	inBags := hasBagGUID(items, guid)
+	worn, readable := false, false
+	if slots, serr := io.gearSlots(ctx); serr == nil {
+		readable = true
+		_, worn = wornSlotByGUID(slots, want)
+	}
+	if readable && !inBags && !worn {
+		return 0, nil // the character holds the instance nowhere: it is gone
+	}
+	tctx, cancel := io.ctxOf(ctx)
+	io.expectOwnItemMove(tctx)
+	res, raws, rerr := io.TB.RemoveItemInstance(tctx, io.Player, want)
+	cancel()
+	io.log(map[string]any{"kind": "removeitem", "player": io.Player, "item_id": entry,
+		"item_guid": want, "reply": firstLines(raws), "removed": res.Removed, "left": res.Left,
+		"from": res.From, "why": io.Reason, "error": errText(rerr)})
+	if errors.Is(rerr, tbcmd.ErrRemoveItemInstanceUnsupported) {
+		return io.removeUnitsByID(ctx, entry, units, guid)
+	}
+	if rerr != nil {
+		if tbcmd.IsRefusal(rerr) && strings.Contains(strings.ToLower(rerr.Error()), "no-such-item") {
+			return 0, nil // the module does not hold it: the copy is gone
+		}
+		return 0, fmt.Errorf("removeitem guid %s (item %d): %w", want, entry, rerr)
+	}
+	if res.Removed <= 0 {
+		return 0, fmt.Errorf("the module removed no unit of item %d instance %s", entry, want)
+	}
+	items2, ierr := io.items(ctx)
+	if ierr != nil {
+		return res.Removed, fmt.Errorf("the removal of item %d is UNVERIFIED: %w", entry, ierr)
+	}
+	if hasBagGUID(items2, want) {
+		return res.Removed, fmt.Errorf("the removal of item %d is UNVERIFIED: the given instance %s is still in the bags", entry, want)
+	}
+	if slots, serr := io.gearSlots(ctx); serr == nil {
+		if _, still := wornSlotByGUID(slots, want); still {
+			return res.Removed, fmt.Errorf("the removal of item %d is UNVERIFIED: the module removed it but the gear read still shows instance %s worn", entry, want)
+		}
+	}
+	return res.Removed, nil
+}
+
+// removeUnitsByID removes exactly the units a give sent from the bags, for a
+// module whose `.tb removeitem` has no instance form. It removes only while
+// the bags hold exactly those units AND the instance the give created: any
+// other count may hide units the bench did not create, and a stack that no
+// longer holds the give's own GUID may be a different copy of the same item,
+// so nothing is removed in either case.
+func (io *playerGearIO) removeUnitsByID(ctx context.Context, entry int64, units int, guid string) (int, error) {
 	if units <= 0 {
 		return 0, fmt.Errorf("item %d: the give recorded no units", entry)
 	}
@@ -784,22 +849,59 @@ func (io *playerGearIO) removeUnits(ctx context.Context, entry int64, units int,
 	return res.Removed, nil
 }
 
-// undoMove undoes one recorded move. The gear read is re-taken by the caller
-// after each move.
-func (io *playerGearIO) undoMove(ctx context.Context, st *playerGearState, mv playerGearMove, worn map[int]int64) error {
+// wornPieceSlot is the slot one instance is worn in, by the bench's one
+// instance form (instanceKey), and the piece the gear read named there.
+func wornPieceSlot(worn map[int]playerGearPiece, guid string) (int, playerGearPiece, bool) {
+	want := instanceKey(guid)
+	if want == "" {
+		return 0, playerGearPiece{}, false
+	}
+	for slot, p := range worn {
+		if p.Entry != 0 && instanceKey(p.GUID) == want {
+			return slot, p, true
+		}
+	}
+	return 0, playerGearPiece{}, false
+}
+
+// undoMove undoes one recorded move, naming the INSTANCE every move carries:
+// the server may put a piece into its twin slot (a ring can go into either
+// finger), and the same entry in the journaled slot may be another copy of
+// the item, so an entry alone never proves a move undone or a place right.
+// The gear read is re-taken by the caller after each move.
+func (io *playerGearIO) undoMove(ctx context.Context, st *playerGearState, mv playerGearMove, worn map[int]playerGearPiece) error {
 	switch mv.Kind {
 	case "unequipped":
-		// The bench took this piece off; put the same instance back.
+		// The bench took this piece off; put the same instance back into the
+		// slot the record names.
 		p := playerGearPiece{Slot: mv.Slot, Entry: mv.Entry, GUID: mv.GUID}
 		if strings.TrimSpace(p.GUID) == "" {
 			return fmt.Errorf("slot %d: the record names no instance of item %d", mv.Slot, mv.Entry)
 		}
-		if cur := worn[mv.Slot]; cur != 0 {
-			if cur != mv.Entry {
-				return fmt.Errorf("slot %d holds item %d, not the %d this bench took off; left in place", mv.Slot, cur, mv.Entry)
+		if slot, cur, found := wornPieceSlot(worn, p.GUID); found {
+			if slot == mv.Slot {
+				st.setKnown(p)
+				return nil
 			}
-			st.setKnown(p)
-			return nil
+			// The server left the instance in a twin slot: take it off there
+			// and put it into its own, never leave it where the record did
+			// not move it.
+			io.Reason = fmt.Sprintf("teardown: move instance %s from slot %d back to slot %d", instanceKey(p.GUID), slot, mv.Slot)
+			moved, why, err := io.unequip(ctx, playerGearPiece{Slot: slot, Entry: cur.Entry, GUID: p.GUID})
+			if err != nil {
+				return fmt.Errorf("take instance %s off slot %d: %w", instanceKey(p.GUID), slot, err)
+			}
+			if !moved {
+				return fmt.Errorf("slot %d wears item %d but the module did not take instance %s off (%s); left in place",
+					slot, cur.Entry, instanceKey(p.GUID), why)
+			}
+			delete(worn, slot)
+		}
+		if cur, ok := worn[mv.Slot]; ok && cur.Entry != 0 {
+			// The slot holds another copy of the item: it is not the instance
+			// this move took off, and it is never pushed into the bags.
+			return fmt.Errorf("slot %d holds item %d (instance %s), not the %d (instance %s) this bench took off; left in place",
+				mv.Slot, cur.Entry, cur.GUID, p.Entry, instanceKey(p.GUID))
 		}
 		if _, _, err := io.equip(ctx, p); err != nil {
 			return fmt.Errorf("put item %d back in slot %d: %w", mv.Entry, mv.Slot, err)
@@ -807,33 +909,47 @@ func (io *playerGearIO) undoMove(ctx context.Context, st *playerGearState, mv pl
 		st.setKnown(p)
 		return nil
 	case "equipped":
-		cur := worn[mv.Slot]
-		if cur != 0 {
-			if cur != mv.Entry {
-				return fmt.Errorf("slot %d holds item %d, not the kit piece %d; left in place", mv.Slot, cur, mv.Entry)
+		// The bench moved this instance to its slot from the bags; the move
+		// is undone when the instance is not worn anywhere. The gear read
+		// names the body, so the instance is found wherever the server left
+		// it (its own slot, or a twin slot it chose), and only that instance
+		// is taken off.
+		p := playerGearPiece{Slot: mv.Slot, Entry: mv.Entry, GUID: mv.GUID}
+		if strings.TrimSpace(p.GUID) == "" {
+			// An older record named no instance: the entry in the named slot
+			// is all it names.
+			if cur, ok := worn[mv.Slot]; ok && cur.Entry != 0 {
+				if cur.Entry != mv.Entry {
+					return fmt.Errorf("slot %d holds item %d, not the kit piece %d; left in place", mv.Slot, cur.Entry, mv.Entry)
+				}
+				moved, why, err := io.unequip(ctx, cur)
+				if err != nil {
+					return fmt.Errorf("take item %d off slot %d: %w", mv.Entry, mv.Slot, err)
+				}
+				if !moved {
+					return fmt.Errorf("slot %d shows item %d but the module did not take it off (%s); left in place", mv.Slot, mv.Entry, why)
+				}
 			}
-			p := playerGearPiece{Slot: mv.Slot, Entry: mv.Entry, GUID: mv.GUID}
-			moved, _, err := io.unequip(ctx, p)
+			st.clearKnown(mv.Slot)
+			return nil
+		}
+		if slot, cur, found := wornPieceSlot(worn, p.GUID); found {
+			moved, why, err := io.unequip(ctx, playerGearPiece{Slot: slot, Entry: cur.Entry, GUID: p.GUID})
 			if err != nil {
-				return fmt.Errorf("take item %d off slot %d: %w", mv.Entry, mv.Slot, err)
+				return fmt.Errorf("take item %d off slot %d: %w", cur.Entry, slot, err)
 			}
 			if !moved {
-				return fmt.Errorf("slot %d shows item %d but the recorded instance %s is not worn; left in place",
-					mv.Slot, mv.Entry, mv.GUID)
+				return fmt.Errorf("slot %d shows item %d but the recorded instance %s is not worn (%s); left in place",
+					slot, cur.Entry, p.GUID, why)
 			}
+			delete(worn, slot)
 		}
 		st.clearKnown(mv.Slot)
 		return nil
 	case "given":
-		// The bench created these units into the bags; remove exactly them.
-		// A copy on the body cannot be named (the give equips only a free
-		// slot), so that is reported rather than guessed.
-		for slot, entry := range worn {
-			if entry == mv.Entry {
-				return fmt.Errorf("item %d (given instance %q) is worn in slot %d and cannot be named; left in place",
-					mv.Entry, mv.GUID, slot)
-			}
-		}
+		// The bench created this instance in the bags; destroy it by its own
+		// instance wherever it lies now (a failed equip undo may have left it
+		// on the body). Only the recorded instance is ever removed.
 		if _, err := io.removeUnits(ctx, mv.Entry, mv.Units, mv.GUID); err != nil {
 			return fmt.Errorf("remove the given item %d: %w", mv.Entry, err)
 		}
@@ -891,21 +1007,28 @@ func recoverPlayerGear(ctx context.Context, io *playerGearIO, path string, st *p
 	undone := 0
 	var problems []string
 	if total > 0 {
-		worn, err := io.gear(ctx)
+		worn, err := io.wornPieces(ctx)
 		if err != nil {
 			return "the module's gear read failed: " + err.Error(), false, ""
 		}
+		// dependent is set once an ordered undo fails: a "unequipped" move
+		// older in the list often builds on the one that failed (put the
+		// off-hand back only after the two-hander is off), so it waits for a
+		// later run. A "given" copy is the bench's own by its instance and an
+		// "equipped" copy belongs back in the bags whatever else failed, so
+		// both are still undone: stopping at the first failure is what left
+		// the round-6b kit copies in the bags.
+		dependent := false
 		for i := len(st.Moves) - 1; i >= 0; i-- {
 			mv := st.Moves[i]
+			if dependent && mv.Kind == "unequipped" {
+				continue
+			}
 			io.Reason = fmt.Sprintf("teardown: undo the %s of item %d in slot %d", mv.Kind, mv.Entry, mv.Slot)
 			if uerr := io.undoMove(ctx, st, mv, worn); uerr != nil {
-				// The undo list is ordered: an older move often builds on the
-				// one that failed (put the off-hand back only after the
-				// two-hander is off). Undoing past a failure would act on a
-				// state that is not the one the move was recorded against, so
-				// stop and keep the rest.
 				problems = append(problems, uerr.Error())
-				break
+				dependent = true
+				continue
 			}
 			st.Moves = append(st.Moves[:i], st.Moves[i+1:]...)
 			undone++
@@ -913,7 +1036,7 @@ func recoverPlayerGear(ctx context.Context, io *playerGearIO, path string, st *p
 				problems = append(problems, "the player gear record cannot be written: "+serr.Error())
 				break
 			}
-			if worn, err = io.gear(ctx); err != nil {
+			if worn, err = io.wornPieces(ctx); err != nil {
 				problems = append(problems, "the gear read after an undone move failed: "+err.Error())
 				break
 			}
@@ -1005,6 +1128,38 @@ func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearSta
 		if got.GUID != "" {
 			continue // same or different instance: the compare below says which
 		}
+		if other, found := wornSlotByGUID(slots, want.GUID); found && other != slot {
+			// The server left the snapshot's instance in a twin slot (a ring
+			// can go into either finger): put it back into the slot the
+			// pre-trial read had it in, never accept the twin place. The
+			// instance is the snapshot's own, so taking it off moves nothing
+			// the snapshot does not name.
+			if got.Item != 0 && int64(got.Item) != want.Entry {
+				continue // an unrelated piece holds the slot; never push it out
+			}
+			io.Reason = fmt.Sprintf("teardown: move the pre-trial instance %s from slot %d back to slot %d", want.GUID, other, slot)
+			took, why, uerr := io.unequip(ctx, playerGearPiece{Slot: other, Entry: int64(slots[other].Item), GUID: want.GUID})
+			attempted[slot] = true
+			if uerr != nil {
+				_ = why
+				continue // the compare below names the slot that still differs
+			}
+			if !took {
+				continue
+			}
+			io.EmptyDst = true
+			moved, sent, eerr := io.equip(ctx, want)
+			io.EmptyDst = false
+			attempted[slot] = attempted[slot] || sent
+			if eerr != nil {
+				if moved != "" && moved != instanceKey(want.GUID) {
+					return "", false, fmt.Sprintf("the repair of slot %d moved instance %s, not the pre-trial %s", slot, moved, want.GUID)
+				}
+				continue
+			}
+			repairedSlots[slot] = true
+			continue
+		}
 		if slot == 15 {
 			if cur, occupied := slots[16]; occupied {
 				want16, expected := st.snapshotPiece(16)
@@ -1037,14 +1192,18 @@ func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearSta
 		}
 		repairedSlots[slot] = true
 	}
-	if len(attempted) > 0 {
+	anySent := false
+	for _, v := range attempted {
+		anySent = anySent || v
+	}
+	if anySent {
 		next, rerr := io.gearSlots(ctx)
 		if rerr != nil {
 			// The first read's differences in slots no repair touched still
 			// stand; a slot a repair may have changed is unproved.
 			d, u := snapshotCompare(*st, pre, EquipmentSnapshot{}, nil, attempted)
 			for slot := 0; slot <= 18; slot++ {
-				if attempted[slot] && !repairedSlots[slot] {
+				if attempted[slot] {
 					u = append(u, fmt.Sprintf("slot %d: the repair could not be proved", slot))
 				}
 			}

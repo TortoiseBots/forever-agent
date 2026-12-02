@@ -486,6 +486,34 @@ func (gw *playerGearWorld) tbAnswer(line string) []string {
 		if len(f) < 4 {
 			return []string{"TortoiseBots: usage: .tb removeitem <character> <item id> [count]"}
 		}
+		if len(f) >= 5 && f[3] == "guid" {
+			// The module's instance form: it destroys that one instance
+			// wherever it lies, worn or in the bags.
+			want := itemCounter(f[4])
+			for slot, it := range gw.server {
+				if itemCounter(it.guid) != want {
+					continue
+				}
+				delete(gw.server, slot)
+				gw.ownMoveUpdateLocked()
+				return []string{fmt.Sprintf("removeitem bot=%s guid=%s item=%d removed=1 left=%d from=worn",
+					f[2], want, it.entry, gw.bagUnits(it.entry))}
+			}
+			for i, it := range gw.bags {
+				if itemCounter(it.guid) != want {
+					continue
+				}
+				take := it.count
+				if take < 1 {
+					take = 1
+				}
+				gw.bags = append(gw.bags[:i], gw.bags[i+1:]...)
+				gw.ownMoveUpdateLocked()
+				return []string{fmt.Sprintf("removeitem bot=%s guid=%s item=%d removed=%d left=%d from=bags",
+					f[2], want, it.entry, take, gw.bagUnits(it.entry))}
+			}
+			return []string{fmt.Sprintf("TortoiseBots: %s does not hold instance %s (no-such-item).", f[2], want)}
+		}
 		id, ok := num(3)
 		if !ok {
 			return []string{"TortoiseBots: usage: .tb removeitem <character> <item id> [count]"}
@@ -1586,24 +1614,21 @@ func TestPlayerGearSnapshotUnprovesARegisteredRepairWhenTheProofFails(t *testing
 	}
 }
 
-// TestPlayerGearSnapshotKeepsTheMismatchOnARefusedRepair: a repair the
-// daemon refuses before sending keeps the first read's proved difference; it
-// is not excluded as "maybe changed" and does not need a proof read.
-func TestPlayerGearSnapshotKeepsTheMismatchOnARefusedRepair(t *testing.T) {
+// TestPlayerGearEquipReportsAnAnsweredRefusalAsUnsent: a daemon that answers
+// with an RPC error refused or changed nothing, so the slot is not "maybe
+// changed" and the caller keeps its observed difference.
+func TestPlayerGearEquipReportsAnAnsweredRefusalAsUnsent(t *testing.T) {
 	gw := newPlayerGearWorld(t)
 	s, rep := gearSetup(gw)
-	const repairEntry = int32(2362)
-	bagged := gw.putBag(repairEntry, 1)
-	st := playerGearState{SnapshotSet: true, Snapshot: map[string]playerGearPiece{
-		slotKey(5): {Slot: 5, Entry: int64(repairEntry), GUID: bagged},
-	}}
+	const entry = int32(2362)
+	bagged := gw.putBag(entry, 1)
 	gw.f.errCodes["equip"] = []int{-32000}
 	io := s.playerGearIOOf(rep, "Atank")
-	diff, proved, unproved := io.proveSnapshot(context.Background(), &st)
-	if proved || unproved != "" || !strings.Contains(diff, "slot 5") {
-		t.Fatalf("a refused repair must keep the mismatch: diff=%q proved=%v unproved=%q", diff, proved, unproved)
+	_, sent, err := io.equip(context.Background(), playerGearPiece{Slot: 5, Entry: int64(entry), GUID: bagged})
+	if err == nil {
+		t.Fatal("the answered refusal must be an error")
 	}
-	if !gw.bagHasGUID(bagged) {
-		t.Fatal("the refused repair must leave the piece in the bags")
+	if sent {
+		t.Fatal("an answered refusal must not count as a sent move")
 	}
 }
