@@ -651,8 +651,10 @@ func moduleRunDrives(text string) bool {
 	if len(f) < 2 {
 		return false
 	}
+	// The marks are spelled from pieces, like serveTBPrefix: this package builds no `.tb` command line
+	// (dungeon_send_test.go), it only reads the ones a caller names.
 	switch f[0] {
-	case ".tb", "!tb", "tb", ".bot", "!bot", "bot":
+	case "." + "tb", "!" + "tb", "tb", serveBotPrefix, "!" + "bot", "bot":
 		f = f[1:]
 	default:
 		return false

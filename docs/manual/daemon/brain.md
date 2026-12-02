@@ -104,8 +104,9 @@ A refusal the server names is the cast's outcome (the state records it, and the 
 A cast that went out and is then abandoned (a stop, a timeout, a dead link) is cancelled on the core with
 `CMSG_CANCEL_CAST` before the call returns, and its late answers are dropped, so a spell the brain stopped does not
 land afterwards. A request the core queued but has not begun (a cast sent in the tail of a cooldown) answers no
-cancel-cast, so the queued-spell cancel (`CMSG_CANCEL_QUEUED_SPELL`) goes first, the active cancel after it, and a
-start that lands during the stop's drain is cancelled again by the id the server named.
+cancel-cast, so the queued-spell cancel (`CMSG_CANCEL_QUEUED_SPELL`) goes first and the active cancel after it: a
+request that activated before the first packet is the current spell when the second arrives, and one that would
+activate after it has no request left.
 `brain_stop` also ends a cast's wait at once when the brain's three-second action budget already ran out under it,
 and cancels whatever spell the character still has in flight on the loop — a channel included, which outlives the
 cast that started it. The driver guard stays held until that loop call returns, at most two seconds; a call the

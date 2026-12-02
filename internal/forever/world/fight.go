@@ -908,8 +908,9 @@ func (s *session) abandonCast(ctx context.Context, spellID int32) {
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), castAbandonWait)
 	defer cancel()
 	// The queue goes first: a request the core queued but has not begun is not the current spell, so a
-	// cancel-cast alone does not stop it, and clearing it first leaves nothing that could become active between
-	// the two packets.
+	// cancel-cast alone does not stop it. Clearing it first also leaves nothing that could become active between
+	// the two packets: a request that activates before the queue-clear is the current spell by the time the
+	// cancel-cast arrives, and one that would activate after it has no request left.
 	wasStarted := s.fight.castStarted
 	if !wasStarted {
 		_ = s.sendOnCtx(cctx, sideInstance, wire.CMSGCancelQueuedSpell, nil)
@@ -918,19 +919,7 @@ func (s *session) abandonCast(ctx context.Context, spellID int32) {
 	if !wasStarted {
 		id = s.fight.castClientID // no start seen: the id this client sent is the only one there is
 	}
-	if err := s.sendOnCtx(cctx, sideInstance, wire.CMSGCancelCast, combat.BuildCancelCast(id, spellID)); err != nil {
-		return
-	}
-	link := s.transport()
-	before := s.fight.castSeq
-	_ = link.WaitUntil(cctx, link.Now().Add(castAbandonWait))
-	// A start that landed during the drain turned the request into the current spell after the cancel went out:
-	// that one is cancelled too, by the id the server named, or it would finish under whoever drives next.
-	if !wasStarted && s.fight.castStarted && s.fight.castSeq == before {
-		rctx, rcancel := context.WithTimeout(context.WithoutCancel(cctx), castAbandonWait)
-		_ = s.sendOnCtx(rctx, sideInstance, wire.CMSGCancelCast, combat.BuildCancelCast(s.fight.castID, spellID))
-		rcancel()
-	}
+	_ = s.sendOnCtx(cctx, sideInstance, wire.CMSGCancelCast, combat.BuildCancelCast(id, spellID))
 }
 
 // MoverX and the rest are the mover's belief, which is where the client is; the model's copy of the fighter lags

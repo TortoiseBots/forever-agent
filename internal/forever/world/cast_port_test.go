@@ -237,26 +237,6 @@ func TestCastPortCancelsAQueuedRequestWhenTheCallerGivesUp(t *testing.T) {
 	}
 }
 
-// TestCastAbandonRecancelsAStartThatLandsDuringTheDrain: if the server's START arrives after the cancel went out
-// (the queued request became the current spell), that spell is cancelled too, by the id the server named.
-func TestCastAbandonRecancelsAStartThatLandsDuringTheDrain(t *testing.T) {
-	f, s := portSession(t, 116)
-	f.castSpell = 116
-	f.castStartDelay = 500 * time.Millisecond
-	f.castNoAnswer = true
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	var once sync.Once
-	f.beforeWait = func(time.Time) { once.Do(cancel) }
-	_, err := s.CastPort(ctx, 116, f.target)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("an abandoned cast answered %v", err)
-	}
-	if n := f.countCore(wire.CMSGCancelCast); n != 2 {
-		t.Fatalf("%d cancel packet(s), want 2 (the request, then the start that landed during the drain)", n)
-	}
-}
-
 func TestCastPortCastsAtAUnit(t *testing.T) {
 	f, s := portSession(t, 116)
 	f.castSpell = 116
