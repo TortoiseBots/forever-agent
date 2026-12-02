@@ -362,6 +362,17 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 		}
 	}
 	defer teardownTrial()
+	// The gear check is pending until this attempt's teardown has published
+	// (or cleared) its verdict: a process killed in between leaves the marker
+	// beside the repeats, and a score (the runner's own, the sweep's card
+	// pass, a later offline rescore) reads it and keeps the trial INVALID
+	// instead of passing evidence whose gear was never proved back.
+	if err := writeGearCheckPending(trialDir); err != nil {
+		return nil, err
+	}
+	clearGearCheck := func() error {
+		return removeFile(joinPath(trialDir, score.GearCheckPendingFile))
+	}
 	var trialErr error
 	skipNeeds := ""
 	for i := 1; i <= repeats; i++ {
@@ -403,6 +414,9 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 				return nil, r.trialFailure(id, werr, unproven, teardownBlocked)
 			}
 		}
+		if werr := clearGearCheck(); werr != nil {
+			return nil, r.trialFailure(id, werr, unproven, teardownBlocked)
+		}
 		// A skipped attempt does not clear an earlier run's gear note: the
 		// folder may still hold earlier repeats the scorer reads.
 		if len(unproven) > 0 {
@@ -419,6 +433,11 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 		if werr := r.writeGearFailure(trialDir); werr != nil {
 			return nil, r.trialFailure(id, werr, unproven, teardownBlocked)
 		}
+	}
+	// The teardown ran and its gear verdict is on disk (or cleared below):
+	// the check is no longer pending, whatever the trial's own outcome.
+	if werr := clearGearCheck(); werr != nil {
+		return nil, r.trialFailure(id, werr, unproven, teardownBlocked)
 	}
 	if trialErr != nil {
 		// The repeat ended early (an aborted call, a lost session). The
@@ -532,6 +551,15 @@ func extraRepEntries(trialDir string, repeats int) bool {
 		}
 	}
 	return false
+}
+
+// writeGearCheckPending marks a trial's gear check unfinished. It is written
+// before the first repeat and removed once the teardown's verdict is on disk,
+// so a score of a killed attempt is INVALID, never a PASS on evidence whose
+// gear was never proved back.
+func writeGearCheckPending(trialDir string) error {
+	return dumpDoc(joinPath(trialDir, score.GearCheckPendingFile), map[string]any{
+		"started": time.Now().UTC().Format(time.RFC3339)})
 }
 
 // writeGearFailure records this trial's gear failures beside its repeats, the

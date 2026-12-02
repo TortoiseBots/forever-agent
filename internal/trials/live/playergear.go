@@ -745,9 +745,11 @@ func (io *playerGearIO) give(ctx context.Context, guard *Guard, self string, ent
 // `.tb removeitem <character> guid <instance>`. The id form counts units, so
 // a stack that also holds a copy this bench did not create (a loot, a mail,
 // a later give) can never prove the give's own unit is the one removed; the
-// instance form names it. A count of 0 means the copy is gone (nothing to
-// do). A module without the instance form falls back to the old rule: the
-// bags must hold exactly the give's units AND the give's instance.
+// instance form names it. The removal is always sent: the module's answer
+// (destroyed, or no-such-item) is the proof the instance is gone, never a
+// read that merely omits it. A module without the instance form falls back to
+// the old rule: no occupied slot may hold the item, and the bags must hold
+// exactly the give's units AND the give's instance.
 func (io *playerGearIO) removeUnits(ctx context.Context, entry int64, units int, guid string) (int, error) {
 	if units <= 0 {
 		return 0, fmt.Errorf("item %d: the give recorded no units", entry)
@@ -756,19 +758,11 @@ func (io *playerGearIO) removeUnits(ctx context.Context, entry int64, units int,
 		return 0, fmt.Errorf("item %d: the record names no given instance, so no copy can be proved the give's", entry)
 	}
 	want := instanceKey(guid)
-	items, err := io.items(ctx)
-	if err != nil {
-		return 0, err
-	}
-	inBags := hasBagGUID(items, guid)
-	worn, readable := false, false
-	if slots, serr := io.gearSlots(ctx); serr == nil {
-		readable = true
-		_, worn = wornSlotByGUID(slots, want)
-	}
-	if readable && !inBags && !worn {
-		return 0, nil // the character holds the instance nowhere: it is gone
-	}
+	// The removal is sent whatever the reads show: an instance the reads do
+	// not name may still be worn (a module that omits guid= on an occupied
+	// row), and retiring a live grant on that absence is how a copy is lost.
+	// The module's own answer says whether the instance was destroyed or is
+	// not held at all.
 	tctx, cancel := io.ctxOf(ctx)
 	io.expectOwnItemMove(tctx)
 	res, raws, rerr := io.TB.RemoveItemInstance(tctx, io.Player, want)
@@ -777,6 +771,16 @@ func (io *playerGearIO) removeUnits(ctx context.Context, entry int64, units int,
 		"item_guid": want, "reply": firstLines(raws), "removed": res.Removed, "left": res.Left,
 		"from": res.From, "why": io.Reason, "error": errText(rerr)})
 	if errors.Is(rerr, tbcmd.ErrRemoveItemInstanceUnsupported) {
+		// The fallback removes from the bags by item id, so a worn copy of
+		// the same item cannot be told from the give's: leave the record.
+		if slots, serr := io.gearSlots(ctx); serr == nil {
+			for slot, s := range slots {
+				if int64(s.Item) == entry {
+					return 0, fmt.Errorf("item %d (instance %s): the module has no instance form, and slot %d holds item %d, so the given copy cannot be told from it; left in place",
+						entry, want, slot, entry)
+				}
+			}
+		}
 		return io.removeUnitsByID(ctx, entry, units, guid)
 	}
 	if rerr != nil {
@@ -798,6 +802,13 @@ func (io *playerGearIO) removeUnits(ctx context.Context, entry int64, units int,
 	if slots, serr := io.gearSlots(ctx); serr == nil {
 		if _, still := wornSlotByGUID(slots, want); still {
 			return res.Removed, fmt.Errorf("the removal of item %d is UNVERIFIED: the module removed it but the gear read still shows instance %s worn", entry, want)
+		}
+		// An occupied row of the same item that names no instance could still
+		// be the give's copy: the answer alone is no proof it is gone.
+		for slot, s := range slots {
+			if int64(s.Item) == entry && strings.TrimSpace(s.GUID) == "" {
+				return res.Removed, fmt.Errorf("the removal of item %d is UNVERIFIED: slot %d holds item %d and names no instance, so the given copy cannot be proved gone", entry, slot, entry)
+			}
 		}
 	}
 	return res.Removed, nil

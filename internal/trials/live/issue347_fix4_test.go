@@ -21,12 +21,14 @@ package live
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/pjerra/forever-agent/internal/forever/command/tbcmd"
+	"github.com/pjerra/forever-agent/internal/trials/score"
 )
 
 // The given copy is one instance among others of the same item: a copy that
@@ -402,5 +404,54 @@ func TestSetupKeepsTheKitBetweenTheGearAndNoShieldSteps(t *testing.T) {
 	}
 	if got := gw.wornEntry(16); got != 0 {
 		t.Fatalf("the off-hand must be empty, slot16=%d", got)
+	}
+}
+
+// RunTrial marks the gear check pending before its repeats and clears the
+// marker once the teardown's verdict is on disk: only a killed attempt leaves
+// it behind for a later score to refuse.
+func TestRunTrialClearsTheGearCheckMarker(t *testing.T) {
+	fake := newFakeServe(t)
+	fake.status = map[string]any{"state": "in_world", "guid": "0x0000000000000001",
+		"health": 1189, "max_health": 1189, "power": 72, "max_power": 1000,
+		"mono_ms": 1000, "x": -11926, "y": -1283, "z": 85}
+	out := t.TempDir()
+	runner := &Runner{Out: out, Server: "s1", Label: "dry",
+		Client: NewClient(fake.rpc()), Ledger: NewLedger(filepath.Join(out, "ledger.jsonl")),
+		Setup: &DrySetup{}, Situation: &DrySituation{FightSecs: 1}}
+	const id = "gear-marker-trial"
+	trial := map[string]any{"id": id, "min_valid_s": 0,
+		"rules": []any{map[string]any{"id": "R", "desc": "d", "source": "s",
+			"expect_today": "?", "pass_if": ">= 0",
+			"check": map[string]any{"metric": "count", "where": map[string]any{"kind": "cast"}}}}}
+	if err := writeTrialFile(out, trial); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.RunTrial(context.Background(), trialFilePath(out, id), 1); err != nil {
+		t.Fatalf("RunTrial: %v", err)
+	}
+	if _, err := os.Stat(joinPath(TrialDirOf(out, id), score.GearCheckPendingFile)); !os.IsNotExist(err) {
+		t.Fatalf("a finished attempt must clear the gear-check marker: %v", err)
+	}
+}
+
+// A gear read that omits the instance of an occupied row proves nothing about
+// the give's copy: it may be the worn row. The removal is attempted anyway,
+// so the module destroys the instance it holds instead of the record retiring
+// a live grant on an absence the read cannot name.
+func TestRemoveUnitsNeverTrustsAGuidlessAbsence(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	gw.mu.Lock()
+	gw.noGearGUID = true
+	gw.mu.Unlock()
+	io := &playerGearIO{Client: NewClient(gw.f.rpc()), TB: tbcmd.NewClient(gw.sf.runner), Player: "Atank", Ledger: NewLedger("")}
+	const entry = int32(7922)
+	given := gw.wear(0, entry) // the give's copy is still on the body
+	n, err := io.removeUnits(context.Background(), int64(entry), 1, given)
+	if err != nil || n != 1 {
+		t.Fatalf("the given instance must be destroyed by its own id: n=%d err=%v", n, err)
+	}
+	if got := gw.wornEntry(0); got != 0 {
+		t.Fatalf("the worn copy must be gone, slot0=%d", got)
 	}
 }

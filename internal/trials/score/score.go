@@ -988,8 +988,18 @@ func scoreTrialWithOpts(trialDir string, trial Trial, opts Options, scoreRep rep
 	// A teardown that could not put a character's own gear back is scoring
 	// input, not a note beside the score: the file the runner writes is read
 	// here, so the trial (and every rule row) stays INVALID through this
-	// score, the run card and a later offline rescore.
-	if reason := GearNotRestoredReason(trialDir); reason != "" {
+	// score, the run card and a later offline rescore. An attempt killed
+	// before its teardown leaves the pending record instead: its evidence was
+	// never proved to have the right gear back, so it is INVALID too.
+	reason := GearNotRestoredReason(trialDir)
+	if pending := GearCheckPendingReason(trialDir); pending != "" {
+		if reason != "" {
+			reason += "; " + pending
+		} else {
+			reason = pending
+		}
+	}
+	if reason != "" {
 		out["verdict"] = "INVALID"
 		out["verdict_reason"] = reason
 		for _, raw := range outRules {
@@ -1021,6 +1031,26 @@ func scoreTrialWithOpts(trialDir string, trial Trial, opts Options, scoreRep rep
 // reads it and makes the trial and its rule rows INVALID, so a card or a
 // later offline rescore cannot turn a gear failure into PASS.
 const GearNotRestoredFile = "gear-not-restored.json"
+
+// GearCheckPendingFile is written beside a trial's repeats before its first
+// repeat and removed once its teardown has published (or cleared) the gear
+// verdict. A score that finds it is a trial whose attempt was interrupted
+// before its gear check finished: its fight evidence can never PASS, because
+// the gear it fought on was never proved back.
+const GearCheckPendingFile = "gear-check-pending.json"
+
+// GearCheckPendingReason names an unfinished gear check. Only an absent file
+// is "no pending check"; a file that exists but cannot be read still fails
+// closed, so a damaged marker cannot turn an interrupted attempt into PASS.
+func GearCheckPendingReason(trialDir string) string {
+	if _, err := os.ReadFile(filepath.Join(trialDir, GearCheckPendingFile)); err != nil {
+		if os.IsNotExist(err) {
+			return ""
+		}
+		return "the gear check's pending record cannot be read: " + err.Error()
+	}
+	return "the trial's gear check did not finish: the attempt was interrupted before its teardown proved the characters' gear, so its evidence does not stand"
+}
 
 // GearNotRestoredReason reads that file's reason. An absent file is no gear
 // failure (""). A file that exists but cannot be read, is not the JSON the

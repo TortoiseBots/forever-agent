@@ -124,3 +124,35 @@ func TestGearNotRestoredFailsClosedOnADamagedRecord(t *testing.T) {
 		})
 	}
 }
+
+// An attempt killed before its teardown writes the pending marker instead of
+// the gear verdict: a later score (the sweep's card pass, an offline rescore)
+// reads it and keeps the trial INVALID, never PASS on evidence whose gear was
+// never proved back.
+func TestInterruptedGearCheckKeepsTheTrialInvalid(t *testing.T) {
+	dir := t.TempDir()
+	writeScoredRep(t, dir)
+	if err := os.WriteFile(filepath.Join(dir, GearCheckPendingFile),
+		[]byte(`{"started":"2026-12-02T00:00:00Z"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := ScoreTrialE(dir, gearTrial())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := pyjson.Str(doc["verdict"]); got != "INVALID" {
+		t.Fatalf("an interrupted gear check must keep the trial INVALID, got %q (%v)", got, doc)
+	}
+	reason := pyjson.Str(doc["verdict_reason"])
+	if !strings.Contains(reason, "gear check did not finish") {
+		t.Fatalf("the reason must name the unfinished gear check, got %q", reason)
+	}
+	rows, _ := pyjson.List(doc["verdicts"])
+	if len(rows) != 1 {
+		t.Fatalf("want one rule row, got %v", rows)
+	}
+	row, _ := pyjson.Object(rows[0])
+	if pyjson.Str(row["verdict"]) != "INVALID" || !strings.Contains(pyjson.Str(row["reason"]), "gear check did not finish") {
+		t.Fatalf("the rule row must be INVALID with the pending reason: %v", row)
+	}
+}
