@@ -595,6 +595,39 @@ func TestAgentPullSkipsABossNearTheSkull(t *testing.T) {
 	}
 }
 
+// TestAgentPullPooledBossInThePackIsNoNeighbour: the boss is a member of the pack being pulled (the row of a pooled
+// boss at the spot its pack stands on), so the agent's swing is that boss's own pull, not a neighbour's: the fallback
+// still fires and the run does not stop pull-failed.
+func TestAgentPullPooledBossInThePackIsNoNeighbour(t *testing.T) {
+	plan := sightWallPlan()
+	plan.Legs[0].PullGroups[0].Entries = append(plan.Legs[0].PullGroups[0].Entries, 200)
+	plan.KillFirst = []uint32{200, 11319}                   // the pooled boss is the pack's skull, as Anacondra is
+	plan.Legs[0].Boss.Position = dungeon.Point{X: 42, Y: 22} // the boss's own spawn, beside the pack
+	rig := newPlayFightRig(t, plan, func(f *PlayFake) {
+		f.AddUnit(Unit{GUID: fightGUID(1), Entry: 11320, Pos: Vec3{38, 18, 0}})
+		f.AddUnit(Unit{GUID: fightGUID(2), Entry: 11319, Pos: Vec3{42, 22, 0}})
+		f.SpawnBosses()
+		f.SightFunc = func(Vec3, Vec3) bool { return true }
+		f.ModuleSight = spawnSight // the tank sees the mob once it comes down to the party
+	})
+	rig.ports.Sight = rig.fake
+	rig.ports.Refusals = rig.fake
+	rig.cfg.Out = t.TempDir()
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "clear" {
+		t.Fatalf("stop = %q; want clear (the boss is the pack's own member)", res.Stop)
+	}
+	if n := playEventCount(t, rig, "agent_pull_skipped"); n != 0 {
+		t.Fatalf("agent_pull_skipped events = %d; want none (the boss walks with this pack)", n)
+	}
+	if _, ok := playEvents(t, rig)["agent_pull"]; !ok {
+		t.Fatalf("the trace has no agent_pull; want the pack's fallback")
+	}
+	if len(rig.fake.agentAttacks) == 0 {
+		t.Fatalf("the agent never attacked the skull itself")
+	}
+}
+
 // TestAgentPullPackKilledInTheRefusalsWalksOn: the bots finish the pack while the tank is still refusing its skull, so
 // there is nothing left for the agent's own pull. The dead pack counts as fought and the run walks the leg on: no agent
 // pull, no pull-failed, no second pull of a cleared pack.

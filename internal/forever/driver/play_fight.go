@@ -1619,8 +1619,10 @@ func (p *playRun) agentPull(ctx context.Context, group int, members []Unit, skul
 		return false
 	}
 	// A plan boss inside the core's assistance radius of the mob would join the fight on the agent's own hit: that is
-	// the boss's pull, not a leading player's, so the agent does not pull here (the caller stops as it would have).
-	if entry, yd, near := p.bossNear(skull.Pos, PlayAssistYd); near {
+	// the boss's pull, not a leading player's, so the agent does not pull here (the caller stops as it would have). A
+	// boss that is a member of the pack being pulled is that pack's own unit (a pooled boss at the spot its pack stands
+	// on): its pull is this pull, not a neighbour's.
+	if entry, yd, near := p.bossNear(skull.Pos, PlayAssistYd, members); near {
 		p.rec.Event(p.now(), "agent_pull_skipped", map[string]any{
 			"group": group, "reason": "boss-near", "target": skull.GUID.String(), "entry": skull.Entry,
 			"boss": entry, "boss_yd": yd,
@@ -2017,11 +2019,12 @@ func (p *playRun) tankYdTo(at Vec3) float64 {
 
 // bossNear is the plan boss within yd of at, with its distance: the boss's live unit where the view has it (a
 // patrolling boss is judged where it really stands) and the plan's own point where the view has not sent it yet. A boss
-// seen dead is no neighbour.
-func (p *playRun) bossNear(at Vec3, yd float64) (uint32, float64, bool) {
+// seen dead is no neighbour, and neither is a boss the pull's own members name: pulling that pack pulls the boss on
+// purpose, so its entry is no reason to hand the pull back to the tank.
+func (p *playRun) bossNear(at Vec3, yd float64, members []Unit) (uint32, float64, bool) {
 	units := p.ports.World.Units()
 	for _, leg := range p.route.Legs {
-		if leg.Boss == nil || p.bossKilled[leg.Boss.Entry] {
+		if leg.Boss == nil || p.bossKilled[leg.Boss.Entry] || pullMemberEntry(members, leg.Boss.Entry) {
 			continue
 		}
 		pos, alive := leg.Boss.Pos, true
@@ -2043,6 +2046,17 @@ func (p *playRun) bossNear(at Vec3, yd float64) (uint32, float64, bool) {
 		}
 	}
 	return 0, 0, false
+}
+
+// pullMemberEntry reports whether the pull's live units name entry: a pooled boss the pack row lists as its own member
+// is that pack's unit, so the agent's swing at the pack is the boss's pull by design.
+func pullMemberEntry(units []Unit, entry uint32) bool {
+	for _, u := range units {
+		if u.Entry == entry {
+			return true
+		}
+	}
+	return false
 }
 
 // agentWalkTo walks the retreat to the party or the walk back inside the pull's clock: it asks the navmesh for a path
