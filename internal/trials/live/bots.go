@@ -783,7 +783,13 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 			presentOK = false
 			plainFail = true
 			presentEv = append(presentEv, fmt.Sprintf("extra%d state: character dead at sweep start: %s; the trial does not hurt or equip it", i+1, why))
-		} else if row := p.ensureAwake(ctx, name); row != nil && !rowOK(row) {
+			// Nothing behind a known-invalid extra is provisioned: no engine,
+			// level, talent, role or gear command touches the corpse. Its name
+			// and recorded session stay in the lists, so the teardown still
+			// releases what the login acquired.
+			continue
+		}
+		if row := p.ensureAwake(ctx, name); row != nil && !rowOK(row) {
 			presentOK = false
 			plainFail = true
 			presentEv = append(presentEv, fmt.Sprintf("extra%d state: %s", i+1, rowEvidence(row)))

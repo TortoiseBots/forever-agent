@@ -8,12 +8,14 @@ package live
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/pjerra/forever-agent/internal/forever/command/tbcmd"
+	"github.com/pjerra/forever-agent/internal/trials/pyjson"
 )
 
 // sweepProv is one trial's provisioner over the fake, sharing the sweep's
@@ -155,5 +157,176 @@ func TestSweepStartLeavesAnUnownedDeadHireAlone(t *testing.T) {
 		if strings.HasPrefix(line, ".tb revive") || strings.HasPrefix(line, ".tb state") {
 			t.Fatalf("an unowned session must never be read or revived: %v", sent)
 		}
+	}
+}
+
+// TestSetupKeepsAFailedStartReviveWithoutBotPresent: a trial whose
+// setup_checks omits bot_present still ends INVALID when the sweep could not
+// raise its dead hire: the failed row is never dropped, and nothing behind it
+// is provisioned on the corpse.
+func TestSetupKeepsAFailedStartReviveWithoutBotPresent(t *testing.T) {
+	s, f := newSetupFake(t)
+	trial := healLatencyTrial(t)
+	checks, _ := pyjson.List(trial["setup_checks"])
+	kept := []any{}
+	for _, c := range checks {
+		if pyjson.Str(c) != "bot_present" {
+			kept = append(kept, c)
+		}
+	}
+	trial["setup_checks"] = kept
+
+	f.status = map[string]any{"state": "in_world", "guid": "0x0000000000000001",
+		"character": "Acmd", "level": 40, "health": 2000, "max_health": 2000,
+		"power": 100, "max_power": 100, "mono_ms": 1000, "target": "",
+		"x": 0, "y": 0, "z": 0}
+	f.units = []map[string]any{
+		{"guid": gHire, "name": "Bheal", "level": 40, "health": 0, "max_health": 1500,
+			"power": 2000, "max_power": 2000, "in_combat": false, "auras": []any{}, "casting": nil, "target": ""},
+	}
+	f.script["unit"] = []any{map[string]any{"guid": gTester, "name": "Acmd",
+		"health": 2000, "max_health": 2000, "power": 100, "max_power": 100,
+		"auras": []any{map[string]any{"spell_id": 71}}, "casting": nil, "target": ""}}
+	scriptPriestSetup(s)
+	s.scriptParty("Acmd", "Bheal")
+	// The hire reads dead and the revive gets the module's typed error
+	// record: the raise cannot be proved.
+	s.tbFn = func(line string) []string {
+		if line == ".tb state Bheal" {
+			return benchStateAnswer("Bheal", "dead", 0, 1500)
+		}
+		return nil
+	}
+	sent := reuseHireLines(s)
+
+	rep := &Repeat{Trial: trial, TrialID: "priest-holy-heal-latency", Client: s.runner.client,
+		Ledger: NewLedger(""), Marks: NewMarks(filepath.Join(t.TempDir(), "marks.jsonl")),
+		SweepStart: NewSweepStart()}
+	rep.Guard = NewGuard(s.runner.client, GuardOptions{PlayerGUID: gTester})
+	setup := &LiveSetup{Player: "Acmd", Pool: map[string][]string{"priest": {"Bheal"}},
+		Timeout: time.Second, TBRunner: s.runner, Server: "test2",
+		GrantPath: filepath.Join(t.TempDir(), "grants.json"), Account: "slot-acct",
+		SessionPath: filepath.Join(t.TempDir(), "bench-sessions.json")}
+	doc, err := setup.Run(context.Background(), rep)
+	if err != nil {
+		t.Fatalf("a failed raise is the setup's INVALID reason, not an abort: %v", err)
+	}
+	if boolOf(doc["ok"]) {
+		t.Fatalf("a failed start revive must not leave a passing setup: %v", doc["checks"])
+	}
+	if reason := strOf(doc["invalid_reason"]); !strings.Contains(reason, "character dead at sweep start") {
+		t.Fatalf("the invalid reason must name the failed start revive, got %q", reason)
+	}
+	present := false
+	for _, c := range doc["checks"].([]any) {
+		if m, ok := c.(map[string]any); ok && strOf(m["id"]) == "bot_present" && !boolOf(m["ok"]) {
+			present = true
+		}
+	}
+	if !present {
+		t.Fatalf("the failed bot_present row must stay in the document it was not asked for: %v", doc["checks"])
+	}
+	revives := 0
+	for _, line := range sent() {
+		if line == ".tb revive Bheal" {
+			revives++
+		}
+		if strings.HasPrefix(line, ".tb level Bheal") {
+			t.Fatalf("nothing is provisioned behind a failed raise: %v", sent())
+		}
+	}
+	if revives != 1 {
+		t.Fatalf("the setup must ask for the revive exactly once, saw %d: %v", revives, sent())
+	}
+}
+
+// TestSweepRowKeepsTheGearInvalidOverASkip: a setup that skipped after a kit
+// give and left the character's gear unproven is INVALID in the sweep row,
+// not SKIPPED: the scorer's trial.json and the gear record carry the verdict.
+func TestSweepRowKeepsTheGearInvalidOverASkip(t *testing.T) {
+	out := t.TempDir()
+	dir := joinPath(out, "t")
+	if err := mkdirAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	reason := "Bheal: slot 15: instance 00000000000000f0 is not worn (gear shows empty)"
+	if err := dumpDoc(RunJSONPath(out), map[string]any{"skipped": map[string]any{"t": "needs=bot_items"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := dumpDoc(TrialJSONPath(out, "t"), map[string]any{"trial": "t", "verdict": "INVALID",
+		"verdict_reason": reason, "verdicts": []any{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := dumpDoc(joinPath(dir, "gear-not-restored.json"), map[string]any{"reason": reason}); err != nil {
+		t.Fatal(err)
+	}
+	if verdict, why := TrialResult(out, "t"); verdict != "INVALID" || why != reason {
+		t.Fatalf("a gear failure must outrank the setup skip: verdict=%q reason=%q", verdict, why)
+	}
+	// Without the gear record the skip stands: the precedence is the gear
+	// failure's alone, never a blanket "an INVALID trial file wins".
+	if err := removeFile(joinPath(dir, "gear-not-restored.json")); err != nil {
+		t.Fatal(err)
+	}
+	if verdict, _ := TrialResult(out, "t"); verdict != "SKIPPED" {
+		t.Fatalf("a plain skip must stay SKIPPED, got %q", verdict)
+	}
+}
+
+// TestSweepStartFailedExtraReviveStopsItsProvisioning: an extra the sweep
+// found dead and could not raise is not provisioned behind the failure — no
+// engine, level, talent or role command touches the corpse — and its presence
+// row carries the reason.
+func TestSweepStartFailedExtraReviveStopsItsProvisioning(t *testing.T) {
+	s, f := newSetupFake(t)
+	f.units = []map[string]any{
+		{"guid": "0x0000000000000004", "name": "Dru", "type": "player", "level": 60,
+			"health": 0, "max_health": 3000, "power": 2000, "max_power": 2000,
+			"in_combat": false, "auras": []any{}, "casting": nil, "target": ""},
+	}
+	s.scriptTB(".tb login", "TortoiseBots: Dru is logging in.")
+	s.tbFn = func(line string) []string {
+		if line == ".tb state Dru" {
+			return benchStateAnswer("Dru", "dead", 0, 3000)
+		}
+		return nil
+	}
+	sent := reuseHireLines(s)
+	partyN(s, 6, "Atank", "Dru")
+	trial := map[string]any{"extra_bots": []any{map[string]any{
+		"class": "hunter", "role": "dps", "level": float64(60), "items": []any{},
+	}}}
+	prov := &Provisioner{Client: s.runner.client, TB: tbcmd.NewClient(s.runner),
+		Guard:  NewGuard(s.runner.client, GuardOptions{PlayerGUID: gTester}),
+		Ledger: NewLedger(""), Player: "Atank", Pool: map[string][]string{"hunter": {"Dru"}},
+		SweepStart: NewSweepStart(), ReviveWait: time.Second, RevivePoll: time.Millisecond}
+	_, rows, err := prov.ProvisionExtras(context.Background(), trial, map[string]any{"player": gTester}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]map[string]any{}
+	for _, r := range rows {
+		byID[strOf(r["id"])] = r
+	}
+	present := byID["extra_bots_present"]
+	if present == nil || rowOK(present) {
+		t.Fatalf("a failed raise must fail the extra's presence: %v", present)
+	}
+	if ev := rowEvidence(present); !strings.Contains(ev, "character dead at sweep start") {
+		t.Fatalf("the presence row must name the failed raise: %q", ev)
+	}
+	revives := 0
+	for _, line := range sent() {
+		if line == ".tb revive Dru" {
+			revives++
+		}
+		for _, cmd := range []string{".tb engine Dru", ".tb level Dru", ".tb train Dru", ".tb learn Dru", ".tb role Dru"} {
+			if strings.HasPrefix(line, cmd) {
+				t.Fatalf("nothing is provisioned behind a failed raise: %v", sent())
+			}
+		}
+	}
+	if revives != 1 {
+		t.Fatalf("the extra must be raised exactly once, saw %d: %v", revives, sent())
 	}
 }

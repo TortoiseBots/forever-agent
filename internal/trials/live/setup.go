@@ -263,14 +263,21 @@ func (s *LiveSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) 
 		rowByID[strOf(row["id"])] = row
 	}
 	for _, id := range []string{"bot_present", "bot_level", "bot_role", "bot_spec", "bot_items", "bot_mana", "grouped"} {
-		if !wanted[id] {
-			continue
-		}
 		row, ok := rowByID[id]
 		if !ok {
 			// Not provisioned (e.g. bot_mana on a rage trial is
 			// written by ensureMana itself): never invent a row.
 			continue
+		}
+		if !wanted[id] {
+			// A failed presence row is never dropped, the rule the extras'
+			// rows follow: a hire the bench could not prove (a dead character
+			// at the sweep start whose revive failed) must end the setup
+			// INVALID even when the trial's setup_checks omits bot_present,
+			// never leave a setup that passes and fights on it.
+			if id != "bot_present" || rowOK(row) {
+				continue
+			}
 		}
 		checks = append(checks, retryOnce(func() map[string]any { return row }))
 	}

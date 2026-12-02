@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/pjerra/forever-agent/internal/trials/pyjson"
+	"github.com/pjerra/forever-agent/internal/trials/score"
 )
 
 // SweepTrial is one planned trial of a class sweep.
@@ -208,17 +209,36 @@ func RunJSONPath(out string) string { return joinPath(out, "RUN.json") }
 
 // TrialResult reads one trial's result from the paths RunTrial wrote under
 // out (the runner's Out, RUN.json there and trial.json under Out/<id>) and
-// returns the sweep's single verdict: SKIPPED from RUN.json, INVALID when a
-// repeat was invalid (its reason is the first invalid repeat's), FAIL when a
-// rule failed, PASS only when at least one rule passed and none was
-// INCONCLUSIVE or INVALID, else INCONCLUSIVE. A file that is missing or
-// unreadable is INCONCLUSIVE with that reason: never PASS.
+// returns the sweep's single verdict: a teardown-stamped gear failure
+// (trial.json INVALID with the gear record present) first, then SKIPPED from
+// RUN.json, INVALID when a repeat was invalid (its reason is the first
+// invalid repeat's), FAIL when a rule failed, PASS only when at least one rule
+// passed and none was INCONCLUSIVE or INVALID, else INCONCLUSIVE. A file that
+// is missing or unreadable is INCONCLUSIVE with that reason: never PASS. The
+// gear verdict outranks the skip because the scorer's own trial.json carries
+// it: a setup that skipped after a kit give and left the character's gear
+// unproven is INVALID, and a sweep row that said SKIPPED would hide that.
 func TrialResult(out, id string) (verdict, reason string) {
 	run := map[string]any{}
 	if raw, err := readFile(RunJSONPath(out)); err == nil {
 		if doc, derr := pyjson.Unmarshal(raw); derr == nil {
 			run, _ = pyjson.Object(doc)
 		}
+	}
+	raw, terr := readFile(TrialJSONPath(out, id))
+	var trial map[string]any
+	var perr error
+	if terr == nil {
+		doc, derr := pyjson.Unmarshal(raw)
+		if derr != nil {
+			perr = derr
+		} else {
+			trial, _ = pyjson.Object(doc)
+		}
+	}
+	if trial != nil && pyjson.Str(trial["verdict"]) == "INVALID" &&
+		score.GearNotRestoredReason(TrialDirOf(out, id)) != "" {
+		return "INVALID", pyjson.Str(trial["verdict_reason"])
 	}
 	if skipped, ok := pyjson.Object(run["skipped"]); ok {
 		for sid, why := range skipped {
@@ -247,15 +267,12 @@ func TrialResult(out, id string) (verdict, reason string) {
 		}
 		return "INVALID", invalidWhy
 	}
-	raw, err := readFile(TrialJSONPath(out, id))
-	if err != nil {
-		return "INCONCLUSIVE", "no scored trial file: " + trimLen(err.Error(), 120)
+	if terr != nil {
+		return "INCONCLUSIVE", "no scored trial file: " + trimLen(terr.Error(), 120)
 	}
-	doc, derr := pyjson.Unmarshal(raw)
-	if derr != nil {
-		return "INCONCLUSIVE", "scored trial file unreadable: " + trimLen(derr.Error(), 120)
+	if perr != nil {
+		return "INCONCLUSIVE", "scored trial file unreadable: " + trimLen(perr.Error(), 120)
 	}
-	trial, _ := pyjson.Object(doc)
 	// A trial the teardown stamped INVALID (its character's own gear is not
 	// back) keeps that verdict and its reason, whatever its rule rows say.
 	if v := pyjson.Str(trial["verdict"]); v == "INVALID" {

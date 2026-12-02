@@ -10,6 +10,7 @@ package score
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/pjerra/forever-agent/internal/trials/pyjson"
@@ -89,5 +90,35 @@ func TestNoGearNoteLeavesTheScoredTrialAlone(t *testing.T) {
 	}
 	if _, found := doc["verdict"]; found {
 		t.Fatalf("a clean trial carries a gear verdict: %v", doc)
+	}
+}
+
+// The gear record fails closed: a file that exists but cannot be read, or
+// names no reason, is still a failure the score carries. Only an absent file
+// is "no gear failure", so a record damaged by an artifact copy or an offline
+// rescore cannot turn INVALID into PASS.
+func TestGearNotRestoredFailsClosedOnADamagedRecord(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"not json", "{not json", "unreadable"},
+		{"no reason", `{}`, "names no reason"},
+		{"blank reason", `{"reason":"  "}`, "names no reason"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeScoredRep(t, dir)
+			if err := os.WriteFile(filepath.Join(dir, GearNotRestoredFile), []byte(tc.body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			doc, err := ScoreTrialE(dir, gearTrial())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := pyjson.Str(doc["verdict"]); got != "INVALID" {
+				t.Fatalf("a damaged gear record must keep the trial INVALID, got %q (%v)", got, doc)
+			}
+			if got := pyjson.Str(doc["verdict_reason"]); !strings.Contains(got, tc.want) {
+				t.Fatalf("the reason must say %q, got %q", tc.want, got)
+			}
+		})
 	}
 }

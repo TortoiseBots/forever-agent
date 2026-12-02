@@ -1022,19 +1022,29 @@ func scoreTrialWithOpts(trialDir string, trial Trial, opts Options, scoreRep rep
 // later offline rescore cannot turn a gear failure into PASS.
 const GearNotRestoredFile = "gear-not-restored.json"
 
-// GearNotRestoredReason reads that file's reason ("" when the trial has no
-// gear failure or the file cannot be read).
+// GearNotRestoredReason reads that file's reason. An absent file is no gear
+// failure (""). A file that exists but cannot be read, is not the JSON the
+// teardown writes, or names no reason is a failure of its own: it says so in
+// the returned reason, so a rescore makes the trial INVALID instead of
+// reading the broken record as "nothing was wrong" (fail closed).
 func GearNotRestoredReason(trialDir string) string {
 	raw, err := os.ReadFile(filepath.Join(trialDir, GearNotRestoredFile))
 	if err != nil {
-		return ""
+		if os.IsNotExist(err) {
+			return ""
+		}
+		return "the gear recovery record cannot be read: " + err.Error()
 	}
 	doc, err := pyjson.Unmarshal(raw)
 	if err != nil {
-		return ""
+		return "the gear recovery record is unreadable: " + err.Error()
 	}
 	obj, _ := pyjson.Object(doc)
-	return strings.TrimSpace(pyjson.Str(obj["reason"]))
+	reason := strings.TrimSpace(pyjson.Str(obj["reason"]))
+	if reason == "" {
+		return "the gear recovery record names no reason"
+	}
+	return reason
 }
 
 // defaultField is Python's `row.get(key, 0)`: the raw value when the key is present (an int
