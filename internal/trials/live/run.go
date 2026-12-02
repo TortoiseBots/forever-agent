@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -388,9 +390,9 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 			if werr := r.writeGearFailure(trialDir); werr != nil {
 				return nil, r.trialFailure(id, werr, unproven, teardownBlocked)
 			}
-		} else if werr := removeFile(joinPath(trialDir, score.GearNotRestoredFile)); werr != nil {
-			return nil, werr
 		}
+		// A skipped attempt does not clear an earlier run's gear note: the
+		// folder may still hold earlier repeats the scorer reads.
 		if len(unproven) > 0 {
 			return doc, r.teardownUnproven(id, nil, unproven, teardownBlocked)
 		}
@@ -420,10 +422,12 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 		}
 		return nil, trialErr
 	}
-	if len(r.gearNotRestored) == 0 {
+	if len(r.gearNotRestored) == 0 && !extraRepDirs(trialDir, repeats) {
 		// A completed, clean attempt clears an earlier run's gear note before
-		// its score reads it. An aborted attempt leaves it: the repeats may be
-		// mixed, and a failed rerun must not strip the invalidation.
+		// its score reads it — but only when it replaced every repeat the
+		// scorer can consume. An aborted attempt, or one that left a repeat of
+		// an earlier run behind, keeps the note: a failed rerun must not strip
+		// the invalidation off evidence it did not replace.
 		if werr := removeFile(joinPath(trialDir, score.GearNotRestoredFile)); werr != nil {
 			return nil, r.trialFailure(id, werr, unproven, teardownBlocked)
 		}
@@ -487,6 +491,26 @@ func trialFailure(id string, err error, unproven []string, blocked map[string]st
 func (r *Runner) teardownUnproven(id string, cause error, unproven []string, blocked map[string]string) error {
 	return &TeardownUnproven{Trial: id, Problems: unproven, Blocked: blocked,
 		Gear: len(r.gearNotRestored) > 0, Cause: cause}
+}
+
+// extraRepDirs reports whether the trial folder holds a repeat directory
+// beyond the count this attempt ran (an earlier run's rep4 after a 3-repeat
+// run): the scorer reads it, so a clean attempt that did not replace it must
+// not clear the earlier run's gear note.
+func extraRepDirs(trialDir string, repeats int) bool {
+	entries, err := os.ReadDir(trialDir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), "rep") {
+			continue
+		}
+		if n, cerr := strconv.Atoi(strings.TrimPrefix(e.Name(), "rep")); cerr == nil && n > repeats {
+			return true
+		}
+	}
+	return false
 }
 
 // writeGearFailure records this trial's gear failures beside its repeats, the

@@ -13,6 +13,8 @@ package live
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -175,6 +177,32 @@ func TestTrialGearSnapshotPutsBackAPieceTheJournalMissed(t *testing.T) {
 	}
 	if pos := lineAt(bags, ".tb equip Bnpal guid "+own); pos < 0 {
 		t.Fatalf("the snapshot's instance must be equipped by its GUID: %v", bags.seen(".tb equip"))
+	}
+}
+
+// The pending record written BEFORE the give carries the same pre-give worn
+// slots: when the answer is lost (and the confirmed grant never exists), the
+// journal still names the instance the give may have pushed out, so the record
+// a human or the run start acts on is not empty.
+func TestPendingGiveRecordKeepsThePreGiveGear(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	bags.setWorn(15, 2361)
+	own := itemGUID(t, bags, 2361)
+	bags.equipDisplaces = true
+	bags.itemSlot[9359] = kitSlotIndex("main_hand")
+	bags.noCreated = true // the module answers the human line only
+	// Not a slots-file character: a give whose answer names no instance is an
+	// unrecorded grant and its pending record stays.
+	_, err := prov.giveItem(context.Background(), "Bnpal", "Wirt's Third Leg", 9359, 1)
+	if _, ok := asUnrecordedGrant(err); !ok {
+		t.Fatalf("a give whose answer names no instance is an unrecorded grant: %v", err)
+	}
+	all := readGrants(t, prov.GrantPath)
+	if len(all) != 1 || !all[0].Pending {
+		t.Fatalf("the pending record must stay: %+v", all)
+	}
+	if got := all[0].GearBefore["15"]; got != own {
+		t.Fatalf("the pending record must keep the pre-give instance of slot 15 (%s): %+v", own, all[0])
 	}
 }
 
@@ -404,6 +432,24 @@ func TestTeardownNamesAGearCheckItCouldNotRun(t *testing.T) {
 	}
 	if len(r.gearNotRestored) != 0 {
 		t.Fatalf("an unrun check is no gear difference: %v", r.gearNotRestored)
+	}
+}
+
+// A repeat directory an earlier run left beyond this attempt's count is not
+// replaced by it, so a clean attempt must keep the earlier gear note (the
+// scorer reads that repeat too).
+func TestExtraRepDirsFindsAnEarlierRunsRepeat(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"rep1", "rep2", "notes"} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !extraRepDirs(dir, 1) {
+		t.Fatal("rep2 beyond a one-repeat attempt must be found")
+	}
+	if extraRepDirs(dir, 2) {
+		t.Fatal("an attempt that ran both repeats replaced them all")
 	}
 }
 
