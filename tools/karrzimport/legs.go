@@ -372,6 +372,7 @@ type legReport struct {
 	Name       string
 	Source     string
 	CrumbSeqs  []int
+	CrumbNote  string // the seq span a retained crumb note names; CrumbSeqs is empty because this run wrote none
 	Replaced   bool
 	OurPlanned int
 	OurOK      bool
@@ -415,7 +416,7 @@ func legWalk(p *dungeon.Plan, ch *chain, w walkRouter, mapID uint32, rep *report
 			// route selection no longer matches the candidate.
 			if prev := legWalkNote(l); strings.HasPrefix(prev, "walk: Karrz ") {
 				lr.Source = strings.TrimPrefix(prev, "walk: ")
-				lr.CrumbSeqs = crumbSeqsOf(prev)
+				lr.CrumbNote = crumbNoteSpan(prev)
 				rep.Legs = append(rep.Legs, lr)
 				continue
 			}
@@ -495,26 +496,25 @@ func legWalkNote(l *dungeon.Leg) string {
 	return ""
 }
 
-// crumbSeqsOf reads the seq range a crumb walk note names ("walk: Karrz <file> seq A-B"), for the report.
-func crumbSeqsOf(note string) []int {
+// crumbNoteSpan reads the seq endpoints a retained crumb note names ("walk: Karrz <file> seq A-B"), for the report. It
+// never rebuilds the sequence ids: a route may number its rows sparsely, so the endpoints stand for the walk.
+func crumbNoteSpan(note string) string {
 	i := strings.LastIndex(note, " seq ")
 	if i < 0 {
-		return nil
+		return ""
 	}
-	from, to, ok := strings.Cut(note[i+len(" seq "):], "-")
+	span := note[i+len(" seq "):]
+	from, to, ok := strings.Cut(span, "-")
 	if !ok {
-		return nil
+		return ""
 	}
-	a, errA := strconv.Atoi(from)
-	b, errB := strconv.Atoi(to)
-	if errA != nil || errB != nil || b < a {
-		return nil
+	if _, err := strconv.Atoi(from); err != nil {
+		return ""
 	}
-	out := make([]int, 0, b-a+1)
-	for s := a; s <= b; s++ {
-		out = append(out, s)
+	if _, err := strconv.Atoi(to); err != nil {
+		return ""
 	}
-	return out
+	return "seq " + from + "-" + to
 }
 
 // foldedKept refuses a swapped via that lost a point the spawn audit folded into the leg, or reordered them: those

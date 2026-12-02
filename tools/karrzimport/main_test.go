@@ -649,6 +649,45 @@ func TestProvenanceKeepsRouteCreditForRetainedCrumbs(t *testing.T) {
 	}
 }
 
+func TestProvenanceKeepsRetainedCreditWhenAnotherLegIsReplaced(t *testing.T) {
+	old := "Route points derived from Karrz's ForeverCore forever-bots (old_routes.sql, commit abc123), GPL-2.0, used with permission."
+	c := &config{routeFiles: []string{"new_routes.sql"}, tacticsPath: "new_tactics.cpp", mmapsDir: "tiles", sourceCommit: "def456"}
+	legs := []legReport{
+		{Source: "Karrz old_routes.sql seq 0-1"},
+		{Source: "Karrz new_routes.sql seq 2-3", Replaced: true},
+	}
+	note, ok := provenanceText(c, legs, true, old)
+	if !ok {
+		t.Fatal("a run with --tactics and a replaced leg derived nothing")
+	}
+	for _, want := range []string{
+		"Route points derived from Karrz's ForeverCore forever-bots (old_routes.sql, commit abc123), GPL-2.0, used with permission (retained from an earlier import).",
+		"Route points and tactics lists derived from Karrz's ForeverCore forever-bots (new_routes.sql, new_tactics.cpp, commit def456)",
+	} {
+		if !strings.Contains(note, want) {
+			t.Errorf("note %q, want %q", note, want)
+		}
+	}
+	if strings.Contains(note, "no route point was used") {
+		t.Errorf("note %q says a point was not used", note)
+	}
+}
+
+func TestCrumbNoteSpanDoesNotExpandSparseSeqs(t *testing.T) {
+	got := crumbNoteSpan("walk: Karrz routes.sql seq 5-999999999")
+	if got != "seq 5-999999999" {
+		t.Fatalf("span %q, want the endpoints only", got)
+	}
+	if text := crumbText(nil, got); text != "earlier import (seq 5-999999999)" {
+		t.Fatalf("crumb text %q", text)
+	}
+	for _, note := range []string{"walk: ours", "walk: Karrz routes.sql", "walk: Karrz routes.sql seq a-b", "walk: Karrz routes.sql seq 1-"} {
+		if got := crumbNoteSpan(note); got != "" {
+			t.Errorf("note %q: span %q, want none", note, got)
+		}
+	}
+}
+
 // TestRerunKeepsTheCrumbNote is the rerun the provenance rule protects: the leg already carries imported via points
 // and its walk note names them; a rerun whose route selection no longer matches the candidate must keep both the via
 // and the note, so the credit never depends on the latest walk verdict.
@@ -670,6 +709,9 @@ func TestRerunKeepsTheCrumbNote(t *testing.T) {
 		}
 		if got := legWalkNote(&p.Legs[0]); got != "walk: Karrz routes_a.sql seq 0-1" {
 			t.Fatalf("rerun %d: note %q, want the crumb source kept", rerun, got)
+		}
+		if lr := rep.Legs[0]; len(lr.CrumbSeqs) != 0 || lr.CrumbNote != "seq 0-1" {
+			t.Fatalf("rerun %d: leg report %+v, want the retained span and no rebuilt ids", rerun, lr)
 		}
 		note, ok := provenanceText(&config{routeFiles: []string{"other.sql"}, mmapsDir: "tiles", sourceCommit: "new"}, rep.Legs, prior, old)
 		if !ok || strings.Contains(note, "no route point was used") || !strings.Contains(note, "routes_a.sql, commit old") {

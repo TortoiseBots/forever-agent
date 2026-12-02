@@ -88,8 +88,8 @@ func retainedRouteCredit(old string) (files, commit string, ok bool) {
 // provenanceText is the note one run writes. routesUsed says this run wrote a crumb; priorCrumbs says the plan already
 // carried one before the walk (legWalk keeps that leg's note, so a rerun cannot silently drop the credit). A retained
 // crumb set keeps its earlier import's files and commit, not this run's, so a rerun with another route selection
-// cannot relabel points it did not make. It returns false when the run derived nothing, and the plan's notes are then
-// left alone.
+// cannot relabel points it did not make; when this run also replaces another leg, both credits are written. It returns
+// false when the run derived nothing, and the plan's notes are then left alone.
 func provenanceText(c *config, legs []legReport, priorCrumbs bool, old string) (string, bool) {
 	routesUsed := routePointsTaken(legs)
 	var subjects, files []string
@@ -106,22 +106,29 @@ func provenanceText(c *config, legs []legReport, priorCrumbs bool, old string) (
 		out = provenanceNote(subjects, files, c.sourceCommit)
 	}
 	switch {
+	case routesUsed && priorCrumbs:
+		// Some legs kept an earlier import's points while this run replaced others: both sources stay credited, the
+		// retained one first so the marker still parses on the next rerun.
+		out = joinNotes(retainedRouteNote(old), out)
 	case priorCrumbs && !routesUsed:
 		// The plan's points came from an earlier import: credit that import, first, so the marker parses on the next
 		// rerun and the earlier files and commit stay with the points even when this run's route input differs.
-		var retained string
-		if f, commit, ok := retainedRouteCredit(old); ok {
-			retained = strings.TrimSuffix(provenanceNote([]string{"route points"}, []string{f}, commit), ".") +
-				" (retained from an earlier import)."
-		} else {
-			retained = strings.TrimSuffix(provenanceNote([]string{"route points"}, []string{"the earlier import"}, "not recorded"), ".") +
-				" (retained from an earlier import)."
-		}
-		out = joinNotes(retained, out)
+		out = joinNotes(retainedRouteNote(old), out)
 	case c.mmapsDir != "" && !routesUsed && out != "":
 		out += routeUnusedNote
 	}
 	return out, out != ""
+}
+
+// retainedRouteNote credits the route points an earlier import left in the plan, under that import's own files and
+// commit (the plan's note is the only place the commit survives a rerun).
+func retainedRouteNote(old string) string {
+	if f, commit, ok := retainedRouteCredit(old); ok {
+		return strings.TrimSuffix(provenanceNote([]string{"route points"}, []string{f}, commit), ".") +
+			" (retained from an earlier import)."
+	}
+	return strings.TrimSuffix(provenanceNote([]string{"route points"}, []string{"the earlier import"}, "not recorded"), ".") +
+		" (retained from an earlier import)."
 }
 
 // joinNotes adds a sentence to a note, or starts the note with it.
