@@ -396,8 +396,8 @@ func TestTeleportOntoTransportSeatsTheRideAndFollows(t *testing.T) {
 	}
 }
 
-// TestSilentBoardingRefusalIsReported: the server states the character on the ground (a movement relay) after a
-// boarding packet; the client reports the silent refusal and stops claiming the ride.
+// TestSilentBoardingRefusalIsReported: the server states the character on the ground (a movement relay) inside the
+// confirmation window; the client reports the silent refusal, ends the ride and fails the call.
 func TestSilentBoardingRefusalIsReported(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	lift := wire.GUID{Low: 0x57, High: 0xF110000000000000}
@@ -407,14 +407,14 @@ func TestSilentBoardingRefusalIsReported(t *testing.T) {
 		boardLiftMove([4]float32{1000, 2000, 50, 0}, 0, []uint32{0}),
 		trGOValues(9001, 11, 25, 0, [4]float32{0, 0, 0, 1})))
 	s, _, lines := boardSession(t, w, now)
-	if _, err := s.serveBoard(context.Background(), serveBoardParams{GUID: GUID(lift)}); err != nil {
-		t.Fatalf("board: %v", err)
-	}
 	// The server's relay of the character's own movement, without a transport block: what a refused boarding leaves.
 	mi := objects.MovementInfo{GUID: s.self, Time: 5, X: 1000, Y: 2000, Z: 50, GravityModifier: 1}
 	buf := wire.NewWriter()
 	objects.WriteMovementInfo(buf, mi)
-	mustFeed(t, s, sideInstance, wire.SMSGMoveUpdate, buf.Bytes())
+	queueSelfUpdate(s, wire.SMSGMoveUpdate, buf.Bytes())
+	if _, err := s.serveBoard(context.Background(), serveBoardParams{GUID: GUID(lift)}); err == nil || !strings.Contains(err.Error(), "boarding packet was refused") {
+		t.Fatalf("board: %v, want the refusal", err)
+	}
 	if _, aboard := s.mover.OnTransport(); aboard {
 		t.Fatal("the ride survived the server's ground statement")
 	}

@@ -610,9 +610,9 @@ type session struct {
 	teleportSeq   uint64
 	zUnknown      bool
 	mover         *objects.Mover
-	// ridePending is set by a boarding packet the server has not confirmed yet: the server states a transport in the
-	// character's own create or a teleport (the server never echoes the mover's own movement, so no relay follows a
-	// boarding), and a statement without one is the silent refusal of that packet (noteSelfTransport).
+	// ridePending is set by board while it waits for confirmation: an update naming the character without a
+	// transport is the silent refusal of the boarding packet (noteSelfTransport). The window's end clears it as
+	// unconfirmed. The server never echoes the mover's own movement, so no relay follows a boarding.
 	ridePending bool
 	// boardConfirm is board's confirmation window; zero uses boardConfirmWindow. Tests shorten it.
 	boardConfirm time.Duration

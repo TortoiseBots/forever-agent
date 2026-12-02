@@ -301,6 +301,9 @@ func (s *session) serveBoard(ctx context.Context, p serveBoardParams) (ServeBoar
 	}
 	s.ridePending = true
 	confirmed, err := s.awaitBoardConfirm(ctx, guid)
+	// The window is the confirmation attempt: a later statement must not keep reporting this boarding, and a later
+	// ground teleport only ends the local ride (noteSelfTransport).
+	s.ridePending = false
 	if err != nil {
 		return ServeBoard{}, err
 	}
