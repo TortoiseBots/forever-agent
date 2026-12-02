@@ -312,7 +312,9 @@ func (p *playRun) joinFight() bool {
 	tank := p.tankGUID()
 	var onTank Unit
 	for _, u := range units {
-		if u.Dead || u.Friendly || !p.partyMember(u.Target) {
+		if u.Dead || u.Friendly || !p.partyMember(u.Target) || p.leftAlone(u.Entry) {
+			// A unit the leg boss's tactics protect is no fight to join: a protected add that outlived the boss is
+			// left alone (the fight that just ended did not attack it either), not turned into a new pull.
 			continue
 		}
 		set = append(set, u.GUID)

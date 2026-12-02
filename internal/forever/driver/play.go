@@ -12,6 +12,7 @@ import (
 	"github.com/pjerra/forever-agent/internal/forever/command/botcmd"
 	"github.com/pjerra/forever-agent/internal/forever/party"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
+	"github.com/pjerra/forever-agent/internal/foreverspells"
 	"github.com/pjerra/forever-agent/internal/navmesh"
 	"github.com/pjerra/forever-agent/internal/trace"
 )
@@ -29,10 +30,11 @@ import (
 const StateForm = "FORM"
 
 const (
-	// playNoCCNote and playTacticsNote are the plan fields a player run loads without acting on (D-8): no order of a
-	// player's exists for either in v1, and the run says so once instead of dropping them silently.
-	playNoCCNote    = "no crowd control in player runs v1"
-	playTacticsNote = "the bosses' fight tactics are not run by player runs v1"
+	// playTacticsNote and playMoveOutGroundNote are the plan fields a player run accepts without acting on them
+	// (D-8): the bosses' interrupt, dispel and no_dispel rows are the module's own bots' work, and a move_out ground
+	// effect has no driver form in v1. The run says so once instead of dropping them silently.
+	playTacticsNote       = "interrupt and dispel are the bots' own (the module's boss tactic rows); the leader runs kill order, never_target and move_out"
+	playMoveOutGroundNote = "move_out ground is not run by player runs"
 
 	// PlayPortalYd is how near the plan's portal the run may start: it never travels by GM (300 yd).
 	PlayPortalYd = 300.0
@@ -425,6 +427,18 @@ type playRun struct {
 	pullSet  []wire.GUID
 	pullGone []wire.GUID
 	skull    wire.GUID
+	// moon is the unit this fight's crowd control marked Moon: it is never the skull or the cross while another of
+	// the pull's units lives, and it is killed last. It is cleared at the fight's end.
+	moon wire.GUID
+	// ccNoClass says the run's `who` held neither a mage nor a rogue: one cc_no_class event was written and no Moon
+	// is marked for the rest of the run.
+	ccNoClass bool
+	// moveOutCast is the cast each caster's last move-out answered, by guid: one move per cast, and a new cast of the
+	// same spell triggers again once the caster's cast changed.
+	moveOutCast map[wire.GUID]uint32
+	// spellName is the spell table's name lookup, built once per run: a boss tactics move_out rule names its spell by
+	// id or by name.
+	spellName func(uint32) string
 
 	// farSince, farStopAt, farStage and farSummon are the straggler timers, by normalised bot name.
 	farSince  map[string]time.Time
@@ -528,6 +542,7 @@ func newPlayRun(route *Route, ports PlayPorts, cfg PlayConfig) *playRun {
 	if p.ports.Clock == nil {
 		p.ports.Clock = WallClock{}
 	}
+	p.spellName = foreverspells.Default().Name
 	p.start = p.now()
 	// The leg the run ends on is resolved before anything is sent (--last-leg): a name the plan does not hold ends
 	// the run here, with no line out and no session spent.
@@ -1600,7 +1615,7 @@ func (p *playRun) strangerNear(yd float64) (Unit, bool) {
 		if d > yd || d >= bestD {
 			continue
 		}
-		if p.skipListed(u.Entry) || u.Flags&UnitNotAttackable != 0 || p.notHostile(u) {
+		if p.skipListed(u.Entry) || p.leftAlone(u.Entry) || u.Flags&UnitNotAttackable != 0 || p.notHostile(u) {
 			continue
 		}
 		best, bestD = u, d
