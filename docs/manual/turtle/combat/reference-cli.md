@@ -4,7 +4,7 @@ title: Combat CLI
 description: rotation, pulltest and fight-score with every flag, default and exit code.
 tags: [turtle, combat, cli, reference]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-05T20:55:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T16:32:00Z }
 sources:
   - id: rotation-cmd
     resource: cmd/forever-agent/rotation_cmd.go
@@ -14,31 +14,34 @@ sources:
     resource: cmd/forever-agent/fight_score_cmd.go
 ---
 
-This page describes the Turtle 1.12 stack. These commands refuse a ForeverCore server.
+This page describes the Turtle 1.12 stack. `pulltest` refuses a ForeverCore server; `rotation` reads files only.
 
 # Combat CLI
 
-> **Turtle commands.** `rotation` and `pulltest` on this page run against the Turtle stack only; against a Forever
-> server use the replacement `forever-agent help` prints (some have none yet). `fight-score` also scores a Forever
-> run's fight record with `--set spell_oracle=forever`, and warns in the reading that the record names no core.
+> **Turtle commands.** `pulltest` on this page runs against the Turtle stack only; against a Forever server use the
+> replacement `forever-agent help` prints (some have none yet). `rotation` reads no server at all, and `rotation check`
+> and `rotation show` also read the Forever spell data with `--forever` or `--spells DIR`. `fight-score` also scores a
+> Forever run's fight record with `--set spell_oracle=forever`, and warns in the reading that the record names no core.
 
 Three offline commands. None logs in; `rotation` and `pulltest` read files only. Exit 0 on success, 2 on bad flags, arguments or files.
 
 ## rotation
 
 ```
-usage: turtle-agent rotation list
-       turtle-agent rotation show [--level N] <name|file.json>
-       turtle-agent rotation check <file.json>...
+usage: forever-agent rotation list
+       forever-agent rotation show [--level N] [--forever | --spells DIR] <name|file.json>
+       forever-agent rotation check [--forever | --spells DIR] <file.json>...
 ```
 
 | Subcommand | Flags | Defaults | Example |
 |---|---|---|---|
-| `list` | None | — | `turtle-agent rotation list` prints `name class spec replaces ...` per line |
-| `show` | `--level N` (number) | `0`: no rank choice shown | `turtle-agent rotation show --level 30 frost_mage` |
-| `check` | None (one or more files) | — | `turtle-agent rotation check my_frost.json` prints `my_frost.json: ok` |
+| `list` | None | — | `forever-agent rotation list` prints `name class spec replaces ...` per line |
+| `show` | `--level N` (number), `--forever`, `--spells DIR` | `0`: no rank choice shown; the Turtle spell data | `forever-agent rotation show --level 30 frost_mage` |
+| `check` | `--forever`, `--spells DIR` | The Turtle spell data | `forever-agent rotation check my_frost.json` prints `my_frost.json: ok` |
 
-`show` takes a built-in name, or a file when the argument ends in `.json` (read, not registered). `check` prints `<file>: ok` per good file on stdout and `<file>: <reason>` per bad file on stderr; any bad file exits 2.
+`show` takes a built-in name, or a file when the argument ends in `.json` (read, not registered). `check` prints `<file>: ok` per good file on stdout and `<file>: <reason>` per bad file on stderr; any bad file exits 2. Both use plain flag parsing: put the flags before the file names, and end the flags with `--` when a file name starts with a dash (`forever-agent rotation check -- -my_frost.json`).
+
+`--forever` checks against the Forever spell data this build carries; `--spells DIR` against that directory's `spells.tsv` and `names.tsv` (or `names.tsv.gz`). Both read the Forever data, which names each spell's class, so a file whose entry names another class's spell is refused (`Heroic Strike: a warrior spell, and the file is for a mage`). A name two classes share keeps the file's own class's ranks and first-rank level (`Cure Poison` is level 14 for a druid, level 16 for a shaman, and an explicit `spell_id` is checked on its own row). Without either flag the Turtle table is checked, which has no class for a spell.
 
 ## pulltest
 
@@ -52,7 +55,7 @@ usage: turtle-agent pulltest [--json] <result.json>
 | `--compare` | Print the change from the first result to the second | Off: print one result as a table | `turtle-agent pulltest --compare a.json b.json` |
 | `--json` | Print the result (or, with `--compare`, the two summaries) as JSON | Off: human table | `turtle-agent pulltest --json a.json` |
 
-A result is the `<trace without .jsonl>.pulltest.json` file beside the trace, or a `dungeon_status` answer saved as JSON. `pulltest` and `rotation show` use plain flag parsing: put flags before the file names (`turtle-agent pulltest --json a.json`, `turtle-agent rotation show --level 30 frost_mage`). On/off flags take `=` (`--json=true`); a space-separated value is read as the next file instead.
+A result is the `<trace without .jsonl>.pulltest.json` file beside the trace, or a `dungeon_status` answer saved as JSON. `pulltest`, `rotation show` and `rotation check` use plain flag parsing: put flags before the file names (`turtle-agent pulltest --json a.json`, `turtle-agent rotation show --level 30 frost_mage`, `forever-agent rotation check --forever my_frost.json`). On/off flags take `=` (`--json=true`); a space-separated value is read as the next file instead.
 
 ## fight-score
 

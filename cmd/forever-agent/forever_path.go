@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 
@@ -16,7 +17,7 @@ import (
 )
 
 func foreverPathCheckCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	const usage = "usage: forever-agent forever path-check --navmesh DIR --map N --from X,Y,Z --to X,Y,Z [--parent MAP=PARENT[,..]] [--server-filter]"
+	const usage = "usage: forever-agent forever path-check --navmesh DIR --map N --from X,Y,Z --to X,Y,Z [--parent MAP=PARENT[,..]] [--server-filter] [--server [--slope-coefficient F] [--real-player]]"
 	fs := flag.NewFlagSet("forever path-check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dir := fs.String("navmesh", "", "Forever mmaps folder (MMMM.mmap and MMMM_XX_YY.mmtile files)")
@@ -25,7 +26,20 @@ func foreverPathCheckCmd(ctx context.Context, args []string, stdout, stderr io.W
 	toArg := fs.String("to", "", "target position X,Y,Z")
 	parentArgs := fs.String("parent", "", "instance rule: MAP=PARENT pairs, comma separated (389=1,36=0; the pairs are validated)")
 	serverFilter := fs.Bool("server-filter", false, "use PathGenerator::CreateFilter's player filter (includes lava and steep) instead of the safe walk filter")
+	server := fs.Bool("server", false, "also replay ForeverCore's PathGenerator query: the server's own smoothed path and type")
+	slope := fs.Float64("slope-coefficient", 0, "with --server: Pathfinding.SlopeCoefficient (0 disables the slope cost)")
+	realPlayer := fs.Bool("real-player", false, "with --server: a real player's 74-polygon/74-point budgets instead of a bot player's 512")
 	if err := fs.Parse(args); err != nil {
+		return exitUsage
+	}
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	if !*server && (set["slope-coefficient"] || set["real-player"]) {
+		fmt.Fprintln(stderr, "forever path-check: --slope-coefficient and --real-player need --server")
+		return exitUsage
+	}
+	if !(*slope >= 0 && *slope <= 10) { // also refuses NaN
+		fmt.Fprintf(stderr, "forever path-check: --slope-coefficient: %g is outside 0..10\n", *slope)
 		return exitUsage
 	}
 	if fs.NArg() != 0 {
@@ -76,6 +90,28 @@ func foreverPathCheckCmd(ctx context.Context, args []string, stdout, stderr io.W
 	}
 	if route.Reason != "" {
 		fmt.Fprintf(stdout, "path-check: %s\n", route.Reason)
+	}
+	if *server {
+		sp, err := planner.ForeverServerPath(uint32(*theMap), from, to, navmesh.ForeverPathOptions{
+			SlopeCoefficient: float32(*slope),
+			RealPlayer:       *realPlayer,
+		})
+		if err != nil {
+			fmt.Fprintln(stderr, "forever path-check:", err)
+			return exitWorld
+		}
+		fmt.Fprintf(stdout, "path-check: server path: type 0x%02x (%s), %d point(s), %d poly(s), %.1f yd\n",
+			sp.Type, strings.Join(navmesh.PathTypeNames(sp.Type), "|"), len(sp.Points), sp.Polys, sp.Length)
+		dx, dy, dz := float64(sp.ActualEnd[0]-to[0]), float64(sp.ActualEnd[1]-to[1]), float64(sp.ActualEnd[2]-to[2])
+		fmt.Fprintf(stdout, "path-check: server end %.2f %.2f %.2f (%.1f yd from the goal)\n",
+			sp.ActualEnd[0], sp.ActualEnd[1], sp.ActualEnd[2], math.Sqrt(dx*dx+dy*dy+dz*dz))
+		for i, p := range sp.Points {
+			fmt.Fprintf(stdout, "path-check: server point %d/%d: %.2f %.2f %.2f\n", i, len(sp.Points), p[0], p[1], p[2])
+		}
+		if sp.Type&navmesh.PathNoPath != 0 {
+			return exitWorld
+		}
+		return exitOK
 	}
 	if route.Kind == navmesh.RouteNone {
 		return exitWorld

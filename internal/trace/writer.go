@@ -28,6 +28,9 @@ type Options struct {
 	FrameEvery time.Duration // the least time between two frames (DefaultFrameEvery); it triples once half of MaxBytes is used
 	Keep       int           // generated-id files kept in Dir (DefaultKeep); a negative value keeps all
 	Src        string        // the producer the records name (Producer, "agent")
+	// Perm is the file's mode (0644 when zero): a producer that writes a private record (the serve's positions)
+	// narrows it to 0600.
+	Perm os.FileMode
 }
 
 // Writer appends records to the run's file. It is safe for concurrent use. Records are written as they come (no buffer), so a
@@ -76,11 +79,14 @@ func Open(o Options) (*Writer, error) {
 	if o.Src == "" {
 		o.Src = Producer
 	}
+	if o.Perm == 0 {
+		o.Perm = 0o644
+	}
 	if err := os.MkdirAll(o.Dir, 0o755); err != nil {
 		return nil, fmt.Errorf("trace: %w", err)
 	}
 	path := filepath.Join(o.Dir, o.RunID+".jsonl")
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, o.Perm)
 	if err != nil {
 		return nil, fmt.Errorf("trace: %w", err)
 	}

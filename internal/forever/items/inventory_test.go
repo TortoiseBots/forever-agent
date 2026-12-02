@@ -278,6 +278,42 @@ func TestBankAndBuybackAreNotCarried(t *testing.T) {
 	}
 }
 
+// TestKeyRingIsNotCarried proves slots 112-143 are the key ring: they have their own location and rows, they are
+// never in Items, Find, Pos, the backpack, the bank or the buyback, and they do not change FreeSlot.
+func TestKeyRingIsNotCarried(t *testing.T) {
+	w := objects.NewWorld(0)
+	key1, key2 := guidN(1), guidN(2)
+	apply(t, w, selfCreate(map[int]wire.GUID{112: key1, 143: key2}, 0),
+		itemCreate(key1, 111, 1, 0, 0, selfGUID, selfGUID), itemCreate(key2, 222, 1, 0, 0, selfGUID, selfGUID))
+	inv := Snapshot(w, selfGUID)
+	if len(inv.Items) != 0 || len(inv.Find(111)) != 0 || len(inv.Find(222)) != 0 {
+		t.Fatalf("key ring items are carried: %+v", inv.Items)
+	}
+	if _, ok := inv.Pos(key1); ok {
+		t.Fatal("Pos names a key ring item")
+	}
+	if len(inv.Bank()) != 0 || len(inv.Buyback()) != 0 {
+		t.Fatalf("key ring items leaked into bank %+v or buyback %+v", inv.Bank(), inv.Buyback())
+	}
+	for n, guid := range inv.Backpack {
+		if !guid.IsZero() {
+			t.Fatalf("backpack slot %d names %v", n, guid)
+		}
+	}
+	if free, ok := inv.FreeSlot(); !ok || free != FirstBackpackSlot {
+		t.Fatalf("free slot %d (%v), want the first backpack slot %d", free, ok, FirstBackpackSlot)
+	}
+	keys := inv.Keyring()
+	if len(keys) != 2 || keys[0].Slot != 112 || keys[1].Slot != 143 {
+		t.Fatalf("Keyring %+v", keys)
+	}
+	for _, it := range keys {
+		if it.Location != LocationKeyring || it.Container != BackpackContainer || !it.Placed() {
+			t.Fatalf("key ring row %+v", it)
+		}
+	}
+}
+
 // TestOwnedItemsContainerRules proves an item with no container is not owned, and an item in a bag the snapshot
 // does not hold is kept unplaced.
 func TestOwnedItemsContainerRules(t *testing.T) {

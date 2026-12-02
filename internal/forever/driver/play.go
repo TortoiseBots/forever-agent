@@ -12,6 +12,7 @@ import (
 	"github.com/pjerra/forever-agent/internal/forever/command/botcmd"
 	"github.com/pjerra/forever-agent/internal/forever/party"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
+	"github.com/pjerra/forever-agent/internal/foreverspells"
 	"github.com/pjerra/forever-agent/internal/navmesh"
 	"github.com/pjerra/forever-agent/internal/trace"
 )
@@ -29,10 +30,11 @@ import (
 const StateForm = "FORM"
 
 const (
-	// playNoCCNote and playTacticsNote are the plan fields a player run loads without acting on (D-8): no order of a
-	// player's exists for either in v1, and the run says so once instead of dropping them silently.
-	playNoCCNote    = "no crowd control in player runs v1"
-	playTacticsNote = "the bosses' fight tactics are not run by player runs v1"
+	// playTacticsNote and playMoveOutGroundNote are the plan fields a player run accepts without acting on them
+	// (D-8): the bosses' interrupt, dispel and no_dispel rows are the module's own bots' work, and a move_out ground
+	// effect has no driver form in v1. The run says so once instead of dropping them silently.
+	playTacticsNote       = "interrupt and dispel are the bots' own (the module's boss tactic rows); the leader runs kill order, never_target and move_out"
+	playMoveOutGroundNote = "move_out ground is not run by player runs"
 
 	// PlayPortalYd is how near the plan's portal the run may start: it never travels by GM (300 yd).
 	PlayPortalYd = 300.0
@@ -44,6 +46,10 @@ const (
 	PlayTravelYd = 30.0
 	// PlayFollowYd is how far a bot may stand from the agent during a leg before the walk pauses (35 yd).
 	PlayFollowYd = 35.0
+	// PlayRaidEntryYd is how near the leader every living raid member must stand on the instance map before a
+	// player-led raid's first leg walk (35 yd, the walk's own follow distance): the entrance is the raid's safe
+	// ground, and the raid gathers there before its first walk, never at the first pull's stand.
+	PlayRaidEntryYd = PlayFollowYd
 	// PlaySegmentYd is the longest walk segment: the party is polled between segments (15 yd).
 	PlaySegmentYd = 15.0
 	// PlayPatrolYd is how near the way a live patrol holds the walk (20 yd).
@@ -421,6 +427,18 @@ type playRun struct {
 	pullSet  []wire.GUID
 	pullGone []wire.GUID
 	skull    wire.GUID
+	// moon is the unit this fight's crowd control marked Moon: it is never the skull or the cross while another of
+	// the pull's units lives, and it is killed last. It is cleared at the fight's end.
+	moon wire.GUID
+	// ccNoClass says the run's `who` held neither a mage nor a rogue: one cc_no_class event was written and no Moon
+	// is marked for the rest of the run.
+	ccNoClass bool
+	// moveOutCast is the cast each caster's last move-out answered, by guid: one move per cast, and a new cast of the
+	// same spell triggers again once the caster's cast changed.
+	moveOutCast map[wire.GUID]uint32
+	// spellName is the spell table's name lookup, built once per run: a boss tactics move_out rule names its spell by
+	// id or by name.
+	spellName func(uint32) string
 
 	// farSince, farStopAt, farStage and farSummon are the straggler timers, by normalised bot name.
 	farSince  map[string]time.Time
@@ -464,42 +482,7 @@ type playRun struct {
 
 // Play runs one player run to STOP and returns what it did.
 func Play(ctx context.Context, route *Route, ports PlayPorts, cfg PlayConfig) *Result {
-	p := &playRun{
-		cfg: cfg, route: route, ports: ports, lim: cfg.Limits.withDefaults(),
-		farSince: map[string]time.Time{}, farStopAt: map[string]time.Time{}, farStage: map[string]int{},
-		farSummon: newSummonWaiter(), bosses: map[string]bool{},
-		pack: -1, pulled: map[int]bool{}, bossKilled: map[uint32]bool{}, encStarted: map[uint32]bool{}, bossEnc: map[uint32]bool{},
-		agentPulled: map[int]bool{}, agentPulledUnit: map[wire.GUID]bool{},
-		strangerPulls: map[wire.GUID]int{}, strangerGaveUp: map[wire.GUID]bool{}, strangerRetry: map[wire.GUID]time.Time{}, reaction: map[int32]bool{},
-		maxWipes: playMaxWipes(cfg.MaxWipes), deathSeen: map[string]bool{}, looted: map[wire.GUID]bool{},
-		regroups:     map[string]int{},
-		approachBase: map[wire.GUID]float64{},
-	}
-	if p.ports.Clock == nil {
-		p.ports.Clock = WallClock{}
-	}
-	p.start = p.now()
-	// The leg the run ends on is resolved before anything is sent (--last-leg): a name the plan does not hold ends
-	// the run here, with no line out and no session spent.
-	p.lastLeg = len(route.Legs) - 1
-	if cfg.LastLeg != "" {
-		if i, ok := route.LegNamed(cfg.LastLeg); ok {
-			p.lastLeg = i
-		} else {
-			p.lastLeg = -1
-			p.stop("last-leg")
-		}
-	}
-	p.notes = append(p.notes, route.Notes...)
-	// A player-led raid's split is the owner's, never the plan's placeholder: a group that differs is one note (a
-	// trace event, and a line in the summary), not a refusal.
-	if note := raidSplitNote(cfg.Raid, route.Raid); note != "" {
-		p.notes = append(p.notes, note)
-	}
-	p.rec = p.openRecorder()
-	for _, note := range p.notes {
-		p.rec.Event(p.start, "note", map[string]any{"text": note})
-	}
+	p := newPlayRun(route, ports, cfg)
 	st := StatePrepare
 	for p.stopReason == "" {
 		p.states = append(p.states, st)
@@ -540,6 +523,49 @@ func Play(ctx context.Context, route *Route, ports PlayPorts, cfg PlayConfig) *R
 	p.states = append(p.states, StateStop)
 	p.finish()
 	return p.result()
+}
+
+// newPlayRun builds the run Play drives: the config's limits, the run's own tables, its record, and the leg its budget
+// ends on (also the tests' way into one state without the whole run).
+func newPlayRun(route *Route, ports PlayPorts, cfg PlayConfig) *playRun {
+	p := &playRun{
+		cfg: cfg, route: route, ports: ports, lim: cfg.Limits.withDefaults(),
+		farSince: map[string]time.Time{}, farStopAt: map[string]time.Time{}, farStage: map[string]int{},
+		farSummon: newSummonWaiter(), bosses: map[string]bool{},
+		pack: -1, pulled: map[int]bool{}, bossKilled: map[uint32]bool{}, encStarted: map[uint32]bool{}, bossEnc: map[uint32]bool{},
+		agentPulled: map[int]bool{}, agentPulledUnit: map[wire.GUID]bool{},
+		strangerPulls: map[wire.GUID]int{}, strangerGaveUp: map[wire.GUID]bool{}, strangerRetry: map[wire.GUID]time.Time{}, reaction: map[int32]bool{},
+		maxWipes: playMaxWipes(cfg.MaxWipes), deathSeen: map[string]bool{}, looted: map[wire.GUID]bool{},
+		regroups:     map[string]int{},
+		approachBase: map[wire.GUID]float64{},
+	}
+	if p.ports.Clock == nil {
+		p.ports.Clock = WallClock{}
+	}
+	p.spellName = foreverspells.Default().Name
+	p.start = p.now()
+	// The leg the run ends on is resolved before anything is sent (--last-leg): a name the plan does not hold ends
+	// the run here, with no line out and no session spent.
+	p.lastLeg = len(route.Legs) - 1
+	if cfg.LastLeg != "" {
+		if i, ok := route.LegNamed(cfg.LastLeg); ok {
+			p.lastLeg = i
+		} else {
+			p.lastLeg = -1
+			p.stop("last-leg")
+		}
+	}
+	p.notes = append(p.notes, route.Notes...)
+	// A player-led raid's split is the owner's, never the plan's placeholder: a group that differs is one note (a
+	// trace event, and a line in the summary), not a refusal.
+	if note := raidSplitNote(cfg.Raid, route.Raid); note != "" {
+		p.notes = append(p.notes, note)
+	}
+	p.rec = p.openRecorder()
+	for _, note := range p.notes {
+		p.rec.Event(p.start, "note", map[string]any{"text": note})
+	}
+	return p
 }
 
 // cleanup is the failed run's way out: every stop that did not pass through LEAVE still disbands (when asked) and
@@ -896,6 +922,12 @@ func (p *playRun) enter(ctx context.Context) string {
 		}
 		missing := p.missingBots(p.route.Map)
 		if len(missing) == 0 {
+			// A player-led raid gathers on the entrance's safe ground before its first walk (#108): the map change
+			// leaves its bots strung out, and a leader that walks on reaches the first pull with most of the raid
+			// still on the straggler ladder.
+			if p.cfg.Raid != nil && !p.raidEntryGather(ctx) {
+				return ""
+			}
 			p.rec.Event(p.now(), "entered", map[string]any{"map": p.route.Map})
 			return StateLegWalk
 		}
@@ -1583,7 +1615,7 @@ func (p *playRun) strangerNear(yd float64) (Unit, bool) {
 		if d > yd || d >= bestD {
 			continue
 		}
-		if p.skipListed(u.Entry) || u.Flags&UnitNotAttackable != 0 || p.notHostile(u) {
+		if p.skipListed(u.Entry) || p.leftAlone(u.Entry) || u.Flags&UnitNotAttackable != 0 || p.notHostile(u) {
 			continue
 		}
 		best, bestD = u, d

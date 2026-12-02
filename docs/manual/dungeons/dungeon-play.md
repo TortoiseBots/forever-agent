@@ -4,7 +4,7 @@ title: forever dungeon-play
 description: Play one dungeon plan as a real character leading four bots, and read the run's record and its pass or fail verdict.
 tags: [dungeons, play, player, command]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-26T19:30:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T12:00:00Z }
 sources:
   - id: play-cmd
     resource: cmd/forever-agent/forever_play.go
@@ -16,6 +16,8 @@ sources:
     resource: internal/forever/driver/play_regroup.go
   - id: play-fight
     resource: internal/forever/driver/play_fight.go
+  - id: play-tactics
+    resource: internal/forever/driver/play_tactics.go
   - id: play-record
     resource: internal/forever/driver/record.go
 ---
@@ -56,7 +58,7 @@ role should, and the milestone's rule turns the run and the judge's findings int
 | `PREPARE` | Reads its own character: alive, on the outer map and within 300 yd of the plan's portal, not already inside the instance. If a group is already formed, this character must lead it and be its only member that is not one of the named bots. |
 | `FORM` | Adds the four bots in order and waits for each to come online, then sets the loot method (group loot, uncommon threshold) and reads the tank's max health. A module refusal stops the run by its code. A raid group is converted after its first bot is online and laid out after its last add ([below](#a-player-led-raid)). |
 | `TRAVEL` | Walks to the plan's portal and waits until every bot stands within 30 yd (a straggler gets a follow order at 20 s; the run stops at 60 s). |
-| `ENTER` | Takes the entrance trigger, waits for the group on the plan's map, and summons any bot still outside (a summon on cooldown is waited out once). |
+| `ENTER` | Takes the entrance trigger, waits for the group on the plan's map, and summons any bot still outside (a summon on cooldown is waited out once). A player-led raid then gathers at the entrance, every living member within `PlayRaidEntryYd` (35 yd) of the leader, before its first walk ([below](#a-player-led-raid)). |
 | `LEG_WALK` | Walks each leg in segments of at most 15 yd, staying out of the plan's avoid boxes, holding for a live patrol on the way (20 yd, 120 s, with a stillness test so a static hostile is not waited for forever). Before it leaves the stand a fight ended on, and between every segment, it checks the party ([below](#the-party-gate)). A live unit of a group's patrol counts as that group only when it stands on the patrol's path (10 yd, `PatrolPathYd`; the path is the loop the plan lists, its closing leg included): the same entry 100 yd off the path is another fight's add, not this patrol. A patrol the plan gives no path keeps the entry-only rule. |
 | `PULL` / `FIGHT` | Marks the skull, orders the attack, attacks itself 1.5 s after the tank has the skull, re-orders the tank if the skull breaks to a non-tank, and ends the fight when no living unit on a party member remains. |
 | `REST` / `LOOT` / `STEPS` | Rests between packs, loots the kills, and runs the plan's steps between the packs and the leg's boss. |
@@ -64,8 +66,46 @@ role should, and the milestone's rule turns the run and the judge's findings int
 | `BOSS` | Gathers the party within the pull distance, rests to the bars, marks the boss, kills its `first` entries and then the boss. A player-led raid stops here instead (`raid-boss-reached`). |
 | `DONE` / `LEAVE` | Checks that every boss up to `--last-leg` is dead, disbands if asked, logs the bots out. |
 
-The plan's crowd-control lists (`cc_priority`, `cc_always`, `no_cc`) and boss `tactics` are **not** run by player
-runs; the run says so once in its notes instead of dropping them silently.
+## The fight's plan rules
+
+A player run follows the plan inside the fight:
+
+- **Kill order.** The skull and the cross come from `kill_first`, best first, then the nearest unit. When the skull
+  dies the next skull is the next entry of that order, not the nearest unit. The Moon unit is skipped while another
+  unit lives; when it is the only one left it becomes the skull, so the Moon unit dies last.
+- **Crowd control by the Moon mark.** A `cc_always` entry gets the Moon in any pack; a `cc_priority` entry, best
+  first, only when the pull holds at least **5** live members (`PlayCCBigPack`). The Moon is never the skull, the
+  cross, a unit owned by someone, a leg's boss entry, the current boss's `first` entry, a `kill_first` entry that is
+  not also `cc_always`, or a `no_cc` entry. Only a party bot whose class is Mage or Rogue crowd-controls in the
+  module: with neither in the party no Moon is marked, and one `cc_no_class` event says so for the whole run. A mark
+  is a `cc_mark` event (`entry`, `pack_size`, `why`: `always` or `priority`). A pull's retry recomputes the skull and
+  cross with the Moon excluded (a sight pick that names it is dropped), so a party that moved or a member that left
+  never turns the crowd-control target into the skull or the cross; a Moon that dies or leaves the pull is cleared,
+  and its icon is taken off the server (`cc_clear`, `target`).
+- **Boss tactics.** The boss's `first` entries are killed first, then its tactics `kill_first` entries, then the boss;
+  a `kill_first` add that joins the fight after the pull while the boss still lives takes the skull over, so the order
+  holds for a summon too, but only a unit the order ranks strictly above the skull in hand takes it over: several live
+  units of one `first` or `kill_first` entry never move the skull, which stays on its unit — and the tank's and the
+  damage dealers' orders with it — until that unit dies; a summon that turned on the party stays part of the fight
+  when it clears its target, so the fight does not end at the boss's death and leave it standing: it keeps the fight
+  open until it dies or the pull's idle window drops it as a leftover; a `never_target` entry is never the skull or
+  the cross, and once the boss and every unit of that order are down an engaged `never_target` add no longer keeps the
+  fight open (the run does not wait for a target it may not attack). A unit of that entry is never a stranger pull on
+  the leg and no new fight is joined on it: an add that outlived the boss is left alone instead of becoming the next
+  pull. `interrupt`, `dispel` and `no_dispel` stay the server module's own bots' work.
+- **The leader's move out.** In a boss fight, when a live unit casts a `move_out` spell (by id, or by name through the
+  Forever spell table) and the leader stands within its `yards`, it stops swinging and walks to `yards + 3 yd`
+  (`PlayMoveOutMarginYd`) from the caster along a complete navmesh route, every segment of the route checked against
+  the plan's avoid boxes before the swing stops, spending at most **4 s** (`PlayMoveOutWalk`). It then waits for the
+  cast to end, at most **4 s** (`PlayMoveOutHold`), and swings again. A direction that cannot be found, a route the
+  navmesh cannot complete, a route that crosses an avoid box, a walk a knockback (`ErrAirborne`), a map change or the
+  move's clock ended, and a walk that ended inside the rule's circle are all `move_out_skipped` (`why`: `direction`,
+  `path`, `avoid`, `walk` or `not-out`) and never stop the run. A skip before the walk leaves the swing alone; a walk
+  that failed after the swing stopped is the fight's own move, so the fight reads the world again before it swings or
+  orders again, and a unit that died during the walk is not attacked. A done move is a `move_out` event (`entry`,
+  `spell`, `yd_before`, `yd_after`), recorded only when the leader really stands outside the rule's circle. One move
+  answers one cast. A `ground` rule is not run, and the route notes it once (`move_out ground is not run by player
+  runs`).
 
 A plan boss killed as an add in another fight is recorded killed when a fight's view shows it dead, so the run neither
 pulls it again nor fails `bosses-alive` on it.
@@ -146,6 +186,15 @@ two subgroups, or names more than five members into one subgroup.
    layout that cannot be satisfied — more than five members named into one subgroup, a member that is not in the
    party, one member named for two subgroups — is refused by `dungeon-play` before anything is sent, and by the run
    (which sends nothing and stops it `raid-move`, with the reason in a `raid_layout_refused` event) by the same rule.
+
+Before its first walk the raid gathers on the entrance's safe ground: every living member within `PlayRaidEntryYd`
+(**35 yd**, the walk's own follow distance), on the same straggler ladder a leg's walk uses — one follow order after
+`FollowAt` (30 s), one summon after `SummonAt` (90 s), and the named `straggler:...` stop at `StopAt` (150 s). The
+leader does not walk during the gather, and a dead member is handed to the regroup like any other wait; once the
+recovery is done the run returns to `ENTER` and finishes the gather before its first walk. `raid_gather`
+records how many bots were far at the start and the farthest whole yards, `raid_gathered` the seconds the gather took;
+a raid already together at the entrance records neither. The gather also starts the first leg with a fresh party-gate
+episode, so the first pull's gather runs its own hold (`regroup_hold` with `why: "gather"`) instead of skipping it.
 
 Everything else is the player run it already was, over the raid's roster: the party gate reads every member, the
 straggler ladder and regroups follow one bot at a time, rest reads the whole group's bars, and the trace names each

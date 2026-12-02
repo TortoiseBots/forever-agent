@@ -14,7 +14,7 @@
 // The client only ever talks to a loopback address, and sends the bearer
 // token nowhere else (no redirect is followed).
 //
-// Methods the daemon registers today: status, units, unit, party, gm, bot,
+// Methods the daemon registers today: status, units, unit, target (Target), party, gm, bot,
 // events, logout, commander, and since serve W2-W4 event_log (EventLog), act
 // (Act) and teardown (Teardown). Events reads the combat log; EventLog the
 // session's one ordered stream. A test in internal/forever/world pins the
@@ -1138,6 +1138,17 @@ func (c *Client) Unit(ctx context.Context, guid, name string) (Unit, error) {
 		GUID GUID   `json:"guid,omitempty"`
 		Name string `json:"name,omitempty"`
 	}{GUID(guid), name}, &u, defaultTimeout)
+	return u, err
+}
+
+// Target selects one unit on the server (the core's CMSG_SET_SELECTION) and answers its row. The selection's
+// server-side echo is read back through Unit or Status; this call only sends it.
+func (c *Client) Target(ctx context.Context, guid GUID, name string) (Unit, error) {
+	var u Unit
+	err := c.call(ctx, "target", struct {
+		GUID GUID   `json:"guid,omitempty"`
+		Name string `json:"name,omitempty"`
+	}{guid, name}, &u, defaultTimeout)
 	return u, err
 }
 

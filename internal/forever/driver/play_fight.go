@@ -221,6 +221,9 @@ func (p *playRun) pull(ctx context.Context) string {
 			p.rec.Event(p.now(), "pull_retry", map[string]any{"group": g.ID})
 		}
 		skull, cross := p.skullAndCross(members)
+		if !p.markMoon(ctx, members, skull, cross, nil) {
+			return ""
+		}
 		if p.engageSeen(ctx, g.ID, members, skull, cross) {
 			return StateFight
 		}
@@ -284,6 +287,9 @@ func (p *playRun) pull(ctx context.Context) string {
 			return StateLegWalk
 		}
 		retrySkull, retryCross := p.skullAndCross(members)
+		if !p.markMoon(ctx, members, retrySkull, retryCross, nil) {
+			return ""
+		}
 		p.rec.Event(p.now(), "pull_retry", map[string]any{"group": g.ID, "after": "agent-pull"})
 		if p.tankRetry(ctx, members, retrySkull, retryCross) {
 			return StateFight
@@ -364,6 +370,9 @@ func (p *playRun) pullStranger(ctx context.Context) string {
 			p.closePullOnExit("stranger-gone", ok && skull.Dead)
 			p.stranger = wire.GUID{}
 			return StateLegWalk
+		}
+		if !p.markMoon(ctx, []Unit{skull}, skull, Unit{}, nil) {
+			return ""
 		}
 		if p.engageSeen(ctx, -1, members, skull, Unit{}) {
 			p.stranger = wire.GUID{}
@@ -1150,6 +1159,9 @@ func (p *playRun) pullBoss(ctx context.Context, b *Boss) string {
 				return StateLegWalk
 			}
 		}
+		if !p.markMoon(ctx, members, skull, cross, b) {
+			return ""
+		}
 		if p.engageSeen(ctx, -1, members, skull, cross) {
 			return StateFight
 		}
@@ -1193,47 +1205,66 @@ func (p *playRun) reacquireBoss(ctx context.Context, b *Boss) (Unit, bool) {
 	}
 }
 
-// bossMembers is the boss pull's set: the boss and the plan's First entries that are living in the view.
+// bossMembers is the boss pull's set: the boss, the plan's First entries that are living in the view, and the live
+// units of the boss's tactics kill_first entries that are fighting the party (a summoned add).
 func (p *playRun) bossMembers(b *Boss, boss Unit) []Unit {
 	members := []Unit{boss}
 	for _, x := range p.ports.World.Units() {
-		if x.Dead || x.Friendly || x.GUID == boss.GUID || !slices.Contains(b.First, x.Entry) {
+		if x.Dead || x.Friendly || x.GUID == boss.GUID {
 			continue
 		}
-		members = append(members, x)
+		inFirst := slices.Contains(b.First, x.Entry)
+		inKill := b.Tactics != nil && slices.Contains(b.Tactics.KillFirst, x.Entry) && p.partyMember(x.Target)
+		if inFirst || inKill {
+			members = append(members, x)
+		}
 	}
 	return members
 }
 
 // bossOrder is the boss fight's kill order over the living units of the pull: the leg's First entries in the plan's
-// order, then the boss. It returns the first as the skull and the second as the cross.
+// order, then the boss's tactics kill_first entries in their order, then the boss, then the rest of the pull set. A
+// tactics never_target entry is dropped (it is never the skull or the cross), and the Moon unit goes last. It
+// returns the first as the skull and the next as the cross.
 func (p *playRun) bossOrder(b *Boss, units []Unit) (Unit, Unit) {
 	var order []Unit
+	add := func(u Unit) {
+		if u.Dead || u.Friendly || slices.ContainsFunc(order, func(o Unit) bool { return o.GUID == u.GUID }) {
+			return
+		}
+		if b.Tactics != nil && slices.Contains(b.Tactics.NeverTarget, u.Entry) {
+			return
+		}
+		order = append(order, u)
+	}
 	for _, e := range b.First {
 		for _, u := range units {
-			if u.Entry == e && !u.Dead && !u.Friendly && !slices.ContainsFunc(order, func(o Unit) bool { return o.GUID == u.GUID }) {
-				order = append(order, u)
+			if u.Entry == e {
+				add(u)
+			}
+		}
+	}
+	if b.Tactics != nil {
+		for _, e := range b.Tactics.KillFirst {
+			for _, u := range units {
+				if u.Entry == e {
+					add(u)
+				}
 			}
 		}
 	}
 	for _, u := range units {
-		if u.Entry == b.Entry && !u.Dead && !u.Friendly {
-			order = append(order, u)
+		if u.Entry == b.Entry {
+			add(u)
 			break
 		}
 	}
 	for _, u := range units {
-		if !u.Dead && !u.Friendly && !slices.ContainsFunc(order, func(o Unit) bool { return o.GUID == u.GUID }) && slices.Contains(p.pullSet, u.GUID) {
-			order = append(order, u)
+		if slices.Contains(p.pullSet, u.GUID) {
+			add(u)
 		}
 	}
-	switch len(order) {
-	case 0:
-		return Unit{}, Unit{}
-	case 1:
-		return order[0], Unit{}
-	}
-	return order[0], order[1]
+	return p.skullAndCrossFrom(p.moonLast(order))
 }
 
 // engage is one pull: the two marks, the agent's selection of the skull and `.bot attack <Tank>`, then the wait for the
@@ -2369,7 +2400,6 @@ func (p *playRun) fight(ctx context.Context) string {
 		if p.stopReason != "" || p.lost {
 			return ""
 		}
-		now := p.now()
 		if swinging {
 			if err := p.ports.Player.FightTick(ctx, p.skull); err != nil {
 				if errors.Is(err, ErrLinkLost) {
@@ -2384,6 +2414,7 @@ func (p *playRun) fight(ctx context.Context) string {
 		p.sample(units)
 		p.noteDeaths()
 		p.noteRaidBoss(units)
+		p.noteBossSummons(units)
 		p.latchDeadBosses(units)
 		if p.wiped() {
 			return p.endFight(ctx, adds, units)
@@ -2392,6 +2423,19 @@ func (p *playRun) fight(ctx context.Context) string {
 			p.deadFrom = StateFight
 			return StateDeadWait
 		}
+		// A boss's cast that asks the leader to leave its circle: the leader stops swinging and walks out, then the
+		// loop swings again at once. A skipped move leaves the swing and the view alone. A walk that began but did not
+		// complete still moved the leader, so its view is stale too: the loop reads the world again before it judges
+		// the fight or orders anything at a unit that may have died or left meanwhile.
+		if left, tried := p.moveOut(ctx, units); left || tried {
+			swinging = false
+			agentAt = p.now()
+			continue
+		}
+		if p.stopReason != "" || p.lost {
+			return ""
+		}
+		now := p.now()
 		live, extra := p.engaged(units)
 		adds = max(adds, extra)
 		switch {
@@ -2426,20 +2470,20 @@ func (p *playRun) fight(ctx context.Context) string {
 		}
 		if p.skullGone(units) {
 			if next, cross := p.nextSkull(units); !next.GUID.IsZero() {
-				p.skull = next.GUID
-				if !p.mark(ctx, next.GUID, party.MarkSkull) || !p.mark(ctx, cross.GUID, party.MarkCross) {
+				if !p.setSkull(ctx, next, cross, swinging) {
 					return ""
 				}
-				// The tank goes with them: a pack member that never came at the party (behind a pillar) is the one
-				// still up, and no TankBreak order will come for a skull nothing targets.
-				if !p.order(ctx, p.cfg.Bots[0], p.skull) || !p.orderDamage(ctx, p.skull) {
+				broke, idle = time.Time{}, time.Time{}
+			}
+		}
+		// A tactics kill_first add that joins the fight after the pull outranks a living boss: the plan's order is
+		// first, then those adds, then the boss. Its skull is taken over as soon as it engages the party, and only by a
+		// unit the order ranks strictly above the skull in hand: the nearest of several live units of one entry is no
+		// takeover, so a pack of one `first` entry never gets its skull re-marked and its orders re-sent each pass.
+		if p.bossRun && !p.skullGone(units) {
+			if next, cross := p.bossNext(units); !next.GUID.IsZero() && next.GUID != p.skull && p.bossTakeover(next, units) {
+				if !p.setSkull(ctx, next, cross, swinging) {
 					return ""
-				}
-				if swinging {
-					if err := p.ports.Player.Attack(p.skull); err != nil {
-						p.stop("attack")
-						return ""
-					}
 				}
 				broke, idle = time.Time{}, time.Time{}
 			}
@@ -2457,7 +2501,7 @@ func (p *playRun) fight(ctx context.Context) string {
 		} else {
 			broke = time.Time{}
 		}
-		if !swinging && !now.Before(agentAt) {
+		if !swinging && !now.Before(agentAt) && !p.skullGone(units) {
 			if err := p.ports.Player.Attack(p.skull); err != nil {
 				if errors.Is(err, ErrLinkLost) {
 					p.linkLost()
@@ -2493,6 +2537,8 @@ func (p *playRun) endFight(ctx context.Context, adds int, units []Unit) string {
 	raidBoss := p.cfg.Raid != nil && p.raidBossFought && !p.wiped()
 	p.bossRun = false
 	p.raidBossFought = false
+	p.moon = wire.GUID{}
+	p.moveOutCast = nil
 	p.skull, p.pullSet, p.pullGone = wire.GUID{}, p.pullSet[:0], p.pullGone[:0]
 	if raidBoss {
 		p.rec.Event(p.now(), "raid_boss_reached", map[string]any{"leg": p.legName(), "after_fight": true})
@@ -3097,79 +3143,159 @@ func (p *playRun) killOrder(members []Unit) []Unit {
 }
 
 // skullAndCross is the pull's marks: the skull on the first live unit of the plan's kill order that is in the pack,
-// else on the unit nearest the agent; the cross on the nearest other unit. A pack of one unit has no cross. When the
-// server's own sight picked a skull for this pull (skullPick) and it still lives, the skull is that one; a pick that
-// died is forgotten and the marks fall back to the plan's order.
+// else on the unit nearest the agent; the cross on the nearest other unit. A pack of one unit has no cross. The
+// fight's Moon (a pull's retry recomputes these marks after the party moved or a member left) is never the skull or the
+// cross while another unit of the pull can take the mark, and a sight pick that names it is dropped: a crowd-control
+// target is not turned into the party's kill target by a retry. A Moon that is no longer a live member is cleared.
+// When the server's own sight picked a skull for this pull (skullPick) and it still lives, the skull is that one; a
+// pick that died is forgotten and the marks fall back to the plan's order.
 func (p *playRun) skullAndCross(members []Unit) (Unit, Unit) {
 	near := p.nearestOrder(members)
-	skull := near[0]
+	cand := near
+	if !p.moon.IsZero() {
+		cand = make([]Unit, 0, len(near))
+		for _, u := range near {
+			if u.GUID != p.moon {
+				cand = append(cand, u)
+			}
+		}
+		if len(cand) == 0 {
+			cand = near // the Moon is the pull's last unit: it is the one to kill
+		}
+	}
+	skull := cand[0]
 	if !p.skullPick.IsZero() {
-		if i := slices.IndexFunc(near, func(u Unit) bool { return u.GUID == p.skullPick }); i >= 0 {
-			skull = near[i]
+		if i := slices.IndexFunc(cand, func(u Unit) bool { return u.GUID == p.skullPick }); i >= 0 {
+			skull = cand[i]
 		} else {
 			p.skullPick = wire.GUID{}
 		}
 	} else {
 		for _, e := range p.route.KillFirst {
-			if i := slices.IndexFunc(near, func(u Unit) bool { return u.Entry == e }); i >= 0 {
-				skull = near[i]
+			if i := slices.IndexFunc(cand, func(u Unit) bool { return u.Entry == e }); i >= 0 {
+				skull = cand[i]
 				break
 			}
 		}
 	}
 	var cross Unit
-	for _, u := range near {
+	for _, u := range cand {
 		if u.GUID != skull.GUID {
 			cross = u
 			break
 		}
 	}
+	switch {
+	case p.moon == skull.GUID || p.moon == cross.GUID:
+		// Its icon is being overwritten by the skull or the cross: the pull has no Moon left.
+		p.moon = wire.GUID{}
+	case !slices.ContainsFunc(near, func(u Unit) bool { return u.GUID == p.moon }):
+		// The Moon left the pull: its icon comes off the unit the party is not fighting.
+		p.clearMoon()
+	}
 	return skull, cross
 }
 
-// nextSkull is the fight's next target once the skull is down: the nearest living unit of the pull (which is the old
-// cross), and as the new cross the next nearest after it.
+// nextSkull is the fight's next target once the skull is down. A boss fight orders the pull the boss's tactics and
+// First give (bossNext). Every other fight orders the live units of the pull, minus the skull in hand, with the
+// plan's kill order (KillFirst first, then nearest the agent); the Moon unit is skipped while another unit lives, and
+// the cross is the next unit that is not the Moon.
 func (p *playRun) nextSkull(units []Unit) (Unit, Unit) {
 	if p.bossRun {
 		if leg := p.leg(); leg != nil && leg.Boss != nil {
-			var pool []Unit
-			for _, u := range units {
-				if !u.Dead && !u.Friendly && (slices.Contains(p.pullSet, u.GUID) || u.Entry == leg.Boss.Entry) {
-					pool = append(pool, u)
-				}
-			}
-			return p.bossOrder(leg.Boss, pool)
+			return p.bossNext(units)
 		}
 	}
 	live := make([]Unit, 0, len(p.pullSet))
 	for _, u := range units {
-		if u.Dead || u.Friendly || !slices.Contains(p.pullSet, u.GUID) {
+		if u.Dead || u.Friendly || !slices.Contains(p.pullSet, u.GUID) || u.GUID == p.skull {
 			continue
 		}
 		live = append(live, u)
 	}
-	if len(live) == 0 {
+	return p.skullAndCrossFrom(p.moonLast(p.killOrder(live)))
+}
+
+// bossNext is the boss fight's order over the current view: the live units of the pull in hand, the leg's boss, and a
+// tactics kill_first add that is fighting the party (a summon that arrived after the pull). It returns the order's
+// first unit as the skull and the next as the cross (bossOrder).
+func (p *playRun) bossNext(units []Unit) (Unit, Unit) {
+	leg := p.leg()
+	if leg == nil || leg.Boss == nil {
 		return Unit{}, Unit{}
 	}
-	self := p.self
-	slices.SortStableFunc(live, func(a, b Unit) int {
-		da, db := dist3(a.Pos, self), dist3(b.Pos, self)
-		switch {
-		case da < db:
-			return -1
-		case da > db:
-			return 1
+	var pool []Unit
+	for _, u := range units {
+		if u.Dead || u.Friendly {
+			continue
 		}
-		return 0
-	})
-	if len(live) > 1 && live[0].GUID == p.skull {
-		live = live[1:]
+		summoned := leg.Boss.Tactics != nil && slices.Contains(leg.Boss.Tactics.KillFirst, u.Entry) && p.partyMember(u.Target)
+		if slices.Contains(p.pullSet, u.GUID) || u.Entry == leg.Boss.Entry || summoned {
+			pool = append(pool, u)
+		}
 	}
-	var cross Unit
-	if len(live) > 1 {
-		cross = live[1]
+	return p.bossOrder(leg.Boss, pool)
+}
+
+// bossRank is a unit's place in the boss fight's order (bossOrder): the leg's First entries in the plan's order, then
+// the boss's tactics kill_first entries in theirs, then the boss itself, then the rest of the pull. A lower tier or
+// index ranks first, and every unit of one entry shares a rank, so the nearest of several live units of one entry
+// never outranks the one in hand.
+func bossRank(b *Boss, u Unit) (tier, index int) {
+	for i, e := range b.First {
+		if u.Entry == e {
+			return 0, i
+		}
 	}
-	return live[0], cross
+	if b.Tactics != nil {
+		for i, e := range b.Tactics.KillFirst {
+			if u.Entry == e {
+				return 1, i
+			}
+		}
+	}
+	if u.Entry == b.Entry {
+		return 2, 0
+	}
+	return 3, 0
+}
+
+// bossTakeover says whether the boss fight's order puts next strictly before the skull in hand: a unit of a First or
+// kill_first entry listed ahead of the skull's, or a kill_first add before the boss. A tie (another live unit of the
+// skull's own entry) is no takeover, so the skull stays on the unit it was pulled with until that unit dies.
+func (p *playRun) bossTakeover(next Unit, units []Unit) bool {
+	leg := p.leg()
+	if leg == nil || leg.Boss == nil {
+		return false
+	}
+	cur, ok := unitByGUID(units, p.skull)
+	if !ok {
+		return false
+	}
+	nt, ni := bossRank(leg.Boss, next)
+	ct, ci := bossRank(leg.Boss, cur)
+	return nt < ct || (nt == ct && ni < ci)
+}
+
+// setSkull moves the fight's marks and orders to a new skull with the cross beside it: both icons, the tank (a pack
+// member that never came at the party is the one still up, and no TankBreak order will come for a skull nothing
+// targets), every damage dealer, and the leader's own swing when it is swinging. It reports false when a mark or an
+// order failed and the fight must end.
+func (p *playRun) setSkull(ctx context.Context, next, cross Unit, swinging bool) bool {
+	p.skull = next.GUID
+	if !p.mark(ctx, next.GUID, party.MarkSkull) || !p.mark(ctx, cross.GUID, party.MarkCross) {
+		return false
+	}
+	if !p.order(ctx, p.cfg.Bots[0], p.skull) || !p.orderDamage(ctx, p.skull) {
+		return false
+	}
+	if swinging {
+		if err := p.ports.Player.Attack(p.skull); err != nil {
+			p.stop("attack")
+			return false
+		}
+	}
+	return true
 }
 
 // skullGone says whether the fight's skull is down or left the view.
@@ -3210,12 +3336,36 @@ func (p *playRun) noteRaidBoss(units []Unit) {
 	}
 }
 
+// noteBossSummons adds a boss's tactics kill_first add that joined the fight after the pull (a summon, not one of the
+// pull's own units) to the fight's set while it is on the party: once part of the fight it keeps the fight open when it
+// clears its target, and the boss order keeps it until it dies or the pull's idle window drops it as a leftover. A
+// kill_first add that never turns on the party is never the fight's and stays out, so a spawned unit that waits does
+// not hold the run.
+func (p *playRun) noteBossSummons(units []Unit) {
+	if !p.bossRun {
+		return
+	}
+	leg := p.leg()
+	if leg == nil || leg.Boss == nil || leg.Boss.Tactics == nil {
+		return
+	}
+	for _, u := range units {
+		if u.Dead || u.Friendly || !p.partyMember(u.Target) || slices.Contains(p.pullSet, u.GUID) {
+			continue
+		}
+		if slices.Contains(leg.Boss.Tactics.KillFirst, u.Entry) {
+			p.pullSet = append(p.pullSet, u.GUID)
+		}
+	}
+}
+
 // engaged counts the fight's living units that target a party member, and how many of them the pull did not bring (the
-// adds).
+// adds). A unit the current boss's tactics protect (never_target) is not counted: the leader never marks or orders it,
+// so once the boss and the order's other units are down it cannot hold the fight open to its cap.
 func (p *playRun) engaged(units []Unit) (int, int) {
 	live, extra := 0, 0
 	for _, u := range units {
-		if u.Dead || u.Friendly || !p.partyMember(u.Target) {
+		if u.Dead || u.Friendly || !p.partyMember(u.Target) || p.neverTarget(u.Entry) {
 			continue
 		}
 		live++
@@ -3225,6 +3375,19 @@ func (p *playRun) engaged(units []Unit) (int, int) {
 	}
 	return live, extra
 }
+
+// leftAlone says the unit's entry is one the current leg boss's tactics protect (never_target): the leader never marks
+// it, orders an attack on it, or joins a fight on it. It is how a protected add that outlived the boss is left behind
+// instead of becoming the next pull.
+func (p *playRun) leftAlone(entry uint32) bool {
+	leg := p.leg()
+	return leg != nil && leg.Boss != nil && leg.Boss.Tactics != nil &&
+		slices.Contains(leg.Boss.Tactics.NeverTarget, entry)
+}
+
+// neverTarget is leftAlone inside the boss fight's own count: there the protected unit's being alive and engaged does
+// not keep the fight open once the boss and the order's other units are down.
+func (p *playRun) neverTarget(entry uint32) bool { return p.bossRun && p.leftAlone(entry) }
 
 // aggro says whether the pulled pack has turned on the party.
 func (p *playRun) aggro() bool {
@@ -3486,10 +3649,12 @@ func (p *playRun) attack(ctx context.Context, bot string) (botcmd.Reply, error) 
 func bossKey(entry uint32) string { return strconv.FormatUint(uint64(entry), 10) }
 
 // pullAlive says whether a unit of the pull is still alive in the view: a unit that stopped targeting the party (an
-// evade, a reset) is not a dead one, so it keeps the fight open and the skull moves to it.
+// evade, a reset) is not a dead one, so it keeps the fight open and the skull moves to it. A unit the current boss's
+// tactics protect (never_target) does not: it is no target of the leader's, so the fight ends once the boss and every
+// unit the order names are down.
 func (p *playRun) pullAlive(units []Unit) bool {
 	for _, u := range units {
-		if !u.Dead && !u.Friendly && slices.Contains(p.pullSet, u.GUID) {
+		if !u.Dead && !u.Friendly && !p.neverTarget(u.Entry) && slices.Contains(p.pullSet, u.GUID) {
 			return true
 		}
 	}

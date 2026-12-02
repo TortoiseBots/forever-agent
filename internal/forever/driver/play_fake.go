@@ -146,6 +146,8 @@ type PlayFake struct {
 	Votes       []PlayVote
 	// agentAttacks is every unit the agent started its own attack on, in order (a re-attack after a walk is another).
 	agentAttacks []wire.GUID
+	// Stops counts the agent's StopAttack calls (the boss move-out's first act).
+	Stops int
 	// chaseAt is when a mob chasing the agent last moved; the fake's mobs follow the character at its own run speed.
 	chaseAt time.Time
 	// Rolls is the items whose roll is open on a corpse, NoLoot the corpses the character may not loot, and
@@ -1121,8 +1123,21 @@ func (f *PlayFake) Attack(guid wire.GUID) error {
 	return nil
 }
 
-// StopAttack ends it.
-func (f *PlayFake) StopAttack() error { f.Attacked = wire.GUID{}; return nil }
+// StopAttack ends it; Stops counts the calls (a boss move-out stops the swing, and the fight starts it again).
+func (f *PlayFake) StopAttack() error {
+	f.Attacked = wire.GUID{}
+	f.Stops++
+	return nil
+}
+
+// SetCast makes one unit cast a spell (0 stops it): a boss's cast the leader's move_out reads.
+func (f *PlayFake) SetCast(guid wire.GUID, spell uint32) {
+	for i := range f.units {
+		if f.units[i].GUID == guid {
+			f.units[i].Cast = spell
+		}
+	}
+}
 
 // FightTick is one tick of the agent's fight: the units the group turned on lose health, and one that runs out dies
 // and clears its target. OnFightTick runs first, so a test can script an add or a removal at that moment.

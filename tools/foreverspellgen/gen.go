@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/pjerra/forever-agent/internal/db2"
@@ -23,6 +24,12 @@ const (
 	spellCooldownsLayout, spellCooldownsFields     = 0xDC945B8C, 5
 	spellCategoriesLayout, spellCategoriesFields   = 0x679EF94C, 9
 	spellMiscLayout, spellMiscFields               = 0x434B3607, 16
+	spellCastTimesLayout, spellCastTimesFields     = 0x75B6BD3A, 2
+	spellDurationLayout, spellDurationFields       = 0x4FDF0951, 4
+	spellRangeLayout, spellRangeFields             = 0xADA13705, 5
+	spellPowerLayout, spellPowerFields             = 0x61AD223F, 14
+	spellEffectLayout, spellEffectFields           = 0x5362E3D4, 29
+	spellInterruptsLayout, spellInterruptsFields   = 0x6FFC0306, 4
 )
 
 // The file field indices the decoders read (DB2Metadata.h order, the ID and the parent not
@@ -41,14 +48,43 @@ const (
 	cooldownsRecField   = 2 // RecoveryTime
 	cooldownsStartField = 3 // StartRecoveryTime
 
-	categoriesDiffField     = 0 // DifficultyID
-	categoriesCatField      = 1 // Category
-	categoriesDispelField   = 4 // DispelType
-	categoriesMechanicField = 5 // Mechanic
-	categoriesStartCatField = 7 // StartRecoveryCategory
+	categoriesDiffField       = 0 // DifficultyID
+	categoriesCatField        = 1 // Category
+	categoriesDispelField     = 4 // DispelType
+	categoriesMechanicField   = 5 // Mechanic
+	categoriesPreventionField = 6 // PreventionType
+	categoriesStartCatField   = 7 // StartRecoveryCategory
 
-	miscAttrsField = 0 // Attributes
-	miscDiffField  = 1 // DifficultyID
+	miscAttrsField    = 0 // Attributes[17]
+	miscDiffField     = 1 // DifficultyID
+	miscCastField     = 2 // CastingTimeIndex
+	miscDurationField = 3 // DurationIndex
+	miscRangeField    = 5 // RangeIndex
+	miscSchoolField   = 6 // SchoolMask
+
+	castBaseField = 0 // Base
+
+	durationField = 0 // Duration
+
+	rangeMinField = 3 // RangeMin[2]: index 0 hostile, 1 friendly
+	rangeMaxField = 4 // RangeMax[2]
+
+	powerOrderField   = 1  // OrderIndex
+	powerCostField    = 2  // ManaCost
+	powerCostPctField = 7  // PowerCostPct
+	powerTypeField    = 11 // PowerType
+
+	effectAuraField     = 0  // EffectAura
+	effectDiffField     = 1  // DifficultyID
+	effectIndexField    = 2  // EffectIndex
+	effectEffectField   = 3  // Effect
+	effectMechanicField = 11 // EffectMechanic
+	effectBaseField     = 22 // EffectBasePoints
+	effectTargetField   = 28 // ImplicitTarget[2]
+
+	interruptDiffField    = 0 // DifficultyID
+	interruptFlagsField   = 1 // InterruptFlags
+	interruptChannelField = 3 // ChannelInterruptFlags[2]
 )
 
 // classLines is D5: the 27 Classic class skill lines, measured in SkillLineAbility.db2.
@@ -79,6 +115,12 @@ type Inputs struct {
 	Cooldowns  []SpellCooldown
 	Categories []SpellCategory
 	Misc       []SpellMisc
+	CastTimes  []SpellCastTime
+	Durations  []SpellDuration
+	Ranges     []SpellRange
+	Powers     []SpellPower
+	Effects    []SpellEffect
+	Interrupts []SpellInterrupt
 	Notes      []string // the decoders' notes, printed with the stats
 }
 
@@ -112,22 +154,81 @@ type SpellCategory struct {
 	Category              int64
 	Dispel                int64
 	Mechanic              int64
+	Prevention            int64
 	StartRecoveryCategory int64
 }
 
 // SpellMisc is one SpellMisc row.
 type SpellMisc struct {
+	Spell               uint32
+	DifficultyID        int64
+	Attr0, Attr1, Attr2 uint32
+	CastingTimeIndex    uint16
+	DurationIndex       uint16
+	RangeIndex          uint16
+	SchoolMask          uint8
+}
+
+// SpellCastTime is one SpellCastTimes row, keyed by its own id.
+type SpellCastTime struct {
+	ID   uint32
+	Base int64
+}
+
+// SpellDuration is one SpellDuration row, keyed by its own id.
+type SpellDuration struct {
+	ID       uint32
+	Duration int64
+}
+
+// SpellRange is one SpellRange row, keyed by its own id: index 0 is the hostile range, 1 the
+// friendly one.
+type SpellRange struct {
+	ID       uint32
+	Min, Max [2]float32
+}
+
+// SpellPower is one SpellPower row; a spell has one per OrderIndex.
+type SpellPower struct {
+	ID           uint32
+	Spell        uint32
+	OrderIndex   uint8
+	ManaCost     int64
+	PowerCostPct float32
+	PowerType    int64
+}
+
+// SpellEffect is one SpellEffect row.
+type SpellEffect struct {
+	ID           uint32
 	Spell        uint32
 	DifficultyID int64
-	Attr0        uint32
+	EffectIndex  int64
+	Effect       int64
+	Aura         int64
+	Base         float32
+	Mechanic     int64
+	Target       int64
+}
+
+// SpellInterrupt is one SpellInterrupts row.
+type SpellInterrupt struct {
+	Spell                 uint32
+	DifficultyID          int64
+	InterruptFlags        int64
+	ChannelInterruptFlags int64
 }
 
 // Stats is what the generator prints besides the files.
 type Stats struct {
-	Classes  map[string]int // rows per class word
-	TwoClass int            // spells on the class lines of two classes, written with class ""
-	CConly   int            // rows that exist only for a crowd-control mechanic
-	Notes    []string       // what the decoders left out
+	Classes           map[string]int // rows per class word
+	TwoClass          int            // spells on the class lines of two classes, written with class ""
+	CConly            int            // rows that exist only for a crowd-control mechanic
+	PowerExtra        int            // SpellPower rows after the lowest OrderIndex of a spell
+	EffectOver3       int            // SpellEffect rows of EffectIndex above 2, left out
+	CastIndexMissing  int            // rows whose non-zero CastingTimeIndex names no SpellCastTimes row
+	RangeIndexMissing int            // rows whose non-zero RangeIndex names no SpellRange row
+	Notes             []string       // what the decoders left out
 }
 
 // Build joins the decoded tables into the spells.tsv rows and the names file (D5-D7, D15). A
@@ -150,6 +251,32 @@ func Build(in Inputs) (rows []foreverspells.Spell, names map[uint32]string, stat
 	if err != nil {
 		return nil, nil, Stats{}, err
 	}
+	interrupts, err := diffZero(in.Interrupts, func(r SpellInterrupt) (uint32, int64) { return r.Spell, r.DifficultyID }, "SpellInterrupts")
+	if err != nil {
+		return nil, nil, Stats{}, err
+	}
+
+	stats = Stats{Classes: map[string]int{}, Notes: in.Notes}
+	casts := make(map[uint32]SpellCastTime, len(in.CastTimes))
+	for _, c := range in.CastTimes {
+		casts[c.ID] = c
+	}
+	durations := make(map[uint32]SpellDuration, len(in.Durations))
+	for _, d := range in.Durations {
+		durations[d.ID] = d
+	}
+	ranges := make(map[uint32]SpellRange, len(in.Ranges))
+	for _, r := range in.Ranges {
+		ranges[r.ID] = r
+	}
+	powers, powerExtra := lowestPowers(in.Powers)
+	stats.PowerExtra = powerExtra
+	effects, effectOver, err := effectRows(in.Effects)
+	if err != nil {
+		return nil, nil, Stats{}, err
+	}
+	stats.EffectOver3 = effectOver
+	j := &join{casts: casts, durations: durations, ranges: ranges, powers: powers, interrupts: interrupts, effects: effects, stats: &stats}
 
 	// D5 and D7: a spell's class comes from every class line it is on, and its skill line from
 	// its first SkillLineAbility row by that row's own id.
@@ -176,7 +303,6 @@ func Build(in Inputs) (rows []foreverspells.Spell, names map[uint32]string, stat
 		c.classes[class] = true
 	}
 
-	stats = Stats{Classes: map[string]int{}, Notes: in.Notes}
 	rows = make([]foreverspells.Spell, 0, len(bySpell))
 	added := make(map[uint32]bool, len(bySpell))
 	for id, c := range bySpell {
@@ -189,7 +315,7 @@ func Build(in Inputs) (rows []foreverspells.Spell, names map[uint32]string, stat
 		} else {
 			stats.TwoClass++
 		}
-		s, err := spellRow(id, name, class, c.row.SkillLine, levels[id], cooldowns[id], categories[id], misc[id])
+		s, err := spellRow(id, name, class, c.row.SkillLine, levels[id], cooldowns[id], categories[id], misc[id], j)
 		if err != nil {
 			return nil, nil, Stats{}, err
 		}
@@ -206,7 +332,7 @@ func Build(in Inputs) (rows []foreverspells.Spell, names map[uint32]string, stat
 		if !named {
 			continue
 		}
-		s, err := spellRow(id, name, "", 0, levels[id], cooldowns[id], cat, misc[id])
+		s, err := spellRow(id, name, "", 0, levels[id], cooldowns[id], cat, misc[id], j)
 		if err != nil {
 			return nil, nil, Stats{}, err
 		}
@@ -241,10 +367,24 @@ func diffZero[T any](rows []T, key func(T) (uint32, int64), table string) (map[u
 	return out, nil
 }
 
+// join is the tables keyed for one row's lookup, with the stats the missing-index counts go to.
+type join struct {
+	casts      map[uint32]SpellCastTime
+	durations  map[uint32]SpellDuration
+	ranges     map[uint32]SpellRange
+	powers     map[uint32]SpellPower
+	interrupts map[uint32]SpellInterrupt
+	effects    map[uint32][]foreverspells.Effect
+	stats      *Stats
+}
+
 // spellRow fills one row's numbers from the spell's DifficultyID 0 rows; a missing row leaves
 // zeros (D7). A number outside the Spell field's type is an error naming the spell.
-func spellRow(id uint32, name, class string, skillLine uint16, lvl SpellLevel, cd SpellCooldown, cat SpellCategory, misc SpellMisc) (foreverspells.Spell, error) {
-	s := foreverspells.Spell{ID: id, Name: name, Class: class, SkillLine: skillLine, Attr0: misc.Attr0}
+func spellRow(id uint32, name, class string, skillLine uint16, lvl SpellLevel, cd SpellCooldown, cat SpellCategory, misc SpellMisc, j *join) (foreverspells.Spell, error) {
+	s := foreverspells.Spell{
+		ID: id, Name: name, Class: class, SkillLine: skillLine,
+		Attr0: misc.Attr0, Attr1: misc.Attr1, Attr2: misc.Attr2, SchoolMask: misc.SchoolMask,
+	}
 	nums := []struct {
 		field string
 		v     int64
@@ -258,6 +398,7 @@ func spellRow(id uint32, name, class string, skillLine uint16, lvl SpellLevel, c
 		{"gcd category", cat.StartRecoveryCategory, 16},
 		{"mechanic", cat.Mechanic, 8},
 		{"dispel", cat.Dispel, 8},
+		{"prevention", cat.Prevention, 32},
 	}
 	for _, n := range nums {
 		if n.v < 0 || n.v > int64(uint64(1)<<n.bits-1) {
@@ -272,7 +413,155 @@ func spellRow(id uint32, name, class string, skillLine uint16, lvl SpellLevel, c
 	s.GCDCategory = uint16(cat.StartRecoveryCategory)
 	s.Mechanic = uint8(cat.Mechanic)
 	s.Dispel = uint8(cat.Dispel)
+	s.Prevention = uint32(cat.Prevention)
+
+	// B: a cast or range index that names no row is left zero and counted; a duration index that
+	// names no row is left zero like an absent one.
+	if misc.CastingTimeIndex != 0 {
+		if c, ok := j.casts[uint32(misc.CastingTimeIndex)]; ok {
+			if c.Base > math.MaxUint32 {
+				return s, fmt.Errorf("spell %d (%s): cast time %d does not fit 32 bits", id, name, c.Base)
+			}
+			if c.Base > 0 {
+				s.CastMS = uint32(c.Base)
+			}
+		} else {
+			j.stats.CastIndexMissing++
+		}
+	}
+	if misc.DurationIndex != 0 {
+		if d, ok := j.durations[uint32(misc.DurationIndex)]; ok {
+			if d.Duration < math.MinInt32 || d.Duration > math.MaxInt32 {
+				return s, fmt.Errorf("spell %d (%s): duration %d does not fit 32 bits", id, name, d.Duration)
+			}
+			s.DurationMS = int32(d.Duration)
+		}
+	}
+	if misc.RangeIndex != 0 {
+		if r, ok := j.ranges[uint32(misc.RangeIndex)]; ok {
+			s.RangeMin, s.RangeMax = r.Min[0], r.Max[0]
+			s.RangeMinFriend, s.RangeMaxFriend = r.Min[1], r.Max[1]
+		} else {
+			j.stats.RangeIndexMissing++
+		}
+	}
+	if p, ok := j.powers[id]; ok {
+		if p.PowerType < -128 || p.PowerType > 127 {
+			return s, fmt.Errorf("spell %d (%s): power type %d does not fit 8 bits", id, name, p.PowerType)
+		}
+		if p.ManaCost < 0 || p.ManaCost > math.MaxUint32 {
+			return s, fmt.Errorf("spell %d (%s): cost %d does not fit 32 bits", id, name, p.ManaCost)
+		}
+		s.Power = int8(p.PowerType)
+		s.Cost = uint32(p.ManaCost)
+		s.CostPct = p.PowerCostPct
+	}
+	if i, ok := j.interrupts[id]; ok {
+		if i.InterruptFlags < 0 || i.InterruptFlags > math.MaxUint32 {
+			return s, fmt.Errorf("spell %d (%s): interrupt flags %d do not fit 32 bits", id, name, i.InterruptFlags)
+		}
+		if i.ChannelInterruptFlags < 0 || i.ChannelInterruptFlags > math.MaxUint32 {
+			return s, fmt.Errorf("spell %d (%s): channel interrupt flags %d do not fit 32 bits", id, name, i.ChannelInterruptFlags)
+		}
+		s.InterruptFlags = uint32(i.InterruptFlags)
+		s.ChannelInterruptFlags = uint32(i.ChannelInterruptFlags)
+	}
+	s.Effects = j.effects[id]
 	return s, nil
+}
+
+// lowestPowers keeps the row with the lowest OrderIndex of each spell, a tie going to the lower
+// row id, and returns how many further rows were ignored.
+func lowestPowers(rows []SpellPower) (map[uint32]SpellPower, int) {
+	sorted := append([]SpellPower(nil), rows...)
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].Spell != sorted[j].Spell {
+			return sorted[i].Spell < sorted[j].Spell
+		}
+		if sorted[i].OrderIndex != sorted[j].OrderIndex {
+			return sorted[i].OrderIndex < sorted[j].OrderIndex
+		}
+		return sorted[i].ID < sorted[j].ID
+	})
+	out := make(map[uint32]SpellPower, len(sorted))
+	extra := 0
+	for _, p := range sorted {
+		if _, ok := out[p.Spell]; ok {
+			extra++
+			continue
+		}
+		out[p.Spell] = p
+	}
+	return out, extra
+}
+
+// effectRows keeps the DifficultyID 0 effects of EffectIndex 0..2 by (spell, index) in index
+// order and counts the higher indexes left out. Two rows for one (spell, index) is an error
+// naming both row ids: the join would otherwise pick one arbitrarily.
+func effectRows(in []SpellEffect) (map[uint32][]foreverspells.Effect, int, error) {
+	zero, err := diffZero(in, func(r SpellEffect) (uint32, int64) { return r.ID, r.DifficultyID }, "SpellEffect")
+	if err != nil {
+		return nil, 0, err
+	}
+	rows := make([]SpellEffect, 0, len(zero))
+	for _, r := range zero {
+		rows = append(rows, r)
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Spell != rows[j].Spell {
+			return rows[i].Spell < rows[j].Spell
+		}
+		if rows[i].EffectIndex != rows[j].EffectIndex {
+			return rows[i].EffectIndex < rows[j].EffectIndex
+		}
+		return rows[i].ID < rows[j].ID
+	})
+	over := 0
+	seen := make(map[[2]int64]uint32, len(rows))
+	out := map[uint32][]foreverspells.Effect{}
+	for _, r := range rows {
+		if r.EffectIndex < 0 || r.EffectIndex > 2 {
+			over++
+			continue
+		}
+		key := [2]int64{int64(r.Spell), r.EffectIndex}
+		if prev, dup := seen[key]; dup {
+			return nil, 0, fmt.Errorf("SpellEffect: spell %d effect index %d has rows %d and %d", r.Spell, r.EffectIndex, prev, r.ID)
+		}
+		seen[key] = r.ID
+		e, err := spellEffect(r)
+		if err != nil {
+			return nil, 0, err
+		}
+		out[r.Spell] = append(out[r.Spell], e)
+	}
+	return out, over, nil
+}
+
+// spellEffect checks one decoded effect against the Effect field types.
+func spellEffect(r SpellEffect) (foreverspells.Effect, error) {
+	var e foreverspells.Effect
+	nums := []struct {
+		field    string
+		v        int64
+		min, max int64
+	}{
+		{"effect", r.Effect, 0, math.MaxUint16},
+		{"aura", r.Aura, math.MinInt16, math.MaxInt16},
+		{"target", r.Target, math.MinInt16, math.MaxInt16},
+		{"mechanic", r.Mechanic, 0, math.MaxUint8},
+	}
+	for _, n := range nums {
+		if n.v < n.min || n.v > n.max {
+			return e, fmt.Errorf("SpellEffect %d (spell %d): %s %d does not fit", r.ID, r.Spell, n.field, n.v)
+		}
+	}
+	e.Effect = uint16(r.Effect)
+	e.Aura = int16(r.Aura)
+	e.Base = r.Base
+	e.Target = int16(r.Target)
+	e.Mechanic = uint8(r.Mechanic)
+	return e, nil
 }
 
 // rank numbers the class rows of one (class, lower-case name) by (level, id) 1..n (D6); a name
@@ -442,11 +731,15 @@ func decodeCategories(f *db2.File) ([]SpellCategory, []string, error) {
 		if err != nil {
 			return fmt.Errorf("SpellCategories %d: %v", r.ID, err)
 		}
+		prevention, err := f.Int(r, categoriesPreventionField)
+		if err != nil {
+			return fmt.Errorf("SpellCategories %d: %v", r.ID, err)
+		}
 		startCat, err := f.Int(r, categoriesStartCatField)
 		if err != nil {
 			return fmt.Errorf("SpellCategories %d: %v", r.ID, err)
 		}
-		out = append(out, SpellCategory{Spell: r.Parent, DifficultyID: diff, Category: cat, Dispel: dispel, Mechanic: mechanic, StartRecoveryCategory: startCat})
+		out = append(out, SpellCategory{Spell: r.Parent, DifficultyID: diff, Category: cat, Dispel: dispel, Mechanic: mechanic, Prevention: prevention, StartRecoveryCategory: startCat})
 		return nil
 	})
 	if err != nil {
@@ -455,7 +748,8 @@ func decodeCategories(f *db2.File) ([]SpellCategory, []string, error) {
 	return out, notes, nil
 }
 
-// decodeMisc reads SpellMisc.db2's rows that name their spell, keeping Attributes[0].
+// decodeMisc reads SpellMisc.db2's rows that name their spell, keeping Attributes[0..2], the cast,
+// duration and range indices and the school mask.
 func decodeMisc(f *db2.File) ([]SpellMisc, []string, error) {
 	if err := f.CheckLayout("SpellMisc", spellMiscLayout, spellMiscFields); err != nil {
 		return nil, nil, err
@@ -466,14 +760,248 @@ func decodeMisc(f *db2.File) ([]SpellMisc, []string, error) {
 		if err != nil {
 			return fmt.Errorf("SpellMisc %d: %v", r.ID, err)
 		}
-		if len(attrs) == 0 {
-			return fmt.Errorf("SpellMisc %d: no attributes", r.ID)
+		if len(attrs) < 3 {
+			return fmt.Errorf("SpellMisc %d: %d attributes; want at least 3", r.ID, len(attrs))
 		}
 		diff, err := f.Int(r, miscDiffField)
 		if err != nil {
 			return fmt.Errorf("SpellMisc %d: %v", r.ID, err)
 		}
-		out = append(out, SpellMisc{Spell: r.Parent, DifficultyID: diff, Attr0: attrs[0]})
+		cast, err := f.Uint(r, miscCastField)
+		if err != nil {
+			return fmt.Errorf("SpellMisc %d: %v", r.ID, err)
+		}
+		duration, err := f.Uint(r, miscDurationField)
+		if err != nil {
+			return fmt.Errorf("SpellMisc %d: %v", r.ID, err)
+		}
+		spellRange, err := f.Uint(r, miscRangeField)
+		if err != nil {
+			return fmt.Errorf("SpellMisc %d: %v", r.ID, err)
+		}
+		school, err := f.Uint(r, miscSchoolField)
+		if err != nil {
+			return fmt.Errorf("SpellMisc %d: %v", r.ID, err)
+		}
+		if cast > math.MaxUint16 {
+			return fmt.Errorf("SpellMisc %d: cast index %d does not fit 16 bits", r.ID, cast)
+		}
+		if duration > math.MaxUint16 {
+			return fmt.Errorf("SpellMisc %d: duration index %d does not fit 16 bits", r.ID, duration)
+		}
+		if spellRange > math.MaxUint16 {
+			return fmt.Errorf("SpellMisc %d: range index %d does not fit 16 bits", r.ID, spellRange)
+		}
+		if school > math.MaxUint8 {
+			return fmt.Errorf("SpellMisc %d: school mask %d does not fit 8 bits", r.ID, school)
+		}
+		out = append(out, SpellMisc{
+			Spell: r.Parent, DifficultyID: diff,
+			Attr0: attrs[0], Attr1: attrs[1], Attr2: attrs[2],
+			CastingTimeIndex: uint16(cast), DurationIndex: uint16(duration),
+			RangeIndex: uint16(spellRange), SchoolMask: uint8(school),
+		})
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return out, notes, nil
+}
+
+// decodeCastTimes reads SpellCastTimes.db2, keyed by the row's id.
+func decodeCastTimes(f *db2.File) ([]SpellCastTime, []string, error) {
+	if err := f.CheckLayout("SpellCastTimes", spellCastTimesLayout, spellCastTimesFields); err != nil {
+		return nil, nil, err
+	}
+	rows, notes, err := f.Rows()
+	if err != nil {
+		return nil, nil, err
+	}
+	out := make([]SpellCastTime, 0, len(rows))
+	for _, r := range rows {
+		base, err := f.Int(r, castBaseField)
+		if err != nil {
+			return nil, nil, fmt.Errorf("SpellCastTimes %d: %v", r.ID, err)
+		}
+		out = append(out, SpellCastTime{ID: r.ID, Base: base})
+	}
+	return out, notes, nil
+}
+
+// decodeDurations reads SpellDuration.db2, keyed by the row's id.
+func decodeDurations(f *db2.File) ([]SpellDuration, []string, error) {
+	if err := f.CheckLayout("SpellDuration", spellDurationLayout, spellDurationFields); err != nil {
+		return nil, nil, err
+	}
+	rows, notes, err := f.Rows()
+	if err != nil {
+		return nil, nil, err
+	}
+	out := make([]SpellDuration, 0, len(rows))
+	for _, r := range rows {
+		duration, err := f.Int(r, durationField)
+		if err != nil {
+			return nil, nil, fmt.Errorf("SpellDuration %d: %v", r.ID, err)
+		}
+		out = append(out, SpellDuration{ID: r.ID, Duration: duration})
+	}
+	return out, notes, nil
+}
+
+// decodeRanges reads SpellRange.db2, keyed by the row's id: the two strings are skipped and both
+// range pairs are kept, index 0 hostile and 1 friendly.
+func decodeRanges(f *db2.File) ([]SpellRange, []string, error) {
+	if err := f.CheckLayout("SpellRange", spellRangeLayout, spellRangeFields); err != nil {
+		return nil, nil, err
+	}
+	rows, notes, err := f.Rows()
+	if err != nil {
+		return nil, nil, err
+	}
+	out := make([]SpellRange, 0, len(rows))
+	for _, r := range rows {
+		mins, err := f.Uints(r, rangeMinField)
+		if err != nil {
+			return nil, nil, fmt.Errorf("SpellRange %d: %v", r.ID, err)
+		}
+		maxs, err := f.Uints(r, rangeMaxField)
+		if err != nil {
+			return nil, nil, fmt.Errorf("SpellRange %d: %v", r.ID, err)
+		}
+		if len(mins) != 2 || len(maxs) != 2 {
+			return nil, nil, fmt.Errorf("SpellRange %d: %d minimums and %d maximums; want 2 and 2", r.ID, len(mins), len(maxs))
+		}
+		out = append(out, SpellRange{
+			ID:  r.ID,
+			Min: [2]float32{math.Float32frombits(mins[0]), math.Float32frombits(mins[1])},
+			Max: [2]float32{math.Float32frombits(maxs[0]), math.Float32frombits(maxs[1])},
+		})
+	}
+	return out, notes, nil
+}
+
+// decodePowers reads SpellPower.db2's rows that name their spell: every order index is kept here,
+// the join takes the lowest one per spell.
+func decodePowers(f *db2.File) ([]SpellPower, []string, error) {
+	if err := f.CheckLayout("SpellPower", spellPowerLayout, spellPowerFields); err != nil {
+		return nil, nil, err
+	}
+	out := []SpellPower{}
+	notes, err := parented(f, "SpellPower", func(r db2.Row) error {
+		order, err := f.Uint(r, powerOrderField)
+		if err != nil {
+			return fmt.Errorf("SpellPower %d: %v", r.ID, err)
+		}
+		cost, err := f.Int(r, powerCostField)
+		if err != nil {
+			return fmt.Errorf("SpellPower %d: %v", r.ID, err)
+		}
+		pct, err := f.Uint(r, powerCostPctField)
+		if err != nil {
+			return fmt.Errorf("SpellPower %d: %v", r.ID, err)
+		}
+		powerType, err := f.Int(r, powerTypeField)
+		if err != nil {
+			return fmt.Errorf("SpellPower %d: %v", r.ID, err)
+		}
+		if order > math.MaxUint8 {
+			return fmt.Errorf("SpellPower %d: order index %d does not fit 8 bits", r.ID, order)
+		}
+		out = append(out, SpellPower{
+			ID: r.ID, Spell: r.Parent, OrderIndex: uint8(order),
+			ManaCost: cost, PowerCostPct: math.Float32frombits(uint32(pct)), PowerType: powerType,
+		})
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return out, notes, nil
+}
+
+// decodeEffects reads SpellEffect.db2's rows that name their spell. Only the fields the spell
+// table needs are kept; the join calls the higher effect indexes and the duplicate rows out.
+func decodeEffects(f *db2.File) ([]SpellEffect, []string, error) {
+	if err := f.CheckLayout("SpellEffect", spellEffectLayout, spellEffectFields); err != nil {
+		return nil, nil, err
+	}
+	out := []SpellEffect{}
+	notes, err := parented(f, "SpellEffect", func(r db2.Row) error {
+		aura, err := f.Int(r, effectAuraField)
+		if err != nil {
+			return fmt.Errorf("SpellEffect %d: %v", r.ID, err)
+		}
+		diff, err := f.Int(r, effectDiffField)
+		if err != nil {
+			return fmt.Errorf("SpellEffect %d: %v", r.ID, err)
+		}
+		index, err := f.Int(r, effectIndexField)
+		if err != nil {
+			return fmt.Errorf("SpellEffect %d: %v", r.ID, err)
+		}
+		effect, err := f.Uint(r, effectEffectField)
+		if err != nil {
+			return fmt.Errorf("SpellEffect %d: %v", r.ID, err)
+		}
+		mechanic, err := f.Int(r, effectMechanicField)
+		if err != nil {
+			return fmt.Errorf("SpellEffect %d: %v", r.ID, err)
+		}
+		base, err := f.Uint(r, effectBaseField)
+		if err != nil {
+			return fmt.Errorf("SpellEffect %d: %v", r.ID, err)
+		}
+		targets, err := f.Uints(r, effectTargetField)
+		if err != nil {
+			return fmt.Errorf("SpellEffect %d: %v", r.ID, err)
+		}
+		if len(targets) == 0 {
+			return fmt.Errorf("SpellEffect %d: no implicit target", r.ID)
+		}
+		if effect > math.MaxUint16 {
+			return fmt.Errorf("SpellEffect %d: effect %d does not fit 16 bits", r.ID, effect)
+		}
+		out = append(out, SpellEffect{
+			ID: r.ID, Spell: r.Parent, DifficultyID: diff, EffectIndex: index,
+			Effect: int64(effect), Aura: aura, Base: math.Float32frombits(uint32(base)),
+			Mechanic: mechanic, Target: int64(int16(uint16(targets[0]))),
+		})
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return out, notes, nil
+}
+
+// decodeInterrupts reads SpellInterrupts.db2's rows that name their spell, keeping the cast
+// interrupt flags and the first channel interrupt flags.
+func decodeInterrupts(f *db2.File) ([]SpellInterrupt, []string, error) {
+	if err := f.CheckLayout("SpellInterrupts", spellInterruptsLayout, spellInterruptsFields); err != nil {
+		return nil, nil, err
+	}
+	out := []SpellInterrupt{}
+	notes, err := parented(f, "SpellInterrupts", func(r db2.Row) error {
+		diff, err := f.Int(r, interruptDiffField)
+		if err != nil {
+			return fmt.Errorf("SpellInterrupts %d: %v", r.ID, err)
+		}
+		flags, err := f.Uint(r, interruptFlagsField)
+		if err != nil {
+			return fmt.Errorf("SpellInterrupts %d: %v", r.ID, err)
+		}
+		channels, err := f.Uints(r, interruptChannelField)
+		if err != nil {
+			return fmt.Errorf("SpellInterrupts %d: %v", r.ID, err)
+		}
+		if len(channels) == 0 {
+			return fmt.Errorf("SpellInterrupts %d: no channel interrupt flags", r.ID)
+		}
+		out = append(out, SpellInterrupt{
+			Spell: r.Parent, DifficultyID: diff, InterruptFlags: int64(flags),
+			ChannelInterruptFlags: int64(channels[0]),
+		})
 		return nil
 	})
 	if err != nil {
@@ -505,21 +1033,43 @@ func parented(f *db2.File, table string, read func(db2.Row) error) ([]string, er
 	return notes, nil
 }
 
-// WriteSpellsTSV writes spells.tsv in the 5.3 format: the header, the column line, then the rows
-// by id, so a diff of two runs shows only real changes.
+// WriteSpellsTSV writes spells.tsv in the v2 format: the header, the column line, then the rows
+// by id, so a diff of two runs shows only real changes. Floats are written with the shortest
+// 32-bit form, so the file is byte-stable.
 func WriteSpellsTSV(w io.Writer, source string, rows []foreverspells.Spell) error {
 	sorted := append([]foreverspells.Spell(nil), rows...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].ID < sorted[j].ID })
 	bw := bufio.NewWriter(w)
-	fmt.Fprintf(bw, "# forever-spells v1 source=%s\n", source)
-	bw.WriteString("id\tname\tclass\tskill_line\trank\tlevel\trecovery_ms\tcategory_recovery_ms\tcategory\tgcd_ms\tgcd_category\tmechanic\tdispel\tattr0\n")
+	fmt.Fprintf(bw, "# forever-spells v2 source=%s\n", source)
+	bw.WriteString("id\tname\tclass\tskill_line\trank\tlevel\trecovery_ms\tcategory_recovery_ms\tcategory\tgcd_ms\tgcd_category\tmechanic\tdispel\tattr0" +
+		"\tschool_mask\tattr1\tattr2\tcast_ms\tduration_ms\trange_min\trange_max\trange_min_friend\trange_max_friend" +
+		"\tpower\tcost\tcost_pct\tprevention\tinterrupt_flags\tchannel_interrupt_flags\teffects\n")
 	for _, s := range sorted {
-		fmt.Fprintf(bw, "%d\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n",
+		effects := "-"
+		if len(s.Effects) > 0 {
+			groups := make([]string, len(s.Effects))
+			for i, e := range s.Effects {
+				groups[i] = fmt.Sprintf("%d:%d:%s:%d:%d", e.Effect, e.Aura, formatF32(e.Base), e.Target, e.Mechanic)
+			}
+			effects = strings.Join(groups, ",")
+		}
+		fmt.Fprintf(bw, "%d\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d"+
+			"\t%d\t%d\t%d\t%d\t%d\t%s\t%s\t%s\t%s"+
+			"\t%d\t%d\t%s\t%d\t%d\t%d\t%s\n",
 			s.ID, s.Name, s.Class, s.SkillLine, s.Rank, s.Level,
 			s.RecoveryMS, s.CategoryRecoveryMS, s.Category, s.GCDMS, s.GCDCategory,
-			s.Mechanic, s.Dispel, s.Attr0)
+			s.Mechanic, s.Dispel, s.Attr0,
+			s.SchoolMask, s.Attr1, s.Attr2, s.CastMS, s.DurationMS,
+			formatF32(s.RangeMin), formatF32(s.RangeMax), formatF32(s.RangeMinFriend), formatF32(s.RangeMaxFriend),
+			s.Power, s.Cost, formatF32(s.CostPct), s.Prevention, s.InterruptFlags, s.ChannelInterruptFlags,
+			effects)
 	}
 	return bw.Flush()
+}
+
+// formatF32 is a float's shortest 32-bit decimal form, the form the parser reads back exactly.
+func formatF32(f float32) string {
+	return strconv.FormatFloat(float64(f), 'g', -1, 32)
 }
 
 // WriteNamesTSV writes names.tsv in the 5.3 format: the header, the column line, then the ids

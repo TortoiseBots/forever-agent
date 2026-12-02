@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -449,6 +450,46 @@ func TestRunMapRejectsNonFiniteWindow(t *testing.T) {
 		if code != exitUsage || !strings.Contains(stderr, "finite") {
 			t.Fatalf("%v: exit %d: %s", args, code, stderr)
 		}
+	}
+}
+
+// serveMapFixture copies the synthetic serve record (two maps, no summary, no plan) into a fresh folder.
+func serveMapFixture(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	b := readTestFile(t, filepath.Join("testdata", "servemap", "serve-20261120T120000Z.jsonl"))
+	if err := os.WriteFile(filepath.Join(dir, "serve-20261120T120000Z.jsonl"), []byte(b), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// TestRunMapServeRecordWritesAMapPerMap: a serve record with no summary and no plan is drawn with no new flag, one
+// SVG per map the frames name, each holding the route and the units seen on it; a plan is refused for such a record.
+func TestRunMapServeRecordWritesAMapPerMap(t *testing.T) {
+	dir := serveMapFixture(t)
+	code, stdout, stderr := runRunMap(t, dir)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	for _, mapID := range []int{36, 37} {
+		name := fmt.Sprintf("serve-20261120T120000Z-map%d.svg", mapID)
+		if !strings.Contains(stdout, name+": ") {
+			t.Fatalf("the output does not name %s:\n%s", name, stdout)
+		}
+		svg := readTestFile(t, filepath.Join(dir, name))
+		entry := map[int]string{36: "entry 299", 37: "entry 300"}[mapID]
+		if !strings.Contains(svg, entry) {
+			t.Fatalf("%s holds no %q: the units seen on the map are missing", name, entry)
+		}
+	}
+	if got := strings.Join(listDir(t, dir), ","); strings.Count(got, ".svg") != 2 {
+		t.Fatalf("files %s, want one SVG per map", got)
+	}
+	// No plan: the map is drawn without one.
+	code, _, stderr = runRunMap(t, dir, "--plan", "x.json", "--force")
+	if code == 0 || !strings.Contains(stderr, "refused for a multi-map record") {
+		t.Fatalf("--plan on a two-map record: exit %d, stderr %q", code, stderr)
 	}
 }
 

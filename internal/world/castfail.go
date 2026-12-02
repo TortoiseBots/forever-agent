@@ -20,6 +20,10 @@ type CastFailure uint8
 const (
 	CastFailureInterrupted CastFailure = 35 // SPELL_FAILED_INTERRUPTED
 	CastFailureNotReady    CastFailure = 60 // SPELL_FAILED_NOT_READY
+	// CastFailureUnmapped is a refusal from a protocol layer whose own result codes this build does
+	// not map onto the values above (the Forever core's are not the 1.12 ones). The layer names the
+	// code itself; Reason keeps this sentinel so it never reads as a real 1.12 reason.
+	CastFailureUnmapped CastFailure = 255
 )
 
 // castFailureNames name the reasons in code order (SpellDefines.h:284-433).

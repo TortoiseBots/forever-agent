@@ -48,11 +48,11 @@ func TestBenchStartCapsTheRemovalAtTheEarlierRecordsUnits(t *testing.T) {
 	}
 }
 
-// TestBenchClearRereadsTheCountBeforeTheRemoval: a unit is used after the clear
-// read the count it proved the removal against, while the recorded instances
-// are unequipped. The removal must be computed from a count read right before
-// it, so it never takes the count below the run baseline (5 here).
-func TestBenchClearRereadsTheCountBeforeTheRemoval(t *testing.T) {
+// TestBenchClearReportsACountTheRemovalDidNotExplain: units leave the item
+// while the removal is in flight (a use the instance destroy did not make).
+// The count read before the removal no longer matches what the removal did, so
+// the clear reports it UNVERIFIED rather than claiming the baseline is back.
+func TestBenchClearReportsACountTheRemovalDidNotExplain(t *testing.T) {
 	prov, s, bags := bagProv(t)
 	benchGrants(prov, "Bheal")
 	bags.set(1708, 5) // the run baseline
@@ -63,13 +63,13 @@ func TestBenchClearRereadsTheCountBeforeTheRemoval(t *testing.T) {
 	var mu sync.Mutex
 	drank := false
 	s.tbFn = func(line string) []string {
-		if strings.HasPrefix(line, ".tb unequip") {
+		if strings.HasPrefix(line, ".tb removeitem Bheal guid") {
 			mu.Lock()
 			first := !drank
 			drank = true
 			mu.Unlock()
 			if first {
-				// The hire drinks five units after the clear's count read.
+				// The hire drinks five units while the removal is sent.
 				bags.consume(1708, 5)
 			}
 		}
@@ -77,13 +77,13 @@ func TestBenchClearRereadsTheCountBeforeTheRemoval(t *testing.T) {
 	}
 	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
 	if ok {
-		t.Fatalf("the removal must not be sent against a count that changed: %q", ev)
+		t.Fatalf("a count the removal did not explain must not read clean: %q", ev)
 	}
-	if got := bags.count(1708); got != 20 {
-		t.Fatalf("nothing may be removed from a changed count, bags=%d want 20", got)
+	if !strings.Contains(ev, "UNVERIFIED") {
+		t.Fatalf("the reason must say the removal is unverified: %q", ev)
 	}
-	if got := bags.seen(".tb removeitem"); len(got) != 0 {
-		t.Fatalf("no removal may go out for a changed count: %v", got)
+	if got := len(bags.seen(".tb removeitem")); got != 1 {
+		t.Fatalf("exactly one removal may go out, saw %d: %v", got, bags.seen(".tb removeitem"))
 	}
 }
 

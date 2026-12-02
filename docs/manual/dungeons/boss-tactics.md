@@ -4,7 +4,7 @@ title: Boss tactics
 description: Add kill-first, never-target, interrupt, dispel, no-dispel and move-out rules to a plan boss, and know which run mode plays them.
 tags: [dungeons, plans, tactics, combat]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-01T09:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T12:00:00Z }
 sources:
   - id: tactics-go
     resource: internal/tactics/tactics.go
@@ -26,8 +26,9 @@ sources:
 
 A tactics block sits on a leg's boss (`legs[].boss.tactics`) in a dungeon plan. It writes down what the agent's
 character does on that fight beyond its class rotation: kill an add first, leave a unit alone, interrupt a cast,
-dispel or leave an aura, and walk out of a cast circle or a ground effect. It is plan data only; the Turtle agent's
-brain reads it in leader mode (see [What acts on it](#what-acts-on-it)).
+dispel or leave an aura, and walk out of a cast circle or a ground effect. It is plan data only. The Turtle agent's
+brain reads all of it in leader mode, and `forever dungeon-play` runs the kill order, `never_target` and a
+`move_out` `cast` rule (see [What acts on it](#what-acts-on-it)).
 
 The block is optional. A boss without one, or with an empty block, is fought by the class rotation alone.
 
@@ -79,18 +80,25 @@ The loader reports the offending list by its plan path, for example
 
 # What acts on it
 
-Only the Turtle agent's `dungeon_run` in leader mode plays the block: mode `leader` (or its older name `group`, or an
-empty mode) with a brain, where the agent's own character is in the party and fights. The bosses with a non-empty
+The Turtle agent's `dungeon_run` in leader mode plays the whole block: mode `leader` (or its older name `group`, or
+an empty mode) with a brain, where the agent's own character is in the party and fights. The bosses with a non-empty
 block are handed to the brain for that run; the Turtle pages cover that run
-([Turtle dungeon guide](../turtle/agent/dungeon-guide.md)).
+([Turtle dungeon guide](../turtle/agent/dungeon-guide.md)). `forever dungeon-play` plays a part of it, below.
 
 Nothing else acts on it:
 
 - `forever dungeon-run` (commander mode) refuses a plan whose boss carries a non-empty block before login:
   `legs[0].boss: tactics: the party's fight tactics are not run by this round`. `forever dungeon-watch` loads the
   block without playing it, and so do the Turtle agent's commander and observe modes.
-- `forever dungeon-play` loads it and does not run it; the run notes once that the plan's tactics are not run
-  (`the bosses' fight tactics are not run by player runs v1`).
+- `forever dungeon-play` runs the block's kill order, `never_target` and a `move_out` `cast` rule, and refuses
+  none of it: the boss's `first` entries, then the tactics `kill_first` entries, then the boss; a `never_target`
+  entry is never the skull or the cross; and when a unit casts a `move_out` `cast` spell the leader stops swinging
+  and walks out of the plan's `yards` plus 3 yd, then waits out the cast. `interrupt`, `dispel` and `no_dispel` stay
+  the server module's own bots' work, and a `ground` rule is not run. The run notes the first once
+  (`interrupt and dispel are the bots' own (the module's boss tactic rows); the leader runs kill order, never_target
+  and move_out`) and, when a boss carries a `ground` rule, `move_out ground is not run by player runs`. Its own page
+  says what each rule does there
+  ([the fight's plan rules](dungeon-play.md#the-fights-plan-rules)).
 - `forever serve`'s `dungeon_run` method (`plan`, `lead_bot`) starts a module-led run by the plan's name on the
   server module: its bots fight by the module's own boss-tactics rows (`ai_boss_tactic`), and this block is not
   read. `plan-export` does not carry tactics into the run-leader rows either.

@@ -82,6 +82,11 @@ func newForeverDashRig(t *testing.T) *foreverDashRig {
 		t.Fatalf("openDashNav: %v", err)
 	}
 	t.Cleanup(planner.Close)
+	replay, err := openDashNav(mesh, navmesh.Forever, map[uint32]uint32{389: 0})
+	if err != nil {
+		t.Fatalf("openDashNav replay: %v", err)
+	}
+	t.Cleanup(replay.Close)
 	r.planner = planner
 	tk, err := routeedit.LoadTokens(r.tokens)
 	if err != nil {
@@ -92,7 +97,7 @@ func newForeverDashRig(t *testing.T) *foreverDashRig {
 		t.Fatal(err)
 	}
 	p := dashboard.NewPoller(dashboard.Options{ConfigDir: t.TempDir(), PlansDirs: []string{r.src}, Agents: "auto"})
-	ed, err := dashboard.NewEditor(p, dashboard.EditConfig{Source: r.src, Store: store, Tokens: tk, Nav: dashNav(planner, navmesh.Forever), Mmaps: mesh})
+	ed, err := dashboard.NewEditor(p, dashboard.EditConfig{Source: r.src, Store: store, Tokens: tk, Nav: dashNav(planner, navmesh.Forever, replay), Mmaps: mesh})
 	if err != nil {
 		t.Fatal(err)
 	}

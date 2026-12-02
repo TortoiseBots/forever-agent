@@ -450,16 +450,18 @@ func TestPlayLootMethodReadback(t *testing.T) {
 }
 
 // TestPlayRouteAcceptsRFCAndWC: the two milestone plans load for a player run with their kill order, tank preflight,
-// time budget and the two notes of what v1 does not act on.
+// time budget, crowd-control lists and boss tactics, and the one note left for what a player run does not act on.
 func TestPlayRouteAcceptsRFCAndWC(t *testing.T) {
 	cases := []struct {
-		file  string
-		legs  int
-		tank  int
-		first uint32
+		file   string
+		legs   int
+		tank   int
+		first  uint32
+		cc     uint32
+		bosses map[string]bool // the legs whose boss carries tactics
 	}{
-		{"../../../dungeons/ragefire_chasm.json", 9, 800, 11319},
-		{"../../../dungeons/wailing_caverns.json", 13, 850, 3671},
+		{"../../../dungeons/ragefire_chasm.json", 9, 800, 11319, 11319, map[string]bool{"taragaman": true, "jergosh": true}},
+		{"../../../dungeons/wailing_caverns.json", 13, 850, 3671, 3840, map[string]bool{"cobrahn_c": true, "pythas_c": true, "skum": true, "serpentis": true}},
 	}
 	for _, c := range cases {
 		t.Run(c.file, func(t *testing.T) {
@@ -480,11 +482,25 @@ func TestPlayRouteAcceptsRFCAndWC(t *testing.T) {
 			if len(r.KillFirst) == 0 || r.KillFirst[0] != c.first {
 				t.Fatalf("kill_first = %v; want it to start with %d", r.KillFirst, c.first)
 			}
-			if !slices.Contains(r.Notes, playNoCCNote) {
-				t.Fatalf("notes = %q; want the crowd-control note", r.Notes)
+			if !slices.Contains(r.CCPriority, c.cc) {
+				t.Fatalf("cc_priority = %v; want it to hold %d", r.CCPriority, c.cc)
+			}
+			if len(r.BossEntries) == 0 {
+				t.Fatalf("boss entries = %v; want every leg's boss read", r.BossEntries)
 			}
 			if !slices.Contains(r.Notes, playTacticsNote) {
 				t.Fatalf("notes = %q; want the boss-tactics note", r.Notes)
+			}
+			for _, note := range r.Notes {
+				if strings.Contains(note, "crowd control") {
+					t.Fatalf("notes = %q; want no crowd-control note", r.Notes)
+				}
+			}
+			for name := range c.bosses {
+				i, ok := r.LegNamed(name)
+				if !ok || r.Legs[i].Boss == nil || r.Legs[i].Boss.Tactics == nil {
+					t.Fatalf("leg %q: boss tactics = %+v; want them kept", name, r.Legs[i].Boss)
+				}
 			}
 		})
 	}
@@ -569,7 +585,7 @@ func TestPlayRouteRefusals(t *testing.T) {
 		})
 	}
 
-	// The fields a player run reads: accepted, and the two it loads without acting on are noted.
+	// The fields a player run reads: accepted.
 	p := playPlan()
 	p.KillFirst = []uint32{100}
 	p.TankMinHP = 800
