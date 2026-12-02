@@ -46,6 +46,9 @@ type castRefusal struct {
 // refusal the server names is the outcome; the fifth identical refusal in a row holds the spell, and a later call
 // answers an error before anything is sent.
 func (p *playPlayer) Cast(ctx context.Context, spell uint32, target wire.GUID) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	s := p.s
 	now := s.Now()
 	if h, ok := p.castRefused[spell]; ok && !h.until.IsZero() && now.Before(h.until) {
@@ -247,22 +250,15 @@ func (g *playBrainGame) StopAttack(context.Context) error           { return nil
 // Cast casts one spell through the player port, which is the session's cast port. A cast's wait is the port's own
 // (a six-second Pyroblast is not a three-second tick failure); an explicit cancel still ends it.
 func (g *playBrainGame) Cast(ctx context.Context, spell uint32, target neutral.GUID) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if spell == 0 {
 		return errors.New("cast needs a spell id")
 	}
 	to := g.guids.wire(target)
 	if target != 0 && to.IsZero() {
 		return fmt.Errorf("cast: unit %s is not one this session has seen", target)
-	}
-	// Ordinary damage stays on the run's skull. Some rotation rows name a unit directly (a melee_mob spell at an
-	// add on the leader); that bypasses ValFight, so a damage spell at another unit is aimed at the skull instead.
-	// An interrupt keeps its caster, and a self-centred spell keeps the caster as its target.
-	if !to.IsZero() && to != g.p.s.selfOrMover() && !g.p.target.IsZero() && to != g.p.target {
-		if m, ok := g.p.s.spellTable().Lookup(spell); ok {
-			if fl := m.Flags(); fl.Has(spells.FlagDamage) && !fl.Has(spells.FlagInterrupt) {
-				to = g.p.target
-			}
-		}
 	}
 	cctx, cancel := ctx, func() {}
 	switch {
@@ -312,6 +308,9 @@ func (g *playBrainGame) Pet() (brain.PetState, bool) {
 // petOrder sends one pet order through the serve action's own refusals (no pet, a dead pet, a mounted character, the
 // bar unknown or lacking the button), so a refusal is the brain's to read, never a packet the run sends anyway.
 func (g *playBrainGame) petOrder(ctx context.Context, p servePetActionParams) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if _, err := g.p.s.servePetAction(ctx, p); err != nil {
 		return fmt.Errorf("pet: %w", err)
 	}

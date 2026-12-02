@@ -164,22 +164,3 @@ func TestPlayBrainParamsHonorsAnExplicitRotation(t *testing.T) {
 		t.Fatalf("frost_mage: %+v %v", params, err)
 	}
 }
-
-// TestPlayBrainCastKeepsDamageOnTheSkull: a damage spell the rotation aims at another unit is sent at the run's skull
-// instead (an interrupt keeps its caster).
-func TestPlayBrainCastKeepsDamageOnTheSkull(t *testing.T) {
-	ctx := context.Background()
-	f, s := portSession(t, 116) // Frostbolt, a damage spell
-	f.castSpell = 116
-	other := unitGUID(8)
-	addUnitOnMap(t, s, other, 389, 15, 25, 30, 40, 40, 0)
-	p := newPlayPlayer(ctx, s)
-	p.target, p.attacking = f.target, true
-	g := newPlayBrainGame(p)
-	if err := g.Cast(ctx, 116, g.guids.brain(other)); err != nil {
-		t.Fatalf("Cast: %v", err)
-	}
-	if f.lastCastTarget.Unit != f.target {
-		t.Fatalf("the cast named %s, want the skull %s", f.lastCastTarget.Unit, f.target)
-	}
-}

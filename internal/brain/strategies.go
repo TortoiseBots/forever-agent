@@ -179,8 +179,11 @@ var ValFight = &Value[Fight]{Name: "fight", Calc: func(c *Ctx) Fight {
 	// empty rather than guessing another unit.
 	focused := false
 	if focus, ok := c.G.(FocusGame); ok {
+		// The driver owns the kill order, so its answer is authoritative even when it is empty: a game with no
+		// focus (the player run outside its fight, or before its skull is readable) has no fight target, and no
+		// tank, selection or kill_first fallback may invent one.
+		focused = true
 		if id := focus.Focus(); id != 0 {
-			focused = true
 			if u, ok := c.Unit(id); ok && hostileMob(u) && u.InCombat && !neverTarget(c, u) {
 				f.Mob, f.Source = u, "focus"
 			}

@@ -963,13 +963,14 @@ func (p *playPlayer) Rest(ctx context.Context, limit time.Duration) error {
 	start := p.s.Now()
 	p.s.rest(ctx, 0.8, limit)
 	if p.brain != nil {
-		// Out of combat, alive and still inside the rest's budget: the brain's pet calls (Call Pet, Revive Pet) and
-		// upkeep are reachable here, never in a fight tick. An ambush or a rest that used its whole limit gets no
-		// tick, and a REST cast keeps the rest's remaining deadline.
-		if deadline := start.Add(limit); p.s.Now().Before(deadline) && p.Phase() == driver.PhaseAlive && !p.s.selfObject().InCombat {
-			if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-				deadline = d // the run's own deadline, when it is nearer than the rest's
-			}
+		// Out of combat, alive and still inside the rest's (and the run's) remaining budget: the brain's pet calls
+		// (Call Pet, Revive Pet) and upkeep are reachable here, never in a fight tick. An ambush, an expired run or a
+		// rest that used its whole limit gets no tick, and a REST cast keeps that effective deadline.
+		deadline := start.Add(limit)
+		if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+			deadline = d
+		}
+		if ctx.Err() == nil && p.s.Now().Before(deadline) && p.Phase() == driver.PhaseAlive && !p.s.selfObject().InCombat {
 			p.brainRestDeadline = deadline
 			p.tickBrain(ctx, false)
 			p.brainRestDeadline = time.Time{}

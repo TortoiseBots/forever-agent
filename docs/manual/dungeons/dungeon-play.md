@@ -133,9 +133,10 @@ table.
   rest's budget still has time: that is where its pet calls (Call Pet, Revive Pet) and upkeep run, and a cast there
   keeps the rest's remaining deadline. The brain has no thread of its own, and its movement is off: the run's walker
   owns where the leader stands.
-- The brain's fight target is the run's **skull**: ordinary damage and the pet's attack stay on the unit the party
-  was ordered onto, whichever way the tank's or the player's selection moves. Only a cast's own unit may differ — an
-  interrupt names the caster, a heal its ally.
+- The brain's fight target is the run's **skull**: the driver's target comes before the tank's pick, the player's
+  selection or a mob on the player, and an empty target (outside the run's fight) is no fight at all, so the REST tick
+  starts nothing. An action that names its own unit keeps it — an interrupt names the caster, a heal its ally, and a
+  rotation row written for `melee_mob` names the mob on the leader.
 - The plan's boss tactics become the brain's **encounters**. While the boss (or an add the plan names with it) is in
   view and in combat, the tactics' `kill_first`, `never_target`, `interrupt`, `dispel` and `no_dispel` rows bend the
   brain's rules, so the leader interrupts the cast the plan names and dispels the aura it names with its own class
