@@ -3,7 +3,7 @@
   "name": "stormwind_stockade",
   "kind": "dungeon",
   "status": "draft (not mapped, not live-checked)",
-  "forever_status": "exported (2026-11-24: all 90 units match ForeverCore map-34 spawns and every exported segment walks on the Forever tiles; 2026-12-02 karrz import batch 1 merged the stockade tactics lists: fleers 1706, 1707, 1708, 1711, 1715; the source adds no cc_priority or kill_first entry, and the plan's rows and walk are unchanged)",
+  "forever_status": "exported (2026-11-24: all 90 units match ForeverCore map-34 spawns; 2026-12-02 karrz import batch 1 merged the stockade tactics lists: fleers 1706, 1707, 1708, 1711, 1715; the source adds no cc_priority or kill_first entry, and the plan's rows and walk are unchanged. plan-check --forever reports 87 points with 0 issues and 1 walk point the run's walk cannot complete (leg 1 pull group 6's computed stand), pre-existing and left untouched by this round)",
   "map": 34,
   "entrance": {"x": 48.9849, "y": 0.483882, "z": -16.3942},
   "entrance_trigger": 101,
