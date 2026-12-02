@@ -10,7 +10,7 @@
 --
 -- Tables: ai_dungeon_plan, ai_dungeon_leg, ai_dungeon_step, ai_dungeon_step_unit, ai_dungeon_boss.
 
--- shadowfang_keep: map 33, 11 legs, 124 steps, 65 pull groups, 140 unit rows
+-- shadowfang_keep: map 33, 11 legs, 125 steps, 65 pull groups, 140 unit rows
 START TRANSACTION;
 DELETE FROM `ai_dungeon_step_unit` WHERE `plan` = 'shadowfang_keep';
 DELETE FROM `ai_dungeon_step` WHERE `plan` = 'shadowfang_keep';
@@ -78,8 +78,9 @@ INSERT INTO `ai_dungeon_step` (`plan`, `leg`, `seq`, `kind`, `entry`, `x`, `y`, 
 ('shadowfang_keep', 3, 5, 'pull', 0, -232.180, 2212.890, 97.350, 10.000, 0, 0, 0, 0, '3877', 'pull group 3'),
 ('shadowfang_keep', 3, 6, 'boss', 4278, -222.592, 2259.440, 102.839, 0.000, 0, 0, 0, 0, '', 'boss'),
 ('shadowfang_keep', 4, 0, 'move', 0, -243.700, 2116.900, 81.300, 0.000, 0, 0, 0, 0, '', 'to'),
-('shadowfang_keep', 4, 1, 'open', 18895, -242.580, 2159.050, 90.620, 0.000, 0, 0, 0, 0, '', 'open'),
-('shadowfang_keep', 4, 2, 'wait_object', 18895, -242.580, 2159.050, 90.620, 0.000, 0, 1, 256, 60, '', 'wait for object 18895 active or gone: The Courtyard Door (18895, spawn 20835) was not seen open or gone 60 s after the party used it (a ready door toggles to active on the core''s GameObjUse; gone_ok counts it gone once it was seen, as the freed-NPC script'),
+('shadowfang_keep', 4, 1, 'move', 0, -242.600, 2156.000, 90.800, 0.000, 0, 0, 0, 0, '', 'stand'),
+('shadowfang_keep', 4, 2, 'open', 18895, -242.580, 2159.050, 90.620, 0.000, 0, 0, 0, 0, '', 'open'),
+('shadowfang_keep', 4, 3, 'wait_object', 18895, -242.580, 2159.050, 90.620, 0.000, 0, 1, 256, 60, '', 'wait for object 18895 active or gone: The Courtyard Door (18895, spawn 20835) was not seen open or gone 60 s after the party used it (a ready door toggles to active on the core''s GameObjUse; gone_ok counts it gone once it was seen, as the freed-NPC script'),
 ('shadowfang_keep', 5, 0, 'move', 0, -200.860, 2191.010, 79.848, 0.000, 0, 0, 0, 0, '', 'to'),
 ('shadowfang_keep', 5, 1, 'pull', 0, -202.440, 2187.570, 79.850, 13.800, 0, 0, 0, 0, '3853,3862', 'pull group 0'),
 ('shadowfang_keep', 5, 2, 'pull', 0, -200.540, 2159.630, 79.840, 12.000, 0, 0, 0, 0, '3853,3862', 'pull group 1'),
