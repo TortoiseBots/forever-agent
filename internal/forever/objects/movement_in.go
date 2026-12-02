@@ -266,8 +266,11 @@ type MoveTeleport struct {
 	Sequence  uint32
 	// X, Y, Z is the destination and O the orientation the mover adopts there. The packet itself carries the
 	// position as TaggedPosition<Position::XYZ> (three floats) and the orientation as a separate Facing float
-	// (MovementPackets.cpp:813-816), which Unit::SendTeleportPacket fills from the destination's orientation
-	// (Unit.cpp:13699), so O is Facing.
+	// (MovementPackets.cpp:813-816), which Unit::SendTeleportPacket fills from the destination orientation
+	// (Unit.cpp:13699), so O is Facing. With Transport set, X/Y/Z/O are the offset in the transport's frame, not a
+	// world point (Player::TeleportTo writes the deck offset into TeleportLocation::Location): the core's own
+	// near-teleport path applies it with Position::RelocateOffset to get the world position
+	// (Player.cpp:1425-1434).
 	X, Y, Z      float32
 	O            float32
 	Facing       float32

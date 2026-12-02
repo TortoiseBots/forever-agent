@@ -226,7 +226,11 @@ func (s *session) mapFrame(now time.Time) (mapview.Frame, bool) {
 		})
 	}
 	for _, o := range s.world.GameObjects(mx, my, mz) {
-		gx, gy, gz := o.Position(now)
+		gx, gy, gz, known := s.world.PositionKnown(o, now)
+		if !known {
+			// A boat's position is unknown this phase: 0,0,0 is not a place, so its frame is left out.
+			continue
+		}
 		f.Objects = append(f.Objects, mapview.ObjectFrame{
 			GUID: serveMapGUID(o.GUID), Entry: uint32(max(o.Info.Entry, 0)), Name: s.world.Name(o),
 			Type: gameObjectTypeName(o.Info.GOType), Pos: mapview.Pos{X: gx, Y: gy, Z: gz},

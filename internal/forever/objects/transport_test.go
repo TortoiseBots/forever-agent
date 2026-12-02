@@ -749,18 +749,102 @@ func TestTransportTeleportClearsRide(t *testing.T) {
 	if o.Transport == nil {
 		t.Fatal("the create's transport is missing")
 	}
-	// A ground teleport leaves the old ride.
-	w.ApplyTeleport(MoveTeleport{MoverGUID: unit, X: 1, Y: 2, Z: 3}, now.Add(time.Second))
+	// A ground teleport leaves the old ride and takes the packet's world position.
+	w.ApplyTeleport(MoveTeleport{MoverGUID: unit, X: 10, Y: 20, Z: 30}, now.Add(time.Second))
 	o, _ = w.Object(unit)
 	if o.Transport != nil {
 		t.Fatalf("a ground teleport kept the ride: %+v", o.Transport)
 	}
-	// A transport teleport names the destination's transport.
+	if o.X != 10 || o.Y != 20 || o.Z != 30 {
+		t.Fatalf("a ground teleport's world position: %.1f %.1f %.1f", o.X, o.Y, o.Z)
+	}
+	// A transport teleport names the destination's transport, and its position is the offset in that transport's
+	// frame, not a world point (Unit::SendTeleportPacket writes TeleportLocation::Location, the deck offset). This
+	// transport is not placed, so the last world position the server sent stays.
 	g := transport
-	w.ApplyTeleport(MoveTeleport{MoverGUID: unit, X: 1, Y: 2, Z: 3, Transport: &g}, now.Add(2*time.Second))
+	w.ApplyTeleport(MoveTeleport{MoverGUID: unit, X: 1, Y: 2, Z: 3, O: 0.5, Transport: &g}, now.Add(2*time.Second))
 	o, _ = w.Object(unit)
 	if o.Transport == nil || o.Transport.GUID != transport {
 		t.Fatalf("a transport teleport: %+v", o.Transport)
+	}
+	if o.Transport.X != 1 || o.Transport.Y != 2 || o.Transport.Z != 3 || o.Transport.O != 0.5 {
+		t.Fatalf("the transport teleport's offset: %+v", *o.Transport)
+	}
+	if o.X != 10 || o.Y != 20 || o.Z != 30 {
+		t.Fatalf("an unplaced transport's teleport replaced the world position: %.1f %.1f %.1f", o.X, o.Y, o.Z)
+	}
+}
+
+func TestTransportTeleportOntoLift(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	lift := wire.GUID{Low: 0x51, High: 0xF110000000000000}
+	unit := wire.GUID{Low: 0x64, High: 0xF130000000000000}
+	w := NewWorld(0)
+	tbl := NewTransportTable([]db2.TransportAnimationRow{
+		{ID: 1, TransportID: 9001, TimeIndex: 0, Pos: [3]float32{0, 0, 0}},
+		{ID: 2, TransportID: 9001, TimeIndex: 2000, Pos: [3]float32{0, 10, 0}},
+	}, nil)
+	w.SetTransportTable(tbl)
+	progress := float32(0)
+	w.Apply(mustUpdate(t, buildUpdate(
+		buildCreateBlock(lift, TypeGameObject,
+			buildTransportMove(transportMoveSpec{stationary: true, gameObject: true, stationaryPos: [4]float32{100, 200, 30, 0}, hasPathProgress: true, pathProgress: progress}),
+			goCreateValues(goCreateSpec{entry: 9001, typeID: goTypeTransport, state: goStateTransportActive})),
+		buildCreateBlock(unit, TypeUnit,
+			buildTransportMove(transportMoveSpec{stationary: true, stationaryPos: [4]float32{5, 6, 7, 0}}),
+			buildUnitCreate(unitCreateSpec{})))), now)
+	// The teleport onto the lift's deck is the offset (1,0,0) in the lift's frame; the placed lift gives the world
+	// position: its path node at 1 s is (0,5,0), plus the stationary (100,200,30), plus the rotated offset.
+	liftGUID := lift
+	w.ApplyTeleport(MoveTeleport{MoverGUID: unit, X: 1, Y: 0, Z: 0, O: 0, Transport: &liftGUID}, now.Add(time.Second))
+	o, _ := w.Object(unit)
+	if o.Transport == nil || o.Transport.GUID != lift || !near(o.Transport.X, 1) {
+		t.Fatalf("the deck offset: %+v", o.Transport)
+	}
+	// The world position is derived at the teleport and again by PositionAndOffset as the lift moves.
+	if !near(o.X, 101) || !near(o.Y, 205) || !near(o.Z, 30) {
+		t.Fatalf("the derived world position: %.2f %.2f %.2f", o.X, o.Y, o.Z)
+	}
+	x, y, z, off := w.PositionAndOffset(o, now.Add(1500*time.Millisecond))
+	// At 1.5 s the lift is 3/4 of the way up: (0,7.5,0).
+	if !near(x, 101) || !near(y, 207.5) || !near(z, 30) {
+		t.Fatalf("the lift's position at 1.5 s: %.2f %.2f %.2f", x, y, z)
+	}
+	if off == nil || off.GUID != lift || !near(off.X, 1) {
+		t.Fatalf("the reported offset: %+v", off)
+	}
+}
+
+func TestTransportTeleportOntoBoat(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	boat := wire.GUID{Low: 0x52, High: 0xF110000000000000}
+	unit := wire.GUID{Low: 0x65, High: 0xF130000000000000}
+	w := NewWorld(0)
+	w.Apply(mustUpdate(t, buildUpdate(
+		buildCreateBlock(boat, TypeGameObject,
+			buildTransportMove(transportMoveSpec{stationary: true, gameObject: true, serverTime: true, serverTimeMS: 5000, isTransport: true, timeOffset: 1000}),
+			goCreateValues(goCreateSpec{entry: 20808, typeID: goTypeMapObjTransport, state: goStateTransportActive, level: 240000})),
+		buildCreateBlock(unit, TypeUnit,
+			buildTransportMove(transportMoveSpec{stationary: true, stationaryPos: [4]float32{40, 50, 60, 0}}),
+			buildUnitCreate(unitCreateSpec{})))), now)
+	// A boat's position is unknown this phase, so the deck offset cannot become a world point: the unit keeps the
+	// last world position the server sent, and the offset is reported beside it.
+	w.ApplyTeleport(MoveTeleport{MoverGUID: unit, X: 1, Y: 2, Z: 3, O: 0.5, Transport: &boat}, now.Add(time.Second))
+	o, _ := w.Object(unit)
+	if o.Transport == nil || o.Transport.GUID != boat || o.Transport.X != 1 || o.Transport.Y != 2 || o.Transport.Z != 3 {
+		t.Fatalf("the boat's deck offset: %+v", o.Transport)
+	}
+	x, y, z, off := w.PositionAndOffset(o, now.Add(time.Second))
+	if x != 40 || y != 50 || z != 60 {
+		t.Fatalf("a boat teleport replaced the world position: %.1f %.1f %.1f", x, y, z)
+	}
+	if off == nil || off.GUID != boat || off.X != 1 || off.O != 0.5 {
+		t.Fatalf("the reported offset: %+v", off)
+	}
+	// The boat itself still has no known position.
+	b, _ := w.Object(boat)
+	if _, _, _, ok := w.PositionKnown(b, now); ok {
+		t.Fatal("a boat reported a known position")
 	}
 }
 

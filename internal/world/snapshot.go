@@ -7,6 +7,7 @@
 package world
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
 
@@ -151,13 +152,32 @@ type GameObject struct {
 	CreatedBy GUID   `json:"created_by,omitempty"` // the unit that summoned it
 	// The transport fields, for a game object of type 11 or 15 only. TransportKind is "elevator" or
 	// "map_transport"; PeriodMS and PathMS its path's period and progress; Stopped whether it stands still;
-	// PositionSource "animated", "stationary" or "unknown" (an unknown position is not reported: X/Y/Z stay 0 and
-	// the distance is -1).
+	// PositionSource "animated", "stationary" or "unknown". With "unknown" (a boat) x/y/z are left out and the
+	// distance is -1, so 0,0,0 is never reported as its place.
 	TransportKind  string `json:"transport_kind,omitempty"`
 	PeriodMS       uint32 `json:"period_ms,omitempty"`
 	PathMS         *int64 `json:"path_ms,omitempty"`
 	Stopped        bool   `json:"stopped,omitempty"`
 	PositionSource string `json:"position_source,omitempty"`
+}
+
+// MarshalJSON leaves out x, y and z for a transport whose position is unknown this phase (a boat: the server sends
+// no usable position for it), so 0,0,0 is never read as a place. A known position, zeros included, is written as
+// usual.
+func (g GameObject) MarshalJSON() ([]byte, error) {
+	type plain GameObject
+	b, err := json.Marshal(plain(g))
+	if err != nil || g.PositionSource != "unknown" {
+		return b, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(b, &fields); err != nil {
+		return nil, err
+	}
+	delete(fields, "x")
+	delete(fields, "y")
+	delete(fields, "z")
+	return json.Marshal(fields)
 }
 
 // DynamicObject is the area a ground spell leaves: Blizzard, Rain of Fire, a consecration, a fire patch under a boss. The

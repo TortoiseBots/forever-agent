@@ -1725,7 +1725,14 @@ func (s *session) queryNames(ctx context.Context) {
 func (s *session) queryGameObjects(ctx context.Context, entries []int32) {
 	objs := s.world.GameObjects(s.report.WalkClientPos[0], s.report.WalkClientPos[1], s.report.WalkClientPos[2])
 	guidOf := make(map[int32]wire.GUID, len(objs))
+	now := s.Now()
 	for _, o := range objs {
+		if _, _, _, known := s.world.PositionKnown(o, now); !known {
+			// A boat's position is unknown this phase, so its GUID must not stand for the entry at 0,0,0. The query
+			// names the entry and the answer caches its name, so the boat loses nothing: guidOf[e] stays zero for an
+			// entry no placed object of it stands in for.
+			continue
+		}
 		if _, ok := guidOf[o.Info.Entry]; !ok {
 			guidOf[o.Info.Entry] = o.GUID
 		}
@@ -2351,6 +2358,17 @@ func (s *session) handle(ctx context.Context, ev event) error {
 		s.world.ApplyTeleport(t, s.transport().Now())
 		s.cancelKnockback(t.MoverGUID)
 		if t.MoverGUID == s.self {
+			// The graveyard teleport carries TransportGUID as an *engaged* empty GUID: RepopAtGraveyard passes
+			// ObjectGuid::Empty into the Optional (Player.cpp:5254-5259), so the bit is set while the GUID is
+			// empty. An empty transport is no transport (the capture's release teleport is exactly this shape).
+			if (t.Transport != nil && !t.Transport.IsZero()) || t.HasVehicle {
+				// A transport teleport's position is the deck offset, not a world point, so it must not be stated as
+				// one: that would clear z_unknown and confirm a pending landing at the wrong height. An ack would
+				// tell the server the client is standing on the transport's seat, which this round cannot model:
+				// report it and end the walk instead of sending an ack the client cannot honour.
+				s.opts.logf("world: teleport onto a transport: not handled (transport %v, vehicle %v)", t.Transport != nil, t.HasVehicle)
+				return fmt.Errorf("world: teleport onto a transport: not handled (transport %v, vehicle %v)", t.Transport != nil, t.HasVehicle)
+			}
 			s.endFall()
 			s.selfTeleports++
 			s.clearSummonOffer()
@@ -2361,15 +2379,6 @@ func (s *session) handle(ctx context.Context, ev event) error {
 				// for the rest of the session).
 				s.taxiFlight.pending = false
 				s.opts.logf("world: a teleport of the character ends the flight whose landing was not seen")
-			}
-			// The graveyard teleport carries TransportGUID as an *engaged* empty GUID: RepopAtGraveyard passes
-			// ObjectGuid::Empty into the Optional (Player.cpp:5254-5259), so the bit is set while the GUID is
-			// empty. An empty transport is no transport (the capture's release teleport is exactly this shape).
-			if (t.Transport != nil && !t.Transport.IsZero()) || t.HasVehicle {
-				// An ack would tell the server the client is standing on the transport's seat, which this round
-				// cannot model: report it and end the walk instead of sending an ack the client cannot honour.
-				s.opts.logf("world: teleport onto a transport: not handled (transport %v, vehicle %v)", t.Transport != nil, t.HasVehicle)
-				return fmt.Errorf("world: teleport onto a transport: not handled (transport %v, vehicle %v)", t.Transport != nil, t.HasVehicle)
 			}
 			// The server waits for CMSG_MOVE_TELEPORT_ACK before it accepts movement from the new position
 			// (MovementHandler.cpp:424-480 reads it on the instance socket). Apply the destination, the facing and

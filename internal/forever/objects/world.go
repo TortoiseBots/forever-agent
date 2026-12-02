@@ -504,6 +504,18 @@ func (w *World) PositionOf(o *Object, now time.Time) (x, y, z float32) {
 	return x, y, z
 }
 
+// PositionKnown is PositionOf for a caller that must not report 0,0,0 as a place: ok is false when the object is a
+// transport whose position this phase cannot know (a boat, whose create's stationary position is 0,0,0 and never
+// its place; or an elevator with neither animation data nor a stationary position). Every other object has a
+// position, a real (0,0,0) included.
+func (w *World) PositionKnown(o *Object, now time.Time) (x, y, z float32, ok bool) {
+	if st := o.TransportState; st != nil && st.PositionSource(o.Positioned) == "unknown" {
+		return 0, 0, 0, false
+	}
+	x, y, z = w.PositionOf(o, now)
+	return x, y, z, true
+}
+
 // PositionAndOffset is PositionOf and the offset that produced the position: the movement info's XYZO, or a
 // transport-local spline's interpolated point while that spline is the newest thing the server said. A row that
 // reports both must use these together, so its transport.x/y/z and its world x/y/z describe the same instant.
@@ -1028,16 +1040,28 @@ func (w *World) ApplyTeleport(t MoveTeleport, received time.Time) {
 	}
 	w.updated++
 	w.touchLocked(o, received)
-	o.X, o.Y, o.Z, o.O = t.X, t.Y, t.Z, t.O
-	o.Positioned = true
 	o.Spline = nil
 	// The teleport decides the ride too: no transport GUID leaves the old one (a graveyard teleport, a summon on the
-	// ground), and a transport GUID is the destination's transport. The packet carries no offset, so the row names
-	// the transport with a zero offset until a movement block or relay refines it.
+	// ground), and a transport GUID is the destination's transport.
 	if t.Transport == nil || t.Transport.IsZero() {
+		o.X, o.Y, o.Z, o.O = t.X, t.Y, t.Z, t.O
+		o.Positioned = true
 		o.Transport = nil
-	} else {
-		o.Transport = &TransportInfo{GUID: *t.Transport}
+		return
+	}
+	// A transport teleport's position is the destination's offset in the transport's frame, never a world point:
+	// Unit::SendTeleportPacket writes TeleportLocation::Location, which Player::TeleportTo sets to the deck offset
+	// for a transport (Player.cpp:1425-1434), and the client adds it to the transport's placed position
+	// (Position::RelocateOffset, Position.cpp:34-40). The previous world position therefore stays until a placed
+	// transport (an elevator on its animation path) can give the new one; a boat's is unknown this phase.
+	offset := [3]float32{t.X, t.Y, t.Z}
+	o.Transport = &TransportInfo{GUID: *t.Transport, X: t.X, Y: t.Y, Z: t.Z, O: t.O}
+	if tr := w.objects[*t.Transport]; tr != nil {
+		if tx, ty, tz, ok := tr.TransportState.PositionAt(received); ok {
+			o.X, o.Y, o.Z = rotateOffset(tx, ty, tz, tr.O, offset)
+			o.O = tr.O + t.O
+			o.Positioned = true
+		}
 	}
 }
 

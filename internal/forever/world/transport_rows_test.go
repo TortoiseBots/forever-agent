@@ -303,3 +303,51 @@ func TestTransportUnitRow(t *testing.T) {
 		}
 	}
 }
+
+// TestObjectChoiceUsesThePlacedPosition: --at and the ambiguity report must use the same world point as the reach
+// filter. Two lifts of one entry stand 5 yd apart at spawn; a second into their paths swaps their placed points, so a
+// spawn-based --at picks the wrong lift.
+func TestObjectChoiceUsesThePlacedPosition(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	near := wire.GUID{Low: 0x51, High: 0xF110000000000000}
+	far := wire.GUID{Low: 0x53, High: 0xF110000000000000}
+	w := objects.NewWorld(0)
+	tbl := objects.NewTransportTable([]db2.TransportAnimationRow{
+		{ID: 1, TransportID: 9001, TimeIndex: 0, Pos: [3]float32{0, 0, 0}},
+		{ID: 2, TransportID: 9001, TimeIndex: 2000, Pos: [3]float32{0, 10, 0}},
+	}, nil)
+	w.SetTransportTable(tbl)
+	progress := float32(0)
+	trApply(t, w, now,
+		trCreateBlock(near, objects.TypeGameObject,
+			trMove([4]float32{100, 200, 30, 0}, false, 0, false, &progress),
+			trGOValues(9001, 11, 24, 0, [4]float32{0, 0, 0, 1})),
+		trCreateBlock(far, objects.TypeGameObject,
+			trMove([4]float32{100, 195, 30, 0}, false, 0, false, &progress),
+			trGOValues(9001, 11, 24, 0, [4]float32{0, 0, 0, 1})))
+	now = now.Add(time.Second) // both paths are 5 yd up: near is at y 205, far at y 200
+	s := &session{world: w, nowFn: func() time.Time { return now }}
+	const standX, standY, standZ = 100, 200, 30
+	matches := s.objectsOfEntry(standX, standY, standZ, 100, 9001)
+	if len(matches) != 2 {
+		t.Fatalf("%d matches, want both lifts", len(matches))
+	}
+	if matches[0].obj.GUID != far || !near32(matches[0].y, 200) || !near32(matches[1].y, 205) {
+		t.Fatalf("the resolved points are not far (200) then near (205): %f %f", matches[0].y, matches[1].y)
+	}
+	// --at the stand picks the far lift, whose placed point is on it; the near lift's spawn point is the one that
+	// stands there, so a spawn-based choice would pick the near lift.
+	s.opts.AtSet, s.opts.AtRange = true, 2
+	s.opts.AtX, s.opts.AtY, s.opts.AtZ = standX, standY, standZ
+	idx, err := s.chooseObject(matches, 9001)
+	if err != nil || matches[idx].obj.GUID != far {
+		t.Fatalf("--at chose %v (err %v), want the far lift at its placed point", matches[idx].obj.GUID, err)
+	}
+	cands := objectCandidates(matches)
+	if len(cands) != 2 || !near32(cands[0].Y, 200) || !near32(cands[1].Y, 205) || !near32(cands[1].Distance, 5) {
+		t.Fatalf("the ambiguity report does not name the placed points: %+v", cands)
+	}
+}
+
+// near32 compares two floats within a hair.
+func near32(a, b float32) bool { return math.Abs(float64(a-b)) < 1e-4 }
