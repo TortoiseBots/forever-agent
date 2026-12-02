@@ -137,6 +137,14 @@ type Info struct {
 	GODisplayID   int32
 	GOFlags       uint32
 	GOFaction     int32
+	// GOParentRotation is GameObjectData::ParentRotation (x, y, z, w): the quaternion an elevator's path is
+	// rotated by before its stationary position is added (GameObject.cpp:322-336). GOLevel is
+	// GameObjectData::Level: for an elevator the game time at which the current move ends (OnStateChanged,
+	// GameObject.cpp:275), for a boat the path's period (Transport::GetTransportPeriod, Transport.h:83-84) and
+	// for any other object the level of the player who created it. The create block writes the field twice
+	// (UpdateFields.cpp:7539 and :7550) with the same value.
+	GOParentRotation [4]float32
+	GOLevel          int32
 	// GOCreatedBy is the unit that summoned the object (GameObjectData::CreatedBy): a mage's ritual, a hunter's trap.
 	GOCreatedBy wire.GUID
 
@@ -190,6 +198,7 @@ type Fields struct {
 	MountDisplayID, NativeDisplayID                               bool
 	PetNumber, CreatedBySpell, CreatureFamily, PetFlags           bool
 	GOState, GOType, GODisplayID, GOFlags, GOFaction, GOCreatedBy bool
+	GOParentRotation, GOLevel                                     bool
 	Owner, CorpseDisplayID, Caster, SpellID, DynRadius            bool
 	Vendor                                                        bool
 	ItemOwner, ContainedIn, StackCount, Durability, MaxDurability bool
@@ -333,6 +342,7 @@ func (f *Fields) all() {
 		MountDisplayID: true, NativeDisplayID: true,
 		PetNumber: true, CreatedBySpell: true, CreatureFamily: true, PetFlags: true,
 		GOState: true, GOType: true, GODisplayID: true, GOFlags: true, GOFaction: true, GOCreatedBy: true,
+		GOParentRotation: true, GOLevel: true,
 		Owner: true, CorpseDisplayID: true, Caster: true, SpellID: true, DynRadius: true,
 		Vendor:    true,
 		ItemOwner: true, ContainedIn: true, StackCount: true, Durability: true, MaxDurability: true,
@@ -1297,11 +1307,15 @@ func (i *Info) readGameObjectCreate(b *wire.Buffer) error {
 	i.guid(b) // GuildGUID
 	i.GOFlags = b.ReadU32()
 	i.f.GOFlags = true
-	b.Skip(4)  // FlagsB
-	b.Skip(16) // ParentRotation (quaternion)
+	b.Skip(4) // FlagsB
+	for n := range i.GOParentRotation {
+		i.GOParentRotation[n] = b.ReadFloat32()
+	}
+	i.f.GOParentRotation = true
 	i.GOFaction = b.ReadI32()
 	i.f.GOFaction = true
-	b.Skip(4) // Level (the level of the player who created the object)
+	i.GOLevel = b.ReadI32() // the Classic 1.60 int32 at +0x74: the level of the player who created the object, and an
+	i.f.GOLevel = true      // elevator's move end / a boat's period (see Info.GOLevel)
 	i.GOState = b.ReadI8()
 	i.f.GOState = true
 	i.GOType = b.ReadI8()
@@ -1309,10 +1323,10 @@ func (i *Info) readGameObjectCreate(b *wire.Buffer) error {
 	b.Skip(1) // PercentHealth
 	b.Skip(4) // ArtKit
 	doodads := int(b.ReadU32())
-	b.Skip(4)  // CustomParam
-	b.Skip(4)  // Level
-	b.Skip(4)  // AnimGroupInstance
-	b.Skip(12) // UiWidgetItemID, UiWidgetItemQuality, UiWidgetItemCount
+	b.Skip(4)               // CustomParam
+	i.GOLevel = b.ReadI32() // Level, written a second time (the same field)
+	b.Skip(4)               // AnimGroupInstance
+	b.Skip(12)              // UiWidgetItemID, UiWidgetItemQuality, UiWidgetItemCount
 	effects := int(b.ReadU32())
 	if doodads < 0 || doodads > maxDynamicSize || effects < 0 || effects > maxDynamicSize {
 		return parseFail(ReasonCountOverLimit, "objects: game object create names %d/%d dynamic entries", doodads, effects)
@@ -1404,14 +1418,18 @@ func (i *Info) readGameObjectUpdate(b *wire.Buffer) error {
 		b.Skip(4) // FlagsB
 	}
 	if has(14) {
-		b.Skip(16) // ParentRotation
+		for n := range i.GOParentRotation {
+			i.GOParentRotation[n] = b.ReadFloat32()
+		}
+		i.f.GOParentRotation = true
 	}
 	if has(15) {
 		i.GOFaction = b.ReadI32()
 		i.f.GOFaction = true
 	}
 	if has(16) {
-		b.Skip(4) // the Classic-only int32 at +0x74 (Level)
+		i.GOLevel = b.ReadI32() // the Classic-only int32 at +0x74 (Level)
+		i.f.GOLevel = true
 	}
 	if has(17) {
 		i.GOState = b.ReadI8()
@@ -1431,7 +1449,8 @@ func (i *Info) readGameObjectUpdate(b *wire.Buffer) error {
 		b.Skip(4) // CustomParam
 	}
 	if has(16) {
-		b.Skip(4) // Level, written a second time for the Classic client
+		i.GOLevel = b.ReadI32() // Level, written a second time for the Classic client (the same field)
+		i.f.GOLevel = true
 	}
 	for _, cb := range []int{22, 23, 24, 25, 26} { // AnimGroupInstance, UiWidgetItem*
 		if has(cb) {

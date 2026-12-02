@@ -191,6 +191,19 @@ type MoveBlock struct {
 	// StationaryPosition is the Stationary block's XYZO (WorldObject::GetStationaryPosition).
 	StationaryPosition [4]float32
 	PauseTimes         []uint32
+	// ServerTimeValue is the ServerTime block's GameTimeMS (BaseEntity.cpp:437-438), the game time the server sent
+	// the block at; HasServerTime is the block's own flag, same as ServerTime.
+	ServerTimeValue uint32
+	// The GameObject block (BaseEntity.cpp:459-483). IsTransport marks a boat or zeppelin
+	// (GAMEOBJECT_TYPE_MAP_OBJ_TRANSPORT): TimeOffset is its path time at send, NextStopTimestamp (with
+	// HasNextStopTimestamp) and IsStopped its stop state. PathProgress is an elevator's progress through its path
+	// as a fraction of the period (GameObject.cpp:195); nil when the block did not carry it.
+	IsTransport          bool
+	TimeOffset           uint32
+	NextStopTimestamp    uint32
+	HasNextStopTimestamp bool
+	IsStopped            bool
+	PathProgress         *float32
 	// GUIDs are the packed GUIDs the block carried besides the mover's (standing-on, transport, victim, ...),
 	// for the fixture audit.
 	GUIDs []wire.GUID
@@ -895,18 +908,23 @@ func parseMovementBlock(b *wire.Buffer) (*MoveBlock, error) {
 	}
 
 	if mv.MovementTransport {
-		mv.guid(b) // the transport's GUID (WorldObject::m_movementInfo.transport)
-		b.Skip(16) // its position
-		b.Skip(1)  // seat
-		b.Skip(4)  // time
+		t := &TransportInfo{}
+		t.GUID = mv.guid(b) // the transport's GUID (WorldObject::m_movementInfo.transport)
+		t.X = b.ReadFloat32()
+		t.Y = b.ReadFloat32()
+		t.Z = b.ReadFloat32()
+		t.O = b.ReadFloat32()
+		t.Seat = b.ReadI8()
+		t.Time = b.ReadU32()
 		hasPrev := b.ReadBit()
 		hasVehicle := b.ReadBit()
 		if hasPrev {
-			b.Skip(4)
+			t.PrevTime = b.ReadU32()
 		}
 		if hasVehicle {
-			b.Skip(4)
+			t.VehicleID = b.ReadU32()
 		}
+		mv.Transport = t
 	}
 	if mv.Stationary {
 		mv.StationaryPosition[0] = b.ReadFloat32()
@@ -918,7 +936,7 @@ func parseMovementBlock(b *wire.Buffer) (*MoveBlock, error) {
 		mv.guid(b)
 	}
 	if mv.ServerTime {
-		b.Skip(4)
+		mv.ServerTimeValue = b.ReadU32()
 	}
 	if mv.Vehicle {
 		b.Skip(4) // RecID
@@ -933,22 +951,23 @@ func parseMovementBlock(b *wire.Buffer) (*MoveBlock, error) {
 	if mv.GameObject {
 		b.Skip(4) // WorldEffectID
 		bit8 := b.ReadBit()
-		isTransport := b.ReadBit()
+		mv.IsTransport = b.ReadBit()
 		hasPathProgress := b.ReadBit()
 		b.FlushBits()
-		if isTransport {
-			b.Skip(4) // TimeOffset
-			b.Skip(4) // NextStopTimestamp
-			b.ReadBit()
-			b.ReadBit()
-			b.ReadBit()
+		if mv.IsTransport {
+			mv.TimeOffset = b.ReadU32()
+			mv.NextStopTimestamp = b.ReadU32()
+			mv.HasNextStopTimestamp = b.ReadBit()
+			mv.IsStopped = b.ReadBit()
+			b.ReadBit() // the writer's constant zero bit
 			b.FlushBits()
 		}
 		if bit8 {
 			b.Skip(4)
 		}
 		if hasPathProgress {
-			b.Skip(4)
+			p := b.ReadFloat32()
+			mv.PathProgress = &p
 		}
 	}
 	if mv.SmoothPhasing {

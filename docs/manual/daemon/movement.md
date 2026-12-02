@@ -4,7 +4,7 @@ title: Movement
 description: Move the character with straight walks, navmesh routes and follow loops, ask the navmesh what ground is walkable, and check a walk live.
 tags: [daemon, movement, navmesh, follow, pathing]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-25T04:40:00Z }
+generated: { by: forever-agent docs, at: 2026-12-02T12:35:00Z }
 sources:
   - id: serve-movement
     resource: internal/forever/world/serve_session.go
@@ -257,7 +257,7 @@ a navmesh route to an absolute point on the current map instead of the Dx/Dy wal
 ```bash
 forever-agent forever walk-check [--rest host:port] [--rpc host:port] [--ca FILE] --account EMAIL \
     --character NAME [--stay 8s] [--dx 8] [--dy 0] [--pause 3s] \
-    [--navmesh DIR --to-x X --to-y Y --to-z Z [--parent MAP=PARENT[,..]]]
+    [--navmesh DIR --to-x X --to-y Y --to-z Z [--parent MAP=PARENT[,..]]] [--db2 DIR]
 ```
 
 | Flag | Default | Meaning |
@@ -266,6 +266,7 @@ forever-agent forever walk-check [--rest host:port] [--rpc host:port] [--ca FILE
 | `--dx`, `--dy` | `8`, `0` | Yards to walk from the spawn, each -200 to 200. |
 | `--pause` | `3s` | How long to stand at the far point before walking back. |
 | `--navmesh` | none | A Forever mmaps folder: walk a navmesh route to the absolute `--to-x/--to-y/--to-z` target instead of the Dx/Dy walk. |
+| `--db2` | none | The server's `dbc/<locale>` folder: places elevators and the tram on their paths (the rows say `position_source`). |
 | `--parent` | none | With `--navmesh`: `MAP=PARENT` instance pairs, comma separated. |
 
 The last lines are the check:

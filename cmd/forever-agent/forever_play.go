@@ -53,6 +53,7 @@ func foreverDungeonPlayCmd(ctx context.Context, args []string, stdout, stderr io
 	drawMap := fs.Bool("map", false, "after the run, write its map (SVG and HTML replay) into --out; a failure is one log line and never fails the run")
 	minActive := fs.Float64("min-active", 30, "seconds a bot must be alive and in combat in the frames to be judged by the spell judge")
 	navmeshDir := fs.String("navmesh", "", "mmaps folder for the live walker (the dry walker is a straight line)")
+	db2Dir := fs.String("db2", "", "client db2 folder (the server's dbc/<locale>): places elevators and the tram on their paths")
 	dry := fs.Bool("dry", false, "run the whole machine against the scripted world (no network)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
@@ -183,6 +184,7 @@ func foreverDungeonPlayCmd(ctx context.Context, args []string, stdout, stderr io
 			Deadline:    time.Duration(budget+15) * time.Minute,
 			Settle:      2 * time.Second,
 			NavmeshDir:  *navmeshDir,
+			DB2Dir:      *db2Dir,
 			DungeonPlay: &world.PlayRunOptions{Route: route, Config: cfg},
 		})
 		if code, isLogin := loginExit(err, stderr); isLogin {

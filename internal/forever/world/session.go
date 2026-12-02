@@ -74,9 +74,13 @@ type Options struct {
 	// Parents is the server's instance rule for the navmesh walk (walk-check --parent MAP=PARENT): an instance
 	// map's missing tile comes from that one parent map's tile file (MMapManager.cpp:349-357).
 	Parents map[uint32]uint32
-	ToX     float32
-	ToY     float32
-	ToZ     float32
+	// DB2Dir is the server's dbc/<locale> folder (--db2): TransportAnimation.db2 and TransportRotation.db2 place
+	// elevators and the tram on their paths. Empty (or a file this client cannot read) leaves them on the
+	// stationary position the create block sent; the session logs that once.
+	DB2Dir string
+	ToX    float32
+	ToY    float32
+	ToZ    float32
 	// FightCheck runs round 4's fight (forever fight-check): settle, choose a target (Entry when set), attack it for
 	// FightFor, cast the known spells the plan picks, report, log out.
 	FightCheck bool
@@ -853,6 +857,14 @@ func newSession(opts Options, report *Report, ctx context.Context) *session {
 	s.loot = newLootWatch()
 	s.inv = items.NewTracker()
 	s.world = objects.NewWorld(0)
+	if opts.DB2Dir != "" {
+		if table, err := objects.LoadTransportTable(opts.DB2Dir); err != nil {
+			s.opts.logf("world: --db2 %s: %v; elevators keep their stationary position", opts.DB2Dir, err)
+		} else {
+			s.world.SetTransportTable(table)
+			s.opts.logf("world: %d transport animation entr(y/ies) loaded from %s", table.Len(), opts.DB2Dir)
+		}
+	}
 	s.chat = chat.NewLog(0)
 	s.party = party.NewState()
 	s.combat = &CombatLog{}
@@ -1713,7 +1725,14 @@ func (s *session) queryNames(ctx context.Context) {
 func (s *session) queryGameObjects(ctx context.Context, entries []int32) {
 	objs := s.world.GameObjects(s.report.WalkClientPos[0], s.report.WalkClientPos[1], s.report.WalkClientPos[2])
 	guidOf := make(map[int32]wire.GUID, len(objs))
+	now := s.Now()
 	for _, o := range objs {
+		if _, _, _, known := s.world.PositionKnown(o, now); !known {
+			// A boat's position is unknown this phase, so its GUID must not stand for the entry at 0,0,0. The query
+			// names the entry and the answer caches its name, so the boat loses nothing: guidOf[e] stays zero for an
+			// entry no placed object of it stands in for.
+			continue
+		}
 		if _, ok := guidOf[o.Info.Entry]; !ok {
 			guidOf[o.Info.Entry] = o.GUID
 		}
@@ -2339,6 +2358,17 @@ func (s *session) handle(ctx context.Context, ev event) error {
 		s.world.ApplyTeleport(t, s.transport().Now())
 		s.cancelKnockback(t.MoverGUID)
 		if t.MoverGUID == s.self {
+			// The graveyard teleport carries TransportGUID as an *engaged* empty GUID: RepopAtGraveyard passes
+			// ObjectGuid::Empty into the Optional (Player.cpp:5254-5259), so the bit is set while the GUID is
+			// empty. An empty transport is no transport (the capture's release teleport is exactly this shape).
+			if (t.Transport != nil && !t.Transport.IsZero()) || t.HasVehicle {
+				// A transport teleport's position is the deck offset, not a world point, so it must not be stated as
+				// one: that would clear z_unknown and confirm a pending landing at the wrong height. An ack would
+				// tell the server the client is standing on the transport's seat, which this round cannot model:
+				// report it and end the walk instead of sending an ack the client cannot honour.
+				s.opts.logf("world: teleport onto a transport: not handled (transport %v, vehicle %v)", t.Transport != nil, t.HasVehicle)
+				return fmt.Errorf("world: teleport onto a transport: not handled (transport %v, vehicle %v)", t.Transport != nil, t.HasVehicle)
+			}
 			s.endFall()
 			s.selfTeleports++
 			s.clearSummonOffer()
@@ -2349,15 +2379,6 @@ func (s *session) handle(ctx context.Context, ev event) error {
 				// for the rest of the session).
 				s.taxiFlight.pending = false
 				s.opts.logf("world: a teleport of the character ends the flight whose landing was not seen")
-			}
-			// The graveyard teleport carries TransportGUID as an *engaged* empty GUID: RepopAtGraveyard passes
-			// ObjectGuid::Empty into the Optional (Player.cpp:5254-5259), so the bit is set while the GUID is
-			// empty. An empty transport is no transport (the capture's release teleport is exactly this shape).
-			if (t.Transport != nil && !t.Transport.IsZero()) || t.HasVehicle {
-				// An ack would tell the server the client is standing on the transport's seat, which this round
-				// cannot model: report it and end the walk instead of sending an ack the client cannot honour.
-				s.opts.logf("world: teleport onto a transport: not handled (transport %v, vehicle %v)", t.Transport != nil, t.HasVehicle)
-				return fmt.Errorf("world: teleport onto a transport: not handled (transport %v, vehicle %v)", t.Transport != nil, t.HasVehicle)
 			}
 			// The server waits for CMSG_MOVE_TELEPORT_ACK before it accepts movement from the new position
 			// (MovementHandler.cpp:424-480 reads it on the instance socket). Apply the destination, the facing and

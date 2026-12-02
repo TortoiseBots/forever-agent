@@ -4,7 +4,7 @@ title: Route tools
 description: Score a plan's route against the navmesh, walk it on a live server, edit and promote routes, rebuild a leg's waypoints, record patrol loops and record a GM's walk as world data.
 tags: [dungeons, routes, navmesh, tools]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-02T00:30:00Z }
+generated: { by: forever-agent docs, at: 2026-12-02T12:35:00Z }
 sources:
   - id: route-oracle-cmd
     resource: cmd/forever-agent/route_oracle_cmd.go
@@ -87,7 +87,7 @@ about.
 
 ```bash
 forever-agent forever route-walk --plan FILE [--legs a-b|NAME,...] [--gm] --navmesh DIR \
-    [--parent MAP=PARENT[,..]] [--enter tele|none] [--leave tele|none] [--confirm gps|client] \
+    [--parent MAP=PARENT[,..]] [--db2 DIR] [--enter tele|none] [--leave tele|none] [--confirm gps|client] \
     [--out DIR] [--json] [--max-deviation YD] [--stuck-after DURATION] [--stuck-step YD] \
     [--fall-drop YD] [--sample DURATION] [--liquid-above YD] [--liquid-below YD] \
     [--settle DURATION] [--timeout DURATION] --rest host:port --rpc host:port --ca FILE --account EMAIL --character NAME
@@ -100,6 +100,7 @@ forever-agent forever route-walk --plan FILE [--legs a-b|NAME,...] [--gm] --navm
 | `--gm` | off | Turns GM mode on for the walk and off at the end; also lets the entry teleport skip the instance's entrance checks. |
 | `--navmesh` | required | The ForeverCore mmaps folder (`MMMM.mmap`, `MMMM_XX_YY.mmtile`). |
 | `--parent` | none | `MAP=PARENT` pairs, comma separated. |
+| `--db2` | none | The server's `dbc/<locale>` folder: places elevators and the tram on their paths (the rows say `position_source`). |
 | `--enter` | `tele` | `tele`: the plan's `entrance_tele` row; `none`: the character is already placed. |
 | `--leave` | `tele` | After the last leg: the plan's `outside_tele` row, or `none`. |
 | `--confirm` | `gps` | `gps` reads the server's own position with `.gps`; `client` takes the last movement packet and shows a server correction as a deviation (no stall test). |

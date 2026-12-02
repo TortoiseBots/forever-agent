@@ -38,6 +38,7 @@ func foreverDungeonRunCmd(ctx context.Context, args []string, stdout, stderr io.
 	practice := fs.Bool("practice", true, "use the last-resort revives when the party cannot recover by itself")
 	out := fs.String("out", "", "folder for the run's trace and summary; empty writes none")
 	navmeshDir := fs.String("navmesh", "", "mmaps folder for the live walker (the dry walker is a straight line)")
+	db2Dir := fs.String("db2", "", "client db2 folder (the server's dbc/<locale>): places elevators and the tram on their paths")
 	dry := fs.Bool("dry", false, "run the whole machine against the scripted world (no network)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
@@ -119,6 +120,7 @@ func foreverDungeonRunCmd(ctx context.Context, args []string, stdout, stderr io.
 		Deadline:   deadline,
 		Settle:     2 * time.Second,
 		NavmeshDir: *navmeshDir,
+		DB2Dir:     *db2Dir,
 		DungeonRun: &cfg,
 	})
 	if code, isLogin := loginExit(err, stderr); isLogin {
