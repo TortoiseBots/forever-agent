@@ -61,7 +61,10 @@ key-ring row and the item is listed as carried again.
 
 `stale` means the client lost an inventory change it could not decode: positions may be wrong until the next login
 or map change, and `stale_reason` says what was lost. Destructive steps refuse to run on a stale inventory rather
-than act on a guessed position.
+than act on a guessed position. An equipment change on ForeverCore 0.1.40 carries the character sheet's two +hit
+totals (`UiHitModifier` and `UiSpellHitModifier`) next to the changed slots; the client steps over them, so a block
+that carried nothing else it cannot decode keeps its slot change. Any other field the client does not decode still
+marks the slots lost.
 
 `placed: false` marks an item that arrived after the login snapshot (a purchase, a loot): the item's own block names
 no slot, so its position is unknown until the push result that follows the gain, or the next login. `unconfirmed`
