@@ -2477,13 +2477,13 @@ func gearSlotsSummary(slots map[int]tbcmd.GearSlot) string {
 	return strings.Join(parts, " ")
 }
 
-// snapshotGearBeforeKit records the character's worn gear ONCE, before the
-// trial's first kit give, as the slot -> instance map the teardown proves the
+// snapshotGearBeforeGive records the character's worn gear ONCE, before the
+// trial's first item give, as the slot -> instance map the teardown proves the
 // character's own gear back against. A read that fails fails the bot_items row
 // closed: without it the teardown could not tell a restored character from one
 // left empty (round 6). The first repeat's read is the trial's, never a later
 // repeat's (which would already see the kit on).
-func (p *Provisioner) snapshotGearBeforeKit(ctx context.Context, name string) map[string]any {
+func (p *Provisioner) snapshotGearBeforeGive(ctx context.Context, name string) map[string]any {
 	key := strings.ToLower(strings.TrimSpace(name))
 	if p.GearBefore == nil {
 		p.GearBefore = map[string]map[int]tbcmd.GearSlot{}
@@ -2493,7 +2493,7 @@ func (p *Provisioner) snapshotGearBeforeKit(ctx context.Context, name string) ma
 	}
 	slots, err := p.gearSlots(ctx, name)
 	if err != nil {
-		return rowOf("bot_items", false, nil, ".tb gear "+name+" show before the kit: "+tbErrText(err, nil)+
+		return rowOf("bot_items", false, nil, ".tb gear "+name+" show before the items: "+tbErrText(err, nil)+
 			"; the trial's pre-trial gear cannot be recorded, so the teardown could not prove the character's own gear put back")
 	}
 	p.GearBefore[key] = slots

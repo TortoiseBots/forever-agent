@@ -315,6 +315,11 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 	if err := mkdirAll(trialDir); err != nil {
 		return nil, err
 	}
+	// A rerun into the same folder starts without an earlier run's gear
+	// failure: the teardown writes its own note when it fails this time.
+	if err := removeFile(joinPath(trialDir, score.GearNotRestoredFile)); err != nil {
+		return nil, err
+	}
 	// Trial.effective.json: the complete trial as it runs (merged variant).
 	if err := dumpDoc(joinPath(trialDir, scenario.SnapshotName), trial); err != nil {
 		return nil, err
@@ -380,6 +385,15 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 			r.logf("%s: RUN.json after a skip: %v", id, werr)
 		}
 		doc := map[string]any{"trial": id, "verdict": "SKIPPED", "needs": skipNeeds}
+		if len(r.gearNotRestored) > 0 {
+			// The kit was given before the skip and the teardown could not put
+			// the character's own gear back: that outranks the skip.
+			doc["verdict"] = "INVALID"
+			doc["verdict_reason"] = gearFailureReason(r.gearNotRestored)
+			if werr := r.writeGearFailure(trialDir); werr != nil {
+				r.logf("%s: gear failure note: %v", id, werr)
+			}
+		}
 		if len(unproven) > 0 {
 			return doc, r.teardownUnproven(id, nil, unproven, teardownBlocked)
 		}
@@ -399,6 +413,11 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 			return nil, r.teardownUnproven(id, trialErr, unproven, teardownBlocked)
 		}
 		return nil, trialErr
+	}
+	// The teardown's gear verdict is durable scoring input: a card rescore or
+	// a later offline score reads this file and keeps the trial INVALID.
+	if werr := r.writeGearFailure(trialDir); werr != nil {
+		r.logf("%s: gear failure note: %v", id, werr)
 	}
 	var doc map[string]any
 	if kindOf(trial) == "dummy" {
@@ -459,6 +478,16 @@ func trialFailure(id string, err error, unproven []string, blocked map[string]st
 func (r *Runner) teardownUnproven(id string, cause error, unproven []string, blocked map[string]string) error {
 	return &TeardownUnproven{Trial: id, Problems: unproven, Blocked: blocked,
 		Gear: len(r.gearNotRestored) > 0, Cause: cause}
+}
+
+// writeGearFailure records this trial's gear failures beside its repeats, the
+// input every score (now, the sweep's card, a later rescore) reads.
+func (r *Runner) writeGearFailure(trialDir string) error {
+	if len(r.gearNotRestored) == 0 {
+		return nil
+	}
+	return dumpDoc(joinPath(trialDir, score.GearNotRestoredFile),
+		map[string]any{"reason": gearFailureReason(r.gearNotRestored)})
 }
 
 // gearFailureReason renders the per-character gear failures, sorted, for the

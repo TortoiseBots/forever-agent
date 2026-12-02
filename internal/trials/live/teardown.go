@@ -434,6 +434,26 @@ func (r *Runner) reviveHireIfDead(ctx context.Context, tb *tbcmd.Client, name st
 	}
 }
 
+// noteGearUnproved records that a gate before the clear kept the teardown
+// from checking the character's gear at all. It is not a difference (the worn
+// read was never taken), so it does not stop the sweep the way a failed check
+// does; the character is blocked, so no later trial fights on gear the bench
+// could not prove, and the problem names the missing proof instead of hiding
+// it. The ownership gate is kept: a foreign session is never read or touched.
+func (r *Runner) noteGearUnproved(rep *Repeat, name, why string, problems *[]string, blocked map[string]string) {
+	if _, ok := rep.GearBefore[strings.ToLower(strings.TrimSpace(name))]; !ok {
+		return
+	}
+	ev := "the gear check could not run: " + why
+	*problems = append(*problems, "gear of "+name+" not proved: "+trimReason(ev))
+	if prev := blocked[name]; prev != "" {
+		blocked[name] = prev + "; gear not proved"
+	} else {
+		blocked[name] = "gear not proved: " + trimReason(ev)
+	}
+	rep.Ledger.Add(map[string]any{"kind": "gear_restored", "bot": name, "ok": false, "evidence": ev})
+}
+
 // noteGearNotRestored records a character whose own gear the teardown could
 // not prove back; RunTrial turns the trial INVALID and the sweep stops.
 func (r *Runner) noteGearNotRestored(name, why string) {
@@ -529,6 +549,7 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 			problems = append(problems, "items of "+h.name+" not cleared: "+ev)
 			blocked[h.name] = "items not cleared: " + ev
 			rep.Ledger.Add(map[string]any{"kind": "items_cleared", "bot": h.name, "ok": false, "evidence": ev})
+			r.noteGearUnproved(rep, h.name, "the session is not the bench's, so its gear was not read", &problems, blocked)
 			continue
 		}
 		cancelClear()
@@ -542,6 +563,7 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 			problems = append(problems, "revive of "+h.name+" not proved: "+trimReason(why))
 			blocked[h.name] = "dead at teardown: " + trimReason(why)
 			rep.Ledger.Add(map[string]any{"kind": "revived", "bot": h.name, "ok": false, "evidence": why})
+			r.noteGearUnproved(rep, h.name, "the character stayed dead, so its gear was not checked", &problems, blocked)
 			continue
 		}
 		cancelRevive()

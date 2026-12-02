@@ -1468,10 +1468,14 @@ func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name stri
 		return rowOf("bot_items", false, kitSummary(spec),
 			"SKIPPED needs=bot_items: no "+spec.Gear+" kit for "+spec.Class+" level "+itoa(spec.Level)+" in the Forever overlay (nothing scanned or equipped)"), nil
 	}
+	// The pre-trial gear is recorded before ANY give that can equip,
+	// including a free-text item give whose module may auto-equip it: the
+	// teardown proves every slot back against this read even when a journal
+	// record was lost to a failed gear read around the give.
+	if row := p.snapshotGearBeforeGive(ctx, name); row != nil {
+		return row, nil
+	}
 	if kit != nil {
-		if row := p.snapshotGearBeforeKit(ctx, name); row != nil {
-			return row, nil
-		}
 		return p.wearKit(ctx, spec, name, kit)
 	}
 	for _, item := range spec.Items {

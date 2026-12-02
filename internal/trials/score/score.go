@@ -985,6 +985,20 @@ func scoreTrialWithOpts(trialDir string, trial Trial, opts Options, scoreRep rep
 	if outRules == nil {
 		out["verdicts"] = []any{}
 	}
+	// A teardown that could not put a character's own gear back is scoring
+	// input, not a note beside the score: the file the runner writes is read
+	// here, so the trial (and every rule row) stays INVALID through this
+	// score, the run card and a later offline rescore.
+	if reason := GearNotRestoredReason(trialDir); reason != "" {
+		out["verdict"] = "INVALID"
+		out["verdict_reason"] = reason
+		for _, raw := range outRules {
+			if row, ok := pyjson.Object(raw); ok {
+				row["verdict"] = "INVALID"
+				row["reason"] = reason
+			}
+		}
+	}
 	// The player-data rules read the run's own record, not the trial definition: they are added only
 	// when asked, so a default score is byte for byte the bench's.
 	if opts.PlayerData {
@@ -999,6 +1013,28 @@ func scoreTrialWithOpts(trialDir string, trial Trial, opts Options, scoreRep rep
 		return nil, fmt.Errorf("write %s: %w", filepath.Join(trialDir, "trial.json"), err)
 	}
 	return out, nil
+}
+
+// GearNotRestoredFile is the file a trial's teardown writes beside its
+// repeats when a character's own pre-trial gear is not back after the restore.
+// It carries {"reason": "<slot and instance>"}; every score of that trial
+// reads it and makes the trial and its rule rows INVALID, so a card or a
+// later offline rescore cannot turn a gear failure into PASS.
+const GearNotRestoredFile = "gear-not-restored.json"
+
+// GearNotRestoredReason reads that file's reason ("" when the trial has no
+// gear failure or the file cannot be read).
+func GearNotRestoredReason(trialDir string) string {
+	raw, err := os.ReadFile(filepath.Join(trialDir, GearNotRestoredFile))
+	if err != nil {
+		return ""
+	}
+	doc, err := pyjson.Unmarshal(raw)
+	if err != nil {
+		return ""
+	}
+	obj, _ := pyjson.Object(doc)
+	return strings.TrimSpace(pyjson.Str(obj["reason"]))
 }
 
 // defaultField is Python's `row.get(key, 0)`: the raw value when the key is present (an int

@@ -134,7 +134,7 @@ func TestTrialGearSnapshotPutsBackAPieceTheJournalMissed(t *testing.T) {
 	bags.setWorn(3, 45)
 	bags.setWorn(15, 2361)
 	own := itemGUID(t, bags, 2361)
-	if row := prov.snapshotGearBeforeKit(context.Background(), "Bnpal"); row != nil {
+	if row := prov.snapshotGearBeforeGive(context.Background(), "Bnpal"); row != nil {
 		t.Fatalf("the pre-trial read must pass: %v", row)
 	}
 	before := prov.GearBefore["bnpal"]
@@ -291,6 +291,39 @@ func TestTrialTeardownRevivesAHireLeftDead(t *testing.T) {
 	}
 	if reviveAt < 0 || (clearAt >= 0 && clearAt < reviveAt) {
 		t.Fatalf("the revive must precede the clear (revive=%d clear=%d): %v", reviveAt, clearAt, gotLines)
+	}
+}
+
+// A teardown gate that stops before the gear check does not hide it: the
+// problem says the proof could not run, and the character is blocked for its
+// next trial. (A session the bench does not own must never be read or touched,
+// so this is not a gear DIFFERENCE and does not stop the whole sweep.)
+func TestTeardownNamesAGearCheckItCouldNotRun(t *testing.T) {
+	s, _ := newSetupFake(t)
+	r := &Runner{Client: s.runner.client, Ledger: NewLedger(""), Server: "test2",
+		TeardownPoll: time.Millisecond, LogoutWait: time.Millisecond}
+	r.tbRunner = s.runner
+	rep := &Repeat{Client: s.runner.client, Ledger: r.Ledger, BotName: "Bheal", TrialID: "t",
+		Guids: Guids{Bot: gHire},
+		GearBefore: map[string]map[int]tbcmd.GearSlot{
+			"bheal": {15: {Slot: 15, GUID: "240"}},
+		}}
+	// No session record and no roster proof: the ownership gate refuses.
+	problems, blocked := r.trialTeardownWith(context.Background(), rep, "t")
+	found := false
+	for _, p := range problems {
+		if strings.Contains(p, "gear of Bheal not proved") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the unrun gear check must be named: %v", problems)
+	}
+	if blocked["Bheal"] == "" {
+		t.Fatalf("the character must be blocked for its next trial: %v", blocked)
+	}
+	if len(r.gearNotRestored) != 0 {
+		t.Fatalf("an unrun check is no gear difference: %v", r.gearNotRestored)
 	}
 }
 

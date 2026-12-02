@@ -2,7 +2,7 @@
 
 ## 2026-12-02
 
-* **Fix**: The trial bench in [trials](testing/trials.md) journals the piece every equipping give displaces — including a kit piece the module's own `additem` auto-equips over the hire's own gear — and the teardown ends with a gear check against the trial's pre-trial snapshot (slot -> instance): a differing slot is repaired by equipping the snapshot instance from the bags, and a slot that still differs makes the trial `INVALID` with the slot and instance named and stops the sweep. A hire left dead is no longer provisioned: setup ends `INVALID` with `character dead at setup`, and the teardown of the trial that left it dead revives it (`.tb revive`) and proves it alive before clearing its items.
+* **Fix**: The trial bench in [trials](testing/trials.md) journals the piece every equipping give displaces — including a kit piece the module's own `additem` auto-equips over the hire's own gear — and the teardown ends with a gear check against the trial's pre-trial snapshot (slot -> instance): a differing slot is repaired by equipping the snapshot instance from the bags, and a slot that still differs makes the trial `INVALID` with the slot and instance named — read from `gear-not-restored.json`, so a rescore keeps it — and stops the sweep. A hire left dead is no longer provisioned: setup ends `INVALID` with `character dead at setup`, and the teardown of the trial that left it dead revives it (`.tb revive`) and proves it alive before clearing its items.
 
 ## 2026-12-01
 
