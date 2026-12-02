@@ -4,7 +4,7 @@ title: Dungeon plans
 description: What a dungeon plan file is, every field it can carry, and what its status and forever_status mean.
 tags: [dungeons, plans, reference, format]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-01T06:30:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T12:00:00Z }
 sources:
   - id: plan-go
     resource: internal/dungeon/plan.go
@@ -70,9 +70,9 @@ pass.
 | `tank_min_hp` | absent | Least max health the hired tank should have; below it is a preflight warning. `100`-`20000`. |
 | `hire_composition` | built in | The hired party, one `class` or `class:role` per slot. |
 | `fleers` | none | Creature entries that run at low health and must be killed before they get away. |
-| `cc_priority` | none | Entries the pack crowd control takes first, best first (healers and casters). |
-| `cc_always` | none | Entries that are crowd-controlled in any pack they are in. |
-| `no_cc` | none | Entries crowd control never takes (undead and the like). |
+| `cc_priority` | none | Entries the pack crowd control takes first, best first (healers and casters). A player run marks the lowest-index one Moon when the pack holds at least **5** live members; the server module's own bot uses the list as its crowd-control priority. |
+| `cc_always` | none | Entries that are crowd-controlled in any pack they are in. A player run marks such a unit Moon at any pack size (never the skull or the cross). |
+| `no_cc` | none | Entries crowd control never takes (undead and the like). A player run never marks one Moon. |
 | `kill_first` | none | Entries the party kills before the rest of a fight, best first. |
 | `summoned_kill_first` | none | The `kill_first` entries that are summoned units; each must also be in `kill_first`. |
 | `raid` | absent | Raid plans only: `{"size":10\|20\|40,"tanks":..,"healers":..,"dps":..}`, the three roles adding up to `size`. |
@@ -204,15 +204,18 @@ hold, each summoned wave is a pull group whose `hold` carries the flag, and Muta
 
 The boss holds `entry` and `position`. Extras: `first` (entries to kill before the boss, in order), `phase_entries`
 (what the encounter turns into or summons), `team`, `loot_item` (the item the leader must take from the corpse),
-`companions_loot`, `tactics` (a player's extra rules for the fight; see [Boss tactics](boss-tactics.md)),
-`needs_walk`, `radius` (search radius for a patrolling boss, default 30), `stand_pull`, `approach`, `hold`, `wait_s`
-(how long to wait at the point for a patrolling boss, 1-600), `skip_unreachable` (why the boss may stand out of
-reach), `no_spawn` (a non-blank reason the boss has no creature spawn row on the map: `plan-export --forever` then
-leaves out his own unit row and the boss row waits at his point for the summon; an explicit empty string is the same
-as leaving it out, and a `first` add on the same leg is refused — the module's boss search accepts any corpse on the
-step, so a static add's corpse would end the step as if the boss died; the refusal lifts when the search matches the
-boss entry through its spawn data), `summon_open_step` (the 1-based `steps` place of the `use_object` that summons
-the boss, for raid walks).
+`companions_loot`, `tactics` (a player's extra rules for the fight: a player run kills the `first` entries, then the
+tactics `kill_first` entries, then the boss, never the skull or cross on a `never_target` entry, and leaves a
+`move_out` cast's circle itself, while `interrupt`, `dispel` and `no_dispel` stay the server module's bots' work and a
+`ground` rule is not run; see [Boss tactics](boss-tactics.md) and
+[dungeon-play](dungeon-play.md#the-fights-plan-rules)), `needs_walk`, `radius` (search radius for a
+patrolling boss, default 30), `stand_pull`, `approach`, `hold`, `wait_s` (how long to wait at the point for a
+patrolling boss, 1-600), `skip_unreachable` (why the boss may stand out of reach), `no_spawn` (a non-blank reason the boss has no
+creature spawn row on the map: `plan-export --forever` then leaves out his own unit row and the boss row waits at his
+point for the summon; an explicit empty string is the same as leaving it out, and a `first` add on the same leg is
+refused — the module's boss search accepts any corpse on the step, so a static add's corpse would end the step as if
+the boss died; the refusal lifts when the search matches the boss entry through its spawn data), `summon_open_step` (the 1-based
+`steps` place of the `use_object` that summons the boss, for raid walks).
 
 A boss with several spawn spots (a spawn pool, one up per reset) is a member of the pack at every spot and gets no boss
 row of its own: a boss row stands at one point, so on the resets the pool puts the boss at another spot the party walks
