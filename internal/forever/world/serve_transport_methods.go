@@ -278,7 +278,7 @@ func (s *session) serveBoard(ctx context.Context, p serveBoardParams) (ServeBoar
 	if stopped, known := s.world.TransportStopped(guid, now); !known || !stopped {
 		return ServeBoard{}, errors.New("board: the transport started moving before the character reached the deck")
 	}
-	ax, ay, az, ao := s.mover.Position()
+	ax, ay, az, _ := s.mover.Position()
 	// The deck point the walk started at, placed by the transport as it is now: a transport that moved during the
 	// approach is refused instead of boarding the character at the drifted point.
 	if wx, wy, wz := transportWorldPoint(px, py, pz, po, [3]float32{deckX, deckY, deckZ}); objects.Distance(wx, wy, wz, ax, ay, az) > boardDeckTolerance {
@@ -288,8 +288,11 @@ func (s *session) serveBoard(ctx context.Context, p serveBoardParams) (ServeBoar
 	if math.Abs(float64(ox)) > boardOffsetLimit || math.Abs(float64(oy)) > boardOffsetLimit || math.Abs(float64(oz)) > boardOffsetLimit {
 		return ServeBoard{}, fmt.Errorf("board: the deck point is %.1f %.1f %.1f yd from the transport, over the server's %d-yard limit", ox, oy, oz, boardOffsetLimit)
 	}
+	// The requested facing is kept in the transport's frame. Zero (the default) faces the way the transport does;
+	// the packet's world orientation is the transport's facing plus this offset (Position.cpp:34-40).
+	offsetO := normalizeAngle(p.O)
 	s.mover.Board(s.rideFor(objects.TransportInfo{
-		GUID: guid, X: ox, Y: oy, Z: oz, O: normalizeAngle(ao - po), Seat: -1,
+		GUID: guid, X: ox, Y: oy, Z: oz, O: offsetO, Seat: -1,
 	}))
 	// The server reads this packet's block as the boarding itself; the position it carries is the deck point.
 	if err := s.mover.SendHeartbeat(); err != nil {
@@ -308,7 +311,7 @@ func (s *session) serveBoard(ctx context.Context, p serveBoardParams) (ServeBoar
 	}
 	wx, wy, wz, wo := s.mover.Position()
 	return ServeBoard{
-		Transport: ServeTransport{GUID: GUID(guid), X: ox, Y: oy, Z: oz, O: normalizeAngle(ao - po)},
+		Transport: ServeTransport{GUID: GUID(guid), X: ox, Y: oy, Z: oz, O: offsetO},
 		X:         wx, Y: wy, Z: wz, O: wo, Kind: kind, Stopped: true,
 		Confirmed: confirmed, Note: note,
 	}, nil

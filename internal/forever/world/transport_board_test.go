@@ -131,12 +131,16 @@ func TestServeBoardStoppedLift(t *testing.T) {
 	s.nowFn = func() time.Time { return rec.now }
 	s.mover.X = 998 // five yards west of the deck point: board walks the character on
 	x, y, z := float32(1003), float32(2000), float32(50)
-	board, err := s.serveBoard(context.Background(), serveBoardParams{GUID: GUID(lift), X: &x, Y: &y, Z: &z})
+	board, err := s.serveBoard(context.Background(), serveBoardParams{GUID: GUID(lift), X: &x, Y: &y, Z: &z, O: 0.75})
 	if err != nil {
 		t.Fatalf("board: %v", err)
 	}
 	if board.Transport.GUID != GUID(lift) || !board.Stopped || board.Kind != "elevator" {
 		t.Fatalf("board answer %+v", board)
+	}
+	// The lift faces 0: the requested deck facing is the block's offset and the packet's world facing too.
+	if !nearf(board.Transport.O, 0.75) || !nearf(board.O, 0.75) {
+		t.Fatalf("deck facing in the answer: offset %.2f, world %.2f", board.Transport.O, board.O)
 	}
 	// The lift faces 0 and stands at (1000, 2000, 50): the deck point three yards east is offset (3, 0, 0).
 	if !nearf(board.Transport.X, 3) || !nearf(board.Transport.Y, 0) || !nearf(board.Transport.Z, 0) {
@@ -153,8 +157,8 @@ func TestServeBoardStoppedLift(t *testing.T) {
 		t.Fatalf("the boarding packet is %s", wire.ClientName(last.core))
 	}
 	mi := moveOfPacket(t, last.payload)
-	if mi.Transport == nil || mi.Transport.GUID != lift || !nearf(mi.Transport.X, 3) {
-		t.Fatalf("the boarding packet's transport block: %+v", mi.Transport)
+	if mi.Transport == nil || mi.Transport.GUID != lift || !nearf(mi.Transport.X, 3) || !nearf(mi.Transport.O, 0.75) || !nearf(mi.O, 0.75) {
+		t.Fatalf("the boarding packet's transport block: %+v, facing %.2f", mi.Transport, mi.O)
 	}
 	if !nearf(mi.X, 1003) || !nearf(mi.Y, 2000) || !nearf(mi.Z, 50) {
 		t.Fatalf("the boarding packet's position %.2f %.2f %.2f", mi.X, mi.Y, mi.Z)
