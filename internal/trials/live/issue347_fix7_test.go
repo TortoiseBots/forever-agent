@@ -165,7 +165,7 @@ func kitMovesRecord(t *testing.T, gw *playerGearWorld, s *LiveSetup, rep *Repeat
 	rep.Player = gw.sfPlayer()
 	st := playerGearState{Server: "test2", Player: gw.sfPlayer(), SnapshotSet: true,
 		Snapshot: map[string]playerGearPiece{}}
-	for i := 0; i < n; i++ {
+	for i := range n {
 		entry := int32(9000 + i)
 		guid := gw.putBag(entry, 1)
 		st.Moves = append(st.Moves, playerGearMove{Slot: i, Entry: int64(entry), GUID: guid, Kind: "given", Units: 1})

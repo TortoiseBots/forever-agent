@@ -1,8 +1,10 @@
 # Directory Update Log
 
-## 2026-12-02
+## 2026-12-03
 
 * **Fix**: The trial bench's player-gear teardown in [trials](testing/trials.md) settles the player's record before the hires' item work and gives each undo step a fresh bounded teardown context: a call that ends before a reply (`cancelled: the call was aborted and the connection is closed`) is retried instead of counted as a failed move, so every player-gear move of the trial is undone and the snapshot proof runs even after a long teardown. A session that answers nothing ends the trial `INVALID` with `teardown connection lost` and stops the sweep instead of leaving the kit copies on the player.
+
+## 2026-12-02
 
 * **Fix**: The client now reads an equipment change on ForeverCore 0.1.40 in [items and inventory](player-actions/items-and-inventory.md): the `PlayerData` block before the slots names the `VisibleItems` entries of the slots the move touched, and stepping over those entries lets the `ActivePlayerData` block behind it be read, so a piece an unequip moved into the bags (a `.tb unequip`, a swap done on the server) gets its position on the client too, and `equipment`'s `equip_moves_confirmed` is `true` on a realm whose layout the client knows. A block that still carries a field the client does not decode loses the slots and says so, as before.
 
