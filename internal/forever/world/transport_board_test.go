@@ -90,11 +90,11 @@ func boardSession(t *testing.T, w *objects.World, now time.Time) (*session, *tra
 		opts: Options{Logf: func(format string, args ...any) {
 			lines = append(lines, strings.TrimSpace(fmt.Sprintf(format, args...)))
 		}},
-		ctx:         context.Background(),
-		world:       w,
-		report:      &Report{Counts: map[string]int{}},
-		nowFn:       func() time.Time { return rec.now },
-		fightSender: rec,
+		ctx:          context.Background(),
+		world:        w,
+		report:       &Report{Counts: map[string]int{}},
+		nowFn:        func() time.Time { return rec.now },
+		fightSender:  rec,
 		boardConfirm: 50 * time.Millisecond,
 	}
 	var guid wire.GUID

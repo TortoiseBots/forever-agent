@@ -154,6 +154,7 @@ func TestMoverRefusesOrdinaryMovementWhileAboard(t *testing.T) {
 	m, sender, _ := rideMover(start)
 	var lift wire.GUID
 	lift.Low = 0x54
+	lift.High = 0xF110000000000000
 	m.Board(Ride{GUID: lift, X: 1, Y: 0, Z: 0, Seat: -1, Pose: func(time.Time) (float32, float32, float32, float32, bool) {
 		return 100, 200, 30, 0, true
 	}})
@@ -168,6 +169,9 @@ func TestMoverRefusesOrdinaryMovementWhileAboard(t *testing.T) {
 	}
 	// A turn on the deck goes out with the transport block: the character's world facing is the requested one and
 	// the block holds the offset in the transport's frame (its facing is 0 here, so the two are equal).
+	if ride, aboard := m.OnTransport(); !aboard || ride.GUID != lift {
+		t.Fatalf("ride before the turn: %+v aboard=%v, want %v", ride, aboard, lift)
+	}
 	if err := m.Face(1); err != nil {
 		t.Fatalf("a turn on the deck: %v", err)
 	}
@@ -206,6 +210,7 @@ func TestMoverChaseEndsWhenARideStarts(t *testing.T) {
 	m, sender, _ := rideMover(start)
 	var lift wire.GUID
 	lift.Low = 0x55
+	lift.High = 0xF110000000000000
 	waits := 0
 	sender.onWait = func(time.Time) {
 		if waits++; waits == 2 {
