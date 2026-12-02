@@ -19,27 +19,30 @@ import (
 )
 
 const (
-	etCommit       = "0c56cf649"
-	etPlayer       = "0x0000000000000001"
-	etBot          = "0x0000000000000002"
-	etExtra1       = "0x0000000000000003"
-	etExtra2       = "0x0000000000000004"
-	etMob          = "0xf13000000000abcd"
-	etStanceBattle = int64(2457)
-	etStanceDef    = int64(71)
-	etDrink        = int64(24355)
+	etCommit        = "0c56cf649"
+	etForeverCommit = "109b63310"
+	etPlayer        = "0x0000000000000001"
+	etBot           = "0x0000000000000002"
+	etExtra1        = "0x0000000000000003"
+	etExtra2        = "0x0000000000000004"
+	etMob           = "0xf13000000000abcd"
+	etStanceBattle  = int64(2457)
+	etStanceDef     = int64(71)
+	etDrink         = int64(24355)
 )
 
 var etRole = map[string]string{
 	etPlayer: "player", etBot: "bot", etExtra1: "extra1", etExtra2: "extra2", etMob: "mob",
 }
 
-var etEdgeIDs = []string{"dps-rogue-low-energy", "dps-rogue-thistle-tea", "priest-holy-low-mana-dispel",
+var etEdgeIDs = []string{"dps-rogue-low-energy", "dps-rogue-thistle-tea", "paladin-sub-tank-no-warrior",
+	"priest-holy-low-mana-dispel",
 	"priest-holy-low-mana-drinks", "priest-holy-low-mana-fight", "priest-holy-low-mana-innervate", "priest-holy-low-mana-innervate-ally",
 	"priest-holy-low-mana-potion",
 	"tank-warrior-two-bot-tanks", "tank-warrior-zero-rage-opening"}
 
 var etExpect = map[string]string{
+	"PAL-SUBTANK-HOLDS": "PASS", "PAL-SUBTANK-NOT-HEALER-HIT": "PASS", "PAL-SUBTANK-FOUGHT": "PASS",
 	"TNK-WAR-2T-NO-STEAL": "PASS", "TNK-WAR-2T-OTHER-HELD": "PASS", "TNK-WAR-2T-FOUGHT": "PASS",
 	"TNK-WAR-2T-STANCE": "PASS",
 	"PRI-LOWMANA-DRINK": "PASS", "PRI-LOWMANA-DRINK-UPTIME": "PASS",
@@ -66,6 +69,7 @@ var etVariants = map[string][]string{
 }
 
 var etLineRe = regexp.MustCompile(`\.(cpp|h):\d+`)
+var etForeverLineRe = regexp.MustCompile(`\.(cpp|h|conf\.dist):\d+`)
 
 func etLoad(t *testing.T, tid string) scenario.Trial {
 	t.Helper()
@@ -285,6 +289,26 @@ func TestFilesTest_EveryTrialValidates(t *testing.T) {
 	}
 }
 
+// TestValidationTest_AnUnforcedBotRoleIsNoneButATypoIsRejected: `none` is the explicit "no
+// forced role" the live setup clears and proves; an absent role leaves it alone too, and any
+// other word is a typo.
+func TestValidationTest_AnUnforcedBotRoleIsNoneButATypoIsRejected(t *testing.T) {
+	trial := obj(t, etDeepCopy(t, etLoad(t, "paladin-sub-tank-no-warrior")))
+	bot := obj(t, trial["bot"])
+	assertEqual(t, "none", pyjson.Str(bot["role"]))
+	if errs := scenario.Validate(trial); len(errs) != 0 {
+		t.Fatalf("role none: %v", errs)
+	}
+	bot["role"] = "offtank"
+	if errs := scenario.Validate(trial); !etHasErrContaining(errs, "bad bot role") {
+		t.Fatalf("role offtank: %v", errs)
+	}
+	delete(bot, "role")
+	if errs := scenario.Validate(trial); len(errs) != 0 {
+		t.Fatalf("absent role: %v", errs)
+	}
+}
+
 func TestFilesTest_RulesCiteBotCodeAtACommitAndExpectTheTable(t *testing.T) {
 	seen := map[string]bool{}
 	for _, tid := range etEdgeIDs {
@@ -304,14 +328,14 @@ func TestFilesTest_RulesCiteBotCodeAtACommitAndExpectTheTable(t *testing.T) {
 			}
 			src := pyjson.Str(rule["source"])
 			if !strings.HasPrefix(src, "precondition") {
-				if !strings.Contains(src, "ai/playerbot/") {
-					t.Fatalf("%s: source %q has no ai/playerbot/", rid, src)
-				}
-				if !strings.Contains(src, "upstream/dev "+etCommit) {
-					t.Fatalf("%s: source %q has no commit", rid, src)
-				}
-				if !etLineRe.MatchString(src) {
-					t.Fatalf("%s: source %q is not a file:line cite", rid, src)
+				upstream := strings.Contains(src, "ai/playerbot/") &&
+					strings.Contains(src, "upstream/dev "+etCommit) && etLineRe.MatchString(src)
+				// A rule written against the module repo's own slice code cites it
+				// the same way, with the module commit and a file:line.
+				forever := strings.Contains(src, "TortoiseBotsForever dev "+etForeverCommit) &&
+					etForeverLineRe.MatchString(src)
+				if !upstream && !forever {
+					t.Fatalf("%s: source %q is not a module file:line cite at a known commit", rid, src)
 				}
 			}
 		}
