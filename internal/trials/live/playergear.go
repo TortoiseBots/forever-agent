@@ -626,7 +626,7 @@ func (io *playerGearIO) equip(ctx context.Context, p playerGearPiece) (string, e
 	tctx, cancel := io.ctxOf(ctx)
 	// The row's own position, not just the entry: a second copy of the item
 	// in the bags must never be the one the serve moves.
-	res, err := io.Client.EquipSlotAt(tctx, int32(p.Entry), row.Container, row.Slot, p.Slot)
+	res, err := io.Client.EquipSlotAt(tctx, int32(p.Entry), row.Container, row.Slot, p.Slot, row.GUID)
 	cancel()
 	moved := instanceKey(res.GUID)
 	io.log(map[string]any{"kind": "equip", "player": io.Player, "item": p.Entry,
@@ -914,7 +914,7 @@ func recoverPlayerGear(ctx context.Context, io *playerGearIO, path string, st *p
 	if len(problems) > 0 {
 		parts = append(parts, problems...)
 	}
-	diff, proved, unproved := io.proveSnapshot(ctx, st)
+	diff, proved, unproved := io.proveSnapshotWith(ctx, st, len(problems) == 0)
 	if diff != "" {
 		// A proved difference always wins over a slot that could not be
 		// read: the trial is INVALID and the sweep stops, whatever else is
@@ -956,6 +956,13 @@ func recoverPlayerGear(ctx context.Context, io *playerGearIO, path string, st *p
 // nothing (the original may be gone while another copy of the same item is
 // worn), so without that row the slot is unproved and the snapshot is kept.
 func (io *playerGearIO) proveSnapshot(ctx context.Context, st *playerGearState) (diff string, proved bool, unproved string) {
+	return io.proveSnapshotWith(ctx, st, true)
+}
+
+// proveSnapshotWith is proveSnapshot with repair turned off when an ordered
+// undo failed: the state is then not the one the record was written against,
+// and a repair equip could push out a piece nothing names.
+func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearState, repair bool) (diff string, proved bool, unproved string) {
 	if !st.SnapshotSet {
 		return "", true, ""
 	}
@@ -971,7 +978,7 @@ func (io *playerGearIO) proveSnapshot(ctx context.Context, st *playerGearState) 
 	// the same item) and whose instance is in the bags gets that instance
 	// back. A slot holding a different item is never emptied.
 	repaired := false
-	for slot := 0; slot <= 18; slot++ {
+	for slot := 0; slot <= 18 && repair; slot++ {
 		want, had := st.snapshotPiece(slot)
 		if !had || strings.TrimSpace(want.GUID) == "" {
 			continue
@@ -979,6 +986,12 @@ func (io *playerGearIO) proveSnapshot(ctx context.Context, st *playerGearState) 
 		got := slots[slot]
 		if got.GUID != "" {
 			continue // same or different instance: the compare below says which
+		}
+		if slot == 15 && slots[16].Item != 0 {
+			// A two-hander put back here releases the off hand, and that
+			// piece is not the one the snapshot says belongs there: never
+			// force it into the bags.
+			continue
 		}
 		if got.Item != 0 && int64(got.Item) != want.Entry {
 			continue // an unrelated piece holds the slot; never push it out

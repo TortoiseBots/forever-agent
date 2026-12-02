@@ -70,6 +70,11 @@ type serveEquipParams struct {
 	Bag       *int   `json:"bag,omitempty"`
 	Slot      *int   `json:"slot,omitempty"`
 	Dst       *int   `json:"dst,omitempty"`
+	// ExpectGUID names the instance the caller proved in the row it named:
+	// the row is re-resolved here, so another copy of the same entry could
+	// have taken its place, and the move is refused rather than swapping
+	// the wrong copy.
+	ExpectGUID GUID `json:"expect_guid,omitempty"`
 }
 
 // serveUseItemParams is use_item's parameter object.
@@ -297,6 +302,9 @@ func (s *session) serveEquip(ctx context.Context, p serveEquipParams) (ServeInvI
 	it, err := s.actResolveItem(inv, ActStep{Verb: "equip", Args: args}, false, "slot")
 	if err != nil {
 		return ServeInvItem{}, err
+	}
+	if p.ExpectGUID != (GUID{}) && GUID(it.GUID) != p.ExpectGUID {
+		return ServeInvItem{}, fmt.Errorf("equip: the named row holds another copy (%s), not the instance the caller proved", GUID(it.GUID))
 	}
 	if _, err := s.runMethodStep(ctx, s.methodState(), "equip", args); err != nil {
 		return ServeInvItem{}, err

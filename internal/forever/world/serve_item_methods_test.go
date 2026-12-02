@@ -389,3 +389,20 @@ func TestServeNamesUsesOneQueryBatch(t *testing.T) {
 		t.Fatalf("the cached call asked %d more", len(fake.asked)-2)
 	}
 }
+
+// A caller that proved one instance in a named row gets a refusal, not a
+// swap of another copy, when that row holds a different instance by the time
+// the move is dispatched.
+func TestServeEquipRefusesAnotherCopyThanTheProvedOne(t *testing.T) {
+	f := newItemWorld(t)
+	before := len(f.sent)
+	_, err := f.s.serveEquip(context.Background(), serveEquipParams{
+		Slot: testInt(36), ExpectGUID: GUID(wire.GUID{Low: 0xdeadbeef, High: 0x4000000000000000}),
+	})
+	if err == nil || !strings.Contains(err.Error(), "another copy") {
+		t.Fatalf("a different copy than the proved instance must be refused: %v", err)
+	}
+	if len(f.sent) != before {
+		t.Fatal("the refused equip sent a packet")
+	}
+}

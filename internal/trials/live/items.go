@@ -2816,6 +2816,16 @@ func (p *Provisioner) snapshotGearBeforeGive(ctx context.Context, name string) m
 		return rowOf("bot_items", false, nil, ".tb gear "+name+" show before the items: "+tbErrText(err, nil)+
 			"; the trial's pre-trial gear cannot be recorded, so the teardown could not prove the character's own gear put back")
 	}
+	for _, slot := range slots {
+		if slot.Item != 0 && strings.TrimSpace(slot.GUID) == "" {
+			// Two copies of one entry are not distinguishable by the entry:
+			// without the instance the teardown could call a replacement
+			// copy the character's own and let the swap through.
+			return rowOf("bot_items", false, nil, fmt.Sprintf(
+				".tb gear %s show before the items: slot %d holds item %d with no instance, so the trial's pre-trial gear cannot be recorded and the teardown could not prove the character's own copy back",
+				name, slot.Slot, slot.Item))
+		}
+	}
 	p.GearBefore[key] = slots
 	if p.Ledger != nil {
 		p.Ledger.Add(map[string]any{"kind": "gear_before", "bot": name, "reply": gearSlotsSummary(slots)})
@@ -2836,6 +2846,13 @@ func (p *Provisioner) restoreTrialGear(ctx context.Context, character string, be
 		// real snapshot (the character wore nothing) and is still checked: a
 		// piece the clear left on is a difference.
 		return gearRestored, ""
+	}
+	for slot, b := range before {
+		if b.Item != 0 && strings.TrimSpace(b.GUID) == "" {
+			return gearUnproved, fmt.Sprintf(
+				"slot %d: the pre-trial gear read named no instance of item %d, so the character's own copy cannot be proved back",
+				slot, b.Item)
+		}
 	}
 	now, err := p.gearSlots(ctx, character)
 	if err != nil {

@@ -579,13 +579,17 @@ func (c *Client) EquipSlot(ctx context.Context, itemEntry int32, dst int) (Equip
 
 // EquipSlotAt equips one bag row by its POSITION (the serve's bag/slot) into
 // dst (0-18 when >= 0): the serve resolves that exact row, so another copy of
-// the same item entry in the bags is never the one moved. The caller reads the
-// row from the inventory it proved; the entry is still sent so the serve
-// refuses a position that now holds something else.
-func (c *Client) EquipSlotAt(ctx context.Context, itemEntry int32, bag, slot, dst int) (EquippedRow, error) {
+// the same item entry in the bags is never the one moved. expectGUID is the
+// instance the caller proved in that row; the serve checks it against the row
+// it resolved at dispatch, so a copy swapped into the position between the
+// reads is refused instead of equipped.
+func (c *Client) EquipSlotAt(ctx context.Context, itemEntry int32, bag, slot, dst int, expectGUID string) (EquippedRow, error) {
 	params := map[string]any{"item_entry": itemEntry, "bag": bag, "slot": slot}
 	if dst >= 0 {
 		params["dst"] = dst
+	}
+	if g := strings.TrimSpace(expectGUID); strings.HasPrefix(strings.ToLower(g), "0x") {
+		params["expect_guid"] = g
 	}
 	return c.equipCall(ctx, params)
 }

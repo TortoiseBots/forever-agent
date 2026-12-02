@@ -1427,3 +1427,60 @@ func TestPlayerGearSnapshotKeepsAMismatchWhenTheClientReadFails(t *testing.T) {
 		t.Fatalf("the mismatch must stay the teardown's reason: ok=%v reason=%q", ok, reason)
 	}
 }
+
+// TestPlayerGearSnapshotRepairsNothingAfterAFailedUndo: when an ordered undo
+// fails, the snapshot check is read-only: a repair could equip into a gear
+// state the record was not written against.
+func TestPlayerGearSnapshotRepairsNothingAfterAFailedUndo(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	const entry = int32(2362)
+	own := gw.putBag(entry, 1) // the snapshot's piece waits in the bags
+	st := playerGearState{
+		SnapshotSet: true,
+		Snapshot:    map[string]playerGearPiece{slotKey(0): {Slot: 0, Entry: int64(entry), GUID: own}},
+		Moves:       []playerGearMove{{Slot: 15, Entry: 9403, GUID: "12345", Kind: "unequipped"}},
+	}
+	io := s.playerGearIOOf(rep, "Atank")
+	ev, ok, diff := recoverPlayerGear(context.Background(), io, s.PlayerGearPath, &st)
+	if ok || diff == "" {
+		t.Fatalf("a failed undo must leave the check unproved, not repair it: ok=%v diff=%q ev=%q", ok, diff, ev)
+	}
+	if gw.wornEntry(0) != 0 {
+		t.Fatalf("nothing may be repaired after a failed undo, slot0=%d", gw.wornEntry(0))
+	}
+	if !gw.bagHasGUID(own) {
+		t.Fatal("the snapshot's piece must stay in the bags")
+	}
+}
+
+// TestPlayerGearSnapshotRepairDoesNotDisplaceTheOffHand: a two-hander put
+// back from the bags releases the off hand, so the repair never does it while
+// a piece the snapshot does not account for holds that slot.
+func TestPlayerGearSnapshotRepairDoesNotDisplaceTheOffHand(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	const (
+		twoHand = int32(10758)
+		off     = int32(9403)
+	)
+	gw.wear(16, off)                // an off-hand piece the snapshot does not know
+	bagged := gw.putBag(twoHand, 1) // the snapshot's two-hander, in the bags
+	st := playerGearState{SnapshotSet: true, Snapshot: map[string]playerGearPiece{
+		slotKey(15): {Slot: 15, Entry: int64(twoHand), GUID: bagged},
+	}}
+	io := s.playerGearIOOf(rep, "Atank")
+	diff, proved, unproved := io.proveSnapshot(context.Background(), &st)
+	if unproved != "" || proved || !strings.Contains(diff, "slot 15") {
+		t.Fatalf("the two-hander must not be put back over an accounted-offhand: diff=%q proved=%v unproved=%q", diff, proved, unproved)
+	}
+	if gw.wornEntry(15) != 0 {
+		t.Fatalf("nothing may be put back while the off hand holds a piece, slot15=%d", gw.wornEntry(15))
+	}
+	if !gw.bagHasGUID(bagged) {
+		t.Fatal("the two-hander must stay in the bags")
+	}
+	if gw.wornEntry(16) != off {
+		t.Fatalf("the off-hand piece must stay worn, slot16=%d", gw.wornEntry(16))
+	}
+}

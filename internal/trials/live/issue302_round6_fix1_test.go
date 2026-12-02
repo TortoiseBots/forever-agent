@@ -697,3 +697,38 @@ func TestGearRecoveryRefusesAGuidlessSlotHolder(t *testing.T) {
 		t.Fatal("the sidecar must stay when nothing was put back")
 	}
 }
+
+// A hire's pre-trial gear read without an instance cannot be the baseline:
+// two copies of one entry are indistinguishable by the entry, so the give
+// fails closed instead of letting a replacement copy pass as the character's
+// own at teardown.
+func TestTrialGearSnapshotRefusesAGuidlessOccupiedSlot(t *testing.T) {
+	prov, s, _ := bagProv(t)
+	inner := s.tbFn
+	s.tbFn = func(line string) []string {
+		if strings.HasPrefix(line, ".tb gear") {
+			return []string{"gear-begin #T",
+				"gear bot=Brec slot=15 item=2361 ilvl=40 score=0 res=0,0,0,0,0,0 #T",
+				"gear-end count=1 records=1 bots=1 target=Brec #T"}
+		}
+		return inner(line)
+	}
+	row := prov.snapshotGearBeforeGive(context.Background(), "Brec")
+	if row == nil || !strings.Contains(strOf(row["evidence"]), "with no instance") {
+		t.Fatalf("a guidless occupied slot must refuse the pre-trial read: %v", row)
+	}
+}
+
+// TestTrialGearRestoreRefusesAGuidlessBaseline: a baseline recorded without
+// an instance cannot prove the character's own copy back, so the teardown
+// reports it unproved rather than accepting the entry.
+func TestTrialGearRestoreRefusesAGuidlessBaseline(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	bags.setWorn(15, 2361)
+	state, why := prov.restoreTrialGear(context.Background(), "Brec", map[int]tbcmd.GearSlot{
+		15: {Slot: 15, Item: 2361},
+	})
+	if state != gearUnproved || !strings.Contains(why, "named no instance") {
+		t.Fatalf("a guidless baseline must be unproved: state=%v why=%q", state, why)
+	}
+}
