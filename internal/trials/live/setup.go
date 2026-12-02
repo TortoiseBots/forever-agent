@@ -844,7 +844,7 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 			}
 		}
 		if !needGive && retried && strings.TrimSpace(piece.GUID) != "" {
-			st.Moves[givenIdx].GUID = piece.GUID
+			st.Moves[givenIdx].GUID = instanceKey(piece.GUID)
 			if err := st.save(path); err != nil {
 				return rowOf("player_gear", false, entries,
 					"item "+fmt.Sprint(entry)+" is in the bags but the bench record cannot be written ("+err.Error()+")")

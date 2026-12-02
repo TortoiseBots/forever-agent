@@ -435,7 +435,11 @@ func (gw *playerGearWorld) tbAnswer(line string) []string {
 		sort.Ints(slots)
 		out := []string{"gear-begin #T"}
 		for _, slot := range slots {
-			out = append(out, fmt.Sprintf("gear bot=%s slot=%d item=%d ilvl=40 score=1 res=0,0,0,0,0,0 #T", f[2], slot, gw.server[slot].entry))
+			// The live module names the worn instance by its low-part counter
+			// (guid=10), never the client's full GUID text: the snapshot and
+			// the module read meet only through that counter.
+			out = append(out, fmt.Sprintf("gear bot=%s slot=%d item=%d guid=%s ilvl=40 score=1 res=0,0,0,0,0,0 #T",
+				f[2], slot, gw.server[slot].entry, itemCounter(gw.server[slot].guid)))
 		}
 		return append(out, fmt.Sprintf("gear-end count=%d records=%d target=%s bots=1 #T", len(slots), len(slots), f[2]))
 	case "unequip":
@@ -1113,13 +1117,58 @@ func TestPlayerGearDifferenceNeverReportsRestored(t *testing.T) {
 		t.Fatalf("a differing worn slot must never read as restored: %v", last)
 	}
 	evidence := strOf(last["evidence"])
-	if !strings.Contains(evidence, "slot 16") || !strings.Contains(evidence, own) {
-		t.Fatalf("the failure must name slot 16 and instance %s: %s", own, evidence)
+	if !strings.Contains(evidence, "slot 16") || !strings.Contains(evidence, itemCounter(own)) {
+		t.Fatalf("the failure must name slot 16 and instance %s: %s", itemCounter(own), evidence)
 	}
 	if _, failed := r.gearScoreReason(); !failed {
 		t.Fatal("a worn-slot difference must invalidate the trial and stop the sweep")
 	}
 	if got := gw.wornEntry(16); got != other {
 		t.Fatalf("the differing item must not be pushed out of slot 16, holds %d", got)
+	}
+}
+
+// TestPlayerGearSnapshotComparesTheModuleInstanceForm replays the bench round
+// 6 HIGH: the client's login snapshot names an item instance by its full GUID
+// text (0xc01180000000000000000000000000a) and the module's gear read the same
+// instance by its low-part counter (guid=10). Comparing the two texts made
+// every worn slot read as a different instance, so every player-gear trial
+// would fail its snapshot proof and stop the sweep. The counter makes the same
+// instance compare equal, and a different copy of the item still differs.
+func TestPlayerGearSnapshotComparesTheModuleInstanceForm(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	const entry = int32(2362)
+	client := gw.wear(16, entry) // the client's own form, as the login snapshot holds it
+	io := s.playerGearIOOf(rep, "Atank")
+
+	// The pre-trial snapshot as the login read names it: the client text.
+	st := playerGearState{SnapshotSet: true, Snapshot: map[string]playerGearPiece{
+		slotKey(16): {Slot: 16, Entry: int64(entry), GUID: client},
+	}}
+	diff, proved, unproved := io.proveSnapshot(context.Background(), &st)
+	if unproved != "" || !proved || diff != "" {
+		t.Fatalf("the same instance in the client snapshot and the module read must prove back: diff=%q proved=%v unproved=%q",
+			diff, proved, unproved)
+	}
+
+	// A snapshot this bench recorded keeps the module's own form.
+	rec := playerGearState{}
+	rec.setSnapshot(map[int]playerGearPiece{16: {Slot: 16, Entry: int64(entry), GUID: client}}, "t", 0)
+	if got, _ := rec.snapshotPiece(16); got.GUID != itemCounter(client) {
+		t.Fatalf("the record must keep the module's instance form %q, holds %q", itemCounter(client), got.GUID)
+	}
+	if diff, proved, unproved := io.proveSnapshot(context.Background(), &rec); unproved != "" || !proved || diff != "" {
+		t.Fatalf("the recorded form and the module read must prove back: diff=%q proved=%v unproved=%q", diff, proved, unproved)
+	}
+
+	// Another copy of the same item is a different instance, also in the
+	// module's own form.
+	gw.mu.Lock()
+	gw.server[16] = gearPiece{entry: entry, guid: gw.newGUIDLocked(), count: 1}
+	gw.mu.Unlock()
+	diff, proved, unproved = io.proveSnapshot(context.Background(), &st)
+	if unproved != "" || proved || !strings.Contains(diff, "slot 16") || !strings.Contains(diff, "instance") {
+		t.Fatalf("a different instance in slot 16 must still be a difference: diff=%q proved=%v unproved=%q", diff, proved, unproved)
 	}
 }

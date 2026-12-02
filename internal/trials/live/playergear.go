@@ -55,6 +55,28 @@ type playerGearPiece struct {
 	GUID  string `json:"guid,omitempty"`
 }
 
+// instanceKey is the bench's one spelling of an item instance: the module's
+// own decimal counter (tbcmd.ItemInstanceGUID). The client's equipment
+// snapshot names the full GUID text (0xc01180000000000000000000000000a) and
+// the module's gear read names the same instance's low part (10); comparing
+// the texts directly made every worn slot read as a different instance, so
+// every player-gear trial would fail its snapshot proof and stop the sweep.
+// A text neither form reads is kept lower-cased, so it can still only equal
+// itself, and the zero guid is "" so it never stands for a worn piece.
+func instanceKey(s string) string {
+	t := strings.TrimSpace(s)
+	if t == "" {
+		return ""
+	}
+	if v, err := tbcmd.ItemInstanceGUID(t); err == nil {
+		if v == "0" {
+			return ""
+		}
+		return v
+	}
+	return canonGUID(t)
+}
+
 // playerGearMove is one move this bench made on the player's equipment.
 // Kind is "given" (the bench created Entry into the bags, Units of it, at
 // Baseline carried; its GUID is the instance the inventory read named),
@@ -163,7 +185,7 @@ func (st *playerGearState) setKnown(p playerGearPiece) {
 	if st.Known == nil {
 		st.Known = map[string]playerGearPiece{}
 	}
-	p.GUID = canonGUID(p.GUID)
+	p.GUID = instanceKey(p.GUID)
 	st.Known[slotKey(p.Slot)] = p
 }
 
@@ -186,6 +208,7 @@ func (st playerGearState) newestMove(slot int) (playerGearMove, bool) {
 // addMove appends one move, oldest first.
 func (st *playerGearState) addMove(mv playerGearMove) {
 	mv.At = time.Now().UTC().Format(time.RFC3339)
+	mv.GUID = instanceKey(mv.GUID)
 	st.Moves = append(st.Moves, mv)
 }
 
@@ -207,6 +230,7 @@ func (st playerGearState) givenMove(slot int, entry int64) (int, bool) {
 // displacement has to come first in the list.
 func (st *playerGearState) insertMoveAt(idx int, mv playerGearMove) {
 	mv.At = time.Now().UTC().Format(time.RFC3339)
+	mv.GUID = instanceKey(mv.GUID)
 	if idx < 0 || idx > len(st.Moves) {
 		st.Moves = append(st.Moves, mv)
 		return
@@ -235,7 +259,7 @@ func (st *playerGearState) setSnapshot(pieces map[int]playerGearPiece, trial str
 	snap := make(map[string]playerGearPiece, len(pieces))
 	for slot, p := range pieces {
 		p.Slot = slot
-		p.GUID = canonGUID(p.GUID)
+		p.GUID = instanceKey(p.GUID)
 		snap[slotKey(slot)] = p
 	}
 	st.Snapshot = snap
@@ -266,7 +290,7 @@ func (st *playerGearState) clearSnapshot() {
 // adding a second undo for one move.
 func sameMove(a, b playerGearMove) bool {
 	return a.Kind == b.Kind && a.Slot == b.Slot && a.Entry == b.Entry && a.Units == b.Units &&
-		strings.EqualFold(canonGUID(a.GUID), canonGUID(b.GUID))
+		instanceKey(a.GUID) == instanceKey(b.GUID)
 }
 
 // hasMove reports whether the record already holds this move.
@@ -476,7 +500,7 @@ func bagUnits(items []InvItem, entry int64) int {
 }
 
 func hasBagGUID(items []InvItem, guid string) bool {
-	want := canonGUID(guid)
+	want := instanceKey(guid)
 	if want == "" {
 		return false
 	}
@@ -484,7 +508,7 @@ func hasBagGUID(items []InvItem, guid string) bool {
 		if _, worn := wornSlot(it); worn {
 			continue
 		}
-		if canonGUID(it.GUID) == want {
+		if instanceKey(it.GUID) == want {
 			return true
 		}
 	}
@@ -496,7 +520,7 @@ func hasBagGUID(items []InvItem, guid string) bool {
 // arrived may not carry its position yet.
 func (io *playerGearIO) placedBagRow(ctx context.Context, entry int64, guid string) (InvItem, error) {
 	deadline := time.Now().Add(io.waitVal())
-	want := canonGUID(guid)
+	want := instanceKey(guid)
 	var last string
 	for {
 		items, err := io.items(ctx)
@@ -510,7 +534,7 @@ func (io *playerGearIO) placedBagRow(ctx context.Context, entry int64, guid stri
 				if it.Entry != int32(entry) {
 					continue
 				}
-				if want != "" && canonGUID(it.GUID) != want {
+				if want != "" && instanceKey(it.GUID) != want {
 					continue
 				}
 				if !it.Placed || it.Unconfirmed || strings.TrimSpace(it.GUID) == "" {
@@ -561,7 +585,8 @@ func (io *playerGearIO) waitBagGUID(ctx context.Context, guid string) error {
 // caller records the moved instance and fails, so the teardown still undoes
 // the move it did make.
 func (io *playerGearIO) equip(ctx context.Context, p playerGearPiece) (string, error) {
-	if strings.TrimSpace(p.GUID) == "" {
+	p.GUID = instanceKey(p.GUID)
+	if p.GUID == "" {
 		return "", fmt.Errorf("item %d has no recorded instance", p.Entry)
 	}
 	if _, err := io.placedBagRow(ctx, p.Entry, p.GUID); err != nil {
@@ -570,7 +595,7 @@ func (io *playerGearIO) equip(ctx context.Context, p playerGearPiece) (string, e
 	tctx, cancel := io.ctxOf(ctx)
 	res, err := io.Client.EquipSlot(tctx, int32(p.Entry), p.Slot)
 	cancel()
-	moved := canonGUID(res.GUID)
+	moved := instanceKey(res.GUID)
 	io.log(map[string]any{"kind": "equip", "player": io.Player, "item": p.Entry,
 		"slot": res.Slot, "item_guid": p.GUID, "moved": moved, "why": io.Reason, "error": errText(err)})
 	if err != nil {
@@ -579,7 +604,7 @@ func (io *playerGearIO) equip(ctx context.Context, p playerGearPiece) (string, e
 	if moved == "" {
 		return "", fmt.Errorf("equip item %d into slot %d answered no item instance", p.Entry, p.Slot)
 	}
-	if moved != canonGUID(p.GUID) {
+	if moved != instanceKey(p.GUID) {
 		return moved, fmt.Errorf("equip item %d into slot %d moved instance %s, not the recorded %s", p.Entry, p.Slot, moved, p.GUID)
 	}
 	if err := io.waitGear(ctx, map[int]int64{p.Slot: p.Entry}, nil); err != nil {
@@ -592,7 +617,8 @@ func (io *playerGearIO) equip(ctx context.Context, p playerGearPiece) (string, e
 // the bags. moved is false when the module answers not-worn (the instance is
 // not the one on the body); that is a report, not an error.
 func (io *playerGearIO) unequip(ctx context.Context, p playerGearPiece) (bool, string, error) {
-	if strings.TrimSpace(p.GUID) == "" {
+	p.GUID = instanceKey(p.GUID)
+	if p.GUID == "" {
 		return false, "", fmt.Errorf("item %d has no recorded instance", p.Entry)
 	}
 	tctx, cancel := io.ctxOf(ctx)
@@ -652,7 +678,7 @@ func (io *playerGearIO) give(ctx context.Context, guard *Guard, self string, ent
 				found = append(found, it)
 			}
 			if len(found) == 1 {
-				return canonGUID(found[0].GUID), nil
+				return instanceKey(found[0].GUID), nil
 			}
 			last = fmt.Sprintf("%d placed bag row(s) of item %d", len(found), entry)
 		} else {
@@ -689,7 +715,7 @@ func (io *playerGearIO) removeUnits(ctx context.Context, entry int64, units int,
 		return 0, fmt.Errorf("the bags hold %d unit(s) of item %d where the give put %d; left in place", have, entry, units)
 	}
 	if !hasBagGUID(items, guid) {
-		return 0, fmt.Errorf("the bags hold %d unit(s) of item %d but not the instance %s the give created; left in place", have, entry, canonGUID(guid))
+		return 0, fmt.Errorf("the bags hold %d unit(s) of item %d but not the instance %s the give created; left in place", have, entry, instanceKey(guid))
 	}
 	tctx, cancel := io.ctxOf(ctx)
 	io.expectOwnItemMove(tctx)
@@ -711,7 +737,7 @@ func (io *playerGearIO) removeUnits(ctx context.Context, entry int64, units int,
 		return res.Removed, fmt.Errorf("the removal of item %d is UNVERIFIED: the bags still hold %d unit(s)", entry, left)
 	}
 	if hasBagGUID(items2, guid) {
-		return res.Removed, fmt.Errorf("the removal of item %d is UNVERIFIED: the given instance %s is still in the bags", entry, canonGUID(guid))
+		return res.Removed, fmt.Errorf("the removal of item %d is UNVERIFIED: the given instance %s is still in the bags", entry, instanceKey(guid))
 	}
 	return res.Removed, nil
 }
@@ -954,7 +980,7 @@ func (io *playerGearIO) proveSnapshot(ctx context.Context, st *playerGearState) 
 			continue
 		}
 		if got.GUID != "" {
-			if !strings.EqualFold(canonGUID(got.GUID), canonGUID(want.GUID)) {
+			if instanceKey(got.GUID) != instanceKey(want.GUID) {
 				diffs = append(diffs, fmt.Sprintf("slot %d: instance %s is worn where the pre-trial read had instance %s",
 					slot, got.GUID, want.GUID))
 			}
