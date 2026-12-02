@@ -467,11 +467,13 @@ func TestServeEquipServerPosSendsTheNamedPosition(t *testing.T) {
 	if len(got) < 2 || got[len(got)-2] != 16 || got[len(got)-1] != 35 {
 		t.Fatalf("the swap must name destination 16 and source 35, payload % X", got)
 	}
-	if row.GUID != GUID(itemPotion) || row.ItemEntry != 118 || row.Placed {
-		t.Fatalf("the answer must name the instance and leave its position unknown: %+v", row)
+	if row.GUID != GUID(itemPotion) || row.ItemEntry != 118 {
+		t.Fatalf("the answer must name the instance: %+v", row)
 	}
-	if row.Bag != 255 || row.Slot != 255 {
-		t.Fatalf("an unplaced row is bag 255 slot 255, got %d/%d", row.Bag, row.Slot)
+	// The move's own request predicts the destination until the server confirms it: the row is that guess
+	// (slot 16, unconfirmed), not a placement the answer claims.
+	if !row.Unconfirmed || row.Slot != 16 {
+		t.Fatalf("the answer must carry the move's own unconfirmed guess: %+v", row)
 	}
 
 	// A bag position sends CMSG_SWAP_ITEM with both containers.
