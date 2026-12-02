@@ -437,7 +437,8 @@ func WaitLeft(text string) (time.Duration, bool) {
 		return 0, false
 	}
 	n, err := strconv.Atoi(word)
-	if err != nil || n < 0 {
+	if err != nil || n < 0 || n > 86400 {
+		// More than a day is no cooldown this run waits for, and a number that big cannot become a duration.
 		return 0, false
 	}
 	return time.Duration(n) * time.Second, true

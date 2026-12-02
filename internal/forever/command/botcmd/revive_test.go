@@ -88,6 +88,8 @@ func TestReviveWaitLeft(t *testing.T) {
 		{"that bot was summoned moments ago; try again in 42 s", 42 * time.Second, true},
 		{"you ride a taxi; bring it over when you land", 0, false},
 		{"try again in soon s", 0, false},
+		{"try again in 86401 s", 0, false},
+		{"try again in 99999999999999999999 s", 0, false},
 		{"", 0, false},
 	} {
 		got, ok := WaitLeft(c.text)
