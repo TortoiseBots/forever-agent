@@ -145,12 +145,13 @@ func TestMoverLeaveSendsNoBlockAndStaysPut(t *testing.T) {
 	}
 }
 
-// TestMoverRefusesOrdinaryMovementWhileAboard: a walk, a turn or a stop while the ride is set is refused with
-// ErrOnTransport (the packets would carry the transport-derived position and the leg could never progress). A ride
-// whose pose is unknown is refused as unknown, never walked from a stale point.
+// TestMoverRefusesOrdinaryMovementWhileAboard: a walk or a stop while the ride is set is refused with
+// ErrOnTransport (the packets would carry the transport-derived position and the leg could never progress), while a
+// turn is allowed and carries the transport block with the new offset. A ride whose pose is unknown is refused as
+// unknown, never walked from a stale point.
 func TestMoverRefusesOrdinaryMovementWhileAboard(t *testing.T) {
 	start := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
-	m, _, _ := rideMover(start)
+	m, sender, _ := rideMover(start)
 	var lift wire.GUID
 	lift.Low = 0x54
 	m.Board(Ride{GUID: lift, X: 1, Y: 0, Z: 0, Seat: -1, Pose: func(time.Time) (float32, float32, float32, float32, bool) {
@@ -158,13 +159,21 @@ func TestMoverRefusesOrdinaryMovementWhileAboard(t *testing.T) {
 	}})
 	for name, err := range map[string]error{
 		"walk": m.MoveTo(context.Background(), 110, 200, 30),
-		"face": m.Face(1),
 		"stop": m.Stop(),
 		"path": m.WalkPath(context.Background(), [][3]float32{{110, 200, 30}}),
 	} {
 		if !errors.Is(err, ErrOnTransport) {
 			t.Fatalf("%s: %v, want ErrOnTransport", name, err)
 		}
+	}
+	// A turn on the deck goes out with the transport block: the character's world facing is the requested one and
+	// the block holds the offset in the transport's frame (its facing is 0 here, so the two are equal).
+	if err := m.Face(1); err != nil {
+		t.Fatalf("a turn on the deck: %v", err)
+	}
+	mi := moveOf(t, sender.sent[len(sender.sent)-1])
+	if mi.Transport == nil || mi.Transport.GUID != lift || !near(mi.Transport.O, 1) || !near(mi.O, 1) {
+		t.Fatalf("the facing packet: transport %+v, facing %.2f", mi.Transport, mi.O)
 	}
 	if err := m.SendLeave(); err != nil {
 		t.Fatal(err)
@@ -174,13 +183,16 @@ func TestMoverRefusesOrdinaryMovementWhileAboard(t *testing.T) {
 	}
 
 	// An unplaced transport: no world position can be derived, so a walk is refused instead of starting from a stale
-	// point, and a read keeps the last position.
+	// point, a turn is refused too, and a read keeps the last position.
 	before := m.X
 	m.Board(Ride{GUID: lift, X: 1, Y: 0, Z: 0, Seat: -1, Pose: func(time.Time) (float32, float32, float32, float32, bool) {
 		return 0, 0, 0, 0, false
 	}})
 	if err := m.MoveTo(context.Background(), 110, 200, 30); err == nil || errors.Is(err, ErrOnTransport) {
 		t.Fatalf("a walk on an unplaced transport: %v", err)
+	}
+	if err := m.Face(1); err == nil || errors.Is(err, ErrOnTransport) {
+		t.Fatalf("a turn on an unplaced transport: %v", err)
 	}
 	if m.X != before {
 		t.Fatalf("the position moved to %.2f on an unplaced transport", m.X)

@@ -33,6 +33,10 @@ var ErrOnTransport = errors.New("objects: the character is on a transport")
 // ErrNotOnTransport refuses a leave while the mover stands on the ground.
 var ErrNotOnTransport = errors.New("objects: the character is not on a transport")
 
+// errTransportUnknown refuses a movement whose deck position the world cannot place (an unplaced boat, a path leg on
+// another map): the packet's world position would otherwise be the last one the server sent, not the deck.
+var errTransportUnknown = errors.New("objects: the transport's position is unknown")
+
 // Board places the mover on a transport. The caller sends the boarding packet afterwards (SendHeartbeat); the mover
 // sets its world position from the transport's placed pose at once, so later packets and reads describe the deck.
 func (m *Mover) Board(r Ride) {
@@ -100,14 +104,15 @@ func (m *Mover) SendLeave() error {
 	return nil
 }
 
-// rideError is the guard every ordinary movement checks: a walk, a facing turn or a stop while the character stands on
-// a transport, or while its pose is unknown, would send a position no leg can advance from.
+// rideError is the guard every walking movement checks: a walk or a stop while the character stands on a transport,
+// or while its pose is unknown, would send a position no leg can advance from. A facing turn is not refused: it
+// carries the new orientation in the transport block (Mover.Face).
 func (m *Mover) rideError() error {
 	if m.ride == nil {
 		return nil
 	}
 	if m.Sender == nil || !m.Follow(m.Sender.Now()) {
-		return errors.New("objects: the transport's position is unknown")
+		return errTransportUnknown
 	}
 	return ErrOnTransport
 }

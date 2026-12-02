@@ -208,7 +208,9 @@ forever-agent forever rpc ./slot los '{"a":"1.0,2.0,3.0","b":"4.0,5.0,6.0","map"
 
 # face
 
-Turns the character toward a unit: `guid` or `name`. Refused while airborne. Answers `{}`.
+Turns the character toward a unit: `guid` or `name`. Refused while airborne. A turn on a transport is allowed: the
+packet carries the transport block with the new orientation in the transport's frame, so a fight on a deck can turn;
+a transport whose position is unknown refuses with `objects: the transport's position is unknown`. Answers `{}`.
 
 # follow_start, follow_stop, follow_status
 

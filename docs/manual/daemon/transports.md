@@ -139,8 +139,9 @@ never grows past the server's 75-yard bound, and the character does not stay beh
 `status`' `x/y/z` and its `transport` object follow the transport too (`status.transport` is the client's ride even
 before the server states one, because a normal boarding is never echoed back).
 
-Ordinary movement is refused while the character is aboard: `walk_to`, `walk_path` and `face` answer
-`objects: the character is on a transport`. Leave first.
+Ordinary walking is refused while the character is aboard: `walk_to` and `walk_path` answer
+`objects: the character is on a transport`. `face` is allowed: the turn goes out with the transport block, its `o`
+is the character's orientation in the transport's frame, and a fight on a deck can turn. Leave first for a walk.
 
 A server teleport onto a transport (`SMSG_MOVE_TELEPORT` with a transport GUID and a deck offset, the same-map ship
 jump) sets the ride from the packet's offset, and the character acks the teleport as usual. A walk in progress when

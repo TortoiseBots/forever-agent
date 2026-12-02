@@ -433,6 +433,21 @@ func (m *Mover) Face(o float32) error {
 	if m.airborne {
 		return ErrAirborne
 	}
+	if r := m.ride; r != nil {
+		// A turn on a deck is a real turn: the packet carries the transport block with the new offset in the
+		// transport's frame (the server relocates a passenger by the transport's facing plus that offset,
+		// Position.cpp:34-40). Without a placed transport the offset cannot be derived.
+		if m.Sender == nil || r.Pose == nil {
+			return errTransportUnknown
+		}
+		_, _, _, po, ok := r.Pose(m.Sender.Now())
+		if !ok {
+			return errTransportUnknown
+		}
+		m.ride.O = normalizeOrientation(o - po)
+		m.O = normalizeOrientation(o)
+		return m.send(wire.CMSGMoveSetFacing, m.base())
+	}
 	if err := m.rideError(); err != nil {
 		return err
 	}
