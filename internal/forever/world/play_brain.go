@@ -73,13 +73,31 @@ func (p *playPlayer) Cast(ctx context.Context, spell uint32, target wire.GUID) (
 	return outcome, nil
 }
 
-// tickBrain runs one brain action, after the fight tick's swing. The brain records its own decisions and failures
-// as events; a tick that cannot act is not the fight's error.
-func (p *playPlayer) tickBrain(ctx context.Context) {
+// castContextUntil is a cast's context bounded by deadline, not by the caller's (shorter) action budget, while an
+// explicit cancel still ends it: a REST tick's pet raise may take ten seconds inside a longer rest.
+func castContextUntil(ctx context.Context, deadline time.Time) (context.Context, context.CancelFunc) {
+	c, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	stop := context.AfterFunc(ctx, func() {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			cancel()
+		}
+	})
+	return c, func() {
+		stop()
+		cancel()
+	}
+}
+
+// tickBrain runs one brain action, after the fight tick's swing (longCast: the cast may wait its spell out) or from
+// REST (longCast false: the cast keeps the rest's remaining deadline, brainRestDeadline). The brain records its own
+// decisions and failures as events; a tick that cannot act is not the fight's error.
+func (p *playPlayer) tickBrain(ctx context.Context, longCast bool) {
 	if p.brain == nil {
 		return
 	}
+	p.brainLongCast = longCast
 	p.brain.Tick(ctx)
+	p.brainLongCast = false
 }
 
 // useBrain resolves --brain's value to a preset (or a rotation on the preset that carries it or whose class list it
@@ -213,8 +231,8 @@ func (g *playBrainGame) Selected() neutral.GUID {
 // selection, so ordinary damage and pet attacks stay on the skull the party was ordered onto. An interrupt or a heal
 // names its own unit in its cast.
 func (g *playBrainGame) Focus() neutral.GUID {
-	if g.p.target.IsZero() {
-		return 0
+	if !g.p.attacking || g.p.target.IsZero() {
+		return 0 // outside the run's fight (the REST tick): no skull to follow
 	}
 	return g.guids.brain(g.p.target)
 }
@@ -222,7 +240,7 @@ func (g *playBrainGame) Focus() neutral.GUID {
 // Attack and Target are the run's: the fight tick starts the swing and holds the skull, and a brain that selected
 // another unit would fight beside the order the party was given. A cast names its own unit in its target block, so
 // neither call is needed for a spell.
-func (g *playBrainGame) Attack(context.Context) error { return nil }
+func (g *playBrainGame) Attack(context.Context) error               { return nil }
 func (g *playBrainGame) Target(context.Context, neutral.GUID) error { return nil }
 func (g *playBrainGame) StopAttack(context.Context) error           { return nil }
 
@@ -236,7 +254,24 @@ func (g *playBrainGame) Cast(ctx context.Context, spell uint32, target neutral.G
 	if target != 0 && to.IsZero() {
 		return fmt.Errorf("cast: unit %s is not one this session has seen", target)
 	}
-	cctx, cancel := castContext(ctx)
+	// Ordinary damage stays on the run's skull. Some rotation rows name a unit directly (a melee_mob spell at an
+	// add on the leader); that bypasses ValFight, so a damage spell at another unit is aimed at the skull instead.
+	// An interrupt keeps its caster, and a self-centred spell keeps the caster as its target.
+	if !to.IsZero() && to != g.p.s.selfOrMover() && !g.p.target.IsZero() && to != g.p.target {
+		if m, ok := g.p.s.spellTable().Lookup(spell); ok {
+			if fl := m.Flags(); fl.Has(spells.FlagDamage) && !fl.Has(spells.FlagInterrupt) {
+				to = g.p.target
+			}
+		}
+	}
+	cctx, cancel := ctx, func() {}
+	switch {
+	case g.p.brainLongCast:
+		cctx, cancel = castContext(ctx)
+	case !g.p.brainRestDeadline.IsZero():
+		// A REST cast may outlive the brain's action budget (Revive Pet, a summon), but never the rest itself.
+		cctx, cancel = castContextUntil(ctx, g.p.brainRestDeadline)
+	}
 	defer cancel()
 	outcome, err := g.p.Cast(cctx, spell, to)
 	if err != nil {

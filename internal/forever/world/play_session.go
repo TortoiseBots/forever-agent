@@ -749,6 +749,10 @@ type playPlayer struct {
 	// castPort is the session's cast port. A test replaces it to script outcomes; production leaves it at the
 	// session's own (CastPort).
 	castPort func(context.Context, uint32, wire.GUID) (string, error)
+	// brainLongCast lets the fight's brain cast wait its spell out (the port's own bound); a REST tick keeps the
+	// rest's remaining budget instead (brainRestDeadline, zero outside a REST tick).
+	brainLongCast     bool
+	brainRestDeadline time.Time
 	// stopsAtSwing and contactAtSwing are the fight log's attack-stop and contact counts when the swing started: a
 	// stop the server sent after them, with no contact, is a swing it refused.
 	stopsAtSwing   int
@@ -937,7 +941,7 @@ func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 		if p.brain != nil {
 			// The brain's tick owns the casts; the swing above is the run's. A tick that cannot act is the brain's
 			// own record, never the fight's failure.
-			p.tickBrain(ctx)
+			p.tickBrain(ctx, true)
 		} else if p.hook != nil {
 			if err := p.hook(ctx, s); err != nil {
 				return playPortErr(err)
@@ -956,11 +960,20 @@ func (p *playPlayer) Rest(ctx context.Context, limit time.Duration) error {
 	if p.s.mover == nil {
 		return nil
 	}
+	start := p.s.Now()
 	p.s.rest(ctx, 0.8, limit)
 	if p.brain != nil {
-		// Out of combat: the brain's pet calls (Call Pet, Revive Pet) and upkeep are reachable here, never in a
-		// fight tick.
-		p.tickBrain(ctx)
+		// Out of combat, alive and still inside the rest's budget: the brain's pet calls (Call Pet, Revive Pet) and
+		// upkeep are reachable here, never in a fight tick. An ambush or a rest that used its whole limit gets no
+		// tick, and a REST cast keeps the rest's remaining deadline.
+		if deadline := start.Add(limit); p.s.Now().Before(deadline) && p.Phase() == driver.PhaseAlive && !p.s.selfObject().InCombat {
+			if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+				deadline = d // the run's own deadline, when it is nearer than the rest's
+			}
+			p.brainRestDeadline = deadline
+			p.tickBrain(ctx, false)
+			p.brainRestDeadline = time.Time{}
+		}
 	}
 	return dungeonPortErr(p.s.linkDead())
 }

@@ -323,4 +323,18 @@ func TestFocusBeatsSelectionAndTank(t *testing.T) {
 	if f := ValFight.Get(c); f.Mob == nil || f.Mob.GUID != mobA || f.Source != "focus" || f.Tank == nil || f.Tank.GUID != tankG {
 		t.Fatalf("%+v", f)
 	}
+
+	// A focus the snapshot cannot validate (its combat update is late) is still authoritative: no tank fallback.
+	g = newFake()
+	g.addUnit(mob(mobB, 0), 0, 5)
+	g.partyWithTank()
+	g.mutate(tankG, func(u *world.Unit) { u.Target = mobB })
+	g.focus = unitGUID
+	b = newRig(t, g, Params{Strategies: []string{"frost_mage"}})
+	c = b.b.newCtx(g.clk.Now())
+	if f := ValFight.Get(c); f.Mob != nil {
+		t.Fatalf("an unreadable focus fell back to %+v", f)
+	}
 }
+
+const unitGUID = world.GUID(999)

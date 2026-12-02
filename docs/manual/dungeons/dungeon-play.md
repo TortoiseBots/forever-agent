@@ -129,9 +129,10 @@ table.
 
 - The run's fight tick keeps the **auto-attack swing**: it closes in, faces and swings exactly as without the brain,
   then asks the brain for one action (a cast, a heal, a buff, an interrupt) on the same tick. Once the run's REST has
-  sat the party down, the brain gets one out-of-combat tick too, which is where its pet calls (Call Pet, Revive Pet)
-  and upkeep run. The brain has no thread of its own, and its movement is off: the run's walker owns where the leader
-  stands.
+  sat the party down, the brain gets one out-of-combat tick too, when the character is alive, out of combat and the
+  rest's budget still has time: that is where its pet calls (Call Pet, Revive Pet) and upkeep run, and a cast there
+  keeps the rest's remaining deadline. The brain has no thread of its own, and its movement is off: the run's walker
+  owns where the leader stands.
 - The brain's fight target is the run's **skull**: ordinary damage and the pet's attack stay on the unit the party
   was ordered onto, whichever way the tank's or the player's selection moves. Only a cast's own unit may differ — an
   interrupt names the caster, a heal its ally.

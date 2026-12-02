@@ -72,8 +72,8 @@ func TestPlayBrainInterruptsThePlansCast(t *testing.T) {
 		spells:   st,
 	}
 	route := &driver.Route{Name: "test_dungeon", Legs: []driver.Leg{{
-		Name:  "boss",
-		Boss:  &driver.Boss{Entry: 4242, Tactics: &tactics.Tactics{Interrupt: []tactics.SpellRef{{ID: 12345}}}},
+		Name: "boss",
+		Boss: &driver.Boss{Entry: 4242, Tactics: &tactics.Tactics{Interrupt: []tactics.SpellRef{{ID: 12345}}}},
 	}}}
 	b, err := brain.New(g, cfg, brain.Params{Strategies: []string{"frost_mage"}, Encounters: playEncounters(route), NoMove: true})
 	if err != nil {
@@ -113,7 +113,6 @@ func TestPlayCastHoldsARepeatedRefusal(t *testing.T) {
 	}
 }
 
-
 // playTestGame is the brain's Game with a scripted model: enough for the encounter rules (a mage, a casting boss,
 // the spellbook) and a record of what was cast.
 type playTestGame struct {
@@ -131,24 +130,23 @@ type playTestCast struct {
 }
 
 func (g *playTestGame) Self() (neutral.Unit, bool) { return g.self, true }
-func (g *playTestGame) Units() []neutral.Unit       { return append([]neutral.Unit{}, g.units...) }
-func (g *playTestGame) Party() []brain.Member       { return nil }
-func (g *playTestGame) Selected() neutral.GUID      { return g.selected }
-func (g *playTestGame) Spells() *spellstate.State   { return g.spells }
-func (g *playTestGame) Items() []neutral.Item       { return nil }
+func (g *playTestGame) Units() []neutral.Unit      { return append([]neutral.Unit{}, g.units...) }
+func (g *playTestGame) Party() []brain.Member      { return nil }
+func (g *playTestGame) Selected() neutral.GUID     { return g.selected }
+func (g *playTestGame) Spells() *spellstate.State  { return g.spells }
+func (g *playTestGame) Items() []neutral.Item      { return nil }
 
 func (g *playTestGame) Cast(_ context.Context, spell uint32, target neutral.GUID) error {
 	g.casts = append(g.casts, playTestCast{Spell: spell, Target: target})
 	return nil
 }
 
-func (g *playTestGame) Face(context.Context, neutral.GUID) error          { return nil }
-func (g *playTestGame) Target(context.Context, neutral.GUID) error        { return nil }
-func (g *playTestGame) Attack(context.Context) error                      { return nil }
-func (g *playTestGame) StopAttack(context.Context) error                  { return nil }
-func (g *playTestGame) UseItem(context.Context, uint32) error             { return brain.ErrNoItemData }
-func (g *playTestGame) Emit(e events.Event)                               { g.evs = append(g.evs, e) }
-
+func (g *playTestGame) Face(context.Context, neutral.GUID) error   { return nil }
+func (g *playTestGame) Target(context.Context, neutral.GUID) error { return nil }
+func (g *playTestGame) Attack(context.Context) error               { return nil }
+func (g *playTestGame) StopAttack(context.Context) error           { return nil }
+func (g *playTestGame) UseItem(context.Context, uint32) error      { return brain.ErrNoItemData }
+func (g *playTestGame) Emit(e events.Event)                        { g.evs = append(g.evs, e) }
 
 // TestPlayBrainParamsHonorsAnExplicitRotation: rot:frost_mage names the rotation file even though frost_mage is also
 // a preset; the preset name alone still means the preset.
@@ -164,5 +162,24 @@ func TestPlayBrainParamsHonorsAnExplicitRotation(t *testing.T) {
 	params, err = playBrainParams(s, nil, "frost_mage", "")
 	if err != nil || params.Rotation != "" || len(params.Strategies) != 1 || params.Strategies[0] != "frost_mage" {
 		t.Fatalf("frost_mage: %+v %v", params, err)
+	}
+}
+
+// TestPlayBrainCastKeepsDamageOnTheSkull: a damage spell the rotation aims at another unit is sent at the run's skull
+// instead (an interrupt keeps its caster).
+func TestPlayBrainCastKeepsDamageOnTheSkull(t *testing.T) {
+	ctx := context.Background()
+	f, s := portSession(t, 116) // Frostbolt, a damage spell
+	f.castSpell = 116
+	other := unitGUID(8)
+	addUnitOnMap(t, s, other, 389, 15, 25, 30, 40, 40, 0)
+	p := newPlayPlayer(ctx, s)
+	p.target, p.attacking = f.target, true
+	g := newPlayBrainGame(p)
+	if err := g.Cast(ctx, 116, g.guids.brain(other)); err != nil {
+		t.Fatalf("Cast: %v", err)
+	}
+	if f.lastCastTarget.Unit != f.target {
+		t.Fatalf("the cast named %s, want the skull %s", f.lastCastTarget.Unit, f.target)
 	}
 }

@@ -174,15 +174,22 @@ type FocusGame interface {
 // selected target when it is in combat. It also keeps the fight's clock for the opening delay.
 var ValFight = &Value[Fight]{Name: "fight", Calc: func(c *Ctx) Fight {
 	f := Fight{}
+	// A driver's focus is the kill order and authoritative: when it is set, no tank pick, mob on the player,
+	// selection or plan kill_first may replace it. A focus the snapshot cannot validate yet leaves the fight's mob
+	// empty rather than guessing another unit.
+	focused := false
 	if focus, ok := c.G.(FocusGame); ok {
-		if u, ok := c.Unit(focus.Focus()); ok && hostileMob(u) && u.InCombat && !neverTarget(c, u) {
-			f.Mob, f.Source = u, "focus"
+		if id := focus.Focus(); id != 0 {
+			focused = true
+			if u, ok := c.Unit(id); ok && hostileMob(u) && u.InCombat && !neverTarget(c, u) {
+				f.Mob, f.Source = u, "focus"
+			}
 		}
 	}
 	tankRole := c.P.Role == RoleTank
 	if tankRole { // the player holds the mobs: a loose add, then a mob on the player (roles.go)
 		f.Tank = &c.Self
-		if f.Mob == nil {
+		if !focused && f.Mob == nil {
 			f.Mob, f.Source = tankMob(c)
 		}
 	}
@@ -204,26 +211,26 @@ var ValFight = &Value[Fight]{Name: "fight", Calc: func(c *Ctx) Fight {
 	for _, t := range tanks {
 		if mob, ok := c.Unit(t.Target); ok && hostileMob(mob) && mob.InCombat {
 			f.Tank = t
-			if f.Mob == nil { // a driver's focus is the kill order and is never replaced by the tank's own pick
+			if !focused && f.Mob == nil {
 				f.Mob, f.Source = mob, "tank"
 			}
 			break
 		}
 	}
-	if neverTarget(c, f.Mob) { // the plan's never_target: left alone, unless it attacks the player (the next step)
-		f.Mob, f.Source = nil, ""
-	}
-	if f.Mob == nil {
-		if u := ValMobOnMe.Get(c); u != nil {
-			f.Mob, f.Source = u, "self"
+	if !focused {
+		if neverTarget(c, f.Mob) { // the plan's never_target: left alone, unless it attacks the player (the next step)
+			f.Mob, f.Source = nil, ""
 		}
-	}
-	if f.Mob == nil {
-		if mob, ok := c.Unit(c.G.Selected()); ok && hostileMob(mob) && mob.InCombat && !neverTarget(c, mob) {
-			f.Mob, f.Source = mob, "selected"
+		if f.Mob == nil {
+			if u := ValMobOnMe.Get(c); u != nil {
+				f.Mob, f.Source = u, "self"
+			}
 		}
-	}
-	if f.Source != "focus" {
+		if f.Mob == nil {
+			if mob, ok := c.Unit(c.G.Selected()); ok && hostileMob(mob) && mob.InCombat && !neverTarget(c, mob) {
+				f.Mob, f.Source = mob, "selected"
+			}
+		}
 		applyTactics(c, &f)
 	}
 	m := c.mem

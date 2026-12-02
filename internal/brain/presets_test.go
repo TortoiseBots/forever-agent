@@ -10,10 +10,10 @@ func TestPresetForRotation(t *testing.T) {
 		preset   string
 		apply    bool
 	}{
-		{"fire_mage", "fire_mage", false},               // the preset carries rot:fire_mage
-		{"frost_mage", "frost_mage", true},              // the preset's own mage_frost is replaced
-		{"fury_warrior", "fury_warrior", true},          // warrior_melee and warrior_fury
-		{"arms_warrior", "arms_warrior", true},          // warrior_melee and warrior_arms
+		{"fire_mage", "fire_mage", false},      // the preset carries rot:fire_mage
+		{"frost_mage", "frost_mage", true},     // the preset's own mage_frost is replaced
+		{"fury_warrior", "fury_warrior", true}, // warrior_melee and warrior_fury
+		{"arms_warrior", "arms_warrior", true}, // warrior_melee and warrior_arms
 		{"kb_protection_paladin", "protection_paladin", false},
 		{"kb_feral_bear_druid", "bear_tank_druid", true},
 		{"kb_affliction_warlock", "affliction_warlock", true},
