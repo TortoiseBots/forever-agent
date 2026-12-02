@@ -123,3 +123,37 @@ func TestActivePlayerUpdateStillStalesANeighbouringUnknownField(t *testing.T) {
 		t.Fatalf("an undecoded update carried slots %+v", slots)
 	}
 }
+
+// TestActivePlayerUpdateHitMaskWithoutValuesLosesItsSlots proves a body whose mask names the two +hit totals and the
+// slots but ends before their values reports the slots lost instead of being dropped whole: an update the decoder
+// cannot finish must never leave the old slot positions eligible for inventory actions (forever-agent#348).
+func TestActivePlayerUpdateHitMaskWithoutValuesLosesItsSlots(t *testing.T) {
+	blocks := map[int]uint32{}
+	set := func(bit int) { blocks[bit/32] |= 1 << uint(bit%32) }
+	set(102) // the group the two +hit totals live in
+	set(118) // UiHitModifier
+	set(119) // UiSpellHitModifier
+	set(170) // the InvSlots group
+	set(171 + 15)
+	b := wire.NewWriter()
+	b.WriteU8(0) // no UpdateFieldFlag
+	b.WriteU8(0) // the fragment id list did not change
+	b.WriteU8(0x03)
+	b.WriteU32(uint32(1) << uint(TypeActivePlayer))
+	writeClassicMaskHeader(b, blocks)
+	b.FlushBits() // the structure wrote no bits before its values, and the values stop right here
+	u, err := ParseUpdateObjectForBuild(updateObjectPayload(apSelf, b.Bytes()), pinnedRealmBuild)
+	if err != nil || len(u.Blocks) != 1 {
+		t.Fatalf("ParseUpdateObjectForBuild: %v", err)
+	}
+	blk := u.Blocks[0]
+	if blk.ValuesComplete {
+		t.Fatal("a body that ended before its values reports complete")
+	}
+	if !blk.Info.InvSlotsUndecoded() {
+		t.Fatal("the slots of a body that ended before its values were lost silently")
+	}
+	if slots, ok := blk.Info.ChangedInvSlots(); ok {
+		t.Fatalf("a body that ended before its values carried slots %+v", slots)
+	}
+}

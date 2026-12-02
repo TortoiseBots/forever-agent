@@ -1955,6 +1955,15 @@ func (i *Info) readActivePlayerUpdate(b *wire.Buffer, realmBuild uint32) error {
 		i.f.InvSlotsUndecoded = slotsGroup || len(slots) != 0
 		return nil
 	}
+	// A body that ends before a value its own mask declared loses the same slots as an unknown field does: the
+	// values from there on (the slots included) cannot be read, so the flag is set before the error leaves, and
+	// parseBlock keeps it on the fragment (an update the decoder cannot finish is never applied).
+	loseSlots := func(err error) error {
+		if slotsGroup || len(slots) != 0 {
+			i.f.InvSlotsUndecoded = true
+		}
+		return err
+	}
 	if len(slots) == 0 && !hasMeta && !hasCoinage && !hasBankCoin && !hasBuyback && !hasTransmog && !hasLocalFlags && !hasTransport &&
 		!hasHitModifier && !hasSpellHitModifier {
 		return nil
@@ -1978,7 +1987,7 @@ func (i *Info) readActivePlayerUpdate(b *wire.Buffer, realmBuild uint32) error {
 			transmogValues += bits.OnesCount32(b.ReadBits(chunk))
 		}
 		if err := b.Err(); err != nil {
-			return fmt.Errorf("active player update transmog mask: %w", err)
+			return loseSlots(fmt.Errorf("active player update transmog mask: %w", err))
 		}
 		b.FlushBits() // the second run's flush, before the dynamic fields' values
 	}
@@ -1991,7 +2000,7 @@ func (i *Info) readActivePlayerUpdate(b *wire.Buffer, realmBuild uint32) error {
 	if hasCoinage {
 		coinage := b.ReadU64()
 		if err := b.Err(); err != nil {
-			return fmt.Errorf("active player update coinage: %w", err)
+			return loseSlots(fmt.Errorf("active player update coinage: %w", err))
 		}
 		i.player().Coinage = coinage
 		i.f.Coinage = true
@@ -2037,7 +2046,7 @@ func (i *Info) readActivePlayerUpdate(b *wire.Buffer, realmBuild uint32) error {
 		b.FlushBits()
 	}
 	if err := b.Err(); err != nil {
-		return fmt.Errorf("active player update transmog metadata: %w", err)
+		return loseSlots(fmt.Errorf("active player update transmog metadata: %w", err))
 	}
 	var deltas map[int]wire.GUID
 	if len(slots) != 0 {
@@ -2046,7 +2055,7 @@ func (i *Info) readActivePlayerUpdate(b *wire.Buffer, realmBuild uint32) error {
 			deltas[slot] = i.guid(b)
 		}
 		if err := b.Err(); err != nil {
-			return fmt.Errorf("active player update slots: %w", err)
+			return loseSlots(fmt.Errorf("active player update slots: %w", err))
 		}
 	}
 	// The buyback prices and timestamps come after the slots; they only have to be walked, the slot they belong to is
@@ -2060,7 +2069,7 @@ func (i *Info) readActivePlayerUpdate(b *wire.Buffer, realmBuild uint32) error {
 		}
 	}
 	if err := b.Err(); err != nil {
-		return fmt.Errorf("active player update buyback: %w", err)
+		return loseSlots(fmt.Errorf("active player update buyback: %w", err))
 	}
 	if len(slots) == 0 {
 		return nil
