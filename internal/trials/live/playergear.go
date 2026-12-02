@@ -392,6 +392,35 @@ func (io *playerGearIO) gear(ctx context.Context) (map[int]int64, error) {
 	return worn, nil
 }
 
+// wornPieces is the module's own worn read as slot -> piece: the item in the
+// slot and the instance the same read names (empty when the module does not
+// name one). Every piece the bench takes off or puts back is named from this
+// fresh server read, never from a remembered instance.
+func (io *playerGearIO) wornPieces(ctx context.Context) (map[int]playerGearPiece, error) {
+	slots, err := io.gearSlots(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[int]playerGearPiece, len(slots))
+	for slot, rec := range slots {
+		if rec.Item == 0 {
+			continue
+		}
+		out[slot] = playerGearPiece{Slot: slot, Entry: int64(rec.Item), GUID: instanceKey(rec.GUID)}
+	}
+	return out, nil
+}
+
+// wornEntries is one wornPieces read as slot -> item id, for the comparisons
+// that name a slot's item rather than its instance.
+func wornEntries(pieces map[int]playerGearPiece) map[int]int64 {
+	out := make(map[int]int64, len(pieces))
+	for slot, p := range pieces {
+		out[slot] = p.Entry
+	}
+	return out
+}
+
 // gearSlots is the module's own worn read with the instance each slot names
 // (when the module's answer carries one). The pre-trial snapshot and its proof
 // use it: the record's own copy of an instance is compared by GUID, not by
@@ -915,10 +944,11 @@ func recoverPlayerGear(ctx context.Context, io *playerGearIO, path string, st *p
 // snapshot (slot -> instance) and puts a missing piece back from the bags by
 // its own instance. It returns the difference lines (slot and instance), and
 // whether the snapshot exists at all; unproved names a read that could not
-// decide the question. A slot is never emptied to fit a piece, and a piece the
-// gear read names no instance for is proved from the bags: the snapshot
-// instance in the bags means another copy is worn, and the bench's own
-// instance is put back.
+// decide the question. A slot is never emptied to fit a piece. When the
+// module's gear read names no instance for an occupied slot, only a confirmed
+// client equipment row may name the worn copy: absence from the bags proves
+// nothing (the original may be gone while another copy of the same item is
+// worn), so without that row the slot is unproved and the snapshot is kept.
 func (io *playerGearIO) proveSnapshot(ctx context.Context, st *playerGearState) (diff string, proved bool, unproved string) {
 	if !st.SnapshotSet {
 		return "", true, ""
@@ -930,6 +960,26 @@ func (io *playerGearIO) proveSnapshot(ctx context.Context, st *playerGearState) 
 	items, err := io.items(ctx)
 	if err != nil {
 		return "", false, "the inventory read that must name the pre-trial pieces failed: " + err.Error()
+	}
+	needEquip := false
+	for slot := 0; slot <= 18; slot++ {
+		want, had := st.snapshotPiece(slot)
+		if !had || strings.TrimSpace(want.GUID) == "" {
+			continue
+		}
+		if got := slots[slot]; got.Item != 0 && got.GUID == "" {
+			needEquip = true
+		}
+	}
+	var eq EquipmentSnapshot
+	if needEquip {
+		if io.Client == nil {
+			return "", false, "the module's gear read names no instance for a worn slot and no client equipment read can name it"
+		}
+		var eerr error
+		if eq, eerr = io.Client.Equipment(ctx); eerr != nil {
+			return "", false, "the client equipment read that must name a worn instance failed: " + eerr.Error()
+		}
 	}
 	// Repair first: a snapshot slot that is empty (or wears another copy of
 	// the same item) and whose instance is in the bags gets that instance
@@ -951,7 +1001,13 @@ func (io *playerGearIO) proveSnapshot(ctx context.Context, st *playerGearState) 
 			continue // nothing to put back (the compare below names it)
 		}
 		io.Reason = fmt.Sprintf("teardown: put the pre-trial instance %s back in slot %d", want.GUID, slot)
-		if _, err := io.equip(ctx, want); err != nil {
+		moved, eerr := io.equip(ctx, want)
+		if eerr != nil {
+			if moved != "" && moved != instanceKey(want.GUID) {
+				// The repair moved another copy: keep the record for a
+				// later run instead of reporting the slot back.
+				return "", false, fmt.Sprintf("the repair of slot %d moved instance %s, not the pre-trial %s", slot, moved, want.GUID)
+			}
 			continue // the compare below names the slot that still differs
 		}
 		repaired = true
@@ -964,7 +1020,7 @@ func (io *playerGearIO) proveSnapshot(ctx context.Context, st *playerGearState) 
 			return "", false, "the inventory read after putting a pre-trial piece back failed: " + err.Error()
 		}
 	}
-	var diffs []string
+	var diffs, unprovedSlots []string
 	for slot := 0; slot <= 18; slot++ {
 		want, had := st.snapshotPiece(slot)
 		got := slots[slot]
@@ -990,12 +1046,37 @@ func (io *playerGearIO) proveSnapshot(ctx context.Context, st *playerGearState) 
 			}
 			continue
 		}
-		// The module's gear line names no instance: the snapshot's own
-		// instance in the bags proves the worn copy is another one.
-		if hasBagGUID(items, want.GUID) {
-			diffs = append(diffs, fmt.Sprintf("slot %d: item %d is worn but instance %s is in the bags",
-				slot, want.Entry, want.GUID))
+		// The module's gear line names no instance: only the client's own
+		// confirmed equipment row can name the worn copy. A row the bench's
+		// move left unconfirmed or pending, or a missing row, is unproved.
+		guid, confirmed := equipRowGUID(eq, slot, want.Entry)
+		if !confirmed {
+			unprovedSlots = append(unprovedSlots, fmt.Sprintf(
+				"slot %d: the module's gear read names no instance and no confirmed equipment row names the worn copy of item %d",
+				slot, want.Entry))
+			continue
+		}
+		if instanceKey(guid) != instanceKey(want.GUID) {
+			diffs = append(diffs, fmt.Sprintf("slot %d: instance %s is worn where the pre-trial read had instance %s",
+				slot, guid, want.GUID))
 		}
 	}
+	if len(unprovedSlots) > 0 {
+		return strings.Join(diffs, "; "), false, strings.Join(unprovedSlots, "; ")
+	}
 	return strings.Join(diffs, "; "), len(diffs) == 0, ""
+}
+
+// equipRowGUID is the instance a slot wears according to the client's own
+// equipment read, only when that row is the server's word: a row an own move
+// left unconfirmed, a pending slot, or a row for another item proves nothing.
+func equipRowGUID(eq EquipmentSnapshot, slot int, entry int64) (string, bool) {
+	for _, row := range eq.Slots {
+		if row.Slot != slot || row.Unconfirmed || eq.pending(slot) ||
+			int64(row.ItemEntry) != entry || strings.TrimSpace(row.GUID) == "" {
+			continue
+		}
+		return row.GUID, true
+	}
+	return "", false
 }

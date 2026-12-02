@@ -51,6 +51,7 @@ type playerGearWorld struct {
 	gmLines         []string
 	tbLines         []string
 	noGearShow      bool
+	noGearGUID      bool
 	refuseUnequip   bool
 	target          string
 	// stale is the client's inventory stale flag (the `inv` answer's stale_reason), and expects is how many
@@ -449,9 +450,14 @@ func (gw *playerGearWorld) tbAnswer(line string) []string {
 		for _, slot := range slots {
 			// The live module names the worn instance by its low-part counter
 			// (guid=10), never the client's full GUID text: the snapshot and
-			// the module read meet only through that counter.
-			out = append(out, fmt.Sprintf("gear bot=%s slot=%d item=%d guid=%s ilvl=40 score=1 res=0,0,0,0,0,0 #T",
-				f[2], slot, gw.server[slot].entry, itemCounter(gw.server[slot].guid)))
+			// the module read meet only through that counter. An older module
+			// writes the record without it (noGearGUID).
+			guid := ""
+			if !gw.noGearGUID {
+				guid = fmt.Sprintf(" guid=%s", itemCounter(gw.server[slot].guid))
+			}
+			out = append(out, fmt.Sprintf("gear bot=%s slot=%d item=%d%s ilvl=40 score=1 res=0,0,0,0,0,0 #T",
+				f[2], slot, gw.server[slot].entry, guid))
 		}
 		return append(out, fmt.Sprintf("gear-end count=%d records=%d target=%s bots=1 #T", len(slots), len(slots), f[2]))
 	case "unequip":
@@ -1244,5 +1250,84 @@ func TestPlayerGearSnapshotRepairEquipsTheNamedInstance(t *testing.T) {
 	}
 	if !gw.bagHasGUID(wrong) {
 		t.Fatalf("the other copy of entry %d must stay in the bags", entry)
+	}
+}
+
+// TestTwoHanderJournalsTheFreshOffHandInstance: the off-hand piece a
+// two-hander releases is journaled from the server's fresh gear read, not
+// from an instance an earlier trial remembered for the same item entry.
+func TestTwoHanderJournalsTheFreshOffHandInstance(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	gw.wearOwnGear()
+	gw.wear(15, 1111)
+	off := gw.wear(16, 9403)
+	gw.mu.Lock()
+	stale := gw.newGUIDLocked()
+	gw.mu.Unlock()
+	st, err := loadPlayerGear(s.PlayerGearPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Server, st.Player = "test2", gw.sfPlayer()
+	st.setKnown(playerGearPiece{Slot: 16, Entry: 9403, GUID: stale})
+	if err := st.save(s.PlayerGearPath); err != nil {
+		t.Fatal(err)
+	}
+	if row := s.ensurePlayerGear(context.Background(), rep, kitTrial("warrior", "dps", 40, "player_gear")); !rowOK(row) {
+		t.Fatalf("the two-hander kit must provision: %v", row)
+	}
+	rec, err := loadPlayerGear(s.PlayerGearPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, mv := range rec.Moves {
+		if mv.Slot == 16 && mv.Entry == 9403 && mv.Kind == "unequipped" {
+			found = true
+			if mv.GUID != itemCounter(off) {
+				t.Fatalf("the off-hand move must name the fresh instance %s, names %s (stale %s)",
+					itemCounter(off), mv.GUID, itemCounter(stale))
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("the released off hand must be journaled: %+v", rec.Moves)
+	}
+	if problems := gw.teardown(t, rep); len(problems) > 0 {
+		t.Fatalf("the teardown must restore the player's gear: %v", problems)
+	}
+	if gw.wornEntry(16) != 9403 || canonGUID(gw.wornGUID(16)) != canonGUID(off) {
+		t.Fatalf("the original off-hand instance must be worn again: slot16=%d guid %s (own %s)",
+			gw.wornEntry(16), gw.wornGUID(16), off)
+	}
+}
+
+// TestPlayerGearSnapshotGuidlessGearReadNeedsTheClientRow: a module whose
+// gear read names no instance leaves the worn copy to the client's equipment
+// row, and only while that row is the server's word. An unconfirmed row (the
+// bench's own move) proves nothing: the slot is unproved and the snapshot is
+// kept, never accepted because the snapshot's copy is absent from the bags.
+func TestPlayerGearSnapshotGuidlessGearReadNeedsTheClientRow(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	gw.noGearGUID = true
+	const entry = int32(2362)
+	own := gw.wear(16, entry)
+	io := s.playerGearIOOf(rep, "Atank")
+	st := playerGearState{SnapshotSet: true, Snapshot: map[string]playerGearPiece{
+		slotKey(16): {Slot: 16, Entry: int64(entry), GUID: own},
+	}}
+	diff, proved, unproved := io.proveSnapshot(context.Background(), &st)
+	if unproved != "" || !proved || diff != "" {
+		t.Fatalf("a confirmed client row must name the worn copy: diff=%q proved=%v unproved=%q", diff, proved, unproved)
+	}
+	gw.mu.Lock()
+	gw.snapshotUnconf[16] = true
+	gw.snapshotPending = append(gw.snapshotPending, 16)
+	gw.mu.Unlock()
+	diff, proved, unproved = io.proveSnapshot(context.Background(), &st)
+	if proved || diff != "" || !strings.Contains(unproved, "slot 16") {
+		t.Fatalf("an unconfirmed client row must leave the slot unproved: diff=%q proved=%v unproved=%q", diff, proved, unproved)
 	}
 }
