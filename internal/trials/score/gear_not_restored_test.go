@@ -102,6 +102,8 @@ func TestGearNotRestoredFailsClosedOnADamagedRecord(t *testing.T) {
 		{"not json", "{not json", "unreadable"},
 		{"no reason", `{}`, "names no reason"},
 		{"blank reason", `{"reason":"  "}`, "names no reason"},
+		{"null reason", `{"reason":null}`, "names no reason"},
+		{"numeric reason", `{"reason":5}`, "names no reason"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

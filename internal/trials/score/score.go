@@ -1040,8 +1040,11 @@ func GearNotRestoredReason(trialDir string) string {
 		return "the gear recovery record is unreadable: " + err.Error()
 	}
 	obj, _ := pyjson.Object(doc)
-	reason := strings.TrimSpace(pyjson.Str(obj["reason"]))
-	if reason == "" {
+	// The reason must be a string: pyjson.Str would turn a missing key or null
+	// into "None" and a number into its text, and publish a cause the teardown
+	// never wrote instead of naming the damaged record.
+	reason, _ := obj["reason"].(string)
+	if reason = strings.TrimSpace(reason); reason == "" {
 		return "the gear recovery record names no reason"
 	}
 	return reason
