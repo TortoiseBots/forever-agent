@@ -152,16 +152,18 @@ type GameObject struct {
 	CreatedBy GUID   `json:"created_by,omitempty"` // the unit that summoned it
 	// The transport fields, for a game object of type 11 or 15 only. TransportKind is "elevator" or
 	// "map_transport"; PeriodMS and PathMS its path's period and progress; Stopped whether it stands still;
-	// PositionSource "animated", "stationary" or "unknown". With "unknown" (a boat) x/y/z are left out and the
-	// distance is -1, so 0,0,0 is never reported as its place.
-	TransportKind  string `json:"transport_kind,omitempty"`
-	PeriodMS       uint32 `json:"period_ms,omitempty"`
-	PathMS         *int64 `json:"path_ms,omitempty"`
-	Stopped        bool   `json:"stopped,omitempty"`
-	PositionSource string `json:"position_source,omitempty"`
+	// PositionSource "animated", "stationary" or "unknown". With "unknown" (an unplaced transport) x/y/z are left
+	// out and the distance is -1, so 0,0,0 is never reported as its place. Map is the map x/y/z belong to: a boat's
+	// path leg can be on another map than the character's.
+	TransportKind  string  `json:"transport_kind,omitempty"`
+	PeriodMS       uint32  `json:"period_ms,omitempty"`
+	PathMS         *int64  `json:"path_ms,omitempty"`
+	Stopped        bool    `json:"stopped,omitempty"`
+	PositionSource string  `json:"position_source,omitempty"`
+	Map            *uint32 `json:"map,omitempty"`
 }
 
-// MarshalJSON leaves out x, y and z for a transport whose position is unknown this phase (a boat: the server sends
+// MarshalJSON leaves out x, y and z for a transport whose position is unknown (an unplaced boat: the server sends
 // no usable position for it), so 0,0,0 is never read as a place. A known position, zeros included, is written as
 // usual.
 func (g GameObject) MarshalJSON() ([]byte, error) {

@@ -75,7 +75,7 @@ budget and is counted; an instance reset needs the run's end and a fresh report 
 | `--practice` | on | Use the last-resort revives when the party cannot recover by itself. |
 | `--out` | none | Folder for the run's trace and summary. |
 | `--navmesh` | none | mmaps folder for the live walker (the dry walker walks straight lines). |
-| `--db2` | none | The server's `dbc/<locale>` folder: places elevators and the tram on their paths (the rows say `position_source`). |
+| `--db2` | none | The server's `dbc/<locale>` folder: places elevators, the tram, boats and zeppelins on their paths (the rows say `position_source`). |
 | `--dry` | off | Run the whole machine against the scripted world; no network, no login. |
 | `--no-preflight` | off | Start without the [preflight](preflight.md). |
 | `--preflight-only` | off | Run the preflight and stop; no login, no run. |

@@ -381,7 +381,7 @@ walks on.
 | `--map` | off | After the run, write its map (SVG and HTML replay) into `--out`. Needs `--out`. |
 | `--min-active` | 30 | Seconds a bot must be alive and in combat to be judged. |
 | `--navmesh` | none | mmaps folder for the live walker (the dry walker walks straight lines). |
-| `--db2` | none | The server's `dbc/<locale>` folder: places elevators and the tram on their paths (the rows say `position_source`). |
+| `--db2` | none | The server's `dbc/<locale>` folder: places elevators, the tram, boats and zeppelins on their paths (the rows say `position_source`). |
 | `--dry` | off | Run the whole machine against the scripted world; no network. With `--out` the dry run is judged too. |
 | `--no-preflight`, `--preflight-only`, `--serve-dir`, `--export`, `--soap-*` | | As on [dungeon-run](dungeon-run.md); the preflight mode is `dungeon-play` and checks the four bots are owned by the account. |
 

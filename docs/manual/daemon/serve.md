@@ -71,7 +71,7 @@ them. The password comes from `--password-file`, the settings file's `password_f
 | `--token-file FILE` | `rpc-<port>.token` in `--dir`, else the working directory | Where the bearer token file is written. |
 | `--no-auth` | off | Serve without a bearer token. Loopback, `Host` and `Origin` checks still apply. |
 | `--navmesh DIR` | — | Folder of the server's mmaps files. Enables `path_to`, `walk_path` and `walk_ray`, and is needed by follow. |
-| `--db2 DIR` | — | The server's `dbc/<locale>` folder (its `TransportAnimation.db2` and `TransportRotation.db2`): places elevators and the tram on their paths. Without it they keep the position their create block sent, and `gameobjects` says `position_source: "stationary"`. Boats and zeppelins stay `unknown` until a later phase. |
+| `--db2 DIR` | — | The server's `dbc/<locale>` folder (its `TransportAnimation.db2`, `TransportRotation.db2`, `TaxiPath.db2` and `TaxiPathNode.db2`): places elevators and the tram on their animation paths, and boats and zeppelins on their taxi paths once their template's query answer has arrived. Without it elevators keep the position their create block sent (`position_source: "stationary"`) and boats report `unknown`. |
 | `--parent MAP=PARENT` | — | An instance map whose missing tiles come from a parent map. Repeatable. |
 | `--plans-dir DIR` | `dungeons` | Folder `map_snapshot` reads a plan from. |
 | `--disconnect-grace DURATION` | `30s` | How long the RPC stays up after the reconnect budget is spent, so `status` can report why. `0` to `10m`; `0` means the default 30 s. |

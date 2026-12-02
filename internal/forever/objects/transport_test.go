@@ -827,7 +827,7 @@ func TestTransportTeleportOntoBoat(t *testing.T) {
 		buildCreateBlock(unit, TypeUnit,
 			buildTransportMove(transportMoveSpec{stationary: true, stationaryPos: [4]float32{40, 50, 60, 0}}),
 			buildUnitCreate(unitCreateSpec{})))), now)
-	// A boat's position is unknown this phase, so the deck offset cannot become a world point: the unit keeps the
+	// The boat has no path here, so its position is unknown and the deck offset cannot become a world point: the unit keeps the
 	// last world position the server sent, and the offset is reported beside it.
 	w.ApplyTeleport(MoveTeleport{MoverGUID: unit, X: 1, Y: 2, Z: 3, O: 0.5, Transport: &boat}, now.Add(time.Second))
 	o, _ := w.Object(unit)

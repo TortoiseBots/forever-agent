@@ -101,7 +101,7 @@ on; the summary then says `unsupported` and the log is in range only.
 | `--out` | none | Folder for the watch's trace and summary; empty writes none. |
 | `--map` | off | After the summary, write the run's map (SVG and HTML replay) into `--out`; a failure is one log line and never fails the watch. |
 | `--navmesh` | none | mmaps folder for the live entry walk. |
-| `--db2` | none | The server's `dbc/<locale>` folder: places elevators and the tram on their paths (the rows say `position_source`). |
+| `--db2` | none | The server's `dbc/<locale>` folder: places elevators, the tram, boats and zeppelins on their paths (the rows say `position_source`). |
 | `--dry` | off | Run the watch machine against the scripted module; no network. |
 | `--module-tactics` | none | The module's `ai_boss_tactic` rows as JSON (one object per row: `map`, `boss_entry`, `kind`, `target_entry`, `spell_id`, `priority`, `param`, `hp_min`, `hp_max`) to judge the plan's fight steps against in the report; without it the report says the check was not made. |
 | `--no-preflight`, `--preflight-only`, `--serve-dir`, `--export`, `--soap-*` | | As on [dungeon-run](dungeon-run.md); the preflight mode is `dungeon-watch` and checks the leader bot. |

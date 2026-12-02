@@ -238,7 +238,7 @@ func (s *session) chooseObject(matches []objectMatch, entry int32) (int, error) 
 }
 
 // objectsOfEntry lists the game objects of one entry within reach of (x, y, z), nearest first, with the world point
-// that placed each and its distance. A transport whose position is unknown this phase (a boat) is left out: its deck
+// that placed each and its distance. A transport whose position is unknown (an unplaced boat) is left out: its deck
 // is not at 0,0,0.
 func (s *session) objectsOfEntry(x, y, z, reach float32, entry int32) []objectMatch {
 	var out []objectMatch

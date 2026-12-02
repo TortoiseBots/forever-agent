@@ -73,10 +73,11 @@ type Object struct {
 }
 
 // Position returns the object's position, following the spline when it is moving and now is inside it (linear
-// interpolation; see MonsterMove.PositionAt), or the elevator's path when the object is a placed transport. A spline
-// with a TransportGUID is transport-local (MonsterMove.Local) and never gives a world position.
+// interpolation; see MonsterMove.PositionAt), or the transport's path when the object is itself a placed transport
+// (a lift on its animation, a boat or zeppelin on its rebuilt path). A spline with a TransportGUID is transport-local
+// (MonsterMove.Local) and never gives a world position.
 func (o *Object) Position(now time.Time) (x, y, z float32) {
-	if s := o.TransportState; s != nil && s.Kind == TransportElevator {
+	if s := o.TransportState; s != nil {
 		if x, y, z, ok := s.PositionAt(now); ok {
 			return x, y, z
 		}
@@ -146,6 +147,19 @@ type World struct {
 	// transports is the client's elevator animation data (--db2), shared and never mutated after SetTransportTable;
 	// nil without it, and elevators then keep their stationary position.
 	transports *TransportTable
+	// taxiPaths is the client's taxi path data (--db2), shared and never mutated after SetTaxiPaths; nil without it,
+	// and boats and zeppelins then keep an unknown position.
+	taxiPaths *TaxiPathTable
+	// shipTemplates caches built boat paths by the game object template's taxi path, speed and acceleration. A
+	// template is independent of the map it is read on, so ResetForMap keeps the cache.
+	shipTemplates map[shipPathKey]*TransportTemplate
+}
+
+// shipPathKey names one built ship path: the template's taxi path, speed and acceleration (its data words 0-2).
+type shipPathKey struct {
+	taxiPath uint32
+	speed    uint32
+	accel    uint32
 }
 
 // SetTransportTable installs the client's elevator animation data. The table is read-only after this call; the
@@ -154,6 +168,15 @@ func (w *World) SetTransportTable(t *TransportTable) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.transports = t
+}
+
+// SetTaxiPaths installs the client's taxi path data (a boat's path among the taxi paths). The table is read-only
+// after this call; the session loads it once from the server's dbc folder. Call it before the first update is
+// applied.
+func (w *World) SetTaxiPaths(t *TaxiPathTable) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.taxiPaths = t
 }
 
 // orderEntry is one touch of an object, for eviction. An entry whose seq is not the object's current seq is stale.
@@ -185,6 +208,7 @@ func NewWorld(mapID uint32) *World {
 		unparsed:       make(map[string]int),
 		unparsedDetail: make(map[string]string),
 		threat:         make(map[wire.GUID]*ThreatMob),
+		shipTemplates:  make(map[shipPathKey]*TransportTemplate),
 	}
 }
 
@@ -430,6 +454,8 @@ func (w *World) syncTransportLocked(o *Object, b *WorldFragment, received time.T
 	}
 	if kind == TransportElevator {
 		st.Anim = w.transports.Get(o.Info.Entry)
+	} else {
+		st.Path = w.shipPathLocked(o.Info.Entry)
 	}
 	if mv := b.Movement; mv != nil {
 		st.PathProgress, st.PauseTimes = mv.PathProgress, mv.PauseTimes
@@ -505,15 +531,51 @@ func (w *World) PositionOf(o *Object, now time.Time) (x, y, z float32) {
 }
 
 // PositionKnown is PositionOf for a caller that must not report 0,0,0 as a place: ok is false when the object is a
-// transport whose position this phase cannot know (a boat, whose create's stationary position is 0,0,0 and never
-// its place; or an elevator with neither animation data nor a stationary position). Every other object has a
-// position, a real (0,0,0) included.
+// transport whose position this map cannot know (an unplaced boat, whose create's stationary position is 0,0,0 and
+// never its place; a boat whose path leg is on another map; or an elevator with neither animation data nor a
+// stationary position). Every other object has a position, a real (0,0,0) included.
 func (w *World) PositionKnown(o *Object, now time.Time) (x, y, z float32, ok bool) {
-	if st := o.TransportState; st != nil && st.PositionSource(o.Positioned) == "unknown" {
+	w.mu.RLock()
+	known := w.positionKnownLocked(o, now)
+	w.mu.RUnlock()
+	if !known {
 		return 0, 0, 0, false
 	}
 	x, y, z = w.PositionOf(o, now)
 	return x, y, z, true
+}
+
+// positionKnownLocked is PositionKnown's judgement, for callers that already hold w.mu.
+func (w *World) positionKnownLocked(o *Object, now time.Time) bool {
+	st := o.TransportState
+	if st == nil {
+		return true
+	}
+	if st.Kind == TransportMap {
+		_, _, _, _, mapID, ok := st.PathPositionAt(now)
+		return ok && mapID == w.mapID
+	}
+	return st.PositionSource(o.Positioned) != "unknown"
+}
+
+// transportPoseLocked is a placed transport's world pose at now, but only while it is on this world's map: a ship's
+// path leg on another map is not a place this model can put a passenger, a frame or a teleport at. hasFacing is true
+// for a ship (its path gives the facing); an elevator's facing stays its object's own. The caller holds w.mu.
+func (w *World) transportPoseLocked(st *TransportState, now time.Time) (x, y, z, facing float32, hasFacing, ok bool) {
+	if st == nil {
+		return 0, 0, 0, 0, false, false
+	}
+	if st.Kind == TransportMap {
+		tx, ty, tz, to, mapID, pathOK := st.PathPositionAt(now)
+		if !pathOK || mapID != w.mapID {
+			return 0, 0, 0, 0, false, false
+		}
+		return tx, ty, tz, to, true, true
+	}
+	if tx, ty, tz, positionOK := st.PositionAt(now); positionOK {
+		return tx, ty, tz, 0, false, true
+	}
+	return 0, 0, 0, 0, false, false
 }
 
 // PositionAndOffset is PositionOf and the offset that produced the position: the movement info's XYZO, or a
@@ -533,8 +595,11 @@ func (w *World) PositionAndOffset(o *Object, now time.Time) (x, y, z float32, of
 	effective := *tr
 	effective.X, effective.Y, effective.Z = off[0], off[1], off[2]
 	if t := w.objects[tr.GUID]; t != nil {
-		if tx, ty, tz, ok := t.TransportState.PositionAt(now); ok {
-			x, y, z = rotateOffset(tx, ty, tz, t.O, off)
+		if tx, ty, tz, facing, hasFacing, ok := w.transportPoseLocked(t.TransportState, now); ok {
+			if !hasFacing {
+				facing = t.O
+			}
+			x, y, z = rotateOffset(tx, ty, tz, facing, off)
 			return x, y, z, &effective
 		}
 	}
@@ -1053,13 +1118,17 @@ func (w *World) ApplyTeleport(t MoveTeleport, received time.Time) {
 	// Unit::SendTeleportPacket writes TeleportLocation::Location, which Player::TeleportTo sets to the deck offset
 	// for a transport (Player.cpp:1425-1434), and the client adds it to the transport's placed position
 	// (Position::RelocateOffset, Position.cpp:34-40). The previous world position therefore stays until a placed
-	// transport (an elevator on its animation path) can give the new one; a boat's is unknown this phase.
+	// transport (an elevator on its animation path, a boat on its rebuilt path) can give the new one; an unplaced
+	// transport's is unknown.
 	offset := [3]float32{t.X, t.Y, t.Z}
 	o.Transport = &TransportInfo{GUID: *t.Transport, X: t.X, Y: t.Y, Z: t.Z, O: t.O}
 	if tr := w.objects[*t.Transport]; tr != nil {
-		if tx, ty, tz, ok := tr.TransportState.PositionAt(received); ok {
-			o.X, o.Y, o.Z = rotateOffset(tx, ty, tz, tr.O, offset)
-			o.O = tr.O + t.O
+		if tx, ty, tz, facing, hasFacing, ok := w.transportPoseLocked(tr.TransportState, received); ok {
+			if !hasFacing {
+				facing = tr.O
+			}
+			o.X, o.Y, o.Z = rotateOffset(tx, ty, tz, facing, offset)
+			o.O = facing + t.O
 			o.Positioned = true
 		}
 	}
@@ -1189,6 +1258,51 @@ func (w *World) SetGameObjectName(g GameObjectName) {
 		return // the cache is full: a new entry is dropped, an existing one still updates
 	}
 	w.goNames[int32(g.Entry)] = g
+	if !g.Found || g.Type != uint32(goTypeMapObjTransport) {
+		return
+	}
+	// A boat or zeppelin's create usually arrives before its template's query answer: give the states already built
+	// the path the answer just made possible, keeping their anchors (the world replaces a state, never mutates it).
+	path := w.shipPathLocked(int32(g.Entry))
+	if path == nil {
+		return
+	}
+	for _, o := range w.objects {
+		st := o.TransportState
+		if st == nil || st.Kind != TransportMap || st.Entry != int32(g.Entry) || st.Path != nil {
+			continue
+		}
+		placed := *st
+		placed.Path = path
+		o.TransportState = &placed
+	}
+}
+
+// shipPathLocked is a boat's or zeppelin's built path: the game object template's taxi path, speed and acceleration
+// (the query answer's data words 0-2) over the client's TaxiPathNode rows. nil when any piece is missing. The caller
+// holds w.mu.
+func (w *World) shipPathLocked(entry int32) *TransportTemplate {
+	tmpl, ok := w.goNames[entry]
+	if !ok || !tmpl.Found || tmpl.Type != uint32(goTypeMapObjTransport) {
+		return nil
+	}
+	if tmpl.Data[0] <= 0 || tmpl.Data[1] <= 0 || tmpl.Data[2] <= 0 {
+		return nil
+	}
+	key := shipPathKey{taxiPath: uint32(tmpl.Data[0]), speed: uint32(tmpl.Data[1]), accel: uint32(tmpl.Data[2])}
+	if path, ok := w.shipTemplates[key]; ok {
+		return path
+	}
+	nodes := w.taxiPaths.Get(key.taxiPath)
+	if len(nodes) == 0 {
+		return nil
+	}
+	path := BuildTransportPath(nodes, key.speed, key.accel)
+	if path == nil {
+		return nil
+	}
+	w.shipTemplates[key] = path
+	return path
 }
 
 // GameObjectName returns the cached query answer for an entry, or false.

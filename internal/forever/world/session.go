@@ -864,6 +864,12 @@ func newSession(opts Options, report *Report, ctx context.Context) *session {
 			s.world.SetTransportTable(table)
 			s.opts.logf("world: %d transport animation entr(y/ies) loaded from %s", table.Len(), opts.DB2Dir)
 		}
+		if paths, err := objects.LoadTaxiPathTable(opts.DB2Dir); err != nil {
+			s.opts.logf("world: --db2 %s: %v; boats and zeppelins keep an unknown position", opts.DB2Dir, err)
+		} else {
+			s.world.SetTaxiPaths(paths)
+			s.opts.logf("world: %d taxi path(s) loaded from %s", paths.Len(), opts.DB2Dir)
+		}
 	}
 	s.chat = chat.NewLog(0)
 	s.party = party.NewState()
@@ -1728,9 +1734,10 @@ func (s *session) queryGameObjects(ctx context.Context, entries []int32) {
 	now := s.Now()
 	for _, o := range objs {
 		if _, _, _, known := s.world.PositionKnown(o, now); !known {
-			// A boat's position is unknown this phase, so its GUID must not stand for the entry at 0,0,0. The query
-			// names the entry and the answer caches its name, so the boat loses nothing: guidOf[e] stays zero for an
-			// entry no placed object of it stands in for.
+			// An unplaced transport's position is unknown, so its GUID must not stand for the entry at 0,0,0 (a boat
+			// without db2 data or without its template's query answer). The query names the entry and the answer
+			// caches its name, so the boat loses nothing: guidOf[e] stays zero for an entry no placed object of it
+			// stands in for.
 			continue
 		}
 		if _, ok := guidOf[o.Info.Entry]; !ok {

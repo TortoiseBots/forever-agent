@@ -156,7 +156,7 @@ forever-agent forever death-check [--rest host:port] [--rpc host:port] [--ca FIL
 | `--resurrect-wait` | `1m` | With `--accept-resurrect`: how long to wait for an offer before falling back to the corpse run. |
 | `--spirit-healer` | off | Release, then walk to the spirit healer at the graveyard and use it instead of the corpse run. |
 | `--navmesh` | none | A Forever mmaps folder: run the corpse run (and the walk to the healer) on a navmesh route instead of a straight line. |
-| `--db2` | none | The server's `dbc/<locale>` folder: places elevators and the tram on their paths (the rows say `position_source`). |
+| `--db2` | none | The server's `dbc/<locale>` folder: places elevators, the tram, boats and zeppelins on their paths (the rows say `position_source`). |
 | `--parent` | none | With `--navmesh`: `MAP=PARENT` instance pairs, comma separated. |
 
 The summary names the phase, how the character came back, the corpse and the announced reclaim delay; each step is

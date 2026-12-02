@@ -266,7 +266,7 @@ forever-agent forever walk-check [--rest host:port] [--rpc host:port] [--ca FILE
 | `--dx`, `--dy` | `8`, `0` | Yards to walk from the spawn, each -200 to 200. |
 | `--pause` | `3s` | How long to stand at the far point before walking back. |
 | `--navmesh` | none | A Forever mmaps folder: walk a navmesh route to the absolute `--to-x/--to-y/--to-z` target instead of the Dx/Dy walk. |
-| `--db2` | none | The server's `dbc/<locale>` folder: places elevators and the tram on their paths (the rows say `position_source`). |
+| `--db2` | none | The server's `dbc/<locale>` folder: places elevators, the tram, boats and zeppelins on their paths (the rows say `position_source`). |
 | `--parent` | none | With `--navmesh`: `MAP=PARENT` instance pairs, comma separated. |
 
 The last lines are the check:
