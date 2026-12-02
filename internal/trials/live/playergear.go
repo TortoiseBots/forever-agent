@@ -1019,13 +1019,12 @@ func (io *playerGearIO) proveSnapshot(ctx context.Context, st *playerGearState) 
 		}
 	}
 	var eq EquipmentSnapshot
+	var eqErr error
 	if needEquip {
 		if io.Client == nil {
-			return "", false, "the module's gear read names no instance for a worn slot and no client equipment read can name it"
-		}
-		var eerr error
-		if eq, eerr = io.Client.Equipment(ctx); eerr != nil {
-			return "", false, "the client equipment read that must name a worn instance failed: " + eerr.Error()
+			eqErr = fmt.Errorf("no client equipment read can name it")
+		} else if eq, eqErr = io.Client.Equipment(ctx); eqErr != nil {
+			eqErr = fmt.Errorf("the client equipment read failed: %w", eqErr)
 		}
 	}
 	var diffs, unprovedSlots []string
@@ -1059,9 +1058,13 @@ func (io *playerGearIO) proveSnapshot(ctx context.Context, st *playerGearState) 
 		// move left unconfirmed or pending, or a missing row, is unproved.
 		guid, confirmed := equipRowGUID(eq, slot, want.Entry)
 		if !confirmed {
+			why := "no confirmed equipment row names the worn copy"
+			if eqErr != nil {
+				why = eqErr.Error()
+			}
 			unprovedSlots = append(unprovedSlots, fmt.Sprintf(
-				"slot %d: the module's gear read names no instance and no confirmed equipment row names the worn copy of item %d",
-				slot, want.Entry))
+				"slot %d: the module's gear read names no instance and %s (item %d)",
+				slot, why, want.Entry))
 			continue
 		}
 		if instanceKey(guid) != instanceKey(want.GUID) {

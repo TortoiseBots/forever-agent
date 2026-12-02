@@ -1366,3 +1366,64 @@ func TestPlayerGearTeardownKeepsAProvedMismatchBesideAnUnprovedSlot(t *testing.T
 		t.Fatalf("the proved mismatch must stay the teardown's reason: ok=%v reason=%q", ok, reason)
 	}
 }
+
+// TestPlayerGearSnapshotRefusesAGuidlessOccupiedSlot: without the server's
+// own instance for an occupied slot, the pre-trial baseline cannot be saved:
+// a remembered instance may be another copy of the same item, so the read
+// fails closed instead of journaling it.
+func TestPlayerGearSnapshotRefusesAGuidlessOccupiedSlot(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	gw.noGearGUID = true
+	const entry = int32(2362)
+	own := gw.wear(16, entry)
+	st, err := loadPlayerGear(s.PlayerGearPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Server, st.Player = "test2", gw.sfPlayer()
+	st.setKnown(playerGearPiece{Slot: 16, Entry: int64(entry), GUID: own})
+	io := s.playerGearIOOf(rep, "Atank")
+	_, eq, why := s.awaitConfirmedRead(context.Background(), rep.Client)
+	if why != "" {
+		t.Fatal(why)
+	}
+	why = s.beginPlayerGear(context.Background(), rep, io, s.PlayerGearPath, &st, eq)
+	if !strings.Contains(why, "names no instance") {
+		t.Fatalf("a guidless occupied slot must refuse the baseline: %q", why)
+	}
+	if st.SnapshotSet {
+		t.Fatal("no snapshot may be saved without the server's instance")
+	}
+}
+
+// TestPlayerGearSnapshotKeepsAMismatchWhenTheClientReadFails: a slot the
+// module can already prove wrong is a gear failure even when the client
+// equipment read that another guidless slot would need fails.
+func TestPlayerGearSnapshotKeepsAMismatchWhenTheClientReadFails(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	gw.noGearGUID = true
+	const (
+		entry0  = int32(1111)
+		entry16 = int32(2362)
+	)
+	gw.wear(16, entry16) // slot 0 stays empty
+	gw.mu.Lock()
+	other := gw.newGUIDLocked()
+	gw.mu.Unlock()
+	st := playerGearState{SnapshotSet: true, Snapshot: map[string]playerGearPiece{
+		slotKey(0):  {Slot: 0, Entry: int64(entry0), GUID: other},
+		slotKey(16): {Slot: 16, Entry: int64(entry16), GUID: gw.wornGUID(16)},
+	}}
+	gw.f.errCodes["equipment"] = []int{-32000, -32000}
+	io := s.playerGearIOOf(rep, "Atank")
+	diff, proved, unproved := io.proveSnapshot(context.Background(), &st)
+	if proved || !strings.Contains(diff, "slot 0") || !strings.Contains(unproved, "equipment read failed") {
+		t.Fatalf("the missing item must stay a mismatch: diff=%q proved=%v unproved=%q", diff, proved, unproved)
+	}
+	_, ok, reason := recoverPlayerGear(context.Background(), io, s.PlayerGearPath, &st)
+	if ok || !strings.Contains(reason, "slot 0") {
+		t.Fatalf("the mismatch must stay the teardown's reason: ok=%v reason=%q", ok, reason)
+	}
+}

@@ -1113,20 +1113,18 @@ func (s *LiveSetup) beginPlayerGear(ctx context.Context, r *Repeat, io *playerGe
 		if rec.Item == 0 {
 			continue
 		}
+		if rec.GUID == "" {
+			// A remembered instance is no proof of the copy the server
+			// wears: the player may have swapped in another copy of the same
+			// item. Without the server's own instance the baseline cannot be
+			// saved, so an older module fails the read closed.
+			return fmt.Sprintf("UNVERIFIED: the module's gear read names no instance for item %d in slot %d, so the pre-trial gear cannot be recorded",
+				rec.Item, slot)
+		}
 		p, ok := s.pieceForSlot(*st, slot, int64(rec.Item), rec.GUID, eq)
 		if !ok {
 			return fmt.Sprintf("UNVERIFIED: the pre-trial gear read names item %d in slot %d with no instance, so the teardown could not prove it back",
 				rec.Item, slot)
-		}
-		if rec.GUID == "" {
-			// No server read names the copy: when the bench's record and the
-			// equipment row name different copies, neither can be trusted as
-			// the pre-trial instance and guessing could put the wrong one
-			// back.
-			if row, rowOK := equipRowGUID(eq, slot, int64(rec.Item)); rowOK && instanceKey(row) != instanceKey(p.GUID) {
-				return fmt.Sprintf("UNVERIFIED: the module's gear read names no instance and the record and the equipment row name different copies for item %d in slot %d",
-					rec.Item, slot)
-			}
 		}
 		pieces[slot] = p
 	}
