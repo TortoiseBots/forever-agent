@@ -246,6 +246,48 @@ func TestQueuedRoleNeedsStateReadBack(t *testing.T) {
 	}
 }
 
+// TestRoleNoneNeedsAutoSource pins the unforced role's read-back: `.tb role <bot> none` clears
+// the stored forced role, and `.tb state` prints the role the bot resolves to (tank, healer or
+// dps), never an empty word. The row is ok only when state says rolesrc=auto; a bot whose forced
+// role is still stored fails it, so a trial that needs no forced role never scores on one.
+func TestRoleNoneNeedsAutoSource(t *testing.T) {
+	tok := "#T"
+	cases := []struct {
+		name    string
+		role    string
+		roleSrc string
+		wantOK  bool
+	}{
+		{"cleared", "dps", "auto", true},
+		{"still forced", "tank", "forced", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := newSetupFake(t)
+			s.scriptTB(".tb role Bpal", "role-begin "+tok,
+				"role bot=Bpal role=none seq=7 status=queued "+tok,
+				"role-end role=none target=Bpal count=1 records=1 queued=1 "+tok)
+			s.scriptTB(".tb state", "state-begin "+tok,
+				"state bot=Bpal role="+tc.role+" rolesrc="+tc.roleSrc+" class=paladin level=40 hp=1500 hpmax=1500 hppct=100 power=mana pw=2000 pwmax=2000 st=non-combat incombat=no tgt= tgtentry= tgthp= victim= hold=no mv=follow stuck= engine=yes pos=1.0,2.0,3.0 map=0 inst=0 dl=self dm=2.4 ord=7:ok lastorder=stay co=heal nc= cast_queued=0 cast_delivered=0 cast_dropped=0 cast_pending=0 eating=no drinking=no resting=no rest_why= "+tok,
+				"state-end count=1 records=1 resting=0 ready=yes target= "+tok)
+			prov := &Provisioner{Client: s.runner.client, TB: tbcmd.NewClient(s.runner),
+				Guard:  NewGuard(s.runner.client, GuardOptions{PlayerGUID: "0x0000000000000001"}),
+				Ledger: NewLedger(""), Player: "Acmd"}
+			row := prov.ensureRole(context.Background(),
+				BotSpec{Class: "paladin", Spec: "retribution", Role: "none"}, "Bpal")
+			if row == nil {
+				t.Fatal("role none must write a bot_role row, not nil")
+			}
+			if rowOK(row) != tc.wantOK {
+				t.Fatalf("%s: bot_role ok=%v, want %v (evidence %q)", tc.name, rowOK(row), tc.wantOK, rowEvidence(row))
+			}
+			if !tc.wantOK && !strings.Contains(rowEvidence(row), "rolesrc") {
+				t.Fatalf("%s: failed role row must name rolesrc, got %q", tc.name, rowEvidence(row))
+			}
+		})
+	}
+}
+
 // TestVisibleNeedsStateReadBack pins [medium] (FIX-TRIALS-A3): the
 // visibility commands alone prove nothing. A State answer with no bot that
 // sees the player at a numeric dm keeps the row failed (never a pass).

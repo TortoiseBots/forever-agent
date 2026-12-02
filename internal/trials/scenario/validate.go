@@ -82,6 +82,14 @@ func Validate(trialVal any) []string {
 		if !idRe.MatchString(pyjson.Str(trial["class"])) {
 			errAdd(&errs, fmt.Sprintf("%s: bad bot class", tid))
 		}
+		// A role is the forced role the hire is given; `none` is an explicit "no
+		// forced role" (the live setup clears it and proves the empty read-back),
+		// and an absent role leaves it alone. Anything else is a typo.
+		if role, present := bot["role"]; present && role != nil {
+			if s, ok := role.(string); !ok || (s != "tank" && s != "healer" && s != "dps" && s != "none") {
+				errAdd(&errs, fmt.Sprintf("%s: bad bot role %s (tank, healer, dps or none)", tid, pythonRepr(role)))
+			}
+		}
 		talentsVal := player["talents"]
 		talents := map[string]any{}
 		if pyjson.Truthy(talentsVal) {

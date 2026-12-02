@@ -4,7 +4,7 @@ title: Trials
 description: "Run the behaviour test bench: hire a bot into a scripted fight, score each specified behaviour, and read the card."
 tags: [testing, trials, behaviour, verdicts]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-01T12:40:00Z }
+generated: { by: forever-agent docs, at: 2026-12-02T10:00:00Z }
 sources:
   - id: trials-cmd
     resource: cmd/forever-agent/trials_cmd.go
@@ -32,6 +32,8 @@ sources:
     resource: internal/trials/trialdefs/edge/priest-holy-low-mana-innervate-ally.json
   - id: trial-dispel-worth
     resource: internal/trials/trialdefs/edge/priest-holy-low-mana-dispel.json
+  - id: trial-sub-tank
+    resource: internal/trials/trialdefs/edge/paladin-sub-tank-no-warrior.json
   - id: playdata-gear
     resource: internal/trials/playdata/gear.go
   - id: aotc
@@ -86,7 +88,7 @@ A trial is one JSON object. Unknown keys at any level are a validation error, so
 | `group` | `healers`, `tanks-melee`, `ranged` or `raid` |
 | `class`, `spec` | the hired bot's class and spec |
 | `player` | the human-side character: class, level, talents, stance, forced role, auras, items, gear, mana |
-| `bot` | the hire: class, spec, role (`tank`, `healer`, `dps`), level, gear, items, mana |
+| `bot` | the hire: class, spec, role (`tank`, `healer`, `dps`, or `none` for no forced role), level, gear, items, mana |
 | `situation` | the fight script; `kind` defaults to `tank_damage` when absent |
 | `setup_checks` | the provisioning steps that must succeed before the fight counts |
 | `duration_s` | the fight's length |
@@ -256,6 +258,8 @@ The `edge` trial `priest-holy-low-mana-innervate-ally` stages the case the class
 No shipped trial stages two healers yet (the live damage situations hurt one victim), so on today's trial set the rule reports "one healer only" and stays `INCONCLUSIVE`; it judges any run whose party does name two healers.
 
 The `edge` trial `priest-holy-low-mana-dispel` stages the mana budget question: the same level 40 Holy priest and warrior with Faerie Fire (spell id 770) on the player, in a 120 s fight, but the hire starts at 15% mana and the trial's `opportunity` block is the priest's own bar under 25% (`power_lt`) while Faerie Fire is on the player (`has_aura` read from `$player` through `has_aura_unit`), so only a real low-mana debuff window counts. Its rules read the caster's bar through `src_power_lt` and `src_power_ge`: the freshest sample at or before the event, as a percent of the unit's max power. `PRI-DISPEL-LOWMANA-HOLD` is a ratio of Dispel Magic casts by the hire on the player while that bar reads under 25% (numerator) over the Faerie Fire `aura_on` rows on the player (denominator) and expects 0: Faerie Fire is magic with an armor-reduction aura, no mechanic and no damage, so the module's `IsDangerousDispelDebuff` does not call it dangerous, and its 40 s duration is above `AiPlayerbot.DispelAuraDuration` (2 s), which leaves `AiPlayerbot.DispelMinMana` (25%) as the only gate. A fight in which the priest never sat under 25%, or never while Faerie Fire was up, is `INCONCLUSIVE` ("opportunity 0 s < 5 s"), and a scoreable recording where Faerie Fire never landed on the player also has no ratio denominator and is `INCONCLUSIVE` ("den 0"): neither is a `PASS` from an empty window. A live repeat whose debuff application the runner cannot confirm never reaches scoring: it ends `INVALID` with `no fresh aura_applied` in its reason. `PRI-DISPEL-LOWMANA-RESUMES` is its companion: at least one Dispel Magic cast in the fight at or above 25 percent (`src_power_ge`), judged only while the priest held low mana, so a hold that never ends fails it and a cast made while the bar still reads under 25 percent is the hold's failure, not a resume; whether 15% of a level 40 pool regenerates past 25% inside 120 s is the open question. `PRI-DISPEL-LOWMANA-ACTED` is the precondition that the priest cast something (3 casts). What the rules cannot see: whether a dispel was off its cooldown, the aura's exact remaining time at the cast, and the server's configured `DispelMinMana` (the rules and the opportunity use the 25 percent module default; `config_read` has no source). One reading limit: `src_power_lt` and `src_power_ge` drop a cast that has no power sample at or before it (an unknown bar is neither a low nor a recovered one), so a cast recorded before the fight's first sample is not read as low and the hold rule can pass over it; the live recorder samples every second from before the pull, so every cast it records carries the bar.
+
+The `edge` trial `paladin-sub-tank-no-warrior` stages the module's substitute tank: a level 40 mage player (forced `dps`), a level 40 retribution paladin hire whose `role` is `none` (no forced role; the setup clears it and the state read-back proves `rolesrc=auto`, because `.tb state` prints the role the bot resolves to, never an empty word, and the retribution kit keeps no Righteous Fury aura, so it shows no tank signal) and a level 40 Holy priest hire in the `healer` role, in a 180 s `tank_damage` fight with one melee mob that refills, in the same health band and floor as `tank-warrior-two-bot-tanks`. The party has no warrior, no forced tank and no LFG tank, and the priest is the other healer, so the module's `PickSubstituteTankGuid` picks the paladin and `ResolveGroupRole` returns the tank role (`TortoiseBotsForever dev 109b63310 forever/src/slice/SliceHybridPolicy.h:120-171`, `:173-190`; the switch is `AiPlayerbot.SubstituteTank`, set to 1 in the module's shipped `aiplayerbot.conf` defaults). `PAL-SUBTANK-HOLDS` is a ratio of the mob's damage rows on the paladin over its damage rows on the three party members, counted from 10 s into the fight and outside 8 s after each refill, and expects at least 60%; `PAL-SUBTANK-NOT-HEALER-HIT` expects at most 20% of those rows on the priest, and `PAL-SUBTANK-FOUGHT` is the precondition that the paladin cast on the mob at least 5 times. Both ratios carry `min_n: 10`, the engine's minimum-denominator guard: a fight with fewer than 10 counted mob rows is `INCONCLUSIVE` ("n 6 < min_n 10"), never a `PASS` from a short fight. The live arms, not run: with `AiPlayerbot.SubstituteTank = 0` the paladin has no signal and is not picked, so `PAL-SUBTANK-HOLDS` is expected to `FAIL` (the mob on the player or the priest); with the default 1 it is expected to `PASS`. The bench cannot read the server's `AiPlayerbot.SubstituteTank` (`config_read` has no source), so these rules assume the default and an arm configured to another value is judged against the wrong line.
 
 The rows print under `## Class rules` (trial, repeat, rule, verdict, the main healer's heals on the tanks, and the reason), `card.json` carries `class_rules`, and `--class-rules` adds a second count line with the class rules' `PASS`, `FAIL` and `INCONCLUSIVE` counts. They are bench readings, not part of the trial verdict: they never change the exit code.
 
