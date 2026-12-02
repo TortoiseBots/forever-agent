@@ -305,25 +305,103 @@ func TestActivePlayerUpdateOtherFieldIsReportedNotSilent(t *testing.T) {
 	}
 }
 
+// writeClassicPlayerMask writes PlayerData's eleven-block Classic changes mask (UpdateFields.cpp:2893): the block
+// presence mask, then one 32-bit word per present block.
+func writeClassicPlayerMask(b *wire.Buffer, blocks map[int]uint32) {
+	var present uint32
+	for n := range blocks {
+		present |= 1 << uint(n)
+	}
+	b.WriteBits(uint64(present), 11)
+	for n := range 11 {
+		if word, ok := blocks[n]; ok {
+			b.WriteBits(uint64(word), 32)
+		}
+	}
+}
+
+// writeVisibleItemUpdateAll writes one VisibleItem::WriteUpdate with every field the core sets on an equipment change
+// changed (UpdateFields.cpp:876-935): the 12-bit Classic mask, the two Has bits, then ItemID, the two appearance ids,
+// the appearance mod, the visual, the modified appearance, the transmog slot and the sheathe category.
+func writeVisibleItemUpdateAll(b *wire.Buffer) {
+	b.WriteBits(0xFBF, 12) // retail 0x7FF renumbered: gate + bits 1..5 and 7..11
+	b.WriteBit(true)       // HasTransmog
+	b.WriteBit(false)      // HasIllusion
+	b.FlushBits()
+	b.WriteI32(2362)  // ItemID
+	b.WriteI32(0)     // SecondaryItemModifiedAppearanceID
+	b.WriteI32(0)     // ConditionalItemAppearanceID
+	b.WriteU16(0)     // ItemAppearanceModID
+	b.WriteU16(0)     // ItemVisual
+	b.WriteU32(0)     // ItemModifiedAppearanceID
+	b.WriteU8(0)      // TransmogSlotOption
+	b.WriteU8(0)      // SheatheCategory
+}
+
+// TestEquipmentAnswerDecodesTheSlotsBehindVisibleItems proves an equipment change's answer is walked: the PlayerData
+// block names a VisibleItems entry (off-hand, core 229's entry 16 = classic bit 250) and the ActivePlayerData block
+// behind it names the slots the move changed (16 emptied, 38 holding the shield). Before this the whole block was left
+// undecoded (ActivePlayerSkipped) and an item the server moved off the body never got a position on the client.
+func TestEquipmentAnswerDecodesTheSlotsBehindVisibleItems(t *testing.T) {
+	body := wire.NewWriter()
+	body.WriteU8(0)
+	body.WriteU8(0)
+	body.WriteU8(0x03)
+	body.WriteU32(uint32(1)<<uint(TypePlayer) | uint32(1)<<uint(TypeActivePlayer))
+	// PlayerData: the VisibleItems group (classic 233) and its off-hand entry (classic 250).
+	writeClassicPlayerMask(body, map[int]uint32{7: 1<<(233-7*32) | 1<<(250-7*32)})
+	body.WriteBit(false) // IsQuestLogChangesMaskSkipped: the core always writes false
+	body.FlushBits()
+	writeVisibleItemUpdateAll(body)
+	// ActivePlayerData: the InvSlots group (classic 170) with slot 16 emptied and slot 38 holding the shield.
+	writeClassicMaskHeader(body, map[int]uint32{
+		5: 1<<(170-5*32) | 1<<((171+16)-5*32),
+		6: 1 << ((171 + 38) - 6*32),
+	})
+	body.FlushBits()
+	wire.WritePackedGUID(body, wire.GUID{})   // slot 16 is empty
+	wire.WritePackedGUID(body, apSword) // slot 38 wears the shield
+	u, err := ParseUpdateObjectForBuild(updateObjectPayload(apSelf, body.Bytes()), 70707)
+	if err != nil || len(u.Blocks) != 1 {
+		t.Fatalf("ParseUpdateObjectForBuild: %v", err)
+	}
+	blk := u.Blocks[0]
+	if !blk.ValuesComplete {
+		t.Fatalf("the block was not consumed to its end (%d undecoded)", blk.Unparsed)
+	}
+	if blk.Info.ActivePlayerSkipped() {
+		t.Fatal("a VisibleItems PlayerData update still skipped the ActivePlayerData behind it")
+	}
+	slots, ok := blk.Info.ChangedInvSlots()
+	if !ok || len(slots) != 2 {
+		t.Fatalf("the equipment answer's slots are %+v (%v)", slots, ok)
+	}
+	if !slots[16].IsZero() {
+		t.Fatalf("slot 16 must be emptied, holds %v", slots[16])
+	}
+	if slots[38] != apSword {
+		t.Fatalf("slot 38 is %v, want the shield", slots[38])
+	}
+}
+
 // TestActivePlayerSkippedBehindPlayerData proves a values block that names PlayerData and ActivePlayerData (an
-// equipment change) says its ActivePlayerData part was not reached.
+// equipment change) still says its ActivePlayerData part was not reached when the PlayerData block carries a field
+// this client cannot walk (a dynamic array, classic bit 4).
 func TestActivePlayerSkippedBehindPlayerData(t *testing.T) {
 	b := wire.NewWriter()
 	b.WriteU8(0)
 	b.WriteU8(0)
 	b.WriteU8(0x03)
 	b.WriteU32(uint32(1)<<uint(TypePlayer) | uint32(1)<<uint(TypeActivePlayer))
-	// A PlayerData mask that names a visible item (classic bit 238), a field this client does not walk.
-	b.WriteBits(1<<7, 11)
-	b.WriteBits(1<<(238-7*32), 32)
-	b.FlushBits()
+	// A PlayerData mask that names group 0 and its Customizations array (classic bit 4), a field this client does not walk.
+	writeClassicPlayerMask(b, map[int]uint32{0: 1<<0 | 1<<4})
 	b.WriteBytes(make([]byte, 8))
 	u, err := ParseUpdateObjectForBuild(updateObjectPayload(apSelf, b.Bytes()), 70707)
 	if err != nil || len(u.Blocks) != 1 {
 		t.Fatalf("ParseUpdateObjectForBuild: %v", err)
 	}
 	if !u.Blocks[0].Info.ActivePlayerSkipped() {
-		t.Fatal("an ActivePlayerData update behind PlayerData was not reported")
+		t.Fatal("an ActivePlayerData update behind an unwalked PlayerData was not reported")
 	}
 	if _, ok := u.Blocks[0].Info.ChangedInvSlots(); ok {
 		t.Fatal("slots were reported from a block that was not read")

@@ -1796,6 +1796,15 @@ func activePlayerInvSlotBits(realmBuild uint32) (group, base uint32, ok bool) {
 	return 0, 0, false
 }
 
+// ActivePlayerSlotsLayout reports whether this client decodes the InvSlots of an ActivePlayerData update on a realm
+// of the given build. An equipment change's answer carries them behind the PlayerData block whose VisibleItems
+// entries are stepped over (readPlayerUpdate), so on such a realm an equipment move is confirmed by the slots the
+// server sends; a build without a layout decodes neither block and reports it at Info.ActivePlayerSkipped.
+func ActivePlayerSlotsLayout(realmBuild uint32) bool {
+	_, _, ok := activePlayerInvSlotBits(realmBuild)
+	return ok
+}
+
 // The two ActivePlayerData money fields an update can carry next to the slots: Coinage and AccountBankCoinage are
 // uint64 values at the Classic bits 58 and 59 on every layout this client reads (the remaps leave bits up to 120
 // alone, UpdateFields.cpp:5834-5865), and they sit in the group 32 that any of them sets (5818-5880). A purchase, a
@@ -2132,7 +2141,8 @@ func (i *Info) PlayerUnwalkedBits() []int { return i.f.PlayerUnwalked }
 func (i *Info) InvSlotsUndecoded() bool { return i.f.InvSlotsUndecoded }
 
 // ActivePlayerSkipped reports that this values block carried an ActivePlayerData update the decoder never reached:
-// an equipment change writes a PlayerData update first, whose values this round does not read.
+// the PlayerData update before it names a field this client does not walk (a dynamic array, a nested struct), so the
+// block was left to its declared size. An equipment change's VisibleItems entries are walked and do not skip it.
 func (i *Info) ActivePlayerSkipped() bool { return i.f.ActivePlayerSkipped }
 
 // ChangedContainerSlots returns the bag slots a ContainerData values update carried (the slot index inside the bag,
