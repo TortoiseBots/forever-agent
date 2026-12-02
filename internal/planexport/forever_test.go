@@ -880,7 +880,7 @@ func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	matches := matchPlanUnitRows(rep.Units, w.Spawns)
+	matches := matchPlanUnitRowsNear(rep.Units, w.Spawns, planUnitNearYd)
 	missing, matched, near, optional := 0, 0, 0, 0
 	for _, m := range matches {
 		switch m.state {
@@ -898,8 +898,8 @@ func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
 					best = math.Min(best, planUnitDist(m.unit, s))
 				}
 			}
-			t.Errorf("unit leg %d seq %d idx %d (%s entry %d at %.3f %.3f %.3f): no free spawn of the entry within %.0f yd (nearest %.2f)",
-				m.unit.Leg, m.unit.Seq, m.unit.Idx, m.unit.Role, m.unit.Entry, m.unit.X, m.unit.Y, m.unit.Z, planNearYd, best)
+			t.Errorf("unit leg %d seq %d idx %d (%s entry %d at %.3f %.3f %.3f): no free spawn of the entry within %g yd (nearest %.2f)",
+				m.unit.Leg, m.unit.Seq, m.unit.Idx, m.unit.Role, m.unit.Entry, m.unit.X, m.unit.Y, m.unit.Z, planUnitNearYd(m.unit), best)
 		}
 	}
 	if missing != 0 {
@@ -1376,11 +1376,26 @@ type planMatchCaseFile struct {
 	} `json:"cases"`
 }
 
-// matchPlanUnitRows is the module's MatchPlanUnits rule, as the server applies it to ai_dungeon_step_unit rows:
-// every pair within planNearYd is taken nearest first (ties by the row's (leg, seq, idx) order, then spawn id), one
-// spawn per row and one row per spawn, in three passes: the pack, boss and first-add rows; the patrol rows; then a
-// patrol row still unmatched takes the spawn of the pack row it duplicates in the same step, when that spawn stands
-// within planNearYd. A row with no spawn of its entry is optional; any other unmatched row is missing.
+// planFirstAddYd is the band a role=first row is searched in: PLAN-EXPORT-NOTES says a first add carries no position
+// of its own, its row stands at the boss's point, and the reader searches wider there. The band is the boss's default
+// radius plus plan-probe's 5 yd slack, so a first add up to 35 yd from the boss's point has its spawn.
+const planFirstAddYd = DefaultBossRad + 5
+
+// planUnitNearYd is the search band of one exported row: the reader's wider first-add band for role=first, the
+// module's plan match for every other row.
+func planUnitNearYd(u UnitRow) float64 {
+	if u.Role == UnitFirst {
+		return planFirstAddYd
+	}
+	return planNearYd
+}
+
+// matchPlanUnitRows is the module's MatchPlanUnits rule for a pack, boss or patrol row (the module's own table has no
+// first-add row), as the server applies it to ai_dungeon_step_unit rows: every pair within planNearYd is taken nearest
+// first (ties by the row's (leg, seq, idx) order, then spawn id), one spawn per row and one row per spawn, in three
+// passes: the pack, boss and first-add rows; the patrol rows; then a patrol row still unmatched takes the spawn of the
+// pack row it duplicates in the same step, when that spawn stands within planNearYd. A row with no spawn of its entry
+// is optional; any other unmatched row is missing.
 const (
 	planMatchedYd = 5.0
 	planNearYd    = 15.0
@@ -1410,6 +1425,12 @@ func planGap(u UnitRow, p dungeon.Point) float64 {
 }
 
 func matchPlanUnitRows(units []UnitRow, spawns []worldspawn.Spawn) []planUnitMatch {
+	return matchPlanUnitRowsNear(units, spawns, func(UnitRow) float64 { return planNearYd })
+}
+
+// matchPlanUnitRowsNear is matchPlanUnitRows with a per-row search band: planUnitNearYd gives a first add the reader's
+// wider band while every other row keeps the module's plan match.
+func matchPlanUnitRowsNear(units []UnitRow, spawns []worldspawn.Spawn, nearYd func(UnitRow) float64) []planUnitMatch {
 	byEntry := make(map[uint32][]worldspawn.Spawn)
 	for _, s := range spawns {
 		byEntry[s.Entry] = append(byEntry[s.Entry], s)
@@ -1445,7 +1466,7 @@ func matchPlanUnitRows(units []UnitRow, spawns []worldspawn.Spawn) []planUnitMat
 				continue
 			}
 			for _, s := range byEntry[u.Entry] {
-				if yd := planUnitDist(u, s); yd <= planNearYd {
+				if yd := planUnitDist(u, s); yd <= nearYd(u) {
 					pairs = append(pairs, pair{yd: yd, row: i, spawn: s.GUID})
 				}
 			}
@@ -1501,7 +1522,7 @@ func matchPlanUnitRows(units []UnitRow, spawns []worldspawn.Spawn) []planUnitMat
 			if s.GUID != out[link].spawn {
 				continue
 			}
-			if yd := planUnitDist(u, s); yd <= planNearYd {
+			if yd := planUnitDist(u, s); yd <= nearYd(u) {
 				out[i].yd, out[i].spawn = yd, s.GUID
 				if yd <= planMatchedYd {
 					out[i].state = planMatched
@@ -1932,7 +1953,7 @@ func pinForeverSpawnRows(t *testing.T, planName, spawnsDir string, mapID uint32,
 	if err != nil {
 		t.Fatal(err)
 	}
-	matches := matchPlanUnitRows(rep.Units, w.Spawns)
+	matches := matchPlanUnitRowsNear(rep.Units, w.Spawns, planUnitNearYd)
 	missing, matched, near, optional := 0, 0, 0, 0
 	for _, m := range matches {
 		switch m.state {
@@ -1950,8 +1971,8 @@ func pinForeverSpawnRows(t *testing.T, planName, spawnsDir string, mapID uint32,
 					best = math.Min(best, planUnitDist(m.unit, s))
 				}
 			}
-			t.Errorf("unit leg %d seq %d idx %d (%s entry %d at %.3f %.3f %.3f): no free spawn of the entry within %.0f yd (nearest %.2f)",
-				m.unit.Leg, m.unit.Seq, m.unit.Idx, m.unit.Role, m.unit.Entry, m.unit.X, m.unit.Y, m.unit.Z, planNearYd, best)
+			t.Errorf("unit leg %d seq %d idx %d (%s entry %d at %.3f %.3f %.3f): no free spawn of the entry within %g yd (nearest %.2f)",
+				m.unit.Leg, m.unit.Seq, m.unit.Idx, m.unit.Role, m.unit.Entry, m.unit.X, m.unit.Y, m.unit.Z, planUnitNearYd(m.unit), best)
 		}
 	}
 	if missing != 0 || optional != 0 || matched != want.Matched || near != want.Near {
@@ -2002,9 +2023,10 @@ func TestForeverStormwindStockadeUnchanged(t *testing.T) { pinForeverGolden(t, "
 
 // TestForeverScarletCathedralRowsMatchTheCoreSpawns pins the 2026-12-02 Karrz import batch 1: the Turtle-only
 // Quartermaster's boss is gone (only the shared plan's 2 bosses remain), the two misplaced rows take their free
-// map-189 spawns, and the Fairbanks first add stands 15 yd from his point (nearest core Monk spawn 16.1 yd away, the
-// first add's row is written at the boss's point and cannot move, so the point moved 1.5 yd toward the Monk; the boss
-// row still matches within 5 yd). All 99 unit rows match; no step is short.
+// map-189 spawns, and Fairbanks stands exactly on his own spawn 20040039. His first add 4540's nearest Monk spawn is
+// 16.1 yd from that point: the add's row is written at the boss's point and cannot move, and the reader searches
+// wider there, so role=first is matched in the boss's radius plus 5 yd (35), not the plan match's 15. All 99 unit
+// rows match; no step is short.
 func TestForeverScarletCathedralRowsMatchTheCoreSpawns(t *testing.T) {
 	pinForeverSpawnRows(t, "scarlet_cathedral", "map189-forever", 189, foreverSpawnPin{
 		Legs: 2, Steps: 68, Pulls: 53, Moves: 13, Packs: 91, First: 1, Units: 99, Bosses: 2,

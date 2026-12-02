@@ -308,7 +308,8 @@ so a Turtle entry already mapped to a spawned Forever entry is kept rather than 
 entry's mapping goes with it. A pull group or boss that carries a hold is a scripted event: its units are the event's
 own and need not stand on the map, so the tool keeps it exactly as written instead of pruning or emptying it. A row
 whose entry has spawns but none within the module's 15 yd plan match is never moved: it is listed in the report for a
-hand re-anchor.
+hand re-anchor. A `boss.first` add carries no point of its own (its row stands at the boss's point) and the reader
+searches wider there, so a first add is listed only past the boss's radius plus 5 yd (35), not the plan match's 15.
 
 The tactics merge writes `cc_priority`, `kill_first` and `fleers` only (and each boss's `tactics.kill_first`); it
 never writes `cc_always`. It appends, after the plan's own entries and without duplicates, `cc_priority` from the
@@ -320,14 +321,17 @@ both ways goes into `kill_first` and not into `cc_priority`. Where the source's 
 plan's own `kill_first` (or its kill entry is already the plan's own `cc_priority`), the plan's list wins: nothing is
 added and the report lists the entry with `conflict: kept ours`; the rule does not look at `cc_always`, so a second
 run on the same output adds nothing. A summon the boss's own `tactics.never_target` names is not added to his
-`kill_first` (the loader refuses the overlap) and is listed as a conflict. An entry with no spawn on the map is
+`kill_first` (the loader refuses the overlap) and is listed as a conflict. A plan note's census that says an entry
+does not flee (the entries before "does not flee"/"do not flee") keeps that entry out of `fleers`, listed as a
+conflict: the census is the plan's own count and wins over the source's flag. An entry with no spawn on the map is
 skipped, except a summon. Interrupts, dispels and move-out rules are not written: those are the bot module's boss-tactic rows.
 
 The tool never changes a pull group's or a boss's position, an approach point, a step, a hold, a gossip, a door, a
 patrol or an event. It writes one plan-level note naming the source files and the commit (replaced, never
-duplicated, on a re-run), and it names only what the run derived: route points with `--mmaps` and the tactics lists
-with `--tactics`, so a run without `--mmaps` never claims route points, and a run that derived neither writes no note
-at all. The plan is written through a temporary file in its own directory and renamed into place, so a failed or
+duplicated, on a re-run), and it names only what the run derived: route points when this run wrote a crumb, the tactics
+lists with `--tactics`, and a route the plan already carries keeps its earlier import's files and commit (a retained
+set is never relabelled to this run's input). A route that was judged with every leg kept says so instead; a run
+without `--mmaps` never claims route points, and a run that derived neither writes no note at all. The plan is written through a temporary file in its own directory and renamed into place, so a failed or
 interrupted write leaves the previous plan as it was (it is rewritten in place by default). It writes exactly one
 `walk:` note per leg (`walk: ours`, `walk: Karrz <file> seq A-B`,
 `walk: ours (Karrz crumbs do not walk)`, or `walk: unchecked`). A second run on its own output changes nothing; the

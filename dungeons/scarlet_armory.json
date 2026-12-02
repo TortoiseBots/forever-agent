@@ -3,7 +3,7 @@
   "name": "scarlet_armory",
   "kind": "dungeon",
   "status": "draft (not mapped, not live-checked)",
-  "forever_status": "exported (2026-12-02: the Turtle boss 61982 is dropped and 14 surplus rows where the wing has fewer spawns than the plan named are gone; all 74 exported unit rows take a ForeverCore map-189 spawn of their entry (0 missing); plan-export --forever --report writes 2 legs, 40 steps without a navmesh (35 pull, 4 move, 1 boss), 66 pack units, 74 unit rows and 1 boss row and refuses no field; plan-check --forever reports 71 points with 0 issues and 0 walk hops failing the client's own route (28 planned, 4 exempt); plan-scout --forever reports 2 ok, 17 warn and 34 fail of 53 steps; plan-probe --forever reports 0 bad segments and 0 missing units; the Karrz import round added kill_first 4292 4290 4297 4296 4303 6490 4289 4291 and fleers 4283 4286 4287 4288 4289 4290 4291 4292 4294 4296 4297 4298 4299 4300 4301 4302 4306 4540 6490)",
+  "forever_status": "exported (2026-12-02: the Turtle boss 61982 is dropped and 14 surplus rows where the wing has fewer spawns than the plan named are gone; all 74 exported unit rows take a ForeverCore map-189 spawn of their entry (0 missing); plan-export --forever --report writes 2 legs, 40 steps without a navmesh (35 pull, 4 move, 1 boss), 66 pack units, 74 unit rows and 1 boss row and refuses no field; plan-check --forever reports 71 points with 0 issues and 0 walk hops failing the client's own route (28 planned, 4 exempt); plan-scout --forever reports 2 ok, 17 warn and 34 fail of 53 steps; plan-probe --forever reports 0 bad segments and 0 missing units; the Karrz import round added kill_first 4292 4290 4297 4296 4303 6490 4289 4291 and fleers 4283 4286 4287 4288 4289 4290 4291 4292 4294 4296 4297 4298 4299 4300 4301 4302 4306 6490; 4540 is left out because the census says it does not flee)",
   "map": 189,
   "entrance": {
     "x": 1608.1,
@@ -49,7 +49,6 @@
     4301,
     4302,
     4306,
-    4540,
     6490
   ],
   "kill_first": [
@@ -68,9 +67,10 @@
     "Needs: Herod's door (GO_HEROD_DOOR) opens through the armory script",
     "One of four wings of map 189; Armory Quartermaster Daghelm (61982) is Turtle's addition.",
     "Census 2026-10-23 (82 spawns, 80 trash 35-38 rank 1, 2 bosses): all trash is humanoid faction 67; 4286 4289 4290 4292 4297 4298 flee at 15 % (EventAI 47), 4295 does not. 4292 Protector heals (Holy Light 15493, interruptible), 4290 Guardsman casts Shadow Bolt 9613 and Curse of Weakness 6205, 4297 Conjuror summons a Fire Elemental (575) on spawn: kill_first 4292 4290 4297, no pack needs CC. No creature_groups and no rare rank 2/4 in the wing. Ten patrollers (movement_type 2) are pull members and carry their creature_movement path as a patrol block (period estimated). Herod 3975 (boss_herod) summons two Myrmidons 4295 and trainees 6575 on aggro, which no plan row can list.",
+    "Fleer census: the 2026-10-23 cathedral census of the shared map-189 Scarlet entries says the Monk 4540 does not flee, so it stays out of fleers (the source's Flees flag is not used for it).",
     "Herod's Door 101854 and Lever 101855 stand at the second leg; the door's DB state is 1 (active) and the boss script opens it on aggro, so no door step is needed.",
     "Forever check (2026-12-02, Karrz import batch 1, ForeverCore map-189 export: 369 normal spawns; v16 tiles): plan-export --forever --report writes 2 legs, 40 steps (35 pull, 4 move, 1 boss), 66 pack units, 74 unit rows and 1 boss row and refuses no field; with the v16 tiles the run-leader rows are 53 steps (35 pull, 17 move, 1 boss). plan-check --forever: 71 points, 0 issues, 28 walk hops planned (4 exempt inside the arrival radius) and 0 walk points the run's own walk cannot complete; 8 warnings and 65 lint findings (34 fail the check: edge 16, short hop 10, aggro 2, hop_len 1, climb_anchor 3, joiners 33). plan-probe --forever on those rows: 52 segments, 40 ok, 12 warn, 0 bad, and all 74 unit rows match a ForeverCore spawn of their entry (0 missing). plan-scout --forever: 53 steps, 2 ok, 17 warn, 34 fail. The Turtle boss 61982 (Armory Quartermaster Daghelm) is gone. The 14 rows that stood in the wing's northern rooms, where the map has no spawn of their entry (9 Guardsmen rows against 7 spawns, 5 Protectors against 4, 14 against 11, 16 Myrmidons against 13, 18 Defenders against 13), leave their groups; groups 20-24, 29 and 30 emptied and went. Two computed stands that failed the walk now have approach points on the mesh.",
-    "Route points and tactics lists derived from Karrz's ForeverCore forever-bots (0036_classic_dungeon_routes.sql, DungeonTacticsData_sm.cpp, commit b441bf74e0), GPL-2.0, used with permission."
+    "Tactics lists derived from Karrz's ForeverCore forever-bots (DungeonTacticsData_sm.cpp, commit b441bf74e0), GPL-2.0, used with permission. His route rows were walked and judged; no route point was used (every leg keeps our own walk)."
   ],
   "legs": [
     {
