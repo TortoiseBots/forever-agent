@@ -1042,7 +1042,7 @@ func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearSta
 		if rerr != nil {
 			// The first read's differences in slots no repair touched still
 			// stand; a slot a repair may have changed is unproved.
-			d, u := snapshotCompare(st, pre, EquipmentSnapshot{}, nil, attempted)
+			d, u := snapshotCompare(*st, pre, EquipmentSnapshot{}, nil, attempted)
 			for slot := 0; slot <= 18; slot++ {
 				if attempted[slot] && !repairedSlots[slot] {
 					u = append(u, fmt.Sprintf("slot %d: the repair could not be proved", slot))
@@ -1074,7 +1074,7 @@ func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearSta
 			eqErr = fmt.Errorf("the client equipment read failed: %w", eqErr)
 		}
 	}
-	diffs, unprovedSlots := snapshotCompare(st, slots, eq, eqErr, nil)
+	diffs, unprovedSlots := snapshotCompare(*st, slots, eq, eqErr, nil)
 	if len(unprovedSlots) > 0 {
 		return strings.Join(diffs, "; "), false, strings.Join(unprovedSlots, "; ")
 	}
