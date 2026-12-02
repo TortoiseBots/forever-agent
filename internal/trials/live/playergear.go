@@ -578,8 +578,9 @@ func (io *playerGearIO) waitBagGUID(ctx context.Context, guid string) error {
 	}
 }
 
-// equip moves one known bag instance into its slot through the serve's equip
-// (item_entry + dst, so no unrelated worn slot is touched) and reads the
+// equip moves one known bag instance into its slot through the serve's equip,
+// naming the row's own bag position and destination slot (so neither another
+// copy of the item nor an unrelated worn slot is touched), and reads the
 // module's gear back: the snapshot cannot confirm this move. The returned
 // instance is the one the server moved: when it is not the recorded copy, the
 // caller records the moved instance and fails, so the teardown still undoes
@@ -589,11 +590,14 @@ func (io *playerGearIO) equip(ctx context.Context, p playerGearPiece) (string, e
 	if p.GUID == "" {
 		return "", fmt.Errorf("item %d has no recorded instance", p.Entry)
 	}
-	if _, err := io.placedBagRow(ctx, p.Entry, p.GUID); err != nil {
+	row, err := io.placedBagRow(ctx, p.Entry, p.GUID)
+	if err != nil {
 		return "", err
 	}
 	tctx, cancel := io.ctxOf(ctx)
-	res, err := io.Client.EquipSlot(tctx, int32(p.Entry), p.Slot)
+	// The row's own position, not just the entry: a second copy of the item
+	// in the bags must never be the one the serve moves.
+	res, err := io.Client.EquipSlotAt(tctx, int32(p.Entry), row.Container, row.Slot, p.Slot)
 	cancel()
 	moved := instanceKey(res.GUID)
 	io.log(map[string]any{"kind": "equip", "player": io.Player, "item": p.Entry,

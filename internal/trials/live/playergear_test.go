@@ -364,10 +364,22 @@ func (gw *playerGearWorld) hook(method string, params map[string]any) {
 			dst = gw.slotOf[entry]
 		}
 		idx := -1
-		for i, it := range gw.bags {
-			if it.entry == entry {
-				idx = i
-				break
+		if raw, ok := params["slot"]; ok {
+			// The bench named the bag row by position: the serve resolves
+			// that exact row, never another copy of the same entry.
+			slot := int(numOrZero(raw))
+			for i, it := range gw.bags {
+				if it.entry == entry && 35+i == slot {
+					idx = i
+					break
+				}
+			}
+		} else {
+			for i, it := range gw.bags {
+				if it.entry == entry {
+					idx = i
+					break
+				}
 			}
 		}
 		if idx < 0 || dst < 0 {
@@ -1170,5 +1182,67 @@ func TestPlayerGearSnapshotComparesTheModuleInstanceForm(t *testing.T) {
 	diff, proved, unproved = io.proveSnapshot(context.Background(), &st)
 	if unproved != "" || proved || !strings.Contains(diff, "slot 16") || !strings.Contains(diff, "instance") {
 		t.Fatalf("a different instance in slot 16 must still be a difference: diff=%q proved=%v unproved=%q", diff, proved, unproved)
+	}
+}
+
+// TestPlayerGearSnapshotUsesTheFreshInstanceOverAStaleRecord: a piece the
+// bench saw in a slot last trial is not the piece the server wears after two
+// copies of the same entry were swapped between trials. The pre-trial snapshot
+// must take the instance the fresh gear read names, never the older record.
+func TestPlayerGearSnapshotUsesTheFreshInstanceOverAStaleRecord(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	const entry = int32(2362)
+	stale := gw.wear(16, entry) // what an earlier trial recorded
+	fresh := gw.wear(16, entry) // the server now wears another copy of it
+	st, err := loadPlayerGear(s.PlayerGearPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Server, st.Player = "test2", gw.sfPlayer()
+	st.setKnown(playerGearPiece{Slot: 16, Entry: int64(entry), GUID: stale})
+	io := s.playerGearIOOf(rep, "Atank")
+	_, eq, why := s.awaitConfirmedRead(context.Background(), rep.Client)
+	if why != "" {
+		t.Fatal(why)
+	}
+	if why := s.beginPlayerGear(context.Background(), rep, io, s.PlayerGearPath, &st, eq); why != "" {
+		t.Fatalf("the snapshot must be taken: %s", why)
+	}
+	got, ok := st.snapshotPiece(16)
+	if !ok || got.GUID != instanceKey(fresh) {
+		t.Fatalf("the snapshot must name the fresh instance %s, holds %+v (was %s)", instanceKey(fresh), got, instanceKey(stale))
+	}
+	if diff, proved, unproved := io.proveSnapshot(context.Background(), &st); unproved != "" || !proved || diff != "" {
+		t.Fatalf("the fresh snapshot must prove back: diff=%q proved=%v unproved=%q", diff, proved, unproved)
+	}
+}
+
+// TestPlayerGearSnapshotRepairEquipsTheNamedInstance: the repair puts the
+// snapshot's instance back from the bags by THE BAG ROW it is in, not by the
+// item entry: with a second copy of the same entry in the bags, the serve must
+// move the snapshot's own instance and leave the other copy where it is.
+func TestPlayerGearSnapshotRepairEquipsTheNamedInstance(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	const entry = int32(2362)
+	wrong := gw.putBag(entry, 1) // an earlier copy of the same entry
+	own := gw.putBag(entry, 1)   // the snapshot's own instance, second in the bags
+	st := playerGearState{SnapshotSet: true, Snapshot: map[string]playerGearPiece{
+		slotKey(16): {Slot: 16, Entry: int64(entry), GUID: own},
+	}}
+	io := s.playerGearIOOf(rep, "Atank")
+	diff, proved, unproved := io.proveSnapshot(context.Background(), &st)
+	if unproved != "" || !proved || diff != "" {
+		t.Fatalf("the snapshot instance in the bags must be put back: diff=%q proved=%v unproved=%q", diff, proved, unproved)
+	}
+	if got := gw.wornEntry(16); got != entry {
+		t.Fatalf("slot 16 must hold the item again, holds %d", got)
+	}
+	if canonGUID(gw.wornGUID(16)) != canonGUID(own) {
+		t.Fatalf("slot 16 must wear the snapshot instance %s, wears %s", own, gw.wornGUID(16))
+	}
+	if !gw.bagHasGUID(wrong) {
+		t.Fatalf("the other copy of entry %d must stay in the bags", entry)
 	}
 }

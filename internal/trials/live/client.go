@@ -574,6 +574,23 @@ func (c *Client) EquipSlot(ctx context.Context, itemEntry int32, dst int) (Equip
 	if dst >= 0 {
 		params["dst"] = dst
 	}
+	return c.equipCall(ctx, params)
+}
+
+// EquipSlotAt equips one bag row by its POSITION (the serve's bag/slot) into
+// dst (0-18 when >= 0): the serve resolves that exact row, so another copy of
+// the same item entry in the bags is never the one moved. The caller reads the
+// row from the inventory it proved; the entry is still sent so the serve
+// refuses a position that now holds something else.
+func (c *Client) EquipSlotAt(ctx context.Context, itemEntry int32, bag, slot, dst int) (EquippedRow, error) {
+	params := map[string]any{"item_entry": itemEntry, "bag": bag, "slot": slot}
+	if dst >= 0 {
+		params["dst"] = dst
+	}
+	return c.equipCall(ctx, params)
+}
+
+func (c *Client) equipCall(ctx context.Context, params map[string]any) (EquippedRow, error) {
 	var out EquippedRow
 	err := c.call(ctx, "equip", params, &out, 15*time.Second)
 	return out, err

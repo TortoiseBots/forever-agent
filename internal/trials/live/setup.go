@@ -809,7 +809,7 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 		// entry and never destroyed.
 		var orig playerGearPiece
 		if cur := worn[pl.slot]; cur != 0 {
-			o, ok := s.pieceForSlot(st, pl.slot, cur, eq)
+			o, ok := s.pieceForSlot(st, pl.slot, cur, "", eq)
 			if !ok {
 				return rowOf("player_gear", false, entries, fmt.Sprintf(
 					"UNVERIFIED: the module reads item %d in slot %d (%s), but no read names its instance, so the bench cannot take it off and put it back",
@@ -913,7 +913,7 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 		beforeOff := worn[16]
 		var offPre playerGearMove
 		if pl.slot == 15 && beforeOff != 0 && isTwoHandSlot(pl.item.Slot) {
-			off, ok := s.pieceForSlot(st, 16, beforeOff, eq)
+			off, ok := s.pieceForSlot(st, 16, beforeOff, "", eq)
 			if !ok {
 				return rowOf("player_gear", false, entries, fmt.Sprintf(
 					"UNVERIFIED: the two-hander will release item %d in slot 16 and no read names its instance, so it could not be put back",
@@ -957,7 +957,7 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 			}
 			if beforeOff != 0 && after[16] == 0 {
 				if offPre.Kind == "" {
-					off, ok := s.pieceForSlot(st, 16, beforeOff, eq)
+					off, ok := s.pieceForSlot(st, 16, beforeOff, "", eq)
 					if !ok {
 						return rowOf("player_gear", false, entries, fmt.Sprintf(
 							"UNVERIFIED: item %d was in slot 16 before the two-hander and no read names its instance, so it cannot be put back", beforeOff))
@@ -1090,7 +1090,7 @@ func (s *LiveSetup) beginPlayerGear(ctx context.Context, r *Repeat, io *playerGe
 		if rec.Item == 0 {
 			continue
 		}
-		p, ok := s.pieceForSlot(*st, slot, int64(rec.Item), eq)
+		p, ok := s.pieceForSlot(*st, slot, int64(rec.Item), rec.GUID, eq)
 		if !ok {
 			return fmt.Sprintf("UNVERIFIED: the pre-trial gear read names item %d in slot %d with no instance, so the teardown could not prove it back",
 				rec.Item, slot)
@@ -1104,10 +1104,14 @@ func (s *LiveSetup) beginPlayerGear(ctx context.Context, r *Repeat, io *playerGe
 	return ""
 }
 
-// pieceForSlot names the instance in a slot: this bench's own record first
-// (never a stale snapshot row), then the login snapshot row when it names the
-// same entry.
-func (s *LiveSetup) pieceForSlot(st playerGearState, slot int, entry int64, eq EquipmentSnapshot) (playerGearPiece, bool) {
+// pieceForSlot names the instance in a slot: the fresh server gear read when
+// it names one (never a record that may predate a swap of two copies of the
+// same entry), this bench's own record next (never a stale snapshot row), then
+// the login snapshot row when it names the same entry.
+func (s *LiveSetup) pieceForSlot(st playerGearState, slot int, entry int64, worn string, eq EquipmentSnapshot) (playerGearPiece, bool) {
+	if g := instanceKey(worn); g != "" {
+		return playerGearPiece{Slot: slot, Entry: entry, GUID: g}, true
+	}
 	if p, ok := st.knownPiece(slot); ok && p.Entry == entry && strings.TrimSpace(p.GUID) != "" {
 		return p, true
 	}
@@ -1169,7 +1173,7 @@ func (s *LiveSetup) playerNoShield(ctx context.Context, r *Repeat) map[string]an
 			"the module's own gear read reports off-hand slot 16 empty")
 	}
 	desc := fmt.Sprintf("slot 16 (off_hand) holds item %d", entry)
-	piece, ok := s.pieceForSlot(st, 16, entry, eq)
+	piece, ok := s.pieceForSlot(st, 16, entry, "", eq)
 	if !ok {
 		return rowOf("player_no_shield", false, entry,
 			"UNVERIFIED: the module reads item "+fmt.Sprint(entry)+" in slot 16, but no read names its instance, so it cannot be taken off by instance")
