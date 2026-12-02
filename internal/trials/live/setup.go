@@ -766,6 +766,9 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 		return rowOf("player_gear", false, entries, "UNVERIFIED: the bench's player-gear record cannot be written ("+err.Error()+")")
 	}
 	io := s.playerGearIOOf(r, playerName)
+	if why := s.beginPlayerGear(ctx, r, io, path, &st, eq); why != "" {
+		return rowOf("player_gear", false, entries, why)
+	}
 	worn, gerr := io.gear(ctx)
 	if gerr != nil {
 		return rowOf("player_gear", false, entries, "UNVERIFIED: "+gerr.Error())
@@ -848,6 +851,7 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 			}
 		}
 		if needGive {
+			io.Reason = fmt.Sprintf("player_gear: give the kit's %s at a zero baseline", pl.item.Name)
 			guid, gerr := io.give(ctx, guard, self, entry)
 			if gerr != nil {
 				// The record stays without an instance: if the give landed,
@@ -863,18 +867,32 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 			piece = playerGearPiece{Slot: pl.slot, Entry: entry, GUID: guid}
 			given++
 		}
-		// Empty the slot by its own instance.
+		// Empty the slot by its own instance. The move is on the record
+		// BEFORE it is sent: a lost proof after the module took the piece off
+		// must not leave the player's own piece unjournaled.
 		if orig.Entry != 0 {
+			mv := playerGearMove{Slot: pl.slot, Entry: orig.Entry, GUID: orig.GUID, Kind: "unequipped"}
+			if !st.hasMove(mv) {
+				st.addMove(mv)
+				if err := st.save(path); err != nil {
+					return rowOf("player_gear", false, entries,
+						"the move that frees slot "+fmt.Sprint(pl.slot)+" cannot be recorded ("+err.Error()+"); nothing was moved")
+				}
+			}
+			io.Reason = fmt.Sprintf("player_gear: free slot %d for the kit's %s", pl.slot, pl.item.Name)
 			moved, uwhy, uerr := io.unequip(ctx, orig)
 			if uerr != nil {
-				return rowOf("player_gear", false, entries, fmt.Sprintf("take item %d off slot %d: %s", orig.Entry, pl.slot, uerr.Error()))
+				return rowOf("player_gear", false, entries, fmt.Sprintf("take item %d off slot %d: %s (the move is recorded for the teardown)", orig.Entry, pl.slot, uerr.Error()))
 			}
 			if !moved {
+				if st.dropMove(mv) {
+					_ = st.save(path)
+				}
+				st.setKnown(orig)
 				return rowOf("player_gear", false, entries, fmt.Sprintf(
 					"the module reads item %d in slot %d but did not take the recorded instance %s off (%s)",
 					orig.Entry, pl.slot, orig.GUID, uwhy))
 			}
-			st.addMove(playerGearMove{Slot: pl.slot, Entry: orig.Entry, GUID: orig.GUID, Kind: "unequipped"})
 			st.clearKnown(pl.slot)
 			if err := st.save(path); err != nil {
 				return rowOf("player_gear", false, entries,
@@ -888,6 +906,28 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 					"the module's gear read still shows item %d in slot %d after the unequip", worn[pl.slot], pl.slot))
 			}
 		}
+		// A two-hander releases the off hand as part of its own swap. The
+		// displaced piece is recorded BEFORE the equip (the same rule as the
+		// bot kit): a crash right after the move still leaves the undo. The
+		// post-equip read only confirms which way it went.
+		beforeOff := worn[16]
+		var offPre playerGearMove
+		if pl.slot == 15 && beforeOff != 0 && isTwoHandSlot(pl.item.Slot) {
+			off, ok := s.pieceForSlot(st, 16, beforeOff, eq)
+			if !ok {
+				return rowOf("player_gear", false, entries, fmt.Sprintf(
+					"UNVERIFIED: the two-hander will release item %d in slot 16 and no read names its instance, so it could not be put back",
+					beforeOff))
+			}
+			offPre = playerGearMove{Slot: 16, Entry: beforeOff, GUID: off.GUID, Kind: "unequipped"}
+			if !st.hasMove(offPre) {
+				st.addMove(offPre)
+				if err := st.save(path); err != nil {
+					return rowOf("player_gear", false, entries,
+						"the off-hand move cannot be recorded ("+err.Error()+"); nothing was equipped")
+				}
+			}
+		}
 		// The equip is on the record before the server is asked to put the
 		// piece on: a crash after the move still leaves an undo.
 		st.addMove(playerGearMove{Slot: pl.slot, Entry: entry, GUID: piece.GUID, Kind: "equipped"})
@@ -896,7 +936,7 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 			return rowOf("player_gear", false, entries,
 				"the piece for slot "+fmt.Sprint(pl.slot)+" is known but the bench record cannot be written ("+err.Error()+")")
 		}
-		beforeOff := worn[16]
+		io.Reason = fmt.Sprintf("player_gear: wear the kit's %s in slot %d", pl.item.Name, pl.slot)
 		moved, eerr := io.equip(ctx, piece)
 		if moved != "" {
 			st.Moves[idx].GUID = moved
@@ -907,27 +947,38 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 		}
 		equipped++
 		if pl.slot == 15 {
-			// A two-hander releases the off hand into the bags as part of its
-			// own swap. The module's gear read is what says it happened (the
-			// piece stayed, or it did not); the displaced piece is recorded
-			// BEFORE the equip so the teardown takes the two-hander off first.
+			// The module's gear read is what says the off hand was released
+			// (or that the piece stayed). A pre-recorded move the read shows
+			// was not needed is dropped; a two-hander the kit data did not
+			// name as one is recorded here.
 			after, aerr := io.gear(ctx)
 			if aerr != nil {
 				return rowOf("player_gear", false, entries, "UNVERIFIED: "+aerr.Error())
 			}
 			if beforeOff != 0 && after[16] == 0 {
-				off, ok := s.pieceForSlot(st, 16, beforeOff, eq)
-				if !ok {
-					return rowOf("player_gear", false, entries, fmt.Sprintf(
-						"UNVERIFIED: item %d was in slot 16 before the two-hander and no read names its instance, so it cannot be put back", beforeOff))
+				if offPre.Kind == "" {
+					off, ok := s.pieceForSlot(st, 16, beforeOff, eq)
+					if !ok {
+						return rowOf("player_gear", false, entries, fmt.Sprintf(
+							"UNVERIFIED: item %d was in slot 16 before the two-hander and no read names its instance, so it cannot be put back", beforeOff))
+					}
+					mv := playerGearMove{Slot: 16, Entry: beforeOff, GUID: off.GUID, Kind: "unequipped"}
+					if !st.hasMove(mv) {
+						st.insertMoveAt(idx, mv)
+						idx++
+					}
 				}
-				st.insertMoveAt(idx, playerGearMove{Slot: 16, Entry: beforeOff, GUID: off.GUID, Kind: "unequipped"})
 				st.clearKnown(16)
 				if err := st.save(path); err != nil {
 					return rowOf("player_gear", false, entries,
 						"the off-hand moved to the bags but the bench record cannot be written ("+err.Error()+")")
 				}
-				idx++
+			} else if offPre.Kind != "" && after[16] != 0 {
+				// The equip did not release the off hand: the recorded move
+				// would undo nothing, so drop it.
+				if st.dropMove(offPre) {
+					_ = st.save(path)
+				}
 			}
 			worn = after
 		}
@@ -1004,6 +1055,55 @@ func (s *LiveSetup) playerGearIOOf(r *Repeat, player string) *playerGearIO {
 		Ledger: s.ledgerOr(r), Wait: s.equipWaitVal(), Poll: s.equipPollVal(), Timeout: s.timeoutVal()}
 }
 
+// beginPlayerGear makes the player's record ready for this trial's moves. An
+// earlier trial (or a rerun of this one) that left moves or a snapshot has its
+// gear restored and proved first; then the server's own worn read is stored as
+// this trial's pre-trial snapshot BEFORE anything is moved, so the teardown can
+// prove every slot back even when a move's record is lost. A later repeat of
+// the same trial continues its snapshot instead of restoring between repeats.
+func (s *LiveSetup) beginPlayerGear(ctx context.Context, r *Repeat, io *playerGearIO, path string, st *playerGearState, eq EquipmentSnapshot) string {
+	trial, repeat := "", 0
+	if r != nil {
+		trial, repeat = r.TrialID, r.Index
+	}
+	if repeat > 0 && (len(st.Moves) > 0 || st.SnapshotSet) {
+		continues := st.SnapshotSet && st.SnapshotTrial == trial && repeat > st.SnapshotRepeat
+		if !continues {
+			summary, ok, diff := recoverPlayerGear(ctx, io, path, st)
+			if diff != "" {
+				return "the previous trial left the player's own gear different: " + summary
+			}
+			if !ok {
+				return "the previous trial's player gear could not be restored: " + summary
+			}
+		}
+	}
+	if st.SnapshotSet {
+		return ""
+	}
+	slots, err := io.gearSlots(ctx)
+	if err != nil {
+		return "UNVERIFIED: " + err.Error()
+	}
+	pieces := map[int]playerGearPiece{}
+	for slot, rec := range slots {
+		if rec.Item == 0 {
+			continue
+		}
+		p, ok := s.pieceForSlot(*st, slot, int64(rec.Item), eq)
+		if !ok {
+			return fmt.Sprintf("UNVERIFIED: the pre-trial gear read names item %d in slot %d with no instance, so the teardown could not prove it back",
+				rec.Item, slot)
+		}
+		pieces[slot] = p
+	}
+	st.setSnapshot(pieces, trial, repeat)
+	if err := st.save(path); err != nil {
+		return "the pre-trial gear read cannot be recorded (" + err.Error() + "); nothing was moved"
+	}
+	return ""
+}
+
 // pieceForSlot names the instance in a slot: this bench's own record first
 // (never a stale snapshot row), then the login snapshot row when it names the
 // same entry.
@@ -1052,6 +1152,9 @@ func (s *LiveSetup) playerNoShield(ctx context.Context, r *Repeat) map[string]an
 	st.Server, st.Player = s.Server, playerName
 	st.seedKnown(eq)
 	io := s.playerGearIOOf(r, playerName)
+	if why := s.beginPlayerGear(ctx, r, io, path, &st, eq); why != "" {
+		return rowOf("player_no_shield", false, "unreadable", why)
+	}
 	worn, gerr := io.gear(ctx)
 	if gerr != nil {
 		return rowOf("player_no_shield", false, "unreadable", "UNVERIFIED: "+gerr.Error())
@@ -1071,18 +1174,34 @@ func (s *LiveSetup) playerNoShield(ctx context.Context, r *Repeat) map[string]an
 		return rowOf("player_no_shield", false, entry,
 			"UNVERIFIED: the module reads item "+fmt.Sprint(entry)+" in slot 16, but no read names its instance, so it cannot be taken off by instance")
 	}
+	// The move is on the record BEFORE it is sent: the HIGH of bench round 6
+	// was an unequip the module answered but whose bag proof was lost, and
+	// the teardown then had no move to put the player's own shield back.
+	mv := playerGearMove{Slot: 16, Entry: entry, GUID: piece.GUID, Kind: "unequipped"}
+	if !st.hasMove(mv) {
+		st.addMove(mv)
+		if serr := st.save(path); serr != nil {
+			return rowOf("player_no_shield", false, "unreadable",
+				"the off-hand move cannot be recorded ("+serr.Error()+"); nothing was moved")
+		}
+	}
+	io.Reason = "player_no_shield: the trial needs the off-hand slot empty"
 	moved, uwhy, uerr := io.unequip(ctx, piece)
 	if uerr != nil {
-		return rowOf("player_no_shield", false, entry, fmt.Sprintf("%s; %s", desc, uerr.Error()))
+		// The move may have landed (a lost answer or bag proof): the record
+		// stays so the teardown can put the piece back or prove it still on.
+		return rowOf("player_no_shield", false, entry, fmt.Sprintf("%s; %s (the move is recorded for the teardown)", desc, uerr.Error()))
 	}
 	if !moved {
+		if st.dropMove(mv) {
+			_ = st.save(path)
+		}
 		return rowOf("player_no_shield", false, entry,
 			fmt.Sprintf("%s; the module did not take the recorded instance %s off (%s)", desc, piece.GUID, uwhy))
 	}
 	if werr := io.waitGear(ctx, nil, map[int]bool{16: true}); werr != nil {
-		return rowOf("player_no_shield", false, entry, "UNVERIFIED: "+werr.Error())
+		return rowOf("player_no_shield", false, entry, "UNVERIFIED: "+werr.Error()+" (the move is recorded for the teardown)")
 	}
-	st.addMove(playerGearMove{Slot: 16, Entry: entry, GUID: piece.GUID, Kind: "unequipped"})
 	st.clearKnown(16)
 	if serr := st.save(path); serr != nil {
 		return rowOf("player_no_shield", false, "unreadable",

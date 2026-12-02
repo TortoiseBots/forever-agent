@@ -60,6 +60,9 @@ type playerGearWorld struct {
 	stale   string
 	expects int
 	t       *testing.T
+	// hiddenBags are bag instances the inventory read does not show yet (the
+	// lost bag proof after an unequip the module already answered).
+	hiddenBags map[string]bool
 }
 
 // staleUnexplainedUpdate is the tracker's own reason for an ActivePlayerData update with no move of its own; the
@@ -77,6 +80,7 @@ func newPlayerGearWorld(t *testing.T) *playerGearWorld {
 		snapshotUnconf: map[int]bool{},
 		slotOf:         map[int32]int{},
 		twoHand:        map[int32]bool{},
+		hiddenBags:     map[string]bool{},
 		t:              t,
 	}
 	for _, roles := range gear.LoadKits() {
@@ -249,6 +253,21 @@ func (gw *playerGearWorld) setStale(reason string) {
 	gw.stale = reason
 }
 
+// hideBag makes one bag instance invisible to the inventory read, modelling a
+// bag proof lost after the move landed.
+func (gw *playerGearWorld) hideBag(guid string) {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	gw.hiddenBags[canonGUID(guid)] = true
+}
+
+// showBag lets the inventory read name the instance again.
+func (gw *playerGearWorld) showBag(guid string) {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	delete(gw.hiddenBags, canonGUID(guid))
+}
+
 func (gw *playerGearWorld) hook(method string, params map[string]any) {
 	switch method {
 	case "expect_item_change":
@@ -298,6 +317,9 @@ func (gw *playerGearWorld) hook(method string, params map[string]any) {
 			})
 		}
 		for i, it := range gw.bags {
+			if gw.hiddenBags[canonGUID(it.guid)] {
+				continue
+			}
 			items = append(items, map[string]any{
 				"guid": it.guid, "container": 255, "slot": 35 + i, "entry": it.entry,
 				"count": it.count, "placed": true, "unconfirmed": false,
@@ -1004,5 +1026,100 @@ func TestRemoveUnitsNeedsTheGivesInstanceInTheBags(t *testing.T) {
 	}
 	if got := ok.bagUnits(1708); got != 0 {
 		t.Fatalf("the given copy must be gone, bags=%d", got)
+	}
+}
+
+// TestPlayerNoShieldUnequipSurvivesALostBagProof replays the bench round 6
+// HIGH #2: the module answers the unequip of the player's own shield, the bag
+// proof after it is lost, retryOnce's second attempt sees the slot empty and
+// passes, and the teardown must still put the shield back by its instance.
+func TestPlayerNoShieldUnequipSurvivesALostBagProof(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	gw.wearOwnGear(16)
+	const shield = int32(2362)
+	own := gw.wear(16, shield)
+	gw.hideBag(own)
+	trial := kitTrial("warrior", "dps", 40, "player_no_shield")
+	rows := s.playerGearRows(context.Background(), rep, trial, map[string]bool{"player_no_shield": true})
+	if len(rows) == 0 || !rowOK(rows[len(rows)-1]) {
+		t.Fatalf("the retry must pass on the module's empty slot: %v", rows)
+	}
+	// The move was on the record before the first attempt: the lost bag proof
+	// cannot leave it unjournaled.
+	st, err := loadPlayerGear(s.PlayerGearPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.hasMove(playerGearMove{Slot: 16, Entry: int64(shield), GUID: own, Kind: "unequipped"}) {
+		t.Fatalf("the unequip must be journaled before the move: %+v", st.Moves)
+	}
+	why := ""
+	for _, row := range rep.Ledger.OfKind("unequip") {
+		if strOf(row["why"]) != "" {
+			why = strOf(row["why"])
+		}
+	}
+	if why == "" {
+		t.Fatalf("the unequip's ledger line must carry a reason: %v", rep.Ledger.OfKind("unequip"))
+	}
+	gw.showBag(own)
+	if problems := gw.teardown(t, rep); len(problems) > 0 {
+		t.Fatalf("the teardown must put the player's own shield back: %v", problems)
+	}
+	if gw.wornEntry(16) != shield || canonGUID(gw.wornGUID(16)) != canonGUID(own) {
+		t.Fatalf("slot 16 must wear the same instance %s again, holds %d (%s)", own, gw.wornEntry(16), gw.wornGUID(16))
+	}
+}
+
+// TestPlayerGearDifferenceNeverReportsRestored: a worn slot that differs from
+// the pre-trial snapshot can never produce player_gear_restored ok; it is the
+// trial's gear failure (INVALID, sweep stop) and the differing piece is not
+// pushed out.
+func TestPlayerGearDifferenceNeverReportsRestored(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	gw.wearOwnGear(16)
+	const shield = int32(2362)
+	own := gw.wear(16, shield)
+	if row := s.playerNoShield(context.Background(), rep); !rowOK(row) {
+		t.Fatalf("the off-hand must come off first: %v", row)
+	}
+	// The HIGH: the move is lost from the record, and another item now holds
+	// the slot the pre-trial snapshot names.
+	st, err := loadPlayerGear(s.PlayerGearPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Moves = nil
+	if err := st.save(s.PlayerGearPath); err != nil {
+		t.Fatal(err)
+	}
+	const other = int32(9403)
+	gw.wear(16, other)
+	r := &Runner{Client: rep.Client, Ledger: rep.Ledger, Server: "test2", TeardownPoll: time.Millisecond}
+	r.tbRunner = gw.sf.runner
+	rep.Guids.Player = gTester
+	problems := r.trialTeardown(context.Background(), rep, "t")
+	if len(problems) == 0 {
+		t.Fatal("a differing worn slot must be a teardown problem")
+	}
+	rows := rep.Ledger.OfKind("player_gear_restored")
+	if len(rows) == 0 {
+		t.Fatal("the teardown must log its player gear result")
+	}
+	last := rows[len(rows)-1]
+	if last["ok"] == true {
+		t.Fatalf("a differing worn slot must never read as restored: %v", last)
+	}
+	evidence := strOf(last["evidence"])
+	if !strings.Contains(evidence, "slot 16") || !strings.Contains(evidence, own) {
+		t.Fatalf("the failure must name slot 16 and instance %s: %s", own, evidence)
+	}
+	if _, failed := r.gearScoreReason(); !failed {
+		t.Fatal("a worn-slot difference must invalidate the trial and stop the sweep")
+	}
+	if got := gw.wornEntry(16); got != other {
+		t.Fatalf("the differing item must not be pushed out of slot 16, holds %d", got)
 	}
 }

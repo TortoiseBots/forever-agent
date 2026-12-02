@@ -652,12 +652,26 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 		if strings.TrimSpace(path) == "" {
 			path = playerGearPath(prov.Server, player)
 		}
-		ev, ok := restorePlayerGear(restoreCtx, rep, tb, path, player)
-		rep.Ledger.Add(map[string]any{"kind": "player_gear_restored", "player": player, "ok": ok, "evidence": ev})
-		if !ok {
+		ev, ok, diff := restorePlayerGear(restoreCtx, rep, tb, path, player)
+		rep.Ledger.Add(map[string]any{"kind": "player_gear_restored", "player": player, "ok": ok && diff == "", "evidence": ev})
+		if diff != "" {
+			// A worn slot still differs from the pre-trial snapshot: the
+			// trial is INVALID and the sweep stops (a later trial must not
+			// start on a character whose own gear is not back).
 			r.logf("%s: player gear not restored: %s", trialID, ev)
 			problems = append(problems, "player gear not restored: "+trimReason(ev))
 			blocked[player] = "player gear not restored: " + trimReason(ev)
+			r.noteGearNotRestored(player, diff)
+		} else if !ok {
+			r.logf("%s: player gear not restored: %s", trialID, ev)
+			problems = append(problems, "player gear not restored: "+trimReason(ev))
+			blocked[player] = "player gear not restored: " + trimReason(ev)
+			// The check could not run (a failed read): the trial is INVALID,
+			// the other trials are not stopped for an unread state.
+			if r.gearUnproved == nil {
+				r.gearUnproved = map[string]string{}
+			}
+			r.gearUnproved[player] = "the gear check could not run: " + ev
 		}
 	} else if rep.Guids.Player != "" || playerGearRecorded(rep.PlayerGearPath) {
 		// A record with moves is a character left changed: the verdict must
