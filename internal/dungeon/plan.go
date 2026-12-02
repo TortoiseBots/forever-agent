@@ -1016,7 +1016,7 @@ type rawPlan struct {
 }
 
 type rawPortal struct {
-	Map     *uint32  `json:"map"`
+	Map     *uint32 `json:"map"`
 	X, Y, Z *float32
 	Radius  *float32 `json:"radius"`
 }
