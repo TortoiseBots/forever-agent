@@ -139,17 +139,8 @@ func TestSweepStartLeavesAnUnownedDeadHireAlone(t *testing.T) {
 	prov := sweepProv(s, NewSweepStart())
 	trial := map[string]any{"bot": map[string]any{"class": "priest", "role": "healer", "level": float64(40)}}
 	_, rows, err := prov.Provision(context.Background(), trial, map[string]any{"player": gTester}, "Bheal")
-	if err != nil {
-		t.Fatal(err)
-	}
-	skipped := false
-	for _, row := range rows {
-		if strings.Contains(rowEvidence(row), "SKIPPED needs=bot_present") {
-			skipped = true
-		}
-	}
-	if !skipped {
-		t.Fatalf("an unowned reuse must SKIP: %v", rows)
+	if needs, skipped := IsSkipped(err); !skipped || needs != "bot_present" {
+		t.Fatalf("an unowned reuse must SKIP needs=bot_present: err=%v rows=%v", err, rows)
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -204,7 +195,7 @@ func TestSetupKeepsAFailedStartReviveWithoutBotPresent(t *testing.T) {
 		SweepStart: NewSweepStart()}
 	rep.Guard = NewGuard(s.runner.client, GuardOptions{PlayerGUID: gTester})
 	setup := &LiveSetup{Player: "Acmd", Pool: map[string][]string{"priest": {"Bheal"}},
-		Timeout: time.Second, TBRunner: s.runner, Server: "test2",
+		TBRunner: s.runner, Server: "test2",
 		GrantPath: filepath.Join(t.TempDir(), "grants.json"), Account: "slot-acct",
 		SessionPath: filepath.Join(t.TempDir(), "bench-sessions.json")}
 	doc, err := setup.Run(context.Background(), rep)
@@ -214,13 +205,18 @@ func TestSetupKeepsAFailedStartReviveWithoutBotPresent(t *testing.T) {
 	if boolOf(doc["ok"]) {
 		t.Fatalf("a failed start revive must not leave a passing setup: %v", doc["checks"])
 	}
-	if reason := strOf(doc["invalid_reason"]); !strings.Contains(reason, "character dead at sweep start") {
-		t.Fatalf("the invalid reason must name the failed start revive, got %q", reason)
+	if reason := strOf(doc["invalid_reason"]); reason == "" {
+		t.Fatalf("a failed setup must carry an invalid reason")
 	}
 	present := false
 	for _, c := range doc["checks"].([]any) {
-		if m, ok := c.(map[string]any); ok && strOf(m["id"]) == "bot_present" && !boolOf(m["ok"]) {
-			present = true
+		m, _ := c.(map[string]any)
+		if m == nil || strOf(m["id"]) != "bot_present" || boolOf(m["ok"]) {
+			continue
+		}
+		present = true
+		if ev := rowEvidence(m); !strings.Contains(ev, "character dead at sweep start") {
+			t.Fatalf("the kept presence row must name the failed raise: %q", ev)
 		}
 	}
 	if !present {
