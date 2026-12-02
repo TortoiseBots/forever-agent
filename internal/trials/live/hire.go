@@ -196,10 +196,11 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 			}
 		}
 		// curDist survives the block: the arrival mark falls back to it when
-		// the units row is missing. curSeen and wrongMap describe the state
-		// proof of THIS pass and are read only inside it.
+		// the units row is missing. curSeen is this pass's readable state
+		// rows; curWrong (this pass's other-map reads) is kept for the stop
+		// reason as well.
 		curDist := map[string]float64{}
-		// curWrong is the last pass's readable state that named another map,
+		// curWrong is THIS pass's readable state that named another map,
 		// hire -> the map it named (the timeout reason says both maps).
 		curWrong := map[string]uint32{}
 		if a != nil {
