@@ -142,7 +142,7 @@ still advances to the ring's end, so the next poll does not re-scan the ring.
 | `cinematic` | A camera object's use started a cinematic (SMSG_TRIGGER_CINEMATIC): `data.cinematic_id`. The packet names no object, so the row has no source. |
 | `vendor_list`, `vendor_buy`, `vendor_buy_failed`, `vendor_sell`, `vendor_sell_failed` | Vendor lists and purchases. |
 | `trainer_list`, `trainer_trained`, `trainer_failed`, `spell_learned`, `spell_removed`, `spell_superseded` | Trainer and spellbook changes. |
-| `cooldown_start`, `cooldown_end`, `cooldown_clear`, `combo_points` | The agent's own spell cooldowns and combo points. |
+| `cooldown_start`, `cooldown_end`, `cooldown_clear`, `combo_points`, `channel_start`, `channel_end` | The agent's own spell cooldowns, combo points and channels (`channel_start` carries `data.ms`; a channel with 0 left ends it). |
 | `quest_list`, `quest_details`, `quest_request_items`, `quest_offer_reward`, `quest_accepted`, `quest_rewarded`, `quest_abandoned`, `quest_error`, `quest_shared`, `quest_share_declined`, `quest_push_result` | Quest panels, shares, push results and outcomes. |
 | `taxi_reply`, `taxi_node`, `taxi_flight` | Flight-master answers, new nodes, takeoff and landing (`data.state`). |
 | `trade_status` | A step of a trade window (`data.status`). |

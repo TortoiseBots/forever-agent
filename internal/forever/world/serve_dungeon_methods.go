@@ -76,6 +76,11 @@ func registerDungeonMethods(srv *rpc.Server, st *serveState) {
 			if err != nil {
 				return nil, err
 			}
+			// The preflight ran off the loop; a brain started under it drives the character now, and the run
+			// would drive it too. The check sits on the loop, immediately before the start line.
+			if err := st.brainDriverError("dungeon_run"); err != nil {
+				return nil, err
+			}
 			return serveDungeonAnswer(c.Run(ctx, "start", lead, plan))
 		})
 		if err != nil {
@@ -113,6 +118,10 @@ func registerDungeonMethods(srv *rpc.Server, st *serveState) {
 		return s.serveDungeonVerb(ctx, "pause", p.LeadBot)
 	}))
 	srv.Register("dungeon_resume", serveCallTyped(st, func(s *session, ctx context.Context, p serveDungeonLeadParams) (ServeDungeonRun, error) {
+		// A resume drives the character again, so it refuses beside a running brain exactly as a start does.
+		if err := st.brainDriverError("dungeon_resume"); err != nil {
+			return ServeDungeonRun{}, err
+		}
 		return s.serveDungeonVerb(ctx, "resume", p.LeadBot)
 	}))
 	registerPlanCheck(srv, st)

@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 
 	"github.com/pjerra/forever-agent/internal/events"
-	"github.com/pjerra/forever-agent/internal/spells"
 	"github.com/pjerra/forever-agent/internal/trace"
 )
 
@@ -179,7 +178,7 @@ func (c *Controller) statusLocked() Status {
 	slices.Reverse(st.Last) // newest first
 	for id, h := range m.holds {
 		if left := h.until.Sub(now); left > 0 {
-			st.Holds = append(st.Holds, HoldInfo{SpellID: id, Name: spells.Name(id), Reason: h.reason, LeftMS: left.Milliseconds()})
+			st.Holds = append(st.Holds, HoldInfo{SpellID: id, Name: b.data.Name(id), Reason: h.reason, LeftMS: left.Milliseconds()})
 		}
 	}
 	sort.Slice(st.Holds, func(i, j int) bool { return st.Holds[i].SpellID < st.Holds[j].SpellID })

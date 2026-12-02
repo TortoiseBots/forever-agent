@@ -27,7 +27,7 @@ var ccMechanics = map[uint8]bool{1: true, 5: true, 10: true, 12: true, 14: true,
 
 // castPriority rates an enemy cast for interruption: 0 leaves it, 3 heals and crowd control, 2 damage on the party.
 func castPriority(c *Ctx, caster *world.Unit, cast *world.Cast) int {
-	meta, known := spells.Lookup(cast.SpellID)
+	meta, known := c.Meta(cast.SpellID)
 	if known && !cast.Channel && !meta.Flags.Has(spells.FlagInterruptible) {
 		return 0
 	}
@@ -56,7 +56,7 @@ func castPriority(c *Ctx, caster *world.Unit, cast *world.Cast) int {
 
 // interruptTargetID finds the enemy cast to interrupt with a spell id.
 func interruptTargetID(c *Ctx, id uint32) *world.Unit {
-	meta, ok := spells.Lookup(id)
+	meta, ok := c.Meta(id)
 	if !ok {
 		return nil
 	}

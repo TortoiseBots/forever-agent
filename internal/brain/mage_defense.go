@@ -2,8 +2,6 @@ package brain
 
 import (
 	"math"
-
-	"github.com/pjerra/forever-agent/internal/spells"
 )
 
 // The mage's answer to a mob that has picked it (issue #80 step 3b). The hard signal is the mob's target being the player: a 1.12
@@ -38,7 +36,7 @@ func canCastID(c *Ctx, id uint32) bool {
 	if _, held := c.mem.held(id, c.Now); held {
 		return false
 	}
-	meta, ok := spells.Lookup(id)
+	meta, ok := c.Meta(id)
 	return ok && c.Spells.Ready(id) && Affordable(c, meta)
 }
 

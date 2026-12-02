@@ -275,6 +275,10 @@ func (f *fakeServer) serveDaemon(c *fakeConn, realm *fakeConn) {
 				continue
 			}
 			c.writeFrame(table.TranslateServerCore(wire.SMSGCastFailed), buildCastFailed(castID, spell, 1))
+		case wire.CMSGCancelCast:
+			f.mu.Lock()
+			f.serveCancels++
+			f.mu.Unlock()
 		case wire.CMSGCancelMountAura:
 			f.mu.Lock()
 			f.serveCancelMount = true
@@ -2186,6 +2190,13 @@ func (f *fakeServer) serveTBLines() []string {
 		}
 	}
 	return out
+}
+
+// cancelCount is how many CMSG_CANCEL_CAST packets the fake saw.
+func (f *fakeServer) cancelCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.serveCancels
 }
 
 func TestServeCommanderStatus(t *testing.T) {

@@ -15,11 +15,13 @@ decoded, so a caller written for the old daemon gets the reason whatever JSON it
 
 The lead's decisions for the old names, one per group:
 
-**The client brain is retired (a).** `brain_start`, `brain_status`, `brain_stop` and the brain's tuning
-(`tune_list`, `tune_set`) answer a refusal: on a ForeverCore server the module's bots fight server-side, so there is
-no character for a client brain to drive. The CLI's brain surfaces (`rotation`, `pulltest`, `tune-diff`) stay on the
-Turtle stack and say so (`forever-agent help` marks them `[Turtle only; Forever: none: Turtle brain]`); the player
-character in a `forever dungeon-play` run is driven by the module's own brain.
+**The client brain plays the serving character (a).** `brain_start`, `brain_status` and `brain_stop` are
+implemented: the brain (internal/brain) plays the character this daemon is logged in as, its rules reading the
+server's own spell data (`foreverspells`) instead of the Turtle table, and its casts going through the cast port
+(`cast_port.go`): a spell by id at a self, unit or ground target, refused when the data lacks the spell, the
+book has not learned it, or the spell state says a cast, channel or global cooldown runs. The brain's tuning
+(`tune_list`, `tune_set`) stays refused: its knobs are the Turtle daemon's. The CLI's Turtle brain surfaces
+(`pulltest`, `tune-diff`) stay on the Turtle stack.
 
 **The client dungeon finder is not built (b).** `lfg_auto`, `lfg_join`, `lfg_leave`, `lfg_listing_role`,
 `lfg_listings`, `lfg_proposal_answer`, `lfg_role_check_answer` and `lfg_status` answer a refusal: the module's own
@@ -139,9 +141,9 @@ sent is in the model.
 | `bank_withdraw` | implemented |
 | `bot` | implemented |
 | `bot_view` | implemented |
-| `brain_start` | refused: the client brain is retired on Forever: the module's bots fight on the server, so a client brain has nothing to drive |
-| `brain_status` | refused: the client brain is retired on Forever: the module's bots fight on the server, so a client brain has nothing to drive |
-| `brain_stop` | refused: the client brain is retired on Forever: the module's bots fight on the server, so a client brain has nothing to drive |
+| `brain_start` | implemented |
+| `brain_status` | implemented |
+| `brain_stop` | implemented |
 | `buy` | implemented |
 | `cancel_cast` | implemented |
 | `cast` | implemented |
@@ -268,8 +270,8 @@ sent is in the model.
 | `trainer_list` | implemented |
 | `trial_units` | implemented |
 | `tt` | refused: the Turtle test toolkit drives 1.12 test servers; a Forever test setup uses SOAP (forever soap) |
-| `tune_list` | refused: brain tuning: the client brain is retired on Forever (the module's bots fight on the server), so there is nothing to tune |
-| `tune_set` | refused: brain tuning: the client brain is retired on Forever (the module's bots fight on the server), so there is nothing to tune |
+| `tune_list` | refused: brain tuning: the brain's knobs are the Turtle daemon's; the Forever brain takes its strategies, role, tank and rotation in brain_start |
+| `tune_set` | refused: brain tuning: the brain's knobs are the Turtle daemon's; the Forever brain takes its strategies, role, tank and rotation in brain_start |
 | `unit` | implemented |
 | `units` | implemented |
 | `use_item` | implemented |

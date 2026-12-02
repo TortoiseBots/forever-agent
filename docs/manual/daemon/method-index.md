@@ -32,6 +32,10 @@ sources:
     resource: internal/forever/world/serve_bot_view.go
   - id: method-tbm
     resource: internal/forever/world/serve_tbm_methods.go
+  - id: method-brain
+    resource: internal/forever/world/serve_brain.go
+  - id: method-cast-port
+    resource: internal/forever/world/cast_port.go
 ---
 
 # What this is
@@ -105,6 +109,14 @@ Call shape, error codes and the `rpc` command are on [RPC basics](rpc-basics.md)
 | `stop_attack` | `{}` | Stop the running fight | [Spells](../player-actions/spells-and-combat.md) |
 | `cast` | `spell_id`, `target`, `trade_slot` | Cast a spell, or a trade-slot enchant | [Spells](../player-actions/spells-and-combat.md) |
 | `cancel_cast` | `spell_id` | Cancel the current cast | [Spells](../player-actions/spells-and-combat.md) |
+
+# The brain
+
+| Method | Params | What it does | Page |
+|---|---|---|---|
+| `brain_start` | `strategies`, `role`, `tank`, `no_move`, `rotation`, `run_id` | Start the client brain on this character | [The client brain](brain.md) |
+| `brain_status` | `{}` | The running brain's status, or the last one's | [The client brain](brain.md) |
+| `brain_stop` | `{}` | Stop the brain | [The client brain](brain.md) |
 
 # Items
 

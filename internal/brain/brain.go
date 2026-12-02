@@ -47,6 +47,10 @@ type Game interface {
 	Emit(e events.Event)
 }
 
+// ErrNoItemData is the refusal of a UseItem whose item the client holds no data for: it cannot name the item's on-use
+// spell, so the call can never work on that session. A brain action passes such an item over instead of failing the tick.
+var ErrNoItemData = errors.New("the client has no item data naming its on-use spell")
+
 // Params are the options of a run of the brain.
 type Params struct {
 	// Strategies are strategy or preset names (see Strategies); the base strategy is always added.
@@ -87,6 +91,9 @@ type Config struct {
 	Now       func() time.Time
 	// NewTicker makes the tick channel; the tests give a channel they feed by hand.
 	NewTicker func(d time.Duration) (<-chan time.Time, func())
+	// Data is the spell data the brain reads: nil is the Turtle table (internal/spells). A brain on
+	// another server (the Forever session) injects that server's table here.
+	Data SpellData
 }
 
 // DefaultConfig is the live engine: 200 ms ticks.
@@ -120,6 +127,9 @@ func (c Config) withDefaults() Config {
 			return t.C, t.Stop
 		}
 	}
+	if c.Data == nil {
+		c.Data = TurtleData{}
+	}
 	return c
 }
 
@@ -134,6 +144,7 @@ type memory struct {
 	holds       map[uint32]hold
 	aholds      map[string]hold      // actions that are not casts, held back after a failed call or while the server answers
 	eholds      map[uint32]time.Time // items used a moment ago
+	noData      map[uint32]bool      // items the client cannot name the on-use spell of (ErrNoItemData): passed over for this brain's run
 	failSeen    uint64
 	settleUntil time.Time
 	faceUntil   time.Time
@@ -219,6 +230,22 @@ func (m *memory) entryHeld(entry uint32, now time.Time) bool {
 	return ok
 }
 
+// itemNoData reports whether the client holds no item data naming the item's on-use spell (ErrNoItemData), so a use
+// of it can never be sent on this session.
+func (m *memory) itemNoData(entry uint32) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.noData[entry]
+}
+
+// passOverItem passes an item over for the rest of this brain's run: the client's item data does not change under it,
+// so a retry would only repeat the same refusal. A brain restarted on the same session meets the item once more.
+func (m *memory) passOverItem(entry uint32) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.noData[entry] = true
+}
+
 func (m *memory) settle(until time.Time) {
 	m.mu.Lock()
 	m.settleUntil = until
@@ -236,6 +263,7 @@ func (m *memory) settling(now time.Time) bool {
 type Brain struct {
 	g          Game
 	cfg        Config
+	data       SpellData // the spell data the rules read; cfg.Data, never nil
 	p          Params
 	strategies []*Strategy
 	names      []string // the strategies as they were asked for, presets expanded
@@ -279,7 +307,8 @@ func assemble(g Game, cfg Config, p Params, strats []*Strategy, names []string) 
 		p.OpeningDelay = 2 * time.Second
 	}
 	b := &Brain{g: g, cfg: cfg.withDefaults(), p: p, strategies: strats, names: names, actions: map[string]*Action{},
-		mem: &memory{holds: map[uint32]hold{}, aholds: map[string]hold{}, eholds: map[uint32]time.Time{}}, vals: valueCache{}, restOK: func() bool { return true }, lock: NewMoveLock()}
+		mem: &memory{holds: map[uint32]hold{}, aholds: map[string]hold{}, eholds: map[uint32]time.Time{}, noData: map[uint32]bool{}}, vals: valueCache{}, restOK: func() bool { return true }, lock: NewMoveLock()}
+	b.data = b.cfg.Data
 	b.mem.stat.reset()
 	for _, s := range strats {
 		for _, a := range s.Actions {
@@ -332,7 +361,7 @@ func (b *Brain) Strategies() []string { return slices.Clone(b.names) }
 func (b *Brain) newCtx(now time.Time) *Ctx {
 	b.tick++
 	c := &Ctx{G: b.g, Now: now, Tick: b.tick, Spells: b.g.Spells(), P: b.p, vals: b.vals, mem: b.mem, RestOK: b.restOK(), lock: b.lock, b: b,
-		byID: map[world.GUID]*world.Unit{}}
+		Data: b.data, byID: map[world.GUID]*world.Unit{}}
 	c.Self, c.SelfOK = b.g.Self()
 	c.Units = b.g.Units()
 	c.Party = b.g.Party()
@@ -386,13 +415,18 @@ func (b *Brain) Tick(ctx context.Context) (done *Decision) {
 		}
 		if ok, d := b.try(ctx, c, cd.a, cd.trigger, cd.rel, "", map[string]bool{}, 0); ok {
 			b.statDecision(d)
-			b.statTick(c, true)
-			b.record(d)
+			acted := d.Result != ResultSkipped // a skip sent nothing: it is not an action of the tick
+			b.statTick(c, acted)
+			if acted {
+				b.record(d) // a skip is recorded by emitDecision, once per window, with the other refusals
+			}
 			b.emitDecision(d)
-			b.mem.mu.Lock()
-			b.mem.acted++
-			b.mem.idle = ""
-			b.mem.mu.Unlock()
+			if acted {
+				b.mem.mu.Lock()
+				b.mem.acted++
+				b.mem.idle = ""
+				b.mem.mu.Unlock()
+			}
 			return &d
 		}
 	}
@@ -642,7 +676,7 @@ func castable(c *Ctx, a *Action, m *memory) (bool, string) {
 	if why, held := m.held(id, c.Now); held {
 		return false, "held:" + why
 	}
-	meta, ok := spells.Lookup(id)
+	meta, ok := c.Meta(id)
 	if !ok {
 		return false, "no_meta"
 	}
