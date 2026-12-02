@@ -4,7 +4,7 @@ title: Route tools
 description: Score a plan's route against the navmesh, walk it on a live server, edit and promote routes, rebuild a leg's waypoints, record patrol loops and record a GM's walk as world data.
 tags: [dungeons, routes, navmesh, tools]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-25T00:30:00Z }
+generated: { by: forever-agent docs, at: 2026-12-02T00:30:00Z }
 sources:
   - id: route-oracle-cmd
     resource: cmd/forever-agent/route_oracle_cmd.go
@@ -30,6 +30,16 @@ sources:
     resource: cmd/forever-agent/forever_gmconvert.go
   - id: gmwalk-convert
     resource: internal/forever/gmwalk/io.go
+  - id: karrzimport
+    resource: tools/karrzimport/main.go
+  - id: karrzimport-routes
+    resource: tools/karrzimport/routes.go
+  - id: karrzimport-legs
+    resource: tools/karrzimport/legs.go
+  - id: karrzimport-tactics
+    resource: tools/karrzimport/tactics.go
+  - id: karrzimport-spawns
+    resource: tools/karrzimport/spawns.go
 ---
 
 # What these tools answer
@@ -240,3 +250,87 @@ hop to render and is reported as dropped). Both are refused when the file exists
 
 Exit codes: `0` done; `2` a usage or recording error (`--in`/`--out` missing, an unreadable file, a flag out of its
 range); `5` a file could not be written (or, for `gm-walk`, the world server refused the session).
+
+# karrzimport
+
+Converts the dungeon data of a compatible bot module into one of our plans, through one tool. Two kinds of source
+data are read from outside this repository (GPL-2.0, used with the author's permission; the files are never
+committed): the route rows of a `playerbot_dungeon_routes` migration, and a `DungeonTacticsData_<dungeon>.cpp` table
+of per-mob flags and summons. The tool writes the plan's leg walk points where our own route does not walk, and the
+plan's `cc_priority`, `kill_first`, `fleers` and per-boss `tactics.kill_first` lists.
+
+```bash
+go run ./tools/karrzimport --plan dungeons/NAME.json --routes FILE [--routes FILE ...] [--map N] [--seq A-B] \
+    [--tactics FILE] [--spawns DIR|FILE] [--mmaps DIR [--parent MAP=PARENT]...] \
+    [--out FILE] [--report FILE] [--dry-run] [--source-commit SHA]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--plan` | required | The plan JSON to update. |
+| `--routes` | required | A route SQL file; repeat it in migration order. Rows of the plan's map and difficulty 0 are collected across the files: a `DELETE` for the map clears what came before, an `UPDATE ... WHERE map_id AND seq` patches one row's position (a `SET` on a key such as `seq`, `map_id` or `difficulty` is refused: the reader cannot replay a renumbering), and `INSERT` adds rows, with or without `INTO` (an `ON DUPLICATE KEY UPDATE` clause is refused: an upsert is not replayed). A dump's `LOCK`/`UNLOCK TABLES` wrapper is skipped; a statement whose target is another table (a backup, a log) is not read, and any other statement on the route table (`REPLACE`, `TRUNCATE`, ...) is refused, never skipped. |
+| `--map` | the plan's | The map id whose rows are read. It must be the plan's own map: the spawn audit and the walk are the plan's map, so another value is refused. |
+| `--seq` | the chain nearest the entrance | The row `seq` range to use, inclusive (`A-B`). Without it the rows split at jumps over 60 yd and the component nearest the plan's `entrance` is taken. |
+| `--tactics` | none | The `DungeonTacticsData_<dungeon>.cpp` file whose `kMobs_*` rows are read. |
+| `--spawns` | none | The map's ForeverCore world export folder (as `tools/dungeongen/export-forever.sh` writes it) or a TSV spawn list. Without it the spawn audit is skipped. |
+| `--mmaps` | none | The ForeverCore v16 tiles. Without it no walk is judged or written; the lists and the spawn audit still run. |
+| `--parent` | none | `MAP=PARENT`, repeatable, for the tiles' parent-map rule. |
+| `--out` | the plan's path | Where the converted plan is written. |
+| `--report` | none | A markdown report path; the same data is written as JSON beside it. |
+| `--dry-run` | off | Write the report but not the plan. |
+| `--source-commit` | the data's commit | The source commit named in the plan's provenance note. |
+
+The walk check walks every crumb hop with the client's own route (`plan-check --forever`'s walk): a hop that does not
+complete splits the crumb component, and a crumb more than 2 yd above its floor is dropped. For each leg, its start
+is the previous leg's boss position (else its `to`; leg 0 is the entrance) and its end is its `to`. A candidate is
+the nearest crumb within 60 yd of the start and the nearest within 80 yd of the end in one component, in chain order
+(a source chain may run a leg backwards); a candidate whose walked path is more than 3 x the straight line + 80 yd is
+refused. Our leg is walked first and kept untouched when it walks. Only when it fails and the candidate walks
+completely do the crumbs replace the leg's plain `via`; a `direct`, `exact` or `check_skip` waypoint of ours and its
+special hop are kept, and so is the ordinary waypoint a direct step launches from (moving it would move the step's
+straight line). A point the spawn audit folded in from a removed leg (see below) is kept through a replacement too. "Completely" includes the connectors: the walk from the leg's start into its first crumb and
+from its last crumb to the leg's `to`, and the final via with the special hops in place. Otherwise our leg stays and
+is flagged. The hop into an `exact` waypoint is walked, since the lead bot must stand on it before the direct step is
+sent, even when the point also carries `check_skip`, and the route must reach it within the driver's 1.5 yd; a
+`direct`, `gm_cross` or plain `check_skip` point's own hop is not. A leg whose own walk the tiles cannot answer (a
+missing or broken map, not a failed hop) is not called ours: it is noted `walk: unchecked` and listed in the report,
+and a chain whose floor or hop lookup fails stops the run with an error before anything is written.
+
+The spawn audit removes what the map does not have: a pull-group entry with no spawn of its own on the map (and not a
+boss summon) leaves the group, and a boss with no spawn loses his boss (a boss with `no_spawn` is kept). A leg that
+would be left with nothing keeps its last pull group or boss instead, since the plan format needs one. A leg that loses
+everything but its `to` moves that `to` into the next leg's start and goes, when the next leg is neither optional nor
+skipped by export and the leg carries no other behavior (a rest gate, a loot switch, `needs_walk`, the Forever check);
+a run of such legs folds together, in order, into the first leg that keeps content, and otherwise the content stays. A
+last leg keeps its content. A pull group's `alt_entries["forever"]`
+is read as plan-export and the driver read it: the entry that mapping names is the one looked up in the map's spawns,
+so a Turtle entry already mapped to a spawned Forever entry is kept rather than dropped as Turtle-only, and a dropped
+entry's mapping goes with it. A pull group or boss that carries a hold is a scripted event: its units are the event's
+own and need not stand on the map, so the tool keeps it exactly as written instead of pruning or emptying it. A row
+whose entry has spawns but none within the module's 15 yd plan match is never moved: it is listed in the report for a
+hand re-anchor.
+
+The tactics merge writes `cc_priority`, `kill_first` and `fleers` only (and each boss's `tactics.kill_first`); it
+never writes `cc_always`. It appends, after the plan's own entries and without duplicates, `cc_priority` from the
+non-boss entries flagged as crowd-control priority, `kill_first` from the non-boss entries with priority 4 or more
+(highest first), `fleers` from the entries that flee, and each boss's `tactics.kill_first` from his summons, minus the
+summons that never join his fight (that list is reused from TortoiseBots' converter, with credit). The plan format
+refuses an entry in both `kill_first` and `cc_priority` unless `cc_always` names it too, so an entry the source flags
+both ways goes into `kill_first` and not into `cc_priority`. Where the source's crowd-control entry is already the
+plan's own `kill_first` (or its kill entry is already the plan's own `cc_priority`), the plan's list wins: nothing is
+added and the report lists the entry with `conflict: kept ours`; the rule does not look at `cc_always`, so a second
+run on the same output adds nothing. A summon the boss's own `tactics.never_target` names is not added to his
+`kill_first` (the loader refuses the overlap) and is listed as a conflict. An entry with no spawn on the map is
+skipped, except a summon. Interrupts, dispels and move-out rules are not written: those are the bot module's boss-tactic rows.
+
+The tool never changes a pull group's or a boss's position, an approach point, a step, a hold, a gossip, a door, a
+patrol or an event. It writes one plan-level note naming the source files and the commit (replaced, never
+duplicated, on a re-run), and it names only what the run derived: route points with `--mmaps` and the tactics lists
+with `--tactics`, so a run without `--mmaps` never claims route points, and a run that derived neither writes no note
+at all. The plan is written through a temporary file in its own directory and renamed into place, so a failed or
+interrupted write leaves the previous plan as it was (it is rewritten in place by default). It writes exactly one
+`walk:` note per leg (`walk: ours`, `walk: Karrz <file> seq A-B`,
+`walk: ours (Karrz crumbs do not walk)`, or `walk: unchecked`). A second run on its own output changes nothing; the
+report lists each leg's walk source, the crumbs used and dropped, the hop results, the units dropped, the rows for a
+hand re-anchor, the tactics entries added, the entries skipped and why, and the plan-export, plan-check and
+plan-scout commands to run next.

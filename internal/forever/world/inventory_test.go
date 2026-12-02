@@ -146,6 +146,42 @@ func TestActInventoryWithoutASelfCreate(t *testing.T) {
 	}
 }
 
+// TestInvShowsTheKeyRing proves the `inv` output names a key-ring item as such: it is not a carried row, the method's
+// rows carry its own keyring array and location, and the printed line says "key ring slot".
+func TestInvShowsTheKeyRing(t *testing.T) {
+	var lines []string
+	key := wire.GUID{Low: 0x6464, High: 0x4000000000000000}
+	s := inventorySession(t, &lines,
+		inventoryPlayer(map[int]wire.GUID{112: key}, 0),
+		inventoryItem(key, 1234, 1, inventorySelf, inventorySelf),
+	)
+	rows, err := s.actInventory()
+	if err != nil {
+		t.Fatalf("inv: %v", err)
+	}
+	if len(rows.Items) != 0 {
+		t.Fatalf("the key was carried: %+v", rows.Items)
+	}
+	if len(rows.Keyring) != 1 || rows.Keyring[0].Slot != 112 || rows.Keyring[0].Location != "keyring" ||
+		rows.Keyring[0].Entry != 1234 {
+		t.Fatalf("the key ring rows %+v", rows.Keyring)
+	}
+	joined := ""
+	for _, line := range lines {
+		joined += line + "\n"
+	}
+	if !hasLine(lines, "inv: 1 key ring item(s)") {
+		t.Fatalf("no key ring count line:\n%s", joined)
+	}
+	if !hasText(lines, "key ring slot 112") {
+		t.Fatalf("the key is not printed with its key ring slot:\n%s", joined)
+	}
+	same := s.serveInventory()
+	if len(same.Items) != 0 || len(same.Keyring) != 1 || same.Keyring[0].Location != "keyring" {
+		t.Fatalf("the inv method reports %+v", same)
+	}
+}
+
 // hasText reports whether any line contains want.
 func hasText(lines []string, want string) bool {
 	for _, line := range lines {

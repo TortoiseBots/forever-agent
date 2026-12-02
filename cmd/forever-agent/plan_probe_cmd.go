@@ -17,7 +17,7 @@ import (
 	"github.com/pjerra/forever-agent/internal/planprobe"
 )
 
-const planProbeUsage = "usage: forever-agent plan-probe [--dir dungeons] [--sql FILE [--plan NAME]] --mmaps DIR [--json] [--out DIR] [--from-step N] [<plan>|<path.json>] | forever-agent plan-probe --forever --sql FILE [--plan NAME] --mmaps DIR --spawns FILE [--json] [--out DIR] [--from-step N]"
+const planProbeUsage = "usage: forever-agent plan-probe [--dir dungeons] [--sql FILE [--plan NAME]] --mmaps DIR [--json] [--out DIR] [--from-step N] [<plan>|<path.json>] | forever-agent plan-probe --forever --sql FILE [--plan NAME] --mmaps DIR --spawns FILE [--server-strict] [--json] [--out DIR] [--from-step N]"
 const (
 	// exitPlanProbeBad: at least one segment is bad (a plan the run leader should not walk as it stands).
 	exitPlanProbeBad = 20
@@ -56,6 +56,7 @@ func planProbeCmd(args []string, stdout, stderr io.Writer) int {
 	asJSON := fs.Bool("json", false, "print the report as JSON")
 	out := fs.String("out", "", "folder for probe-<plan>.json and probe-<plan>.txt")
 	fromStep := fs.Int("from-step", 0, "only the segments that end at this run-leader step or later")
+	serverStrict := fs.Bool("server-strict", false, "with --forever: make ForeverCore's own PathGenerator query's findings (server partial, server nopath, server end off) and a query that cannot answer fail the probe; by default they are warnings")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -81,6 +82,9 @@ func planProbeCmd(args []string, stdout, stderr io.Writer) int {
 	if !*forever && *spawns != "" {
 		return fail("--spawns needs --forever (the old-server inputs carry their own world)")
 	}
+	if *serverStrict && !*forever {
+		return fail("--server-strict is ForeverCore's own path query and needs --forever")
+	}
 	switch {
 	case *planFlag != "" && *sqlFile == "":
 		return fail("--plan picks a plan in the --sql file; name the plan as the argument otherwise")
@@ -92,7 +96,7 @@ func planProbeCmd(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if *forever {
-		return planProbeForever(*mmaps, *sqlFile, *planFlag, *spawns, *dir, *fromStep, *asJSON, *out, stdout, stderr)
+		return planProbeForever(*mmaps, *sqlFile, *planFlag, *spawns, *dir, *fromStep, *serverStrict, *asJSON, *out, stdout, stderr)
 	}
 	nv := planProbeOpen(*mmaps)
 	defer nv.close()

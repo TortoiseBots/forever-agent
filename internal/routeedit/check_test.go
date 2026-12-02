@@ -101,3 +101,30 @@ func TestEvaluateCannotProveWhatTheNavmeshCannotAnswer(t *testing.T) {
 		t.Fatalf("%+v", res)
 	}
 }
+
+// foreverServerNav is holeNav with ForeverCore's own path query answering INCOMPLETE: the editor's check must carry
+// the "server partial" finding as a warning and keep the edit accepted (an edit is refused for the issues it makes,
+// never for what the server's query says about a hop the plan's own walk takes).
+type foreverServerNav struct{ holeNav }
+
+func (n foreverServerNav) ForeverServerPath(_ uint32, from, to navmesh.Vec3) (navmesh.ServerPath, error) {
+	end := navmesh.Vec3{(from[0] + to[0]) / 2, (from[1] + to[1]) / 2, to[2]}
+	return navmesh.ServerPath{Type: navmesh.PathIncomplete, ActualEnd: end}, nil
+}
+
+func TestEvaluateCarriesTheForeverServerFindingAsAWarning(t *testing.T) {
+	base := load(t)
+	res := Evaluate(base, base, foreverServerNav{holeNav{}})
+	if !res.Checked || !res.Accepted || !res.OK || res.NewIssues != 0 || len(res.Issues) != 0 {
+		t.Fatalf("the plan as it is: %+v", res)
+	}
+	partial := 0
+	for _, w := range res.Warnings {
+		if w.Reason == "server partial" {
+			partial++
+		}
+	}
+	if partial == 0 {
+		t.Fatalf("warnings %+v, want the checked hops' server partial findings", res.Warnings)
+	}
+}

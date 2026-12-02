@@ -4,7 +4,7 @@ title: Write a rotation
 description: Add a priority-list rotation file, check it against the spell data, and load it.
 tags: [turtle, combat, rotation]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-05T20:40:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T16:32:00Z }
 sources:
   - id: rotations-doc
     resource: docs/ROTATIONS.md
@@ -12,12 +12,17 @@ sources:
     resource: cmd/forever-agent/rotation_cmd.go
 ---
 
-This page describes the Turtle 1.12 stack. These commands refuse a ForeverCore server.
+This page describes the Turtle 1.12 stack: the rotation files play in the Turtle client brain.
+`rotation check` reads files only and also checks them against the Forever spell data.
 
 # Write a rotation
 
-> **Turtle only.** `rotation` and the rotation files it plays are the Turtle brain; a Forever server has no
-> replacement yet (`forever-agent help`).
+> **The brain is Turtle only; the check is not.** A rotation file plays in the Turtle client brain, and no Forever
+> brain plays one yet. `rotation check` and `rotation show` read nothing but the files, so they also read the Forever
+> spell data: `--forever` is the data this build carries, `--spells DIR` the data in a directory (`spells.tsv` and
+> `names.tsv`, or `names.tsv.gz`). A file checked that way also fails when a spell entry names another class's spell
+> (`Frostbolt` in a warrior file); the Turtle table has no class for a spell, so that check needs `--forever` or
+> `--spells`.
 
 A rotation is a JSON file (version 1): a priority list of one class and spec that the brain plays instead of the Go strategy it replaces.
 
@@ -45,7 +50,12 @@ Each entry needs `id` (its name in `brain_decision` events), `spell` (a name; th
 turtle-agent rotation check my_frost.json
 ```
 
-This checks spell and aura names, first-rank levels, ids, bands and conditions against the spell data. It reads nothing but the files. Fix what it names; `my_frost.json: ok` is the gate.
+This checks spell and aura names, first-rank levels, ids, bands and conditions against the Turtle spell data. It reads
+nothing but the files. Fix what it names; `my_frost.json: ok` is the gate.
+
+A file written for the Forever spell data is checked the same way with `--forever` (the data this build carries) or
+`--spells DIR` (the `spells.tsv` and `names.tsv` or `names.tsv.gz` of a directory); the flags go before the file names.
+`rotation show --forever --level N my_frost.json` prints the rank the Forever data gives at that level.
 
 ## 4. Load it
 

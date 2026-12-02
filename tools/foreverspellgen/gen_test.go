@@ -7,11 +7,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/pjerra/forever-agent/internal/db2"
 	"github.com/pjerra/forever-agent/internal/foreverspells"
+	"github.com/pjerra/forever-agent/internal/spells"
 )
 
 // testSource is the schema string the test files carry, the only one the committed data may name.
@@ -154,6 +156,183 @@ func TestBuildDifficulty(t *testing.T) {
 	}
 }
 
+// metaInputs is the join fixture for the round R1 numbers: an instant melee ability, a bolt with
+// a cast time, range, mana cost and duration, a channel, a heal with two effects, and a spell
+// whose cast and range indices name no row.
+func metaInputs() Inputs {
+	return Inputs{
+		Names: map[uint32]string{
+			116: "Frostbolt", 133: "Fireball", 1752: "Sinister Strike",
+			2061: "Flash Heal", 5143: "Arcane Missiles",
+		},
+		Skills: []SkillLineAbility{
+			{ID: 1, SkillLine: 38, Spell: 1752},
+			{ID: 2, SkillLine: 6, Spell: 116},
+			{ID: 3, SkillLine: 237, Spell: 5143},
+			{ID: 4, SkillLine: 613, Spell: 2061},
+			{ID: 5, SkillLine: 8, Spell: 133},
+		},
+		Misc: []SpellMisc{
+			{Spell: 1752, Attr0: 0x4, SchoolMask: 1},
+			{Spell: 116, Attr0: 0x2, CastingTimeIndex: 11, DurationIndex: 12, RangeIndex: 13, SchoolMask: 16},
+			{Spell: 5143, Attr1: 0x4, CastingTimeIndex: 14, RangeIndex: 13, SchoolMask: 64},
+			{Spell: 2061, CastingTimeIndex: 15, RangeIndex: 16, SchoolMask: 2},
+			{Spell: 133, CastingTimeIndex: 99, RangeIndex: 98, SchoolMask: 4},
+		},
+		Categories: []SpellCategory{{Spell: 116, Prevention: 1}},
+		CastTimes: []SpellCastTime{
+			{ID: 11, Base: 2500},
+			{ID: 14, Base: -5}, // a negative base is 0
+			{ID: 15, Base: 1500},
+		},
+		Durations: []SpellDuration{{ID: 12, Duration: 8000}},
+		Ranges: []SpellRange{
+			{ID: 13, Min: [2]float32{0, 5}, Max: [2]float32{30, 35}},
+			{ID: 16, Min: [2]float32{0, 0}, Max: [2]float32{40, 40}},
+		},
+		Powers: []SpellPower{
+			{ID: 20, Spell: 116, OrderIndex: 1, ManaCost: 999, PowerCostPct: 99},
+			{ID: 21, Spell: 116, OrderIndex: 0, ManaCost: 100, PowerCostPct: 15},
+			{ID: 22, Spell: 1752, OrderIndex: 0, PowerType: 1},
+		},
+		Effects: []SpellEffect{
+			{ID: 30, Spell: 2061, EffectIndex: 1, Effect: 0, Aura: 8, Base: 50, Target: 21},
+			{ID: 31, Spell: 2061, EffectIndex: 0, Effect: 10, Base: 100, Target: 21},
+			{ID: 32, Spell: 5143, EffectIndex: 0, Effect: 6, Aura: 3, Base: 1, Target: 6},
+			{ID: 33, Spell: 116, EffectIndex: 3, Effect: 2}, // ignored
+		},
+		Interrupts: []SpellInterrupt{{Spell: 5143, ChannelInterruptFlags: 8}},
+	}
+}
+
+func TestBuildMeta(t *testing.T) {
+	rows, _, stats, err := Build(metaInputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[uint32]foreverspells.Spell{}
+	for _, s := range rows {
+		byID[s.ID] = s
+	}
+	if len(rows) != 5 {
+		t.Fatalf("%d rows; want 5", len(rows))
+	}
+	frost, ok := byID[116]
+	if !ok {
+		t.Fatal("Frostbolt missing")
+	}
+	if frost.SchoolMask != 16 || frost.Attr0 != 0x2 || frost.Attr1 != 0 || frost.Attr2 != 0 {
+		t.Errorf("Frostbolt attributes = school %d attr0 %#x attr1 %#x attr2 %#x", frost.SchoolMask, frost.Attr0, frost.Attr1, frost.Attr2)
+	}
+	if frost.CastMS != 2500 || frost.DurationMS != 8000 {
+		t.Errorf("Frostbolt cast %d duration %d; want 2500 and 8000", frost.CastMS, frost.DurationMS)
+	}
+	if frost.RangeMin != 0 || frost.RangeMax != 30 || frost.RangeMinFriend != 5 || frost.RangeMaxFriend != 35 {
+		t.Errorf("Frostbolt range %v..%v friend %v..%v; want 0..30 and 5..35",
+			frost.RangeMin, frost.RangeMax, frost.RangeMinFriend, frost.RangeMaxFriend)
+	}
+	if frost.Power != 0 || frost.Cost != 100 || frost.CostPct != 15 {
+		t.Errorf("Frostbolt power %d cost %d pct %v; want 0, 100 and 15", frost.Power, frost.Cost, frost.CostPct)
+	}
+	if frost.Prevention != 1 {
+		t.Errorf("Frostbolt prevention = %d; want 1", frost.Prevention)
+	}
+	if len(frost.Effects) != 0 {
+		t.Errorf("Frostbolt effects = %+v; index 3 is ignored", frost.Effects)
+	}
+
+	melee := byID[1752]
+	if melee.CastMS != 0 || melee.DurationMS != 0 || melee.RangeMax != 0 {
+		t.Errorf("Sinister Strike cast %d duration %d range max %v; want zeros", melee.CastMS, melee.DurationMS, melee.RangeMax)
+	}
+	if melee.Power != 1 || melee.Cost != 0 || melee.CostPct != 0 {
+		t.Errorf("Sinister Strike power %d cost %d pct %v; want 1, 0 and 0", melee.Power, melee.Cost, melee.CostPct)
+	}
+	if !melee.Flags().Has(spells.FlagNextSwing) {
+		t.Error("Sinister Strike does not report next_swing")
+	}
+
+	channel := byID[5143]
+	if channel.CastMS != 0 {
+		t.Errorf("Arcane Missiles cast %d; a negative base is 0", channel.CastMS)
+	}
+	if channel.ChannelInterruptFlags != 8 || !channel.Flags().Has(spells.FlagMoveInterrupts) {
+		t.Errorf("Arcane Missiles channel flags %#x; want 8 with move_interrupts", channel.ChannelInterruptFlags)
+	}
+	wantEffect := foreverspells.Effect{Effect: 6, Aura: 3, Base: 1, Target: 6}
+	if len(channel.Effects) != 1 || channel.Effects[0] != wantEffect {
+		t.Errorf("Arcane Missiles effects = %+v; want [%+v]", channel.Effects, wantEffect)
+	}
+
+	heal := byID[2061]
+	if heal.CastMS != 1500 || heal.RangeMax != 40 {
+		t.Errorf("Flash Heal cast %d range max %v; want 1500 and 40", heal.CastMS, heal.RangeMax)
+	}
+	if len(heal.Effects) != 2 || heal.Effects[0].Effect != 10 || heal.Effects[1].Aura != 8 {
+		t.Errorf("Flash Heal effects = %+v; want effect 10 then aura 8", heal.Effects)
+	}
+	if !heal.Flags().Has(spells.FlagHeal) {
+		t.Error("Flash Heal does not report heal")
+	}
+
+	fire := byID[133]
+	if fire.CastMS != 0 || fire.RangeMax != 0 {
+		t.Errorf("Fireball cast %d range max %v; missing indices are 0", fire.CastMS, fire.RangeMax)
+	}
+
+	if stats.PowerExtra != 1 {
+		t.Errorf("stats.PowerExtra = %d; want 1", stats.PowerExtra)
+	}
+	if stats.EffectOver3 != 1 {
+		t.Errorf("stats.EffectOver3 = %d; want 1", stats.EffectOver3)
+	}
+	if stats.CastIndexMissing != 1 {
+		t.Errorf("stats.CastIndexMissing = %d; want 1", stats.CastIndexMissing)
+	}
+	if stats.RangeIndexMissing != 1 {
+		t.Errorf("stats.RangeIndexMissing = %d; want 1", stats.RangeIndexMissing)
+	}
+}
+
+// TestBuildChannelFlagsHighBit: a channel interrupt flag above 2^31 (leaving combat) is a 32-bit
+// mask, not a negative number.
+func TestBuildChannelFlagsHighBit(t *testing.T) {
+	const high = 0x80000008
+	in := Inputs{
+		Names:      map[uint32]string{5143: "Arcane Missiles"},
+		Skills:     []SkillLineAbility{{ID: 1, SkillLine: 237, Spell: 5143}},
+		Misc:       []SpellMisc{{Spell: 5143, Attr1: 0x4}},
+		Interrupts: []SpellInterrupt{{Spell: 5143, ChannelInterruptFlags: high}},
+	}
+	rows, _, _, err := Build(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].ChannelInterruptFlags != high {
+		t.Fatalf("rows = %+v; want channel flags %#x", rows, high)
+	}
+	if !rows[0].Flags().Has(spells.FlagMoveInterrupts) {
+		t.Error("channel flags 0x80000008 do not report move_interrupts")
+	}
+}
+
+func TestBuildEffectDuplicate(t *testing.T) {
+	in := metaInputs()
+	in.Effects = []SpellEffect{
+		{ID: 7, Spell: 116, EffectIndex: 1},
+		{ID: 8, Spell: 116, EffectIndex: 1},
+	}
+	_, _, _, err := Build(in)
+	if err == nil {
+		t.Fatal("two SpellEffect rows for one (spell, index) were accepted")
+	}
+	for _, id := range []string{"7", "8"} {
+		if !strings.Contains(err.Error(), id) {
+			t.Errorf("error %q does not name row id %s", err, id)
+		}
+	}
+}
+
 func TestRoundTrip(t *testing.T) {
 	rows, names, _, err := Build(classInputs())
 	if err != nil {
@@ -172,7 +351,7 @@ func TestRoundTrip(t *testing.T) {
 	}
 	for _, want := range rows {
 		got, ok := tab.Lookup(want.ID)
-		if !ok || got != want {
+		if !ok || !reflect.DeepEqual(got, want) {
 			t.Errorf("Lookup(%d) = %+v, %v; want %+v", want.ID, got, ok, want)
 		}
 	}
@@ -181,6 +360,44 @@ func TestRoundTrip(t *testing.T) {
 	}
 	if tab.Source() != testSource {
 		t.Errorf("Source = %q; want %q", tab.Source(), testSource)
+	}
+}
+
+// TestRoundTripMeta writes v2 rows and reads them back: every new field survives, and two writes
+// of one row set are byte-identical.
+func TestRoundTripMeta(t *testing.T) {
+	rows, names, _, err := Build(metaInputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first, second, nameFile bytes.Buffer
+	if err := WriteSpellsTSV(&first, testSource, rows); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteSpellsTSV(&second, testSource, rows); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(first.Bytes(), second.Bytes()) {
+		t.Error("two writes of one row set differ")
+	}
+	if !bytes.HasPrefix(first.Bytes(), []byte("# forever-spells v2 source="+testSource+"\n")) {
+		t.Errorf("the spells file does not start with a v2 header:\n%s", first.String())
+	}
+	if err := WriteNamesTSV(&nameFile, testSource, names); err != nil {
+		t.Fatal(err)
+	}
+	tab, err := foreverspells.Parse(bytes.NewReader(first.Bytes()), bytes.NewReader(nameFile.Bytes()))
+	if err != nil {
+		t.Fatalf("Parse of the generator's v2 file: %v\n%s", err, first.String())
+	}
+	if !tab.HasMeta() {
+		t.Error("a parsed v2 table reports no meta")
+	}
+	for _, want := range rows {
+		got, ok := tab.Lookup(want.ID)
+		if !ok || !reflect.DeepEqual(got, want) {
+			t.Errorf("Lookup(%d) = %+v, %v; want %+v", want.ID, got, ok, want)
+		}
 	}
 }
 
@@ -306,20 +523,54 @@ func TestDecodersCheckLayout(t *testing.T) {
 			_, _, err := decodeMisc(f)
 			return err
 		}},
+		{"SpellCastTimes", spellCastTimesLayout, spellCastTimesFields, func(f *db2.File) error {
+			_, _, err := decodeCastTimes(f)
+			return err
+		}},
+		{"SpellDuration", spellDurationLayout, spellDurationFields, func(f *db2.File) error {
+			_, _, err := decodeDurations(f)
+			return err
+		}},
+		{"SpellRange", spellRangeLayout, spellRangeFields, func(f *db2.File) error {
+			_, _, err := decodeRanges(f)
+			return err
+		}},
+		{"SpellPower", spellPowerLayout, spellPowerFields, func(f *db2.File) error {
+			_, _, err := decodePowers(f)
+			return err
+		}},
+		{"SpellEffect", spellEffectLayout, spellEffectFields, func(f *db2.File) error {
+			_, _, err := decodeEffects(f)
+			return err
+		}},
+		{"SpellInterrupts", spellInterruptsLayout, spellInterruptsFields, func(f *db2.File) error {
+			_, _, err := decodeInterrupts(f)
+			return err
+		}},
 	}
 	for _, c := range cases {
-		t.Run(c.table, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), c.table+".db2")
-			writeDB2(t, path, c.layout^0xffffffff, c.fields)
-			f, err := db2.Open(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			err = c.decode(f)
-			if err == nil || !strings.Contains(err.Error(), c.table) {
-				t.Errorf("decode = %v; want a layout error naming %s", err, c.table)
-			}
-		})
+		variants := []struct {
+			name   string
+			layout uint32
+			fields int
+		}{
+			{"layout", c.layout ^ 0xffffffff, c.fields},
+			{"fields", c.layout, c.fields + 1},
+		}
+		for _, v := range variants {
+			t.Run(c.table+"/"+v.name, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), c.table+".db2")
+				writeDB2(t, path, v.layout, v.fields)
+				f, err := db2.Open(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = c.decode(f)
+				if err == nil || !strings.Contains(err.Error(), c.table) {
+					t.Errorf("decode = %v; want a layout error naming %s", err, c.table)
+				}
+			})
+		}
 	}
 }
 

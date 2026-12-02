@@ -18,7 +18,6 @@ type tField struct {
 	comp      uint32
 	packedOff uint32 // immediate, pallet: the value's bit offset in the packed area
 	packedW   uint32
-	signed    bool
 	arraySize uint32
 	pallets   []uint32    // pallet and pallet array
 	common    [][2]uint32 // common data: id, value
@@ -26,13 +25,14 @@ type tField struct {
 }
 
 // mapFields is the 26-column 70959 layout as the test files store it: the two strings and a packed
-// signed InstanceType like the real Map.db2, the other columns plain.
+// signed InstanceType like the real Map.db2 (whose immediate Signed byte is 0, so only the
+// compression type says the column is signed), the other columns plain.
 func mapFields() []tField {
 	fs := make([]tField, 26)
 	for i := range fs {
 		fs[i] = tField{bitOffset: 32 * i, bitSize: 32}
 	}
-	fs[8] = tField{bitOffset: 32 * 8, bitSize: 3, comp: compSignedImmediate, packedOff: 2, packedW: 3, signed: true}
+	fs[8] = tField{bitOffset: 32 * 8, bitSize: 3, comp: compSignedImmediate, packedOff: 2, packedW: 3}
 	return fs
 }
 
@@ -307,11 +307,7 @@ func buildMapDB2(t testing.TB, m mapDB2) []byte {
 		case compImmediate, compSignedImmediate:
 			u32(f.packedOff)
 			u32(f.packedW)
-			signed := uint32(0)
-			if f.signed {
-				signed = 1
-			}
-			u32(signed)
+			u32(0) // the immediate union's Signed byte and padding; the compression type decides the sign
 		case compCommonData:
 			u32(f.def)
 			u32(0)

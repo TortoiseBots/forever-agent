@@ -4,7 +4,7 @@ title: Rotation file format
 description: Every field of a version-1 rotation file, what it does, and an example.
 tags: [turtle, combat, rotation, reference]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-05T20:58:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T16:32:00Z }
 sources:
   - id: rotations-doc
     resource: docs/ROTATIONS.md
@@ -12,12 +12,14 @@ sources:
     resource: internal/brain/rotation.go
 ---
 
-This page describes the Turtle 1.12 stack. These commands refuse a ForeverCore server.
+This page describes the Turtle 1.12 stack: the rotation files play in the Turtle client brain.
+`rotation check` reads files only and also checks them against the Forever spell data.
 
 # Rotation file format
 
-> **Turtle only.** `rotation` and the rotation files it plays are the Turtle brain; a Forever server has no
-> replacement yet (`forever-agent help`).
+> **The brain is Turtle only; the check is not.** A rotation file plays in the Turtle client brain, and no Forever
+> brain plays one yet. `rotation check` and `rotation show` read the files only, so they also read the Forever spell
+> data with `--forever` or `--spells DIR`; against that data a spell entry of another class is refused too.
 
 Version 1. `rotation check` enforces all of this against the spell data. Unknown `when` fields are an error.
 
@@ -66,4 +68,4 @@ Seven rotations ship in the binary: `frost_mage`, `fire_mage`, `arcane_mage`, `s
 
 Two arms of a test name the same rotation only when the file is the same: each rotation carries a short digest of its file bytes (`SHA`, 12 hex chars), printed as `brain:"my_frost@<digest>"` in the report and `rotation show` output. `rotation show kb:<name>` prints the `kb:` line (`file`, count of `unexpressed` rows) so a silent drop is impossible.
 
-Names must be new: registering a file under a taken name (built-in or loaded) is refused (`rotation "frost_mage" exists already: give the file another name`). A file that replaces none of the preset's strategies is refused (`rotation "x" replaces ..., and the strategies [...] have none of them: it is for another class or spec`); an unknown rotation name at start answers `rotation "x" is unknown (known: ...)`. Duplicate priority ids and wrong-class files fail `rotation check` the same way unknown `when` fields do.
+Names must be new: registering a file under a taken name (built-in or loaded) is refused (`rotation "frost_mage" exists already: give the file another name`). A file that replaces none of the preset's strategies is refused (`rotation "x" replaces ..., and the strategies [...] have none of them: it is for another class or spec`); an unknown rotation name at start answers `rotation "x" is unknown (known: ...)`. Duplicate priority ids fail `rotation check` the same way unknown `when` fields do. A spell entry of another class fails it too (`Heroic Strike: a warrior spell, and the file is for a mage`), which needs a data source that names a spell's class: `rotation check --forever`, `--spells DIR`, or `rotation show` with either flag.
