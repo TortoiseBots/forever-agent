@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 )
 
@@ -229,11 +228,4 @@ func entryText(es []uint32) string {
 		ss = append(ss, fmt.Sprint(e))
 	}
 	return strings.Join(ss, ", ")
-}
-
-// sortedEntries is used by tests that compare sets rather than append order.
-func sortedEntries(es []uint32) []uint32 {
-	out := append([]uint32(nil), es...)
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
-	return out
 }

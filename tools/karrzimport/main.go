@@ -90,16 +90,6 @@ func (p *parents) Set(s string) error {
 	return nil
 }
 
-// stringList collects a repeatable flag's values in the order given.
-type stringList []string
-
-func (l *stringList) String() string { return strings.Join(*l, " ") }
-
-func (l *stringList) Set(s string) error {
-	*l = append(*l, s)
-	return nil
-}
-
 // routeFilesFlag is --routes: one or more files, in the order given. The flag may be repeated.
 type routeFilesFlag struct{ list *[]string }
 
