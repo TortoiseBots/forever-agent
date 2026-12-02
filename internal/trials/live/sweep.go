@@ -320,18 +320,25 @@ type SweepStart struct {
 // NewSweepStart returns an empty set.
 func NewSweepStart() *SweepStart { return &SweepStart{raised: map[string]bool{}} }
 
-// first reports whether name has not been raised in this sweep yet, and
-// records it: only that first call asks for the revive.
-func (s *SweepStart) first(name string) bool {
+// spent reports whether the sweep already handled name's start raise.
+func (s *SweepStart) spent(name string) bool {
 	if s == nil {
-		return false
+		return true
 	}
 	key := strings.ToLower(strings.TrimSpace(name))
-	if key == "" || s.raised[key] {
-		return false
+	return key == "" || s.raised[key]
+}
+
+// spend records that name's start raise was handled: a readable state proved
+// the character alive, or the raise was attempted. An unreadable state spends
+// nothing, so the next trial of that character reads its state again.
+func (s *SweepStart) spend(name string) {
+	if s == nil {
+		return
 	}
-	s.raised[key] = true
-	return true
+	if key := strings.ToLower(strings.TrimSpace(name)); key != "" {
+		s.raised[key] = true
+	}
 }
 
 // RunSweep runs the plan trial by trial, one run dir (base/<id>) and one

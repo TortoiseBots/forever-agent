@@ -793,6 +793,11 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 			presentOK = false
 			plainFail = true
 			presentEv = append(presentEv, fmt.Sprintf("extra%d state: %s", i+1, rowEvidence(row)))
+			// A dead extra is not provisioned: no engine, level, talent, role
+			// or gear command touches the corpse. Its name and recorded
+			// session stay in the lists, so the teardown still releases what
+			// the login acquired.
+			continue
 		}
 		p.engineOn(ctx, name)
 		if r := p.ensureLevel(ctx, spec, name); r != nil && !rowOK(r) {
@@ -1005,12 +1010,38 @@ func (p *Provisioner) unitGUIDOfName(ctx context.Context, name string) string {
 // the sweep started has no teardown of this run to revive it, so the sweep
 // raises it before its first trial with the teardown's own `.tb revive` and
 // alive read-back (teardown.go reviveDeadHire), once per sweep. A live
-// character sends nothing; an unreadable state is no proof of death and sends
-// nothing either. The caller refuses the trial when the raise fails, so no
-// hurt or equip follows on a corpse. Outside a sweep (nil set) no start raise
-// happens: the per-trial rules stand.
+// character sends nothing; an unreadable state is no proof of death, sends
+// nothing either, and does not spend the sweep's one attempt, so a later trial
+// reads the character again. The caller refuses the trial when the raise
+// fails, so no hurt or equip follows on a corpse. Outside a sweep (nil set) no
+// start raise happens: the per-trial rules stand.
 func (p *Provisioner) startRevive(ctx context.Context, name string) (bool, string) {
-	if p.SweepStart == nil || !p.SweepStart.first(name) {
+	if p.SweepStart == nil || p.SweepStart.spent(name) {
+		return true, ""
+	}
+	if p.TB == nil {
+		p.SweepStart.spend(name)
+		return true, ""
+	}
+	// The attempt is spent only on a readable state: an unreadable read is no
+	// proof either way, so it sends nothing and leaves the sweep's one raise
+	// for a later trial that can read the character.
+	bots, err := p.TB.State(ctx, name)
+	if err != nil {
+		return true, ""
+	}
+	dead, found := false, false
+	for _, b := range bots {
+		if strings.EqualFold(b.Name, name) {
+			dead, found = b.State == "dead", true
+			break
+		}
+	}
+	if !found {
+		return true, ""
+	}
+	p.SweepStart.spend(name)
+	if !dead {
 		return true, ""
 	}
 	wait, poll := p.ReviveWait, p.RevivePoll
@@ -1026,18 +1057,27 @@ func (p *Provisioner) startRevive(ctx context.Context, name string) (bool, strin
 // ensureAlive refuses a hire the previous trial left dead and helps a live
 // one to full health. A corpse cannot be provisioned: the core refuses every
 // heal and equip on it, and a trial that runs on one scores a dead hire. The
-// setup therefore ends INVALID with "character dead at setup"; the TEARDOWN
+// setup therefore ends INVALID with "character dead at setup" (and with an
+// unproved state, which is not a licence to hurt the character); the TEARDOWN
 // of the trial that killed it is what revives it again (teardown.go), and a
 // sweep raises a character already dead when it started before that
 // character's first trial (startRevive), so no later trial starts on a corpse.
 func (p *Provisioner) ensureAlive(ctx context.Context, name string) map[string]any {
-	dead := false
+	dead, known := false, false
 	if bots, err := p.TB.State(ctx, name); err == nil {
 		for _, b := range bots {
 			if strings.EqualFold(b.Name, name) {
-				dead = b.State == "dead"
+				dead, known = b.State == "dead", true
+				break
 			}
 		}
+	}
+	if !known {
+		// No readable row is no proof of death and no licence to send a hurt
+		// at the character: the setup refuses instead of mutating a character
+		// whose life it cannot prove.
+		return rowOf("bot_present", false, name, "character state unproved at setup: .tb state "+name+
+			" named no readable row, so the bench does not hurt or equip it")
 	}
 	if dead {
 		return rowOf("bot_present", false, name, "character dead at setup: "+name+

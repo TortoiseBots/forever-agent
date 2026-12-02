@@ -326,3 +326,129 @@ func TestSweepStartFailedExtraReviveStopsItsProvisioning(t *testing.T) {
 		t.Fatalf("the extra must be raised exactly once, saw %d: %v", revives, sent())
 	}
 }
+
+// TestSweepStartKeepsItsAttemptWhenTheStateIsUnreadable: an unreadable
+// `.tb state` is no proof of death: the start raise sends nothing and does
+// not spend the sweep's one attempt, and the setup refuses rather than
+// sending a hurt at a character whose life it cannot prove. A later trial
+// that can read the dead character raises it exactly once.
+func TestSweepStartKeepsItsAttemptWhenTheStateIsUnreadable(t *testing.T) {
+	s, _ := newSetupFake(t)
+	var mu sync.Mutex
+	readable, dead, revives := false, true, 0
+	s.tbFn = func(line string) []string {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case line == ".tb state Bheal":
+			if !readable {
+				return nil
+			}
+			if dead {
+				return benchStateAnswer("Bheal", "dead", 0, 1500)
+			}
+			return benchStateAnswer("Bheal", "non-combat", 1500, 1500)
+		case line == ".tb revive Bheal":
+			dead = false
+			revives++
+			return []string{"revive-begin #T",
+				"revive bot=Bheal tag=PRACTICE status=revived practice=yes #T",
+				"revive-end count=1 records=1 tag=PRACTICE target=Bheal bots=1 revived=1 refused=0 #T"}
+		}
+		return nil
+	}
+	sent := reuseHireLines(s)
+	starts := NewSweepStart()
+	prov := sweepProv(s, starts)
+
+	if ok, why := prov.startRevive(context.Background(), "Bheal"); !ok {
+		t.Fatalf("an unreadable state must not fail the start raise: %s", why)
+	}
+	if starts.spent("Bheal") {
+		t.Fatal("an unreadable state must not spend the sweep's one raise")
+	}
+	if row := prov.ensureAlive(context.Background(), "Bheal"); row == nil || rowOK(row) {
+		t.Fatalf("an unreadable state must refuse the setup, got %v", row)
+	} else if ev := rowEvidence(row); !strings.Contains(ev, "character state unproved at setup") {
+		t.Fatalf("the refusal must name the unproved state: %q", ev)
+	}
+	for _, line := range sent() {
+		if line == ".tb revive Bheal" || strings.HasPrefix(line, ".tb hurt Bheal") {
+			t.Fatalf("an unreadable state must send neither a revive nor a hurt: %v", sent())
+		}
+	}
+
+	// The next trial reads the dead character: the unspent attempt raises it.
+	mu.Lock()
+	readable = true
+	mu.Unlock()
+	if ok, why := prov.startRevive(context.Background(), "Bheal"); !ok {
+		t.Fatalf("the sweep must raise a dead character once it can read it: %s", why)
+	}
+	mu.Lock()
+	gotRevives := revives
+	mu.Unlock()
+	if gotRevives != 1 {
+		t.Fatalf("the unspent attempt must raise the dead character exactly once, saw %d", gotRevives)
+	}
+	if !starts.spent("Bheal") {
+		t.Fatal("a raise that ran must spend the sweep's one attempt")
+	}
+}
+
+// TestExtraFoundDeadAtSetupIsNotProvisioned: an extra the sweep's start check
+// proved alive but that reads dead before its kit is not provisioned behind
+// the failure — no engine, level, talent or role command touches the corpse —
+// and its presence row carries the reason.
+func TestExtraFoundDeadAtSetupIsNotProvisioned(t *testing.T) {
+	s, f := newSetupFake(t)
+	f.units = []map[string]any{
+		{"guid": "0x0000000000000004", "name": "Dru", "type": "player", "level": 60,
+			"health": 3000, "max_health": 3000, "power": 2000, "max_power": 2000,
+			"in_combat": false, "auras": []any{}, "casting": nil, "target": ""},
+	}
+	s.scriptTB(".tb login", "TortoiseBots: Dru is logging in.")
+	reads := 0
+	s.tbFn = func(line string) []string {
+		if line == ".tb state Dru" {
+			reads++
+			if reads == 1 {
+				return benchStateAnswer("Dru", "non-combat", 3000, 3000)
+			}
+			return benchStateAnswer("Dru", "dead", 0, 3000)
+		}
+		return nil
+	}
+	sent := reuseHireLines(s)
+	partyN(s, 6, "Atank", "Dru")
+	trial := map[string]any{"extra_bots": []any{map[string]any{
+		"class": "hunter", "role": "dps", "level": float64(60), "items": []any{},
+	}}}
+	prov := &Provisioner{Client: s.runner.client, TB: tbcmd.NewClient(s.runner),
+		Guard:  NewGuard(s.runner.client, GuardOptions{PlayerGUID: gTester}),
+		Ledger: NewLedger(""), Player: "Atank", Pool: map[string][]string{"hunter": {"Dru"}},
+		SweepStart: NewSweepStart(), ReviveWait: time.Second, RevivePoll: time.Millisecond}
+	_, rows, err := prov.ProvisionExtras(context.Background(), trial, map[string]any{"player": gTester}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]map[string]any{}
+	for _, r := range rows {
+		byID[strOf(r["id"])] = r
+	}
+	present := byID["extra_bots_present"]
+	if present == nil || rowOK(present) {
+		t.Fatalf("a dead extra must fail the extra's presence: %v", present)
+	}
+	if ev := rowEvidence(present); !strings.Contains(ev, "character dead at setup") {
+		t.Fatalf("the presence row must name the dead character: %q", ev)
+	}
+	for _, line := range sent() {
+		for _, cmd := range []string{".tb engine Dru", ".tb level Dru", ".tb train Dru", ".tb learn Dru",
+			".tb role Dru", ".tb hurt Dru"} {
+			if strings.HasPrefix(line, cmd) {
+				t.Fatalf("nothing is provisioned behind a dead extra: %v", sent())
+			}
+		}
+	}
+}
