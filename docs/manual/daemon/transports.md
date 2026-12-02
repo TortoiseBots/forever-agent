@@ -104,10 +104,13 @@ forever-agent forever rpc DIR board '{"guid":"F110000000000051"}'
 | Parameter | Type | Meaning |
 |---|---|---|
 | `x`, `y`, `z` | float | Point to step off onto. The three go together; omitted, the character only sends the step-off packet and stays where it stands. |
+| `force` | bool | Send the step-off packet even when the transport's position is unknown or it is moving, at the last world position the server stated. Use it to escape a ride a teleport seated on a transport the world cannot place. |
 
 `leave` refuses a moving transport and a transport whose position is unknown, then sends one
 `CMSG_MOVE_HEARTBEAT` without a transport block at the character's world position: the server reads the empty block
-as `RemovePassenger`. With `x`/`y`/`z`, it then walks there like `walk_to`.
+as `RemovePassenger`. With `x`/`y`/`z`, it then walks there like `walk_to`. With `force`, the stopped-and-placed
+checks are skipped: the packet carries the last world position the server stated (a transport the client cannot
+place has no newer one), and the character is no longer trapped on it.
 
 The answer:
 
@@ -120,8 +123,8 @@ The answer:
 Refusals:
 
 - `leave: the character is not on a transport`
-- `leave: the transport is moving (step off at a stop)`
-- `leave: the transport's position is unknown`
+- `leave: the transport is moving (step off at a stop, or use force)`
+- `leave: the transport's position is unknown (use force to step off at the last known world position)`
 - `leave: x, y and z go together`
 
 ```json

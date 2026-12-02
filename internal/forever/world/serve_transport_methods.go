@@ -73,6 +73,10 @@ type serveLeaveParams struct {
 	X *float32 `json:"x,omitempty"`
 	Y *float32 `json:"y,omitempty"`
 	Z *float32 `json:"z,omitempty"`
+	// Force sends the step-off packet even when the transport's position is unknown or it is moving, at the last
+	// world position the server stated. It exists for a ride a teleport seated on a transport the world cannot
+	// place: without it the character could never step off.
+	Force bool `json:"force,omitempty"`
 }
 
 // ServeLeave is leave's answer: the ride that ended and where the character stands after stepping off (and, when a
@@ -324,11 +328,13 @@ func (s *session) serveLeave(ctx context.Context, p serveLeaveParams) (ServeLeav
 		return ServeLeave{}, errors.New("leave: no world model")
 	}
 	now := s.Now()
-	if stopped, known := s.world.TransportStopped(ride.GUID, now); !known || !stopped {
-		if !known {
-			return ServeLeave{}, errors.New("leave: the transport's position is unknown")
+	if !p.Force {
+		if stopped, known := s.world.TransportStopped(ride.GUID, now); !known || !stopped {
+			if !known {
+				return ServeLeave{}, errors.New("leave: the transport's position is unknown (use force to step off at the last known world position)")
+			}
+			return ServeLeave{}, errors.New("leave: the transport is moving (step off at a stop, or use force)")
 		}
-		return ServeLeave{}, errors.New("leave: the transport is moving (step off at a stop)")
 	}
 	target := p.X != nil && p.Y != nil && p.Z != nil
 	if !target && (p.X != nil || p.Y != nil || p.Z != nil) {

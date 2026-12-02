@@ -529,6 +529,31 @@ func TestTeleportOntoUnplacedTransportKeepsTheLastPosition(t *testing.T) {
 	if err := s.mover.MoveTo(context.Background(), 910, 1900, 40); err == nil || !strings.Contains(err.Error(), "position is unknown") {
 		t.Fatalf("a walk on the unplaced transport: %v", err)
 	}
+	// A normal leave needs a placed, stopped transport: the character would be trapped without force, so force sends
+	// the step-off packet at the last world position the server stated.
+	if _, err := s.serveLeave(context.Background(), serveLeaveParams{}); err == nil || !strings.Contains(err.Error(), "use force") {
+		t.Fatalf("a leave on the unplaced transport: %v", err)
+	}
+	leave, err := s.serveLeave(context.Background(), serveLeaveParams{Force: true})
+	if err != nil {
+		t.Fatalf("a forced leave: %v", err)
+	}
+	if _, aboard := s.mover.OnTransport(); aboard {
+		t.Fatal("the forced leave kept the ride")
+	}
+	if !nearf(leave.X, 900) || !nearf(leave.Y, 1900) || !nearf(leave.Z, 40) {
+		t.Fatalf("the forced leave is at %.2f %.2f %.2f, want the last world position", leave.X, leave.Y, leave.Z)
+	}
+	rec.mu.Lock()
+	last := rec.sent[len(rec.sent)-1]
+	rec.mu.Unlock()
+	mi := moveOfPacket(t, last.payload)
+	if last.core != wire.CMSGMoveHeartbeat || mi.Transport != nil {
+		t.Fatalf("the forced leave packet: %s transport %+v", wire.ClientName(last.core), mi.Transport)
+	}
+	if !nearf(mi.X, 900) || !nearf(mi.Y, 1900) || !nearf(mi.Z, 40) {
+		t.Fatalf("the forced leave packet is at %.2f %.2f %.2f", mi.X, mi.Y, mi.Z)
+	}
 }
 
 // moveOfPacket decodes one sent movement packet.
