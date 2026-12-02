@@ -168,6 +168,11 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 	// is, and the INVALID reason can name the distance instead of guessing.
 	stateDist := map[string]float64{}
 	seenState := map[string]bool{}
+	// lastStateMap is each hire's newest readable state map, kept across a
+	// failed poll for the stop reason. The arrival veto itself is per pass:
+	// only a readable state in THIS pass may remove a hire.
+	lastStateMap := map[string]uint32{}
+	lastStateSeen := map[string]bool{}
 	start := sit.now()
 	deadline := start.Add(45 * time.Second)
 	for {
@@ -199,7 +204,8 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 		curWrong := map[string]uint32{}
 		if a != nil {
 			var curSeen map[string]bool
-			curDist, curSeen, curWrong = trackHirePositions(ctx, tb, r, targets, a, stateDist, seenState)
+			curDist, curSeen, curWrong = trackHirePositions(ctx, tb, r, targets, a,
+				stateDist, seenState, lastStateMap, lastStateSeen)
 			// The hire's own `.tb state` position is the server's record of
 			// where it stands; the units read is the client's model and can
 			// lag a teleport of another unit (it kept naming 86 yd while the
@@ -260,6 +266,11 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 				}
 				why := fmt.Sprintf("hire %s is not within 10 yd of the arena", h.name)
 				wrongTo, wrong := curWrong[h.name]
+				if !wrong && a != nil && lastStateSeen[h.name] && lastStateMap[h.name] != uint32(a.Map) {
+					// This pass's read failed: the newest readable state still
+					// explains why the hire is out instead of an older distance.
+					wrongTo, wrong = lastStateMap[h.name], true
+				}
 				switch {
 				case refused[h.name] != nil:
 					why += fmt.Sprintf(" (the teleport was refused: %v)", refused[h.name])
@@ -363,8 +374,10 @@ func holdHire(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSituati
 // read that fails or names no position leaves the previous track in place. It
 // also returns THIS pass's own same-map observations: the arrival proof must
 // never use a distance a read from an earlier pass left behind. wrongMap
-// names the hires this pass's state read places on another map.
-func trackHirePositions(ctx context.Context, tb *tbcmd.Client, r *Repeat, targets []hireTarget, a *Arena, stateDist map[string]float64, seenState map[string]bool) (map[string]float64, map[string]bool, map[string]uint32) {
+// names the hires this pass's state read places on another map, while
+// lastMap/lastSeen keep each hire's newest readable map across a failed poll
+// for the stop reason only (never for the arrival veto).
+func trackHirePositions(ctx context.Context, tb *tbcmd.Client, r *Repeat, targets []hireTarget, a *Arena, stateDist map[string]float64, seenState map[string]bool, lastMap map[string]uint32, lastSeen map[string]bool) (map[string]float64, map[string]bool, map[string]uint32) {
 	curDist := map[string]float64{}
 	curSeen := map[string]bool{}
 	wrongMap := map[string]uint32{}
@@ -378,6 +391,8 @@ func trackHirePositions(ctx context.Context, tb *tbcmd.Client, r *Repeat, target
 				continue
 			}
 			sameMap := a == nil || b.Map == uint32(a.Map)
+			lastMap[h.name] = b.Map
+			lastSeen[h.name] = true
 			dist, hasDist := 0.0, false
 			if a != nil && sameMap {
 				dist = math.Sqrt(sq(b.X-a.X) + sq(b.Y-a.Y) + sq(b.Z-a.Z))
