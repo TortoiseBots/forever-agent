@@ -78,6 +78,7 @@ func TestRouteRefusals(t *testing.T) {
 		{"summoned_kill_first", func(p *dungeon.Plan) { p.SummonedKillFirst = []uint32{1} }, "summoned_kill_first"},
 		{"tank_min_hp", func(p *dungeon.Plan) { p.TankMinHP = 40 }, "tank_min_hp"},
 		{"tactics", func(p *dungeon.Plan) { p.Legs[0].Boss.Tactics = &tactics.Tactics{} }, "tactics"},
+		{"blocked", func(p *dungeon.Plan) { p.ForeverStatus = dungeon.ForeverBlocked + " (needs swimming)" }, "blocked"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -96,6 +97,17 @@ func TestRouteRefusals(t *testing.T) {
 				t.Fatalf("refusal %v does not name %s", err, c.field)
 			}
 		})
+	}
+}
+
+// TestBlockedForeverPlanIsRefused: a plan the Forever side blocked carries its reason into every run's refusal.
+func TestBlockedForeverPlanIsRefused(t *testing.T) {
+	p := minimalPlan()
+	p.ForeverStatus = dungeon.ForeverBlocked + " (needs swimming: no swim leg)"
+	_, err := NewRoute(p)
+	var ref *PlanRefusal
+	if !errors.As(err, &ref) || !strings.Contains(err.Error(), "needs swimming") {
+		t.Fatalf("blocked plan: %v, want a PlanRefusal naming the reason", err)
 	}
 }
 

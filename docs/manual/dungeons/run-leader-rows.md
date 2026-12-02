@@ -27,7 +27,9 @@ Two exporters exist:
 
 - the 1.12 rows, for the TortoiseBots run leader;
 - the ForeverCore rows, `plan-export --forever`, which writes the module's own object entries from a plan's
-  `alt_entries` and one unit row per pack member.
+  `alt_entries`, one unit row per pack member and one per boss (a boss whose point is a pull member's spot keeps that
+  member's row: the module's plan match gives one spawn per row; only a pack row the export writes counts, so a pull
+  group in a leg `--last-leg` or `--skip-legs` leaves out does not stand for the boss, which keeps its own row).
 
 Both read the same plan. This page describes what the rows carry, what the run leader does with them, and what the
 plan can say that the rows cannot.

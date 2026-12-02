@@ -58,7 +58,7 @@ pass.
 | `name` | required | The plan's name, the same as the file name. |
 | `kind` | `dungeon` | `dungeon` (up to five players) or `raid`. |
 | `status` | absent | `draft`, `mapped` or `live-checked`, then free text (see below). |
-| `forever_status` | absent | Where the plan stands on a Forever server: `n/a`, `todo`, `exported` or `live-checked`, then free text. |
+| `forever_status` | absent | Where the plan stands on a Forever server: `n/a`, `todo`, `exported`, `refused`, `blocked` or `live-checked`, then free text. |
 | `team` | either | `alliance` or `horde`, when some step only works for one team. The other team's run is refused before the first order. |
 | `map` | required | The instance map id. |
 | `entrance` | required | `{"x":..,"y":..,"z":..}` inside the instance. |
@@ -96,19 +96,23 @@ pass.
 fully cleared for a Forever server: legs or fields a Forever check has not reached), `exported` (`tools/dungeongen`
 wrote the plan's run-leader rows for one and its spawns were checked against a Forever world export), `refused` (it
 was checked against ForeverCore data and cannot be cleared for a Forever run: the free text names the refused field,
-or the spawns or the route the server does not have) or `live-checked` (it was run on a Forever server). `plan-list`
-prints the whole value, free text included.
+or the spawns or the route the server does not have), `blocked` (its points and packs match ForeverCore data, but the
+module cannot run the plan as the format stands: the free text names the missing capability, as `blackfathom_deeps`
+does with `needs swimming`; the Forever export and the Forever driver refuse it with that reason, while its legs stay
+in the shared plan for the Turtle rows) or `live-checked`
+(it was run on a Forever server). `plan-list` prints the whole value, free text included.
 
 The check runs in batches (issue #223); a plan's own `forever_status` and `notes` carry the numbers, and
 `docs/forever/PLAN-STATUS.md` is the one table of every plan's status. Of the classic
 dungeons, `stormwind_stockade`, `ragefire_chasm`, `wailing_caverns` and the Naralex event
-(`wailing_caverns-extra`) are `exported`, and `deadmines`,
-`shadowfang_keep`, `blackfathom_deeps`, `gnomeregan`, `razorfen_kraul`, the four Scarlet Monastery wings
+(`wailing_caverns-extra`) are `exported`, `blackfathom_deeps` is `blocked` (needs swimming), and `deadmines`,
+`shadowfang_keep`, `gnomeregan`, `razorfen_kraul`, the four Scarlet Monastery wings
 (`scarlet_graveyard`, `scarlet_library`, `scarlet_armory`, `scarlet_cathedral`), `razorfen_downs`, `uldaman`,
 `sunken_temple`, `zulfarrak`, `maraudon_purple`, `maraudon_orange`, `lower_blackrock_spire`, `blackrock_depths`,
 `scholomance`, the three Dire Maul wings (`dire_maul_east`, `dire_maul_north`, `dire_maul_west`), `stratholme_live` and
 `stratholme_undead` are `refused`, each with the field, the spawns or
-the segments its value names. The seven raids `blackwing_lair`, `molten_core`, `naxxramas`, `onyxias_lair`,
+the segments its value names. The seven raids
+`blackwing_lair`, `molten_core`, `naxxramas`, `onyxias_lair`,
 `ruins_of_ahnqiraj`, `temple_of_ahnqiraj` and `upper_blackrock_spire` are `refused` too, and `plan-export --forever`
 shows why: it refuses each draft, and with `--allow-draft` it refuses the raid because no leg is remapped for
 ForeverCore (`no leg is remapped for ForeverCore (forever_checked)`; a raid export writes only remapped legs).
@@ -217,10 +221,12 @@ refused — the module's boss search accepts any corpse on the step, so a static
 the boss died; the refusal lifts when the search matches the boss entry through its spawn data), `summon_open_step` (the 1-based
 `steps` place of the `use_object` that summons the boss, for raid walks).
 
-A boss with several spawn spots (a spawn pool, one up per reset) is a member of the pack at every spot and gets no boss
-row of its own: a boss row stands at one point, so on the resets the pool puts the boss at another spot the party walks
-to an empty point and spends the row's `wait_s` there before the row's own search settles it. The pack at whichever spot
-is up pulls and kills it; the run's boss list does not record its kill.
+A boss with several spawn spots (a spawn pool, one up per reset) carries a boss row at one of them and stays a member
+of the pack at every spot. The pack at whichever spot is up pulls and kills it, `kill_first` focuses it, and the boss
+row (after its `wait_s`, which can be short because the fight is over) records the kill: the run leader's instance
+search reads every spawn row of the boss entry on its map, so it finds the corpse or the dead-and-gone spawn at
+whichever spot the pool put the boss. A boss found alive at another spot stops the row with `boss N is alive at ...`,
+as any boss away from its row does, and `skip_unreachable` does not cover that case.
 
 A leg's `rest` overrides the rest gates: `health` (default 90 percent), `healer_mana` (50), `mana` (35), `max_s`
 (60 s), and the walking-rest floors `walk_yd` (60 yd), `walk_health` (70), `walk_healer_mana` (40), `walk_mana` (25).

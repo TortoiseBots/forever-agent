@@ -328,12 +328,16 @@ func parseBlock(b *wire.Buffer, base int, realmBuild uint32, hook func(wire.GUID
 		body := reader(b.ReadBytes(size), hook)
 		info, stop, err := parseValuesUpdateBuild(body, realmBuild)
 		if err != nil {
-			// The body is size-framed: a structure this round cannot decode is skipped whole, never fatal.
-			return WorldFragment{
+			// The body is size-framed: a structure this round cannot decode is skipped whole, never fatal. The one
+			// flag such a body can still carry is a lost inventory slot update: the values from the point it ended
+			// on could not be read, so the slots its mask named cannot be trusted (readActivePlayerUpdate).
+			frag := WorldFragment{
 				Values: true, GUID: guid, ValuesComplete: false,
 				Unparsed: reasonOf(err), UnparsedDetail: err.Error(),
 				ValuesStart: bodyStart, ValuesLen: size, UndecodedFrom: bodyStart,
-			}, nil
+			}
+			frag.Info.f.InvSlotsUndecoded = info.InvSlotsUndecoded()
+			return frag, nil
 		}
 		return WorldFragment{
 			Values: true, GUID: guid, Info: info, ValuesComplete: stop.complete(),

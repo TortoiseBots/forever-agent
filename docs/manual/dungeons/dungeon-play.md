@@ -333,7 +333,8 @@ The bounds on what may be pulled:
 - **Never a boss pull.** The leg's boss keeps its own pull flow. A plan boss within 10 yd of the mob would join on the
   agent's own hit, which is the boss's pull and not a leading player's: the agent records `agent_pull_skipped` with
   `reason: boss-near` (`group`, `target`, `entry`, `boss`, `boss_yd`) and does not pull, and the pull ends as it would
-  have without a fallback.
+  have without a fallback. The boss's own unit, when the pull's members hold it (a pooled boss standing at its pack's
+  spot), is that pack's unit: pulling the pack pulls it on purpose and the fallback still fires.
 - **A moving patrol is checked only on a planned path.** The clearance check walks the fallback's own navmesh path and
   counts the hostiles the path comes near; when no complete route to the mob exists (`no-path` with `detail: path`),
   the agent pulls it from where it stands and that check does not run, so a patrol crossing that spot is not seen. It

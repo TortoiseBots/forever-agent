@@ -1,13 +1,16 @@
 package planexport
 
 // The Forever export writes the plan rows a server module that runs dungeon plans reads: the three plan tables, one unit row
-// per pack member, boss, boss.first add and patrol unit, and one row per boss for the boss rank. It differs from the run
-// leader's export in what identifies a pack: the unit rows carry the creature entry and the member's position, never a
-// database spawn id, because a creature's GUID on those servers does not carry the spawn id.
+// per pack member, boss, boss.first add and patrol unit, and one row per boss for the boss rank. A boss whose point is a
+// pull member's spot keeps that member's row instead of a second row: the plan match gives one spawn per row, and the
+// boss step reads its own entry (TBF #725). It differs from the run leader's export in what identifies a pack: the unit
+// rows carry the creature entry and the member's position, never a database spawn id, because a creature's GUID on those
+// servers does not carry the spawn id.
 
 import (
 	"bufio"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -109,6 +112,15 @@ func BuildForever(p *dungeon.Plan, opt Options) (ForeverReport, error) {
 		return rep, err
 	}
 	rep.Bosses = buildBossRows(p, rep.Rows)
+	for _, o := range res.Origins {
+		if o.Part != "boss" || o.Leg < 0 || o.Leg >= len(p.Legs) {
+			continue
+		}
+		b := p.Legs[o.Leg].Boss
+		if b != nil && strings.TrimSpace(b.NoSpawn) == "" && packRowAt(rep.Units, b.Entry, b.Position) {
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("boss %d: no unit row of its own: the plan's pull member of that entry at its point is the row of that spawn (the module's plan match gives one spawn per row; the boss step reads its own entry)", b.Entry))
+		}
+	}
 	for _, u := range rep.Units {
 		if u.Role == UnitFirst {
 			rep.Warnings = append(rep.Warnings, fmt.Sprintf("boss %d first add %d: the plan gives no position for a first add, so its unit row stands at the boss's point with role=%s; the reader searches wider there", bossOfUnit(p, u), u.Entry, UnitFirst))
@@ -520,7 +532,10 @@ func classifyStep(c *classifier, field, where string, st dungeon.Step) {
 }
 
 // buildUnitRows writes one unit row per pull-group member, boss, boss.first add and patrol unit, keyed to the step row the
-// element belongs to.
+// element belongs to. A boss that stands on a pull member's spot (a pooled boss at the spot its row names) has no second
+// row: the member's row is that spawn's row, and the boss step reads its own entry. Only pack rows the export actually
+// writes count: a pull group in a leg `--last-leg` or `--skip-legs` leaves out is no row of the SQL, so the boss keeps its
+// own row there.
 func buildUnitRows(p *dungeon.Plan, res Result) ([]UnitRow, error) {
 	if len(res.Origins) != len(res.Rows.Steps) {
 		return nil, fmt.Errorf("plan %s: %d step origins for %d step rows", p.Name, len(res.Origins), len(res.Rows.Steps))
@@ -529,53 +544,71 @@ func buildUnitRows(p *dungeon.Plan, res Result) ([]UnitRow, error) {
 	add := func(plan string, s StepRow, idx int, e uint32, at dungeon.Point, role string) {
 		out = append(out, UnitRow{Plan: plan, Leg: s.Leg, Seq: s.Seq, Idx: idx, Entry: e, X: at.X, Y: at.Y, Z: at.Z, Role: role})
 	}
+	// Pass 1 writes every pack row, whatever its step's place in the plan, so a boss in an earlier leg sees a member row
+	// in a later one too (the same one-spawn-per-row tie the plan gives two rows at one point).
 	for i, o := range res.Origins {
-		s := res.Rows.Steps[i]
-		if o.Leg < 0 || o.Leg >= len(p.Legs) {
+		if o.Part != "pull" || o.Leg < 0 || o.Leg >= len(p.Legs) {
 			continue
 		}
+		s := res.Rows.Steps[i]
 		l := p.Legs[o.Leg]
-		switch o.Part {
-		case "pull":
-			if o.Group < 0 || o.Group >= len(l.PullGroups) {
-				continue
-			}
-			g := l.PullGroups[o.Group]
-			entries := g.EntriesFor(ServerForever)
-			n := len(entries)
-			if len(g.Positions) > n {
-				n = len(g.Positions)
-			}
-			for k := 0; k < n; k++ {
-				add(s.Plan, s, k, at(entries, k), g.Positions[min(k, len(g.Positions)-1)], UnitPack)
-			}
-			if g.Patrol != nil && len(g.Patrol.Path) > 0 {
-				for j, e := range g.Patrol.Entries {
-					add(s.Plan, s, n+j, e, g.Patrol.Path[0], UnitPatrol)
-				}
-			}
-		case "boss":
-			b := l.Boss
-			if b == nil {
-				continue
-			}
-			// A summoned boss cannot keep static adds on his step: the shared check covers it before Build emits any boss row,
-			// and again here for a caller that reaches the unit rows with a constructed boss.
-			if err := dungeon.CheckNoSpawnBoss(b); err != nil {
-				return nil, fmt.Errorf("plan %s: boss %d: %v", p.Name, b.Entry, err)
-			}
-			// A boss the plan says stands on the map gets his own unit row. With no_spawn (a script summons him) only that
-			// row is left out.
-			if strings.TrimSpace(b.NoSpawn) == "" {
-				add(s.Plan, s, 0, b.Entry, b.Position, UnitBoss)
-			}
-			for j, e := range b.First {
-				// A first add has no position of its own in the plan: its row stands at the boss's point, where the module's
-				// search finds the nearest spawn of that entry.
-				add(s.Plan, s, 1+j, e, b.Position, UnitFirst)
+		if o.Group < 0 || o.Group >= len(l.PullGroups) {
+			continue
+		}
+		g := l.PullGroups[o.Group]
+		entries := g.EntriesFor(ServerForever)
+		n := len(entries)
+		if len(g.Positions) > n {
+			n = len(g.Positions)
+		}
+		for k := range n {
+			add(s.Plan, s, k, at(entries, k), g.Positions[min(k, len(g.Positions)-1)], UnitPack)
+		}
+		if g.Patrol != nil && len(g.Patrol.Path) > 0 {
+			for j, e := range g.Patrol.Entries {
+				add(s.Plan, s, n+j, e, g.Patrol.Path[0], UnitPatrol)
 			}
 		}
 	}
+	// Pass 2 writes the boss and first-add rows against the pack rows above.
+	for i, o := range res.Origins {
+		if o.Part != "boss" || o.Leg < 0 || o.Leg >= len(p.Legs) {
+			continue
+		}
+		s := res.Rows.Steps[i]
+		l := p.Legs[o.Leg]
+		b := l.Boss
+		if b == nil {
+			continue
+		}
+		// A summoned boss cannot keep static adds on his step: the shared check covers it before Build emits any boss row,
+		// and again here for a caller that reaches the unit rows with a constructed boss.
+		if err := dungeon.CheckNoSpawnBoss(b); err != nil {
+			return nil, fmt.Errorf("plan %s: boss %d: %v", p.Name, b.Entry, err)
+		}
+		// A boss the plan says stands on the map gets his own unit row, unless an exported pack row already writes that
+		// entry at the boss's point (a pooled boss who is a member of the pack at the spot its row stands on). With
+		// no_spawn (a script summons him) only that row is left out.
+		if strings.TrimSpace(b.NoSpawn) == "" && !packRowAt(out, b.Entry, b.Position) {
+			add(s.Plan, s, 0, b.Entry, b.Position, UnitBoss)
+		}
+		for j, e := range b.First {
+			// A first add has no position of its own in the plan: its row stands at the boss's point, where the module's
+			// search finds the nearest spawn of that entry.
+			add(s.Plan, s, 1+j, e, b.Position, UnitFirst)
+		}
+	}
+	// The two passes write the same rows as the step order did: leg, step, then the member position inside the step.
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.Leg != b.Leg {
+			return a.Leg < b.Leg
+		}
+		if a.Seq != b.Seq {
+			return a.Seq < b.Seq
+		}
+		return a.Idx < b.Idx
+	})
 	return out, nil
 }
 
@@ -589,6 +622,27 @@ func at(es []uint32, i int) uint32 {
 	}
 	return es[i]
 }
+
+// packRowAt reports whether the exported unit rows already write a pack row for entry at the boss's point (within
+// unitRowSameSpotYd). The module's plan match is one spawn per row, so a boss row at a member's spawn would leave one of
+// the two rows unmatched; the boss step still finds its boss, because ForeverCore's boss search reads every spawn row of
+// the step's entry on the map (TBF #725). The member's row is the row of that spawn.
+func packRowAt(units []UnitRow, entry uint32, pos dungeon.Point) bool {
+	for _, u := range units {
+		if u.Role != UnitPack || u.Entry != entry {
+			continue
+		}
+		dx, dy, dz := float64(u.X-pos.X), float64(u.Y-pos.Y), float64(u.Z-pos.Z)
+		if dx*dx+dy*dy+dz*dz <= unitRowSameSpotYd*unitRowSameSpotYd {
+			return true
+		}
+	}
+	return false
+}
+
+// unitRowSameSpotYd is how close a pull member and a boss's point must be for the export to call them the same spot: the
+// plan writes yards, so half a yard is the tie of two rows at one point (a boss whose point names a member's spawn).
+const unitRowSameSpotYd = 0.5
 
 // buildBossRows writes one ai_dungeon_boss row per boss of the exported legs, in plan order.
 func buildBossRows(p *dungeon.Plan, rows Rows) []BossRow {

@@ -316,12 +316,23 @@ func dryFixes(rep *Report, in Input, nav Nav, budget *int, st StepResult, c Chec
 	return out
 }
 
-// dryPoint is the nearest point within DetourMaxYd whose floor is not NavWater and that has a complete path from before.
+// scoutWaterBit is the polygon-flag bit nav's mesh gives water: the planner's own table (a Forever mesh has water at 0x04,
+// where the 1.12 bit 0x08 is magma or slime), and the 1.12 bit for a reader that cannot say — as navmesh.LiquidAt does.
+func scoutWaterBit(nav Nav) uint16 {
+	if w, ok := nav.(navmesh.WaterFlagger); ok {
+		return w.WaterFlag()
+	}
+	return navmesh.NavWater
+}
+
+// dryPoint is the nearest point within DetourMaxYd whose floor is not in liquid (the mesh's own water bit) and that has a
+// complete path from before.
 func dryPoint(mapID uint32, in Input, nav Nav, idx int, p dungeon.Point, origin *planexport.RowOrigin, c Check) (Fix, bool) {
 	prev, ok := prevPoint(in, idx)
 	if !ok {
 		prev = p
 	}
+	water := scoutWaterBit(nav)
 	for r := float32(5); r <= DetourMaxYd; r += 5 {
 		for k := range 8 {
 			a := 2 * math.Pi * float64(k) / 8
@@ -331,7 +342,7 @@ func dryPoint(mapID uint32, in Input, nav Nav, idx int, p dungeon.Point, origin 
 				continue
 			}
 			for _, f := range fl {
-				if f.Flags&navmesh.NavWater != 0 {
+				if f.Flags&water != 0 {
 					continue
 				}
 				at := dungeon.Point{X: q.X, Y: q.Y, Z: f.Z}
@@ -365,8 +376,9 @@ func dryRoute(mapID uint32, in Input, nav Nav, st StepResult, c Check, origin *p
 		return Fix{}, false
 	}
 	var boxes []navmesh.Box
+	water := scoutWaterBit(nav)
 	for _, poly := range polys {
-		if poly.Flags&navmesh.NavWater == 0 || len(poly.Verts) == 0 {
+		if poly.Flags&water == 0 || len(poly.Verts) == 0 {
 			continue
 		}
 		b := navmesh.Box{Min: poly.Verts[0], Max: poly.Verts[0]}

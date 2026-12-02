@@ -270,6 +270,12 @@ func lintCountsText(c map[string]int) string {
 // failure: the note says why the lints did not run.
 func planLints(p *dungeon.Plan, planner *navmesh.Planner, dir, spawnDir string, floorAware, approachHops, forever bool, fromLeg int, fromGroup *int) ([]planlint.Finding, string, error) {
 	planner.SetAvoid(p.Map, dungeon.NavBoxes(p.Avoid))
+	// A plan blocked for Forever has no runnable row, so there is no row to lint: the status names the missing capability.
+	if forever {
+		if word, _, _ := strings.Cut(p.ForeverStatus, " "); word == dungeon.ForeverBlocked {
+			return nil, fmt.Sprintf("lints skipped: forever_status %s", p.ForeverStatus), nil
+		}
+	}
 	opt := planexport.Options{Source: "plan-check", Cut: cutWith(planner, floorAware), ApproachHops: approachHops}
 	if forever {
 		opt.Server = foreverServer
