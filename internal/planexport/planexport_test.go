@@ -2085,3 +2085,25 @@ func TestBuildLastLeg(t *testing.T) {
 		t.Fatalf("unknown leg: err = %v", err)
 	}
 }
+
+// TestBuildBlockedPlanWritesNoForeverRows: a plan the Forever side blocked (its forever_status names the missing
+// capability) writes no row for the Forever server, whatever leg selection asks, while its Turtle rows keep the legs.
+func TestBuildBlockedPlanWritesNoForeverRows(t *testing.T) {
+	const doc = `{"version":1,"name":"blockedplan","status":"live-checked","forever_status":"blocked (needs swimming)","map":1,"entrance":{"x":0,"y":0,"z":0},
+ "legs":[{"name":"a","to":{"x":1,"y":0,"z":0},"pull_groups":[{"entries":[1],"positions":[{"x":1,"y":0,"z":0}]}]}]}`
+	p := parsePlan(t, doc)
+	res, err := Build(p, Options{Source: "test", Server: ServerForever})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Rows.Legs) != 0 || len(res.Rows.Steps) != 0 || len(res.Units) != 0 {
+		t.Fatalf("Forever rows = %+v; want none for a blocked plan", res.Rows)
+	}
+	if w := strings.Join(res.Warnings, "\n"); !strings.Contains(w, "no runnable row") {
+		t.Fatalf("warnings %v do not name the block", res.Warnings)
+	}
+	res, err = Build(p, Options{Source: "test"})
+	if err != nil || len(res.Rows.Legs) != 1 {
+		t.Fatalf("Turtle rows: %+v, %v; want the leg kept", res.Rows, err)
+	}
+}

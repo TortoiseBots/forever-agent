@@ -81,32 +81,41 @@ func LiquidAt(nav FloorReader, mapID uint32, p Vec3) (Liquid, error) {
 	if own.Wet {
 		return own, nil
 	}
-	// A point that floats in a hole of the mesh (the deep middle of a pool, where no walkable polygon is left) has no floor
-	// of its own to answer with, and the liquid surface stands at or just under its z rather than LiquidAboveYd above it: the
-	// run leader's own rule refuses a point whose liquid level is within 0.6 yd above it, so the nearby scan covers that band
-	// for such a point. A point that does have its own floor is on the shore or the bed and keeps the stricter window below.
-	lo := p[2] + LiquidAboveYd
-	r := float32(LiquidNearYd)
-	gap := false
-	if len(fl) == 0 {
-		lo, r, gap = p[2]-LiquidLevelSlackYd, LiquidGapNearYd, true
-	}
+	// The nearby scan has two bands. A point with its own floor, or a floorless one, can stand under a surface
+	// LiquidAboveYd or more above it (the lake bed a walk dips into, a submerged point): that band is read round the
+	// full LiquidNearYd window. A point that floats in a hole of the mesh (the deep middle of a pool, where no walkable
+	// polygon is left) is the other case: its surface stands at or just above its z, never LiquidAboveYd above it, and
+	// the run leader's move rule refuses it when the level is within LiquidLevelSlackYd. That band is read within one
+	// liquid grid cell (LiquidGapNearYd), because a same-level surface in the next cell is the shore, not the pool under
+	// the point. A floorless point is wet from either band; Gap says it has no floor of its own to wade on.
+	floorless := len(fl) == 0
 	best := Liquid{}
-	for k := range LiquidScanDirs {
-		a := 2 * math.Pi * float64(k) / LiquidScanDirs
-		q := Vec3{p[0] + r*float32(math.Cos(a)), p[1] + r*float32(math.Sin(a)), p[2]}
-		fl, err := nav.Floors(mapID, q[0], q[1], lo, q[2]+liquidScanUpYd)
-		if err != nil {
+	scan := func(r, lo float32) error {
+		for k := range LiquidScanDirs {
+			a := 2 * math.Pi * float64(k) / LiquidScanDirs
+			q := Vec3{p[0] + r*float32(math.Cos(a)), p[1] + r*float32(math.Sin(a)), p[2]}
+			fl, err := nav.Floors(mapID, q[0], q[1], lo, q[2]+liquidScanUpYd)
+			if err != nil {
+				return err
+			}
+			for _, f := range fl {
+				if f.Flags&water == 0 {
+					continue
+				}
+				if !best.Wet || f.Z < best.Z {
+					best = Liquid{Wet: true, Z: f.Z, Where: q, Gap: floorless, Radius: r}
+				}
+			}
+		}
+		return nil
+	}
+	if floorless {
+		if err := scan(LiquidGapNearYd, p[2]-LiquidLevelSlackYd); err != nil {
 			return Liquid{}, err
 		}
-		for _, f := range fl {
-			if f.Flags&water == 0 {
-				continue
-			}
-			if !best.Wet || f.Z < best.Z {
-				best = Liquid{Wet: true, Z: f.Z, Where: q, Gap: gap, Radius: r}
-			}
-		}
+	}
+	if err := scan(LiquidNearYd, p[2]+LiquidAboveYd); err != nil {
+		return Liquid{}, err
 	}
 	return best, nil
 }

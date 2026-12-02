@@ -98,7 +98,8 @@ wrote the plan's run-leader rows for one and its spawns were checked against a F
 was checked against ForeverCore data and cannot be cleared for a Forever run: the free text names the refused field,
 or the spawns or the route the server does not have), `blocked` (its points and packs match ForeverCore data, but the
 module cannot run the plan as the format stands: the free text names the missing capability, as `blackfathom_deeps`
-does with `needs swimming`, and its legs are `skip_export` so none of them is in the runnable rows) or `live-checked`
+does with `needs swimming`; the Forever export and the Forever driver refuse it with that reason, while its legs stay
+in the shared plan for the Turtle rows) or `live-checked`
 (it was run on a Forever server). `plan-list` prints the whole value, free text included.
 
 The check runs in batches (issue #223); a plan's own `forever_status` and `notes` carry the numbers, and
@@ -147,7 +148,7 @@ Every part is optional, but a leg must hold at least a pull group, a step, a bos
 | `boss` | The boss of the leg. |
 | `after_boss` | Steps done once the boss is dead. Same kinds as `steps`. |
 | `optional` | `{"item":N,"name":"..."}`: the leg is skipped, not failed, when neither the lead bot nor the carrier carries that item. |
-| `skip_export` | Keeps the leg out of the run-leader rows unless `plan-export --with-legs` names it. Never with `optional`. A plan `blocked` on the Forever side carries it on every leg: the legs stay for the Turtle stack, and no Forever row is written. |
+| `skip_export` | Keeps the leg out of the run-leader rows unless `plan-export --with-legs` names it. Never with `optional`. |
 | `forever_checked` | `false`: the leg's points and packs were checked against ForeverCore data (plan-scout and plan-check `--forever`) and remapped where they differed. `plan-export --forever` writes a raid plan only up to its last checked leg and refuses a `--last-leg` that reaches an unchecked one. |
 | `companions_loot` | `false` orders the party's corpse and object looting off for the whole leg. |
 | `leftover_entries` | Summoned creatures a step leaves idle; the driver sweeps them before the next batch. |

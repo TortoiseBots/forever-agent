@@ -309,8 +309,9 @@ func (c *checker) point(i int, s planexport.StepRow, p dungeon.Point) ([]Finding
 		f := c.finding(i, s, LintWater, fmt.Sprintf("a NavWater floor stands %.1f yd above at %.1f %.1f %.1f within %g yd: the point is under a liquid surface",
 			liq.Z-p.Z, liq.Where[0], liq.Where[1], liq.Z, liq.Radius))
 		if c.gather[i] || (liq.Gap && wetWalkKind(s.Kind)) {
-			// A stand in water is refused; so is a walk to a floorless point that floats on the pool's surface (the
-			// live blackfathom_deeps refusal): the server's route to it is a swim, and no floor is under it to wade on.
+			// A stand in water is refused; so is a walk to a point with no floor of its own (the live blackfathom_deeps
+			// refusal): the server's route to it is a swim, and no floor is under it to wade on. A point with its own
+			// floor that stands under a nearby surface is a wade and stays a warning.
 			f.Severity = SeverityError
 		}
 		out = append(out, f)

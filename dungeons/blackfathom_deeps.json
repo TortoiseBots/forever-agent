@@ -3,7 +3,7 @@
   "name": "blackfathom_deeps",
   "kind": "dungeon",
   "status": "draft (not mapped, not live-checked)",
-  "forever_status": "blocked (2026-12-02: needs swimming: the entrance pool, the Ghamoo-ra basin and the later pools stand in water the run leader cannot wade, and the plan format has no swim leg. The route imported from the compatible bot module (107 crumbs, 106 of 106 hops walking) has 20 crumbs in water, so no leg can be walked dry; the 2026-12-02 live run refused the move into the first pool. Every leg is opt-in (skip_export) and none is in the Forever rows; plan-check --forever exits 0 and no water finding is left in them. The legs stay in the file for the Turtle stack, whose export can name them with --with-legs.)",
+  "forever_status": "blocked (2026-12-02: needs swimming: the entrance pool, the Ghamoo-ra basin and the later pools stand in water the run leader cannot wade, and the plan format has no swim leg. The route imported from the compatible bot module (107 crumbs, 106 of 106 hops walking) has 20 crumbs in water, so no leg can be walked dry; the 2026-12-02 live run refused the move into the first pool. The Forever export and the Forever driver refuse the plan with this reason, so no Forever row is written; its legs stay in the shared plan for the Turtle rows. plan-check --forever exits 0 (it walks the plan's points and skips the lints of the blocked rows).)",
   "map": 48,
   "entrance": {"x": -150.234, "y": 106.594, "z": -39.779},
   "entrance_trigger": 257,
@@ -33,7 +33,7 @@
     "Needs: shrine event: light the four shrines (GO_SHRINE_1-4) while Twilight Lord Kelris' waves come, which opens the main door to Aku'mai",
     "Needs: Baron Aquanis (12876) has no spawn row: summoned at the Fathom Stone (GO_FATHOM_STONE) by a player, optional",
     "Needs: portal door (GO_PORTAL_DOOR)",
-    "Forever check (2026-12-02, map-48 export; v16 tiles): blocked, needs swimming. Before the cut, plan-check --forever --floor-aware reported 272 lint findings, 97 failing the check, 55 of them water: every leg's walk or its packs stand in water. The route rows imported from the compatible bot module (107 crumbs; 106 of 106 hops walk) include 20 wet crumbs - the entrance pool, the Ghamoo-ra basin, the pools on the Kelris approach and one Aku'mai stop - so no leg can be walked dry. The plan format has no swim leg, so every leg is skip_export (opt-in), the Forever rows are empty, and plan-check --forever exits 0; the legs stay in the file for the Turtle stack, whose export can name them with --with-legs.",
+    "Forever check (2026-12-02, map-48 export; v16 tiles): blocked, needs swimming. With the legs exported, plan-check --forever --floor-aware reported 272 lint findings, 97 failing the check, 55 of them water: the first four legs' walks or their packs stand in water, and the fifth leg's own walk is dry but it stands behind them. The route rows imported from the compatible bot module (107 crumbs; 106 of 106 hops walk) include 20 wet crumbs - the entrance pool, the Ghamoo-ra basin, the pools on the Kelris approach and one Aku'mai stop - so no leg can be walked dry. The plan format has no swim leg, so the plan's forever_status is blocked and both the Forever export and the Forever driver refuse it with that reason; its legs stay in the shared plan for the Turtle rows, and plan-check --forever exits 0 (it walks the plan's points and skips the lints of the blocked rows).",
     "Route points on the Gelihast approach are derived from the compatible bot module's map-48 route (seq 21-16, commit b441bf74e048934d4289e64cef5e49cd02b0b8c5), GPL-2.0, used with permission; the rest of the walk is ours.",
     "The Turtle-only Velthelaxx the Defiler wing is not part of the Forever plan: the 2026-12-01 round dropped it at the owner's instruction, because the core has no spawn of its 62528/62529/62530 units or its 4798/4799 members on map 48 and no navmesh there.",
     "Lady Sarevess' leg is not part of the Forever plan: her pool is a separate navmesh part, the run leader needs a complete follower path to cross, and Karrz's route leaves her out for the same reason.",
@@ -230,7 +230,6 @@
           "radius": 7
         }
       ],
-      "skip_export": true,
       "boss": {
         "entry": 4887,
         "position": {"x": -442.424, "y": 211.822, "z": -52.6367}
@@ -609,7 +608,6 @@
           ]
         }
       ],
-      "skip_export": true,
       "boss": {
         "entry": 6243,
         "position": {"x": -411.463, "y": 31.891, "z": -48.1363},
@@ -808,7 +806,6 @@
           ]
         }
       ],
-      "skip_export": true,
       "boss": {
         "entry": 4830,
         "position": {"x": -746.744, "y": -169.427, "z": -56.91667}
@@ -1037,7 +1034,6 @@
           ]
         }
       ],
-      "skip_export": true,
       "boss": {
         "entry": 4832,
         "position": {"x": -818.832, "y": -155.576, "z": -25.7923}
@@ -1135,7 +1131,6 @@
           ]
         }
       ],
-      "skip_export": true,
       "boss": {
         "entry": 4829,
         "position": {"x": -848.446, "y": -453.865, "z": -33.8922}

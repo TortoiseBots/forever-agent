@@ -77,6 +77,18 @@ func TestLiquidAtGapBesideShoreIsDry(t *testing.T) {
 	}
 }
 
+// TestLiquidAtFloorlessUnderNearbySurface: a floorless point can also stand under a surface LiquidAboveYd or more above
+// it, and that band keeps the full LiquidNearYd window (the old detection the gap band must not replace).
+func TestLiquidAtFloorlessUnderNearbySurface(t *testing.T) {
+	nav := floorsAt{at: map[[2]int]Floor{
+		{int(math.Round(LiquidNearYd)), 0}: {Z: 4 + LiquidAboveYd + 1, Flags: NavWater},
+	}}
+	got, err := LiquidAt(nav, 1, Vec3{0, 0, 4})
+	if err != nil || !got.Wet || !got.Gap || got.Radius != LiquidNearYd {
+		t.Fatalf("got %+v, %v, want wet, floorless, from the full LiquidNearYd window", got, err)
+	}
+}
+
 // TestLiquidAtGapWaterBeyondTheGapWindowIsDry: a point just off its ground polygon with the pool's surface at the same level
 // but beyond LiquidGapNearYd is not called wet: the width of that window is what keeps a shore waypoint from being erased.
 func TestLiquidAtGapWaterBeyondTheGapWindowIsDry(t *testing.T) {
