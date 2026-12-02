@@ -28,6 +28,7 @@ func foreverWalkCheckCmd(ctx context.Context, args []string, stdout, stderr io.W
 	dy := fs.Float64("dy", 0, "yards to walk along Y from the spawn")
 	pause := fs.Duration("pause", 3*time.Second, "how long to stand at the far point before walking back")
 	navmeshDir := fs.String("navmesh", "", "Forever mmaps folder: walk a navmesh route to the absolute --to-x/--to-y/--to-z target on the current map instead of the Dx/Dy walk")
+	db2Dir := fs.String("db2", "", "client db2 folder (the server's dbc/<locale>): places elevators and the tram on their paths")
 	toX := fs.Float64("to-x", 0, "navmesh target X (absolute WoW coordinate, with --navmesh)")
 	toY := fs.Float64("to-y", 0, "navmesh target Y (absolute WoW coordinate, with --navmesh)")
 	toZ := fs.Float64("to-z", 0, "navmesh target Z (absolute WoW coordinate, with --navmesh)")
@@ -88,6 +89,7 @@ func foreverWalkCheckCmd(ctx context.Context, args []string, stdout, stderr io.W
 		Settle:     *stay,
 		WalkPause:  *pause,
 		NavmeshDir: *navmeshDir,
+		DB2Dir:     *db2Dir,
 		Parents:    parents,
 		ToX:        float32(*toX),
 		ToY:        float32(*toY),

@@ -4,7 +4,7 @@ title: Status and world reads
 description: Read the character's own state and the units, game objects, ground spells, item data and map picture around it.
 tags: [daemon, status, units, world, reads]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-01T07:46:23Z }
+generated: { by: forever-agent docs, at: 2026-12-02T12:30:00Z }
 sources:
   - id: serve-status
     resource: internal/forever/world/serve.go
@@ -70,6 +70,7 @@ Call shape and errors are on [RPC basics](rpc-basics.md). Units are also what
 | `guild`, `guild_name` | GUID, string | The character's own guild (omitted while none), and the guild of the last confirmed invite. |
 | `state`, `error`, `reconnect_attempt`, `reconnect_limit` | string, string, int | The link's lifecycle (`online`, `reconnecting`, `offline`), why it is not online, and the attempt number and budget. |
 | `locale`, `addon` | string | Client language claimed, and `on` or `off` for the add-on transport. |
+| `transport` | object | The transport the character's own object stands on: `guid`, `x`, `y`, `z`, `o` (its offset in the transport's frame). Omitted on the ground. `x/y/z` stay the client's own position. |
 
 Example (abbreviated):
 
@@ -120,6 +121,7 @@ Order is distance, then GUID. A row is a `unit` row:
 | `owner`, `owner_kind` | Owner and which field named it (`summoned_by`, `created_by`, `charmed_by`). |
 | `hostile` | The unit's reaction to the character (with `reaction`): `true` hostile, `false` not. Absent when the caller did not ask, or when the server holds no faction template for it. |
 | `pet`, `pet_number`, `created_by_spell`, `creature_family` | The unit's own pet, and a pet's own fields. |
+| `transport` | The transport the unit stands on: `guid` and the unit's offset `x`, `y`, `z`, `o` in the transport's frame. Omitted on the ground. While the transport is a placed lift, the tram or a boat on its path, the row's `x/y/z` are computed from that offset (a ship's facing comes from its path); an unplaced transport keeps the last world position the server sent. |
 
 ```json
 {"jsonrpc":"2.0","id":2,"method":"units","params":{"within":30,"hostile":true,"limit":2}}
@@ -151,6 +153,27 @@ A row: `guid`, `entry`, `name`, `type`, `type_name`, `x`, `y`, `z`, `o`, `distan
 `state`, `flags`, `locked`, `usable`, `display_id`, `created_by`. `locked` is the `GO_FLAG_LOCKED` bit, `usable` a
 hint from the type and flags (false for a generic, in-use, condition-gated or not-selectable object), and `created_by`
 the unit that summoned the object, left out when none did. The core's object block carries no dynamic flags.
+
+A transport (a lift, the tram, a boat) adds `transport_kind` (`elevator` or `map_transport`), `period_ms` (the
+path's period), `path_ms` (how far it is through its path: a stopped boat's is frozen, and left out once a stop or
+restart after its create no longer explains the phase), `stopped`, `map` (the map `x/y/z` belong to; left out with
+an unknown position), and `position_source`:
+
+- `animated`: the position comes from the client's data (the server's `dbc/<locale>` folder, `--db2`): an elevator's
+  `TransportAnimation.db2` path, or a boat's or zeppelin's path rebuilt from `TaxiPath.db2`/`TaxiPathNode.db2` and
+  the game object template's taxi path, speed and acceleration.
+- `stationary`: no animation data for the entry, so the create block's stationary position is used.
+- `unknown`: no usable position: a boat without `--db2` data or whose template's query answer has not arrived.
+  `distance` and `distance_2d` are `-1` and `x/y/z/o`/`map` are left out, so `0,0,0` is never reported as a
+  position, never matches a `within`/`radius` filter, and sorts after every object with a known distance.
+
+A ship's path can be on another map than the character's (a leg of a cross-continent route). The row then reports
+that `map` and the real `x/y/z/o`, but `distance` and `distance_2d` are `-1`: a distance between two maps would be
+meaningless, so the row never matches a `within`/`radius` filter. Local readers treat such a ship as unplaced: a
+unit aboard it keeps the last world position the server sent, the map frame leaves it out, and a teleport onto it
+does not relocate the unit until the ship is back on this map.
+
+Boarding a transport is not supported yet; a unit already aboard is visible through its `transport` field.
 
 Using or opening one is on [quests and loot](../player-actions/quests-and-loot.md).
 

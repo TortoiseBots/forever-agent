@@ -280,7 +280,7 @@ func TestStatusKeysPinContract(t *testing.T) {
 		"locale", "map",
 		"max_health", "max_power", "mono_ms", "o", "on_taxi", "parse_errors", "power", "power_type",
 		"reconnect_attempt", "reconnect_limit", "server_packets", "state", "target", "team",
-		"teleport_seq", "unknown_opcodes", "wall_offset_ms", "x", "y", "z", "z_unknown",
+		"teleport_seq", "transport", "unknown_opcodes", "wall_offset_ms", "x", "y", "z", "z_unknown",
 	}
 	got := jsonKeys(reflect.TypeFor[ServeStatus]())
 	if !slices.Equal(got, pinned) {
