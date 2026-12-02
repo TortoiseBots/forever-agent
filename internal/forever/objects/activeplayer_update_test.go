@@ -328,14 +328,14 @@ func writeVisibleItemUpdateAll(b *wire.Buffer) {
 	b.WriteBit(true)       // HasTransmog
 	b.WriteBit(false)      // HasIllusion
 	b.FlushBits()
-	b.WriteI32(2362)  // ItemID
-	b.WriteI32(0)     // SecondaryItemModifiedAppearanceID
-	b.WriteI32(0)     // ConditionalItemAppearanceID
-	b.WriteU16(0)     // ItemAppearanceModID
-	b.WriteU16(0)     // ItemVisual
-	b.WriteU32(0)     // ItemModifiedAppearanceID
-	b.WriteU8(0)      // TransmogSlotOption
-	b.WriteU8(0)      // SheatheCategory
+	b.WriteI32(2362) // ItemID
+	b.WriteI32(0)    // SecondaryItemModifiedAppearanceID
+	b.WriteI32(0)    // ConditionalItemAppearanceID
+	b.WriteU16(0)    // ItemAppearanceModID
+	b.WriteU16(0)    // ItemVisual
+	b.WriteU32(0)    // ItemModifiedAppearanceID
+	b.WriteU8(0)     // TransmogSlotOption
+	b.WriteU8(0)     // SheatheCategory
 }
 
 // TestEquipmentAnswerDecodesTheSlotsBehindVisibleItems proves an equipment change's answer is walked: the PlayerData
@@ -359,8 +359,8 @@ func TestEquipmentAnswerDecodesTheSlotsBehindVisibleItems(t *testing.T) {
 		6: 1 << ((171 + 38) - 6*32),
 	})
 	body.FlushBits()
-	wire.WritePackedGUID(body, wire.GUID{})   // slot 16 is empty
-	wire.WritePackedGUID(body, apSword) // slot 38 wears the shield
+	wire.WritePackedGUID(body, wire.GUID{}) // slot 16 is empty
+	wire.WritePackedGUID(body, apSword)     // slot 38 wears the shield
 	u, err := ParseUpdateObjectForBuild(updateObjectPayload(apSelf, body.Bytes()), 70707)
 	if err != nil || len(u.Blocks) != 1 {
 		t.Fatalf("ParseUpdateObjectForBuild: %v", err)

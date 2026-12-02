@@ -201,7 +201,9 @@ func (s *session) fillInvItemNames(rows []ServeInvItem) {
 // this client steps over the VisibleItems entries and decodes the slots, so on a realm with a layout it knows the
 // answer confirms the move and the slot stops being pending. A build without a layout (before 0.1.39.1) decodes
 // neither block and leaves the move unconfirmed (objects.ActivePlayerSlotsLayout).
-func (s *session) equipMovesConfirmed() bool { return objects.ActivePlayerSlotsLayout(s.opts.RealmBuild) }
+func (s *session) equipMovesConfirmed() bool {
+	return objects.ActivePlayerSlotsLayout(s.opts.RealmBuild)
+}
 
 // serveEquipment answers equipment: the occupied slots 0-18 with the core's
 // names, each row's confirmation state, the slots an unconfirmed own move
