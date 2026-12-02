@@ -144,6 +144,15 @@ func CallAborted(err error) bool {
 		strings.Contains(s, "the call did not stop within")
 }
 
+// SessionLost reports a call whose answer is the session being gone: an
+// aborted call (CallAborted) or the client's typed disconnect (an RPC -32002,
+// or a transport line that names the session leaving). A teardown read on
+// either proves nothing about the gear, and a teardown that gets one cannot
+// settle the record on that server.
+func SessionLost(err error) bool {
+	return IsDisconnected(err) || CallAborted(err)
+}
+
 // EventsPage is one `events` answer.
 type EventsPage struct {
 	Events  []map[string]any `json:"events"`

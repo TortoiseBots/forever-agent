@@ -19,6 +19,7 @@ package live
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -55,6 +56,12 @@ type closingSession struct {
 	// abortRemoveitem answers every item removal aborted (a dead session the
 	// gear read still serves, so the bounded retry is what is tested).
 	abortRemoveitem bool
+	// closeOnRemoveitem closes the session for good on the first item removal
+	// send: the move may have reached the server and the read after it cannot.
+	closeOnRemoveitem bool
+	// gone, when set, is the answer of every call: the client's own end of
+	// the session (a typed disconnect), never a transport abort.
+	gone error
 
 	removeitems int
 	aborts      int
@@ -69,9 +76,17 @@ func (c *closingSession) bot(line string) error {
 		c.removeitems++
 		if c.tripAfterRemoveitems > 0 && c.removeitems == c.tripAfterRemoveitems {
 			// The point the live teardown's spent budget aborted the record's
-			// next calls, the follow-up reads included.
-			c.abortLeft = 3
+			// next call: the follow-up read of the move that was just sent
+			// reaches no decision, and the session answers again after it.
+			c.abortLeft = 1
 		}
+		if c.closeOnRemoveitem && c.removeitems == 1 {
+			c.closed = true
+		}
+	}
+	if c.gone != nil {
+		c.aborts++
+		return c.gone
 	}
 	if c.closed || (c.abortRemoveitem && isRemove) {
 		c.aborts++
@@ -89,6 +104,10 @@ func (c *closingSession) bot(line string) error {
 func (c *closingSession) rpc(method string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.gone != nil {
+		c.aborts++
+		return c.gone
+	}
 	if c.closed {
 		c.aborts++
 		return abortedCallError{}
@@ -165,6 +184,9 @@ func TestPlayerGearUndoRetriesAnAbortedCall(t *testing.T) {
 	gw := newPlayerGearWorld(t)
 	s, rep := gearSetup(gw)
 	path, st := kitMovesRecord(t, gw, s, rep, 20)
+	// The 18th move's own verification read is the call the spent budget
+	// aborted; the connection then answers again (a live session the retry
+	// reaches).
 	sess := &closingSession{tripAfterRemoveitems: 18}
 	abortingSession(gw, s, rep, sess)
 	io := s.playerGearIOOf(rep, "Atank")
@@ -290,5 +312,81 @@ func TestPlayerGearRestoreRunsBeforeTheHireTeardown(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("the hire work that lost the session must be reported: %v", problems)
+	}
+}
+
+// The move's call is aborted and the worn read after it fails too: the server
+// may already hold the move, so replaying it on the pre-abort state could push
+// a piece from a position the server no longer holds. The move is sent once,
+// the session is reported lost and the record stays for a later run.
+func TestPlayerGearUndoDoesNotReplayAMoveWithoutALiveRead(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	path, st := kitMovesRecord(t, gw, s, rep, 20)
+	sess := &closingSession{closeOnRemoveitem: true}
+	abortingSession(gw, s, rep, sess)
+	io := s.playerGearIOOf(rep, "Atank")
+	ev, ok, diff := recoverPlayerGear(context.Background(), io, path, st)
+	if ok || diff != "" {
+		t.Fatalf("a move without a live read must not be reported settled: %q ok=%v diff=%q", ev, ok, diff)
+	}
+	if !strings.Contains(ev, "teardown connection lost") {
+		t.Fatalf("the lost session must be named: %q", ev)
+	}
+	if sess.removeitems != 1 {
+		t.Fatalf("the ambiguous move must not be replayed on the old state (sent %d times)", sess.removeitems)
+	}
+	rec, err := loadPlayerGear(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.Moves) != 20 {
+		t.Fatalf("the unsettled move must stay on the record: %d", len(rec.Moves))
+	}
+	if len(rep.Ledger.OfKind("player_gear_retry")) != 0 {
+		t.Fatal("a move without a live read is no retry")
+	}
+}
+
+// The session answers its own end (the client's typed -32002 disconnect)
+// instead of a transport abort. That is the same lost connection: the read
+// proves nothing, the restore says so, and the trial teardown must invalidate
+// the trial and stop the sweep on the gear failure, not continue to the next
+// trial on a character that still wears the kit.
+func TestPlayerGearUndoDisconnectAnswerStopsTheSweep(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	path, st := kitMovesRecord(t, gw, s, rep, 20)
+	sess := &closingSession{gone: errDisconnected(errors.New("rpc error -32002: session ended"))}
+	abortingSession(gw, s, rep, sess)
+	io := s.playerGearIOOf(rep, "Atank")
+	ev, ok, diff := recoverPlayerGear(context.Background(), io, path, st)
+	if ok || diff != "" {
+		t.Fatalf("a session that ended must not report the record settled: %q ok=%v diff=%q", ev, ok, diff)
+	}
+	if !strings.Contains(ev, "teardown connection lost") || !strings.Contains(ev, "session ended") {
+		t.Fatalf("the ended session must be named with its own answer: %q", ev)
+	}
+	if len(st.Moves) != 20 {
+		t.Fatalf("nothing may be undone on a dead session: %d", len(st.Moves))
+	}
+	r := &Runner{Client: rep.Client, Ledger: rep.Ledger, Server: "test2",
+		TeardownPoll: time.Millisecond, TeardownTimeout: 2 * time.Second, LogoutWait: 5 * time.Millisecond}
+	r.tbRunner = gw.sf.runner
+	problems, blocked := r.trialTeardownWith(context.Background(), rep, "t")
+	joined := strings.Join(problems, "; ")
+	if !strings.Contains(joined, "teardown connection lost") {
+		t.Fatalf("the trial must report the lost teardown connection: %v", problems)
+	}
+	if _, named := blocked["Atank"]; !named {
+		t.Fatalf("the player must be blocked for its next trial: %v", blocked)
+	}
+	if _, gearFailed := r.gearScoreReason(); !gearFailed {
+		t.Fatal("a disconnect answer must stop the sweep like a gear failure")
+	}
+	err := r.teardownUnproven("t", nil, problems, blocked)
+	td, isTD := err.(*TeardownUnproven)
+	if !isTD || !td.Gear {
+		t.Fatalf("the sweep stops on the gear failure, got %T %v", err, err)
 	}
 }
