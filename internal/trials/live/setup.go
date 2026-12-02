@@ -1079,11 +1079,12 @@ func (s *LiveSetup) playerGearIOOf(r *Repeat, player string) *playerGearIO {
 }
 
 // beginPlayerGear makes the player's record ready for this trial's moves. An
-// earlier trial (or a rerun of this one) that left moves or a snapshot has its
-// gear restored and proved first; then the server's own worn read is stored as
-// this trial's pre-trial snapshot BEFORE anything is moved, so the teardown can
-// prove every slot back even when a move's record is lost. A later repeat of
-// the same trial continues its snapshot instead of restoring between repeats.
+// earlier trial, an earlier run of this one, or a killed run that left moves or
+// a snapshot has its gear restored and proved first; then the server's own worn
+// read is stored as this trial's pre-trial snapshot BEFORE anything is moved, so
+// the teardown can prove every slot back even when a move's record is lost. The
+// same run and trial continues its own record (a later repeat, or the trial's
+// next player-gear step in the same repeat) instead of restoring in between.
 func (s *LiveSetup) beginPlayerGear(ctx context.Context, r *Repeat, io *playerGearIO, path string, st *playerGearState, eq EquipmentSnapshot) string {
 	trial, repeat, run := "", 0, ""
 	if r != nil {

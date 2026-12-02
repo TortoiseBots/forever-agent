@@ -381,6 +381,7 @@ func RunSweep(ctx context.Context, base string, plan []SweepTrial, repeats int,
 			var d *Disconnected
 			var td *TeardownUnproven
 			var ug *UnrecordedGrant
+			var lc *LeftoversNotCleared
 			// A trial that was scored keeps its verdict when only its
 			// teardown failed: the fight is the trial's, the dirty character
 			// is the next trial's problem (blocked above).
@@ -430,12 +431,17 @@ func RunSweep(ctx context.Context, base string, plan []SweepTrial, repeats int,
 				row.Teardown = "not proven: " + trimLen(err.Error(), 200)
 			}
 			rows = append(rows, row)
-			if row.Teardown != "" && !errors.As(err, &d) && !errors.As(err, &ug) && len(td.Blocked) > 0 && !td.Gear {
+			if row.Teardown != "" && !errors.As(err, &d) && !errors.As(err, &ug) && !errors.As(err, &lc) && len(td.Blocked) > 0 && !td.Gear {
 				// The dirty characters are blocked for their next trials
 				// (blocked above), so the trials using another one still run.
 				continue
 			}
 			switch {
+			case errors.As(err, &lc):
+				// A character's bags hold items the clear could not prove
+				// removed: no later trial may start on them, whatever
+				// character the teardown also named.
+				stopped = "leftovers on " + lc.Character + " not cleared"
 			case errors.As(err, &d):
 				stopped = "session lost after " + st.ID
 			case errors.As(err, &ug):

@@ -115,7 +115,11 @@ type playerGearState struct {
 	SnapshotSet    bool                       `json:"snapshot_set,omitempty"`
 	SnapshotTrial  string                     `json:"snapshot_trial,omitempty"`
 	SnapshotRepeat int                        `json:"snapshot_repeat,omitempty"`
-	At             string                     `json:"at,omitempty"`
+	// SnapshotRun is the run that took the snapshot (the runner's run
+	// stamp). A later repeat of the same run continues the snapshot; a new
+	// run of the same trial, or another trial, restores this record first.
+	SnapshotRun string `json:"snapshot_run,omitempty"`
+	At          string `json:"at,omitempty"`
 }
 
 // playerGearPath is the record file of one server's character.
@@ -256,7 +260,7 @@ func (st *playerGearState) seedKnown(eq EquipmentSnapshot) {
 }
 
 // setSnapshot records the worn gear this trial found, before its first move.
-func (st *playerGearState) setSnapshot(pieces map[int]playerGearPiece, trial string, repeat int) {
+func (st *playerGearState) setSnapshot(pieces map[int]playerGearPiece, trial string, repeat int, run string) {
 	snap := make(map[string]playerGearPiece, len(pieces))
 	for slot, p := range pieces {
 		p.Slot = slot
@@ -267,6 +271,7 @@ func (st *playerGearState) setSnapshot(pieces map[int]playerGearPiece, trial str
 	st.SnapshotSet = true
 	st.SnapshotTrial = trial
 	st.SnapshotRepeat = repeat
+	st.SnapshotRun = run
 }
 
 // snapshotPiece is the instance the pre-trial read had in one slot.
@@ -284,6 +289,7 @@ func (st *playerGearState) clearSnapshot() {
 	st.SnapshotSet = false
 	st.SnapshotTrial = ""
 	st.SnapshotRepeat = 0
+	st.SnapshotRun = ""
 }
 
 // sameMove reports whether two recorded moves name the same action, so a
@@ -1138,10 +1144,9 @@ func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearSta
 				continue // an unrelated piece holds the slot; never push it out
 			}
 			io.Reason = fmt.Sprintf("teardown: move the pre-trial instance %s from slot %d back to slot %d", want.GUID, other, slot)
-			took, why, uerr := io.unequip(ctx, playerGearPiece{Slot: other, Entry: int64(slots[other].Item), GUID: want.GUID})
+			took, _, uerr := io.unequip(ctx, playerGearPiece{Slot: other, Entry: int64(slots[other].Item), GUID: want.GUID})
 			attempted[slot] = true
 			if uerr != nil {
-				_ = why
 				continue // the compare below names the slot that still differs
 			}
 			if !took {
