@@ -10,9 +10,8 @@ import (
 // ClassPresets is the preset a class plays in a role when a run names none: one per class and role. The role is "dps"
 // unless the caller says otherwise. A class without a preset for the role is refused with the roles it has.
 //
-// This is the table `forever dungeon-play --brain` reads when its value names a rotation instead of a preset: the
-// rotation replaces the class list of the preset that role plays, as a dungeon run's leader mode does on the Turtle
-// side.
+// The Turtle daemon's leader mode reads this table when a run names no preset; a rotation-only `--brain` value uses
+// PresetForRotation instead, which finds the preset the file belongs to.
 var ClassPresets = map[uint8]map[string]string{
 	ClassWarrior: {"dps": "arms_warrior", "tank": "tank_warrior"},
 	ClassPaladin: {"dps": "ret_paladin", "healer": "holy_paladin"},
