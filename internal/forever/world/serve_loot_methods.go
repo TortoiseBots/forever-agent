@@ -177,14 +177,17 @@ type ServeGameObject struct {
 
 	// The transport fields, for a game object of type 11 or 15 only; omitted for every other object.
 	// TransportKind is "elevator" or "map_transport"; PeriodMS the path's period (0 when the client has no
-	// animation data); PathMS how far the transport is through its path; Stopped whether it stands still;
-	// PositionSource names where X/Y/Z come from: "animated" (the animation tables), "stationary" (the create's
-	// stationary position) or "unknown" (no position this phase: the distance is -1 and X/Y/Z are omitted).
-	TransportKind  string `json:"transport_kind,omitempty"`
-	PeriodMS       uint32 `json:"period_ms,omitempty"`
-	PathMS         *int64 `json:"path_ms,omitempty"`
-	Stopped        bool   `json:"stopped,omitempty"`
-	PositionSource string `json:"position_source,omitempty"`
+	// animation or path data); PathMS how far the transport is through its path; Stopped whether it stands still;
+	// PositionSource names where X/Y/Z come from: "animated" (an elevator's animation tables or a boat's rebuilt
+	// path), "stationary" (the create's stationary position) or "unknown" (no position this phase: the distance is
+	// -1 and X/Y/Z are omitted). Map is the map X/Y/Z belong to: a boat's path leg can be on another map than the
+	// character's, and its distance is then -1.
+	TransportKind  string  `json:"transport_kind,omitempty"`
+	PeriodMS       uint32  `json:"period_ms,omitempty"`
+	PathMS         *int64  `json:"path_ms,omitempty"`
+	Stopped        bool    `json:"stopped,omitempty"`
+	PositionSource string  `json:"position_source,omitempty"`
+	Map            *uint32 `json:"map,omitempty"`
 }
 
 // The GameObjectFlags bits the row uses (SharedDefines.h:3237-3255).
@@ -1052,23 +1055,43 @@ func (s *session) serveGameObjectRow(o *objects.Object, now time.Time) ServeGame
 		Locked: o.Info.GOFlags&goFlagLocked != 0, Usable: GOUsable(o.Info.GOType, o.Info.GOFlags),
 		DisplayID: o.Info.GODisplayID, CreatedBy: createdBy,
 	}
+	orientation := o.O
 	if st := o.TransportState; st != nil {
+		source := st.PositionSource(o.Positioned)
 		row.TransportKind = st.Kind.String()
 		row.PeriodMS = st.PeriodMS()
 		if p, ok := st.PathMS(now); ok {
 			row.PathMS = &p
 		}
 		row.Stopped = st.StoppedAt(now)
-		row.PositionSource = st.PositionSource(o.Positioned)
-		if row.PositionSource == "unknown" {
-			// A boat's create carries no position (its stationary position is 0,0,0, GameObject.cpp:884): report the
-			// position as unknown rather than 0,0,0, and no distance.
+		switch {
+		case st.Kind == objects.TransportMap:
+			// A boat or zeppelin's position, facing and map come from its path at the anchored path time.
+			if tx, ty, tz, to, mapID, ok := st.PathPositionAt(now); ok && source == "animated" {
+				x, y, z, orientation = tx, ty, tz, to
+				m := mapID
+				row.Map = &m
+			} else {
+				source = "unknown"
+			}
+		case source != "unknown":
+			m := s.world.MapID()
+			row.Map = &m
+		}
+		row.PositionSource = source
+		if source == "unknown" {
+			// An unplaced transport's create carries no position (its stationary position is 0,0,0,
+			// GameObject.cpp:884): report the position as unknown rather than 0,0,0, and no distance.
 			row.Distance, row.Distance2D = -1, -1
 			return row
 		}
 	}
-	orientation := o.O
 	row.X, row.Y, row.Z, row.O = &x, &y, &z, &orientation
+	if row.Map != nil && *row.Map != s.world.MapID() {
+		// The ship is on another map: its coordinates are real, but a distance from this character is not.
+		row.Distance, row.Distance2D = -1, -1
+		return row
+	}
 	row.Distance, row.Distance2D = objects.Distance(sx, sy, sz, x, y, z), objects.Distance(sx, sy, 0, x, y, 0)
 	return row
 }

@@ -100,7 +100,7 @@ forever-agent forever route-walk --plan FILE [--legs a-b|NAME,...] [--gm] --navm
 | `--gm` | off | Turns GM mode on for the walk and off at the end; also lets the entry teleport skip the instance's entrance checks. |
 | `--navmesh` | required | The ForeverCore mmaps folder (`MMMM.mmap`, `MMMM_XX_YY.mmtile`). |
 | `--parent` | none | `MAP=PARENT` pairs, comma separated. |
-| `--db2` | none | The server's `dbc/<locale>` folder: places elevators and the tram on their paths (the rows say `position_source`). |
+| `--db2` | none | The server's `dbc/<locale>` folder: places elevators, the tram, boats and zeppelins on their paths (the rows say `position_source`). |
 | `--enter` | `tele` | `tele`: the plan's `entrance_tele` row; `none`: the character is already placed. |
 | `--leave` | `tele` | After the last leg: the plan's `outside_tele` row, or `none`. |
 | `--confirm` | `gps` | `gps` reads the server's own position with `.gps`; `client` takes the last movement packet and shows a server correction as a deviation (no stall test). |

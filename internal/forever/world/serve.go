@@ -1141,8 +1141,9 @@ type ServeUnit struct {
 	CC bool `json:"cc,omitempty"`
 
 	// Transport is the transport the unit stands on (its guid and the offset in the transport's frame), omitted when
-	// it stands on the ground. While the transport is a placed elevator, X/Y/Z are the unit's world position from
-	// that offset; a boat's is unknown this phase, so the unit keeps the last world position the server sent.
+	// it stands on the ground. While the transport is placed (a lift on its animation, a boat on its path), X/Y/Z are
+	// the unit's world position from that offset; an unplaced transport's is unknown, so the unit keeps the last
+	// world position the server sent.
 	Transport *ServeTransport `json:"transport,omitempty"`
 }
 

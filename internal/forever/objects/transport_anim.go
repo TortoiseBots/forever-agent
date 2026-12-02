@@ -45,8 +45,8 @@ type TransportKind uint8
 const (
 	// TransportElevator is GAMEOBJECT_TYPE_TRANSPORT: a lift, the tram. Its position is animated from the tables.
 	TransportElevator TransportKind = iota + 1
-	// TransportMap is GAMEOBJECT_TYPE_MAP_OBJ_TRANSPORT: a boat or zeppelin. Phase 1 decodes it but does not place
-	// it (its path comes from TaxiPathNode.db2, a later phase), so its position is unknown.
+	// TransportMap is GAMEOBJECT_TYPE_MAP_OBJ_TRANSPORT: a boat or zeppelin. Its position comes from its
+	// TaxiPathNode.db2 path (Path); it is unknown while the client has no path or no time anchor for it.
 	TransportMap
 )
 
@@ -217,6 +217,10 @@ type TransportState struct {
 	// Anim is the entry's animation data, nil when the client has none (no --db2, a missing row): the object then
 	// keeps its stationary position.
 	Anim *TransportAnimation
+	// Path is a boat's or zeppelin's path from TaxiPathNode.db2 and the game object template's taxi path, speed and
+	// acceleration; nil without --db2 data or the template's query answer, and the ship's position then stays
+	// unknown.
+	Path *TransportTemplate
 	// Quat is GameObjectData::ParentRotation: the rotation the path points are multiplied by.
 	Quat [4]float32
 	// LevelMS is GameObjectData::Level (for a boat the period, for an elevator the end of the current move);
@@ -266,8 +270,14 @@ func (s *TransportState) PeriodMS() uint32 {
 	if s == nil {
 		return 0
 	}
-	if s.Kind == TransportMap && s.LevelMS > 0 {
-		return uint32(s.LevelMS)
+	if s.Kind == TransportMap {
+		if s.LevelMS > 0 {
+			return uint32(s.LevelMS)
+		}
+		if s.Path != nil {
+			return s.Path.TotalPathTime
+		}
+		return 0
 	}
 	if s.Anim == nil {
 		return 0
@@ -431,11 +441,19 @@ func (s *TransportState) ProgressMS(now time.Time) float64 {
 	return 0
 }
 
-// PositionAt is the object's world position at now: the path node pair around the progress, linearly interpolated,
+// PositionAt is the object's world position at now: for a boat or zeppelin on its rebuilt path, the path position
+// at its anchored path time; for an elevator, the path node pair around the progress, linearly interpolated,
 // multiplied by the parent rotation (a G3D row vector times the matrix, GameObject.cpp:322-334) and moved to the
-// stationary position. ok is false when the entry has no animation data.
+// stationary position. ok is false when the entry has neither data.
 func (s *TransportState) PositionAt(now time.Time) (x, y, z float32, ok bool) {
-	if s == nil || !s.Anim.Animated() {
+	if s == nil {
+		return 0, 0, 0, false
+	}
+	if s.Kind == TransportMap {
+		x, y, z, _, _, ok = s.PathPositionAt(now)
+		return x, y, z, ok
+	}
+	if !s.Anim.Animated() {
 		return 0, 0, 0, false
 	}
 	progress := s.ProgressMS(now)
@@ -454,6 +472,22 @@ func (s *TransportState) PositionAt(now time.Time) (x, y, z float32, ok bool) {
 	}
 	dst = rotateByQuaternion(dst, s.Quat)
 	return dst[0] + s.Stationary[0], dst[1] + s.Stationary[1], dst[2] + s.Stationary[2], true
+}
+
+// PathPositionAt is a boat's or zeppelin's world position, facing and map at now: Transport::Update's
+// ComputePosition on the path time PathMS anchors. ok is false while the path or its time anchor is unknown.
+func (s *TransportState) PathPositionAt(now time.Time) (x, y, z, o float32, mapID uint32, ok bool) {
+	if s == nil || s.Kind != TransportMap || s.Path == nil {
+		return 0, 0, 0, 0, 0, false
+	}
+	ms, ok := s.PathMS(now)
+	if !ok || ms < 0 {
+		return 0, 0, 0, 0, 0, false
+	}
+	if ms > math.MaxUint32 {
+		return 0, 0, 0, 0, 0, false
+	}
+	return s.Path.ComputePosition(uint32(ms))
 }
 
 // rotateByQuaternion multiplies v by the rotation matrix of q, as G3D's Vector3 * Matrix3 does: the row vector
@@ -494,6 +528,9 @@ func (s *TransportState) PathMS(now time.Time) (ms int64, ok bool) {
 		}
 	case TransportMap:
 		period := int64(s.LevelMS)
+		if period <= 0 && s.Path != nil {
+			period = int64(s.Path.TotalPathTime)
+		}
 		if period <= 0 || s.pathUnknown {
 			return 0, false
 		}
@@ -534,9 +571,10 @@ func (s *TransportState) StoppedAt(now time.Time) bool {
 	return s.resting
 }
 
-// PositionSource names where the object's reported position comes from: "animated" from the animation tables,
-// "stationary" from the create block's stationary position, "unknown" when the server sends no position this round
-// can use (a boat: the create's stationary position is 0,0,0 and is never its place, GameObject.cpp:884).
+// PositionSource names where the object's reported position comes from: "animated" from the animation tables (an
+// elevator) or the rebuilt path (a boat or zeppelin), "stationary" from the create block's stationary position,
+// "unknown" when the server sends no position this round can use (a boat without TaxiPathNode data or without its
+// template's query answer: the create's stationary position is 0,0,0 and is never its place, GameObject.cpp:884).
 func (s *TransportState) PositionSource(positioned bool) string {
 	if s == nil {
 		return ""
@@ -545,6 +583,9 @@ func (s *TransportState) PositionSource(positioned bool) string {
 	case s.Animated():
 		return "animated"
 	case s.Kind == TransportMap:
+		if s.Path != nil && !s.pathUnknown && s.PeriodMS() > 0 {
+			return "animated"
+		}
 		return "unknown"
 	case positioned:
 		return "stationary"

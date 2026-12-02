@@ -351,3 +351,106 @@ func TestObjectChoiceUsesThePlacedPosition(t *testing.T) {
 
 // near32 compares two floats within a hair.
 func near32(a, b float32) bool { return math.Abs(float64(a-b)) < 1e-4 }
+
+// shipRowNodes builds the TaxiPathNode rows of a straight path on mapID, node indices first..first+len(xs)-1.
+func shipRowNodes(pathID uint32, mapID uint16, first int, xs ...float32) []db2.TaxiPathNodeRow {
+	rows := make([]db2.TaxiPathNodeRow, len(xs))
+	for i, x := range xs {
+		rows[i] = db2.TaxiPathNodeRow{
+			ID: uint32(1000*int(pathID) + first + i), PathID: pathID, NodeIndex: int32(first + i), MapID: mapID,
+			Loc: [3]float32{x, 0, 0},
+		}
+	}
+	return rows
+}
+
+// TestTransportShipRowPlacedOnItsPath: a boat with its template's query answer and the taxi path rows is placed on
+// its path at the create's anchored path time, and the row names the map the coordinates belong to.
+func TestTransportShipRowPlacedOnItsPath(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	boat := wire.GUID{Low: 0x55, High: 0xF110000000000000}
+	w := objects.NewWorld(0)
+	w.SetTaxiPaths(objects.NewTaxiPathTable(
+		[]db2.TaxiPathRow{{ID: 7}},
+		shipRowNodes(7, 0, 0, 0, 100, 200, 300, 400, 500)))
+	w.SetGameObjectName(objects.GameObjectName{
+		Entry: 20808, Found: true, Type: 15,
+		Data: [objects.MaxGameObjectData]int32{7, 10, 10},
+	})
+	trApply(t, w, now,
+		trCreateBlock(boat, objects.TypeGameObject,
+			trMove([4]float32{0, 0, 0, 0}, true, 0, true, nil),
+			trGOValues(20808, 15, 24, 30000, [4]float32{0, 0, 0, 1})),
+	)
+	s := &session{world: w, nowFn: func() time.Time { return now }}
+	rows, err := s.serveGameObjects(serveGameObjectsParams{})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("gameobjects: %v %v", rows, err)
+	}
+	m := trJSON(t, rows[0])
+	if m["transport_kind"] != "map_transport" || m["position_source"] != "animated" {
+		t.Fatalf("the boat: %v", m)
+	}
+	// trMove writes TimeOffset 1000: the path time is 1000 ms, 10 yd into the first 100 yd segment (x=110).
+	if m["path_ms"] != float64(1000) {
+		t.Fatalf("path_ms: %v", m)
+	}
+	if m["map"] != float64(0) {
+		t.Fatalf("map: %v", m)
+	}
+	if x, _ := m["x"].(float64); !near32(float32(x), 110) || m["y"] != float64(0) || m["z"] != float64(0) {
+		t.Fatalf("position: %v", m)
+	}
+	if _, ok := m["o"]; !ok {
+		t.Fatalf("the ship reports its facing: %v", m)
+	}
+	// Two seconds later it is 30 yd in: x=130.
+	s.nowFn = func() time.Time { return now.Add(2 * time.Second) }
+	rows, err = s.serveGameObjects(serveGameObjectsParams{})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("gameobjects later: %v %v", rows, err)
+	}
+	if m := trJSON(t, rows[0]); m["path_ms"] != float64(3000) {
+		t.Fatalf("two seconds later: %v", m)
+	} else if x, _ := m["x"].(float64); !near32(float32(x), 130) {
+		t.Fatalf("two seconds later: %v", m)
+	}
+}
+
+// TestTransportShipRowOnAnotherMap: a boat whose path time is on a later leg reports that leg's map and position,
+// with no distance from a character on this map.
+func TestTransportShipRowOnAnotherMap(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	boat := wire.GUID{Low: 0x56, High: 0xF110000000000000}
+	w := objects.NewWorld(0)
+	nodes := shipRowNodes(7, 0, 0, 0, 100, 200, 300, 400)
+	nodes = append(nodes, shipRowNodes(7, 1, 5, 0, 100, 200, 300, 400)...)
+	w.SetTaxiPaths(objects.NewTaxiPathTable([]db2.TaxiPathRow{{ID: 7}}, nodes))
+	w.SetGameObjectName(objects.GameObjectName{
+		Entry: 20808, Found: true, Type: 15,
+		Data: [objects.MaxGameObjectData]int32{7, 10, 10},
+	})
+	// Each leg is 200 yd at 10 yd/s: 20000 ms. With TimeOffset 1000 the create is at 26000 ms, leg 1 at 6000 ms.
+	trApply(t, w, now,
+		trCreateBlock(boat, objects.TypeGameObject,
+			trMove([4]float32{0, 0, 0, 0}, true, 25000, true, nil),
+			trGOValues(20808, 15, 24, 40000, [4]float32{0, 0, 0, 1})),
+	)
+	s := &session{world: w, nowFn: func() time.Time { return now }}
+	rows, err := s.serveGameObjects(serveGameObjectsParams{})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("gameobjects: %v %v", rows, err)
+	}
+	m := trJSON(t, rows[0])
+	if m["position_source"] != "animated" || m["map"] != float64(1) {
+		t.Fatalf("the boat on the other map: %v", m)
+	}
+	if x, _ := m["x"].(float64); !near32(float32(x), 160) || m["distance"] != float64(-1) || m["distance_2d"] != float64(-1) {
+		t.Fatalf("the other map's position and distance: %v", m)
+	}
+	// A map-local radius does not match a ship on another map.
+	near, err := s.serveGameObjects(serveGameObjectsParams{Within: 1000})
+	if err != nil || len(near) != 0 {
+		t.Fatalf("within 1000: %v %v", near, err)
+	}
+}
