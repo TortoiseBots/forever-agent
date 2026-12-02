@@ -358,6 +358,14 @@ func Build(p *dungeon.Plan, opt Options) (Result, error) {
 	if len(p.Legs) == 0 || len(p.Legs) > MaxLegs {
 		return Result{}, fmt.Errorf("plan %s: %d legs (1-%d)", name, len(p.Legs), MaxLegs)
 	}
+	// A plan blocked for Forever writes no runnable row: its forever_status names the capability the module lacks (Deep
+	// water needs a swim leg the format has). The gate is here, beside the row builder, so an opt-in leg selection
+	// (--with-legs) or a driver reading the plan cannot walk around it; the Turtle export still writes the legs.
+	if opt.Server == ServerForever {
+		if word, _, _ := strings.Cut(p.ForeverStatus, " "); word == dungeon.ForeverBlocked {
+			return Result{Warnings: []string{fmt.Sprintf("plan %s: forever_status %s: no runnable row", name, p.ForeverStatus)}}, nil
+		}
+	}
 	source := opt.Source
 	if source == "" {
 		source = "forever-agent dungeons/" + name + ".json"
