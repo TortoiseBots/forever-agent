@@ -192,6 +192,53 @@ func (s *session) factionTemplate(id uint32) (tables.FactionTemplate, error) {
 	return tables.ParseFactionTemplate(data, id)
 }
 
+// reactionsFor resolves several units' faction templates against this character's own in one batch: the
+// templates the server holds, each template's hostility to the character, the core's Unit::IsHostileTo
+// direction. It is the reader for a caller that asks about many units at once (the brain's Units): one
+// query batch, never one per unit, and a template the server does not hold is left out of the map.
+func (s *session) reactionsFor(templates []int32) map[int32]bool {
+	out := map[int32]bool{}
+	own, err := s.ownFactionTemplate()
+	if err != nil {
+		return out
+	}
+	ids := make([]uint32, 0, len(templates))
+	seen := make(map[uint32]bool, len(templates))
+	for _, t := range templates {
+		if t <= 0 || seen[uint32(t)] {
+			continue
+		}
+		seen[uint32(t)] = true
+		ids = append(ids, uint32(t))
+	}
+	if len(ids) == 0 {
+		return out
+	}
+	records, err := s.fetchRecords(tables.TableFactionTemplate, ids)
+	if err != nil {
+		// The fetch failed (no reply, a dead link): keep what the cache already holds instead of
+		// reporting every unit as friendly, which would hide the fight from the brain.
+		records = map[uint32][]byte{}
+		for _, id := range ids {
+			if data, found, ok := s.dbCache().Get(tables.TableFactionTemplate, id); ok && found {
+				records[id] = data
+			}
+		}
+	}
+	for _, id := range ids {
+		data, ok := records[id]
+		if !ok {
+			continue
+		}
+		mob, err := tables.ParseFactionTemplate(data, id)
+		if err != nil {
+			continue
+		}
+		out[int32(id)] = mob.IsHostileTo(own)
+	}
+	return out
+}
+
 // hostileToSelf reports whether the mob with the model's faction template
 // id is hostile to the character: the mob's template against the
 // character's own, the core's own Unit::IsHostileTo direction. A template

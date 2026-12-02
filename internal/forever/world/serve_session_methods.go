@@ -640,6 +640,13 @@ func registerServeMethods(srv *rpc.Server, st *serveState) {
 		return s.serveTarget(p)
 	}))
 	srv.Register("chat", serveCallTyped(st, func(s *session, ctx context.Context, p serveChatParams) (serveEmpty, error) {
+		// Chat text reaches the core's command parser too, so a `.tb` run start or resume hides behind it: the
+		// brain owns the character, and the message must not start a run beside it.
+		if moduleRunDrives(p.Text) {
+			if err := st.brainDriverError("chat"); err != nil {
+				return serveEmpty{}, err
+			}
+		}
 		return serveEmpty{}, s.serveChat(ctx, p.Type, p.Text, p.To)
 	}))
 	srv.Register("join_channel", serveCallTyped(st, func(s *session, ctx context.Context, p serveChannelParams) (ServeChannelJoin, error) {
@@ -693,6 +700,13 @@ func registerServeMethods(srv *rpc.Server, st *serveState) {
 		return st.serveTrialUnits(p)
 	}))
 	srv.Register("gm", serveCallTyped(st, func(s *session, ctx context.Context, p serveGMTextParams) (ServeCommand, error) {
+		// The raw line reaches the module like any other, so a run start or resume hides behind it: the brain
+		// owns the character, and the line must not start a run beside it.
+		if moduleRunDrives(p.Text) {
+			if err := st.brainDriverError("gm"); err != nil {
+				return ServeCommand{}, err
+			}
+		}
 		if err := s.serveGMUnitLine("gm", p.Text); err != nil {
 			return ServeCommand{}, err
 		}
@@ -723,6 +737,13 @@ func registerServeMethods(srv *rpc.Server, st *serveState) {
 		return s.serveGMAura(ctx, p)
 	}))
 	srv.Register("bot", serveCallTyped(st, func(s *session, ctx context.Context, p serveBotParams) (ServeCommand, error) {
+		// The bot door forwards a raw `.tb` line, so a run start or resume hides behind it: the brain owns the
+		// character, and the line must not start a run beside it.
+		if moduleRunDrives(p.Line) {
+			if err := st.brainDriverError("bot"); err != nil {
+				return ServeCommand{}, err
+			}
+		}
 		rep, err := s.serveBot(ctx, p.Line, time.Duration(p.WaitMS)*time.Millisecond, p.MaxLines)
 		if err != nil {
 			return ServeCommand{}, err
@@ -972,9 +993,10 @@ func registerServeMethods(srv *rpc.Server, st *serveState) {
 	registerBankMethods(srv, st)
 	registerAddonHostMethods(srv, st)
 
-	registerDungeonMethods(srv, st) // #216: dungeon_run/status/stop/pause/resume and plan_check
-	registerBotViewMethods(srv, st) // #216: bot_view
-	registerTBMMethods(srv, st)     // #216: tbm, tbm_handshake, tbm_send
+	registerDungeonMethods(srv, st)         // #216: dungeon_run/status/stop/pause/resume and plan_check
+	registerBotViewMethods(srv, st)         // #216: bot_view
+	registerTBMMethods(srv, st)             // #216: tbm, tbm_handshake, tbm_send
+	registerBrainMethods(srv, st, st.brain) // #313 piece 1 phase 4: brain_start/status/stop on Forever
 	// #216: the old names this server refuses answer -32003 with their
 	// documented reason (serve_rpc_methods.go); no name is left "not ported".
 	registerRefusedMethods(srv)

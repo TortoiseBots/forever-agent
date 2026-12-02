@@ -10,6 +10,7 @@ package world
 import (
 	"time"
 
+	"github.com/pjerra/forever-agent/internal/events"
 	"github.com/pjerra/forever-agent/internal/forever/combat"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
 	"github.com/pjerra/forever-agent/internal/foreverspells"
@@ -84,6 +85,23 @@ func (s *session) feedOwnSpellStart(v *combat.SpellCast) {
 	s.ownCastID = v.CastID
 	s.ownFailedCastID = wire.EmptyGUID
 	s.ownSpellState().CastStarted(uint32(v.SpellID), v.CastTime, spellTargetGUID(v.Target.Unit))
+}
+
+// onOwnChannelStart records the player's own SMSG_SPELL_CHANNEL_START (#313 piece 1 phase 4): the spell
+// state's channel view, which CastState reports as "channelling" and the cast port refuses beside a running
+// cast. The core sends it for every channelled spell of the caster (Spell::SendChannelStart).
+func (s *session) onOwnChannelStart(spellID int32, durMS uint32) {
+	s.ownSpellState().ChannelStarted(uint32(spellID), durMS)
+	s.spellEvent(events.KindChannelStart, spellID, map[string]any{"ms": durMS})
+}
+
+// onOwnChannelUpdate records the player's own SMSG_SPELL_CHANNEL_UPDATE: the time the channel has left,
+// and its end (0 left) as the channel_end event.
+func (s *session) onOwnChannelUpdate(remainingMS int32) {
+	ended, spell := s.ownSpellState().ChannelUpdated(uint32(max(remainingMS, 0)))
+	if ended {
+		s.spellEvent(events.KindChannelEnd, int32(spell), nil)
+	}
 }
 
 // feedOwnSpellGo records the player's own SMSG_SPELL_GO: the cast is over and its cooldowns start from the

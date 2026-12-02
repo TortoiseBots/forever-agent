@@ -137,6 +137,9 @@ func (st *serveState) serveFollowStart(s *session, p serveFollowParams) (ServeFo
 		cfg.Tick = time.Duration(*p.TickMS) * time.Millisecond
 	}
 
+	if st.brainRunning() {
+		return ServeFollow{}, &rpc.Error{Code: rpc.CodeGame, Message: "follow_start: brain_start is driving the character (brain_stop it first)"}
+	}
 	st.mu.Lock()
 	if st.follow != nil && !st.follow.finished {
 		st.mu.Unlock()
@@ -200,6 +203,17 @@ func followEndedOnItsOwn(st *serveState, run *followRun) bool {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	return run.finished && !run.cancelled
+}
+
+// runningFollowLead is the lead of the follow loop that is still running, or "" when none is: the brain's start
+// refuses beside a loop that drives the character's movement.
+func (st *serveState) runningFollowLead() string {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.follow == nil || st.follow.finished {
+		return ""
+	}
+	return st.follow.lead
 }
 
 // followStopResult cancels nothing (the caller cancels first) and waits, bounded, for run's result, as the teardown

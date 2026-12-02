@@ -205,6 +205,32 @@ type SpellSource interface {
 	Lookup(id uint32) (SpellRow, bool)
 }
 
+// SpellData is the spell metadata the brain reads while it plays: what a rule asks of a spell
+// (its cost, range, cast time, effects and flags) and the names auras, holds and failures are
+// reported by. The Turtle table (internal/spells) is the default; a brain on another server
+// (the Forever session) gets its own table injected through Config.Data.
+type SpellData interface {
+	// Lookup is one spell's metadata, false for an id the source does not hold.
+	Lookup(id uint32) (spells.Meta, bool)
+	// Name is the spell's name, "" when the source does not name the id.
+	Name(id uint32) string
+	// IDsByName are the ids of a name, case-insensitive.
+	IDsByName(name string) []uint32
+}
+
+// TurtleData is the Turtle spell data (internal/spells): the source every brain reads unless
+// one is injected.
+type TurtleData struct{}
+
+// Lookup is spells.Lookup.
+func (TurtleData) Lookup(id uint32) (spells.Meta, bool) { return spells.Lookup(id) }
+
+// Name is spells.Name.
+func (TurtleData) Name(id uint32) string { return spells.Name(id) }
+
+// IDsByName is spells.IDsByName.
+func (TurtleData) IDsByName(name string) []uint32 { return spells.IDsByName(name) }
+
 // TurtleSpells is the Turtle spell data (internal/spells): the source every Turtle rotation is
 // checked against, and the default of Validate, ParseRotation and rotation show.
 type TurtleSpells struct{}
@@ -550,8 +576,6 @@ func shortSHA(data []byte) string {
 	h := sha256.Sum256(data)
 	return hex.EncodeToString(h[:])[:12]
 }
-
-func spellMeta(id uint32) (spells.Meta, bool) { return spells.Lookup(id) }
 
 func knownClassName(n string) bool {
 	for _, ci := range classTable {
@@ -999,7 +1023,7 @@ func (w *Conditions) heal() bool {
 // cannot run, with no fallback to the highest rank (the KB asks for that rank deliberately).
 func knownRank(c *Ctx, name string, rank int) (uint32, bool) {
 	for _, id := range c.Spells.Ranks(name) {
-		if m, ok := spellMeta(id); ok && int(m.Rank) == rank {
+		if m, ok := c.Meta(id); ok && int(m.Rank) == rank {
 			return id, true
 		}
 	}

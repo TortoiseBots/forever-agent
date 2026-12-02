@@ -67,8 +67,8 @@ type Hazard struct {
 }
 
 // periodic damage auras: SPELL_AURA_PERIODIC_DAMAGE, _LEECH, _DAMAGE_PERCENT (SpellAuraDefines.h).
-func periodicDamage(spell uint32) bool {
-	m, ok := spells.Lookup(spell)
+func periodicDamage(c *Ctx, spell uint32) bool {
+	m, ok := c.Meta(spell)
 	if !ok {
 		return false
 	}
@@ -88,7 +88,7 @@ func harmfulArea(c *Ctx, d world.DynamicObject) bool {
 		return false
 	}
 	for _, a := range c.Self.Auras {
-		if a.SpellID == d.Spell && a.Harmful && periodicDamage(a.SpellID) {
+		if a.SpellID == d.Spell && a.Harmful && periodicDamage(c, a.SpellID) {
 			return true // the player is being burnt by this very spell, whoever the object says cast it
 		}
 	}
@@ -100,7 +100,7 @@ func harmfulArea(c *Ctx, d world.DynamicObject) bool {
 	if u, ok := c.Unit(d.Caster); ok {
 		return hostileMob(u)
 	}
-	if m, ok := spells.Lookup(d.Spell); ok {
+	if m, ok := c.Meta(d.Spell); ok {
 		return m.Flags.Has(spells.FlagHarmful) || m.Flags.Has(spells.FlagDamage)
 	}
 	return false

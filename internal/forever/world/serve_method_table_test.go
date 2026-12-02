@@ -52,11 +52,12 @@ func TestServeMethodTableRefusals(t *testing.T) {
 			t.Fatalf("%q: refusal %q, want %q", name, got, want)
 		}
 	}
-	// The names the brief names one by one are on the right side of the table: the client brain and its tuning,
-	// the client dungeon finder, the add-on's own buttons, the two step verbs and the Turtle toolkit are refused;
-	// the add-on host, the run verbs, plan_check, bot_view and the three TBM methods are implemented.
+	// The names the brief names one by one are on the right side of the table: the brain's tuning, the client
+	// dungeon finder, the add-on's own buttons, the two step verbs and the Turtle toolkit are refused; the client
+	// brain itself (#313 piece 1 phase 4), the add-on host, the run verbs, plan_check, bot_view and the three TBM
+	// methods are implemented.
 	for _, name := range []string{
-		"brain_start", "brain_status", "brain_stop", "tune_list", "tune_set",
+		"tune_list", "tune_set",
 		"lfg_auto", "lfg_join", "lfg_leave", "lfg_listing_role", "lfg_listings", "lfg_proposal_answer",
 		"lfg_role_check_answer", "lfg_status",
 		"addon_click",
@@ -67,6 +68,7 @@ func TestServeMethodTableRefusals(t *testing.T) {
 		}
 	}
 	for _, name := range []string{
+		"brain_start", "brain_status", "brain_stop",
 		"addon_start", "addon_state", "addon_stop", "addon_tick",
 		"dungeon_run", "dungeon_status", "dungeon_stop", "dungeon_pause", "dungeon_resume",
 		"plan_check", "bot_view", "tbm", "tbm_handshake", "tbm_send",

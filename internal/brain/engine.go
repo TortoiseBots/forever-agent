@@ -13,6 +13,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/pjerra/forever-agent/internal/spells"
 	"github.com/pjerra/forever-agent/internal/spellstate"
 	"github.com/pjerra/forever-agent/internal/world"
 )
@@ -43,6 +44,7 @@ const (
 	ResultNotPossible Result = "not_possible" // it could not run now (cooldown, power, range, no target, a hold)
 	ResultVetoed      Result = "vetoed"       // a multiplier zeroed its relevance
 	ResultError       Result = "error"        // it ran and the game call failed
+	ResultSkipped     Result = "skipped"      // nothing was sent because the client holds no data the call needs; passed over
 )
 
 // ThreatKind says how an action adds threat; multipliers veto by it.
@@ -189,6 +191,9 @@ type Ctx struct {
 	// RestOK says out-of-combat upkeep (buffs, drinking) may run now. A brain started by hand always allows it;
 	// the dungeon driver allows it only at its rest gates, so the brain never sits down in the middle of a walk.
 	RestOK bool
+	// Data is the spell data the rules read (the brain's Config.Data): the Turtle table, or the
+	// server's own table on a Forever session. Nil reads the Turtle table.
+	Data SpellData
 
 	vals  valueCache
 	lock  *MoveLock
@@ -198,6 +203,22 @@ type Ctx struct {
 	byID  map[world.GUID]*world.Unit
 	mem   *memory
 	trace []Decision
+}
+
+// Meta is one spell's metadata from the tick's spell data.
+func (c *Ctx) Meta(id uint32) (spells.Meta, bool) {
+	if c.Data == nil {
+		return spells.Lookup(id)
+	}
+	return c.Data.Lookup(id)
+}
+
+// SpellName is the tick's spell data's name for a spell.
+func (c *Ctx) SpellName(id uint32) string {
+	if c.Data == nil {
+		return spells.Name(id)
+	}
+	return c.Data.Name(id)
 }
 
 // cast sends a cast and remembers its target: the server's refusal names the spell but not the target, and a refusal for line of
@@ -403,6 +424,13 @@ func (b *Brain) run(ctx context.Context, c *Ctx, a *Action, trigger string, rel 
 		err = c.cast(cctx, d.Spell, t)
 	}
 	if err != nil {
+		var skip itemSkippedError
+		if errors.As(err, &skip) {
+			// Nothing went out: the client holds no item data the use needs. The decision says so (once per
+			// window, as other non-ok decisions are), and nothing is held or counted as an action.
+			d.Result, d.Why, d.Error = ResultSkipped, "no_item_data", err.Error()
+			return d
+		}
 		d.Result, d.Error = ResultError, err.Error()
 		if errors.Is(err, errStepStopping) {
 			return d // a moment's matter, not a failure: no hold, the next tick tries again

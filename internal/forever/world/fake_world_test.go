@@ -349,6 +349,9 @@ type fakeServer struct {
 	// scenario saw.
 	serveKnownSpells []int32
 	serveCasts       int
+	// serveCancels counts the CMSG_CANCEL_CAST packets the scenario saw (a driver's stop must not send one for
+	// a character it never drove).
+	serveCancels int
 	// serveLeaderName names the fake creature (it answers the client's creature query with it), so a follow can
 	// resolve it by name; serveLeaderX moves it (default 1005, five yards east of the character at 1000).
 	serveLeaderName string

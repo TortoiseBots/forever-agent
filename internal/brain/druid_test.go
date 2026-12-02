@@ -253,11 +253,11 @@ func TestDruidSpellData(t *testing.T) {
 		t.Errorf("Growl does not taunt: %v", m.Flags.Names())
 	}
 	// Regrowth is a direct heal with a heal over time; Rejuvenation only the latter; the cures dispel.
-	if m, _ := spells.Lookup(drRegrowth1); healDirectAmount(m, 40) == 0 || healAmount(m, 40) <= healDirectAmount(m, 40) {
-		t.Errorf("Regrowth: direct %v all %v", healDirectAmount(m, 40), healAmount(m, 40))
+	if m, _ := spells.Lookup(drRegrowth1); healDirectAmount(&Ctx{}, m, 40) == 0 || healAmount(&Ctx{}, m, 40) <= healDirectAmount(&Ctx{}, m, 40) {
+		t.Errorf("Regrowth: direct %v all %v", healDirectAmount(&Ctx{}, m, 40), healAmount(&Ctx{}, m, 40))
 	}
-	if m, _ := spells.Lookup(drRejuv1); healDirectAmount(m, 40) != 0 || healAmount(m, 40) == 0 {
-		t.Errorf("Rejuvenation: direct %v all %v", healDirectAmount(m, 40), healAmount(m, 40))
+	if m, _ := spells.Lookup(drRejuv1); healDirectAmount(&Ctx{}, m, 40) != 0 || healAmount(&Ctx{}, m, 40) == 0 {
+		t.Errorf("Rejuvenation: direct %v all %v", healDirectAmount(&Ctx{}, m, 40), healAmount(&Ctx{}, m, 40))
 	}
 	// The cures dispel.
 	for _, id := range []uint32{drRemoveCurse, drAbolish, drCurePoison} {

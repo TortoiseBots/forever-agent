@@ -28,6 +28,7 @@ When you want to drive a character from a script, read the daemon area; for a du
 * [Status and world reads](daemon/status-and-world-reads.md) - Read the character's own state and the units, game objects, ground spells, item data and map picture around it.
 * [Movement](daemon/movement.md) - Move the character with straight walks, navmesh routes and follow loops, ask the navmesh what ground is walkable, and check a walk live.
 * [Method index](daemon/method-index.md) - Every method a forever serve daemon registers, with its parameters, what it does and the page that explains it.
+* [The client brain](daemon/brain.md) - Run the client brain on the serving character, cast through its cast port, and read its decisions, holds and spell data.
 * [Events and logs](daemon/events-and-logs.md) - Read the combat log, the session's ordered event stream and the chat log, with cursors and long-poll waits.
 
 # Player actions

@@ -202,6 +202,52 @@ func (s Spell) Flags() spells.Flags {
 	return fl
 }
 
+func (s Spell) Meta() spells.Meta {
+	m := spells.Meta{
+		ID:           s.ID,
+		Rank:         s.Rank,
+		Level:        uint8(min(s.Level, 255)),
+		Power:        s.Power,
+		Cost:         s.Cost,
+		CostPct:      uint32(s.CostPct + 0.5),
+		CastMS:       s.CastMS,
+		RangeMin:     s.RangeMin,
+		RangeMax:     s.RangeMax,
+		CooldownMS:   s.RecoveryMS,
+		Category:     uint32(s.Category),
+		CategoryCDMS: s.CategoryRecoveryMS,
+		GCDCategory:  uint32(s.GCDCategory),
+		GCDMS:        uint32(s.GCDMS),
+		School:       schoolOf(s.SchoolMask),
+		Dispel:       s.Dispel,
+		Mechanic:     s.Mechanic,
+		DurationMS:   s.DurationMS,
+		Flags:        s.Flags(),
+	}
+	for i, e := range s.Effects {
+		if i == len(m.Effects) {
+			break
+		}
+		// Effect.Base is the DB2 base points; the 1.12 shape adds a die roll this table does not
+		// carry, so Dice, Sides and PerLevel stay zero and a direct effect reads as its base + 1,
+		// the smallest value the 1.12 shape gives one.
+		m.Effects[i] = spells.Effect{Effect: uint8(min(e.Effect, 255)), Aura: uint8(max(min(e.Aura, 255), 0)), Base: int32(e.Base)}
+	}
+	return m
+}
+
+// schoolOf turns SpellMisc.SchoolMask (one bit per school) into the 1.12 school number the
+// brain's rules use: the lowest bit set, 0 physical through 6 arcane. A multi-school spell
+// reads as its first school; 0 when the mask names none.
+func schoolOf(mask uint8) uint8 {
+	for i := range 8 {
+		if mask&(1<<i) != 0 {
+			return uint8(i)
+		}
+	}
+	return 0
+}
+
 // classSet is the nine class words a spells.tsv row may carry ("" for a crowd-control-only row).
 var classSet = map[string]bool{
 	"": true, "warrior": true, "paladin": true, "hunter": true, "rogue": true,

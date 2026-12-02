@@ -4,7 +4,6 @@ import (
 	"slices"
 
 	"github.com/pjerra/forever-agent/internal/events"
-	"github.com/pjerra/forever-agent/internal/spells"
 	"github.com/pjerra/forever-agent/internal/tactics"
 	"github.com/pjerra/forever-agent/internal/world"
 )
@@ -101,7 +100,7 @@ func tacticInterrupt(c *Ctx, spell uint32) bool {
 		return false
 	}
 	for _, r := range t.Interrupt {
-		if r.Matches(spell, spells.Name) {
+		if r.Matches(spell, c.SpellName) {
 			return true
 		}
 	}
@@ -115,7 +114,7 @@ func tacticDispel(c *Ctx, a world.Aura) bool {
 		return false
 	}
 	for _, r := range t.Dispel {
-		if r.MatchesAura(a.SpellID, a.Name, spells.Name) {
+		if r.MatchesAura(a.SpellID, a.Name, c.SpellName) {
 			return true
 		}
 	}
@@ -129,7 +128,7 @@ func tacticNoDispel(c *Ctx, a world.Aura) bool {
 		return false
 	}
 	for _, r := range t.NoDispel {
-		if r.MatchesAura(a.SpellID, a.Name, spells.Name) {
+		if r.MatchesAura(a.SpellID, a.Name, c.SpellName) {
 			return true
 		}
 	}
@@ -143,7 +142,7 @@ func tacticGround(c *Ctx, spell uint32) bool {
 		return false
 	}
 	for _, m := range t.MoveOut {
-		if m.Ground != nil && m.Ground.Matches(spell, spells.Name) {
+		if m.Ground != nil && m.Ground.Matches(spell, c.SpellName) {
 			return true
 		}
 	}
@@ -163,7 +162,7 @@ func tacticCastHazards(c *Ctx) []Hazard {
 		}
 		for i := range c.Units {
 			u := &c.Units[i]
-			if !hostileMob(u) || u.Casting == nil || u.Distance < 0 || !m.Cast.Matches(u.Casting.SpellID, spells.Name) {
+			if !hostileMob(u) || u.Casting == nil || u.Distance < 0 || !m.Cast.Matches(u.Casting.SpellID, c.SpellName) {
 				continue
 			}
 			out = append(out, Hazard{Center: unitPos(u), Radius: m.YardsOf(), Spell: u.Casting.SpellID})

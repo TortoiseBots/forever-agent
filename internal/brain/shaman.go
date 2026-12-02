@@ -267,7 +267,7 @@ func haveItem(c *Ctx, entry uint32) bool {
 func totemSpellFor(c *Ctx, name string, el int) (uint32, bool) {
 	ranks := c.Spells.Ranks(name) // lowest first
 	for i := len(ranks) - 1; i >= 0; i-- {
-		if m, ok := spells.Lookup(ranks[i]); ok {
+		if m, ok := c.Meta(ranks[i]); ok {
 			if got, isTotem := totemElement(m); isTotem && got == el {
 				return ranks[i], true
 			}
@@ -369,7 +369,7 @@ func shamanTotems(name string, prefs totemPrefs, rel float32) *Strategy {
 					return nil
 				}
 				life := totemDefLife
-				if m, found := spells.Lookup(p.Spell); found && m.DurationMS > 0 {
+				if m, found := c.Meta(p.Spell); found && m.DurationMS > 0 {
 					life = time.Duration(m.DurationMS) * time.Millisecond
 				}
 				// The record waits for the spell to go off (noteTotemGo): a refused cast leaves no totem in the slot.
@@ -423,7 +423,7 @@ func imbueSpellNow(c *Ctx) (id uint32, life time.Duration, ok bool) {
 	for _, n := range imbueNames {
 		ranks := c.Spells.Ranks(n)
 		for i := len(ranks) - 1; i >= 0; i-- {
-			m, found := spells.Lookup(ranks[i])
+			m, found := c.Meta(ranks[i])
 			if !found {
 				continue
 			}

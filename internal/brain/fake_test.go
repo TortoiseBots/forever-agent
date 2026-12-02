@@ -59,18 +59,19 @@ type castCall struct {
 // fakeGame is a scripted world: the test sets the units, the party and the spellbook, and reads back what the
 // brain did. A cast goes off at once (the spell state sees SPELL_START and SPELL_GO) unless slow is set.
 type fakeGame struct {
-	mu       sync.Mutex
-	clk      *fakeClock
-	st       *spellstate.State
-	self     world.Unit
-	selfOK   bool
-	units    []world.Unit
-	party    []Member
-	selected world.GUID
-	items    []world.Item
-	castErr  error
-	slow     bool // a cast stays in progress (SPELL_START without SPELL_GO)
-	block    chan struct{}
+	mu        sync.Mutex
+	clk       *fakeClock
+	st        *spellstate.State
+	self      world.Unit
+	selfOK    bool
+	units     []world.Unit
+	party     []Member
+	selected  world.GUID
+	items     []world.Item
+	castErr   error
+	useNoData map[uint32]bool // items the scripted client refuses with ErrNoItemData (no data names their on-use spell)
+	slow      bool            // a cast stays in progress (SPELL_START without SPELL_GO)
+	block     chan struct{}
 
 	casts   []castCall
 	faces   []world.GUID
@@ -210,6 +211,9 @@ func (f *fakeGame) UseItem(ctx context.Context, entry uint32) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.used = append(f.used, entry)
+	if f.useNoData[entry] {
+		return ErrNoItemData
+	}
 	return nil
 }
 
