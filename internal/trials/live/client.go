@@ -127,6 +127,23 @@ func IsDisconnected(err error) bool {
 	return false
 }
 
+// CallAborted reports a call that ended before a reply because its context
+// was cancelled or its deadline expired: the serve client aborts the request,
+// closes the connection and answers "the call was aborted and the connection
+// is closed". The call reached no decision, so a teardown step retries it on a
+// fresh bounded context instead of counting it as an attempt that failed.
+func CallAborted(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "the call was aborted and the connection is closed") ||
+		strings.Contains(s, "the call did not stop within")
+}
+
 // EventsPage is one `events` answer.
 type EventsPage struct {
 	Events  []map[string]any `json:"events"`

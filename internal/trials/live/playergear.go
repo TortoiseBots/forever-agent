@@ -402,6 +402,43 @@ type playerGearIO struct {
 	// unequip answers put the pieces it took off (nil when the caller keeps
 	// none: the put-back then uses the module's instance form).
 	Landings *gearLandings
+	// Step, when set, mints the fresh bounded context of one teardown step.
+	// The teardown sets it so the record's work never runs on a context an
+	// earlier move (or the trial's own connection) already spent; a caller
+	// without one keeps the context it was given.
+	Step func() (context.Context, context.CancelFunc)
+	// aborted is the last call that ended because its context was cancelled
+	// or its connection closed: its outcome is unknown, so the restore says
+	// the session is lost instead of reporting a failed read as a difference.
+	aborted error
+}
+
+// stepCtx is the context of one teardown step: a fresh bounded one when the
+// teardown supplies the factory, the caller's own otherwise.
+func (io *playerGearIO) stepCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	if io.Step != nil {
+		return io.Step()
+	}
+	return ctx, func() {}
+}
+
+// recordAbort keeps the last call that reached no decision. A read that
+// aborted proves nothing about the gear, so its caller must not read the
+// failure as a worn difference or an unproved slot.
+func (io *playerGearIO) recordAbort(err error) error {
+	if CallAborted(err) {
+		io.aborted = err
+	}
+	return err
+}
+
+// takeAbort clears and returns the call that reached no decision since the
+// last check, so an abort that was retried successfully is never read onto a
+// later, unrelated failure.
+func (io *playerGearIO) takeAbort() error {
+	err := io.aborted
+	io.aborted = nil
+	return err
 }
 
 // recordLanding keeps where the module's unequip answer put one instance.
@@ -463,7 +500,7 @@ func (io *playerGearIO) gear(ctx context.Context) (map[int]int64, error) {
 	defer cancel()
 	rep, err := io.TB.GearShow(tctx, io.Player)
 	if err != nil {
-		return nil, fmt.Errorf(".tb gear %s show: %w", io.Player, err)
+		return nil, fmt.Errorf(".tb gear %s show: %w", io.Player, io.recordAbort(err))
 	}
 	worn := make(map[int]int64, len(rep.Slots))
 	for _, slot := range rep.Slots {
@@ -510,7 +547,7 @@ func (io *playerGearIO) gearSlots(ctx context.Context) (map[int]tbcmd.GearSlot, 
 	defer cancel()
 	rep, err := io.TB.GearShow(tctx, io.Player)
 	if err != nil {
-		return nil, fmt.Errorf(".tb gear %s show: %w", io.Player, err)
+		return nil, fmt.Errorf(".tb gear %s show: %w", io.Player, io.recordAbort(err))
 	}
 	slots := make(map[int]tbcmd.GearSlot, len(rep.Slots))
 	for _, slot := range rep.Slots {
@@ -573,7 +610,7 @@ func (io *playerGearIO) items(ctx context.Context) ([]InvItem, error) {
 	defer cancel()
 	inv, err := io.Client.Inv(tctx)
 	if err != nil {
-		return nil, fmt.Errorf("inventory read: %w", err)
+		return nil, fmt.Errorf("inventory read: %w", io.recordAbort(err))
 	}
 	if !inv.Known {
 		return nil, fmt.Errorf("inventory not known yet (own create has not arrived)")
@@ -1147,23 +1184,48 @@ func playerGearRecorded(path string) bool {
 	return len(st.Moves) > 0 || st.SnapshotSet
 }
 
+// playerGearRestore is one restore's outcome. Lost is set when the serve
+// session went away during the restore: an undo or a read ended because its
+// connection closed (or its context was spent) and the bounded retries got no
+// answer either, so the record was not settled and only a live session can
+// finish it.
+type playerGearRestore struct {
+	Evidence string
+	OK       bool
+	Diff     string
+	Lost     error
+}
+
+// undoAttempts bounds how often one move's undo is sent when every call comes
+// back aborted: the server may hold either side of the move after an aborted
+// call, so the moves are safe to repeat, but a session that answers nothing
+// must not hold the teardown.
+const undoAttempts = 3
+
 // restorePlayerGear is the teardown's restore and gear check over the player
-// record. It returns the evidence line, whether the record was settled, and
-// the difference reason when a worn slot still does not match the pre-trial
-// snapshot (the trial is INVALID and the sweep stops).
-func restorePlayerGear(ctx context.Context, rep *Repeat, tb *tbcmd.Client, path, player string) (string, bool, string) {
+// record. teardown mints the fresh bounded context of each step: the update to
+// the record may take longer than one teardown budget, and the trial's own
+// cancellation must not reach these calls. It returns the evidence line,
+// whether the record was settled, the difference reason when a worn slot still
+// does not match the pre-trial snapshot (the trial is INVALID and the sweep
+// stops), and the lost session when no undo could be answered at all.
+func restorePlayerGear(ctx context.Context, rep *Repeat, tb *tbcmd.Client, path, player string,
+	teardown func(context.Context) (context.Context, context.CancelFunc)) playerGearRestore {
 	if strings.TrimSpace(player) == "" {
-		return "the player's name is unknown, so the gear record cannot be named", false, ""
+		return playerGearRestore{Evidence: "the player's name is unknown, so the gear record cannot be named"}
 	}
 	if strings.TrimSpace(path) == "" {
-		return "the player gear record's path is unknown", false, ""
+		return playerGearRestore{Evidence: "the player gear record's path is unknown"}
 	}
 	st, err := loadPlayerGear(path)
 	if err != nil {
-		return "the player gear record is unreadable: " + err.Error(), false, ""
+		return playerGearRestore{Evidence: "the player gear record is unreadable: " + err.Error()}
 	}
 	io := &playerGearIO{Client: rep.Client, TB: tb, Player: player, Ledger: rep.Ledger, Landings: rep.gearLandings()}
-	return recoverPlayerGear(ctx, io, path, &st)
+	if teardown != nil {
+		io.Step = func() (context.Context, context.CancelFunc) { return teardown(ctx) }
+	}
+	return recoverPlayerGearResult(ctx, io, path, &st)
 }
 
 // recoverPlayerGear undoes every move this bench recorded on the player's
@@ -1174,16 +1236,28 @@ func restorePlayerGear(ctx context.Context, rep *Repeat, tb *tbcmd.Client, path,
 // undone, so a later run can retry; a copy the bench did not create is never
 // removed.
 func recoverPlayerGear(ctx context.Context, io *playerGearIO, path string, st *playerGearState) (string, bool, string) {
+	res := recoverPlayerGearResult(ctx, io, path, st)
+	return res.Evidence, res.OK, res.Diff
+}
+
+// recoverPlayerGearResult is recoverPlayerGear with the lost session kept
+// apart from an unproved record: the caller must stop a sweep on the first and
+// only report the second.
+func recoverPlayerGearResult(ctx context.Context, io *playerGearIO, path string, st *playerGearState) playerGearRestore {
 	if len(st.Moves) == 0 && !st.SnapshotSet {
-		return "no player gear move to restore", true, ""
+		return playerGearRestore{Evidence: "no player gear move to restore", OK: true}
 	}
 	total := len(st.Moves)
 	undone := 0
 	var problems []string
 	if total > 0 {
-		worn, err := io.wornPieces(ctx)
+		io.aborted = nil
+		worn, err := io.wornPiecesStep(ctx)
 		if err != nil {
-			return "the module's gear read failed: " + err.Error(), false, ""
+			if lost := io.takeAbort(); lost != nil {
+				return playerGearRestore{Evidence: "teardown connection lost: " + err.Error(), Lost: lost}
+			}
+			return playerGearRestore{Evidence: "the module's gear read failed: " + err.Error()}
 		}
 		// dependent is set once an ordered undo fails: a "unequipped" move
 		// older in the list often builds on the one that failed (put the
@@ -1199,7 +1273,16 @@ func recoverPlayerGear(ctx context.Context, io *playerGearIO, path string, st *p
 				continue
 			}
 			io.Reason = fmt.Sprintf("teardown: undo the %s of item %d in slot %d", mv.Kind, mv.Entry, mv.Slot)
-			if uerr := io.undoMove(ctx, st, mv, worn); uerr != nil {
+			if uerr := io.undoMoveStep(ctx, st, mv, worn); uerr != nil {
+				if CallAborted(uerr) {
+					// Every bounded retry came back aborted: the session is
+					// not answering, so the record cannot be settled here. The
+					// move stays in the record for a live session's next run.
+					parts := []string{fmt.Sprintf("undid %d of %d player gear move(s)", undone, total),
+						"teardown connection lost: " + uerr.Error()}
+					parts = append(parts, problems...)
+					return playerGearRestore{Evidence: strings.Join(parts, "; "), Lost: uerr}
+				}
 				problems = append(problems, uerr.Error())
 				dependent = true
 				continue
@@ -1210,7 +1293,14 @@ func recoverPlayerGear(ctx context.Context, io *playerGearIO, path string, st *p
 				problems = append(problems, "the player gear record cannot be written: "+serr.Error())
 				break
 			}
-			if worn, err = io.wornPieces(ctx); err != nil {
+			io.aborted = nil
+			if worn, err = io.wornPiecesStep(ctx); err != nil {
+				if lost := io.takeAbort(); lost != nil {
+					parts := []string{fmt.Sprintf("undid %d of %d player gear move(s)", undone, total),
+						"teardown connection lost: " + err.Error()}
+					parts = append(parts, problems...)
+					return playerGearRestore{Evidence: strings.Join(parts, "; "), Lost: lost}
+				}
 				problems = append(problems, "the gear read after an undone move failed: "+err.Error())
 				break
 			}
@@ -1220,7 +1310,16 @@ func recoverPlayerGear(ctx context.Context, io *playerGearIO, path string, st *p
 	if len(problems) > 0 {
 		parts = append(parts, problems...)
 	}
-	diff, proved, unproved := io.proveSnapshotWith(ctx, st, len(problems) == 0)
+	io.aborted = nil
+	proofCtx, cancelProof := io.stepCtx(ctx)
+	diff, proved, unproved := io.proveSnapshotWith(proofCtx, st, len(problems) == 0)
+	cancelProof()
+	if lost := io.takeAbort(); lost != nil && diff == "" && !proved {
+		// The proof's own reads reached no decision: a slot is not named as a
+		// difference, and the session is gone rather than the gear changed.
+		parts = append(parts, "teardown connection lost: "+lost.Error())
+		return playerGearRestore{Evidence: strings.Join(parts, "; "), Lost: lost}
+	}
 	if diff != "" {
 		// A proved difference always wins over a slot that could not be
 		// read: the trial is INVALID and the sweep stops, whatever else is
@@ -1229,27 +1328,65 @@ func recoverPlayerGear(ctx context.Context, io *playerGearIO, path string, st *p
 		if unproved != "" {
 			parts = append(parts, unproved)
 		}
-		return strings.Join(parts, "; "), false, diff
+		return playerGearRestore{Evidence: strings.Join(parts, "; "), Diff: diff}
 	}
 	if unproved != "" {
 		parts = append(parts, unproved)
-		return strings.Join(parts, "; "), false, ""
+		return playerGearRestore{Evidence: strings.Join(parts, "; ")}
 	}
 	if !proved {
 		parts = append(parts, "the pre-trial gear could not be proved back")
-		return strings.Join(parts, "; "), false, ""
+		return playerGearRestore{Evidence: strings.Join(parts, "; ")}
 	}
 	if len(problems) > 0 {
-		return strings.Join(parts, "; "), false, ""
+		return playerGearRestore{Evidence: strings.Join(parts, "; ")}
 	}
 	if st.SnapshotSet {
 		st.clearSnapshot()
 		if serr := st.save(path); serr != nil {
 			parts = append(parts, "the player gear record cannot be written: "+serr.Error())
-			return strings.Join(parts, "; "), false, ""
+			return playerGearRestore{Evidence: strings.Join(parts, "; ")}
 		}
 	}
-	return strings.Join(parts, "; "), true, ""
+	return playerGearRestore{Evidence: strings.Join(parts, "; "), OK: true}
+}
+
+// wornPiecesStep is the worn read of one step: a fresh bounded context, so a
+// budget an earlier move spent cannot abort it before the call goes out.
+func (io *playerGearIO) wornPiecesStep(ctx context.Context) (map[int]playerGearPiece, error) {
+	stepCtx, cancel := io.stepCtx(ctx)
+	defer cancel()
+	return io.wornPieces(stepCtx)
+}
+
+// undoMoveStep runs one move's undo, sending it again on a fresh bounded
+// context when a call was aborted before an answer. A cancelled call reached
+// no decision, so it is no attempt at the move: the server may hold either
+// side of it, the worn read is taken again, and the same move is retried. An
+// error that is still aborted after the last attempt names a session that is
+// really gone; the caller stops and reports it.
+func (io *playerGearIO) undoMoveStep(ctx context.Context, st *playerGearState, mv playerGearMove, worn map[int]playerGearPiece) error {
+	var last error
+	for attempt := 1; attempt <= undoAttempts; attempt++ {
+		stepCtx, cancel := io.stepCtx(ctx)
+		uerr := io.undoMove(stepCtx, st, mv, worn)
+		cancel()
+		if uerr == nil {
+			io.takeAbort()
+			return nil
+		}
+		last = uerr
+		if !CallAborted(uerr) || attempt == undoAttempts {
+			return uerr
+		}
+		io.log(map[string]any{"kind": "player_gear_retry", "player": io.Player, "item_id": mv.Entry,
+			"slot": mv.Slot, "move": mv.Kind, "attempt": attempt, "why": io.Reason, "error": errText(uerr)})
+		if next, rerr := io.wornPiecesStep(ctx); rerr == nil {
+			worn = next
+		}
+		io.takeAbort()
+	}
+	return last
 }
 
 // proveSnapshot compares the server's worn gear with the trial's pre-trial

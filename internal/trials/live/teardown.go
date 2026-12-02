@@ -555,7 +555,76 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 	if prov.Account == "" {
 		prov.Account = r.Account
 	}
-	// Items first, on the teardown context. Only the item instances a grant
+	// The player's own gear goes back, and the kit copies the bench gave are
+	// removed, FIRST: the undo list is the trial's own record (playergear.go),
+	// and the session that answers `.tb gear <player> show` is the bench's own
+	// connection, the one an interrupted run or a closed agent session ends
+	// first. The hires' item work below needs the same session and may take a
+	// whole teardown window per hire, so the player's record is settled before
+	// anything that could outlive the connection. A copy the bench did not
+	// create is never removed; a move that cannot be undone stays in the
+	// record for the next run.
+	//
+	// Each step gets a fresh bounded teardown context of its own, and an
+	// aborted call is retried on a live one instead of counting as an attempt:
+	// a teardown that spent its single budget left the last moves answering
+	// "cancelled: the call was aborted and the connection is closed". When
+	// nothing answers, the record is not settled, the trial is INVALID and the
+	// sweep stops before the next trial of this character.
+	player := ""
+	if st, serr := rep.Client.StatusOf(ctx); serr == nil {
+		player = st.Character
+	}
+	if player == "" {
+		// The live status read can fail after the setup already moved the
+		// player's gear (a transient read, not a proof nothing moved): the
+		// record names the character the setup used, and the module's own
+		// gear read is proved by that name.
+		player = rep.Player
+	}
+	if player != "" {
+		path := rep.PlayerGearPath
+		if strings.TrimSpace(path) == "" {
+			path = playerGearPath(prov.Server, player)
+		}
+		res := restorePlayerGear(ctx, rep, tb, path, player, r.teardownCtx)
+		rep.Ledger.Add(map[string]any{"kind": "player_gear_restored", "player": player,
+			"ok": res.OK && res.Diff == "", "evidence": res.Evidence})
+		switch {
+		case res.Lost != nil:
+			// The session is gone: the record was not settled and only a live
+			// session can finish it. The trial is INVALID and no later trial
+			// starts on the kit copies this one left.
+			why := "teardown connection lost: " + res.Lost.Error()
+			r.logf("%s: player gear not restored: %s", trialID, res.Evidence)
+			problems = append(problems, "player gear not restored: "+trimReason(why))
+			blocked[player] = "player gear not restored: " + trimReason(why)
+			r.noteGearNotRestored(player, why)
+		case res.Diff != "":
+			// A worn slot still differs from the pre-trial snapshot: the
+			// trial is INVALID and the sweep stops (a later trial must not
+			// start on a character whose own gear is not back).
+			r.logf("%s: player gear not restored: %s", trialID, res.Evidence)
+			problems = append(problems, "player gear not restored: "+trimReason(res.Evidence))
+			blocked[player] = "player gear not restored: " + trimReason(res.Evidence)
+			r.noteGearNotRestored(player, res.Diff)
+		case !res.OK:
+			r.logf("%s: player gear not restored: %s", trialID, res.Evidence)
+			problems = append(problems, "player gear not restored: "+trimReason(res.Evidence))
+			blocked[player] = "player gear not restored: " + trimReason(res.Evidence)
+			// The check could not run (a failed read): the trial is INVALID,
+			// the other trials are not stopped for an unread state.
+			if r.gearUnproved == nil {
+				r.gearUnproved = map[string]string{}
+			}
+			r.gearUnproved[player] = "the gear check could not run: " + res.Evidence
+		}
+	} else if rep.Guids.Player != "" || playerGearRecorded(rep.PlayerGearPath) {
+		// A record with moves is a character left changed: the verdict must
+		// say so even when the session's own character cannot be read.
+		problems = append(problems, "player gear not restored: the session's own character cannot be read")
+	}
+	// Items then, on the teardown context. Only the item instances a grant
 	// recorded are deleted, each by its own GUID on the exact character the
 	// grant names; a copy no record names (the hire's own, a merged stack) is
 	// never touched. A clear that cannot be proved is ledgered, its grants
@@ -629,56 +698,6 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 			}
 		}
 	}
-	// The player's own gear goes back, and the kit copies the bench gave are
-	// removed, at the end of every trial: the moves are the trial's own record
-	// (playergear.go) and the module's gear read proves each one. A copy the
-	// bench did not create is never removed; a move that cannot be undone
-	// stays in the record for the next run. The restore gets its own budget:
-	// the hire clear above may have used the whole teardown window.
-	player := ""
-	restoreCtx, cancelRestore := r.teardownCtx(ctx)
-	if st, serr := rep.Client.StatusOf(restoreCtx); serr == nil {
-		player = st.Character
-	}
-	if player == "" {
-		// The live status read can fail after the setup already moved the
-		// player's gear (a transient read, not a proof nothing moved): the
-		// record names the character the setup used, and the module's own
-		// gear read is proved by that name.
-		player = rep.Player
-	}
-	if player != "" {
-		path := rep.PlayerGearPath
-		if strings.TrimSpace(path) == "" {
-			path = playerGearPath(prov.Server, player)
-		}
-		ev, ok, diff := restorePlayerGear(restoreCtx, rep, tb, path, player)
-		rep.Ledger.Add(map[string]any{"kind": "player_gear_restored", "player": player, "ok": ok && diff == "", "evidence": ev})
-		if diff != "" {
-			// A worn slot still differs from the pre-trial snapshot: the
-			// trial is INVALID and the sweep stops (a later trial must not
-			// start on a character whose own gear is not back).
-			r.logf("%s: player gear not restored: %s", trialID, ev)
-			problems = append(problems, "player gear not restored: "+trimReason(ev))
-			blocked[player] = "player gear not restored: " + trimReason(ev)
-			r.noteGearNotRestored(player, diff)
-		} else if !ok {
-			r.logf("%s: player gear not restored: %s", trialID, ev)
-			problems = append(problems, "player gear not restored: "+trimReason(ev))
-			blocked[player] = "player gear not restored: " + trimReason(ev)
-			// The check could not run (a failed read): the trial is INVALID,
-			// the other trials are not stopped for an unread state.
-			if r.gearUnproved == nil {
-				r.gearUnproved = map[string]string{}
-			}
-			r.gearUnproved[player] = "the gear check could not run: " + ev
-		}
-	} else if rep.Guids.Player != "" || playerGearRecorded(rep.PlayerGearPath) {
-		// A record with moves is a character left changed: the verdict must
-		// say so even when the session's own character cannot be read.
-		problems = append(problems, "player gear not restored: the session's own character cannot be read")
-	}
-	cancelRestore()
 	// The release steps then run on a fresh teardown context of their own,
 	// one per hire: the clear may use its whole window, and one hire whose
 	// logout waits its window out must not spend the next hire's. Starting
