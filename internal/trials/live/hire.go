@@ -194,9 +194,12 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 		// the units row is missing. curSeen and wrongMap describe the state
 		// proof of THIS pass and are read only inside it.
 		curDist := map[string]float64{}
+		// curWrong is the last pass's readable state that named another map,
+		// hire -> the map it named (the timeout reason says both maps).
+		curWrong := map[string]uint32{}
 		if a != nil {
-			var curSeen, wrongMap map[string]bool
-			curDist, curSeen, wrongMap = trackHirePositions(ctx, tb, r, targets, a, stateDist, seenState)
+			var curSeen map[string]bool
+			curDist, curSeen, curWrong = trackHirePositions(ctx, tb, r, targets, a, stateDist, seenState)
 			// The hire's own `.tb state` position is the server's record of
 			// where it stands; the units read is the client's model and can
 			// lag a teleport of another unit (it kept naming 86 yd while the
@@ -224,7 +227,7 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 			// hire needed the state proof. An unreadable state proves no
 			// contradiction, so the unit row still stands for that hire.
 			for _, h := range targets {
-				if wrongMap[h.name] {
+				if _, bad := curWrong[h.name]; bad {
 					delete(inArena, h.name)
 					continue
 				}
@@ -256,9 +259,13 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 					continue
 				}
 				why := fmt.Sprintf("hire %s is not within 10 yd of the arena", h.name)
+				wrongTo, wrong := curWrong[h.name]
 				switch {
 				case refused[h.name] != nil:
 					why += fmt.Sprintf(" (the teleport was refused: %v)", refused[h.name])
+				case wrong && a != nil:
+					why += fmt.Sprintf(" (its own state places it on map %d, not the arena's map %d)",
+						wrongTo, a.Map)
 				case seenDist[h.name] && seenState[h.name]:
 					why += fmt.Sprintf(" (last seen at %.1f yd; its own state read says %.1f yd)",
 						lastDist[h.name], stateDist[h.name])
@@ -357,10 +364,10 @@ func holdHire(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSituati
 // also returns THIS pass's own same-map observations: the arrival proof must
 // never use a distance a read from an earlier pass left behind. wrongMap
 // names the hires this pass's state read places on another map.
-func trackHirePositions(ctx context.Context, tb *tbcmd.Client, r *Repeat, targets []hireTarget, a *Arena, stateDist map[string]float64, seenState map[string]bool) (map[string]float64, map[string]bool, map[string]bool) {
+func trackHirePositions(ctx context.Context, tb *tbcmd.Client, r *Repeat, targets []hireTarget, a *Arena, stateDist map[string]float64, seenState map[string]bool) (map[string]float64, map[string]bool, map[string]uint32) {
 	curDist := map[string]float64{}
 	curSeen := map[string]bool{}
-	wrongMap := map[string]bool{}
+	wrongMap := map[string]uint32{}
 	for _, h := range targets {
 		states, err := tb.State(ctx, h.name)
 		if err != nil {
@@ -381,7 +388,7 @@ func trackHirePositions(ctx context.Context, tb *tbcmd.Client, r *Repeat, target
 				curSeen[h.name] = true
 			}
 			if a != nil && !sameMap {
-				wrongMap[h.name] = true
+				wrongMap[h.name] = b.Map
 			}
 			row := map[string]any{"kind": "hire_position", "bot": h.name,
 				"x": round2(b.X), "y": round2(b.Y), "z": round2(b.Z), "map": b.Map, "same_map": sameMap}

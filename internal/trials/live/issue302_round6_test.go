@@ -535,3 +535,64 @@ func TestHireNearUnitsRowDoesNotOutrankItsOwnStateOutsideTheArena(t *testing.T) 
 		}
 	}
 }
+
+// A hire whose own state names another map fails the pass even with a near
+// unit row, and the stop reason says both maps instead of citing a stale
+// same-map distance.
+func TestHireOnAnotherMapNamesBothMapsInTheStopReason(t *testing.T) {
+	h, d := hireHarness(t, 1, 3) // both cached unit rows say inside 10 yd
+	h.rep.Player = "Atank"
+	stamp := func(tok string, lines ...string) []string {
+		out := make([]string, len(lines))
+		for i, l := range lines {
+			out[i] = strings.ReplaceAll(l, " #T", " #"+tok)
+		}
+		return out
+	}
+	h.fake.botFn = func(raw string) []string {
+		line, tok := raw, ""
+		if i := strings.LastIndex(raw, " #"); i >= 0 {
+			line, tok = raw[:i], raw[i+2:]
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 3 || fields[0] != ".tb" {
+			return nil
+		}
+		switch fields[1] {
+		case "tele":
+			name := fields[2]
+			return stamp(tok, "tele-begin #T",
+				"tele bot="+name+" status=started map=0 pos=-11926,-1283,85 #T",
+				"tele-end count=1 records=1 target="+name+" bots=1 started=1 refused=0 #T")
+		case "order":
+			name := fields[2]
+			return stamp(tok, "order-begin #T",
+				"order bot="+name+" verb=stay status=queued #T",
+				"order-end verb=stay target="+name+" count=1 records=1 queued=1 refused=0 #T")
+		case "state":
+			name := fields[2]
+			mapID := 0
+			if name == "Bmage" {
+				mapID = 1 // the server has this hire on another map
+			}
+			return stamp(tok, "state-begin #T",
+				"state bot="+name+" role=healer rolesrc=forced class=priest level=40 hp=1500 hpmax=1500 hppct=100 "+
+					"power=mana pw=2000 pwmax=2000 st=non-combat incombat=no tgt= tgtentry= tgthp= victim= hold=no mv=stay "+
+					"stuck= engine=yes pos=-11926,-1283,85 map="+itoa(mapID)+" inst=0 dl=self dm=0.4 "+
+					"ord=7:ok lastorder=stay co=heal nc= cast_queued=0 cast_delivered=0 cast_dropped=0 cast_pending=0 "+
+					"eating=no drinking=no resting=no rest_why= #T",
+				"state-end count=1 records=1 resting=0 ready=yes target= #T")
+		}
+		return nil
+	}
+	h.sit.Now = jumpClock(20 * time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	why := d.bringHire(ctx, "Bmage")
+	if why == "" {
+		t.Fatal("a hire on another map must fail the pass even when every unit row says near")
+	}
+	if !strings.Contains(why, "Bmage") || !strings.Contains(why, "map 1") || !strings.Contains(why, "map 0") {
+		t.Fatalf("the reason must name the hire and both maps: %q", why)
+	}
+}
