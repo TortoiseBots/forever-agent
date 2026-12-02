@@ -1,5 +1,9 @@
 # Directory Update Log
 
+## 2026-12-02
+
+* **Fix**: Shadowfang Keep's plan opens the courtyard door itself in [dungeon plans](dungeons/plans.md) and the [Forever status](../forever/PLAN-STATUS.md): a `use_object` on the Courtyard Door 18895 (type 0, lock id 0, spawn state ready) replaces the gossip on Deathstalker Adamant. The two prisoners (Adamant for the Horde, Sorcerer Ashcrombe for the Alliance) are hostile to the other faction and can be absent when already freed, and the module's gossip row names one NPC with no team gate, so an Alliance live run stopped at the step with `cmd gossip 3849` refused `no-npc`. The door works for either team with both prisoners absent, so the plan no longer carries `team: horde`. `plan-check --forever` with the map-33 v16 tiles reports 178 points with 0 issues and 305 lint findings (65 fail), and `plan-export --forever` writes 11 legs and 124 steps (65 pull, 47 move, 8 boss; 220 with the tiles).
+
 ## 2026-12-01
 
 * **Fix**: Shadowfang Keep's plan no longer walks 567 yd through the entrance courtyard to pull the south-walkway Tormented Officer: that patrol is the `odo_the_blindwatcher` leg's first pull now (56 yd from the stair-top landing), and the stable pull is the 6-member Fel Steed/Shadow Charger formation alone (radius 13) followed by one pull of the two lone Moonwalkers (radius 11), with the civilian Black Rat dropped. The Fenrus boss approach is back on the pre-gate stand (the re-anchor had dropped it), and the upper-ramp Ragetooth is pulled in the `wolf_master_nandos` leg, after the Sorcerer's Gate opens, instead of before it. A live level-24 run had 14 of its 15 deaths on the old walkway step and paused on the stable step; the plan stays `exported` (179 plan-check points, 0 issues; 140 unit rows, 132 matched and 8 near), and the next live run should be at level 26 with a full gear set.

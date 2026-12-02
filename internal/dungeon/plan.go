@@ -105,10 +105,9 @@ type Plan struct {
 	// ForeverStatus says where the plan stands on the Forever side (see ForeverNA): n/a, todo, exported, refused or
 	// live-checked, then free text. Absent: not said.
 	ForeverStatus string `json:"forever_status,omitempty"`
-	// Team is the party the plan needs ("alliance" or "horde"), when some of its steps only work for one: Shadowfang Keep's
-	// courtyard_door gossip (Deathstalker Adamant 3849, faction template 68 = Undercity) is refused to an Alliance party, whose
-	// tank gets `npc-busy`; the run leader has no team column on a gossip row, so dungeon_run refuses the other team before the
-	// first order (checkTeam). Empty: either team.
+	// Team is the party the plan needs ("alliance" or "horde"), when some of its steps only work for one. The run leader has no
+	// team column on a gossip row, so a step that needs one faction's NPC cannot be made conditional; dungeon_run refuses the
+	// other team before the first order (checkTeam). Empty: either team.
 	Team     string `json:"team,omitempty"`
 	Map      uint32 `json:"map"`
 	Entrance Point  `json:"entrance"`
