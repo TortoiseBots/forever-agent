@@ -1086,6 +1086,37 @@ func TestForeverBossAtAPackMemberSpotKeepsThatRow(t *testing.T) {
 	}
 }
 
+// TestForeverBossAtAPackMemberSpotInAnExcludedLeg: only a pack row the export writes can stand for the boss's spawn. A
+// pull group in a leg `--last-leg` leaves out is not in the SQL, so the boss keeps its own unit row and no warning claims
+// a replacement the export never wrote.
+func TestForeverBossAtAPackMemberSpotInAnExcludedLeg(t *testing.T) {
+	p := parsePlan(t, `{"version":1,"name":"pool","status":"live-checked","map":43,
+ "entrance":{"x":0,"y":0,"z":0},"legs":[
+ {"name":"a","to":{"x":50,"y":0,"z":0},"boss":{"entry":100,"position":{"x":0,"y":0,"z":0}}},
+ {"name":"b","to":{"x":80,"y":0,"z":0},"pull_groups":[{"entries":[100],"positions":[{"x":0,"y":0,"z":0}]}]}]}`)
+	res, err := BuildForever(p, Options{Source: "test", LastLeg: "a"})
+	if err != nil {
+		t.Fatalf("refused %v: %v", res.Refused, err)
+	}
+	bossRows, packRows := 0, 0
+	for _, u := range res.Units {
+		switch u.Role {
+		case UnitBoss:
+			bossRows++
+		case UnitPack:
+			packRows++
+		}
+	}
+	if bossRows != 1 || packRows != 0 {
+		t.Fatalf("units %+v, want the boss row alone: the matching pull group's leg is not exported", res.Units)
+	}
+	for _, w := range res.Warnings {
+		if strings.Contains(w, "no unit row of its own") {
+			t.Errorf("a warning names a pack row the export never wrote: %s", w)
+		}
+	}
+}
+
 // TestForeverWailingCavernsSingleViperStandClearOfTheNextPack: the cobrahn_b single-Viper pack's approach point stood
 // inside the aggro of the next pack's Druid of the Fang and Viper (12.9 and 2.9 yd away), so the party body-pulled that
 // pack before the single Viper (#307 round 2). The run's own aggro estimate (worldspawn.AggroRadius, shared with the two
