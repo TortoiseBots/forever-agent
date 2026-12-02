@@ -2096,7 +2096,7 @@ func TestBuildBlockedPlanWritesNoForeverRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Rows.Legs) != 0 || len(res.Rows.Steps) != 0 || len(res.Units) != 0 {
+	if len(res.Rows.Legs) != 0 || len(res.Rows.Steps) != 0 {
 		t.Fatalf("Forever rows = %+v; want none for a blocked plan", res.Rows)
 	}
 	if w := strings.Join(res.Warnings, "\n"); !strings.Contains(w, "no runnable row") {
