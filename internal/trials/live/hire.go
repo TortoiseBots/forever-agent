@@ -214,29 +214,22 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 					inArena[h.name] = true
 				}
 			}
-			// A pass that needed the state proof must not trust a cached unit
-			// row for another hire: the client's model is exactly what lags a
-			// teleport (it kept naming 86 yd while the server held the hire
-			// 0.06 yd away). A hire whose own state is readable this pass and
-			// contradicts the arena (farther than 10 yd, or another map) is
-			// not in the arena for this pass. An unreadable state proves no
+			// A cached unit row never overrules this pass's own state read:
+			// the client's model is exactly what lags a teleport (it kept
+			// naming 86 yd while the server held the hire 0.06 yd away), and
+			// the reverse — a near row that outlives the hire — would start
+			// the trial without it. A hire whose own state is readable this
+			// pass and contradicts the arena (farther than 10 yd, or another
+			// map) is not in the arena for this pass, whether or not another
+			// hire needed the state proof. An unreadable state proves no
 			// contradiction, so the unit row still stands for that hire.
-			stateUsed := false
 			for _, h := range targets {
-				if _, ok := unitsIn[h.name]; !ok {
-					stateUsed = true
-					break
+				if wrongMap[h.name] {
+					delete(inArena, h.name)
+					continue
 				}
-			}
-			if stateUsed {
-				for _, h := range targets {
-					if wrongMap[h.name] {
-						delete(inArena, h.name)
-						continue
-					}
-					if d, ok := curDist[h.name]; curSeen[h.name] && ok && d > 10 {
-						delete(inArena, h.name)
-					}
+				if d, ok := curDist[h.name]; curSeen[h.name] && ok && d > 10 {
+					delete(inArena, h.name)
 				}
 			}
 		}
