@@ -203,6 +203,12 @@ func moveKind(kind string) bool {
 	return false
 }
 
+// wetWalkKind says the row walks the party to its point and stops there (a move or a hold): a wet point on one is a stop the
+// run leader's move rule refuses, not a warning (a pull row's point is the pack it matches, which may stand in water).
+func wetWalkKind(kind string) bool {
+	return moveKind(kind) || kind == planexport.KindHold
+}
+
 // noHop says the row does its work where the party already stands, so a lint that asks the server to path to its point must
 // skip it: a loot, use_item, wait_object or wait_clear row's point is for the module's own use, not a hop (route audit
 // 2026-11-12, finding 4: the 15 rows flagged NOPATH were exactly these kinds). A hold or gossip row is skipped only when it
@@ -286,15 +292,15 @@ func (c *checker) point(i int, s planexport.StepRow, p dungeon.Point) ([]Finding
 	switch {
 	case liq.Own:
 		f := c.finding(i, s, LintWater, fmt.Sprintf("the floor %.1f %.1f %.1f is NavWater", p.X, p.Y, liq.Z))
-		if c.gather[i] {
-			f.Severity = SeverityError // a stand, an approach end or a gather anchor in water
+		if c.gather[i] || wetWalkKind(s.Kind) {
+			f.Severity = SeverityError // a stand, an approach end, a gather anchor or a walk row the party stops at in water
 		}
 		out = append(out, f)
 	case liq.Wet:
 		f := c.finding(i, s, LintWater, fmt.Sprintf("a NavWater floor stands %.1f yd above at %.1f %.1f %.1f within %g yd: the point is under a liquid surface",
 			liq.Z-p.Z, liq.Where[0], liq.Where[1], liq.Z, navmesh.LiquidNearYd))
-		if c.gather[i] {
-			f.Severity = SeverityError // a stand, an approach end or a gather anchor in water
+		if c.gather[i] || wetWalkKind(s.Kind) {
+			f.Severity = SeverityError // a stand, an approach end, a gather anchor or a walk row the party stops at in water
 		}
 		out = append(out, f)
 	}

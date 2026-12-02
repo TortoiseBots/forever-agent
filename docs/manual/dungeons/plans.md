@@ -108,7 +108,9 @@ dungeons, `stormwind_stockade`, `ragefire_chasm`, `wailing_caverns`, `blackfatho
 `sunken_temple`, `zulfarrak`, `maraudon_purple`, `maraudon_orange`, `lower_blackrock_spire`, `blackrock_depths`,
 `scholomance`, the three Dire Maul wings (`dire_maul_east`, `dire_maul_north`, `dire_maul_west`), `stratholme_live` and
 `stratholme_undead` are `refused`, each with the field, the spawns or
-the segments its value names. The seven raids `blackwing_lair`, `molten_core`, `naxxramas`, `onyxias_lair`,
+the segments its value names. `blackfathom_deeps` is exported but not runnable yet: its Ghamoo-ra leg crosses a deep
+pool the run leader's moves refuse (live 2026-12-02), and it needs module swim support. The seven raids
+`blackwing_lair`, `molten_core`, `naxxramas`, `onyxias_lair`,
 `ruins_of_ahnqiraj`, `temple_of_ahnqiraj` and `upper_blackrock_spire` are `refused` too, and `plan-export --forever`
 shows why: it refuses each draft, and with `--allow-draft` it refuses the raid because no leg is remapped for
 ForeverCore (`no leg is remapped for ForeverCore (forever_checked)`; a raid export writes only remapped legs).

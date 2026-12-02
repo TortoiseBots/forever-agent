@@ -103,6 +103,8 @@ refuse the far member. Split the group, or keep it on purpose and read the warni
 reads the world export like the aggro lints, so a map without one is not judged. None of the three fails the plan. Hops the plan
 exempts with `check_skip` are listed with the plan's reason.
 
+A `water` finding on a walk row (a `move` or a `hold`) is an error: the run leader refuses a `cmd move` whose way ends in liquid. It is also an error on a gather anchor or a stand, while a pull or boss row's point (the pack a stand-pull matches, not a spot the party walks to) keeps the warning. A point that floats in a hole of the mesh is wet when a water floor within 6 yd stands at its own level, the run leader's 0.6-yd swimmable slack included.
+
 The lints are counted by name: `water`, `off-floor`, `edge`, `ledge`, `short hop`, `aggro`, `boss_aggro`, `patrol`,
 `reach`, `hop_len`, `arrival`, `climb_anchor`, `joiners`, `objects`. `joiners` is the pull-size estimate: bodies
 outside the target pack (three or more is an error) and a body count over the row's ceiling (8 for a raid, 6 for a

@@ -10,6 +10,9 @@ const (
 	LiquidNearYd = 6.0
 	// LiquidAboveYd is how far below a nearby water floor a point must stand to be under its surface.
 	LiquidAboveYd = 2.0
+	// LiquidLevelSlackYd is how far above a liquid surface a point may stand and still be in it: the core's own
+	// IsSwimmable slack (GridMap.cpp JUMP_HEIGHT 0.6), which the run leader's move rule applies to every sample.
+	LiquidLevelSlackYd = 0.6
 	// LiquidScanDirs is the number of directions the nearby water is looked for in.
 	LiquidScanDirs = 8
 	// liquidScanUpYd bounds how high above the point the nearby water is looked for (deeper basins).
@@ -17,7 +20,8 @@ const (
 )
 
 // Liquid is a navmesh answer to LiquidAt: whether the point is in or under a liquid, and the water floor that says so. Own
-// says the water is the point's own floor; else it is a nearby water floor standing LiquidAboveYd or more above the point.
+// says the water is the point's own floor; else it is a nearby water floor, LiquidAboveYd or more above the point, or at the
+// point's own level when the point floats in a hole of the mesh (LiquidLevelSlackYd).
 type Liquid struct {
 	Wet   bool
 	Z     float32
@@ -42,7 +46,9 @@ func (p *Planner) WaterFlag() uint16 { return p.format.Terrain().Water }
 // LiquidAt says whether the mesh puts p in or under a liquid. The mmap generator flags the liquid's bed as NavWater where the
 // liquid is at least a body deep, and plain ground over the shallows, so the point's own floor is the first answer; a point
 // whose own floor is ground but that stands under a nearby water floor is in the water too (the lake bed a walk dips
-// into, the canal under its rim). Both answers are the tiles' own area flags: nothing is guessed from heights.
+// into, the canal under its rim). A point with no floor of its own in the mesh (the deep middle of a pool, where the walk
+// line floats on the surface) is wet when a nearby water floor stands at its own level, the run leader's 0.6-yd swimmable
+// slack included. Both answers are the tiles' own area flags: nothing is guessed from heights.
 func LiquidAt(nav FloorReader, mapID uint32, p Vec3) (Liquid, error) {
 	water := uint16(NavWater) // the 1.12 bit, for a reader that cannot say
 	if w, ok := nav.(WaterFlagger); ok {
@@ -64,11 +70,19 @@ func LiquidAt(nav FloorReader, mapID uint32, p Vec3) (Liquid, error) {
 	if own.Wet {
 		return own, nil
 	}
+	// A point that floats in a hole of the mesh (the deep middle of a pool, where no walkable polygon is left) has no floor
+	// of its own to answer with, and the liquid surface stands at or just under its z rather than LiquidAboveYd above it: the
+	// run leader's own rule refuses a point whose liquid level is within 0.6 yd above it, so the nearby scan covers that band
+	// for such a point. A point that does have its own floor is on the shore or the bed and keeps the stricter window below.
+	lo := p[2] + LiquidAboveYd
+	if len(fl) == 0 {
+		lo = p[2] - LiquidLevelSlackYd
+	}
 	best := Liquid{}
 	for k := range LiquidScanDirs {
 		a := 2 * math.Pi * float64(k) / LiquidScanDirs
 		q := Vec3{p[0] + float32(LiquidNearYd*math.Cos(a)), p[1] + float32(LiquidNearYd*math.Sin(a)), p[2]}
-		fl, err := nav.Floors(mapID, q[0], q[1], q[2]+LiquidAboveYd, q[2]+liquidScanUpYd)
+		fl, err := nav.Floors(mapID, q[0], q[1], lo, q[2]+liquidScanUpYd)
 		if err != nil {
 			return Liquid{}, err
 		}

@@ -71,12 +71,16 @@ func wantOnly(t *testing.T, fs []Finding, lint string) {
 	}
 }
 
-// A point on a NavWater floor.
+// A point on a NavWater floor. A walk row that stops there is an error: the run leader's move rule refuses a wet point.
 func TestLintWater(t *testing.T) {
 	nav := fakeNav{floors: func(x, y, lo, hi float32) ([]navmesh.Floor, error) {
 		return []navmesh.Floor{{Z: 0, Flags: navmesh.NavWater}}, nil
 	}}
-	wantOnly(t, lintOne(t, rowsOf(move(0, 0, 0)), nav, nil), LintWater)
+	fs := lintOne(t, rowsOf(move(0, 0, 0)), nav, nil)
+	wantOnly(t, fs, LintWater)
+	if fs[0].Severity != SeverityError {
+		t.Fatalf("severity %v, want an error for a walk row that stops in water", fs[0].Severity)
+	}
 }
 
 // A point on plain ground but under the water surface of a nearby NavWater floor (the lake bed the mmap generator flags dry).

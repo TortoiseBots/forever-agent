@@ -37,11 +37,26 @@ func TestLiquidAtUnderNearbySurface(t *testing.T) {
 }
 
 func TestLiquidAtShoreIsDry(t *testing.T) {
-	// A water floor within LiquidAboveYd of the point's own z is the shore, not a surface overhead.
-	nav := floorsAt{at: map[[2]int]Floor{{int(math.Round(LiquidNearYd)), 0}: {Z: 5, Flags: NavWater}}}
+	// The point stands on its own ground floor and a water floor a little above it lies within LiquidAboveYd: the shore,
+	// not a surface overhead.
+	nav := floorsAt{at: map[[2]int]Floor{
+		{0, 0}:                             {Z: 4, Flags: NavGround},
+		{int(math.Round(LiquidNearYd)), 0}: {Z: 5, Flags: NavWater},
+	}}
 	got, err := LiquidAt(nav, 1, Vec3{0, 0, 4})
 	if err != nil || got.Wet {
-		t.Fatalf("got %+v, %v, want dry (the water is under the point's own height)", got, err)
+		t.Fatalf("got %+v, %v, want dry (the point's own floor is ground, the water is the shore)", got, err)
+	}
+}
+
+// TestLiquidAtMeshGapAtSurface: a point in a hole of the mesh over a pool (no floor of its own within LiquidOwnYd) is wet
+// when a water floor within LiquidNearYd stands at its own level, the run leader's 0.6-yd IsSwimmable slack included. This is
+// blackfathom_deeps' step 6: the mmap walk line crosses the pool on the water surface, where no polygon stands at the point.
+func TestLiquidAtMeshGapAtSurface(t *testing.T) {
+	nav := floorsAt{at: map[[2]int]Floor{{int(math.Round(LiquidNearYd)), 0}: {Z: 4, Flags: NavWater}}}
+	got, err := LiquidAt(nav, 1, Vec3{0, 0, 4})
+	if err != nil || !got.Wet || got.Own || got.Z != 4 {
+		t.Fatalf("got %+v, %v, want wet from the nearby surface at its own level", got, err)
 	}
 }
 

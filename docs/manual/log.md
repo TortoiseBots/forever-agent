@@ -1,5 +1,11 @@
 # Directory Update Log
 
+## 2026-12-02
+
+* **Fix**: The liquid lint now fails a walk row that stands in liquid, not only a gather point: the run leader refuses a `cmd move` whose way crosses or ends in liquid, and `navmesh.LiquidAt` now reads a water floor within 6 yd of a point that floats in a mesh hole at its own level (the run leader's 0.6-yd swimmable slack), which is how `blackfathom_deeps`' first pool walk points passed the check. `plan-scout`'s dry fixes read the mesh's own water bit (Forever v16 water is `0x04`, where the 1.12 bit `0x08` is magma or slime), so a "dry" fix no longer proposes a point on the pool surface.
+
+* **Blocked**: `blackfathom_deeps`' Ghamoo-ra leg cannot be made dry on the Forever v16 tiles: the first pool's surface is -57.9 with its floor 5-10 yd under it, the run leader's moves refuse deep water (the wade rule stops at 2.03 yd), and the no-water planner (and the deep-water-avoiding one) stops at -275 78 from the entrance. `plan-check` and `plan-scout` now report the wet walk rows instead of passing them; the plan's status and notes carry the live result. The leg needs module swim support before it can run.
+
 ## 2026-12-01
 
 * **Update**: `blackfathom_deeps` is `exported` for Forever in [dungeon plans](dungeons/plans.md): all 149 exported unit rows take a ForeverCore map-48 spawn of their entry under the module's 15-yd plan match (0 missing), `plan-check --forever` reports 212 points with 0 issues and 0 walk hops failing the client's own route (107 planned, 5 exempt), and `plan-export --forever --report --allow-draft` writes 5 legs, 181 steps (99 pull, 71 move, 5 boss), 136 pack units, 149 unit rows and 5 boss rows. The floor-aware v16 rows are 263 steps (99 pull, 5 boss, 153 move), the probe reports 14 bad segments and 0 missing units, and `plan-scout --forever` reports 37 ok, 155 warn and 116 fail of 308 steps. The Turtle-only Velthelaxx wing, Lady Sarevess' separate-navmesh leg and the Ghamoo-ra pool packs that could not both match a spawn and stand on the navmesh are dropped; Karrz's crumbs 21-16 walk the Gelihast approach.
