@@ -113,7 +113,7 @@ refuse the far member. Split the group, or keep it on purpose and read the warni
 reads the world export like the aggro lints, so a map without one is not judged. None of the three fails the plan. Hops the plan
 exempts with `check_skip` are listed with the plan's reason.
 
-A `water` finding on a walk row (a `move` or a `hold`) is an error: the run leader refuses a `cmd move` whose way ends in liquid. It is also an error on a gather anchor or a stand, while a pull or boss row's point (the pack a stand-pull matches, not a spot the party walks to) keeps the warning. A point that floats in a hole of the mesh is wet when a water floor within 4 yd stands at its own level, the run leader's 0.6-yd swimmable slack included.
+A `water` finding is an error on a gather anchor or a stand (the run leader refuses a fight from water) and on a walk row (`move` or `hold`) whose point floats in a hole of the mesh over a water surface: the server's route to that point is a swim, with no floor to wade on. A walk onto the water's own floor is a warning - the module wades the shallows in an instance - and a pull or boss row's point (the pack a stand-pull matches, not a spot the party walks to) keeps the warning too. A point that floats in a hole of the mesh is wet when a water floor within 4 yd (one client liquid cell, a 533.3-yd map tile over 128 cells) stands at its own level, the 0.6-yd jump height the client's liquid probe adds to a surface included.
 
 The lints are counted by name: `water`, `off-floor`, `edge`, `ledge`, `short hop`, `aggro`, `boss_aggro`, `patrol`,
 `reach`, `hop_len`, `arrival`, `climb_anchor`, `joiners`, `objects`. `joiners` is the pull-size estimate: bodies

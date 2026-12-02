@@ -63,6 +63,20 @@ func TestLiquidAtMeshGapAtSurface(t *testing.T) {
 	}
 }
 
+// TestLiquidAtGapBesideShoreIsDry: a floorless point beside a shore, with the water's surface LiquidGapNearYd or less away
+// but more than LiquidLevelSlackYd below it, is dry: the gap window reads water at the point's own level (the run leader's
+// jump-height band), so a shore standing above the pool is not the pool under the point.
+func TestLiquidAtGapBesideShoreIsDry(t *testing.T) {
+	p := Vec3{0, 0, 4}
+	nav := floorsAt{at: map[[2]int]Floor{
+		{int(math.Round(LiquidGapNearYd)), 0}: {Z: 4 - LiquidLevelSlackYd - 0.1, Flags: NavWater},
+	}}
+	got, err := LiquidAt(nav, 1, p)
+	if err != nil || got.Wet {
+		t.Fatalf("got %+v, %v, want dry (the shore beside the point stands below the gap's level band)", got, err)
+	}
+}
+
 // TestLiquidAtGapWaterBeyondTheGapWindowIsDry: a point just off its ground polygon with the pool's surface at the same level
 // but beyond LiquidGapNearYd is not called wet: the width of that window is what keeps a shore waypoint from being erased.
 func TestLiquidAtGapWaterBeyondTheGapWindowIsDry(t *testing.T) {

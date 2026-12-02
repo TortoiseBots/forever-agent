@@ -8,13 +8,16 @@ const (
 	LiquidOwnYd = 1.5
 	// LiquidNearYd is how far round the point the mesh's water polygons are looked for.
 	LiquidNearYd = 6.0
-	// LiquidGapNearYd is the same for a point with no floor of its own: the water it floats on is in the same pool cell, so
-	// the window is kept tight (a nearby same-level surface farther out may be the shore's neighbouring cell).
+	// LiquidGapNearYd is the same for a point with no floor of its own, and it is one liquid grid cell: the client cuts a
+	// 533.3-yd map tile into 128 cells (4.17 yd a cell), so a same-level surface within one cell is the pool the point
+	// floats over; a surface in the next cell is the shore's own cell, not under the point.
 	LiquidGapNearYd = 4.0
 	// LiquidAboveYd is how far below a nearby water floor a point must stand to be under its surface.
 	LiquidAboveYd = 2.0
-	// LiquidLevelSlackYd is how far above a liquid surface a point may stand and still be in it: the core's own
-	// IsSwimmable slack (GridMap.cpp JUMP_HEIGHT 0.6), which the run leader's move rule applies to every sample.
+	// LiquidLevelSlackYd is how far above a liquid surface a point may stand and still be in it: the client's jump height
+	// (0.6 yd), which its liquid probe adds to the surface when it decides whether a point is in the water, and the run
+	// leader's move rule applies it to every sample. A point below the surface is wading or swimming and is answered by
+	// the own-floor rule instead, so the band is one-sided.
 	LiquidLevelSlackYd = 0.6
 	// LiquidScanDirs is the number of directions the nearby water is looked for in.
 	LiquidScanDirs = 8
@@ -30,6 +33,11 @@ type Liquid struct {
 	Z     float32
 	Where Vec3
 	Own   bool
+	// Gap says the point has no floor of its own and was judged from a nearby surface at its own level (the pool's walk
+	// line), not from its own or a nearby water floor.
+	Gap bool
+	// Radius is the nearby scan's radius in yards (LiquidNearYd, or LiquidGapNearYd for a gap point), for the messages.
+	Radius float32
 }
 
 // FloorReader is what LiquidAt asks of the navmesh: Floors. *Planner, planlint.Nav and the route-regen planner all are one.
@@ -79,8 +87,9 @@ func LiquidAt(nav FloorReader, mapID uint32, p Vec3) (Liquid, error) {
 	// for such a point. A point that does have its own floor is on the shore or the bed and keeps the stricter window below.
 	lo := p[2] + LiquidAboveYd
 	r := float32(LiquidNearYd)
+	gap := false
 	if len(fl) == 0 {
-		lo, r = p[2]-LiquidLevelSlackYd, LiquidGapNearYd
+		lo, r, gap = p[2]-LiquidLevelSlackYd, LiquidGapNearYd, true
 	}
 	best := Liquid{}
 	for k := range LiquidScanDirs {
@@ -95,7 +104,7 @@ func LiquidAt(nav FloorReader, mapID uint32, p Vec3) (Liquid, error) {
 				continue
 			}
 			if !best.Wet || f.Z < best.Z {
-				best = Liquid{Wet: true, Z: f.Z, Where: q}
+				best = Liquid{Wet: true, Z: f.Z, Where: q, Gap: gap, Radius: r}
 			}
 		}
 	}

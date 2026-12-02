@@ -71,15 +71,35 @@ func wantOnly(t *testing.T, fs []Finding, lint string) {
 	}
 }
 
-// A point on a NavWater floor. A walk row that stops there is an error: the run leader's move rule refuses a wet point.
-func TestLintWater(t *testing.T) {
+// A point on a NavWater floor. A plain walk that stops there is a wade (the module wades the shallows in an instance),
+// so it is a warning; a stand or a gather there is the error the run leader refuses.
+func TestLintWaterOwnFloorWalkIsAWade(t *testing.T) {
 	nav := fakeNav{floors: func(x, y, lo, hi float32) ([]navmesh.Floor, error) {
 		return []navmesh.Floor{{Z: 0, Flags: navmesh.NavWater}}, nil
 	}}
 	fs := lintOne(t, rowsOf(move(0, 0, 0)), nav, nil)
 	wantOnly(t, fs, LintWater)
+	if fs[0].Severity == SeverityError {
+		t.Fatalf("severity %v, want a warning for a walk row on the water's own floor", fs[0].Severity)
+	}
+}
+
+// A floorless point that floats on a water surface (the live blackfathom_deeps refusal): the walk to it is a swim, so a
+// move or a hold that stops there is an error.
+func TestLintWaterGapWalkIsAnError(t *testing.T) {
+	nav := fakeNav{floors: func(x, y, lo, hi float32) ([]navmesh.Floor, error) {
+		if x == 0 && y == 0 {
+			return nil, nil // the point is in a hole of the mesh
+		}
+		if x*x+y*y <= navmesh.LiquidGapNearYd*navmesh.LiquidGapNearYd+0.01 {
+			return []navmesh.Floor{{Z: 0, Flags: navmesh.NavWater}}, nil
+		}
+		return nil, nil
+	}}
+	fs := lintOne(t, rowsOf(move(0, 0, 0)), nav, nil)
+	wantOnly(t, fs, LintWater)
 	if fs[0].Severity != SeverityError {
-		t.Fatalf("severity %v, want an error for a walk row that stops in water", fs[0].Severity)
+		t.Fatalf("severity %v, want an error for a walk to a point that floats on a water surface", fs[0].Severity)
 	}
 }
 
@@ -328,17 +348,23 @@ func TestLintBothEndsWaterReadsTheMeshsWaterBit(t *testing.T) {
 	}
 }
 
-// TestLintWetHoldDestination: a hold the party walks to (not on its own spot) gets the point lints, so a wet hold point is an
-// error like a wet move. A hold on the row before it is worked where the party stands and is not judged.
+// TestLintWetHoldDestination: a hold the party walks to (not on its own spot) gets the point lints, so a hold on a
+// floorless point that floats on a water surface is an error like such a move. A hold on the row before it is worked where
+// the party stands and is not judged.
 func TestLintWetHoldDestination(t *testing.T) {
-	nav := fakeNav{floors: func(x, y, lo, hi float32) ([]navmesh.Floor, error) {
-		if x > 20 {
+	const hx, hy = 40, 0
+	gapNav := fakeNav{floors: func(x, y, lo, hi float32) ([]navmesh.Floor, error) {
+		if x == hx && y == hy {
+			return nil, nil // the hold's own point is in a hole of the mesh
+		}
+		dx, dy := x-hx, y-hy
+		if dx*dx+dy*dy <= navmesh.LiquidGapNearYd*navmesh.LiquidGapNearYd+0.01 {
 			return []navmesh.Floor{{Z: 0, Flags: navmesh.NavWater}}, nil
 		}
 		return []navmesh.Floor{{Z: 0, Flags: navmesh.NavGround}}, nil
 	}}
-	hold := planexport.StepRow{Kind: planexport.KindHold, X: 40, Y: 0, Z: 0}
-	fs := lintOne(t, rowsOf(move(0, 0, 0), hold), nav, nil)
+	hold := planexport.StepRow{Kind: planexport.KindHold, X: hx, Y: hy, Z: 0}
+	fs := lintOne(t, rowsOf(move(0, 0, 0), hold), gapNav, nil)
 	found := false
 	for _, f := range fs {
 		if f.Step == 2 && f.Lint == LintWater && f.Severity == SeverityError {
@@ -348,8 +374,17 @@ func TestLintWetHoldDestination(t *testing.T) {
 	if !found {
 		t.Fatalf("findings %v, want a water error on the hold at step 2", fs)
 	}
-	// The same hold on the move's own spot: no hop, no water finding.
-	fs = lintOne(t, rowsOf(move(0, 0, 0), planexport.StepRow{Kind: planexport.KindHold, X: 0, Y: 0, Z: 0}), nav, nil)
+	// A hold on the water's own floor is a wade, and one on the move's own spot: no hop, no water finding.
+	wadeNav := fakeNav{floors: func(x, y, lo, hi float32) ([]navmesh.Floor, error) {
+		return []navmesh.Floor{{Z: 0, Flags: navmesh.NavWater}}, nil
+	}}
+	fs = lintOne(t, rowsOf(move(0, 0, 0), hold), wadeNav, nil)
+	for _, f := range fs {
+		if f.Step == 2 && f.Lint == LintWater && f.Severity == SeverityError {
+			t.Fatalf("findings %v, want the hold on the water's own floor to stay a warning", fs)
+		}
+	}
+	fs = lintOne(t, rowsOf(move(0, 0, 0), planexport.StepRow{Kind: planexport.KindHold, X: 0, Y: 0, Z: 0}), fakeNav{}, nil)
 	if c := Counts(fs); c[LintWater] != 0 {
 		t.Fatalf("findings %v, want no water finding on a same-spot hold", fs)
 	}

@@ -299,15 +299,19 @@ func (c *checker) point(i int, s planexport.StepRow, p dungeon.Point) ([]Finding
 	switch {
 	case liq.Own:
 		f := c.finding(i, s, LintWater, fmt.Sprintf("the floor %.1f %.1f %.1f is NavWater", p.X, p.Y, liq.Z))
-		if c.gather[i] || wetWalkKind(s.Kind) {
-			f.Severity = SeverityError // a stand, an approach end, a gather anchor or a walk row the party stops at in water
+		if c.gather[i] {
+			f.Severity = SeverityError // a stand, an approach end or a gather anchor in water is a fight the leader refuses
 		}
+		// A plain walk onto the water's own floor is a wade: the module's instance liquid policy is None and its walker
+		// wades the shallows (wailing_caverns' river rows say so and the bot-led run walked them), so it stays a warning.
 		out = append(out, f)
 	case liq.Wet:
 		f := c.finding(i, s, LintWater, fmt.Sprintf("a NavWater floor stands %.1f yd above at %.1f %.1f %.1f within %g yd: the point is under a liquid surface",
-			liq.Z-p.Z, liq.Where[0], liq.Where[1], liq.Z, navmesh.LiquidNearYd))
-		if c.gather[i] || wetWalkKind(s.Kind) {
-			f.Severity = SeverityError // a stand, an approach end, a gather anchor or a walk row the party stops at in water
+			liq.Z-p.Z, liq.Where[0], liq.Where[1], liq.Z, liq.Radius))
+		if c.gather[i] || (liq.Gap && wetWalkKind(s.Kind)) {
+			// A stand in water is refused; so is a walk to a floorless point that floats on the pool's surface (the
+			// live blackfathom_deeps refusal): the server's route to it is a swim, and no floor is under it to wade on.
+			f.Severity = SeverityError
 		}
 		out = append(out, f)
 	}

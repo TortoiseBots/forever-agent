@@ -20,8 +20,8 @@ var turtleCustomPlans = []string{
 }
 
 // TestEveryPlanHasForeverStatus: every plan file says where it stands on the Forever side, and it says so with one of
-// the five words: the 14 Turtle-custom plans are n/a, and every other plan is todo, exported, refused or live-checked
-// once it has been through that step. The plans checked against the Forever world export in batches (issue #223) are the
+// the six words: the 14 Turtle-custom plans are n/a, and every other plan is todo, exported, refused, blocked or
+// live-checked once it has been through that step. The plans checked against the Forever world export in batches (issue #223) are the
 // exported and refused ones; the rest still wait for a batch.
 func TestEveryPlanHasForeverStatus(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join(plansDir, "*.json"))
@@ -32,7 +32,7 @@ func TestEveryPlanHasForeverStatus(t *testing.T) {
 	for _, n := range turtleCustomPlans {
 		custom[n] = true
 	}
-	words := []string{ForeverNA, ForeverTodo, ForeverExported, ForeverRefused, ForeverLiveChecked}
+	words := []string{ForeverNA, ForeverTodo, ForeverExported, ForeverRefused, ForeverBlocked, ForeverLiveChecked}
 	seen := map[string]int{}
 	for _, f := range files {
 		p, err := Load(f)
@@ -49,6 +49,8 @@ func TestEveryPlanHasForeverStatus(t *testing.T) {
 		switch {
 		case p.Name == "ragefire_chasm" && word != ForeverExported:
 			t.Errorf("%s: %q, want %s", f, p.ForeverStatus, ForeverExported)
+		case p.Name == "blackfathom_deeps" && (word != ForeverBlocked || !strings.Contains(p.ForeverStatus, "needs swimming")):
+			t.Errorf("%s: %q, want %s with the reason needs swimming", f, p.ForeverStatus, ForeverBlocked)
 		case custom[p.Name] && word != ForeverNA:
 			t.Errorf("%s: %q, want %s", f, p.ForeverStatus, ForeverNA)
 		}
@@ -189,10 +191,14 @@ func TestSharedPlansKeepTurtleContent(t *testing.T) {
 		}
 		// A plan with Turtle-only units cannot be cleared for Forever, so it says refused. Wailing Caverns has no such
 		// unit, and its three core spawn rows and the off-tiles point were re-placed in the #301 plan round; the Naralex
-		// event (#314) has none either and exports since gossip and hold rows are carried. Those two are the exported ones.
+		// event (#314) has none either and exports since gossip and hold rows are carried. Those two are the exported ones;
+		// Blackfathom Deeps matches the data but needs swimming, so it is blocked.
 		want := ForeverRefused
-		if tc.plan == "wailing_caverns" || tc.plan == "wailing_caverns-extra" || tc.plan == "blackfathom_deeps" {
+		switch tc.plan {
+		case "wailing_caverns", "wailing_caverns-extra":
 			want = ForeverExported
+		case "blackfathom_deeps":
+			want = ForeverBlocked
 		}
 		if word, _, _ := strings.Cut(p.ForeverStatus, " "); word != want {
 			t.Errorf("%s: forever_status %q, want %s", tc.plan, p.ForeverStatus, want)

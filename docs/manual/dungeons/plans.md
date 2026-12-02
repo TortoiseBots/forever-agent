@@ -58,7 +58,7 @@ pass.
 | `name` | required | The plan's name, the same as the file name. |
 | `kind` | `dungeon` | `dungeon` (up to five players) or `raid`. |
 | `status` | absent | `draft`, `mapped` or `live-checked`, then free text (see below). |
-| `forever_status` | absent | Where the plan stands on a Forever server: `n/a`, `todo`, `exported` or `live-checked`, then free text. |
+| `forever_status` | absent | Where the plan stands on a Forever server: `n/a`, `todo`, `exported`, `refused`, `blocked` or `live-checked`, then free text. |
 | `team` | either | `alliance` or `horde`, when some step only works for one team. The other team's run is refused before the first order. |
 | `map` | required | The instance map id. |
 | `entrance` | required | `{"x":..,"y":..,"z":..}` inside the instance. |
@@ -96,20 +96,21 @@ pass.
 fully cleared for a Forever server: legs or fields a Forever check has not reached), `exported` (`tools/dungeongen`
 wrote the plan's run-leader rows for one and its spawns were checked against a Forever world export), `refused` (it
 was checked against ForeverCore data and cannot be cleared for a Forever run: the free text names the refused field,
-or the spawns or the route the server does not have) or `live-checked` (it was run on a Forever server). `plan-list`
-prints the whole value, free text included.
+or the spawns or the route the server does not have), `blocked` (its points and packs match ForeverCore data, but the
+module cannot run the plan as the format stands: the free text names the missing capability, as `blackfathom_deeps`
+does with `needs swimming`, and its legs are `skip_export` so none of them is in the runnable rows) or `live-checked`
+(it was run on a Forever server). `plan-list` prints the whole value, free text included.
 
 The check runs in batches (issue #223); a plan's own `forever_status` and `notes` carry the numbers, and
 `docs/forever/PLAN-STATUS.md` is the one table of every plan's status. Of the classic
-dungeons, `stormwind_stockade`, `ragefire_chasm`, `wailing_caverns`, `blackfathom_deeps` and the Naralex event
-(`wailing_caverns-extra`) are `exported`, and `deadmines`,
+dungeons, `stormwind_stockade`, `ragefire_chasm`, `wailing_caverns` and the Naralex event
+(`wailing_caverns-extra`) are `exported`, `blackfathom_deeps` is `blocked` (needs swimming), and `deadmines`,
 `shadowfang_keep`, `gnomeregan`, `razorfen_kraul`, the four Scarlet Monastery wings
 (`scarlet_graveyard`, `scarlet_library`, `scarlet_armory`, `scarlet_cathedral`), `razorfen_downs`, `uldaman`,
 `sunken_temple`, `zulfarrak`, `maraudon_purple`, `maraudon_orange`, `lower_blackrock_spire`, `blackrock_depths`,
 `scholomance`, the three Dire Maul wings (`dire_maul_east`, `dire_maul_north`, `dire_maul_west`), `stratholme_live` and
 `stratholme_undead` are `refused`, each with the field, the spawns or
-the segments its value names. `blackfathom_deeps` is exported but not runnable yet: its Ghamoo-ra leg crosses a deep
-pool the run leader's moves refuse (live 2026-12-02), and it needs module swim support. The seven raids
+the segments its value names. The seven raids
 `blackwing_lair`, `molten_core`, `naxxramas`, `onyxias_lair`,
 `ruins_of_ahnqiraj`, `temple_of_ahnqiraj` and `upper_blackrock_spire` are `refused` too, and `plan-export --forever`
 shows why: it refuses each draft, and with `--allow-draft` it refuses the raid because no leg is remapped for
@@ -146,7 +147,7 @@ Every part is optional, but a leg must hold at least a pull group, a step, a bos
 | `boss` | The boss of the leg. |
 | `after_boss` | Steps done once the boss is dead. Same kinds as `steps`. |
 | `optional` | `{"item":N,"name":"..."}`: the leg is skipped, not failed, when neither the lead bot nor the carrier carries that item. |
-| `skip_export` | Keeps the leg out of the run-leader rows unless `plan-export --with-legs` names it. Never with `optional`. |
+| `skip_export` | Keeps the leg out of the run-leader rows unless `plan-export --with-legs` names it. Never with `optional`. A plan `blocked` on the Forever side carries it on every leg: the legs stay for the Turtle stack, and no Forever row is written. |
 | `forever_checked` | `false`: the leg's points and packs were checked against ForeverCore data (plan-scout and plan-check `--forever`) and remapped where they differed. `plan-export --forever` writes a raid plan only up to its last checked leg and refuses a `--last-leg` that reaches an unchecked one. |
 | `companions_loot` | `false` orders the party's corpse and object looting off for the whole leg. |
 | `leftover_entries` | Summoned creatures a step leaves idle; the driver sweeps them before the next batch. |
