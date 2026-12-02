@@ -15,8 +15,9 @@ import (
 
 // Sentinels. A GUID has both halves nonzero so a dropped packed-GUID read cannot pass as the empty one.
 var (
-	sentinelSlot0GUID  = wire.GUID{Low: 0x1122334455667788, High: 0x02000000000000F0}
-	sentinelSlot15GUID = wire.GUID{Low: 0x99AABBCCDDEEFF00, High: 0x02000000000000F0}
+	sentinelSlot0GUID   = wire.GUID{Low: 0x1122334455667788, High: 0x02000000000000F0}
+	sentinelSlot15GUID  = wire.GUID{Low: 0x99AABBCCDDEEFF00, High: 0x02000000000000F0}
+	sentinelSlot112GUID = wire.GUID{Low: 0x0F1E2D3C4B5A6978, High: 0x02000000000000F0}
 )
 
 const (
@@ -168,8 +169,9 @@ func writePlayerData(v *wire.Buffer) {
 	v.WriteString("Testchar")
 }
 
-// writeActivePlayerPrefix writes ActivePlayerData::WriteCreate's head (:5398-5411): the 145 InvSlots, the farsight
-// and battle-pet GUIDs, the KnownTitles count, Coinage and AccountBankCoinage.
+// writeActivePlayerPrefix writes ActivePlayerData::WriteCreate's head (:5398-5411): the 145 InvSlots (slot 112 is
+// the first key ring slot of the 0.1.40 layout), the farsight and battle-pet GUIDs, the KnownTitles count, Coinage
+// and AccountBankCoinage.
 func writeActivePlayerPrefix(v *wire.Buffer) {
 	for n := range 145 {
 		switch n {
@@ -177,6 +179,8 @@ func writeActivePlayerPrefix(v *wire.Buffer) {
 			wire.WritePackedGUID(v, sentinelSlot0GUID)
 		case 15:
 			wire.WritePackedGUID(v, sentinelSlot15GUID)
+		case 112:
+			wire.WritePackedGUID(v, sentinelSlot112GUID)
 		default:
 			writeZeroGUID(v)
 		}
@@ -262,6 +266,9 @@ func TestSelfCreateReachesInvSlotsAfterQuestLog(t *testing.T) {
 	}
 	if pl.InvSlots[15] != sentinelSlot15GUID {
 		t.Fatalf("InvSlots[15] is %v, want the sentinel", pl.InvSlots[15])
+	}
+	if pl.InvSlots[112] != sentinelSlot112GUID {
+		t.Fatalf("InvSlots[112] (the first key ring slot) is %v, want the sentinel", pl.InvSlots[112])
 	}
 	if pl.Coinage != sentinelCoinage {
 		t.Fatalf("Coinage is %#x, want %#x", pl.Coinage, sentinelCoinage)

@@ -150,7 +150,14 @@ func Lint(rows planexport.Rows, nav Nav, opt Options) ([]Finding, error) {
 	// earlier leg needs must not abort the check of the part the run walks.
 	for i := start; i < len(c.steps); i++ {
 		s := c.steps[i]
-		if moveKind(s.Kind) {
+		// A hold whose spot is not the row before it is a destination the run walks to: it gets the point lints too. A hold
+		// on the party's own spot (noHop) is worked where it stands and keeps them off.
+		walked := moveKind(s.Kind)
+		if !walked && s.Kind == planexport.KindHold {
+			prev := c.prev(i)
+			walked = prev < 0 || !noHop(s, c.steps[prev])
+		}
+		if walked {
 			p := pointOf(s)
 			f, err := c.point(i, s, p)
 			if err != nil {
@@ -201,6 +208,12 @@ func moveKind(kind string) bool {
 		return true
 	}
 	return false
+}
+
+// wetWalkKind says the row walks the party to its point and stops there (a move or a hold): a wet point on one is a stop the
+// run leader's move rule refuses, not a warning (a pull row's point is the pack it matches, which may stand in water).
+func wetWalkKind(kind string) bool {
+	return moveKind(kind) || kind == planexport.KindHold
 }
 
 // noHop says the row does its work where the party already stands, so a lint that asks the server to path to its point must
@@ -287,14 +300,19 @@ func (c *checker) point(i int, s planexport.StepRow, p dungeon.Point) ([]Finding
 	case liq.Own:
 		f := c.finding(i, s, LintWater, fmt.Sprintf("the floor %.1f %.1f %.1f is NavWater", p.X, p.Y, liq.Z))
 		if c.gather[i] {
-			f.Severity = SeverityError // a stand, an approach end or a gather anchor in water
+			f.Severity = SeverityError // a stand, an approach end or a gather anchor in water is a fight the leader refuses
 		}
+		// A plain walk onto the water's own floor is a wade: the module's instance liquid policy is None and its walker
+		// wades the shallows (wailing_caverns' river rows say so and the bot-led run walked them), so it stays a warning.
 		out = append(out, f)
 	case liq.Wet:
 		f := c.finding(i, s, LintWater, fmt.Sprintf("a NavWater floor stands %.1f yd above at %.1f %.1f %.1f within %g yd: the point is under a liquid surface",
-			liq.Z-p.Z, liq.Where[0], liq.Where[1], liq.Z, navmesh.LiquidNearYd))
-		if c.gather[i] {
-			f.Severity = SeverityError // a stand, an approach end or a gather anchor in water
+			liq.Z-p.Z, liq.Where[0], liq.Where[1], liq.Z, liq.Radius))
+		if c.gather[i] || (liq.Gap && wetWalkKind(s.Kind)) {
+			// A stand in water is refused; so is a walk to a point with no floor of its own (the live blackfathom_deeps
+			// refusal): the server's route to it is a swim, and no floor is under it to wade on. A point with its own
+			// floor that stands under a nearby surface is a wade and stays a warning.
+			f.Severity = SeverityError
 		}
 		out = append(out, f)
 	}
@@ -411,7 +429,7 @@ func (c *checker) bossAggro(i int, s planexport.StepRow, p dungeon.Point) []Find
 		if c.bossPullStand(b, i) {
 			continue // the stand of a pull that takes the boss with its adds
 		}
-		sp := c.bossSpawn(b.entry)
+		sp := c.bossSpawn(b.entry, pointOf(c.steps[b.index]))
 		if sp == nil {
 			continue
 		}
@@ -448,7 +466,7 @@ func (c *checker) walkIn(b bossRow, i int) bool {
 			return false
 		}
 	}
-	sp := c.bossSpawn(b.entry)
+	sp := c.bossSpawn(b.entry, pointOf(c.steps[b.index]))
 	if sp == nil {
 		return false
 	}
@@ -467,17 +485,20 @@ func (c *checker) bossPullStand(b bossRow, i int) bool {
 	return false
 }
 
-// bossSpawn is the world spawn of a boss row's entry: the live boss on the
-// map (the lowest guid), not a corpse or a placeholder.
-func (c *checker) bossSpawn(entry uint32) *worldspawn.Spawn {
+// bossSpawn is the world spawn a boss row fights at: the spawn of the row's entry nearest the row's point (a pooled boss
+// has one spawn per spot, and the row stands at one of them; its other pool spots are not this fight), not a corpse or a
+// placeholder.
+func (c *checker) bossSpawn(entry uint32, at dungeon.Point) *worldspawn.Spawn {
 	var best *worldspawn.Spawn
+	bestYd := math.Inf(1)
 	for k := range c.opt.World.Spawns {
 		sp := &c.opt.World.Spawns[k]
 		if sp.Entry != entry || !sp.Hostile() || sp.LevelMax <= 1 {
 			continue
 		}
-		if best == nil || sp.GUID < best.GUID {
-			best = sp
+		yd := dist3(at, sp.Pos)
+		if best == nil || yd < bestYd || (yd == bestYd && sp.GUID < best.GUID) {
+			best, bestYd = sp, yd
 		}
 	}
 	return best

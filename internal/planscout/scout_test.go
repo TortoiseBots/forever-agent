@@ -576,3 +576,33 @@ func TestArlokk366Joiners(t *testing.T) {
 		}
 	}
 }
+
+// foreverFakeNav is a fakeNav on a Forever mesh: water is 0x04, where the 1.12 bit 0x08 is magma or slime.
+type foreverFakeNav struct{ fakeNav }
+
+func (foreverFakeNav) WaterFlag() uint16 { return navmesh.Forever.Terrain().Water }
+
+// TestDryPointReadsTheForeverWaterBit: a v16 water floor is not dry ground. The nearest ring candidate to the east is a
+// Forever water polygon (0x04) and the one to the north plain ground: the dry fix must skip the water and pick the ground.
+// With the hard-coded 1.12 bit (0x08) it called the water dry, which is how a "dry" fix moved blackfathom_deeps' points onto
+// the pool surface.
+func TestDryPointReadsTheForeverWaterBit(t *testing.T) {
+	tf := navmesh.Forever.Terrain()
+	nav := foreverFakeNav{fakeNav{floors: func(x, y, lo, hi float32) ([]navmesh.Floor, error) {
+		switch {
+		case x > 0 && math.Abs(float64(y)) < 0.01:
+			return []navmesh.Floor{{Z: 0, Flags: tf.Water}}, nil
+		case math.Abs(float64(x)) < 0.01 && y > 0:
+			return []navmesh.Floor{{Z: 0, Flags: tf.Ground}}, nil
+		}
+		return nil, nil
+	}}}
+	origin := &planexport.RowOrigin{Part: "to"}
+	f, ok := dryPoint(1, Input{Rows: rowsOf(move(0, 0, 0))}, nav, 1, dungeon.Point{X: 0, Y: 0, Z: 0}, origin, Check{Name: planlint.LintWater})
+	if !ok {
+		t.Fatal("no dry point proposed")
+	}
+	if f.Point == nil || math.Abs(float64(f.Point.X)) > 0.01 || f.Point.Y <= 0 {
+		t.Fatalf("point %+v, want the north ground, not the east water", f.Point)
+	}
+}

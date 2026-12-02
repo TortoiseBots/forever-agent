@@ -10,7 +10,7 @@
 --
 -- Tables: ai_dungeon_plan, ai_dungeon_leg, ai_dungeon_step, ai_dungeon_step_unit, ai_dungeon_boss.
 
--- wailing_caverns: map 43, 13 legs, 155 steps, 89 pull groups, 205 unit rows
+-- wailing_caverns: map 43, 13 legs, 157 steps, 89 pull groups, 205 unit rows
 START TRANSACTION;
 DELETE FROM `ai_dungeon_step_unit` WHERE `plan` = 'wailing_caverns';
 DELETE FROM `ai_dungeon_step` WHERE `plan` = 'wailing_caverns';
@@ -66,6 +66,8 @@ INSERT INTO `ai_dungeon_step` (`plan`, `leg`, `seq`, `kind`, `entry`, `x`, `y`, 
 ('wailing_caverns', 2, 3, 'move', 0, -25.340, 212.340, -97.360, 0.000, 0, 0, 0, 0, '', 'pull group 2 approach'),
 ('wailing_caverns', 2, 4, 'move', 0, -16.570, 219.970, -103.230, 0.000, 0, 0, 0, 0, '', 'pull group 2 approach'),
 ('wailing_caverns', 2, 5, 'pull', 0, -6.100, 214.900, -106.200, 10.000, 0, 0, 0, 0, '5053', 'pull group 2'),
+('wailing_caverns', 2, 6, 'move', 0, -47.700, 254.800, -92.800, 0.000, 0, 0, 0, 0, '', 'boss approach'),
+('wailing_caverns', 2, 7, 'boss', 3671, -54.000, 271.400, -92.800, 30.000, 0, 0, 0, 5, '', 'boss'),
 ('wailing_caverns', 3, 0, 'move', 0, -18.000, 234.000, -104.500, 0.000, 0, 0, 0, 0, '', 'to'),
 ('wailing_caverns', 3, 1, 'boss', 3653, -64.408, 319.084, -106.699, 0.000, 0, 0, 0, 300, '', 'boss'),
 ('wailing_caverns', 4, 0, 'move', 0, -61.367, 323.721, -106.561, 0.000, 0, 0, 0, 0, '', 'to'),
@@ -395,6 +397,7 @@ INSERT INTO `ai_dungeon_step_unit` (`plan`, `leg`, `seq`, `idx`, `entry`, `x`, `
 ('wailing_caverns', 11, 11, 2, 5756, -111.045, -16.065, -28.455, 'first', ''),
 ('wailing_caverns', 12, 1, 0, 5775, -81.900, 32.300, -31.000, 'boss', '');
 INSERT INTO `ai_dungeon_boss` (`map`, `entry`, `name`) VALUES
+(43, 3671, ''),
 (43, 3653, ''),
 (43, 3669, ''),
 (43, 3670, ''),

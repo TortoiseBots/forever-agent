@@ -4,7 +4,7 @@ title: Items and inventory
 description: Read the character's inventory and equipment, move items between slots and bags, use an item, and mount or dismount.
 tags: [player-actions, items, inventory, equipment, mounts]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-26T12:48:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T08:46:27Z }
 sources:
   - id: inventory
     resource: internal/forever/world/inventory.go
@@ -25,7 +25,8 @@ item between slots, using an item, and mounting. They work on the world model th
 server sent, so a call never wakes the server for a read.
 
 Slot numbers are the client's own: equipment 0-18, the four bag slots 30-33, the backpack 35-62 (a character
-really has 35-50), the bank 63+ and the buyback 72-83. A position is either a bare backpack slot (`45`) or
+really has 35-50), the bank 63+ and the buyback 72-83, and the key ring 112-143 (the 144-slot layout of core
+0.1.40; an earlier 0.1.39 realm leaves those slots empty). A position is either a bare backpack slot (`45`) or
 `container:slot` for an item inside a bag (`30:3` means the fourth slot of the bag in bag slot 30).
 
 # The methods
@@ -45,9 +46,18 @@ really has 35-50), the bank 63+ and the buyback 72-83. A position is either a ba
 
 # inv
 
-`inv` is the raw snapshot: `known`, `coinage`, `items`, `quest_log`, `free_slot`, `stale`, `stale_reason`. Each item
-row is `guid`, `container`, `slot`, `entry`, `count`, `durability`, `max_durability`, `placed`, `unconfirmed`.
-`free_slot` is the first empty backpack slot (0 when the backpack is full or not known yet).
+`inv` is the raw snapshot: `known`, `coinage`, `items`, `keyring`, `quest_log`, `free_slot`, `stale`,
+`stale_reason`. Each item row is `guid`, `container`, `slot`, `entry`, `count`, `durability`, `max_durability`,
+`placed`, `location`, `unconfirmed`. `free_slot` is the first empty backpack slot (0 when the backpack is full or
+not known yet).
+
+`keyring` lists the key ring (slots 112-143) as rows of the same shape; those items are not in `items` and never
+count as backpack rows. A key-ring row's `location` is `keyring`, an `items` row's is `carried` (or `none` for an
+item with no known position), so a reader need not guess from slot ranges whether a row is a key. A key a push
+result names in the key ring stays a `keyring` row with `placed: false` until the next snapshot names its slot,
+even after the push's short placement window: a key ring slot update the client cannot decode never turns a key
+into a backpack row. When the item's own block says it moved into a bag or a backpack slot, that word ends the
+key-ring row and the item is listed as carried again.
 
 `stale` means the client lost an inventory change it could not decode: positions may be wrong until the next login
 or map change, and `stale_reason` says what was lost. Destructive steps refuse to run on a stale inventory rather

@@ -4,7 +4,7 @@ title: Plan tools
 description: Check, lint, probe, stage, export, scout and compare a dungeon plan offline, before it costs a run.
 tags: [dungeons, tools, checks, export]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-01T18:30:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T21:30:00Z }
 sources:
   - id: plan-check
     resource: cmd/forever-agent/plan_check_cmd.go
@@ -22,6 +22,10 @@ sources:
     resource: cmd/forever-agent/stage_check_cmd.go
   - id: plan-scout-cmd
     resource: cmd/forever-agent/plan_scout_cmd.go
+  - id: path-parity-cmd
+    resource: cmd/forever-agent/forever_path_parity.go
+  - id: path-parity-answer
+    resource: cmd/forever-agent/path_parity_answer.go
   - id: plan-export-cmd
     resource: cmd/forever-agent/plan_export_cmd.go
   - id: plan-diff-cmd
@@ -108,6 +112,8 @@ real pack — a formation-only group and a plain link are not one — and no sta
 refuse the far member. Split the group, or keep it on purpose and read the warning as the price of one planned pull). `pack spread`
 reads the world export like the aggro lints, so a map without one is not judged. None of the three fails the plan. Hops the plan
 exempts with `check_skip` are listed with the plan's reason.
+
+A `water` finding is an error on a gather anchor or a stand (the run leader refuses a fight from water) and on a walk row (`move` or `hold`) whose point floats in a hole of the mesh over a water surface: the server's route to that point is a swim, with no floor to wade on. A walk onto the water's own floor is a warning - the module wades the shallows in an instance - and a pull or boss row's point (the pack a stand-pull matches, not a spot the party walks to) keeps the warning too. A point that floats in a hole of the mesh is wet when a water floor within 4 yd (one client liquid cell, a 533.3-yd map tile over 128 cells) stands at its own level, the 0.6-yd jump height the client's liquid probe adds to a surface included.
 
 The lints are counted by name: `water`, `off-floor`, `edge`, `ledge`, `short hop`, `aggro`, `boss_aggro`, `patrol`,
 `reach`, `hop_len`, `arrival`, `climb_anchor`, `joiners`, `objects`. `joiners` is the pull-size estimate: bodies
@@ -307,7 +313,7 @@ forever-agent plan-export --forever --report [--dir dungeons] [--last-leg NAME] 
 | `--rev` | the plan folder's `git rev-parse` | The forever-agent commit named in `ai_dungeon_plan.source`. |
 | `--stamp` | now, UTC | The migration's timestamp. |
 | `--force` | off | Replace an existing file; never edit a migration that is applied. |
-| `--forever` | off | Write the rows a ForeverCore server module reads (its own object entries from `alt_entries`, one unit row per pack member), and refuse a plan field the format cannot carry. The row kinds are the module's: `move`, `move_direct`, `move_hop_exact`, `pull`, `boss`, `loot`, `open`, `open_proof`, `use_on`, `use_item`, `wait_object`, `wait_clear`, `rest`, `ritual`, `gossip` and `hold`. A step's `hold`, a pull group's `hold` and a boss's `hold` become the `hold` row (with `escort_npc` as the module's escort flag 65536), a boss's `no_spawn` leaves out his own unit row (the script summons him) and refuses `first` adds on the same step (the module's boss search accepts any corpse on the step), and a unit `wait_for` is left out with a note only when the plan gives an `agent_only` reason; a unit wait with neither is refused. |
+| `--forever` | off | Write the rows a ForeverCore server module reads (its own object entries from `alt_entries`, one unit row per pack member and per boss), and refuse a plan field the format cannot carry. A boss whose point is a pull member's spot (a pooled boss at the spot its row names) keeps that member's row instead of a second one: the module's plan match gives one spawn per row, and the boss step reads its own entry. Only a pack row the export writes counts: a pull group in a leg `--last-leg` or `--skip-legs` leaves out is no row, so the boss keeps its own unit row there. The row kinds are the module's: `move`, `move_direct`, `move_hop_exact`, `pull`, `boss`, `loot`, `open`, `open_proof`, `use_on`, `use_item`, `wait_object`, `wait_clear`, `rest`, `ritual`, `gossip` and `hold`. A step's `hold`, a pull group's `hold` and a boss's `hold` become the `hold` row (with `escort_npc` as the module's escort flag 65536), a boss's `no_spawn` leaves out his own unit row (the script summons him) and refuses `first` adds on the same step (the module's boss search accepts any corpse on the step), and a unit `wait_for` is left out with a note only when the plan gives an `agent_only` reason; a unit wait with neither is refused. |
 | `--last-leg` | none | With `--forever`: write that leg and the ones before it and leave the rest out; a name the plan does not hold is refused. A raid plan needs it, and every leg the selection writes must carry `forever_checked`: a leg a Forever check has not remapped may name spawns the server does not have. |
 | `--report` | off | With `--forever`: print one record per plan file (exported, or refused and why) and write nothing; it cannot be combined with `--out`. |
 
@@ -400,6 +406,66 @@ that reaches partway, and `none`, no route at all): the step's `live_walk` check
 its `reached_yd` says how far the session stood from the hop's origin when the answer came, and the pass goes on to the
 next stand instead of stopping. One note (`live walks: N stand(s) without a full route`) counts them. Any other walk
 error still stops the pass part-way with its own row.
+
+# forever path-parity
+
+Replays a plan's hops on a running ForeverCore server and compares the server's own `.mmap path` answer with the
+offline replay of the same query, one hop at a time. It automates the live row of issue #313: the server's smooth
+path and the offline `ForeverServerPath` answer are compared per hop, and the record says for each hop whether the
+type bits, the point count and the actual end match.
+
+```bash
+forever-agent forever path-parity --slot DIR --navmesh DIR --out FILE \
+    (--plan FILE | --hop 'X,Y,Z>X,Y,Z' [--map N]...) [--parent MAP=PARENT[,..]] [--bot NAME] \
+    [--slope-coefficient F] [--arrive YD] [--move-timeout DURATION] [--max-minutes N]
+```
+
+- `--slot` is the slot dir of a running `forever serve` session. The session's character must be on the plan's map
+  (in its instance) and must hold the GM permission: the first line, `.gm on`, goes through the daemon's GM guard,
+  so a non-GM account is refused there and nothing else is sent. Exactly one bound bot party must exist; the
+  command reads the module's commander cards and refuses when none or several leads are bound, because the module's
+  `cmd move` acts on its own binding and a move could otherwise go to another party.
+- `--plan` samples the plan's walk hops in the run's order (`planexport.ForeverWalkPoints`): each leg's via points
+  and `to`, the pull groups' approach points or their computed stand, the steps' stand points and the boss. A hop
+  the run does not path is recorded as skipped, never queried: a `direct` waypoint, a `check_skip` hop, a `gm_cross`
+  hop, and a hop inside the walker's 2 yd arrival radius (`PlayArriveYd`; the TortoiseBots run leader's 3 yd rule is
+  not the Forever walker's). A `direct`, `check_skip` or `gm_cross` hop is still placed live, so the hops after it
+  are sampled from the far side: a straight `direct` move, the module's walked move, or `.bot summon` respectively.
+- `--hop` samples explicit hops instead, on `--map`; `--plan` and `--hop` are exclusive.
+- `--parent` gives the v16 tile set's parent-map rule (`MAP=PARENT`, repeatable), the same rule the server loads an
+  instance's parent tiles with.
+- `--bot` names the party bot that stands at each hop's start; without it the bound card's lead is used. It must be
+  a member of the bound party.
+- `--slope-coefficient` is the server's `Pathfinding.SlopeCoefficient` used by the offline replay (default `0`).
+- `--arrive` is how near the bot must stand to a hop's start (default `2` yd XY, the walker's arrival radius).
+- `--move-timeout` bounds one bot move (default `1m`); `--max-minutes` bounds the whole pass.
+
+One hop runs in this order: the GM stands at the hop's start (`.go xyz`), the module's own party order moves the bot
+there (`.tb cmd move`), the bot is selected and the selection is confirmed from the server's own target field, the GM
+stands at the hop's end, `.mmap path` is sent, and its answer is parsed. A bot the module refuses to move (an
+unreachable start, a module without the `cmd move` package) leaves the hop not run with the module's own answer, and
+the pass goes on to the next hop; a crossing that cannot be placed stops the pass, and the hops behind it are recorded
+not run with the crossing named. The answer prints the endpoints the server queried with (`StartPosition`,
+`EndPosition`), so the offline query is asked exactly those two points, not a re-read of them; the record also
+carries how far the live endpoints drifted from the plan's points.
+
+The answer's `Length` is the smoothed point count (the core prints `pointPath.size()`), and `Type` is the core's
+decimal `PATHFIND_*` bit set. A hop passes when all three hold: the type bits are equal, the point count is within 2,
+and the server's actual end is within 1 yd of the offline one in XY and 3 yd in Z (the offline replay has no terrain
+height normalization, so its Z is the mesh Z). Before the comparison, each live endpoint must stand within 3 yd of
+the plan's point in XY and Z: a sample on another floor at the same XY, or one that fell off its point, is recorded
+not run with the drift named, never compared. A hop the answer cannot give (a map without a loaded navmesh, a
+selection that fell back to the GM character, another building than the smooth path, an offline replay error) is
+recorded as not run with the reason.
+
+`--out` gets one JSON record: `map`, the plan's name, the slope coefficient, the source budgets (`bot`: the
+offline replay's bot-player 512/512 budgets, which a module bot player uses on the server; a real player or a
+creature would answer with 74, so `--bot` must name a bot), one row per hop
+(`server` and `offline` type, type names, point count and actual end; `delta` with `type_equal`, `points`,
+`end_xy_yd` and `end_z_yd`; the plan's points and the endpoint drift in XY and Z; `verdict` and `reasons`), and a `summary`
+with the counts, the thresholds and `pass` — true when at least one hop was queried, none failed and none was left
+unrun. The command exits `0` when the summary passes, `1` when it does not, `2` on a usage error and `5` when the
+session or its account cannot be used.
 
 # plan-diff
 

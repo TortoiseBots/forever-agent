@@ -100,6 +100,20 @@ func planExportForever(a planExportForeverArgs) int {
 			}
 			return fail("%v", err)
 		}
+		// A plan blocked for Forever has no runnable row (its forever_status names the capability the module lacks): it is
+		// reported as blocked, and an export names it and writes nothing, whatever --with-legs asks for.
+		if word, _, _ := strings.Cut(p.ForeverStatus, " "); word == dungeon.ForeverBlocked {
+			if a.report {
+				fmt.Fprintf(a.stdout, "plan=%s map=%d status=blocked why=%q\n", n, p.Map, p.ForeverStatus)
+				continue
+			}
+			msg := fmt.Sprintf("plan %s: forever_status %s", n, p.ForeverStatus)
+			if a.allLive {
+				fmt.Fprintf(a.stderr, "plan-export: %s: skipped: %s\n", n, msg)
+				continue
+			}
+			return fail("%s", msg)
+		}
 		if msg := planexport.Refusal(p, a.allowDraft); msg != "" {
 			if a.report {
 				fmt.Fprintf(a.stdout, "plan=%s map=%d status=refused why=%q\n", n, p.Map, msg)

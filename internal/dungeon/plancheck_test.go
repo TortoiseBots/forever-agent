@@ -579,7 +579,6 @@ var planCheckKnownFailing = map[string]bool{
 	"temple_of_ahnqiraj":    true,
 	"scarlet_graveyard":     true,
 	"razorfen_downs":        true,
-	"blackfathom_deeps":     true,
 	"black_morass":          true,
 	"crescent_grove":        true,
 	"dire_maul_east":        true,

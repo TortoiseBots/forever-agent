@@ -841,11 +841,12 @@ func TestForeverWailingCavernsUnchanged(t *testing.T) {
 }
 
 // TestForeverWailingCavernsRowsMatchTheCoreSpawns pins the #301 plan round's counts and its whole spawn match: the plan
-// exports 13 legs, the steps below, 184 pack units, 205 unit rows and 6 boss rows, and every unit row takes a free
-// ForeverCore map-43 spawn of its entry within the module's plan match (5 yd matched, 15 yd near: one spawn per row,
-// nearest first). A row whose entry has no spawn is optional (the module's D4 rule) and counted, not skipped, and every
-// step must still be the module's ok: one member found, no non-optional member missing. The rows are checked against the
-// committed ForeverCore export so a later plan edit that moves a row off its spawn fails here, not only on a server.
+// exports 13 legs, the steps below, 184 pack units, 205 unit rows and 7 boss rows (Lady Anacondra's row included), and
+// every unit row takes a free ForeverCore map-43 spawn of its entry within the module's plan match (5 yd matched, 15 yd
+// near: one spawn per row, nearest first). A row whose entry has no spawn is optional (the module's D4 rule) and counted,
+// not skipped, and every step must still be the module's ok: one member found, no non-optional member missing. The rows
+// are checked against the committed ForeverCore export so a later plan edit that moves a row off its spawn fails here,
+// not only on a server.
 func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
 	p, err := dungeon.Load("../../dungeons/wailing_caverns.json")
 	if err != nil {
@@ -869,9 +870,9 @@ func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
 			packs++
 		}
 	}
-	if len(rep.Rows.Legs) != 13 || len(rep.Rows.Steps) != 155 || pulls != 89 || moves != 60 ||
-		packs != 184 || len(rep.Units) != 205 || len(rep.Bosses) != 6 {
-		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d unit rows, %d boss rows; want 13, 155 (89, 60), 184, 205, 6",
+	if len(rep.Rows.Legs) != 13 || len(rep.Rows.Steps) != 157 || pulls != 89 || moves != 61 ||
+		packs != 184 || len(rep.Units) != 205 || len(rep.Bosses) != 7 {
+		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d unit rows, %d boss rows; want 13, 157 (89, 61), 184, 205, 7",
 			len(rep.Rows.Legs), len(rep.Rows.Steps), pulls, moves, packs, len(rep.Units), len(rep.Bosses))
 	}
 
@@ -915,15 +916,14 @@ func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
 	t.Logf("%d unit rows: %d matched, %d near, %d optional, %d missing; %d of %d steps ok", len(matches), matched, near, optional, missing, okSteps, steps)
 }
 
-// TestForeverWailingCavernsPooledBossKeepsNoBossRow: Lady Anacondra is one of four spawn rows in a pool with one up
-// per reset. A boss row stands at one point, so on the three resets the pool puts her at another spot the row takes the
-// party to an empty point and spends its wait there while the pack that stands with her is pulled on the road. She is a
-// pack member at all four spots instead (#307 round 2): whichever spot's pack is up pulls and kills her, and no row of
-// hers can pause the run when she died in another pack earlier or stands alive elsewhere. This pins that from the
-// Forever rows the run leader reads, per reset: her four unit rows are pack rows at four distinct spots, each of their
-// pull steps carries another member of its own (so the step still pulls when she is absent), no step names her as a
-// boss, and no step carries the out-of-reach flag a player-led plan path refuses.
-func TestForeverWailingCavernsPooledBossKeepsNoBossRow(t *testing.T) {
+// TestForeverWailingCavernsPooledBossRow: Lady Anacondra is one of four spawn rows in a pool with one up per reset. The
+// plan keeps her a pack member at all four spots (the pack that is up pulls and kills her) and carries the boss row the
+// module change (TBF #725) makes work: at cobrahn_a's spot 4, wait_s 5 (she is dead by the time the row runs) and radius
+// 30, so the run's instance search reads every spawn of her entry and records the kill wherever the pool put her. This
+// pins the exported rows: the boss step and rank row, the four pack rows unchanged, no out-of-reach flag on any row, and
+// no second unit row at the boss point (the plan match gives one spawn per row; the pack row there is that spawn's row,
+// and the boss step reads its own entry).
+func TestForeverWailingCavernsPooledBossRow(t *testing.T) {
 	p, err := dungeon.Load("../../dungeons/wailing_caverns.json")
 	if err != nil {
 		t.Fatal(err)
@@ -932,8 +932,8 @@ func TestForeverWailingCavernsPooledBossKeepsNoBossRow(t *testing.T) {
 		if l.Boss == nil {
 			continue
 		}
-		if l.Boss.Entry == 3671 {
-			t.Fatalf("legs[%d] (%s): Lady Anacondra has a boss row: one point of a four-spot pool", i, l.Name)
+		if l.Boss.Entry == 3671 && l.Name != "cobrahn_a" {
+			t.Fatalf("legs[%d] (%s): the Lady Anacondra row is on %s, want cobrahn_a (the route's last of her spots)", i, l.Name, l.Name)
 		}
 		if l.Boss.SkipUnreachable != "" {
 			t.Errorf("legs[%d] (%s): boss %d carries skip_unreachable, which a player-led run refuses", i, l.Name, l.Boss.Entry)
@@ -943,16 +943,55 @@ func TestForeverWailingCavernsPooledBossKeepsNoBossRow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("refused %v: %v", rep.Refused, err)
 	}
+	cobrahnLeg := -1
+	for _, l := range rep.Rows.Legs {
+		if l.Name == "cobrahn_a" {
+			cobrahnLeg = l.Leg
+		}
+	}
+	if cobrahnLeg < 0 {
+		t.Fatalf("the rows carry no cobrahn_a leg")
+	}
+	var bossStep *StepRow
+	for i, s := range rep.Rows.Steps {
+		if s.Flags&FlagSkipUnreachable != 0 {
+			t.Errorf("step %d/%d (%s entry %d) carries the out-of-reach flag: a player-led run refuses the plan", s.Leg, s.Seq, s.Kind, s.Entry)
+		}
+		if s.Kind == KindBoss && s.Entry == 3671 {
+			bossStep = &rep.Rows.Steps[i]
+		}
+	}
+	if bossStep == nil {
+		t.Fatalf("no boss step for Lady Anacondra (3671) in the exported rows")
+	}
+	if bossStep.Leg != cobrahnLeg {
+		t.Errorf("the Lady Anacondra boss step is on exported leg %d, want cobrahn_a (%d)", bossStep.Leg, cobrahnLeg)
+	}
+	if d := math.Abs(float64(bossStep.X) + 54); d > 0.001 {
+		t.Errorf("the Lady Anacondra boss step x is %v, want -54", bossStep.X)
+	}
+	if d := math.Abs(float64(bossStep.Y) - 271.4); d > 0.001 {
+		t.Errorf("the Lady Anacondra boss step y is %v, want 271.4", bossStep.Y)
+	}
+	if d := math.Abs(float64(bossStep.Z) + 92.8); d > 0.001 {
+		t.Errorf("the Lady Anacondra boss step z is %v, want -92.8", bossStep.Z)
+	}
+	if bossStep.Radius != 30 || bossStep.TimeoutS != 5 {
+		t.Errorf("the Lady Anacondra boss step is radius %v timeout_s %d, want 30 and 5", bossStep.Radius, bossStep.TimeoutS)
+	}
+	foundRank := false
+	for _, b := range rep.Bosses {
+		if b.Map == 43 && b.Entry == 3671 {
+			foundRank = true
+		}
+	}
+	if !foundRank {
+		t.Errorf("the boss rank rows %+v carry no map-43 entry 3671", rep.Bosses)
+	}
 	type stepKey struct{ leg, seq int }
 	stepAt := map[stepKey]StepRow{}
 	for _, s := range rep.Rows.Steps {
 		stepAt[stepKey{s.Leg, s.Seq}] = s
-		if s.Kind == KindBoss && s.Entry == 3671 {
-			t.Errorf("step %d/%d is a boss row for Lady Anacondra: one point of a four-spot pool cannot stand for the pool", s.Leg, s.Seq)
-		}
-		if s.Flags&FlagSkipUnreachable != 0 {
-			t.Errorf("step %d/%d (%s entry %d) carries the out-of-reach flag: a player-led run refuses the plan", s.Leg, s.Seq, s.Kind, s.Entry)
-		}
 	}
 	var anas []UnitRow
 	othersOf := map[stepKey]int{}
@@ -970,17 +1009,20 @@ func TestForeverWailingCavernsPooledBossKeepsNoBossRow(t *testing.T) {
 	anaSteps := map[stepKey]bool{}
 	for _, u := range anas {
 		if u.Role != UnitPack {
-			t.Errorf("leg %d seq %d idx %d: role %s, want %s", u.Leg, u.Seq, u.Idx, u.Role, UnitPack)
+			t.Errorf("leg %d seq %d idx %d: role %s, want %s (the boss step has no row of its own at that spot)", u.Leg, u.Seq, u.Idx, u.Role, UnitPack)
 		}
 		at := [2]float32{u.X, u.Y}
 		if spots[at] {
-			t.Errorf("leg %d seq %d: a second Lady Anacondra row at %.1f %.1f: one row per pool spot", u.Leg, u.Seq, u.X, u.Y)
+			t.Errorf("leg %d seq %d: a second Lady Anacondra unit row at %.1f %.1f: one row per pool spot", u.Leg, u.Seq, u.X, u.Y)
 		}
 		spots[at] = true
+		if u.Leg == bossStep.Leg && u.Seq == bossStep.Seq {
+			t.Errorf("leg %d seq %d: a unit row on the boss step duplicates the pack row of the same spawn; the plan match is one spawn per row", u.Leg, u.Seq)
+		}
 		anaSteps[stepKey{u.Leg, u.Seq}] = true
 	}
 	if len(anaSteps) != 4 {
-		t.Fatalf("%d steps carry Lady Anacondra, want four (one per spawn spot)", len(anaSteps))
+		t.Fatalf("%d steps carry Lady Anacondra's pack rows, want four (one per spawn spot)", len(anaSteps))
 	}
 	for k := range anaSteps {
 		s := stepAt[k]
@@ -994,6 +1036,83 @@ func TestForeverWailingCavernsPooledBossKeepsNoBossRow(t *testing.T) {
 		// spot; at the other three it is absent (dead already, or alive elsewhere). The step must still pull.
 		if othersOf[k] == 0 {
 			t.Errorf("step %d/%d: a pull whose only member is Lady Anacondra: a reset that puts her elsewhere has nothing to pull", k.leg, k.seq)
+		}
+	}
+	noted := false
+	for _, w := range rep.Warnings {
+		noted = noted || strings.Contains(w, "boss 3671: no unit row of its own")
+	}
+	if !noted {
+		t.Errorf("no warning says the Lady Anacondra boss row has no unit row of its own: %v", rep.Warnings)
+	}
+}
+
+// TestForeverBossAtAPackMemberSpotKeepsThatRow: the plan match gives one spawn per row, so a boss whose point is a pull
+// member's spot of its own entry (a pooled boss at the spot its row names) has no second unit row: the member's row is
+// the row of that spawn, and the boss step reads its own entry. A boss 2 yd off keeps its own row.
+func TestForeverBossAtAPackMemberSpotKeepsThatRow(t *testing.T) {
+	plan := func(bossX float32) *dungeon.Plan {
+		return parsePlan(t, fmt.Sprintf(`{"version":1,"name":"pool","status":"live-checked","map":43,
+ "entrance":{"x":0,"y":0,"z":0},"legs":[{"name":"a","to":{"x":50,"y":0,"z":0},
+ "pull_groups":[{"entries":[100],"positions":[{"x":0,"y":0,"z":0}]}],
+ "boss":{"entry":100,"position":{"x":%.1f,"y":0,"z":0}}}]}`, bossX))
+	}
+	same, err := BuildForever(plan(0), Options{Source: "test"})
+	if err != nil {
+		t.Fatalf("refused %v: %v", same.Refused, err)
+	}
+	if len(same.Units) != 1 || same.Units[0].Entry != 100 || same.Units[0].Role != UnitPack {
+		t.Fatalf("the boss at the pack member's spot has units %+v, want the one pack row", same.Units)
+	}
+	noted := false
+	for _, w := range same.Warnings {
+		noted = noted || strings.Contains(w, "boss 100: no unit row of its own")
+	}
+	if !noted {
+		t.Errorf("no warning says the boss row has no unit row of its own: %v", same.Warnings)
+	}
+	near, err := BuildForever(plan(2), Options{Source: "test"})
+	if err != nil {
+		t.Fatalf("refused %v: %v", near.Refused, err)
+	}
+	roles := 0
+	for _, u := range near.Units {
+		if u.Entry == 100 && u.Role == UnitBoss {
+			roles++
+		}
+	}
+	if len(near.Units) != 2 || roles != 1 {
+		t.Fatalf("the boss 2 yd from the pack member has units %+v, want the pack row and one boss row", near.Units)
+	}
+}
+
+// TestForeverBossAtAPackMemberSpotInAnExcludedLeg: only a pack row the export writes can stand for the boss's spawn. A
+// pull group in a leg `--last-leg` leaves out is not in the SQL, so the boss keeps its own unit row and no warning claims
+// a replacement the export never wrote.
+func TestForeverBossAtAPackMemberSpotInAnExcludedLeg(t *testing.T) {
+	p := parsePlan(t, `{"version":1,"name":"pool","status":"live-checked","map":43,
+ "entrance":{"x":0,"y":0,"z":0},"legs":[
+ {"name":"a","to":{"x":50,"y":0,"z":0},"boss":{"entry":100,"position":{"x":0,"y":0,"z":0}}},
+ {"name":"b","to":{"x":80,"y":0,"z":0},"pull_groups":[{"entries":[100],"positions":[{"x":0,"y":0,"z":0}]}]}]}`)
+	res, err := BuildForever(p, Options{Source: "test", LastLeg: "a"})
+	if err != nil {
+		t.Fatalf("refused %v: %v", res.Refused, err)
+	}
+	bossRows, packRows := 0, 0
+	for _, u := range res.Units {
+		switch u.Role {
+		case UnitBoss:
+			bossRows++
+		case UnitPack:
+			packRows++
+		}
+	}
+	if bossRows != 1 || packRows != 0 {
+		t.Fatalf("units %+v, want the boss row alone: the matching pull group's leg is not exported", res.Units)
+	}
+	for _, w := range res.Warnings {
+		if strings.Contains(w, "no unit row of its own") {
+			t.Errorf("a warning names a pack row the export never wrote: %s", w)
 		}
 	}
 }
