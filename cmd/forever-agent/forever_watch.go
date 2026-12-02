@@ -82,6 +82,7 @@ func foreverWatchCmd(ctx context.Context, args []string, raid bool, stdout, stde
 	out := fs.String("out", "", "folder for the watch's trace and summary; empty writes none")
 	drawMap := fs.Bool("map", false, "after the summary, write the run's map (SVG and HTML replay) into --out; a failure is one log line and never fails the watch")
 	navmeshDir := fs.String("navmesh", "", "mmaps folder for the live entry walk")
+	db2Dir := fs.String("db2", "", "client db2 folder (the server's dbc/<locale>): places elevators and the tram on their paths")
 	dry := fs.Bool("dry", false, "run the watch machine against the scripted world (no network)")
 	pullDecisions := false
 	fs.Var(onOffFlag{v: &pullDecisions, name: "--decisions-pull"}, "decisions-pull", "read the live run's decision rows on an interval and once more before the stop, into <run_id>.decisions.jsonl beside the record (on or off; needs --out)")
@@ -239,6 +240,7 @@ func foreverWatchCmd(ctx context.Context, args []string, raid bool, stdout, stde
 		Deadline:     deadline,
 		Settle:       2 * time.Second,
 		NavmeshDir:   *navmeshDir,
+		DB2Dir:       *db2Dir,
 		DungeonWatch: &cfg,
 	})
 	if code, isLogin := loginExit(err, stderr); isLogin {

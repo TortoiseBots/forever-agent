@@ -952,6 +952,9 @@ type ServeStatus struct {
 	// registers a prefix, so the server never sees it as a TBM or bot-module client).
 	Locale string `json:"locale"`
 	Addon  string `json:"addon"`
+	// Transport is the transport the character's own object stands on, omitted when it stands on the ground. The
+	// x/y/z of this row stay the client's own position (the walker follows them); the transport's offset is here.
+	Transport *ServeTransport `json:"transport,omitempty"`
 }
 
 func raceTeam(race uint8) string {
@@ -1022,6 +1025,11 @@ func (s *session) serveStatus(st *serveState) ServeStatus {
 			}
 		}
 	}
+	if s.world != nil {
+		if tr, ok := s.world.TransportOf(self); ok {
+			out.Transport = serveTransport(&tr)
+		}
+	}
 	out.OnTaxi = s.selfOnTaxi() || s.taxiFlight.pending
 	out.Guild = GUID(s.selfGuildGUID())
 	if s.guild != nil && s.guild.accepted != nil {
@@ -1063,6 +1071,25 @@ type ServeAura struct {
 	Caster      GUID  `json:"caster"`
 	Stacks      int32 `json:"stacks"`
 	RemainingMS int64 `json:"remaining_ms"`
+}
+
+// ServeTransport is what a unit stands on: the transport's guid and the unit's offset in the transport's frame
+// (MovementInfo::TransportInfo). A ride on a boat or an elevator is the same shape; the transport itself appears in
+// gameobjects with its position_source.
+type ServeTransport struct {
+	GUID GUID    `json:"guid"`
+	X    float32 `json:"x"`
+	Y    float32 `json:"y"`
+	Z    float32 `json:"z"`
+	O    float32 `json:"o"`
+}
+
+// serveTransport turns the model's transport into a row, nil when the unit stands on nothing.
+func serveTransport(tr *objects.TransportInfo) *ServeTransport {
+	if tr == nil || tr.GUID.IsZero() {
+		return nil
+	}
+	return &ServeTransport{GUID: GUID(tr.GUID), X: tr.X, Y: tr.Y, Z: tr.Z, O: tr.O}
 }
 
 // ServeUnit is one row of the units/unit/target methods: the model's snapshot plus the distance from the mover.
@@ -1112,6 +1139,11 @@ type ServeUnit struct {
 
 	// CC is true while an aura crowd-controls the unit (objects.CrowdControlled, ticket #93 D15); omitted when false.
 	CC bool `json:"cc,omitempty"`
+
+	// Transport is the transport the unit stands on (its guid and the offset in the transport's frame), omitted when
+	// it stands on the ground. While the transport is a placed elevator, X/Y/Z are the unit's world position from
+	// that offset; a boat's is unknown this phase, so the unit keeps the last world position the server sent.
+	Transport *ServeTransport `json:"transport,omitempty"`
 }
 
 // ServeDynamicObject is one row of the dynamic_objects method: a ground spell's area (Blizzard, a fire patch), with
@@ -1131,7 +1163,7 @@ type ServeDynamicObject struct {
 }
 
 func (s *session) serveUnit(o *objects.Object, now time.Time) ServeUnit {
-	x, y, z := o.Position(now)
+	x, y, z, offset := s.world.PositionAndOffset(o, now)
 	sx, sy, sz := s.MoverX(), s.MoverY(), s.MoverZ()
 	u := ServeUnit{
 		GUID: GUID(o.GUID), Type: objects.TypeName(o.Type), Entry: o.Info.Entry,
@@ -1145,6 +1177,7 @@ func (s *session) serveUnit(o *objects.Object, now time.Time) ServeUnit {
 		Moving:         o.Spline != nil && !o.SplineAt.IsZero() && now.Sub(o.SplineAt) < time.Duration(o.Spline.MoveTime)*time.Millisecond,
 		Pet:            GUID(o.Info.Summon), PetNumber: o.Info.PetNumber,
 		CreatedBySpell: o.Info.CreatedBySpell, CreatureFamily: o.Info.CreatureFamily,
+		Transport: serveTransport(offset),
 	}
 	owner, kind := unitOwner(o.Info)
 	u.Owner, u.OwnerKind = GUID(owner), kind

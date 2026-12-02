@@ -72,6 +72,19 @@ type Unit struct {
 	// SpawnID is the DB spawn id when the reader knows it (a live read matched to the world export's spawn); 0 means
 	// derive it from the guid (UnitSpawnKey). A Forever serve prints 128-bit guids, whose low part is no spawn id.
 	SpawnID uint32 `json:"spawn_id,omitempty"`
+	// Transport is the transport the unit stands on, nil on the ground. The Forever reader fills it from the create
+	// block's movement block (and later SMSG_MOVE_UPDATEs); its X/Y/Z are the unit's offset in the transport's frame.
+	Transport *TransportRef `json:"transport,omitempty"`
+}
+
+// TransportRef is what a unit stands on: the transport's guid and the unit's offset in the transport's frame
+// (MovementInfo::TransportInfo).
+type TransportRef struct {
+	GUID GUID    `json:"guid"`
+	X    float32 `json:"x"`
+	Y    float32 `json:"y"`
+	Z    float32 `json:"z"`
+	O    float32 `json:"o"`
 }
 
 // Aura is a spell in one of a unit's 48 aura slots (UNIT_FIELD_AURA).
@@ -136,6 +149,15 @@ type GameObject struct {
 	Usable    bool   `json:"usable"`    // see GOUsable
 	DisplayID uint32 `json:"display_id"`
 	CreatedBy GUID   `json:"created_by,omitempty"` // the unit that summoned it
+	// The transport fields, for a game object of type 11 or 15 only. TransportKind is "elevator" or
+	// "map_transport"; PeriodMS and PathMS its path's period and progress; Stopped whether it stands still;
+	// PositionSource "animated", "stationary" or "unknown" (an unknown position is not reported: X/Y/Z stay 0 and
+	// the distance is -1).
+	TransportKind  string `json:"transport_kind,omitempty"`
+	PeriodMS       uint32 `json:"period_ms,omitempty"`
+	PathMS         *int64 `json:"path_ms,omitempty"`
+	Stopped        bool   `json:"stopped,omitempty"`
+	PositionSource string `json:"position_source,omitempty"`
 }
 
 // DynamicObject is the area a ground spell leaves: Blizzard, Rain of Fire, a consecration, a fire patch under a boss. The

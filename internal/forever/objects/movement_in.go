@@ -25,9 +25,12 @@ type MonsterMove struct {
 	MoverGUID wire.GUID
 	// TransportGUID is what the mover stands on, empty when it is not on a transport (MovementSpline::TransportGUID).
 	TransportGUID wire.GUID
-	ID            uint32
-	Flags         uint32
-	Face          uint8
+	// Local is true when TransportGUID is set: the spline's points are transport-local (the server's path in the
+	// transport's frame), not world coordinates, so they must not replace the mover's world position.
+	Local bool
+	ID    uint32
+	Flags uint32
+	Face  uint8
 	// FaceGUID is who the mover faces when Face is MONSTER_MOVE_FACING_TARGET, FaceSpot the point it faces when Face
 	// is MONSTER_MOVE_FACING_SPOT; both are empty for the other kinds (MovementSpline::FaceGUID, FaceSpot,
 	// MovementPackets.cpp:331-342).
@@ -65,6 +68,7 @@ func parseMonsterMove(payload []byte, hook func(wire.GUID)) (*MonsterMove, error
 	b.Skip(4) // FadeObjectTime
 	m.Mode = b.ReadU8()
 	m.TransportGUID = wire.ReadPackedGUID(b)
+	m.Local = !m.TransportGUID.IsZero()
 	b.ReadI8() // VehicleSeat
 	switch m.Face {
 	case 1: // MONSTER_MOVE_FACING_SPOT

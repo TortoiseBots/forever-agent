@@ -74,9 +74,13 @@ type Options struct {
 	// Parents is the server's instance rule for the navmesh walk (walk-check --parent MAP=PARENT): an instance
 	// map's missing tile comes from that one parent map's tile file (MMapManager.cpp:349-357).
 	Parents map[uint32]uint32
-	ToX     float32
-	ToY     float32
-	ToZ     float32
+	// DB2Dir is the server's dbc/<locale> folder (--db2): TransportAnimation.db2 and TransportRotation.db2 place
+	// elevators and the tram on their paths. Empty (or a file this client cannot read) leaves them on the
+	// stationary position the create block sent; the session logs that once.
+	DB2Dir string
+	ToX    float32
+	ToY    float32
+	ToZ    float32
 	// FightCheck runs round 4's fight (forever fight-check): settle, choose a target (Entry when set), attack it for
 	// FightFor, cast the known spells the plan picks, report, log out.
 	FightCheck bool
@@ -853,6 +857,14 @@ func newSession(opts Options, report *Report, ctx context.Context) *session {
 	s.loot = newLootWatch()
 	s.inv = items.NewTracker()
 	s.world = objects.NewWorld(0)
+	if opts.DB2Dir != "" {
+		if table, err := objects.LoadTransportTable(opts.DB2Dir); err != nil {
+			s.opts.logf("world: --db2 %s: %v; elevators keep their stationary position", opts.DB2Dir, err)
+		} else {
+			s.world.SetTransportTable(table)
+			s.opts.logf("world: %d transport animation entr(y/ies) loaded from %s", table.Len(), opts.DB2Dir)
+		}
+	}
 	s.chat = chat.NewLog(0)
 	s.party = party.NewState()
 	s.combat = &CombatLog{}

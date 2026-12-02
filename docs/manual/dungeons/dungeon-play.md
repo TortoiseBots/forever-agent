@@ -4,7 +4,7 @@ title: forever dungeon-play
 description: Play one dungeon plan as a real character leading four bots, and read the run's record and its pass or fail verdict.
 tags: [dungeons, play, player, command]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-01T12:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-02T12:35:00Z }
 sources:
   - id: play-cmd
     resource: cmd/forever-agent/forever_play.go
@@ -30,13 +30,13 @@ sources:
 forever-agent forever dungeon-play --plan FILE --bots TANK,HEALER,DPS,DPS \
     [--rest host:port --rpc host:port --ca FILE --account EMAIL] --character NAME \
     [--max-minutes N] [--max-wipes N] [--last-leg NAME] [--disband] [--out DIR] [--map] \
-    [--min-active SEC] [--navmesh DIR] [--dry] [--no-preflight | --preflight-only] \
+    [--min-active SEC] [--navmesh DIR] [--db2 DIR] [--dry] [--no-preflight | --preflight-only] \
     [--serve-dir DIR] [--export FILE] [--soap-user NAME --soap-password-file FILE]
 
 forever-agent forever dungeon-play --plan FILE --tanks NAMES --healers NAMES --dps NAMES \
     [--layout FILE] [--rest host:port --rpc host:port --ca FILE --account EMAIL] --character NAME \
     [--max-minutes N] [--max-wipes N] [--last-leg NAME] [--disband] [--out DIR] [--map] \
-    [--min-active SEC] [--navmesh DIR] [--dry] [--no-preflight | --preflight-only] \
+    [--min-active SEC] [--navmesh DIR] [--db2 DIR] [--dry] [--no-preflight | --preflight-only] \
     [--serve-dir DIR] [--export FILE] [--soap-user NAME --soap-password-file FILE]
 ```
 
@@ -381,6 +381,7 @@ walks on.
 | `--map` | off | After the run, write its map (SVG and HTML replay) into `--out`. Needs `--out`. |
 | `--min-active` | 30 | Seconds a bot must be alive and in combat to be judged. |
 | `--navmesh` | none | mmaps folder for the live walker (the dry walker walks straight lines). |
+| `--db2` | none | The server's `dbc/<locale>` folder: places elevators and the tram on their paths (the rows say `position_source`). |
 | `--dry` | off | Run the whole machine against the scripted world; no network. With `--out` the dry run is judged too. |
 | `--no-preflight`, `--preflight-only`, `--serve-dir`, `--export`, `--soap-*` | | As on [dungeon-run](dungeon-run.md); the preflight mode is `dungeon-play` and checks the four bots are owned by the account. |
 

@@ -154,23 +154,37 @@ type ServeOpenObjectResult struct {
 // object's own update fields. ForeverCore's GameObjectData has no dynamic-flags field (UpdateFields.h:1525-1566), so
 // the row carries no dyn_flags.
 type ServeGameObject struct {
-	GUID       GUID    `json:"guid"`
-	Entry      int32   `json:"entry"`
-	Name       string  `json:"name"`
-	Type       int     `json:"type"`
-	TypeName   string  `json:"type_name"`
-	X          float32 `json:"x"`
-	Y          float32 `json:"y"`
-	Z          float32 `json:"z"`
-	O          float32 `json:"o"`
-	Distance   float32 `json:"distance"`
-	Distance2D float32 `json:"distance_2d"`
-	State      int     `json:"state"`
-	Flags      uint32  `json:"flags"`
-	Locked     bool    `json:"locked"`
-	Usable     bool    `json:"usable"`
-	DisplayID  int32   `json:"display_id"`
-	CreatedBy  *GUID   `json:"created_by,omitempty"`
+	GUID     GUID   `json:"guid"`
+	Entry    int32  `json:"entry"`
+	Name     string `json:"name"`
+	Type     int    `json:"type"`
+	TypeName string `json:"type_name"`
+	// X/Y/Z/O are nil while the object's position is unknown (a boat: the server sends no usable position this
+	// phase), so the four keys are left out together and 0,0,0 is never reported as a position; a known position
+	// keeps all four, zeros included.
+	X          *float32 `json:"x,omitempty"`
+	Y          *float32 `json:"y,omitempty"`
+	Z          *float32 `json:"z,omitempty"`
+	O          *float32 `json:"o,omitempty"`
+	Distance   float32  `json:"distance"`
+	Distance2D float32  `json:"distance_2d"`
+	State      int      `json:"state"`
+	Flags      uint32   `json:"flags"`
+	Locked     bool     `json:"locked"`
+	Usable     bool     `json:"usable"`
+	DisplayID  int32    `json:"display_id"`
+	CreatedBy  *GUID    `json:"created_by,omitempty"`
+
+	// The transport fields, for a game object of type 11 or 15 only; omitted for every other object.
+	// TransportKind is "elevator" or "map_transport"; PeriodMS the path's period (0 when the client has no
+	// animation data); PathMS how far the transport is through its path; Stopped whether it stands still;
+	// PositionSource names where X/Y/Z come from: "animated" (the animation tables), "stationary" (the create's
+	// stationary position) or "unknown" (no position this phase: the distance is -1 and X/Y/Z are omitted).
+	TransportKind  string `json:"transport_kind,omitempty"`
+	PeriodMS       uint32 `json:"period_ms,omitempty"`
+	PathMS         *int64 `json:"path_ms,omitempty"`
+	Stopped        bool   `json:"stopped,omitempty"`
+	PositionSource string `json:"position_source,omitempty"`
 }
 
 // The GameObjectFlags bits the row uses (SharedDefines.h:3237-3255).
@@ -1024,22 +1038,39 @@ func gameObjectTypeName(t int8) string {
 }
 
 func (s *session) serveGameObjectRow(o *objects.Object, now time.Time) ServeGameObject {
-	x, y, z := o.Position(now)
+	x, y, z := s.world.PositionOf(o, now)
 	sx, sy, sz := s.MoverX(), s.MoverY(), s.MoverZ()
 	var createdBy *GUID
 	if !o.Info.GOCreatedBy.IsZero() {
 		by := GUID(o.Info.GOCreatedBy)
 		createdBy = &by
 	}
-	return ServeGameObject{
+	row := ServeGameObject{
 		GUID: GUID(o.GUID), Entry: o.Info.Entry, Name: s.world.Name(o),
 		Type: int(o.Info.GOType), TypeName: gameObjectTypeName(o.Info.GOType),
-		X: x, Y: y, Z: z, O: o.O,
-		Distance: objects.Distance(sx, sy, sz, x, y, z), Distance2D: objects.Distance(sx, sy, 0, x, y, 0),
 		State: int(o.Info.GOState), Flags: o.Info.GOFlags,
 		Locked: o.Info.GOFlags&goFlagLocked != 0, Usable: GOUsable(o.Info.GOType, o.Info.GOFlags),
 		DisplayID: o.Info.GODisplayID, CreatedBy: createdBy,
 	}
+	if st := o.TransportState; st != nil {
+		row.TransportKind = st.Kind.String()
+		row.PeriodMS = st.PeriodMS()
+		if p, ok := st.PathMS(now); ok {
+			row.PathMS = &p
+		}
+		row.Stopped = st.StoppedAt(now)
+		row.PositionSource = st.PositionSource(o.Positioned)
+		if row.PositionSource == "unknown" {
+			// A boat's create carries no position (its stationary position is 0,0,0, GameObject.cpp:884): report the
+			// position as unknown rather than 0,0,0, and no distance.
+			row.Distance, row.Distance2D = -1, -1
+			return row
+		}
+	}
+	orientation := o.O
+	row.X, row.Y, row.Z, row.O = &x, &y, &z, &orientation
+	row.Distance, row.Distance2D = objects.Distance(sx, sy, sz, x, y, z), objects.Distance(sx, sy, 0, x, y, 0)
+	return row
 }
 
 func (s *session) serveGameObjects(p serveGameObjectsParams) ([]ServeGameObject, error) {
@@ -1063,7 +1094,8 @@ func (s *session) serveGameObjects(p serveGameObjectsParams) ([]ServeGameObject,
 	out := make([]ServeGameObject, 0, 16)
 	for _, o := range s.world.GameObjects(s.MoverX(), s.MoverY(), s.MoverZ()) {
 		row := s.serveGameObjectRow(o, now)
-		if within > 0 && row.Distance > within {
+		// An object whose position is unknown (a boat this phase) has no distance and never matches a radius.
+		if within > 0 && (row.Distance < 0 || row.Distance > within) {
 			continue
 		}
 		if p.Entry != 0 && row.Entry != p.Entry {
@@ -1078,6 +1110,12 @@ func (s *session) serveGameObjects(p serveGameObjectsParams) ([]ServeGameObject,
 		out = append(out, row)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
+		// A known distance comes before an unknown one (-1): an unplaced transport must not take the first page
+		// slots from the objects around the caller.
+		ni, nj := out[i].Distance < 0, out[j].Distance < 0
+		if ni != nj {
+			return nj
+		}
 		if out[i].Distance != out[j].Distance {
 			return out[i].Distance < out[j].Distance
 		}
