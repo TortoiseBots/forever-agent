@@ -373,6 +373,12 @@ func (s *session) actEquip(ctx context.Context, a *actState, step ActStep) error
 		return fmt.Errorf("dst=%q is not an equipment slot 0-18", raw)
 	}
 	if step.Args["dst_empty"] == "1" {
+		if inv.Stale {
+			return fmt.Errorf("equip: the inventory is stale (%s); an empty destination cannot be proved", inv.StaleReason)
+		}
+		if g := inv.Equipped[uint8(dst)]; !g.IsZero() && g != it.GUID {
+			return fmt.Errorf("equip: destination slot %d is occupied by %s; nothing moved", dst, g)
+		}
 		if occupant, ok := itemAt(inv, items.OwnPos(uint8(dst))); ok && occupant.GUID != it.GUID {
 			return fmt.Errorf("equip: destination slot %d is occupied by %s; nothing moved", dst, occupant.GUID)
 		}

@@ -831,3 +831,25 @@ func TestTrialGearRestoreKeepsTheFirstReadMismatchWithRepairs(t *testing.T) {
 		t.Fatalf("a check that sent no repair must need one gear read, took %d", calls)
 	}
 }
+
+// TestTrialGearRestoreLeavesAnAmbiguousRingSlot: a ring or trinket can go into
+// either of its two slots, and the module's equip chooses, so the repair never
+// sends one whose destination it cannot prove.
+func TestTrialGearRestoreLeavesAnAmbiguousRingSlot(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	bags.setWorn(11, 44) // the other finger holds a ring
+	bags.set(2361, 1)
+	own := itemGUID(t, bags, 2361)
+	state, why := prov.restoreTrialGear(context.Background(), "Brec", map[int]tbcmd.GearSlot{
+		10: {Slot: 10, Item: 2361, GUID: own},
+	}, true)
+	if state != gearMismatch || !strings.Contains(why, "slot 10") {
+		t.Fatalf("an ambiguous ring repair must stay a mismatch: state=%v why=%q", state, why)
+	}
+	if got := bags.wornAt(11); got != 44 {
+		t.Fatalf("the other finger's ring must stay worn, slot11=%d", got)
+	}
+	if bags.count(2361) != 1 {
+		t.Fatalf("the original must stay in the bags, count=%d", bags.count(2361))
+	}
+}

@@ -2885,11 +2885,17 @@ func (p *Provisioner) restoreTrialGear(ctx context.Context, character string, be
 			// holder into the bags with no record, so it is left for a human.
 			continue
 		}
+		if slot >= 10 && slot <= 13 {
+			// A ring or trinket item can go into either of two slots, and the
+			// module's equip chooses: the destination cannot be proved empty.
+			continue
+		}
 		if slot == 15 {
-			if _, occupied := now[16]; occupied {
-				if _, expected := before[16]; !expected {
-					// A two-hander would release an off hand the snapshot no
-					// longer accounts for.
+			if cur, occupied := now[16]; occupied {
+				want16, expected := before[16]
+				if !expected || gearSlotKey(cur) != gearSlotKey(want16) {
+					// A two-hander would release an off hand the snapshot does
+					// not name: never force it into the bags.
 					continue
 				}
 			}

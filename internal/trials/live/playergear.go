@@ -617,36 +617,38 @@ func (io *playerGearIO) waitBagGUID(ctx context.Context, guid string) error {
 // instance is the one the server moved: when it is not the recorded copy, the
 // caller records the moved instance and fails, so the teardown still undoes
 // the move it did make.
-func (io *playerGearIO) equip(ctx context.Context, p playerGearPiece) (string, error) {
+func (io *playerGearIO) equip(ctx context.Context, p playerGearPiece) (moved string, sent bool, err error) {
 	p.GUID = instanceKey(p.GUID)
 	if p.GUID == "" {
-		return "", fmt.Errorf("item %d has no recorded instance", p.Entry)
+		return "", false, fmt.Errorf("item %d has no recorded instance", p.Entry)
 	}
-	row, err := io.placedBagRow(ctx, p.Entry, p.GUID)
-	if err != nil {
-		return "", err
+	row, berr := io.placedBagRow(ctx, p.Entry, p.GUID)
+	if berr != nil {
+		return "", false, berr
 	}
 	tctx, cancel := io.ctxOf(ctx)
 	// The row's own position, not just the entry: a second copy of the item
 	// in the bags must never be the one the serve moves.
-	res, err := io.Client.EquipSlotAt(tctx, int32(p.Entry), row.Container, row.Slot, p.Slot, row.GUID, io.EmptyDst)
+	res, rerr := io.Client.EquipSlotAt(tctx, int32(p.Entry), row.Container, row.Slot, p.Slot, row.GUID, io.EmptyDst)
 	cancel()
-	moved := instanceKey(res.GUID)
+	sent = true
+	moved = instanceKey(res.GUID)
+	err = rerr
 	io.log(map[string]any{"kind": "equip", "player": io.Player, "item": p.Entry,
 		"slot": res.Slot, "item_guid": p.GUID, "moved": moved, "why": io.Reason, "error": errText(err)})
 	if err != nil {
-		return moved, fmt.Errorf("equip item %d into slot %d: %w", p.Entry, p.Slot, err)
+		return moved, true, fmt.Errorf("equip item %d into slot %d: %w", p.Entry, p.Slot, err)
 	}
 	if moved == "" {
-		return "", fmt.Errorf("equip item %d into slot %d answered no item instance", p.Entry, p.Slot)
+		return "", true, fmt.Errorf("equip item %d into slot %d answered no item instance", p.Entry, p.Slot)
 	}
 	if moved != instanceKey(p.GUID) {
-		return moved, fmt.Errorf("equip item %d into slot %d moved instance %s, not the recorded %s", p.Entry, p.Slot, moved, p.GUID)
+		return moved, true, fmt.Errorf("equip item %d into slot %d moved instance %s, not the recorded %s", p.Entry, p.Slot, moved, p.GUID)
 	}
 	if err := io.waitGear(ctx, map[int]int64{p.Slot: p.Entry}, nil); err != nil {
-		return moved, err
+		return moved, true, err
 	}
-	return moved, nil
+	return moved, true, nil
 }
 
 // unequip takes one known worn instance off by its own GUID and proves it in
@@ -795,7 +797,7 @@ func (io *playerGearIO) undoMove(ctx context.Context, st *playerGearState, mv pl
 			st.setKnown(p)
 			return nil
 		}
-		if _, err := io.equip(ctx, p); err != nil {
+		if _, _, err := io.equip(ctx, p); err != nil {
 			return fmt.Errorf("put item %d back in slot %d: %w", mv.Entry, mv.Slot, err)
 		}
 		st.setKnown(p)
@@ -988,6 +990,7 @@ func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearSta
 	// the same item) and whose instance is in the bags gets that instance
 	// back. A slot holding a different item is never emptied.
 	pre := slots
+	attempted := map[int]bool{}
 	repairedSlots := map[int]bool{}
 	for slot := 0; slot <= 18 && repair; slot++ {
 		want, had := st.snapshotPiece(slot)
@@ -1017,8 +1020,9 @@ func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearSta
 		}
 		io.Reason = fmt.Sprintf("teardown: put the pre-trial instance %s back in slot %d", want.GUID, slot)
 		io.EmptyDst = true
-		moved, eerr := io.equip(ctx, want)
+		moved, sent, eerr := io.equip(ctx, want)
 		io.EmptyDst = false
+		attempted[slot] = sent
 		if eerr != nil {
 			if moved != "" && moved != instanceKey(want.GUID) {
 				// The repair moved another copy: keep the record for a
@@ -1027,16 +1031,19 @@ func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearSta
 			}
 			continue // the compare below names the slot that still differs
 		}
-		// Only a completed equip can have changed the slot; a refused or
-		// unsent one keeps the first read's difference.
 		repairedSlots[slot] = true
 	}
-	if len(repairedSlots) > 0 {
+	if len(attempted) > 0 {
 		next, rerr := io.gearSlots(ctx)
 		if rerr != nil {
 			// The first read's differences in slots no repair touched still
-			// stand: only the repaired slots are left to the read that failed.
-			d, u := snapshotCompare(st, pre, EquipmentSnapshot{}, nil, repairedSlots)
+			// stand; a slot a repair may have changed is unproved.
+			d, u := snapshotCompare(st, pre, EquipmentSnapshot{}, nil, attempted)
+			for slot := 0; slot <= 18; slot++ {
+				if attempted[slot] && !repairedSlots[slot] {
+					u = append(u, fmt.Sprintf("slot %d: the repair could not be proved", slot))
+				}
+			}
 			u = append(u, "the gear read after putting a pre-trial piece back failed: "+rerr.Error())
 			return strings.Join(d, "; "), false, strings.Join(u, "; ")
 		}

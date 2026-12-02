@@ -947,7 +947,7 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 				"the piece for slot "+fmt.Sprint(pl.slot)+" is known but the bench record cannot be written ("+err.Error()+")")
 		}
 		io.Reason = fmt.Sprintf("player_gear: wear the kit's %s in slot %d", pl.item.Name, pl.slot)
-		moved, eerr := io.equip(ctx, piece)
+		moved, _, eerr := io.equip(ctx, piece)
 		if moved != "" {
 			st.Moves[idx].GUID = moved
 			_ = st.save(path)

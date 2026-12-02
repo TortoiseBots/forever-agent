@@ -1553,3 +1553,35 @@ func TestPlayerGearSnapshotRepairsAOneHanderBesideItsShield(t *testing.T) {
 		t.Fatalf("the shield must stay worn, slot16=%d guid %s", gw.wornEntry(16), gw.wornGUID(16))
 	}
 }
+
+// TestPlayerGearSnapshotUnprovesARegisteredRepairWhenTheProofFails: a repair
+// whose equip landed but whose proof read failed is unproved, never the
+// pre-equip state reported as a current mismatch.
+func TestPlayerGearSnapshotUnprovesARegisteredRepairWhenTheProofFails(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	const repairEntry = int32(2362)
+	bagged := gw.putBag(repairEntry, 1)
+	st := playerGearState{SnapshotSet: true, Snapshot: map[string]playerGearPiece{
+		slotKey(5): {Slot: 5, Entry: int64(repairEntry), GUID: bagged},
+	}}
+	calls := 0
+	inner := gw.sf.tbFn
+	gw.sf.tbFn = func(line string) []string {
+		if strings.HasPrefix(line, ".tb gear") {
+			calls++
+			if calls >= 3 {
+				return []string{"error code=gateway cmd=gear msg=timeout #T"}
+			}
+		}
+		return inner(line)
+	}
+	io := s.playerGearIOOf(rep, "Atank")
+	diff, proved, unproved := io.proveSnapshot(context.Background(), &st)
+	if proved || diff != "" || !strings.Contains(unproved, "the repair could not be proved") {
+		t.Fatalf("a landed repair without its proof must be unproved: diff=%q proved=%v unproved=%q", diff, proved, unproved)
+	}
+	if gw.wornEntry(5) != repairEntry {
+		t.Fatalf("the repair itself must have landed, slot5=%d", gw.wornEntry(5))
+	}
+}
