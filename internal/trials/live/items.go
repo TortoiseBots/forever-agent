@@ -1744,6 +1744,14 @@ func (p *Provisioner) clearEarlierRun(ctx context.Context, character string) ([]
 			unproven = append(unproven, item)
 		}
 	}
+	// The sidecar a previous start may have left names pieces whose records
+	// it retired before it could prove them back: they join this start's
+	// originals, and the file is rewritten (or cleared) only after the proof.
+	recPath := gearRecoveryPath(p.Server, character)
+	prevRec, _, rerr := loadGearRecovery(recPath)
+	if rerr != nil {
+		return nil, nil, fmt.Errorf("the earlier gives' gear recovery record cannot be read: %w", rerr)
+	}
 	// An earlier run's kit piece is taken off and its displaced piece put
 	// back before any count is read: the run baseline is then the hire's own
 	// gear, not the bench's kit.
@@ -1773,6 +1781,14 @@ func (p *Provisioner) clearEarlierRun(ctx context.Context, character string) ([]
 	var originals []gearOriginal
 	var gearRecords []ItemGrant
 	seenOriginal := map[string]bool{}
+	for _, piece := range prevRec.Pieces {
+		guid := strings.ToLower(strings.TrimSpace(piece.GUID))
+		if guid == "" || seenOriginal[guid] {
+			continue
+		}
+		seenOriginal[guid] = true
+		originals = append(originals, gearOriginal{item: piece.Item, slot: piece.Slot, guid: guid})
+	}
 	collectGear := func(recs []ItemGrant) {
 		for _, g := range recs {
 			if g.Run == run {
@@ -1797,6 +1813,18 @@ func (p *Provisioner) clearEarlierRun(ctx context.Context, character string) ([]
 	}
 	collectGear(grants)
 	collectGear(pending)
+	// The records are about to be retired by the item clear: their originals
+	// are written to the sidecar FIRST, so a crash between the retirement and
+	// the restore cannot lose the only copy.
+	if len(originals) > 0 {
+		pieces := make([]gearRecoveryPiece, 0, len(originals))
+		for _, o := range originals {
+			pieces = append(pieces, gearRecoveryPiece{Item: o.item, Slot: o.slot, GUID: o.guid})
+		}
+		if serr := saveGearRecovery(recPath, gearRecoveryFile{Server: p.Server, Character: character, Pieces: pieces}); serr != nil {
+			return nil, nil, fmt.Errorf("the earlier gives' own pieces cannot be recorded before the clear: %w", serr)
+		}
+	}
 	// This run's own records are not an earlier run's: a start runs first, so
 	// a record stamped with this run can only come from a caller that gave
 	// before its start (never in the runner). A record stamped with an earlier
@@ -1888,16 +1916,22 @@ func (p *Provisioner) clearEarlierRun(ctx context.Context, character string) ([]
 			}
 		}
 	}
-	if restoreFailed && len(gearRecords) > 0 {
-		// The records were (or may have been) retired by the item clear: put
-		// the ones that name a pre-give instance back, so the ONLY durable
-		// copy of an original this read could not prove is not lost with them.
-		// The item stays unproven above, so this start still gives nothing.
-		if aerr := p.grantsFor(character).add(gearRecords); aerr != nil {
-			notes = append(notes, "the earlier gives' pre-give gear notes cannot be kept for the next run: "+aerr.Error())
-			for _, g := range gearRecords {
-				mark(g.Item)
+	if restoreFailed {
+		// The original is not proved back: the sidecar stays for the next run,
+		// and the records that name a pre-give instance are put back in the
+		// journal too.
+		if len(gearRecords) > 0 {
+			if aerr := p.grantsFor(character).add(gearRecords); aerr != nil {
+				notes = append(notes, "the earlier gives' pre-give gear notes cannot be kept for the next run: "+aerr.Error())
+				for _, g := range gearRecords {
+					mark(g.Item)
+				}
 			}
+		}
+	} else if len(originals) > 0 {
+		// Every recorded original is worn again: the sidecar is settled.
+		if rerr := os.Remove(recPath); rerr != nil && !os.IsNotExist(rerr) {
+			notes = append(notes, "the earlier gives' gear recovery record cannot be removed: "+rerr.Error())
 		}
 	}
 	return unproven, notes, nil
@@ -2650,6 +2684,64 @@ func gearSlotsSummary(slots map[int]tbcmd.GearSlot) string {
 	return strings.Join(parts, " ")
 }
 
+// gearRecoveryPiece is one of a character's own pieces an earlier give
+// displaced, kept durably while its journal record may be retired before a
+// fresh gear read proves it worn again.
+type gearRecoveryPiece struct {
+	Item uint32 `json:"item"`
+	Slot int    `json:"slot"`
+	GUID string `json:"guid"`
+}
+
+// gearRecoveryFile is the sidecar a run start writes before it retires the
+// records of an earlier give: the pieces those records' pre-give gear names.
+// It outlives a crash between the item clear and the restore, so the next run
+// still knows what to wear again.
+type gearRecoveryFile struct {
+	Server    string              `json:"server"`
+	Character string              `json:"character"`
+	Pieces    []gearRecoveryPiece `json:"pieces"`
+}
+
+// gearRecoveryPath is the sidecar's file, beside the item grants.
+func gearRecoveryPath(server, character string) string {
+	return filepath.Join(ArenaStateDir(), "gear-recovery-"+safeName(server)+"-"+safeName(character)+".json")
+}
+
+// loadGearRecovery reads the sidecar; found is false when there is none and
+// the error is returned (not swallowed) when it exists but cannot be read: a
+// recovery record that cannot be read must stop the run start.
+func loadGearRecovery(path string) (rec gearRecoveryFile, found bool, err error) {
+	raw, rerr := os.ReadFile(path)
+	if rerr != nil {
+		if os.IsNotExist(rerr) {
+			return rec, false, nil
+		}
+		return rec, false, fmt.Errorf("%s: %w", path, rerr)
+	}
+	if uerr := json.Unmarshal(raw, &rec); uerr != nil {
+		return rec, false, fmt.Errorf("%s: %w", path, uerr)
+	}
+	return rec, true, nil
+}
+
+// saveGearRecovery writes the sidecar in one rename, so a crash leaves the
+// previous file whole.
+func saveGearRecovery(path string, rec gearRecoveryFile) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
 // snapshotGearBeforeGive records the character's worn gear ONCE, before the
 // trial's first item give, as the slot -> instance map the teardown proves the
 // character's own gear back against. A read that fails fails the bot_items row
@@ -2683,16 +2775,16 @@ func (p *Provisioner) snapshotGearBeforeGive(ctx context.Context, name string) m
 // false and the evidence names the slot and the instance: the trial is INVALID
 // and the sweep stops, because the next fight would start on a character whose
 // own gear is not back.
-func (p *Provisioner) restoreTrialGear(ctx context.Context, character string, before map[int]tbcmd.GearSlot) (bool, string) {
+func (p *Provisioner) restoreTrialGear(ctx context.Context, character string, before map[int]tbcmd.GearSlot) (gearRestore, string) {
 	if before == nil {
 		// No pre-trial read was taken: nothing to prove. An EMPTY read is a
 		// real snapshot (the character wore nothing) and is still checked: a
 		// piece the clear left on is a difference.
-		return true, ""
+		return gearRestored, ""
 	}
 	now, err := p.gearSlots(ctx, character)
 	if err != nil {
-		return false, "the gear read after the teardown failed: " + tbErrText(err, nil)
+		return gearUnproved, "the gear read after the teardown failed: " + tbErrText(err, nil)
 	}
 	diff := gearSlotDiff(before, now)
 	for _, slot := range diff {
@@ -2712,15 +2804,15 @@ func (p *Provisioner) restoreTrialGear(ctx context.Context, character string, be
 		}
 	}
 	if len(diff) == 0 {
-		return true, ""
+		return gearRestored, ""
 	}
 	after, err := p.gearSlots(ctx, character)
 	if err != nil {
-		return false, "the gear read that must prove the character's own gear is back failed: " + tbErrText(err, nil)
+		return gearUnproved, "the gear read that must prove the character's own gear is back failed: " + tbErrText(err, nil)
 	}
 	diff = gearSlotDiff(before, after)
 	if len(diff) == 0 {
-		return true, ""
+		return gearRestored, ""
 	}
 	parts := make([]string, 0, len(diff))
 	for _, slot := range diff {
@@ -2735,8 +2827,19 @@ func (p *Provisioner) restoreTrialGear(ctx context.Context, character string, be
 		}
 		parts = append(parts, fmt.Sprintf("slot %d: instance %s is not worn (gear shows %s)", slot, want, got))
 	}
-	return false, strings.Join(parts, "; ")
+	return gearMismatch, strings.Join(parts, "; ")
 }
+
+// gearRestore is the outcome of the teardown's gear check: the snapshot is
+// worn again, a slot is still different (the sweep stops), or a read failed
+// and nothing was proved either way (the trial is INVALID, the sweep runs on).
+type gearRestore int
+
+const (
+	gearRestored gearRestore = iota
+	gearMismatch
+	gearUnproved
+)
 
 // restoreKitWear puts the hire's own gear back before any item reset. The kit
 // moves are undone NEWEST first, the exact reverse of the order that put them

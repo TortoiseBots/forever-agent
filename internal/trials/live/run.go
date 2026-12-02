@@ -506,12 +506,18 @@ func extraRepEntries(trialDir string, repeats int) bool {
 	if err != nil {
 		return true
 	}
+	want := make(map[string]bool, repeats)
+	for i := 1; i <= repeats; i++ {
+		want["rep"+strconv.Itoa(i)] = true
+	}
 	for _, e := range entries {
 		name := e.Name()
 		if !strings.HasPrefix(name, "rep") {
 			continue
 		}
-		if n, cerr := strconv.Atoi(strings.TrimPrefix(name, "rep")); cerr != nil || n < 1 || n > repeats {
+		// The exact name the runner writes, never a rep01 or a rep2.txt that
+		// also parses as a replaced number.
+		if !want[name] {
 			return true
 		}
 	}

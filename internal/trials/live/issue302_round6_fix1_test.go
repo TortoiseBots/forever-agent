@@ -165,8 +165,8 @@ func TestTrialGearSnapshotPutsBackAPieceTheJournalMissed(t *testing.T) {
 	if got := bags.wornAt(15); got != 0 {
 		t.Fatalf("without the journal record the slot stays empty (the round-6 state), got %d", got)
 	}
-	ok, ev := prov.restoreTrialGear(context.Background(), "Bnpal", before)
-	if !ok {
+	checked, ev := prov.restoreTrialGear(context.Background(), "Bnpal", before)
+	if checked != gearRestored {
 		t.Fatalf("the snapshot check must put the own two-hander back: %s", ev)
 	}
 	if got := bags.wornAt(15); got != 2361 {
@@ -282,9 +282,9 @@ func TestTrialGearSnapshotFailureNamesSlotAndInstance(t *testing.T) {
 	// The instance cannot be worn and is not in the bags: the snapshot check
 	// must not report the character restored.
 	bags.setWorn(15, 0)
-	ok, ev := prov.restoreTrialGear(context.Background(), "Bnpal", before)
-	if ok {
-		t.Fatalf("a slot that still differs must fail the check")
+	checked, ev := prov.restoreTrialGear(context.Background(), "Bnpal", before)
+	if checked != gearMismatch {
+		t.Fatalf("a slot that still differs must be a mismatch, got %d", checked)
 	}
 	if !strings.Contains(ev, "slot 15") || !strings.Contains(ev, own) {
 		t.Fatalf("the failure must name slot 15 and instance %s: %q", own, ev)
@@ -296,12 +296,93 @@ func TestTrialGearSnapshotFailureNamesSlotAndInstance(t *testing.T) {
 func TestTrialGearEmptySnapshotStillFails(t *testing.T) {
 	prov, _, bags := bagProv(t)
 	bags.setWorn(15, 9359)
-	ok, ev := prov.restoreTrialGear(context.Background(), "Bnpal", map[int]tbcmd.GearSlot{})
-	if ok {
-		t.Fatalf("a piece left on a character that wore nothing must fail the check")
+	checked, ev := prov.restoreTrialGear(context.Background(), "Bnpal", map[int]tbcmd.GearSlot{})
+	if checked != gearMismatch {
+		t.Fatalf("a piece left on a character that wore nothing must be a mismatch, got %d", checked)
 	}
 	if !strings.Contains(ev, "slot 15") || !strings.Contains(ev, "had the slot empty") {
 		t.Fatalf("the failure must name slot 15 and the empty pre-trial read: %q", ev)
+	}
+}
+
+// A gear read that fails is not a difference: the check is unproved (the
+// trial is INVALID, the character blocked), and the sweep is not stopped as if
+// a slot had changed.
+func TestTrialGearReadFailureIsUnprovedNotAMismatch(t *testing.T) {
+	prov, s, bags := bagProv(t)
+	bags.setWorn(15, 2361)
+	before, err := prov.gearSlots(context.Background(), "Bnpal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner := s.tbFn
+	s.tbFn = func(line string) []string {
+		if strings.HasPrefix(line, ".tb gear") {
+			return []string{"error code=gateway cmd=gear msg=timeout #T"}
+		}
+		return inner(line)
+	}
+	checked, ev := prov.restoreTrialGear(context.Background(), "Bnpal", before)
+	if checked != gearUnproved {
+		t.Fatalf("an unreadable gear read is unproved, got %d (%s)", checked, ev)
+	}
+	if !strings.Contains(ev, "failed") {
+		t.Fatalf("the evidence must say the read failed: %q", ev)
+	}
+}
+
+// A run start that retired a record before its original could be proved (a
+// crash between the item clear and the restore) leaves a durable sidecar; the
+// next start wears the pieces from it and removes it once they are proved.
+func TestGearRecoverySidecarRestoresAfterACrash(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	prov.Server = "test2-recovery"
+	prov.Baseline = NewRunBaseline()
+	bags.set(2361, 1)
+	own := itemGUID(t, bags, 2361)
+	path := gearRecoveryPath(prov.Server, "Brec")
+	t.Cleanup(func() { _ = os.Remove(path) })
+	if err := saveGearRecovery(path, gearRecoveryFile{Server: prov.Server, Character: "Brec",
+		Pieces: []gearRecoveryPiece{{Item: 9359, Slot: 15, GUID: own}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := prov.benchStart(context.Background(), "Brec", []uint32{9359}); err != nil {
+		t.Fatalf("the start must wear the recorded original and settle: %v", err)
+	}
+	if _, err := os.Stat(gearRecoveryPath(prov.Server, "Brec")); !os.IsNotExist(err) {
+		t.Fatalf("the sidecar must be removed once every piece is proved worn (%v)", err)
+	}
+	found := false
+	bags.mu.Lock()
+	for _, it := range bags.items {
+		if it.guid == own && it.worn {
+			found = true
+		}
+	}
+	bags.mu.Unlock()
+	if !found {
+		t.Fatalf("the recorded instance %s must be worn again", own)
+	}
+}
+
+// A start that cannot prove a recorded original back keeps the sidecar for
+// the next run and fails the baseline closed.
+func TestGearRecoverySidecarStaysWhenTheRestoreFails(t *testing.T) {
+	prov, _, _ := bagProv(t)
+	prov.Server = "test2-recovery-fail"
+	prov.Baseline = NewRunBaseline()
+	path := gearRecoveryPath(prov.Server, "Brec")
+	t.Cleanup(func() { _ = os.Remove(path) })
+	if err := saveGearRecovery(path, gearRecoveryFile{Server: prov.Server, Character: "Brec",
+		Pieces: []gearRecoveryPiece{{Item: 9359, Slot: 15, GUID: "999999"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := prov.benchStart(context.Background(), "Brec", []uint32{9359}); err == nil {
+		t.Fatal("an original that cannot be worn must fail the run start")
+	}
+	rec, found, err := loadGearRecovery(path)
+	if err != nil || !found || len(rec.Pieces) != 1 || rec.Pieces[0].GUID != "999999" {
+		t.Fatalf("the sidecar must stay for the next run: %+v found=%v err=%v", rec, found, err)
 	}
 }
 
@@ -453,14 +534,28 @@ func TestExtraRepEntriesFindsAnEarlierRunsRepeat(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "rep3"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Mkdir(filepath.Join(dir, "rep01"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if !extraRepEntries(dir, 2) {
 		t.Fatal("rep3 beyond a two-repeat attempt must be found")
 	}
 	if !extraRepEntries(dir, 1) {
 		t.Fatal("rep2 beyond a one-repeat attempt must be found")
 	}
-	if extraRepEntries(dir, 3) {
-		t.Fatal("an attempt that ran every repeat replaced them all")
+	if extraRepEntries(dir, 2) == false {
+		t.Fatal("a rep01 alias is not the rep1 this attempt replaced")
+	}
+	// The exact names the runner writes are the only ones a clean attempt
+	// replaced.
+	clean := t.TempDir()
+	for _, name := range []string{"rep1", "rep2"} {
+		if err := os.Mkdir(filepath.Join(clean, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if extraRepEntries(clean, 2) {
+		t.Fatal("an attempt that ran both repeats replaced them all")
 	}
 }
 

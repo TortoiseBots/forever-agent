@@ -588,14 +588,21 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 		// trial is INVALID and the sweep stops.
 		if before, ok := rep.GearBefore[strings.ToLower(strings.TrimSpace(h.name))]; ok {
 			gearCtx, cancelGear := r.teardownCtx(ctx)
-			gearOK, gearEv := prov.restoreTrialGear(gearCtx, h.name, before)
+			checked, gearEv := prov.restoreTrialGear(gearCtx, h.name, before)
 			cancelGear()
-			rep.Ledger.Add(map[string]any{"kind": "gear_restored", "bot": h.name, "ok": gearOK, "evidence": gearEv})
-			if !gearOK {
+			rep.Ledger.Add(map[string]any{"kind": "gear_restored", "bot": h.name, "ok": checked == gearRestored, "evidence": gearEv})
+			switch checked {
+			case gearMismatch:
+				// A slot is still different: the sweep stops.
 				r.logf("%s: gear of %s not restored: %s", trialID, h.name, gearEv)
 				problems = append(problems, "gear of "+h.name+" not restored: "+trimReason(gearEv))
 				blocked[h.name] = "gear not restored: " + trimReason(gearEv)
 				r.noteGearNotRestored(h.name, gearEv)
+			case gearUnproved:
+				// The check could not run: the trial is INVALID but the other
+				// trials are not stopped for an unread state.
+				r.logf("%s: gear of %s not proved: %s", trialID, h.name, gearEv)
+				r.noteGearUnproved(rep, h.name, gearEv, &problems, blocked)
 			}
 		}
 	}
