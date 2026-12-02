@@ -1135,7 +1135,6 @@ func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearSta
 	// back. A slot holding a different item is never emptied.
 	pre := slots
 	attempted := map[int]bool{}
-	repairedSlots := map[int]bool{}
 	for slot := 0; slot <= 18 && repair; slot++ {
 		want, had := st.snapshotPiece(slot)
 		if !had || strings.TrimSpace(want.GUID) == "" {
@@ -1173,7 +1172,6 @@ func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearSta
 				}
 				continue
 			}
-			repairedSlots[slot] = true
 			continue
 		}
 		if slot == 15 {
@@ -1206,7 +1204,6 @@ func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearSta
 			}
 			continue // the compare below names the slot that still differs
 		}
-		repairedSlots[slot] = true
 	}
 	anySent := false
 	for _, v := range attempted {

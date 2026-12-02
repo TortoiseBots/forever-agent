@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/pjerra/forever-agent/internal/forever/command/tbcmd"
 )
 
 // RPCError is one JSON-RPC error answer: its Code drives the retry policy,
@@ -588,13 +591,46 @@ func (c *Client) EquipSlotAt(ctx context.Context, itemEntry int32, bag, slot, ds
 	if dst >= 0 {
 		params["dst"] = dst
 	}
-	if g := strings.TrimSpace(expectGUID); strings.HasPrefix(strings.ToLower(g), "0x") {
-		params["expect_guid"] = g
+	if want, ok := expectGUIDParam(expectGUID); ok {
+		params["expect_guid"] = want
 	}
 	if dstEmpty {
 		params["dst_empty"] = true
 	}
 	return c.equipCall(ctx, params)
+}
+
+// expectGUIDParam is the serve's expect_guid value for a text a caller proved
+// in a bag row. The serve reads a quoted "0x" text as the full GUID, a bare
+// number as the GUID's low half (the module's instance counter), and a quoted
+// text without the prefix as hex digits. A text tbcmd.ItemInstanceGUID cannot
+// name is left out, so the serve's entry and position checks still apply.
+func expectGUIDParam(text string) (any, bool) {
+	g := strings.TrimSpace(text)
+	if g == "" {
+		return nil, false
+	}
+	if _, err := tbcmd.ItemInstanceGUID(g); err != nil {
+		return nil, false
+	}
+	if strings.HasPrefix(strings.ToLower(g), "0x") {
+		return g, true
+	}
+	digits := true
+	for _, r := range g {
+		if r < '0' || r > '9' {
+			digits = false
+			break
+		}
+	}
+	if !digits {
+		return "0x" + g, true // the module's bare hex text, as the full GUID
+	}
+	n, err := strconv.ParseUint(g, 10, 64)
+	if err != nil {
+		return nil, false
+	}
+	return n, true
 }
 
 func (c *Client) equipCall(ctx context.Context, params map[string]any) (EquippedRow, error) {

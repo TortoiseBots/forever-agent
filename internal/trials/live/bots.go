@@ -1849,13 +1849,16 @@ func (p *Provisioner) gearSlots(ctx context.Context, name string) (map[int]tbcmd
 	return out, nil
 }
 
-// wornSlotByGUID reports the slot that wears that instance.
+// wornSlotByGUID reports the slot that wears that instance. Both spellings
+// the server and the module use for one instance (the full GUID text and the
+// module's decimal counter) compare equal through instanceKey.
 func wornSlotByGUID(slots map[int]tbcmd.GearSlot, guid string) (int, bool) {
-	if strings.TrimSpace(guid) == "" {
+	key := instanceKey(guid)
+	if key == "" {
 		return 0, false
 	}
 	for slot, s := range slots {
-		if strings.EqualFold(s.GUID, guid) {
+		if instanceKey(s.GUID) == key {
 			return slot, true
 		}
 	}
