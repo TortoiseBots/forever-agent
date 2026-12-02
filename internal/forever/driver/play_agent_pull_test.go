@@ -601,7 +601,7 @@ func TestAgentPullSkipsABossNearTheSkull(t *testing.T) {
 func TestAgentPullPooledBossInThePackIsNoNeighbour(t *testing.T) {
 	plan := sightWallPlan()
 	plan.Legs[0].PullGroups[0].Entries = append(plan.Legs[0].PullGroups[0].Entries, 200)
-	plan.KillFirst = []uint32{200, 11319}                   // the pooled boss is the pack's skull, as Anacondra is
+	plan.KillFirst = []uint32{200, 11319}                    // the pooled boss is the pack's skull, as Anacondra is
 	plan.Legs[0].Boss.Position = dungeon.Point{X: 42, Y: 22} // the boss's own spawn, beside the pack
 	rig := newPlayFightRig(t, plan, func(f *PlayFake) {
 		f.AddUnit(Unit{GUID: fightGUID(1), Entry: 11320, Pos: Vec3{38, 18, 0}})
