@@ -429,7 +429,7 @@ func (c *checker) bossAggro(i int, s planexport.StepRow, p dungeon.Point) []Find
 		if c.bossPullStand(b, i) {
 			continue // the stand of a pull that takes the boss with its adds
 		}
-		sp := c.bossSpawn(b.entry)
+		sp := c.bossSpawn(b.entry, pointOf(c.steps[b.index]))
 		if sp == nil {
 			continue
 		}
@@ -466,7 +466,7 @@ func (c *checker) walkIn(b bossRow, i int) bool {
 			return false
 		}
 	}
-	sp := c.bossSpawn(b.entry)
+	sp := c.bossSpawn(b.entry, pointOf(c.steps[b.index]))
 	if sp == nil {
 		return false
 	}
@@ -485,17 +485,20 @@ func (c *checker) bossPullStand(b bossRow, i int) bool {
 	return false
 }
 
-// bossSpawn is the world spawn of a boss row's entry: the live boss on the
-// map (the lowest guid), not a corpse or a placeholder.
-func (c *checker) bossSpawn(entry uint32) *worldspawn.Spawn {
+// bossSpawn is the world spawn a boss row fights at: the spawn of the row's entry nearest the row's point (a pooled boss
+// has one spawn per spot, and the row stands at one of them; its other pool spots are not this fight), not a corpse or a
+// placeholder.
+func (c *checker) bossSpawn(entry uint32, at dungeon.Point) *worldspawn.Spawn {
 	var best *worldspawn.Spawn
+	bestYd := math.Inf(1)
 	for k := range c.opt.World.Spawns {
 		sp := &c.opt.World.Spawns[k]
 		if sp.Entry != entry || !sp.Hostile() || sp.LevelMax <= 1 {
 			continue
 		}
-		if best == nil || sp.GUID < best.GUID {
-			best = sp
+		yd := dist3(at, sp.Pos)
+		if best == nil || yd < bestYd || (yd == bestYd && sp.GUID < best.GUID) {
+			best, bestYd = sp, yd
 		}
 	}
 	return best
