@@ -1532,11 +1532,17 @@ func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name stri
 			// leaves them to a human. Both are SKIPs, not setup failures.
 			return rowOf("bot_items", false, itemIDs(spec.Items), "SKIPPED needs=bot_items: "+clearEv), nil
 		}
-		// The character still carries what an earlier trial gave and this
-		// clear cannot prove removed: the next trial on it would start on
-		// those bags, so the trial does not start and the sweep stops.
-		return rowOf("bot_items", false, itemIDs(spec.Items), "leftover trial items not cleared: "+clearEv),
-			&LeftoversNotCleared{Character: name, Why: clearEv}
+		if p.leftoverGrantUnits(ctx, name) {
+			// The character still carries units a grant names above that
+			// grant's baseline: the next trial on it would start on those
+			// bags, so the trial does not start and the sweep stops.
+			return rowOf("bot_items", false, itemIDs(spec.Items), "leftover trial items not cleared: "+clearEv),
+				&LeftoversNotCleared{Character: name, Why: clearEv}
+		}
+		// The clear failed on the character's own gear (a read or a restore),
+		// not on a copy left behind: the row fails the setup, and the next
+		// trial may retry the cleanup.
+		return rowOf("bot_items", false, itemIDs(spec.Items), "leftover trial items not cleared: "+clearEv), nil
 	}
 	var kit []botKitItem
 	missingKit := false

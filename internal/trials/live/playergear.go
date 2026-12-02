@@ -648,7 +648,7 @@ func (io *playerGearIO) equip(ctx context.Context, p playerGearPiece) (moved str
 	io.log(map[string]any{"kind": "equip", "player": io.Player, "item": p.Entry,
 		"slot": res.Slot, "item_guid": p.GUID, "moved": moved, "why": io.Reason, "error": errText(err)})
 	if err != nil {
-		return moved, true, fmt.Errorf("equip item %d into slot %d: %w", p.Entry, p.Slot, err)
+		return moved, sent, fmt.Errorf("equip item %d into slot %d: %w", p.Entry, p.Slot, err)
 	}
 	if moved == "" {
 		return "", true, fmt.Errorf("equip item %d into slot %d answered no item instance", p.Entry, p.Slot)

@@ -1090,16 +1090,18 @@ func (s *LiveSetup) beginPlayerGear(ctx context.Context, r *Repeat, io *playerGe
 	if r != nil {
 		trial, repeat, run = r.TrialID, r.Index, r.Run
 	}
-	if len(st.Moves) > 0 || st.SnapshotSet {
+	if st.SnapshotSet {
 		// A later repeat of the same run and trial continues its snapshot (the
 		// kit is already on, and the next repeat must not undo it between
 		// repeats); the same repeat's own record continues too, because the
 		// trial's player steps run one after another (the gear kit, then the
-		// off-hand). Everything else is a leftover: an earlier trial's or an
+		// off-hand). Any other snapshot is a leftover: an earlier trial's or an
 		// earlier run's record (or one a killed run left) is cleaned BEFORE
 		// this trial starts, so the sweep never starts a trial on a character
 		// whose bags or slots the bench changed and did not prove back. The
-		// cleanup destroys only the instances the journal names.
+		// cleanup destroys only the instances the journal names. A record with
+		// moves but no snapshot is a same-attempt lost give the retry pins (or
+		// an older release's), and its own trial's teardown settles it.
 		continues := st.SnapshotSet && st.SnapshotTrial == trial && st.SnapshotRun == run && repeat >= st.SnapshotRepeat
 		if !continues {
 			summary, ok, diff := recoverPlayerGear(ctx, io, path, st)

@@ -1059,11 +1059,10 @@ func TestPlayerGearSecondTrialInOneSessionDoesNotRepeatTheMoves(t *testing.T) {
 	}
 }
 
-// The round-8 review's nit: a "given" move names the instance the give
-// created, so the teardown may remove units of that item only while the bags
-// still hold that instance. A stack of the same item that no longer holds it
-// may be another copy (consumed and replaced, swapped in a bag), so it is left
-// in place and reported.
+// A "given" move names the instance the give created, so only that instance
+// is removed: the module's instance answer (destroyed, or no-such-item) is the
+// proof, never a bag count. A stack that holds other copies of the item, or
+// an occupied gear row the read does not name, never loses a unit to it.
 func TestRemoveUnitsNeedsTheGivesInstanceInTheBags(t *testing.T) {
 	newIO := func(gw *playerGearWorld) *playerGearIO {
 		return &playerGearIO{Client: NewClient(gw.f.rpc()), TB: tbcmd.NewClient(gw.sf.runner),
@@ -1071,16 +1070,20 @@ func TestRemoveUnitsNeedsTheGivesInstanceInTheBags(t *testing.T) {
 	}
 	gw := newPlayerGearWorld(t)
 	gw.putBag(1708, 1)
-	if n, err := newIO(gw).removeUnits(context.Background(), 1708, 1, "0x0000000000000000000000000000dead"); err == nil || n != 0 {
-		t.Fatalf("a stack without the give's instance must be left in place, got n=%d err=%v", n, err)
+	if n, err := newIO(gw).removeUnits(context.Background(), 1708, 1, "0x0000000000000000000000000000dead"); err != nil || n != 0 {
+		t.Fatalf("an instance the module does not hold is gone, not an error: n=%d err=%v", n, err)
 	}
 	if got := gw.bagUnits(1708); got != 1 {
-		t.Fatalf("nothing may be removed on a foreign instance, bags=%d", got)
+		t.Fatalf("the other copy must stay in place, bags=%d", got)
 	}
+	sent := false
 	for _, line := range gw.tbLines {
-		if strings.HasPrefix(line, ".tb removeitem") {
-			t.Fatalf("no removal may go out for a foreign instance: %v", gw.tbLines)
+		if strings.HasPrefix(line, ".tb removeitem Atank guid ") {
+			sent = true
 		}
+	}
+	if !sent {
+		t.Fatalf("the removal must name the instance: %v", gw.tbLines)
 	}
 
 	ok := newPlayerGearWorld(t)

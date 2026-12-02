@@ -3399,7 +3399,7 @@ func (p *Provisioner) ClearGiven(ctx context.Context, character string) (string,
 	// decides whether the clear may be called proved.
 	restored, restoreNotes := p.restoreKitWear(ctx, character)
 	if p.isBench(character) {
-		ev, ok := p.clearBench(ctx, character, restoreNotes)
+		ev, ok := p.clearBench(ctx, character, restoreNotes, restored)
 		return ev, ok && restored
 	}
 	pending, perr := p.grantsFor(character).pendingFor(p.Server, character)
@@ -3601,18 +3601,64 @@ func (p *Provisioner) ClearGiven(ctx context.Context, character string) (string,
 		settled = append(settled, itemGrants...)
 		cleared++
 	}
-	if err := p.retireGrants(settled); err != nil {
+	if restored {
+		if err := p.retireGrants(settled); err != nil {
+			allOK = false
+			notes = append(notes, "item grants not retired: "+err.Error())
+		}
+	} else if len(settled) > 0 {
+		// The copies are gone, but the record also carries the piece they
+		// displaced, which this restore could not prove back: keep it for the
+		// next run (and a human) instead of retiring the only evidence.
 		allOK = false
-		notes = append(notes, "item grants not retired: "+err.Error())
+		notes = append(notes, "the item grants stay until the kit restore is proved")
 	}
 	return formatClearSummary(cleared, notes), allOK && restored
+}
+
+// leftoverGrantUnits reports whether character still carries units of an
+// item any grant record (or unresolved pending record) names, above that
+// record's baseline: the copies a failed clear left behind. A record whose
+// units are back at its baseline is settled, even when the same clear could
+// not prove the character's own gear restored; an unreadable read or journal
+// fails closed.
+func (p *Provisioner) leftoverGrantUnits(ctx context.Context, character string) bool {
+	grants, err := p.grantsFor(character).forCharacter(p.Server, character)
+	if err != nil {
+		return true
+	}
+	pending, perr := p.grantsFor(character).pendingFor(p.Server, character)
+	if perr != nil {
+		return true
+	}
+	baseline := map[uint32]int{}
+	for item, base := range p.runBaseline().Given(character) {
+		baseline[item] = base
+	}
+	for _, g := range grants {
+		if old, ok := baseline[g.Item]; !ok || g.Baseline < old {
+			baseline[g.Item] = g.Baseline
+		}
+	}
+	for _, pg := range pending {
+		if old, ok := baseline[pg.Item]; !ok || pg.Baseline < old {
+			baseline[pg.Item] = pg.Baseline
+		}
+	}
+	for item, base := range baseline {
+		now, _, ok := p.itemCount(ctx, character, item)
+		if !ok || now > base {
+			return true
+		}
+	}
+	return false
 }
 
 // clearBench resets every item id this run gave on one bench character to its
 // run baseline (see ClearGiven's rule). Only the baseline store's Given set is
 // touched: an item id the run did not give, and a character outside the slots
 // file (ClearGiven sends those to the exact-count rule), is never acted on.
-func (p *Provisioner) clearBench(ctx context.Context, character string, restoreNotes []string) (string, bool) {
+func (p *Provisioner) clearBench(ctx context.Context, character string, restoreNotes []string, restored bool) (string, bool) {
 	given := p.runBaseline().Given(character)
 	if len(given) == 0 {
 		return formatClearSummary(0, restoreNotes), true
@@ -3763,7 +3809,15 @@ func (p *Provisioner) clearBench(ctx context.Context, character string, restoreN
 			}
 		}
 		// The count is at (or was already at) the run baseline: this run's
-		// units are gone and the item id's records are handled.
+		// units are gone. The records go only once the kit restore is proved:
+		// they also carry the piece the give displaced, which an unproved
+		// restore still has to put back.
+		if !restored {
+			allOK = false
+			notes = append(notes, fmt.Sprintf("item %d: the units are gone but its record stays until the kit restore is proved", item))
+			cleared++
+			continue
+		}
 		if err := p.settleItem(character, item); err != nil {
 			allOK = false
 			notes = append(notes, fmt.Sprintf("item %d: its records cannot be retired: %s", item, err))
