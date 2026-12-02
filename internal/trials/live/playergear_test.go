@@ -1331,3 +1331,38 @@ func TestPlayerGearSnapshotGuidlessGearReadNeedsTheClientRow(t *testing.T) {
 		t.Fatalf("an unconfirmed client row must leave the slot unproved: diff=%q proved=%v unproved=%q", diff, proved, unproved)
 	}
 }
+
+// TestPlayerGearTeardownKeepsAProvedMismatchBesideAnUnprovedSlot: one slot
+// with a proved wrong instance is a gear failure (INVALID, sweep stop) even
+// when another slot cannot be read at all.
+func TestPlayerGearTeardownKeepsAProvedMismatchBesideAnUnprovedSlot(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	gw.noGearGUID = true
+	const (
+		entry0  = int32(1111)
+		entry16 = int32(2362)
+	)
+	gw.wear(0, entry0)
+	gw.wear(16, entry16)
+	gw.mu.Lock()
+	other := gw.newGUIDLocked()
+	gw.mu.Unlock()
+	st := playerGearState{SnapshotSet: true, Snapshot: map[string]playerGearPiece{
+		slotKey(0):  {Slot: 0, Entry: int64(entry0), GUID: other},
+		slotKey(16): {Slot: 16, Entry: int64(entry16), GUID: gw.wornGUID(16)},
+	}}
+	gw.mu.Lock()
+	gw.snapshotUnconf[16] = true
+	gw.snapshotPending = append(gw.snapshotPending, 16)
+	gw.mu.Unlock()
+	io := s.playerGearIOOf(rep, "Atank")
+	diff, proved, unproved := io.proveSnapshot(context.Background(), &st)
+	if diff == "" || proved || !strings.Contains(unproved, "slot 16") {
+		t.Fatalf("a wrong instance and an unreadable slot must both be reported: diff=%q proved=%v unproved=%q", diff, proved, unproved)
+	}
+	_, ok, reason := recoverPlayerGear(context.Background(), io, s.PlayerGearPath, &st)
+	if ok || reason == "" || !strings.Contains(reason, "slot 0") {
+		t.Fatalf("the proved mismatch must stay the teardown's reason: ok=%v reason=%q", ok, reason)
+	}
+}

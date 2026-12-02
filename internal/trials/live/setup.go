@@ -1118,6 +1118,16 @@ func (s *LiveSetup) beginPlayerGear(ctx context.Context, r *Repeat, io *playerGe
 			return fmt.Sprintf("UNVERIFIED: the pre-trial gear read names item %d in slot %d with no instance, so the teardown could not prove it back",
 				rec.Item, slot)
 		}
+		if rec.GUID == "" {
+			// No server read names the copy: when the bench's record and the
+			// equipment row name different copies, neither can be trusted as
+			// the pre-trial instance and guessing could put the wrong one
+			// back.
+			if row, rowOK := equipRowGUID(eq, slot, int64(rec.Item)); rowOK && instanceKey(row) != instanceKey(p.GUID) {
+				return fmt.Sprintf("UNVERIFIED: the module's gear read names no instance and the record and the equipment row name different copies for item %d in slot %d",
+					rec.Item, slot)
+			}
+		}
 		pieces[slot] = p
 	}
 	st.setSnapshot(pieces, trial, repeat)
@@ -1182,12 +1192,12 @@ func (s *LiveSetup) playerNoShield(ctx context.Context, r *Repeat) map[string]an
 	if why := s.beginPlayerGear(ctx, r, io, path, &st, eq); why != "" {
 		return rowOf("player_no_shield", false, "unreadable", why)
 	}
-	worn, gerr := io.gear(ctx)
+	wornPieces, gerr := io.wornPieces(ctx)
 	if gerr != nil {
 		return rowOf("player_no_shield", false, "unreadable", "UNVERIFIED: "+gerr.Error())
 	}
-	entry := worn[16]
-	if entry == 0 {
+	piece, ok := wornPieces[16]
+	if !ok {
 		if serr := st.save(path); serr != nil {
 			return rowOf("player_no_shield", false, "unreadable",
 				"the slot is empty but the bench record cannot be written ("+serr.Error()+")")
@@ -1195,8 +1205,13 @@ func (s *LiveSetup) playerNoShield(ctx context.Context, r *Repeat) map[string]an
 		return rowOf("player_no_shield", true, "none",
 			"the module's own gear read reports off-hand slot 16 empty")
 	}
+	entry := piece.Entry
 	desc := fmt.Sprintf("slot 16 (off_hand) holds item %d", entry)
-	piece, ok := s.pieceForSlot(st, 16, entry, "", eq)
+	// The server's own read names the instance whenever the module writes
+	// one; only a module without it needs the bench's record or the login row.
+	if piece.GUID == "" {
+		piece, ok = s.pieceForSlot(st, 16, entry, "", eq)
+	}
 	if !ok {
 		return rowOf("player_no_shield", false, entry,
 			"UNVERIFIED: the module reads item "+fmt.Sprint(entry)+" in slot 16, but no read names its instance, so it cannot be taken off by instance")

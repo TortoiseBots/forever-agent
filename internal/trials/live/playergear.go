@@ -915,13 +915,19 @@ func recoverPlayerGear(ctx context.Context, io *playerGearIO, path string, st *p
 		parts = append(parts, problems...)
 	}
 	diff, proved, unproved := io.proveSnapshot(ctx, st)
+	if diff != "" {
+		// A proved difference always wins over a slot that could not be
+		// read: the trial is INVALID and the sweep stops, whatever else is
+		// unproved.
+		parts = append(parts, "the pre-trial gear is not back: "+diff)
+		if unproved != "" {
+			parts = append(parts, unproved)
+		}
+		return strings.Join(parts, "; "), false, diff
+	}
 	if unproved != "" {
 		parts = append(parts, unproved)
 		return strings.Join(parts, "; "), false, ""
-	}
-	if diff != "" {
-		parts = append(parts, "the pre-trial gear is not back: "+diff)
-		return strings.Join(parts, "; "), false, diff
 	}
 	if !proved {
 		parts = append(parts, "the pre-trial gear could not be proved back")
@@ -961,26 +967,6 @@ func (io *playerGearIO) proveSnapshot(ctx context.Context, st *playerGearState) 
 	if err != nil {
 		return "", false, "the inventory read that must name the pre-trial pieces failed: " + err.Error()
 	}
-	needEquip := false
-	for slot := 0; slot <= 18; slot++ {
-		want, had := st.snapshotPiece(slot)
-		if !had || strings.TrimSpace(want.GUID) == "" {
-			continue
-		}
-		if got := slots[slot]; got.Item != 0 && got.GUID == "" {
-			needEquip = true
-		}
-	}
-	var eq EquipmentSnapshot
-	if needEquip {
-		if io.Client == nil {
-			return "", false, "the module's gear read names no instance for a worn slot and no client equipment read can name it"
-		}
-		var eerr error
-		if eq, eerr = io.Client.Equipment(ctx); eerr != nil {
-			return "", false, "the client equipment read that must name a worn instance failed: " + eerr.Error()
-		}
-	}
 	// Repair first: a snapshot slot that is empty (or wears another copy of
 	// the same item) and whose instance is in the bags gets that instance
 	// back. A slot holding a different item is never emptied.
@@ -1018,6 +1004,28 @@ func (io *playerGearIO) proveSnapshot(ctx context.Context, st *playerGearState) 
 		}
 		if items, err = io.items(ctx); err != nil {
 			return "", false, "the inventory read after putting a pre-trial piece back failed: " + err.Error()
+		}
+	}
+	// A repaired slot may now be occupied by a piece the module's read does
+	// not name, so the client rows are read only after every repair attempt.
+	needEquip := false
+	for slot := 0; slot <= 18; slot++ {
+		want, had := st.snapshotPiece(slot)
+		if !had || strings.TrimSpace(want.GUID) == "" {
+			continue
+		}
+		if got := slots[slot]; got.Item != 0 && got.GUID == "" {
+			needEquip = true
+		}
+	}
+	var eq EquipmentSnapshot
+	if needEquip {
+		if io.Client == nil {
+			return "", false, "the module's gear read names no instance for a worn slot and no client equipment read can name it"
+		}
+		var eerr error
+		if eq, eerr = io.Client.Equipment(ctx); eerr != nil {
+			return "", false, "the client equipment read that must name a worn instance failed: " + eerr.Error()
 		}
 	}
 	var diffs, unprovedSlots []string

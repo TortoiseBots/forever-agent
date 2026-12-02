@@ -1907,14 +1907,19 @@ func (p *Provisioner) clearEarlierRun(ctx context.Context, character string) ([]
 						o.item, o.guid))
 					continue
 				}
-				if s, occupied := slots[o.slot]; occupied && strings.TrimSpace(s.GUID) != "" {
-					// A piece no earlier give displaced now holds the slot: a
-					// blind equip would push it out and the sidecar would then
-					// be retired with that unrelated piece in the bags.
+				if s, occupied := slots[o.slot]; occupied {
+					// A piece no earlier give displaced now holds the slot —
+					// whether or not the module names its instance: a blind
+					// equip would push it out and the sidecar would then be
+					// retired with that unrelated piece in the bags.
 					restoreFailed = true
 					mark(o.item)
-					notes = append(notes, fmt.Sprintf("item %d: the earlier give's own piece %s belongs in slot %d, which holds instance %s; nothing is put back",
-						o.item, o.guid, o.slot, s.GUID))
+					holder := "an instance the module did not name"
+					if strings.TrimSpace(s.GUID) != "" {
+						holder = "instance " + s.GUID
+					}
+					notes = append(notes, fmt.Sprintf("item %d: the earlier give's own piece %s belongs in slot %d, which holds %s; nothing is put back",
+						o.item, o.guid, o.slot, holder))
 					continue
 				}
 				tctx, cancel := p.ctxOf(ctx)

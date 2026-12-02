@@ -237,6 +237,7 @@ type bagModel struct {
 	// slot (the recorded copy goes to the bags) the moment any unequip
 	// command arrives, before the command acts.
 	noCreated         bool
+	noGearGUID        bool
 	refuseAdd         bool
 	lootDuringAdd     bool
 	refuseUnequip     bool
@@ -658,10 +659,10 @@ func (b *bagModel) answer(line string) []string {
 		out := []string{"gear-begin #T"}
 		for _, slot := range slots {
 			guid := ""
-			if it := b.wornItemLocked(slot); it != nil {
-				guid = it.guid
+			if it := b.wornItemLocked(slot); it != nil && !b.noGearGUID {
+				guid = fmt.Sprintf(" guid=%s", it.guid)
 			}
-			out = append(out, fmt.Sprintf("gear bot=%s slot=%d item=%d guid=%s ilvl=40 score=0 res=0,0,0,0,0,0 #T", f[2], slot, b.worn[slot], guid))
+			out = append(out, fmt.Sprintf("gear bot=%s slot=%d item=%d%s ilvl=40 score=0 res=0,0,0,0,0,0 #T", f[2], slot, b.worn[slot], guid))
 		}
 		return append(out, fmt.Sprintf("gear-end count=%d records=%d bots=1 target=%s #T", len(slots), len(slots), f[2]))
 	case "unequip":

@@ -669,3 +669,31 @@ func TestGearBeforeStaysWhenTheRestoreCannotBeProved(t *testing.T) {
 		t.Fatalf("the pre-give note must stay for the next run: %+v", grants)
 	}
 }
+
+// A guidless gear read still shows which slots are occupied: a piece the
+// module does not name must not be pushed out by the run-start recovery.
+func TestGearRecoveryRefusesAGuidlessSlotHolder(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	prov.Server = "test2-recovery-occupied-noguid"
+	prov.Baseline = NewRunBaseline()
+	bags.setWorn(15, 44)
+	bags.set(2361, 1)
+	own := itemGUID(t, bags, 2361)
+	bags.noGearGUID = true
+	path := gearRecoveryPath(prov.Server, "Brec")
+	t.Cleanup(func() { _ = os.Remove(path) })
+	if err := saveGearRecovery(path, gearRecoveryFile{Server: prov.Server, Character: "Brec",
+		Pieces: []gearRecoveryPiece{{Item: 9359, Slot: 15, GUID: own}}}); err != nil {
+		t.Fatal(err)
+	}
+	err := prov.benchStart(context.Background(), "Brec", []uint32{9359})
+	if err == nil || !strings.Contains(err.Error(), "the module did not name") {
+		t.Fatalf("an occupied guidless slot must refuse the start: %v", err)
+	}
+	if got := bags.wornAt(15); got != 44 {
+		t.Fatalf("the slot holder must stay worn in slot 15, got %d", got)
+	}
+	if _, found, _ := loadGearRecovery(path); !found {
+		t.Fatal("the sidecar must stay when nothing was put back")
+	}
+}
