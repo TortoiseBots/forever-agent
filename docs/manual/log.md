@@ -2,6 +2,8 @@
 
 ## 2026-12-02
 
+* **Fix**: [The trial bench](testing/trials.md) puts back a piece that ended worn in a slot its pre-trial read had empty (the bot's own item-push poll wears a bag piece): the teardown's last gear check takes it off by its named instance — the hire's own piece or the bench's journaled copy, never destroyed — and judges the slot on a fresh gear read, so a trial no longer ends `INVALID` with that slot still worn. Worn-slot lookups compare the server's full GUID text and the module's counter as one instance, and an equip row check names a guid without the `0x` prefix in the form the serve reads instead of dropping it.
+
 * **Fix**: A trial bench score refuses an interrupted attempt: `gear-check-pending.json` is written beside a trial's repeats before they run and removed once the teardown's gear verdict is on disk, so a run folder whose process died mid-teardown (an operator's rerun) is `INVALID` with `the trial's gear check did not finish` on every score instead of passing evidence whose gear was never proved back; and a given copy is never retired from the player's journal on a gear read that leaves its instance unnamed.
 
 * **Fix**: A trial bench score refuses an interrupted attempt: `gear-check-pending.json` is written beside a trial's repeats before they run and removed once the teardown's gear verdict is on disk, so a run folder whose process died mid-teardown (an operator's rerun) is `INVALID` with `the trial's gear check did not finish` on every score instead of passing evidence whose gear was never proved back; and a given copy is never retired from the player's journal on a gear read that leaves its instance unnamed.

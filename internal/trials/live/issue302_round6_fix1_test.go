@@ -291,17 +291,22 @@ func TestTrialGearSnapshotFailureNamesSlotAndInstance(t *testing.T) {
 	}
 }
 
-// An EMPTY pre-trial snapshot is a real read (the character wore nothing): a
-// piece left on it after the clear is a difference, never an automatic pass.
-func TestTrialGearEmptySnapshotStillFails(t *testing.T) {
+// A piece left on a character that wore nothing is proved back by its own
+// instance: the pre-trial snapshot stays the truth, the teardown takes the
+// piece off into the bags (never destroyed), and only that fresh read passes
+// the trial.
+func TestTrialGearEmptySnapshotMovesThePieceBack(t *testing.T) {
 	prov, _, bags := bagProv(t)
 	bags.setWorn(15, 9359)
 	checked, ev := prov.restoreTrialGear(context.Background(), "Bnpal", map[int]tbcmd.GearSlot{}, true)
-	if checked != gearMismatch {
-		t.Fatalf("a piece left on a character that wore nothing must be a mismatch, got %d", checked)
+	if checked != gearRestored || ev != "" {
+		t.Fatalf("the piece must be taken off the empty slot: got %d, %q", checked, ev)
 	}
-	if !strings.Contains(ev, "slot 15") || !strings.Contains(ev, "had the slot empty") {
-		t.Fatalf("the failure must name slot 15 and the empty pre-trial read: %q", ev)
+	if got := bags.wornAt(15); got != 0 {
+		t.Fatalf("slot 15 must be empty again, got %d", got)
+	}
+	if n := bags.count(9359); n != 1 {
+		t.Fatalf("the piece must be in the bags, not destroyed: count=%d", n)
 	}
 }
 
@@ -806,12 +811,61 @@ func TestTrialGearRestoreDoesNotDisplaceTheOccupiedSlot(t *testing.T) {
 	}
 }
 
-// TestTrialGearRestoreKeepsTheFirstReadMismatchWithRepairs: when no repair
-// was sent, the first read's difference is the result and no second read can
-// replace it with an unproved state.
-func TestTrialGearRestoreKeepsTheFirstReadMismatchWithRepairs(t *testing.T) {
-	prov, s, bags := bagProv(t)
+// TestTrialGearRestoreUnequipsAPieceFromAnEmptySlot: a piece that ended worn
+// in a slot the pre-trial read had empty (the bot's own item-push poll wore a
+// bag piece) goes back to the bags by its instance, never destroyed, and the
+// fresh read proves the slot empty again. The fake answers the live module's
+// gear format, guid=<counter>.
+func TestTrialGearRestoreUnequipsAPieceFromAnEmptySlot(t *testing.T) {
+	prov, _, bags := bagProv(t)
 	bags.setWorn(16, 44) // a piece in a slot the baseline had empty
+	guid := bags.wornGUIDAt(16)
+	state, why := prov.restoreTrialGear(context.Background(), "Brec", map[int]tbcmd.GearSlot{}, true)
+	if state != gearRestored || why != "" {
+		t.Fatalf("an empty-slot holder must be put back into the bags: state=%v why=%q", state, why)
+	}
+	if got := bags.wornAt(16); got != 0 {
+		t.Fatalf("slot 16 must be empty again, got %d", got)
+	}
+	if n := bags.count(44); n != 1 {
+		t.Fatalf("the piece must be in the bags, not destroyed: count=%d", n)
+	}
+	got := bags.seen(".tb unequip")
+	if len(got) != 1 || !strings.Contains(got[0], "guid "+guid) {
+		t.Fatalf("the move must name the instance %s, saw %v", guid, got)
+	}
+}
+
+// TestTrialGearRestoreUnequipsTheBenchCopyFromAnEmptySlot: the same move for a
+// copy the bench's journal names: the teardown's own copy is moved to the
+// bags, never destroyed, and the slot is proved empty.
+func TestTrialGearRestoreUnequipsTheBenchCopyFromAnEmptySlot(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	bags.setWorn(4, 9359)
+	guid := bags.wornGUIDAt(4)
+	if err := prov.grantsFor("Brec").add([]ItemGrant{{Server: prov.Server, Character: "Brec",
+		Item: 9359, GUID: guid, Run: prov.runID()}}); err != nil {
+		t.Fatal(err)
+	}
+	state, why := prov.restoreTrialGear(context.Background(), "Brec", map[int]tbcmd.GearSlot{}, true)
+	if state != gearRestored || why != "" {
+		t.Fatalf("a bench copy in an empty slot must be put back into the bags: state=%v why=%q", state, why)
+	}
+	if got := bags.wornAt(4); got != 0 {
+		t.Fatalf("slot 4 must be empty again, got %d", got)
+	}
+	if n := bags.count(9359); n != 1 {
+		t.Fatalf("the bench copy must be in the bags, not destroyed: count=%d", n)
+	}
+}
+
+// TestTrialGearRestoreLeavesAGuidlessEmptySlotHolder: without an instance the
+// holder cannot be named to the module, so nothing is moved and the first
+// read's difference stands; no second read may replace it.
+func TestTrialGearRestoreLeavesAGuidlessEmptySlotHolder(t *testing.T) {
+	prov, s, bags := bagProv(t)
+	bags.setWorn(16, 44)
+	bags.noGearGUID = true
 	calls := 0
 	inner := s.tbFn
 	s.tbFn = func(line string) []string {
@@ -825,16 +879,23 @@ func TestTrialGearRestoreKeepsTheFirstReadMismatchWithRepairs(t *testing.T) {
 	}
 	state, why := prov.restoreTrialGear(context.Background(), "Brec", map[int]tbcmd.GearSlot{}, true)
 	if state != gearMismatch || !strings.Contains(why, "slot 16") {
-		t.Fatalf("the first read's mismatch must stand: state=%v why=%q", state, why)
+		t.Fatalf("a guidless holder must stay a mismatch: state=%v why=%q", state, why)
 	}
 	if calls != 1 {
-		t.Fatalf("a check that sent no repair must need one gear read, took %d", calls)
+		t.Fatalf("a check that sent no move must need one gear read, took %d", calls)
+	}
+	if got := bags.seen(".tb unequip"); len(got) != 0 {
+		t.Fatalf("nothing may be unequipped without an instance: %v", got)
+	}
+	if got := bags.wornAt(16); got != 44 {
+		t.Fatalf("the holder must stay worn, slot16=%d", got)
 	}
 }
 
 // TestTrialGearRestoreLeavesAnAmbiguousRingSlot: a ring or trinket can go into
 // either of its two slots, and the module's equip chooses, so the repair never
-// sends one whose destination it cannot prove.
+// sends one whose destination it cannot prove; the other finger's ring is a
+// piece in a slot the snapshot had empty and goes back to the bags.
 func TestTrialGearRestoreLeavesAnAmbiguousRingSlot(t *testing.T) {
 	prov, _, bags := bagProv(t)
 	bags.setWorn(11, 44) // the other finger holds a ring
@@ -846,10 +907,16 @@ func TestTrialGearRestoreLeavesAnAmbiguousRingSlot(t *testing.T) {
 	if state != gearMismatch || !strings.Contains(why, "slot 10") {
 		t.Fatalf("an ambiguous ring repair must stay a mismatch: state=%v why=%q", state, why)
 	}
-	if got := bags.wornAt(11); got != 44 {
-		t.Fatalf("the other finger's ring must stay worn, slot11=%d", got)
+	if got := bags.wornAt(11); got != 0 {
+		t.Fatalf("the empty-slot ring must go back to the bags, slot11=%d", got)
+	}
+	if n := bags.count(44); n != 1 {
+		t.Fatalf("the empty-slot ring must stay in the bags, count=%d", n)
 	}
 	if bags.count(2361) != 1 {
 		t.Fatalf("the original must stay in the bags, count=%d", bags.count(2361))
+	}
+	if got := bags.seen(".tb equip"); len(got) != 0 {
+		t.Fatalf("an ambiguous destination must never be equipped into: %v", got)
 	}
 }

@@ -2885,9 +2885,36 @@ func (p *Provisioner) restoreTrialGear(ctx context.Context, character string, be
 		return gearMismatch, gearDiffText(before, now, diff)
 	}
 	repaired := map[int]bool{}
+	emptied := map[int]bool{}
 	for _, slot := range diff {
 		want := canonGUID(before[slot].GUID)
 		if want == "" {
+			// The pre-trial read had this slot empty and a piece ended up
+			// worn there (the bot's own item-push poll wears a bag piece it
+			// picked up). Put it back into the bags by its instance: a worn
+			// instance is the character's own piece or one of the bench's
+			// journaled copies, and neither is ever destroyed here. The fresh
+			// read below judges the slot.
+			holder, occupied := now[slot]
+			if !occupied || holder.Item == 0 || instanceKey(holder.GUID) == "" {
+				continue
+			}
+			emptied[slot] = true
+			tctx, cancel := p.ctxOf(ctx)
+			ures, _, uerr := p.TB.UnequipItemInstance(tctx, character, holder.GUID)
+			cancel()
+			if p.Ledger != nil {
+				p.Ledger.Add(map[string]any{"kind": "gear_restore", "bot": character, "slot": slot,
+					"item_guid": holder.GUID, "step": "unequip_a_piece_from_an_empty_slot",
+					"result": ures.Result, "why": ures.Why, "error": errText(uerr)})
+			}
+			if uerr == nil && !ures.Moved() {
+				// An explicit refusal changed nothing: the slot stays a
+				// proved difference for the fallback when the proof read
+				// fails. A lost answer keeps the mark: the move may have
+				// landed and only the fresh read can tell.
+				delete(emptied, slot)
+			}
 			continue
 		}
 		if _, worn := wornSlotByGUID(now, want); worn {
@@ -2928,7 +2955,7 @@ func (p *Provisioner) restoreTrialGear(ctx context.Context, character string, be
 			delete(repaired, slot)
 		}
 	}
-	if len(repaired) == 0 {
+	if len(repaired) == 0 && len(emptied) == 0 {
 		// Nothing was sent: the first read's difference stands, and no
 		// second read may replace it with an unproved state.
 		return gearMismatch, gearDiffText(before, now, diff)
@@ -2937,7 +2964,7 @@ func (p *Provisioner) restoreTrialGear(ctx context.Context, character string, be
 	if err != nil {
 		var left []int
 		for _, slot := range diff {
-			if !repaired[slot] {
+			if !repaired[slot] && !emptied[slot] {
 				left = append(left, slot)
 			}
 		}
