@@ -2870,6 +2870,7 @@ func (p *Provisioner) restoreTrialGear(ctx context.Context, character string, be
 		// difference, and a second read could only lose it.
 		return gearMismatch, gearDiffText(before, now, diff)
 	}
+	repaired := map[int]bool{}
 	for _, slot := range diff {
 		want := canonGUID(before[slot].GUID)
 		if want == "" {
@@ -2878,6 +2879,22 @@ func (p *Provisioner) restoreTrialGear(ctx context.Context, character string, be
 		if _, worn := wornSlotByGUID(now, want); worn {
 			continue
 		}
+		if s, occupied := now[slot]; occupied && s.Item != 0 {
+			// A piece holds the destination the guarded undo did not move:
+			// the module's equip names only the instance and may push the
+			// holder into the bags with no record, so it is left for a human.
+			continue
+		}
+		if slot == 15 {
+			if _, occupied := now[16]; occupied {
+				if _, expected := before[16]; !expected {
+					// A two-hander would release an off hand the snapshot no
+					// longer accounts for.
+					continue
+				}
+			}
+		}
+		repaired[slot] = true
 		tctx, cancel := p.ctxOf(ctx)
 		eres, eerr := p.TB.EquipItemInstance(tctx, character, want)
 		cancel()
@@ -2886,8 +2903,22 @@ func (p *Provisioner) restoreTrialGear(ctx context.Context, character string, be
 				"item_guid": want, "result": eres.Result, "why": eres.Why, "error": errText(eerr)})
 		}
 	}
+	if len(repaired) == 0 {
+		// Nothing was sent: the first read's difference stands, and no
+		// second read may replace it with an unproved state.
+		return gearMismatch, gearDiffText(before, now, diff)
+	}
 	after, err := p.gearSlots(ctx, character)
 	if err != nil {
+		var left []int
+		for _, slot := range diff {
+			if !repaired[slot] {
+				left = append(left, slot)
+			}
+		}
+		if len(left) > 0 {
+			return gearMismatch, gearDiffText(before, now, left) + "; the gear read after the repair failed: " + tbErrText(err, nil)
+		}
 		return gearUnproved, "the gear read that must prove the character's own gear is back failed: " + tbErrText(err, nil)
 	}
 	diff = gearSlotDiff(before, after)

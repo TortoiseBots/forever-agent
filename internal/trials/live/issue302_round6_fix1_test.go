@@ -783,3 +783,51 @@ func TestTrialGearRestoreKeepsTheFirstReadMismatch(t *testing.T) {
 		t.Fatalf("a disabled repair must need one gear read, took %d", calls)
 	}
 }
+
+// TestTrialGearRestoreDoesNotDisplaceTheOccupiedSlot: a repair never equips a
+// missing original into a slot another piece now holds; the holder is not
+// pushed into the bags without a record.
+func TestTrialGearRestoreDoesNotDisplaceTheOccupiedSlot(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	bags.setWorn(16, 44)
+	bags.set(2361, 1)
+	own := itemGUID(t, bags, 2361)
+	state, why := prov.restoreTrialGear(context.Background(), "Brec", map[int]tbcmd.GearSlot{
+		16: {Slot: 16, Item: 2361, GUID: own},
+	}, true)
+	if state != gearMismatch || !strings.Contains(why, "slot 16") {
+		t.Fatalf("an occupied destination must stay a mismatch: state=%v why=%q", state, why)
+	}
+	if got := bags.wornAt(16); got != 44 {
+		t.Fatalf("the holder must stay worn, slot16=%d", got)
+	}
+	if bags.count(2361) != 1 {
+		t.Fatalf("the original must stay in the bags, count=%d", bags.count(2361))
+	}
+}
+
+// TestTrialGearRestoreKeepsTheFirstReadMismatchWithRepairs: when no repair
+// was sent, the first read's difference is the result and no second read can
+// replace it with an unproved state.
+func TestTrialGearRestoreKeepsTheFirstReadMismatchWithRepairs(t *testing.T) {
+	prov, s, bags := bagProv(t)
+	bags.setWorn(16, 44) // a piece in a slot the baseline had empty
+	calls := 0
+	inner := s.tbFn
+	s.tbFn = func(line string) []string {
+		if strings.HasPrefix(line, ".tb gear") {
+			calls++
+			if calls > 1 {
+				return []string{"error code=gateway cmd=gear msg=timeout #T"}
+			}
+		}
+		return inner(line)
+	}
+	state, why := prov.restoreTrialGear(context.Background(), "Brec", map[int]tbcmd.GearSlot{}, true)
+	if state != gearMismatch || !strings.Contains(why, "slot 16") {
+		t.Fatalf("the first read's mismatch must stand: state=%v why=%q", state, why)
+	}
+	if calls != 1 {
+		t.Fatalf("a check that sent no repair must need one gear read, took %d", calls)
+	}
+}
