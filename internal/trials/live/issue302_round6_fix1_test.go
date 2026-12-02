@@ -1,0 +1,310 @@
+package live
+
+// issue302_round6_fix1_test.go: bench round 6, the HIGH from the live sweep.
+// A hire's own gear was pushed off by a kit give that the module itself
+// equipped (tank-paladin-add-pickup: additem 9359 put Wirt's Third Leg in
+// slot 15 over the hire's own two-hander 2361, additem 7921 put Heavy Mithril
+// Pants in slot 6 over the hire's own 44), no journal record named the
+// displaced copies, and the teardown only removed the bench's copies, so the
+// hire ended with slots 15 and 6 empty and its own items in the backpack.
+// Item 1: the give records what it displaced, and the teardown puts it back by
+// its own instance.
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/pjerra/forever-agent/internal/forever/command/tbcmd"
+	"github.com/pjerra/forever-agent/internal/trials/pyjson"
+)
+
+// addPickupKit models the round-6 paladin kit: the pieces the ledger gave in
+// tank-paladin-add-pickup before the cloak's equip was refused.
+func addPickupKit() []botKitItem {
+	kit := botGearKit("paladin", "blue", 40)
+	want := map[uint32]bool{9359: true, 7921: true, 7922: true, 7928: true, 7938: true}
+	var out []botKitItem
+	for _, item := range kit {
+		if want[item.Entry] {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+// The ledger replay: the hire wears its own two-hander and legs, the kit's
+// give auto-equips over both (the module's item-push poll), and the teardown
+// must end with the hire's own instances back in slots 15 and 6, not empty.
+func TestAddPickupGivesRestoreTheHiresOwnGear(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	prov.OnBench = func(name string) bool { return strings.EqualFold(name, "Bnpal") }
+	prov.Baseline = NewRunBaseline()
+	// The hire's own gear, as gear-pre-r6.txt: slot 3=45, 6=44, 7=43, 15=2361.
+	bags.setWorn(3, 45)
+	bags.setWorn(6, 44)
+	bags.setWorn(7, 43)
+	bags.setWorn(15, 2361)
+	ownMain := itemGUID(t, bags, 2361)
+	ownLegs := itemGUID(t, bags, 44)
+	bags.twoHandWorn = true
+	// The additem auto-equips over the worn piece (round-6 evidence), and the
+	// kit's own slot for every piece is its equipment slot.
+	bags.equipDisplaces = true
+	kit := addPickupKit()
+	if len(kit) == 0 {
+		t.Fatal("the paladin blue kit names none of the round-6 pieces")
+	}
+	for _, item := range kit {
+		bags.itemSlot[item.Entry] = kitSlotIndex(item.Slot)
+	}
+	row, err := prov.wearKit(context.Background(), BotSpec{Class: "paladin", Gear: "blue", Level: 40}, "Bnpal", kit)
+	if err != nil {
+		t.Fatalf("the kit must provision: %v", err)
+	}
+	if row == nil || !rowOK(row) {
+		t.Fatalf("the kit must be worn by the give's own instances: %v", row)
+	}
+	if got := bags.wornAt(15); got != 9359 {
+		t.Fatalf("the give's one-hander must be worn in slot 15, got %d", got)
+	}
+	if got := bags.wornAt(6); got != 7921 {
+		t.Fatalf("the give's legs must be worn in slot 6, got %d", got)
+	}
+	// The journal named each displaced piece BEFORE the teardown read it: the
+	// restore proves it from the record, not from a guess at the bags.
+	grants, gerr := prov.grants().forCharacter("test2", "Bnpal")
+	if gerr != nil {
+		t.Fatal(gerr)
+	}
+	seen := map[uint32]string{}
+	for _, g := range grants {
+		if g.Item == 9359 || g.Item == 7921 {
+			seen[g.Item] = g.Displaced
+		}
+	}
+	if seen[9359] != ownMain {
+		t.Fatalf("the give of 9359 must record the displaced own two-hander %s: %+v", ownMain, grants)
+	}
+	if seen[7921] != ownLegs {
+		t.Fatalf("the give of 7921 must record the displaced own legs %s: %+v", ownLegs, grants)
+	}
+	ev, ok := prov.ClearGiven(context.Background(), "Bnpal")
+	if !ok {
+		t.Fatalf("the teardown must restore the hire's own gear: %s", ev)
+	}
+	if got := bags.wornAt(15); got != 2361 {
+		t.Fatalf("the hire's own two-hander must be worn again in slot 15, got %d (%s)", got, ev)
+	}
+	if got := bags.wornGUIDAt(15); got != ownMain {
+		t.Fatalf("the own two-hander must be back by the same instance %s, got %q", ownMain, got)
+	}
+	if got := bags.wornAt(6); got != 44 {
+		t.Fatalf("the hire's own legs must be worn again in slot 6, got %d (%s)", got, ev)
+	}
+	if got := bags.wornGUIDAt(6); got != ownLegs {
+		t.Fatalf("the own legs must be back by the same instance %s, got %q", ownLegs, got)
+	}
+	if got := bags.count(2361); got != 0 {
+		t.Fatalf("the own two-hander must be worn, not left in the bags: bags=%d (%s)", got, ev)
+	}
+	if got := bags.count(44); got != 0 {
+		t.Fatalf("the own legs must be worn, not left in the bags: bags=%d (%s)", got, ev)
+	}
+	if got := bags.count(9359); got != 0 {
+		t.Fatalf("the bench's one-hander must be destroyed, bags=%d (%s)", got, ev)
+	}
+	if got := bags.count(7921); got != 0 {
+		t.Fatalf("the bench's legs must be destroyed, bags=%d (%s)", got, ev)
+	}
+}
+
+// The teardown ends by proving the character's own gear back against the
+// pre-trial snapshot, not just against the journals: a piece the journals
+// missed (here the restore record was cleared, as the round-6 journal had no
+// displaced entry at all) is put back by its own instance from the bags.
+func TestTrialGearSnapshotPutsBackAPieceTheJournalMissed(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	prov.OnBench = func(name string) bool { return strings.EqualFold(name, "Bnpal") }
+	prov.Baseline = NewRunBaseline()
+	prov.GearBefore = map[string]map[int]tbcmd.GearSlot{}
+	bags.setWorn(3, 45)
+	bags.setWorn(15, 2361)
+	own := itemGUID(t, bags, 2361)
+	if row := prov.snapshotGearBeforeKit(context.Background(), "Bnpal"); row != nil {
+		t.Fatalf("the pre-trial read must pass: %v", row)
+	}
+	before := prov.GearBefore["bnpal"]
+	if len(before) != 2 || before[15].GUID != own {
+		t.Fatalf("the snapshot must name slot 15's own instance %s: %+v", own, before)
+	}
+	// The module's give puts its copy over the own two-hander, and the
+	// journal loses what it displaced (the round-6 record shape).
+	bags.equipDisplaces = true
+	bags.itemSlot[9359] = kitSlotIndex("main_hand")
+	row, err := prov.wearKit(context.Background(), BotSpec{Class: "paladin", Gear: "blue", Level: 40}, "Bnpal",
+		[]botKitItem{{Entry: 9359, Name: "Wirt's Third Leg", Slot: "main_hand"}})
+	if err != nil || !rowOK(row) {
+		t.Fatalf("the kit give must pass: %v %v", row, err)
+	}
+	kitGUID := bags.wornGUIDAt(15)
+	if err := prov.grantsFor("Bnpal").markKit("test2", "Bnpal", 9359, kitGUID, true, 15, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if ev, ok := prov.ClearGiven(context.Background(), "Bnpal"); !ok {
+		t.Fatalf("the item clear must remove the bench's copy: %s", ev)
+	}
+	if got := bags.wornAt(15); got != 0 {
+		t.Fatalf("without the journal record the slot stays empty (the round-6 state), got %d", got)
+	}
+	ok, ev := prov.restoreTrialGear(context.Background(), "Bnpal", before)
+	if !ok {
+		t.Fatalf("the snapshot check must put the own two-hander back: %s", ev)
+	}
+	if got := bags.wornAt(15); got != 2361 {
+		t.Fatalf("the own two-hander must be worn again, slot 15 holds %d (%s)", got, ev)
+	}
+	if got := bags.wornGUIDAt(15); got != own {
+		t.Fatalf("the own two-hander must be back by the same instance %s, got %q", own, got)
+	}
+	if pos := lineAt(bags, ".tb equip Bnpal guid "+own); pos < 0 {
+		t.Fatalf("the snapshot's instance must be equipped by its GUID: %v", bags.seen(".tb equip"))
+	}
+}
+
+// A slot the snapshot cannot get back is the trial's INVALID reason and names
+// BOTH the slot and the instance, so a reader can repair it by hand.
+func TestTrialGearSnapshotFailureNamesSlotAndInstance(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	bags.setWorn(15, 2361)
+	own := itemGUID(t, bags, 2361)
+	before, err := prov.gearSlots(context.Background(), "Bnpal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The instance cannot be worn and is not in the bags: the snapshot check
+	// must not report the character restored.
+	bags.setWorn(15, 0)
+	ok, ev := prov.restoreTrialGear(context.Background(), "Bnpal", before)
+	if ok {
+		t.Fatalf("a slot that still differs must fail the check")
+	}
+	if !strings.Contains(ev, "slot 15") || !strings.Contains(ev, own) {
+		t.Fatalf("the failure must name slot 15 and instance %s: %q", own, ev)
+	}
+}
+
+// A scored trial whose character's own gear is not back is INVALID with that
+// reason, not a scored PASS/FAIL: the fight's evidence does not stand for a
+// trial that left the hire on the wrong gear.
+func TestGearFailureInvalidatesTheScoredTrial(t *testing.T) {
+	doc := map[string]any{
+		"trial": "tank-paladin-add-pickup",
+		"verdicts": []any{
+			map[string]any{"id": "TNK-PAL-ADD-PICKUP", "verdict": "PASS"},
+			map[string]any{"id": "TNK-PAL-ADD-STANCE", "verdict": "FAIL"},
+		},
+	}
+	invalidateTrialVerdicts(doc, "slot 15: instance 00000000000000f0 is not worn")
+	if got := pyjson.Str(doc["verdict"]); got != "INVALID" {
+		t.Fatalf("the trial verdict must be INVALID, got %q", got)
+	}
+	rows, _ := pyjson.List(doc["verdicts"])
+	for _, raw := range rows {
+		row, _ := pyjson.Object(raw)
+		if got := pyjson.Str(row["verdict"]); got != "INVALID" {
+			t.Fatalf("every rule row must be INVALID, got %q (%v)", got, row)
+		}
+		if !strings.Contains(pyjson.Str(row["reason"]), "slot 15") {
+			t.Fatalf("the rule reason must name the slot: %v", row)
+		}
+	}
+}
+
+// The teardown revives a hire the trial left dead and proves it alive before
+// the item clear touches it; a hire left dead made every later trial fail
+// setup in round 6.
+func TestTrialTeardownRevivesAHireLeftDead(t *testing.T) {
+	s, f := newSetupFake(t)
+	f.units = []map[string]any{{"guid": gHire, "name": "Bheal", "type": "player", "level": 40,
+		"health": 1500, "max_health": 1500, "auras": []any{}}}
+	s.scriptParty("Atank")
+	var mu sync.Mutex
+	dead, revives := true, 0
+	var lines []string
+	s.tbFn = func(line string) []string {
+		mu.Lock()
+		defer mu.Unlock()
+		lines = append(lines, line)
+		switch {
+		case line == ".tb state Bheal":
+			if dead {
+				return benchStateAnswer("Bheal", "dead", 0, 1500)
+			}
+			return benchStateAnswer("Bheal", "non-combat", 1500, 1500)
+		case line == ".tb revive Bheal":
+			dead = false
+			revives++
+			return []string{"revive-begin #T",
+				"revive bot=Bheal tag=PRACTICE status=revived practice=yes #T",
+				"revive-end count=1 records=1 tag=PRACTICE target=Bheal bots=1 revived=1 refused=0 #T"}
+		case strings.HasPrefix(line, ".tb logout"):
+			f.units = nil
+			return []string{"TortoiseBots: Bheal is logging out."}
+		case strings.HasPrefix(line, ".tb role clear"):
+			return []string{"role-begin #T", "role bot=Acmd role= seq=8 status=queued #T",
+				"role-end role= target=Acmd count=1 records=1 queued=1 #T"}
+		}
+		return nil
+	}
+	r := &Runner{Client: s.runner.client, Ledger: NewLedger(""), Server: "test2",
+		TeardownPoll: time.Millisecond, LogoutWait: time.Millisecond}
+	r.tbRunner = s.runner
+	rep := &Repeat{Client: s.runner.client, Ledger: r.Ledger, BotName: "Bheal", TrialID: "t",
+		Guids: Guids{Bot: gHire}}
+	proveHireSessions(t, s, rep, "test2", "Acmd", "Bheal")
+	problems := r.trialTeardown(context.Background(), rep, "t")
+	mu.Lock()
+	gotRevives, gotLines := revives, append([]string(nil), lines...)
+	mu.Unlock()
+	if gotRevives != 1 {
+		t.Fatalf("the teardown must revive the dead hire exactly once, saw %d", gotRevives)
+	}
+	for _, p := range problems {
+		if strings.Contains(p, "revive") || strings.Contains(p, "dead") {
+			t.Fatalf("a revived hire leaves no problem: %v", problems)
+		}
+	}
+	// The revive precedes every destructive line, and a fresh state read
+	// proves the hire alive.
+	reviveAt, clearAt := -1, -1
+	for i, line := range gotLines {
+		if line == ".tb revive Bheal" && reviveAt < 0 {
+			reviveAt = i
+		}
+		if strings.HasPrefix(line, ".tb removeitem") && clearAt < 0 {
+			clearAt = i
+		}
+	}
+	if reviveAt < 0 || (clearAt >= 0 && clearAt < reviveAt) {
+		t.Fatalf("the revive must precede the clear (revive=%d clear=%d): %v", reviveAt, clearAt, gotLines)
+	}
+}
+
+// The gear failure is a sweep stop: the error says so, so no later trial
+// starts on a character whose own gear is not back.
+func TestGearFailureIsASweepStop(t *testing.T) {
+	r := &Runner{gearNotRestored: map[string]string{"Bnpal": "slot 15: instance 240 is not worn"}}
+	err := r.teardownUnproven("t", nil, []string{"gear of Bnpal not restored: slot 15: instance 240 is not worn"},
+		map[string]string{"Bnpal": "gear not restored: slot 15"})
+	var td *TeardownUnproven
+	if !errors.As(err, &td) || !td.Gear {
+		t.Fatalf("the teardown error must carry the gear stop: %v", err)
+	}
+	if !strings.Contains(err.Error(), "slot 15") {
+		t.Fatalf("the error must name the slot: %v", err)
+	}
+}

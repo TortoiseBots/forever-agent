@@ -109,21 +109,22 @@ func TestEnsureAwakeLiveBotAtOneHealthIsNotRevived(t *testing.T) {
 	}
 }
 
-// TestEnsureAwakeEndsItsWaitWhenTheContextEnds: a cancelled context must end
-// the alive wait at once, never busy-poll `.tb state` until the deadline.
-func TestEnsureAwakeEndsItsWaitWhenTheContextEnds(t *testing.T) {
+// TestEnsureAwakeRefusesADeadHire: the kit precondition refuses a dead hire
+// with the INVALID reason and never sends a revive (the teardown of the trial
+// that killed it is what raises it); a cancelled context still ends the check
+// at once.
+func TestEnsureAwakeRefusesADeadHire(t *testing.T) {
 	s, _ := newSetupFake(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	var mu sync.Mutex
+	var sent []string
 	s.tbFn = func(line string) []string {
-		switch {
-		case line == ".tb state Bheal":
+		mu.Lock()
+		sent = append(sent, line)
+		mu.Unlock()
+		if line == ".tb state Bheal" {
 			return benchStateAnswer("Bheal", "dead", 0, 1500)
-		case strings.HasPrefix(line, ".tb revive"):
-			cancel()
-			return []string{"revive-begin #T",
-				"revive bot=Bheal tag=PRACTICE status=revived practice=yes #T",
-				"revive-end count=1 records=1 tag=PRACTICE target=Bheal bots=1 revived=1 refused=0 #T"}
 		}
 		return nil
 	}
@@ -133,10 +134,20 @@ func TestEnsureAwakeEndsItsWaitWhenTheContextEnds(t *testing.T) {
 	row := prov.ensureAwake(ctx, "Bheal")
 	elapsed := time.Since(start)
 	if row == nil {
-		t.Fatalf("the revive cannot be proved alive on a cancelled context")
+		t.Fatalf("a dead hire must fail the kit precondition")
+	}
+	if ev := rowEvidence(row); !strings.Contains(ev, "character dead at setup") {
+		t.Fatalf("the row must name %q: %q", "character dead at setup", ev)
 	}
 	if elapsed > time.Second {
-		t.Fatalf("a cancelled context must end the alive wait at once, took %s", elapsed)
+		t.Fatalf("the refusal must not wait, took %s", elapsed)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, line := range sent {
+		if strings.HasPrefix(line, ".tb revive") {
+			t.Fatalf("the setup must not revive a dead hire: %v", sent)
+		}
 	}
 }
 

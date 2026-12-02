@@ -1,5 +1,9 @@
 # Directory Update Log
 
+## 2026-12-02
+
+* **Fix**: The trial bench in [trials](testing/trials.md) journals the piece every equipping give displaces — including a kit piece the module's own `additem` auto-equips over the hire's own gear — and the teardown ends with a gear check against the trial's pre-trial snapshot (slot -> instance): a differing slot is repaired by equipping the snapshot instance from the bags, and a slot that still differs makes the trial `INVALID` with the slot and instance named and stops the sweep. A hire left dead is no longer provisioned: setup ends `INVALID` with `character dead at setup`, and the teardown of the trial that left it dead revives it (`.tb revive`) and proves it alive before clearing its items.
+
 ## 2026-12-01
 
 * **Update**: The trial bench in [trials](testing/trials.md) wears a shield kit's one-handed main hand before the shield, wherever the kit lists them (the hire's own two-hander is displaced by its instance and put back at teardown), holds each hire with `.tb order <hire> stay` and proves its arena arrival from its own `.tb state` position (when the hold was accepted) as well as the units read, in one pass for every hire, reads a hire's level from `.tb state` when the unit list does not name the hire, proves a summon's readiness where it was made instead of after the pull, and accepts a proven `aura_refreshed` row (a full snapshot or a repeat of the running aura writes none) as a debuff landing; [events and logs](daemon/events-and-logs.md#events) lists the new `aura_refreshed` combat-log kind.

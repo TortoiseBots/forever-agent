@@ -186,46 +186,50 @@ func benchStateAnswer(name, life string, hp, hpmax int) []string {
 		"state-end count=1 records=1 resting=0 ready=yes target= #T"}
 }
 
-// The hire the previous trial left dead is revived before its kit is given or
-// worn: a corpse refuses every equip (EQUIP_ERR_PLAYER_DEAD, 2 of the
-// AFTER-8 rows).
-func TestHireGearRevivesADeadCharacterBeforeItGives(t *testing.T) {
+// The hire the previous trial left dead is refused at setup, not hurt,
+// revived or equipped: a corpse refuses every heal and equip
+// (EQUIP_ERR_PLAYER_DEAD, 2 of the AFTER-8 rows), and the TEARDOWN of the
+// trial that killed it is what revives it (round 6: a hire left dead made
+// every later trial fail setup).
+func TestHireGearRefusesADeadCharacterBeforeItGives(t *testing.T) {
 	prov, s, _ := bagProv(t)
 	benchGrants(prov, "Bheal")
 	var mu sync.Mutex
-	dead, revives := true, 0
+	var lines []string
 	inner := s.tbFn
 	s.tbFn = func(line string) []string {
 		mu.Lock()
-		defer mu.Unlock()
-		switch {
-		case line == ".tb state Bheal":
-			if dead {
-				return benchStateAnswer("Bheal", "dead", 0, 1500)
-			}
-			return benchStateAnswer("Bheal", "non-combat", 1500, 1500)
-		case line == ".tb revive Bheal":
-			dead = false
-			revives++
-			return []string{"revive-begin #T",
-				"revive bot=Bheal tag=PRACTICE status=revived practice=yes #T",
-				"revive-end count=1 records=1 tag=PRACTICE target=Bheal bots=1 revived=1 refused=0 #T"}
+		lines = append(lines, line)
+		mu.Unlock()
+		if line == ".tb state Bheal" {
+			return benchStateAnswer("Bheal", "dead", 0, 1500)
 		}
 		return inner(line)
 	}
 	row, gerr := prov.ensureBotGear(context.Background(),
 		BotSpec{Class: "priest", Items: []TrialItem{{Name: "Sweet Nectar", Count: 20}}}, "Bheal")
 	if gerr != nil {
-		t.Fatalf("the gear step must not stop on a revived hire: %v", gerr)
+		t.Fatalf("a dead hire is the trial's INVALID reason, not a provisioning stop: %v", gerr)
 	}
-	if !rowOK(row) {
-		t.Fatalf("a dead hire must be revived before its give: %v", row)
+	if row == nil || rowOK(row) {
+		t.Fatalf("a dead hire must fail the row: %v", row)
+	}
+	if ev := rowEvidence(row); !strings.Contains(ev, "character dead at setup") {
+		t.Fatalf("the INVALID reason must be %q, got %q", "character dead at setup", ev)
 	}
 	mu.Lock()
-	got := revives
-	mu.Unlock()
-	if got != 1 {
-		t.Fatalf("exactly one .tb revive must go out, saw %d", got)
+	defer mu.Unlock()
+	for _, line := range lines {
+		switch {
+		case strings.HasPrefix(line, ".tb revive"):
+			t.Fatalf("setup must not revive a character: %v", lines)
+		case strings.HasPrefix(line, ".tb hurt"):
+			t.Fatalf("setup must not hurt a dead character: %v", lines)
+		case strings.HasPrefix(line, ".tb additem"):
+			t.Fatalf("setup must not give to a dead character: %v", lines)
+		case strings.HasPrefix(line, ".tb equip"):
+			t.Fatalf("setup must not equip a dead character: %v", lines)
+		}
 	}
 }
 

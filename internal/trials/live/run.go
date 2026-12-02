@@ -107,6 +107,12 @@ type Repeat struct {
 	// dirty: a block stops only the trials that would use that character.
 	Blocked *BlockedCharacters
 
+	// GearBefore is the trial's pre-trial worn gear per character (lower-case
+	// name -> slot -> instance), read before the first kit give. The teardown
+	// proves every slot back and restores what a journal missed; a slot that
+	// stays different makes the trial INVALID and stops the sweep.
+	GearBefore map[string]map[int]tbcmd.GearSlot
+
 	// Server is the test server's name (item grants are per server).
 	Server string
 
@@ -171,6 +177,13 @@ type Runner struct {
 	Bench    map[string]bool
 	Baseline *RunBaseline
 	Blocked  *BlockedCharacters
+
+	// trialGear is this trial's pre-trial worn gear, shared by every repeat
+	// (a later repeat must not overwrite the state before the first kit give).
+	// gearNotRestored names the characters whose own gear the teardown could
+	// not prove back: the trial's verdict is INVALID and the sweep stops.
+	trialGear       map[string]map[int]tbcmd.GearSlot
+	gearNotRestored map[string]string
 
 	started    string
 	runID      string
@@ -312,6 +325,8 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 	// per trial: a hire of an earlier repeat is still released when a later
 	// repeat never provisions one.
 	r.trialHires = nil
+	r.trialGear = map[string]map[int]tbcmd.GearSlot{}
+	r.gearNotRestored = nil
 	tornDown := false
 	var unproven []string
 	var teardownBlocked map[string]string
@@ -366,7 +381,7 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 		}
 		doc := map[string]any{"trial": id, "verdict": "SKIPPED", "needs": skipNeeds}
 		if len(unproven) > 0 {
-			return doc, &TeardownUnproven{Trial: id, Problems: unproven, Blocked: teardownBlocked}
+			return doc, r.teardownUnproven(id, nil, unproven, teardownBlocked)
 		}
 		return doc, nil
 	}
@@ -381,7 +396,7 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 			r.logf("%s: RUN.json after an aborted trial: %v", id, werr)
 		}
 		if len(unproven) > 0 {
-			return nil, &TeardownUnproven{Trial: id, Problems: unproven, Blocked: teardownBlocked, Cause: trialErr}
+			return nil, r.teardownUnproven(id, trialErr, unproven, teardownBlocked)
 		}
 		return nil, trialErr
 	}
@@ -392,17 +407,28 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 		doc, err = score.ScoreTrialE(trialDir, trial)
 	}
 	if err != nil {
-		return nil, trialFailure(id, err, unproven, teardownBlocked)
+		return nil, r.trialFailure(id, err, unproven, teardownBlocked)
+	}
+	if len(r.gearNotRestored) > 0 {
+		// A character's own gear is not back: the fight cannot stand as
+		// evidence for this trial, so every rule row (and the trial itself)
+		// reads INVALID with the slot and instance named, and the sweep stops.
+		reason := gearFailureReason(r.gearNotRestored)
+		invalidateTrialVerdicts(doc, reason)
+		if werr := dumpDoc(joinPath(trialDir, "trial.json"), doc); werr != nil {
+			r.logf("%s: trial.json after the gear check: %v", id, werr)
+		}
 	}
 	r.noteTrial(trial, id, repeats)
 	if err := r.writeRUN(); err != nil {
-		return nil, trialFailure(id, err, unproven, teardownBlocked)
+		return nil, r.trialFailure(id, err, unproven, teardownBlocked)
 	}
 	if len(unproven) > 0 {
 		// The trial was scored, but the slot is not provably clean: the
 		// verdict stays and the caller blocks the characters named in
-		// Blocked for their next trial (a sweep runs the others).
-		return doc, &TeardownUnproven{Trial: id, Problems: unproven, Blocked: teardownBlocked}
+		// Blocked for their next trial (a sweep runs the others). A gear
+		// failure is different: its verdict is INVALID and it stops the sweep.
+		return doc, r.teardownUnproven(id, nil, unproven, teardownBlocked)
 	}
 	return doc, nil
 }
@@ -412,11 +438,59 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 // scoring or report-writing error, or a caller that stops on a plain error
 // cannot see that the slot was left dirty (TeardownUnproven's Cause names
 // both).
+func (r *Runner) trialFailure(id string, err error, unproven []string, blocked map[string]string) error {
+	if len(unproven) == 0 {
+		return err
+	}
+	return r.teardownUnproven(id, err, unproven, blocked)
+}
+
+// trialFailure is the runner-free form of the same error (a caller that has
+// no gear state to report).
 func trialFailure(id string, err error, unproven []string, blocked map[string]string) error {
 	if len(unproven) == 0 {
 		return err
 	}
 	return &TeardownUnproven{Trial: id, Problems: unproven, Blocked: blocked, Cause: err}
+}
+
+// teardownUnproven builds the error every way out of a trial reports, tagging
+// a character whose own gear is not back so the caller stops the sweep.
+func (r *Runner) teardownUnproven(id string, cause error, unproven []string, blocked map[string]string) error {
+	return &TeardownUnproven{Trial: id, Problems: unproven, Blocked: blocked,
+		Gear: len(r.gearNotRestored) > 0, Cause: cause}
+}
+
+// gearFailureReason renders the per-character gear failures, sorted, for the
+// INVALID verdict and the teardown problem.
+func gearFailureReason(failures map[string]string) string {
+	names := make([]string, 0, len(failures))
+	for name := range failures {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	parts := make([]string, 0, len(names))
+	for _, name := range names {
+		parts = append(parts, name+": "+failures[name])
+	}
+	return "the character's own gear is not back after the trial: " + strings.Join(parts, "; ")
+}
+
+// invalidateTrialVerdicts turns every rule row of a scored trial INVALID with
+// the gear reason and stamps the trial itself, so the card reads INVALID
+// instead of scoring a fight on a character whose own gear was left off.
+func invalidateTrialVerdicts(doc map[string]any, reason string) {
+	doc["verdict"] = "INVALID"
+	doc["verdict_reason"] = reason
+	rows, _ := pyjson.List(doc["verdicts"])
+	for _, raw := range rows {
+		row, ok := pyjson.Object(raw)
+		if !ok {
+			continue
+		}
+		row["verdict"] = "INVALID"
+		row["reason"] = reason
+	}
 }
 
 // TeardownUnproven is a trial whose teardown could not be proven (items not
@@ -430,7 +504,12 @@ type TeardownUnproven struct {
 	// a sweep keeps the trial's verdict and runs on, skipping the trials
 	// that would use one of them.
 	Blocked map[string]string
-	Cause   error
+	// Gear is set when a character's own pre-trial gear could not be proved
+	// back after the restore: the trial's verdict is INVALID (its reason names
+	// the slot and instance) and the sweep stops, because no later trial may
+	// start on a character whose own gear is not back.
+	Gear  bool
+	Cause error
 }
 
 func (e *TeardownUnproven) Error() string {
@@ -485,6 +564,9 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 	if err := mkdirAll(repDir); err != nil {
 		return err
 	}
+	if r.trialGear == nil {
+		r.trialGear = map[string]map[int]tbcmd.GearSlot{}
+	}
 	r.logf("%s rep%d: setup", id, index)
 	marks := NewMarks(joinPath(repDir, "marks.jsonl"))
 	marks.Start("")
@@ -500,7 +582,7 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 		Client: r.Client, Marks: marks, Ledger: r.Ledger,
 		TrialHires: &r.trialHires, Account: r.Account,
 		RunBaseline: r.baselineOf(), OnBench: r.onBench, Run: r.runIDOf(),
-		Blocked: r.blockedOf()}
+		Blocked: r.blockedOf(), GearBefore: r.trialGear}
 	collect := NewCollector(r.Client, repDir, marks, &rep.Guids, r.Ledger)
 	guard := NewGuard(r.Client, GuardOptions{Ledger: r.Ledger, Marks: marks,
 		PlayerGUID: playerGUID, DryRun: r.dry(), Abort: r.Abort,

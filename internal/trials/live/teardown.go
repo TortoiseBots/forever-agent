@@ -376,6 +376,73 @@ func (r *Runner) healFull(ctx context.Context, rep *Repeat, tb *tbcmd.Client) ma
 		"evidence": strings.Join(evidence, "; ")}
 }
 
+// reviveHireIfDead is the teardown's revive: a hire the trial left dead (or
+// whose corpse the fight produced) is raised with the module's own `.tb
+// revive` and proved alive by a fresh `.tb state` before the item clear
+// touches it. An unreadable state is no proof of death: nothing is raised
+// then, and the release loop's own reads decide. A failed or unproved revive
+// says so; the caller blocks the character, so no later trial starts on a
+// corpse.
+func (r *Runner) reviveHireIfDead(ctx context.Context, tb *tbcmd.Client, name string) (bool, string) {
+	bots, err := tb.State(ctx, name)
+	if err != nil {
+		return true, ""
+	}
+	dead := false
+	for _, b := range bots {
+		if strings.EqualFold(b.Name, name) {
+			dead = b.State == "dead"
+			break
+		}
+	}
+	if !dead {
+		return true, ""
+	}
+	rep, rerr := tb.Revive(ctx, name)
+	if r.Ledger != nil {
+		r.Ledger.Add(map[string]any{"kind": "revived", "bot": name, "reply": fmt.Sprint(rep), "error": errText(rerr)})
+	}
+	if rerr != nil {
+		return false, ".tb revive " + name + ": " + tbErrText(rerr, nil)
+	}
+	deadline := time.Now().Add(r.healWait())
+	for {
+		if cerr := ctx.Err(); cerr != nil {
+			return false, "the revive of " + name + " cannot be proved alive: " + cerr.Error()
+		}
+		bots, serr := tb.State(ctx, name)
+		if serr == nil {
+			found, alive := false, false
+			for _, b := range bots {
+				if strings.EqualFold(b.Name, name) {
+					found, alive = true, b.State != "dead"
+					break
+				}
+			}
+			if found && alive {
+				if r.Ledger != nil {
+					r.Ledger.Add(map[string]any{"kind": "revived", "bot": name, "ok": true,
+						"evidence": name + " is alive after .tb revive"})
+				}
+				return true, ""
+			}
+		}
+		if !time.Now().Before(deadline) {
+			return false, name + " is still dead after .tb revive"
+		}
+		time.Sleep(r.healPoll())
+	}
+}
+
+// noteGearNotRestored records a character whose own gear the teardown could
+// not prove back; RunTrial turns the trial INVALID and the sweep stops.
+func (r *Runner) noteGearNotRestored(name, why string) {
+	if r.gearNotRestored == nil {
+		r.gearNotRestored = map[string]string{}
+	}
+	r.gearNotRestored[name] = why
+}
+
 // waitFull reads one unit by guid until it is at full health or the wait is
 // over; it returns the last health read (an error when no read worked).
 func (r *Runner) waitFull(ctx context.Context, client *Client, guid string) (hp, max uint32, err error) {
@@ -464,6 +531,21 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 			rep.Ledger.Add(map[string]any{"kind": "items_cleared", "bot": h.name, "ok": false, "evidence": ev})
 			continue
 		}
+		cancelClear()
+		// A hire the trial left dead is raised before the clear touches it: a
+		// corpse refuses the equips that put its own gear back. Only a session
+		// the bench still owns is touched (the gate above).
+		reviveCtx, cancelRevive := r.teardownCtx(ctx)
+		if revived, why := r.reviveHireIfDead(reviveCtx, tb, h.name); !revived {
+			cancelRevive()
+			r.logf("%s: revive of %s: %s", trialID, h.name, why)
+			problems = append(problems, "revive of "+h.name+" not proved: "+trimReason(why))
+			blocked[h.name] = "dead at teardown: " + trimReason(why)
+			rep.Ledger.Add(map[string]any{"kind": "revived", "bot": h.name, "ok": false, "evidence": why})
+			continue
+		}
+		cancelRevive()
+		clearCtx, cancelClear = r.teardownCtx(ctx)
 		clearEv, cleared := prov.ClearGiven(clearCtx, h.name)
 		cancelClear()
 		rep.Ledger.Add(map[string]any{"kind": "items_cleared", "bot": h.name, "ok": cleared, "evidence": clearEv})
@@ -471,6 +553,24 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 			r.logf("%s: items of %s not cleared: %s", trialID, h.name, clearEv)
 			problems = append(problems, "items of "+h.name+" not cleared: "+trimReason(clearEv))
 			blocked[h.name] = "items not cleared: " + trimReason(clearEv)
+		}
+		// The teardown ends the trial's item work with the gear check: every
+		// slot of the pre-trial snapshot must wear the same instance again,
+		// and a piece the journals missed (a give the module equipped over it,
+		// a lost record) is put back here by its own instance. A slot that
+		// still differs leaves the character unusable for later trials: the
+		// trial is INVALID and the sweep stops.
+		if before, ok := rep.GearBefore[strings.ToLower(strings.TrimSpace(h.name))]; ok {
+			gearCtx, cancelGear := r.teardownCtx(ctx)
+			gearOK, gearEv := prov.restoreTrialGear(gearCtx, h.name, before)
+			cancelGear()
+			rep.Ledger.Add(map[string]any{"kind": "gear_restored", "bot": h.name, "ok": gearOK, "evidence": gearEv})
+			if !gearOK {
+				r.logf("%s: gear of %s not restored: %s", trialID, h.name, gearEv)
+				problems = append(problems, "gear of "+h.name+" not restored: "+trimReason(gearEv))
+				blocked[h.name] = "gear not restored: " + trimReason(gearEv)
+				r.noteGearNotRestored(h.name, gearEv)
+			}
 		}
 	}
 	// The player's own gear goes back, and the kit copies the bench gave are

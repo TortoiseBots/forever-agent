@@ -256,6 +256,11 @@ func TrialResult(out, id string) (verdict, reason string) {
 		return "INCONCLUSIVE", "scored trial file unreadable: " + trimLen(derr.Error(), 120)
 	}
 	trial, _ := pyjson.Object(doc)
+	// A trial the teardown stamped INVALID (its character's own gear is not
+	// back) keeps that verdict and its reason, whatever its rule rows say.
+	if v := pyjson.Str(trial["verdict"]); v == "INVALID" {
+		return v, pyjson.Str(trial["verdict_reason"])
+	}
 	fail, pass, open := false, false, ""
 	verdicts, _ := pyjson.List(trial["verdicts"])
 	for _, raw := range verdicts {
@@ -331,7 +336,11 @@ func RunSweep(ctx context.Context, base string, plan []SweepTrial, repeats int,
 					logf("trials sweep: " + st.ID + ": score: " + serr.Error())
 					rows = append(rows, SweepRow{Trial: st, Verdict: "INVALID", Reason: trimLen(serr.Error(), 200),
 						Teardown: "not proven: " + trimLen(err.Error(), 200), Card: card})
-					if len(td.Blocked) == 0 {
+					if td.Gear {
+						// The character's own gear is not back: a later trial
+						// on it would fight on the wrong gear.
+						stopped = "gear of " + st.ID + " not restored"
+					} else if len(td.Blocked) == 0 {
 						// The score failed, but the teardown result still
 						// stands: nothing was named, so no later trial may
 						// start on a slot this teardown left dirty.
@@ -342,7 +351,11 @@ func RunSweep(ctx context.Context, base string, plan []SweepTrial, repeats int,
 				verdict, reason := TrialResult(dir, st.ID)
 				rows = append(rows, SweepRow{Trial: st, Verdict: verdict, Reason: reason,
 					Teardown: "not proven: " + trimLen(err.Error(), 200), Card: card})
-				if len(td.Blocked) == 0 {
+				if td.Gear {
+					// The trial's verdict is INVALID and no later trial may
+					// start on a character whose own gear is not back.
+					stopped = "gear of " + st.ID + " not restored"
+				} else if len(td.Blocked) == 0 {
 					// Nothing was named, so no later trial can be told to
 					// skip: stop rather than start one on a dirty slot.
 					stopped = "teardown of " + st.ID + " not proven"
@@ -363,7 +376,7 @@ func RunSweep(ctx context.Context, base string, plan []SweepTrial, repeats int,
 				row.Teardown = "not proven: " + trimLen(err.Error(), 200)
 			}
 			rows = append(rows, row)
-			if row.Teardown != "" && !errors.As(err, &d) && !errors.As(err, &ug) && len(td.Blocked) > 0 {
+			if row.Teardown != "" && !errors.As(err, &d) && !errors.As(err, &ug) && len(td.Blocked) > 0 && !td.Gear {
 				// The dirty characters are blocked for their next trials
 				// (blocked above), so the trials using another one still run.
 				continue

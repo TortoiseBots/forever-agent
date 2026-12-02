@@ -106,6 +106,14 @@ type Provisioner struct {
 	// character an earlier teardown left dirty gets no give and SKIPs.
 	Blocked *BlockedCharacters
 
+	// GearBefore is the trial's pre-trial worn gear, slot -> instance, per
+	// character (lower-case name), read once before the first kit give. The
+	// teardown compares the character's worn slots with it and puts back every
+	// instance that is not worn anymore; a slot that stays different makes
+	// the trial INVALID and stops the sweep (round 6: a kit give displaced
+	// the hire's own two-hander and nothing named it).
+	GearBefore map[string]map[int]tbcmd.GearSlot
+
 	// CharGUIDs maps a hire's lower-case name to the character GUID the
 	// setup read, so a grant records the character beyond its name.
 	CharGUIDs map[string]string
@@ -963,12 +971,12 @@ func (p *Provisioner) unitGUIDOfName(ctx context.Context, name string) string {
 	return ""
 }
 
-// ensureAlive revives a dead hire and refills it to full health, proved by
-// `.tb state` (life alive, hp full). A hire that cannot be revived fails the
-// repeat: nothing heals from a corpse. A nil row means it was alive. Only the
-// state's dead flag is death: a live character at 1 health is alive, and
-// `.tb revive` does not raise a live character (the player's side reads the
-// same rule, setup.go's ensurePlayerReady).
+// ensureAlive refuses a hire the previous trial left dead and helps a live
+// one to full health. A corpse cannot be provisioned: the core refuses every
+// heal and equip on it, and a trial that runs on one scores a dead hire. The
+// setup therefore ends INVALID with "character dead at setup"; the TEARDOWN
+// of the trial that killed it is what revives it again (teardown.go), so no
+// later trial starts on a corpse.
 func (p *Provisioner) ensureAlive(ctx context.Context, name string) map[string]any {
 	dead := false
 	if bots, err := p.TB.State(ctx, name); err == nil {
@@ -979,16 +987,10 @@ func (p *Provisioner) ensureAlive(ctx context.Context, name string) map[string]a
 		}
 	}
 	if dead {
-		tctx, cancel := p.ctxOf(ctx)
-		rep, err := p.TB.Revive(tctx, name)
-		cancel()
-		p.Ledger.Add(map[string]any{"kind": "revive", "bot": name, "reply": fmt.Sprint(rep), "error": errText(err)})
-		if err != nil {
-			return rowOf("bot_present", false, name, ".tb revive "+name+": "+err.Error())
-		}
-		time.Sleep(2 * time.Second)
+		return rowOf("bot_present", false, name, "character dead at setup: "+name+
+			" is dead (.tb state), so the bench does not hurt or equip it; the trial is INVALID and the teardown of the trial that killed it revives it")
 	}
-	// Full health either way (a revive lands at a reduced share).
+	// Full health: no hurt command is sent to a corpse.
 	hctx, hcancel := p.ctxOf(ctx)
 	_, err := p.TB.FreeTextHurt(hctx, name, 100)
 	hcancel()
@@ -999,12 +1001,12 @@ func (p *Provisioner) ensureAlive(ctx context.Context, name string) map[string]a
 	defer scancel()
 	bots, err := p.TB.State(sctx, name)
 	if err != nil {
-		return rowOf("bot_present", false, name, ".tb state "+name+" after revive: "+err.Error())
+		return rowOf("bot_present", false, name, ".tb state "+name+" after the heal: "+err.Error())
 	}
 	for _, b := range bots {
 		if strings.EqualFold(b.Name, name) {
 			if b.State == "dead" {
-				return rowOf("bot_present", false, name, name+" is still dead after .tb revive")
+				return rowOf("bot_present", false, name, "character dead at setup: "+name+" is dead after the heal")
 			}
 			return nil
 		}
@@ -1037,69 +1039,35 @@ func reusedUnowned(role string) string {
 	return "needs a bench-owned bot: " + role + " is a reused character the bench does not own"
 }
 
-// ensureAwake revives a dead hire and proves it alive, without changing a
-// live one. It is the kit's own precondition (a corpse refuses every equip:
-// EQUIP_ERR_PLAYER_DEAD, 2 of the AFTER-8 rows) and runs where the previous
-// trial's fight can have left the character. An unreadable state is no proof
-// of death: nothing is changed then, and the equip itself answers the core's
-// refusal. Only the state's dead flag is death (a live character at 1 health
-// is alive and `.tb revive` does not raise it). A character that stays dead
-// after `.tb revive` fails the row, and a cancelled context ends the wait
-// instead of polling `.tb state` until the deadline.
+// ensureAwake refuses a hire the previous trial left dead, before the kit is
+// given or worn: a corpse refuses every equip (EQUIP_ERR_PLAYER_DEAD, 2 of the
+// AFTER-8 rows) and the trial cannot score. The setup is INVALID with
+// "character dead at setup"; the TEARDOWN of the trial that killed the
+// character is what revives it (teardown.go), so no later trial starts on a
+// corpse. An unreadable state is no proof of death: nothing is refused then,
+// and the equip itself answers the core's refusal. Only the state's dead flag
+// is death (a live character at 1 health is alive). A cancelled context ends
+// the check at once.
 func (p *Provisioner) ensureAwake(ctx context.Context, name string) map[string]any {
-	readState := func() ([]tbcmd.BotState, error) {
-		sctx, cancel := p.ctxOf(ctx)
-		defer cancel()
-		return p.TB.State(sctx, name)
+	if cerr := ctx.Err(); cerr != nil {
+		return rowOf("bot_items", false, nil, "the state read before the kit: "+cerr.Error())
 	}
-	bots, err := readState()
+	sctx, cancel := p.ctxOf(ctx)
+	bots, err := p.TB.State(sctx, name)
+	cancel()
 	if err != nil {
 		if p.Ledger != nil {
-			p.Ledger.Add(map[string]any{"kind": "revive_check", "bot": name, "error": errText(err)})
+			p.Ledger.Add(map[string]any{"kind": "dead_check", "bot": name, "error": errText(err)})
 		}
 		return nil
 	}
-	dead := false
 	for _, b := range bots {
 		if strings.EqualFold(b.Name, name) && b.State == "dead" {
-			dead = true
+			return rowOf("bot_items", false, nil, "character dead at setup: "+name+
+				" is dead (.tb state), so the sweep does not hurt or equip it; the trial is INVALID and the teardown of the trial that killed it revives it")
 		}
 	}
-	if !dead {
-		return nil
-	}
-	tctx, cancel := p.ctxOf(ctx)
-	rep, rerr := p.TB.Revive(tctx, name)
-	cancel()
-	if p.Ledger != nil {
-		p.Ledger.Add(map[string]any{"kind": "revive", "bot": name, "reply": fmt.Sprint(rep), "error": errText(rerr)})
-	}
-	if rerr != nil {
-		return rowOf("bot_present", false, name, ".tb revive "+name+": "+rerr.Error()+"; the character stays dead and cannot wear its kit")
-	}
-	deadline := time.Now().Add(p.combatWaitOf())
-	for {
-		if cerr := ctx.Err(); cerr != nil {
-			return rowOf("bot_present", false, name, "the revive of "+name+" cannot be proved alive: "+cerr.Error())
-		}
-		alive, read := false, false
-		if bots, err := readState(); err == nil {
-			for _, b := range bots {
-				if strings.EqualFold(b.Name, name) {
-					read = true
-					alive = b.State != "dead"
-					break
-				}
-			}
-		}
-		if read && alive {
-			return nil
-		}
-		if !time.Now().Before(deadline) {
-			return rowOf("bot_present", false, name, name+" is still dead after .tb revive")
-		}
-		sleepCtx(ctx, p.combatPollOf())
-	}
+	return nil
 }
 
 // waitOutOfCombatFor waits (bounded) until the hire is out of combat, proved
@@ -1501,6 +1469,9 @@ func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name stri
 			"SKIPPED needs=bot_items: no "+spec.Gear+" kit for "+spec.Class+" level "+itoa(spec.Level)+" in the Forever overlay (nothing scanned or equipped)"), nil
 	}
 	if kit != nil {
+		if row := p.snapshotGearBeforeKit(ctx, name); row != nil {
+			return row, nil
+		}
 		return p.wearKit(ctx, spec, name, kit)
 	}
 	for _, item := range spec.Items {
@@ -1592,7 +1563,11 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 			return rowOf("bot_items", false, ids, ".tb gear "+name+" show: "+tbErrText(serr, nil)), nil
 		}
 		if wslot, worn := wornSlotByGUID(slots, guid); worn {
-			if merr := p.grantsFor(name).markKit(p.Server, name, item.Entry, guid, true, wslot, "", ""); merr != nil {
+			// The give itself put its copy on: giveItem already recorded
+			// what that displaced (markKit's Displaced/Seq), so only the slot
+			// is restated here. Clearing those fields is what left the hire's
+			// own two-hander in the bags in round 6.
+			if merr := p.grantsFor(name).markKitWorn(p.Server, name, item.Entry, guid, wslot); merr != nil {
 				return nil, fmt.Errorf("item %d (%s): the worn instance %s cannot be recorded for the teardown: %w", item.Entry, item.Name, guid, merr)
 			}
 			equipped++

@@ -241,6 +241,12 @@ type bagModel struct {
 	lootDuringAdd     bool
 	refuseUnequip     bool
 	swapBeforeUnequip bool
+	// equipDisplaces models the module's own item-push poll: the fresh copy
+	// of an equippable give is worn even when its slot is taken, and the worn
+	// piece goes to the bags (bench round 6, tank-paladin-add-pickup: additem
+	// 9359 and 7921 displaced the hire's own 2361 and 44). Off by default so
+	// the fixture can still stage a give whose copy waits in the bags.
+	equipDisplaces bool
 	// reEquipAfterUnequip makes the fake bot put an unequipped piece straight
 	// back on, the way the real module's item-push poll does (a new bag GUID
 	// runs `equip upgrades`): the old unequip-then-remove path then finds no
@@ -413,6 +419,16 @@ func (b *bagModel) wornAt(slot int) uint32 {
 	return b.worn[slot]
 }
 
+// wornGUIDAt is the instance GUID of the copy worn in slot ("" when empty).
+func (b *bagModel) wornGUIDAt(slot int) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if it := b.wornItemLocked(slot); it != nil {
+		return it.guid
+	}
+	return ""
+}
+
 func (b *bagModel) setWorn(slot int, item uint32) {
 	b.mu.Lock()
 	if item == 0 {
@@ -581,13 +597,32 @@ func (b *bagModel) answer(line string) []string {
 		if !merged {
 			// The module's `.tb additem` goes through StoreNewItemInBestSlots:
 			// it equips the new instance when the item's slot is free
-			// (swap = false) and stores it in the main bag otherwise. An
-			// off-hand piece cannot go on while a two-hander is worn. A worn
-			// give is not a bag row: its units are carried, never bagged.
-			if slot, equippable := b.itemSlot[item]; equippable && n == 1 && b.worn[slot] == 0 &&
-				!(slot == kitSlotIndex("off_hand") && b.twoHandWorn && b.worn[15] != 0) {
-				created = b.newItemLocked(item, 255, slot, 1, true).guid
-				b.worn[slot] = item
+			// (swap = false) and stores it in the main bag otherwise. The
+			// module's own item-push poll can then wear the fresh copy over
+			// the piece in its slot (equipDisplaces: the worn piece goes to
+			// the bags). An off-hand piece cannot go on while a two-hander is
+			// worn. A worn give is not a bag row: its units are carried,
+			// never bagged.
+			slot, equippable := b.itemSlot[item]
+			if equippable && n == 1 && !(slot == kitSlotIndex("off_hand") && b.twoHandWorn && b.worn[15] != 0) {
+				if b.equipDisplaces {
+					if prev := b.wornItemLocked(slot); prev != nil && prev.item != item {
+						prev.worn = false
+						prev.bag = 255
+						prev.slot = b.freeBagSlotLocked()
+						b.inv[prev.item]++
+					}
+					if slot == kitSlotIndex("main_hand") {
+						b.twoHandWorn = false
+					}
+				}
+				if b.worn[slot] == 0 || b.equipDisplaces {
+					created = b.newItemLocked(item, 255, slot, 1, true).guid
+					b.worn[slot] = item
+				} else {
+					created = b.newItemLocked(item, 255, b.freeBagSlotLocked(), n, false).guid
+					b.inv[item] += n
+				}
 			} else {
 				created = b.newItemLocked(item, 255, b.freeBagSlotLocked(), n, false).guid
 				b.inv[item] += n

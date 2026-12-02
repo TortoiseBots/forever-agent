@@ -844,6 +844,9 @@ func answerNoCreated(line string) []string {
 		out = append(out, fmt.Sprintf("itemscan-end bot=%s count=%d records=%d exist=%d canequip=0 #T",
 			f[2], len(ids), len(ids), len(ids)))
 		return out
+	case len(f) >= 4 && f[1] == "gear" && f[3] == "show":
+		// The pre-trial gear read: nothing is worn in this fake.
+		return []string{"gear-begin #T", fmt.Sprintf("gear-end count=0 records=0 bots=1 target=%s #T", f[2])}
 	case len(f) >= 4 && f[1] == "additem":
 		return []string{"TortoiseBots: " + f[2] + " now carries the item."}
 	}
