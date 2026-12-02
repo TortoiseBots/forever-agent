@@ -144,7 +144,7 @@ type memory struct {
 	holds       map[uint32]hold
 	aholds      map[string]hold      // actions that are not casts, held back after a failed call or while the server answers
 	eholds      map[uint32]time.Time // items used a moment ago
-	noData      map[uint32]bool      // items the client cannot name the on-use spell of (ErrNoItemData): passed over for the session
+	noData      map[uint32]bool      // items the client cannot name the on-use spell of (ErrNoItemData): passed over for this brain's run
 	failSeen    uint64
 	settleUntil time.Time
 	faceUntil   time.Time
@@ -238,8 +238,8 @@ func (m *memory) itemNoData(entry uint32) bool {
 	return m.noData[entry]
 }
 
-// passOverItem passes an item over for the rest of the session: the client's item data does not change under it, so a
-// retry would only repeat the same refusal.
+// passOverItem passes an item over for the rest of this brain's run: the client's item data does not change under it,
+// so a retry would only repeat the same refusal. A brain restarted on the same session meets the item once more.
 func (m *memory) passOverItem(entry uint32) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -71,10 +71,10 @@ type itemSkippedError struct{ err error }
 func (e itemSkippedError) Error() string { return e.err.Error() }
 func (e itemSkippedError) Unwrap() error { return e.err }
 
-// useConsumable sends an item use. An item the client holds no data for is passed over for the session: the use can
-// never be sent, so every tick would only repeat the refusal; it is reported as a skipped action, never as a success or
-// an error. A use that went out holds the item for hold, so a pending aura is not used twice. sent is false when the
-// use was passed over, and the answer is then an itemSkippedError.
+// useConsumable sends an item use. An item the client holds no data for is passed over for the rest of the brain's run:
+// the use can never be sent, so every tick would only repeat the refusal; it is reported as a skipped action, never as a
+// success or an error. A use that went out holds the item for hold, so a pending aura is not used twice. sent is false
+// when the use was passed over, and the answer is then an itemSkippedError.
 func useConsumable(ctx context.Context, c *Ctx, entry uint32, hold time.Duration) (sent bool, err error) {
 	if err := c.G.UseItem(ctx, entry); err != nil {
 		if errors.Is(err, ErrNoItemData) {
