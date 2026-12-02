@@ -15,6 +15,7 @@ import (
 	"github.com/pjerra/forever-agent/internal/db2"
 	"github.com/pjerra/forever-agent/internal/forever/objects"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
+	"github.com/pjerra/forever-agent/internal/forever/worldconn"
 )
 
 // boardLiftMove writes a create's movement block for an elevator (type 11): the Stationary position and the path
@@ -94,6 +95,7 @@ func boardSession(t *testing.T, w *objects.World, now time.Time) (*session, *tra
 		report:      &Report{Counts: map[string]int{}},
 		nowFn:       func() time.Time { return rec.now },
 		fightSender: rec,
+		boardConfirm: 50 * time.Millisecond,
 	}
 	var guid wire.GUID
 	guid.Low = 0x4321
@@ -541,3 +543,133 @@ func moveOfPacket(t *testing.T, payload []byte) objects.MovementInfo {
 
 // nearf is near with the world tests' tolerance.
 func nearf(a, b float32) bool { return math.Abs(float64(a-b)) < 0.02 }
+
+// selfCreateWithTransport builds one SMSG_UPDATE_OBJECT carrying the character's own create block (ThisIsYou,
+// MovementUpdate) and the given transport block: the server's statement that names the character and the ride.
+func selfCreateWithTransport(t *testing.T, guid wire.GUID, tr objects.TransportInfo) []byte {
+	t.Helper()
+	values := make([]byte, 0, 16)
+	values = append(values, 0x01)          // field flags: owner
+	values = append(values, 3, 0xFF)       // fragment ids: CGObject, end
+	values = append(values, 0x01)          // CGObject is indirect
+	values = appendU32(values, 0)          // EntryID
+	values = appendU32(values, 0)          // DynamicFlags
+	values = appendU32(values, 0x3F800000) // Scale
+
+	block := make([]byte, 0, 160)
+	block = append(block, 1) // UPDATETYPE_CREATE_OBJECT
+	packed := wire.NewWriter()
+	wire.WritePackedGUID(packed, guid)
+	block = append(block, packed.Bytes()...)
+	block = append(block, 0) // TYPEID_OBJECT
+	bits := fakeBits{}
+	bits.bit(true)  // HasEntityPosition
+	bits.bit(false) // NoBirthAnim
+	bits.bit(false) // EnablePortals
+	bits.bit(false) // PlayHoverAnim
+	bits.bit(true)  // ThisIsYou
+	bits.bit(true)  // MovementUpdate
+	for range 15 {
+		bits.bit(false)
+	}
+	block = append(block, bits.flush()...)
+	block = appendU32(block, 0) // pause times
+
+	mv := wire.NewWriter()
+	objects.WriteMovementInfo(mv, objects.MovementInfo{
+		GUID: guid, Flags: 0x80000000, Time: 1,
+		X: 1000, Y: 2000, Z: 50, GravityModifier: 1,
+		Transport: &tr,
+	})
+	block = append(block, mv.Bytes()...)
+	for range 9 {
+		block = append(block, fakeF32(2.5)...) // MOVE_WALK through MOVE_PITCH_RATE
+	}
+	block = appendU32(block, 0)          // movement forces count
+	block = append(block, fakeF32(1)...) // movement forces mod magnitude
+	for range 17 {
+		block = append(block, fakeF32(0)...)
+	}
+	b := fakeBits{}
+	b.bit(false) // HasSpline
+	block = append(block, b.flush()...)
+	block = appendU32(block, uint32(len(values)))
+	block = append(block, values...)
+
+	out := make([]byte, 0, len(block)+16)
+	out = appendU16(out, 0) // map id
+	out = appendU32(out, 1) // block count
+	head := fakeBits{}
+	head.bit(true)  // the constant unk bit
+	head.bit(false) // no destroy or out-of-range lists
+	out = append(out, head.flush()...)
+	out = appendU32(out, uint32(len(block)))
+	out = append(out, block...)
+	return out
+}
+
+// queueSelfUpdate puts one server packet where board's confirmation wait reads it.
+func queueSelfUpdate(s *session, core uint32, payload []byte) {
+	if s.events == nil {
+		s.events = make(chan event, 1)
+	}
+	s.events <- event{side: sideInstance, p: worldconn.Packet{Core: core, Name: wire.ServerName(core), Payload: payload}}
+}
+
+// TestServeBoardConfirmedByAnOwnCreate: the boarding packet is confirmed when the next update naming the character
+// states the transport (an own create; the core never echoes the mover's own movement).
+func TestServeBoardConfirmedByAnOwnCreate(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	lift := wire.GUID{Low: 0x5A, High: 0xF110000000000000}
+	w := objects.NewWorld(0)
+	w.SetTransportTable(boardLiftTable(9001))
+	trApply(t, w, now, trCreateBlock(lift, objects.TypeGameObject,
+		boardLiftMove([4]float32{1000, 2000, 50, 0}, 0, []uint32{0}),
+		trGOValues(9001, 11, 25, 0, [4]float32{0, 0, 0, 1})))
+	s, _, _ := boardSession(t, w, now)
+	queueSelfUpdate(s, wire.SMSGUpdateObject, selfCreateWithTransport(t, s.self, objects.TransportInfo{
+		GUID: lift, X: 0, Y: 0, Z: 0, Seat: -1,
+	}))
+	board, err := s.serveBoard(context.Background(), serveBoardParams{GUID: GUID(lift)})
+	if err != nil {
+		t.Fatalf("board: %v", err)
+	}
+	if !board.Confirmed || board.Note != "" {
+		t.Fatalf("board answer confirmed=%v note=%q, want a confirmed boarding", board.Confirmed, board.Note)
+	}
+	if _, aboard := s.mover.OnTransport(); !aboard {
+		t.Fatal("the ride is gone after the confirmation")
+	}
+}
+
+// TestServeBoardReportsUnconfirmed: no update names the character after the boarding packet (the core sends none for
+// the mover's own movement), so the answer reports the boarding as unconfirmed instead of claiming success.
+func TestServeBoardReportsUnconfirmed(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	lift := wire.GUID{Low: 0x5B, High: 0xF110000000000000}
+	w := objects.NewWorld(0)
+	w.SetTransportTable(boardLiftTable(9001))
+	trApply(t, w, now, trCreateBlock(lift, objects.TypeGameObject,
+		boardLiftMove([4]float32{1000, 2000, 50, 0}, 0, []uint32{0}),
+		trGOValues(9001, 11, 25, 0, [4]float32{0, 0, 0, 1})))
+	s, _, lines := boardSession(t, w, now)
+	board, err := s.serveBoard(context.Background(), serveBoardParams{GUID: GUID(lift)})
+	if err != nil {
+		t.Fatalf("board: %v", err)
+	}
+	if board.Confirmed || board.Note != "boarding unconfirmed" {
+		t.Fatalf("board answer confirmed=%v note=%q, want boarding unconfirmed", board.Confirmed, board.Note)
+	}
+	if _, aboard := s.mover.OnTransport(); !aboard {
+		t.Fatal("an unconfirmed boarding dropped the local ride")
+	}
+	found := false
+	for _, line := range *lines {
+		if strings.Contains(line, "boarding on transport") && strings.Contains(line, "unconfirmed") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no unconfirmed line: %q", *lines)
+	}
+}

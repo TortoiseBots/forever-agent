@@ -4,7 +4,7 @@ title: Transports
 description: Board a stopped lift, tram or ship, ride it with the transport block on every movement packet, and step off at a stop.
 tags: [daemon, transports, lifts, ships, boarding]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-02T18:10:00Z }
+generated: { by: forever-agent docs, at: 2026-12-02T18:36:00Z }
 sources:
   - id: serve-transport
     resource: internal/forever/world/serve_transport_methods.go
@@ -35,7 +35,8 @@ and a boat's position is unknown, so `board` refuses it. [Status and world reads
 lists a placed transport's `transport_kind`, `period_ms`, `path_ms`, `stopped` and `position_source`; read the row
 before boarding, because both methods refuse a moving transport and a transport whose position is unknown.
 
-Both methods hold the session goroutine while they walk, so give a call a `--timeout` that covers the walk.
+Both methods hold the session goroutine while they walk (and `board` while it waits for its confirmation), so give a
+call a `--timeout` that covers the walk.
 
 # board
 
@@ -52,6 +53,11 @@ deck point (like `walk_to`; no navmesh), re-checks that the transport has not st
 walked point in the transport's frame, and the packet's world position is the transport's position plus that offset
 rotated by the transport's facing.
 
+The server never echoes the character's own movement (`SendMessageToSet` skips the mover), so the boarding packet is
+not answered by a relay. `board` waits up to three seconds for an update that names the character (an own create or
+values block) and reads the transport it states: that is the only confirmation the client can get before the next
+own create or teleport.
+
 The answer:
 
 | Field | Meaning |
@@ -60,6 +66,8 @@ The answer:
 | `x`, `y`, `z`, `o` | The world position the client believes after the boarding packet. |
 | `kind` | `elevator` (a lift or the tram) or `map_transport` (a boat or zeppelin). |
 | `stopped` | `true`: the transport held its position when the character stepped on. |
+| `confirmed` | `true`: an update naming the character stated this transport. `false`: no such statement arrived within three seconds, or the update named no transport (the normal answer after boarding from the ground). |
+| `note` | `boarding unconfirmed` when `confirmed` is `false`: the ride is held locally (status reports it and `leave` steps off it), but the server never confirmed it. |
 
 Refusals (no packet goes out):
 
@@ -75,6 +83,11 @@ Refusals (no packet goes out):
   character standing on the deck)
 - `board: the deck point is <x> <y> <z> yd from the transport, over the server's 75-yard limit` (the server drops
   an offset over 75 yards on any axis without an answer)
+
+The confirmation wait can end with
+`board: the server stated the character on the ground, not on transport <guid>: the boarding packet was refused`
+when the update that names the character carries no transport block: the server did not hold the ride, and the
+session has already ended it.
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"board","params":{"guid":"F110000000000051"}}
@@ -133,8 +146,12 @@ packet goes out. An own create that names a transport (a login on a deck, a cros
 same way. A transport the client cannot place (an unplaced boat, a path leg on another map) is still adopted, but the
 character keeps its last world position until the transport can be placed, and walking is refused meanwhile.
 
-A boarding packet the server drops without an answer — an offset over 75 yards, or a world position over 533 yards
-from the server's own — is reported by the next server statement of the character's position when it carries no
-transport block: the session logs
+The server does not echo the character's own movement (`SendMessageToSet` skips the mover), so no statement of the
+boarding follows it: the client cannot observe the server accept the packet from its own traffic. The ride is
+confirmed only by an own create or a teleport that names the transport, which is why `board` answers
+`confirmed: false`, `note: boarding unconfirmed` when the next update naming the character states no transport or
+none arrives in its three-second window. A boarding packet the server drops without an answer — an offset over 75
+yards, or a world position over 533 yards from the server's own — is reported only if such a statement does arrive
+and carries no transport block: the session logs
 `world: the server stated the character on the ground, not on transport <guid>: the boarding packet was refused`
 and ends the ride. Nothing else about the packet is sent twice.

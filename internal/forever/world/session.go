@@ -611,9 +611,17 @@ type session struct {
 	zUnknown      bool
 	mover         *objects.Mover
 	// ridePending is set by a boarding packet the server has not confirmed yet: the server states a transport in the
-	// character's own create, a movement relay or a teleport, and a statement without one is the silent refusal of
-	// that packet (noteSelfTransport).
+	// character's own create or a teleport (the server never echoes the mover's own movement, so no relay follows a
+	// boarding), and a statement without one is the silent refusal of that packet (noteSelfTransport).
 	ridePending bool
+	// boardConfirm is board's confirmation window; zero uses boardConfirmWindow. Tests shorten it.
+	boardConfirm time.Duration
+	// selfUpdateSeq counts the update blocks that named the character (applyUpdate). selfUpdateStated reports
+	// whether the latest one carried a movement statement, and selfUpdateTransport is the transport it named (nil:
+	// the ground or a values-only block). board waits on the sequence to confirm a boarding.
+	selfUpdateSeq       uint64
+	selfUpdateStated    bool
+	selfUpdateTransport *objects.TransportInfo
 	// knockbacks is the takeoff of every mover a knockback packet named and whose landing has not arrived yet:
 	// keyed by GUID, with knockOrder the insertion order for the bound. Only the session goroutine touches them.
 	knocks     map[wire.GUID]knockPending
@@ -3116,6 +3124,16 @@ func (s *session) applyUpdate(u *objects.Update) {
 		inv.Destroyed(gone)
 	}
 	for _, b := range u.Blocks {
+		// An update naming the character is board's confirmation point: it either states the ride it holds or does
+		// not. A values block names no transport, so it leaves the statement empty.
+		if s.selfSeen && b.GUID == s.self {
+			s.selfUpdateSeq++
+			s.selfUpdateStated = b.Movement != nil
+			s.selfUpdateTransport = nil
+			if b.Movement != nil {
+				s.selfUpdateTransport = b.Movement.Transport
+			}
+		}
 		// The server's own slots are the truth: the model merges them, and the tracker lets them confirm the moves
 		// that touched them and drop the placements they contradict.
 		if slots, ok := b.Info.ChangedInvSlots(); ok {

@@ -29,6 +29,12 @@ const boardOffsetLimit = 75
 // inside the server's 75-yard bound.
 const boardDeckTolerance = 1.0
 
+// boardConfirmWindow is how long board waits for an update that names the character after it sent the boarding
+// packet. The core never echoes the mover's own movement (SendMessageToSet's mover argument is the player it skips),
+// so a boarding from the ground is normally confirmed only by a much later own create or teleport: the next update
+// usually names no transport, and the method reports the boarding as unconfirmed instead of success.
+const boardConfirmWindow = 3 * time.Second
+
 // serveBoardParams is board: the transport to step onto and, optionally, the world point on its deck to walk to.
 // Without x/y/z the method walks to the transport's own placed position (offset zero).
 type serveBoardParams struct {
@@ -53,6 +59,12 @@ type ServeBoard struct {
 	Kind string `json:"kind"`
 	// Stopped is whether the transport held its position when the character stepped on.
 	Stopped bool `json:"stopped"`
+	// Confirmed is true when an update naming the character stated this transport after the boarding packet. False
+	// with Note "boarding unconfirmed" means no such statement arrived in the window: the ride is held locally
+	// (status reports it and leave steps off it), but the server never confirmed it.
+	Confirmed bool `json:"confirmed"`
+	// Note explains an unconfirmed boarding: "boarding unconfirmed".
+	Note string `json:"note,omitempty"`
 }
 
 // serveLeaveParams is leave: the point to step off onto. The three coordinates go together and are optional; without
@@ -144,6 +156,66 @@ func transportOffsetAt(px, py, pz, po, x, y, z float32) (ox, oy, oz float32) {
 	return dx*cos + dy*sin, dy*cos - dx*sin, dz
 }
 
+// confirmWindow is how long board waits for the server to name the character again.
+func (s *session) confirmWindow() time.Duration {
+	if s.boardConfirm > 0 {
+		return s.boardConfirm
+	}
+	return boardConfirmWindow
+}
+
+// awaitBoardConfirm waits for an update that names the character and reads what it says about the ride. It reports
+// true when the update stated this transport, false when the window ended without an update or the update stated no
+// transport, and an error when the server stated the character on the ground (the boarding was refused) or the link
+// failed. An own create or a teleport that resolves the ride first confirms it; a values-only update names the
+// character without a movement statement, and an update that states no transport does not confirm one (the model's
+// row may still hold an older ride, which must not stand for this boarding).
+func (s *session) awaitBoardConfirm(ctx context.Context, guid wire.GUID) (bool, error) {
+	deadline := time.Now().Add(s.confirmWindow())
+	seq := s.selfUpdateSeq
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return false, nil
+		}
+		ev, err := s.nextCtx(ctx, "the character's own update after boarding", remaining)
+		if err != nil {
+			if errors.Is(err, errWaitTimeout) {
+				return false, nil
+			}
+			return false, err
+		}
+		if ev.err != nil {
+			if lost := s.deadErrorExcept(-1); lost != nil {
+				return false, lost
+			}
+			return false, fmt.Errorf("world: the connection closed while waiting for the character's own update after boarding: %w", ev.err)
+		}
+		if err := s.handle(s.ctx, ev); err != nil {
+			return false, err
+		}
+		if !s.ridePending {
+			// An own create or a teleport stated a ride while the wait ran (noteSelfTransport resolved the pending
+			// boarding). A statement without the transport dropped the ride: that is the refusal.
+			ride, aboard := s.mover.OnTransport()
+			if !aboard {
+				return false, fmt.Errorf("board: the server stated the character on the ground, not on transport %v: the boarding packet was refused", guid)
+			}
+			return ride.GUID == guid, nil
+		}
+		if s.selfUpdateSeq == seq {
+			continue
+		}
+		if _, aboard := s.mover.OnTransport(); !aboard {
+			return false, fmt.Errorf("board: the server stated the character on the ground, not on transport %v: the boarding packet was refused", guid)
+		}
+		if s.selfUpdateStated {
+			return s.selfUpdateTransport != nil && s.selfUpdateTransport.GUID == guid, nil
+		}
+		return false, nil
+	}
+}
+
 // serveBoard walks onto a stopped transport's deck and sends the boarding packet.
 func (s *session) serveBoard(ctx context.Context, p serveBoardParams) (ServeBoard, error) {
 	if s.mover == nil {
@@ -221,10 +293,20 @@ func (s *session) serveBoard(ctx context.Context, p serveBoardParams) (ServeBoar
 		return ServeBoard{}, err
 	}
 	s.ridePending = true
+	confirmed, err := s.awaitBoardConfirm(ctx, guid)
+	if err != nil {
+		return ServeBoard{}, err
+	}
+	note := ""
+	if !confirmed {
+		note = "boarding unconfirmed"
+		s.opts.logf("world: boarding on transport %v unconfirmed: no update naming the character stated the transport within %s", guid, s.confirmWindow())
+	}
 	wx, wy, wz, wo := s.mover.Position()
 	return ServeBoard{
 		Transport: ServeTransport{GUID: GUID(guid), X: ox, Y: oy, Z: oz, O: normalizeAngle(ao - po)},
 		X:         wx, Y: wy, Z: wz, O: wo, Kind: kind, Stopped: true,
+		Confirmed: confirmed, Note: note,
 	}, nil
 }
 
