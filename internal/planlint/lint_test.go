@@ -86,6 +86,9 @@ func TestLintWater(t *testing.T) {
 // A point on plain ground but under the water surface of a nearby NavWater floor (the lake bed the mmap generator flags dry).
 func TestLintWaterUnderNearbySurface(t *testing.T) {
 	nav := fakeNav{floors: func(x, y, lo, hi float32) ([]navmesh.Floor, error) {
+		if x == 0 && y == 0 {
+			return []navmesh.Floor{{Z: 0, Flags: navmesh.NavGround}}, nil
+		}
 		if x == navmesh.LiquidNearYd && lo <= 5 && hi >= 5 {
 			return []navmesh.Floor{{Z: 5, Flags: navmesh.NavGround | navmesh.NavWater}}, nil
 		}
@@ -322,5 +325,32 @@ func TestLintBothEndsWaterReadsTheMeshsWaterBit(t *testing.T) {
 	// the 1.12 bits are unchanged for a reader with no table
 	if fs := lintOne(t, rows(), floorsOf(navmesh.NavWater), nil); !bothEnds(fs) {
 		t.Errorf("two 1.12 water floors: no both-ends finding in %v", fs)
+	}
+}
+
+// TestLintWetHoldDestination: a hold the party walks to (not on its own spot) gets the point lints, so a wet hold point is an
+// error like a wet move. A hold on the row before it is worked where the party stands and is not judged.
+func TestLintWetHoldDestination(t *testing.T) {
+	nav := fakeNav{floors: func(x, y, lo, hi float32) ([]navmesh.Floor, error) {
+		if x > 20 {
+			return []navmesh.Floor{{Z: 0, Flags: navmesh.NavWater}}, nil
+		}
+		return []navmesh.Floor{{Z: 0, Flags: navmesh.NavGround}}, nil
+	}}
+	hold := planexport.StepRow{Kind: planexport.KindHold, X: 40, Y: 0, Z: 0}
+	fs := lintOne(t, rowsOf(move(0, 0, 0), hold), nav, nil)
+	found := false
+	for _, f := range fs {
+		if f.Step == 2 && f.Lint == LintWater && f.Severity == SeverityError {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("findings %v, want a water error on the hold at step 2", fs)
+	}
+	// The same hold on the move's own spot: no hop, no water finding.
+	fs = lintOne(t, rowsOf(move(0, 0, 0), planexport.StepRow{Kind: planexport.KindHold, X: 0, Y: 0, Z: 0}), nav, nil)
+	if c := Counts(fs); c[LintWater] != 0 {
+		t.Fatalf("findings %v, want no water finding on a same-spot hold", fs)
 	}
 }

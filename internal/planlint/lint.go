@@ -150,7 +150,14 @@ func Lint(rows planexport.Rows, nav Nav, opt Options) ([]Finding, error) {
 	// earlier leg needs must not abort the check of the part the run walks.
 	for i := start; i < len(c.steps); i++ {
 		s := c.steps[i]
-		if moveKind(s.Kind) {
+		// A hold whose spot is not the row before it is a destination the run walks to: it gets the point lints too. A hold
+		// on the party's own spot (noHop) is worked where it stands and keeps them off.
+		walked := moveKind(s.Kind)
+		if !walked && s.Kind == planexport.KindHold {
+			prev := c.prev(i)
+			walked = prev < 0 || !noHop(s, c.steps[prev])
+		}
+		if walked {
 			p := pointOf(s)
 			f, err := c.point(i, s, p)
 			if err != nil {

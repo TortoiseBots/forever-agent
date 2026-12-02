@@ -29,7 +29,10 @@ func TestLiquidAtOwnFloor(t *testing.T) {
 
 func TestLiquidAtUnderNearbySurface(t *testing.T) {
 	// Ground under the point, and a water floor at x = LiquidNearYd standing LiquidAboveYd + 2 above it: the bed of a basin.
-	nav := floorsAt{at: map[[2]int]Floor{{int(math.Round(LiquidNearYd)), 0}: {Z: 10, Flags: NavWater}}}
+	nav := floorsAt{at: map[[2]int]Floor{
+		{0, 0}:                             {Z: 4, Flags: NavGround},
+		{int(math.Round(LiquidNearYd)), 0}: {Z: 10, Flags: NavWater},
+	}}
 	got, err := LiquidAt(nav, 1, Vec3{0, 0, 4})
 	if err != nil || !got.Wet || got.Own || got.Z != 10 {
 		t.Fatalf("got %+v, %v, want wet under a nearby surface at z 10", got, err)
@@ -50,13 +53,23 @@ func TestLiquidAtShoreIsDry(t *testing.T) {
 }
 
 // TestLiquidAtMeshGapAtSurface: a point in a hole of the mesh over a pool (no floor of its own within LiquidOwnYd) is wet
-// when a water floor within LiquidNearYd stands at its own level, the run leader's 0.6-yd IsSwimmable slack included. This is
-// blackfathom_deeps' step 6: the mmap walk line crosses the pool on the water surface, where no polygon stands at the point.
+// when a water floor within LiquidGapNearYd stands at its own level, the run leader's 0.6-yd IsSwimmable slack included. This
+// is blackfathom_deeps' step 6: the mmap walk line crosses the pool on the water surface, where no polygon stands at the point.
 func TestLiquidAtMeshGapAtSurface(t *testing.T) {
-	nav := floorsAt{at: map[[2]int]Floor{{int(math.Round(LiquidNearYd)), 0}: {Z: 4, Flags: NavWater}}}
+	nav := floorsAt{at: map[[2]int]Floor{{int(math.Round(LiquidGapNearYd)), 0}: {Z: 4, Flags: NavWater}}}
 	got, err := LiquidAt(nav, 1, Vec3{0, 0, 4})
 	if err != nil || !got.Wet || got.Own || got.Z != 4 {
 		t.Fatalf("got %+v, %v, want wet from the nearby surface at its own level", got, err)
+	}
+}
+
+// TestLiquidAtGapWaterBeyondTheGapWindowIsDry: a point just off its ground polygon with the pool's surface at the same level
+// but beyond LiquidGapNearYd is not called wet: the width of that window is what keeps a shore waypoint from being erased.
+func TestLiquidAtGapWaterBeyondTheGapWindowIsDry(t *testing.T) {
+	nav := floorsAt{at: map[[2]int]Floor{{int(math.Round(LiquidNearYd)), 0}: {Z: 4, Flags: NavWater}}}
+	got, err := LiquidAt(nav, 1, Vec3{0, 0, 4})
+	if err != nil || got.Wet {
+		t.Fatalf("got %+v, %v, want dry (the water is farther than the gap window)", got, err)
 	}
 }
 

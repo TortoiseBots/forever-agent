@@ -8,6 +8,9 @@ const (
 	LiquidOwnYd = 1.5
 	// LiquidNearYd is how far round the point the mesh's water polygons are looked for.
 	LiquidNearYd = 6.0
+	// LiquidGapNearYd is the same for a point with no floor of its own: the water it floats on is in the same pool cell, so
+	// the window is kept tight (a nearby same-level surface farther out may be the shore's neighbouring cell).
+	LiquidGapNearYd = 4.0
 	// LiquidAboveYd is how far below a nearby water floor a point must stand to be under its surface.
 	LiquidAboveYd = 2.0
 	// LiquidLevelSlackYd is how far above a liquid surface a point may stand and still be in it: the core's own
@@ -75,13 +78,14 @@ func LiquidAt(nav FloorReader, mapID uint32, p Vec3) (Liquid, error) {
 	// run leader's own rule refuses a point whose liquid level is within 0.6 yd above it, so the nearby scan covers that band
 	// for such a point. A point that does have its own floor is on the shore or the bed and keeps the stricter window below.
 	lo := p[2] + LiquidAboveYd
+	r := float32(LiquidNearYd)
 	if len(fl) == 0 {
-		lo = p[2] - LiquidLevelSlackYd
+		lo, r = p[2]-LiquidLevelSlackYd, LiquidGapNearYd
 	}
 	best := Liquid{}
 	for k := range LiquidScanDirs {
 		a := 2 * math.Pi * float64(k) / LiquidScanDirs
-		q := Vec3{p[0] + float32(LiquidNearYd*math.Cos(a)), p[1] + float32(LiquidNearYd*math.Sin(a)), p[2]}
+		q := Vec3{p[0] + r*float32(math.Cos(a)), p[1] + r*float32(math.Sin(a)), p[2]}
 		fl, err := nav.Floors(mapID, q[0], q[1], lo, q[2]+liquidScanUpYd)
 		if err != nil {
 			return Liquid{}, err
