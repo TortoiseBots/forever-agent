@@ -384,8 +384,8 @@ func playSightQuery(text string) bool {
 }
 
 // playLineAllowed is the closed vocabulary of the player run's command channel, held to the contract's whole grammar
-// and not only its prefix: `.bot`, one verb of the contract, and the bot's name where the verb takes one, as single
-// spaced words. It is admitted only when botcmd.Line, the one builder of v1 requests, would write this very line, so
+// and not only its prefix: `.bot`, one verb of the contract, the bot's name where the verb takes one, and revive's one
+// optional argument `here`, as single spaced words. It is admitted only when botcmd.Line, the one builder of v1 requests, would write this very line, so
 // the verb's arity, the bot's normalised name, the module's chain separator and the chat validator's rules are the
 // builder's own and nothing but a typed request gets through. Beside them sits the one read-only sight query,
 // `.tb los`, admitted only when sightcmd's own builder would write that very line (the two shapes the pull builds).
