@@ -54,7 +54,7 @@ func foreverDungeonPlayCmd(ctx context.Context, args []string, stdout, stderr io
 	drawMap := fs.Bool("map", false, "after the run, write its map (SVG and HTML replay) into --out; a failure is one log line and never fails the run")
 	minActive := fs.Float64("min-active", 30, "seconds a bot must be alive and in combat in the frames to be judged by the spell judge")
 	navmeshDir := fs.String("navmesh", "", "mmaps folder for the live walker (the dry walker is a straight line)")
-	brainOpt := fs.String("brain", "", "play the leader's own fights with the class brain: a preset name (frost_mage, arms_warrior, holy_priest, ...) or a rotation file name (played on the class preset of the role its class list replaces); the plan's interrupt and dispel rows are the brain's")
+	brainOpt := fs.String("brain", "", "play the leader's own fights with the class brain: a preset name (frost_mage, arms_warrior, holy_priest, ...) or a rotation file name (played on the preset that carries it or whose class list it replaces); the plan's interrupt and dispel rows are the brain's")
 	dry := fs.Bool("dry", false, "run the whole machine against the scripted world (no network)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
@@ -260,17 +260,24 @@ func foreverDungeonPlayCmd(ctx context.Context, args []string, stdout, stderr io
 // read. (A rotation still needs the character's class, so the class's default preset is chosen once the character is
 // in the world.)
 func checkPlayBrain(value string) error {
-	v := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(value), "rot:"))
+	v := strings.TrimSpace(value)
+	// rot:NAME is an explicit rotation: the name alone may also be a preset, and the caller asked for the file.
+	if strings.HasPrefix(strings.ToLower(v), "rot:") {
+		if _, err := brain.RotationNamed(v); err == nil {
+			return nil
+		}
+		return fmt.Errorf("%q is not a preset or a rotation", v)
+	}
 	presets, _ := brain.Strategies()
 	for _, p := range presets {
 		if strings.EqualFold(p, v) {
 			return nil
 		}
 	}
-	if _, err := brain.RotationNamed(value); err == nil {
+	if _, err := brain.RotationNamed(v); err == nil {
 		return nil
 	}
-	return fmt.Errorf("%q is not a preset or a rotation", strings.TrimSpace(value))
+	return fmt.Errorf("%q is not a preset or a rotation", v)
 }
 
 // refusePlayBrainBesideServe refuses --brain when the serve daemon named by --serve-dir reports a running brain: one

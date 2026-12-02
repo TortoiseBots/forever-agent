@@ -161,16 +161,30 @@ func tankRank(class uint8) int {
 
 func hostileMob(u *world.Unit) bool { return u != nil && u.Type != "player" && u.Hostile && !u.Dead }
 
-// ValFight finds the mob to fight. The tank's target comes first: the party member named by Params.Tank, else the
-// first of warrior, paladin and druid among the party members in view whose target is a living hostile mob that is
-// in combat. Without a tank, a mob that attacks the player is fought, and last the player's own selected target
-// when it is in combat. It also keeps the fight's clock for the opening delay.
+// FocusGame is a game whose driver owns the kill order: Focus is the unit it is fighting now. The brain takes that
+// unit before the tank's target, a mob on the player or the selection, and only a cast's own target can differ (an
+// interrupt names the caster, a heal the ally). The player run implements it with its skull.
+type FocusGame interface {
+	Focus() world.GUID
+}
+
+// ValFight finds the mob to fight. A FocusGame's focus comes first; else the tank's target: the party member named by
+// Params.Tank, else the first of warrior, paladin and druid among the party members in view whose target is a living
+// hostile mob that is in combat. Without a tank, a mob that attacks the player is fought, and last the player's own
+// selected target when it is in combat. It also keeps the fight's clock for the opening delay.
 var ValFight = &Value[Fight]{Name: "fight", Calc: func(c *Ctx) Fight {
 	f := Fight{}
+	if focus, ok := c.G.(FocusGame); ok {
+		if u, ok := c.Unit(focus.Focus()); ok && hostileMob(u) && u.InCombat && !neverTarget(c, u) {
+			f.Mob, f.Source = u, "focus"
+		}
+	}
 	tankRole := c.P.Role == RoleTank
 	if tankRole { // the player holds the mobs: a loose add, then a mob on the player (roles.go)
 		f.Tank = &c.Self
-		f.Mob, f.Source = tankMob(c)
+		if f.Mob == nil {
+			f.Mob, f.Source = tankMob(c)
+		}
 	}
 	var tanks []*world.Unit
 	for _, m := range c.Party {
@@ -189,7 +203,10 @@ var ValFight = &Value[Fight]{Name: "fight", Calc: func(c *Ctx) Fight {
 	sort.SliceStable(tanks, func(i, j int) bool { return tankRank(tanks[i].Class) < tankRank(tanks[j].Class) })
 	for _, t := range tanks {
 		if mob, ok := c.Unit(t.Target); ok && hostileMob(mob) && mob.InCombat {
-			f.Tank, f.Mob, f.Source = t, mob, "tank"
+			f.Tank = t
+			if f.Mob == nil { // a driver's focus is the kill order and is never replaced by the tank's own pick
+				f.Mob, f.Source = mob, "tank"
+			}
 			break
 		}
 	}
@@ -206,7 +223,9 @@ var ValFight = &Value[Fight]{Name: "fight", Calc: func(c *Ctx) Fight {
 			f.Mob, f.Source = mob, "selected"
 		}
 	}
-	applyTactics(c, &f)
+	if f.Source != "focus" {
+		applyTactics(c, &f)
+	}
 	m := c.mem
 	m.mu.Lock()
 	defer m.mu.Unlock()

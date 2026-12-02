@@ -282,8 +282,8 @@ type PlayConfig struct {
 	Out   string
 	RunID string
 	// Brain is the class brain the run's own fights play (--brain): a preset the brain holds or a rotation file
-	// name (played on the class preset of the role its class list replaces). Empty keeps the fight-check's fixed
-	// spell plan (D-8), unchanged.
+	// name (played on the preset that carries it or whose class list it replaces). Empty keeps the fight-check's
+	// fixed spell plan (D-8), unchanged.
 	Brain string
 	// Limits overrides the run's timeouts; the zero value takes DefaultPlayLimits.
 	Limits PlayLimits

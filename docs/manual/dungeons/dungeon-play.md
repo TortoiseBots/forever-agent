@@ -122,14 +122,19 @@ pulls it again nor fails `bosses-alive` on it.
 `--brain` hands the leader's own casts to the client class brain (`internal/brain`) instead of the fight-check's fixed
 one-hostile/one-self plan. The value is a preset the brain holds (`frost_mage`, `arms_warrior`, `holy_priest`, ...) or
 a rotation file name. A rotation plays the preset that already carries it, else the one preset whose class list it
-replaces (a rotation that fits no preset, or more than one, is refused and the preset name must be given instead). The
-brain reads the server's own spell data, so its rules never read the Turtle spell table.
+replaces (a rotation that fits no preset, or more than one, is refused and the preset name must be given instead). A
+name that is both a preset and a rotation uses the preset; `rot:` names the rotation file explicitly
+(`--brain rot:frost_mage`). The brain reads the server's own spell data, so its rules never read the Turtle spell
+table.
 
 - The run's fight tick keeps the **auto-attack swing**: it closes in, faces and swings exactly as without the brain,
   then asks the brain for one action (a cast, a heal, a buff, an interrupt) on the same tick. Once the run's REST has
   sat the party down, the brain gets one out-of-combat tick too, which is where its pet calls (Call Pet, Revive Pet)
   and upkeep run. The brain has no thread of its own, and its movement is off: the run's walker owns where the leader
   stands.
+- The brain's fight target is the run's **skull**: ordinary damage and the pet's attack stay on the unit the party
+  was ordered onto, whichever way the tank's or the player's selection moves. Only a cast's own unit may differ — an
+  interrupt names the caster, a heal its ally.
 - The plan's boss tactics become the brain's **encounters**. While the boss (or an add the plan names with it) is in
   view and in combat, the tactics' `kill_first`, `never_target`, `interrupt`, `dispel` and `no_dispel` rows bend the
   brain's rules, so the leader interrupts the cast the plan names and dispels the aura it names with its own class
@@ -140,6 +145,11 @@ brain reads the server's own spell data, so its rules never read the Turtle spel
 - A spell the server refuses the same way **five times in a row** is held for **30 s**: the sixth attempt sends no
   packet, and the hold ends by itself. This is the run's own guard under the brain's shorter per-refusal holds, so one
   bad spell cannot become a packet loop.
+- Two limits of this phase. The run's swing is the **melee** auto-attack it has always sent, and the brain does not
+  move the character: a ranged class still stands in melee reach, so a shot with a minimum range (a hunter's 8 yd) is
+  refused and held, and only spells usable there land; a ranged engagement band is later work. A cast is waited for on
+  the fight tick, as the fixed plan's casts were, so the fight reads the world again when the server answers: a boss
+  `move_out` hazard that starts and ends inside a long leader cast is not walked out of.
 - The value is checked before a login: an unknown preset or rotation is a usage error. `--dry` is refused with
   `--brain`, because the dry world has no cast port. With `--serve-dir`, a `brain_start` that is already driving the
   character in that daemon is refused (`brain_stop it first`): one driver at a time, the same rule the daemon applies

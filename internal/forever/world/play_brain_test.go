@@ -29,7 +29,7 @@ func TestPlayFightTickWithBrainCastsAndSwings(t *testing.T) {
 		o.Info.Class = brain.ClassMage
 	}
 	p := newPlayPlayer(ctx, s)
-	if err := p.useBrain(rot.Name, nil, "run-1"); err != nil {
+	if err := p.useBrain("rot:"+rot.Name, nil, "run-1"); err != nil {
 		t.Fatalf("useBrain: %v", err)
 	}
 	if p.brain == nil {
@@ -149,3 +149,20 @@ func (g *playTestGame) StopAttack(context.Context) error                  { retu
 func (g *playTestGame) UseItem(context.Context, uint32) error             { return brain.ErrNoItemData }
 func (g *playTestGame) Emit(e events.Event)                               { g.evs = append(g.evs, e) }
 
+
+// TestPlayBrainParamsHonorsAnExplicitRotation: rot:frost_mage names the rotation file even though frost_mage is also
+// a preset; the preset name alone still means the preset.
+func TestPlayBrainParamsHonorsAnExplicitRotation(t *testing.T) {
+	s, _ := newPlaySession(t)
+	params, err := playBrainParams(s, nil, "rot:frost_mage", "")
+	if err != nil {
+		t.Fatalf("rot:frost_mage: %v", err)
+	}
+	if params.Rotation != "frost_mage" || len(params.Strategies) != 1 || params.Strategies[0] != "frost_mage" {
+		t.Fatalf("rot:frost_mage: %+v", params)
+	}
+	params, err = playBrainParams(s, nil, "frost_mage", "")
+	if err != nil || params.Rotation != "" || len(params.Strategies) != 1 || params.Strategies[0] != "frost_mage" {
+		t.Fatalf("frost_mage: %+v %v", params, err)
+	}
+}

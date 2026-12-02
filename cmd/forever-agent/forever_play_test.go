@@ -386,7 +386,7 @@ func TestPlayCmdRaidLastLegUnknown(t *testing.T) {
 
 // TestCheckPlayBrain: a preset the brain holds and a rotation file it can read pass; an unknown name does not.
 func TestCheckPlayBrain(t *testing.T) {
-	for _, ok := range []string{"frost_mage", "fire_mage", "arms_warrior", "kb_affliction_warlock"} {
+	for _, ok := range []string{"frost_mage", "fire_mage", "arms_warrior", "kb_affliction_warlock", "rot:frost_mage"} {
 		if err := checkPlayBrain(ok); err != nil {
 			t.Errorf("%q: %v", ok, err)
 		}

@@ -82,9 +82,9 @@ func (p *playPlayer) tickBrain(ctx context.Context) {
 	p.brain.Tick(ctx)
 }
 
-// useBrain resolves --brain's value to a preset (or a rotation on the class preset of the role it replaces), builds
-// the brain on this session, and turns it on for the run's fights. route supplies the bosses' tactics as encounters,
-// so an interrupt or dispel row the plan names is the brain's own rule.
+// useBrain resolves --brain's value to a preset (or a rotation on the preset that carries it or whose class list it
+// replaces), builds the brain on this session, and turns it on for the run's fights. route supplies the bosses'
+// tactics as encounters, so an interrupt or dispel row the plan names is the brain's own rule.
 func (p *playPlayer) useBrain(value string, route *driver.Route, runID string) error {
 	params, err := playBrainParams(p.s, route, value, runID)
 	if err != nil {
@@ -102,21 +102,24 @@ func (p *playPlayer) useBrain(value string, route *driver.Route, runID string) e
 	return nil
 }
 
-// playBrainParams resolves the --brain value: a preset name plays as it is; a rotation file name plays the class
-// preset of the role whose class list the rotation replaces, with the rotation in place of that list. The plan's boss
-// tactics become the brain's encounters, which is what makes a leader interrupt or dispel where the plan says so.
+// playBrainParams resolves the --brain value: a preset name plays as it is; a rotation file name plays the preset
+// that carries it or whose class list it replaces, with the rotation in place of that list. The plan's boss tactics
+// become the brain's encounters, which is what makes a leader interrupt or dispel where the plan says so.
 func playBrainParams(s *session, route *driver.Route, value, runID string) (brain.Params, error) {
 	v := strings.TrimSpace(value)
 	if v == "" {
 		return brain.Params{}, errors.New("a preset or rotation name is required")
 	}
 	params := brain.Params{NoMove: true, RunID: runID, Encounters: playEncounters(route)}
-	presets, _ := brain.Strategies()
-	lower := strings.ToLower(strings.TrimPrefix(v, "rot:"))
-	for _, name := range presets {
-		if strings.EqualFold(name, lower) {
-			params.Strategies = []string{name}
-			return params, nil
+	// rot:NAME is an explicit rotation choice: a preset that happens to share the name is not what the caller
+	// asked for (frost_mage is both), so the rotation is loaded even then.
+	if !strings.HasPrefix(strings.ToLower(v), "rot:") {
+		presets, _ := brain.Strategies()
+		for _, name := range presets {
+			if strings.EqualFold(name, v) {
+				params.Strategies = []string{name}
+				return params, nil
+			}
 		}
 	}
 	rot, err := brain.RotationNamed(v)
@@ -204,6 +207,16 @@ func (g *playBrainGame) Selected() neutral.GUID {
 		return g.guids.brain(g.p.target)
 	}
 	return g.brainGame.Selected()
+}
+
+// Focus is the driver's kill order: ValFight takes this unit before the tank's target, a mob on the player or the
+// selection, so ordinary damage and pet attacks stay on the skull the party was ordered onto. An interrupt or a heal
+// names its own unit in its cast.
+func (g *playBrainGame) Focus() neutral.GUID {
+	if g.p.target.IsZero() {
+		return 0
+	}
+	return g.guids.brain(g.p.target)
 }
 
 // Attack and Target are the run's: the fight tick starts the swing and holds the skull, and a brain that selected

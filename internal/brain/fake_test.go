@@ -67,6 +67,7 @@ type fakeGame struct {
 	units     []world.Unit
 	party     []Member
 	selected  world.GUID
+	focus     world.GUID
 	items     []world.Item
 	castErr   error
 	useNoData map[uint32]bool // items the scripted client refuses with ErrNoItemData (no data names their on-use spell)
@@ -117,6 +118,12 @@ func (f *fakeGame) Selected() world.GUID {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.selected
+}
+
+func (f *fakeGame) Focus() world.GUID {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.focus
 }
 
 func (f *fakeGame) Spells() *spellstate.State { return f.st }
