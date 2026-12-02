@@ -1009,7 +1009,7 @@ func (p *Provisioner) unitGUIDOfName(ctx context.Context, name string) string {
 // startRevive is the sweep's start raise: a bench character already dead when
 // the sweep started has no teardown of this run to revive it, so the sweep
 // raises it before its first trial with the teardown's own `.tb revive` and
-// alive read-back (teardown.go reviveDeadHire), once per sweep. A live
+// alive read-back (teardown.go reviveProvenDead), once per sweep. A live
 // character sends nothing; an unreadable state is no proof of death, sends
 // nothing either, and does not spend the sweep's one attempt, so a later trial
 // reads the character again. The caller refuses the trial when the raise
@@ -1051,7 +1051,10 @@ func (p *Provisioner) startRevive(ctx context.Context, name string) (bool, strin
 	if poll <= 0 {
 		poll = 500 * time.Millisecond
 	}
-	return reviveDeadHire(ctx, p.TB, p.Ledger, name, wait, poll)
+	// The read that proved the death is the proof this raise acts on: no
+	// second death read stands between it and `.tb revive`, so a dropped read
+	// cannot spend the sweep's one raise without sending the command.
+	return reviveProvenDead(ctx, p.TB, p.Ledger, name, wait, poll)
 }
 
 // ensureAlive refuses a hire the previous trial left dead and helps a live

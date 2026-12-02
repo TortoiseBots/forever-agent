@@ -452,3 +452,43 @@ func TestExtraFoundDeadAtSetupIsNotProvisioned(t *testing.T) {
 		}
 	}
 }
+
+// TestSweepStartSendsTheReviveFromAProvedDeadRead: the read that proves the
+// death is the proof the raise acts on. A dropped `.tb state` between that
+// proof and the command (here every read after the revive) cannot swallow the
+// `.tb revive` or leave the sweep with an unspent attempt and a still-dead
+// character; the missing alive proof is the trial's reason.
+func TestSweepStartSendsTheReviveFromAProvedDeadRead(t *testing.T) {
+	s, _ := newSetupFake(t)
+	var mu sync.Mutex
+	reads, revives := 0, 0
+	s.tbFn = func(line string) []string {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case line == ".tb state Bheal":
+			reads++
+			if reads == 1 {
+				return benchStateAnswer("Bheal", "dead", 0, 1500)
+			}
+			return nil // the alive read-back is dropped
+		case line == ".tb revive Bheal":
+			revives++
+			return []string{"revive-begin #T",
+				"revive bot=Bheal tag=PRACTICE status=revived practice=yes #T",
+				"revive-end count=1 records=1 tag=PRACTICE target=Bheal bots=1 revived=1 refused=0 #T"}
+		}
+		return nil
+	}
+	prov := sweepProv(s, NewSweepStart())
+	prov.ReviveWait = 20 * time.Millisecond
+	if ok, why := prov.startRevive(context.Background(), "Bheal"); ok || why == "" {
+		t.Fatalf("an unproved raise must fail with its reason: ok=%v why=%q", ok, why)
+	}
+	mu.Lock()
+	got := revives
+	mu.Unlock()
+	if got != 1 {
+		t.Fatalf("the proved-dead read must send .tb revive exactly once, saw %d", got)
+	}
+}

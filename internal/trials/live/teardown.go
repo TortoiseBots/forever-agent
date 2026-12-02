@@ -411,6 +411,16 @@ func reviveDeadHire(ctx context.Context, tb *tbcmd.Client, ledger *Ledger, name 
 	if !dead {
 		return true, ""
 	}
+	return reviveProvenDead(ctx, tb, ledger, name, wait, poll)
+}
+
+// reviveProvenDead is the revive itself: the caller's fresh `.tb state` proved
+// the character dead, so the module's `.tb revive` is sent at once (no second
+// death read between the proof and the command) and an alive answer is proved
+// by another `.tb state`, bounded by wait and poll. It is shared by the
+// teardown's revive and the sweep's start raise so neither can lose a proved
+// death to a dropped read.
+func reviveProvenDead(ctx context.Context, tb *tbcmd.Client, ledger *Ledger, name string, wait, poll time.Duration) (bool, string) {
 	rep, rerr := tb.Revive(ctx, name)
 	if ledger != nil {
 		ledger.Add(map[string]any{"kind": "revived", "bot": name, "reply": fmt.Sprint(rep), "error": errText(rerr)})
