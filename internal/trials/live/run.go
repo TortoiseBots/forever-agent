@@ -109,6 +109,12 @@ type Repeat struct {
 	// dirty: a block stops only the trials that would use that character.
 	Blocked *BlockedCharacters
 
+	// SweepStart is the sweep's once-per-character start raise (sweep.go): a
+	// character already dead when the sweep started is revived before its
+	// first trial, because no teardown of this run will raise it. nil outside
+	// a sweep.
+	SweepStart *SweepStart
+
 	// GearBefore is the trial's pre-trial worn gear per character (lower-case
 	// name -> slot -> instance), read before the first kit give. The teardown
 	// proves every slot back and restores what a journal missed; a slot that
@@ -179,6 +185,10 @@ type Runner struct {
 	Bench    map[string]bool
 	Baseline *RunBaseline
 	Blocked  *BlockedCharacters
+	// SweepStart is the sweep's set of bench characters whose start revive
+	// was already attempted (sweep.go); RunSweep sets it on every runner, and
+	// it reaches the repeat as Repeat.SweepStart. nil in a single trial run.
+	SweepStart *SweepStart
 
 	// trialGear is this trial's pre-trial worn gear, shared by every repeat
 	// (a later repeat must not overwrite the state before the first kit give).
@@ -681,7 +691,7 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 		Client: r.Client, Marks: marks, Ledger: r.Ledger,
 		TrialHires: &r.trialHires, Account: r.Account,
 		RunBaseline: r.baselineOf(), OnBench: r.onBench, Run: r.runIDOf(),
-		Blocked: r.blockedOf(), GearBefore: r.trialGear}
+		Blocked: r.blockedOf(), SweepStart: r.SweepStart, GearBefore: r.trialGear}
 	collect := NewCollector(r.Client, repDir, marks, &rep.Guids, r.Ledger)
 	guard := NewGuard(r.Client, GuardOptions{Ledger: r.Ledger, Marks: marks,
 		PlayerGUID: playerGUID, DryRun: r.dry(), Abort: r.Abort,

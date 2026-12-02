@@ -291,6 +291,32 @@ func TrialResult(out, id string) (verdict, reason string) {
 	}
 }
 
+// SweepStart is the sweep's once-per-character start raise: a bench character
+// a crashed run, a stopped gate or an earlier manual session left dead has no
+// teardown in this sweep to revive it, so the sweep revives it before its
+// first trial (Provisioner.startRevive) and every later trial of the same
+// character reads that attempt's outcome instead of raising it again.
+type SweepStart struct {
+	raised map[string]bool
+}
+
+// NewSweepStart returns an empty set.
+func NewSweepStart() *SweepStart { return &SweepStart{raised: map[string]bool{}} }
+
+// first reports whether name has not been raised in this sweep yet, and
+// records it: only that first call asks for the revive.
+func (s *SweepStart) first(name string) bool {
+	if s == nil {
+		return false
+	}
+	key := strings.ToLower(strings.TrimSpace(name))
+	if key == "" || s.raised[key] {
+		return false
+	}
+	s.raised[key] = true
+	return true
+}
+
 // RunSweep runs the plan trial by trial, one run dir (base/<id>) and one
 // runner each, and returns one row per planned trial: the ones that ran with
 // their verdict, and every one that did not run as SKIPPED with why the
@@ -306,6 +332,9 @@ func RunSweep(ctx context.Context, base string, plan []SweepTrial, repeats int,
 	// One block set for the whole sweep: a teardown failure blocks only the
 	// characters it left dirty (blocked.go), never the trials using another.
 	blocked := NewBlockedCharacters()
+	// One start set for the whole sweep: a character found dead at the sweep
+	// start is raised once, before its first trial, and never again.
+	starts := NewSweepStart()
 	for _, st := range plan {
 		card := joinPath(st.ID, "card.md")
 		if stopped == "" && ctx.Err() != nil {
@@ -319,6 +348,7 @@ func RunSweep(ctx context.Context, base string, plan []SweepTrial, repeats int,
 		dir := joinPath(base, st.ID)
 		runner := newRunner(dir)
 		runner.Blocked = blocked
+		runner.SweepStart = starts
 		arg := st.Arg
 		if arg == "" {
 			arg = st.ID

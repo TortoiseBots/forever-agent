@@ -105,6 +105,16 @@ type Provisioner struct {
 	// Blocked is the sweep's per-character block set (blocked.go): a
 	// character an earlier teardown left dirty gets no give and SKIPs.
 	Blocked *BlockedCharacters
+	// SweepStart is the sweep's once-per-character start raise (sweep.go): a
+	// character already dead when the sweep started is revived before its
+	// first trial by startRevive. nil outside a sweep, where the per-trial
+	// rules stand (a dead hire is refused, its teardown raises it).
+	SweepStart *SweepStart
+
+	// ReviveWait and RevivePoll bound the alive read-back of the start revive
+	// (startRevive); 0 means the teardown's own 6 s and 500 ms.
+	ReviveWait time.Duration
+	RevivePoll time.Duration
 
 	// GearBefore is the trial's pre-trial worn gear, slot -> instance, per
 	// character (lower-case name), read once before the first kit give. The
@@ -526,6 +536,15 @@ func (p *Provisioner) Provision(ctx context.Context, trial map[string]any, guids
 		p.recordSession(name)
 	}
 
+	// A character already dead when the sweep started has no teardown of this
+	// run to raise it: the sweep raises it once, before the first trial that
+	// uses it, and a failed raise is this trial's INVALID reason rather than
+	// a hurt or an equip on a corpse.
+	if ok, why := p.startRevive(ctx, name); !ok {
+		rows = append(rows, rowOf("bot_present", false, name, "character dead at sweep start: "+why+
+			"; the trial does not hurt or equip it"))
+		return out, rows, nil
+	}
 	// The pool bot is reused across runs and may be left dead: revive it and
 	// refill it before anything is measured, proved by `.tb state`. Only a
 	// bench-owned character reaches here: a reuse passed the gate above and a
@@ -756,10 +775,15 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 		p.setCharGUID(name, guid)
 		p.recordSession(name)
 		// An extra the previous trial left dead is revived before anything
-		// else: a corpse cannot fight (the AFTER-8 "caster dead" rows). Only a
-		// bench-owned extra reaches here: a reuse passed the gate above and a
-		// fresh login is the bench's own session.
-		if row := p.ensureAwake(ctx, name); row != nil && !rowOK(row) {
+		// else: a corpse cannot fight (the AFTER-8 "caster dead" rows). A
+		// sweep also raises an extra found dead at its start (startRevive).
+		// Only a bench-owned extra reaches here: a reuse passed the gate above
+		// and a fresh login is the bench's own session.
+		if ok, why := p.startRevive(ctx, name); !ok {
+			presentOK = false
+			plainFail = true
+			presentEv = append(presentEv, fmt.Sprintf("extra%d state: character dead at sweep start: %s; the trial does not hurt or equip it", i+1, why))
+		} else if row := p.ensureAwake(ctx, name); row != nil && !rowOK(row) {
 			presentOK = false
 			plainFail = true
 			presentEv = append(presentEv, fmt.Sprintf("extra%d state: %s", i+1, rowEvidence(row)))
@@ -971,12 +995,35 @@ func (p *Provisioner) unitGUIDOfName(ctx context.Context, name string) string {
 	return ""
 }
 
+// startRevive is the sweep's start raise: a bench character already dead when
+// the sweep started has no teardown of this run to revive it, so the sweep
+// raises it before its first trial with the teardown's own `.tb revive` and
+// alive read-back (teardown.go reviveDeadHire), once per sweep. A live
+// character sends nothing; an unreadable state is no proof of death and sends
+// nothing either. The caller refuses the trial when the raise fails, so no
+// hurt or equip follows on a corpse. Outside a sweep (nil set) no start raise
+// happens: the per-trial rules stand.
+func (p *Provisioner) startRevive(ctx context.Context, name string) (bool, string) {
+	if p.SweepStart == nil || !p.SweepStart.first(name) {
+		return true, ""
+	}
+	wait, poll := p.ReviveWait, p.RevivePoll
+	if wait <= 0 {
+		wait = 6 * time.Second
+	}
+	if poll <= 0 {
+		poll = 500 * time.Millisecond
+	}
+	return reviveDeadHire(ctx, p.TB, p.Ledger, name, wait, poll)
+}
+
 // ensureAlive refuses a hire the previous trial left dead and helps a live
 // one to full health. A corpse cannot be provisioned: the core refuses every
 // heal and equip on it, and a trial that runs on one scores a dead hire. The
 // setup therefore ends INVALID with "character dead at setup"; the TEARDOWN
-// of the trial that killed it is what revives it again (teardown.go), so no
-// later trial starts on a corpse.
+// of the trial that killed it is what revives it again (teardown.go), and a
+// sweep raises a character already dead when it started before that
+// character's first trial (startRevive), so no later trial starts on a corpse.
 func (p *Provisioner) ensureAlive(ctx context.Context, name string) map[string]any {
 	dead := false
 	if bots, err := p.TB.State(ctx, name); err == nil {

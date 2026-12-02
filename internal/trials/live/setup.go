@@ -191,7 +191,8 @@ func (s *LiveSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) 
 		Player: player, Pool: s.Pool, Timeout: s.Timeout, CombatWait: s.CombatWait, CombatPoll: s.CombatPoll,
 		Server: s.Server, GrantPath: grants, GrantPerCharacter: perCharacter,
 		Account: s.accountOf(r), SessionPath: r.SessionPath, CharGUIDs: map[string]string{}, Trial: r.TrialID, Repeat: r.Index,
-		Baseline: r.RunBaseline, OnBench: r.OnBench, Run: r.Run, Blocked: r.Blocked, GearBefore: r.GearBefore}
+		Baseline: r.RunBaseline, OnBench: r.OnBench, Run: r.Run, Blocked: r.Blocked,
+		SweepStart: r.SweepStart, GearBefore: r.GearBefore}
 	// The hires are known to the repeat the moment they log in: a setup that
 	// fails or is SKIPPED later still gets them logged out and cleared, and
 	// the guid joins the registry as soon as the party roster proves it. The

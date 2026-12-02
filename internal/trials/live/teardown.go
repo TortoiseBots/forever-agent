@@ -384,6 +384,19 @@ func (r *Runner) healFull(ctx context.Context, rep *Repeat, tb *tbcmd.Client) ma
 // says so; the caller blocks the character, so no later trial starts on a
 // corpse.
 func (r *Runner) reviveHireIfDead(ctx context.Context, tb *tbcmd.Client, name string) (bool, string) {
+	return reviveDeadHire(ctx, tb, r.Ledger, name, r.healWait(), r.healPoll())
+}
+
+// reviveDeadHire raises a character a fresh `.tb state` proves dead with the
+// module's own `.tb revive` (a name the module resolves inside the party) and
+// proves it alive by another `.tb state`, bounded by wait and poll. An
+// unreadable state is no proof of death: nothing is raised then. It is the one
+// revive routine: the teardown's (reviveHireIfDead, before the item clear) and
+// the sweep start's (bots.go startRevive, before a character's first trial).
+func reviveDeadHire(ctx context.Context, tb *tbcmd.Client, ledger *Ledger, name string, wait, poll time.Duration) (bool, string) {
+	if tb == nil {
+		return true, ""
+	}
 	bots, err := tb.State(ctx, name)
 	if err != nil {
 		return true, ""
@@ -399,13 +412,13 @@ func (r *Runner) reviveHireIfDead(ctx context.Context, tb *tbcmd.Client, name st
 		return true, ""
 	}
 	rep, rerr := tb.Revive(ctx, name)
-	if r.Ledger != nil {
-		r.Ledger.Add(map[string]any{"kind": "revived", "bot": name, "reply": fmt.Sprint(rep), "error": errText(rerr)})
+	if ledger != nil {
+		ledger.Add(map[string]any{"kind": "revived", "bot": name, "reply": fmt.Sprint(rep), "error": errText(rerr)})
 	}
 	if rerr != nil {
 		return false, ".tb revive " + name + ": " + tbErrText(rerr, nil)
 	}
-	deadline := time.Now().Add(r.healWait())
+	deadline := time.Now().Add(wait)
 	for {
 		if cerr := ctx.Err(); cerr != nil {
 			return false, "the revive of " + name + " cannot be proved alive: " + cerr.Error()
@@ -420,8 +433,8 @@ func (r *Runner) reviveHireIfDead(ctx context.Context, tb *tbcmd.Client, name st
 				}
 			}
 			if found && alive {
-				if r.Ledger != nil {
-					r.Ledger.Add(map[string]any{"kind": "revived", "bot": name, "ok": true,
+				if ledger != nil {
+					ledger.Add(map[string]any{"kind": "revived", "bot": name, "ok": true,
 						"evidence": name + " is alive after .tb revive"})
 				}
 				return true, ""
@@ -430,7 +443,7 @@ func (r *Runner) reviveHireIfDead(ctx context.Context, tb *tbcmd.Client, name st
 		if !time.Now().Before(deadline) {
 			return false, name + " is still dead after .tb revive"
 		}
-		time.Sleep(r.healPoll())
+		time.Sleep(poll)
 	}
 }
 
