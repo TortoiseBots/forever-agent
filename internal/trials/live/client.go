@@ -539,9 +539,10 @@ type EquipmentItem struct {
 // EquipmentSnapshot is the serve's `equipment` answer: the occupied slots and
 // the slots an unconfirmed own move touched (Pending; an empty slot among them
 // may still hold an item on the server). EquipMovesConfirmed says whether the
-// answer's rows can confirm an equipment move this client makes: false on a
-// core whose equipment update block this client does not decode, where a slot
-// an own move touched stays pending for the session.
+// answer's rows can confirm an equipment move this client makes: true on a
+// realm whose update layout the serve decodes (the slots behind an equipment
+// answer), false on a core whose equipment update block it does not decode,
+// where a slot an own move touched stays pending.
 type EquipmentSnapshot struct {
 	Slots               []EquipmentItem `json:"slots"`
 	Pending             []int           `json:"pending"`
@@ -588,6 +589,25 @@ func (c *Client) EquipSlot(ctx context.Context, itemEntry int32, dst int) (Equip
 // reads is refused instead of equipped.
 func (c *Client) EquipSlotAt(ctx context.Context, itemEntry int32, bag, slot, dst int, expectGUID string, dstEmpty bool) (EquippedRow, error) {
 	params := map[string]any{"item_entry": itemEntry, "bag": bag, "slot": slot}
+	if dst >= 0 {
+		params["dst"] = dst
+	}
+	if want, ok := expectGUIDParam(expectGUID); ok {
+		params["expect_guid"] = want
+	}
+	if dstEmpty {
+		params["dst_empty"] = true
+	}
+	return c.equipCall(ctx, params)
+}
+
+// EquipServerPos equips the bag row at a position the SERVER's own answer
+// named (the test kit's `.tb unequip ... bag= slot=`), for a piece the
+// client's inventory cannot place: the serve builds the swap from that
+// position without resolving it from its snapshot, and still refuses a
+// destination that holds another instance.
+func (c *Client) EquipServerPos(ctx context.Context, itemEntry int32, bag, slot, dst int, expectGUID string, dstEmpty bool) (EquippedRow, error) {
+	params := map[string]any{"item_entry": itemEntry, "bag": bag, "slot": slot, "pos_from_server": true}
 	if dst >= 0 {
 		params["dst"] = dst
 	}

@@ -886,7 +886,10 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 				}
 			}
 			io.Reason = fmt.Sprintf("player_gear: free slot %d for the kit's %s", pl.slot, pl.item.Name)
-			moved, uwhy, uerr := io.unequip(ctx, orig)
+			moved, uwhy, landing, uerr := io.unequip(ctx, orig)
+			// The module named where the server put the piece; keep it for the
+			// teardown before any later read can fail (nil is a no-op).
+			io.recordLanding(orig.GUID, pl.slot, landing)
 			if uerr != nil {
 				return rowOf("player_gear", false, entries, fmt.Sprintf("take item %d off slot %d: %s (the move is recorded for the teardown)", orig.Entry, pl.slot, uerr.Error()))
 			}
@@ -947,7 +950,7 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 				"the piece for slot "+fmt.Sprint(pl.slot)+" is known but the bench record cannot be written ("+err.Error()+")")
 		}
 		io.Reason = fmt.Sprintf("player_gear: wear the kit's %s in slot %d", pl.item.Name, pl.slot)
-		moved, _, eerr := io.equip(ctx, piece)
+		moved, _, eerr := io.equip(ctx, piece, nil)
 		if moved != "" {
 			st.Moves[idx].GUID = moved
 			_ = st.save(path)
@@ -1074,8 +1077,13 @@ func (s *LiveSetup) bagPieceForKit(ctx context.Context, io *playerGearIO, st pla
 
 // playerGearIOOf builds the gear handles over this repeat's session.
 func (s *LiveSetup) playerGearIOOf(r *Repeat, player string) *playerGearIO {
+	var landings *gearLandings
+	if r != nil {
+		landings = r.gearLandings()
+	}
 	return &playerGearIO{Client: s.clientOr(r), TB: tbcmd.NewClient(s.runnerOr(r)), Player: player,
-		Ledger: s.ledgerOr(r), Wait: s.equipWaitVal(), Poll: s.equipPollVal(), Timeout: s.timeoutVal()}
+		Ledger: s.ledgerOr(r), Wait: s.equipWaitVal(), Poll: s.equipPollVal(), Timeout: s.timeoutVal(),
+		Landings: landings}
 }
 
 // beginPlayerGear makes the player's record ready for this trial's moves. An
@@ -1238,7 +1246,10 @@ func (s *LiveSetup) playerNoShield(ctx context.Context, r *Repeat) map[string]an
 		}
 	}
 	io.Reason = "player_no_shield: the trial needs the off-hand slot empty"
-	moved, uwhy, uerr := io.unequip(ctx, piece)
+	moved, uwhy, landing, uerr := io.unequip(ctx, piece)
+	// The module named where the server put the piece; keep it for the teardown
+	// before any later read can fail (nil is a no-op).
+	io.recordLanding(piece.GUID, 16, landing)
 	if uerr != nil {
 		// The move may have landed (a lost answer or bag proof): the record
 		// stays so the teardown can put the piece back or prove it still on.

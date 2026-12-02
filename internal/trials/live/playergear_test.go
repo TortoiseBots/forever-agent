@@ -64,6 +64,19 @@ type playerGearWorld struct {
 	// hiddenBags are bag instances the inventory read does not show yet (the
 	// lost bag proof after an unequip the module already answered).
 	hiddenBags map[string]bool
+	// bagPos is where one bag instance sits when a test places it: the player's
+	// own slot array (255, 35-62) or a worn bag's contents (30-33, index). A
+	// row with no entry sits at (255, 35+i), the fake's default.
+	bagPos map[string]invPos
+	// bagLag is how many inventory reads omit the bag rows, modelling a
+	// server-side move whose slot update the client has not applied yet.
+	bagLag int
+}
+
+// invPos is one inventory position in the serve's own form.
+type invPos struct {
+	container int
+	slot      int
 }
 
 // staleUnexplainedUpdate is the tracker's own reason for an ActivePlayerData update with no move of its own; the
@@ -82,6 +95,7 @@ func newPlayerGearWorld(t *testing.T) *playerGearWorld {
 		slotOf:         map[int32]int{},
 		twoHand:        map[int32]bool{},
 		hiddenBags:     map[string]bool{},
+		bagPos:         map[string]invPos{},
 		t:              t,
 	}
 	for _, roles := range gear.LoadKits() {
@@ -133,6 +147,49 @@ func (gw *playerGearWorld) putBag(entry int32, count int) string {
 	guid := gw.newGUIDLocked()
 	gw.bags = append(gw.bags, gearPiece{entry: entry, guid: guid, count: count})
 	return guid
+}
+
+// putBagAt adds one copy to the bags at a named server position (the player's
+// own slot array 255/35-62, or a worn bag 30-33 with an index inside it).
+func (gw *playerGearWorld) putBagAt(entry int32, container, slot int) string {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	guid := gw.newGUIDLocked()
+	gw.bags = append(gw.bags, gearPiece{entry: entry, guid: guid, count: 1})
+	gw.bagPos[canonGUID(guid)] = invPos{container: container, slot: slot}
+	return guid
+}
+
+// bagAt puts an instance the test already names into the bags at a position.
+func (gw *playerGearWorld) bagAt(guid string, entry int32, container, slot int) {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	gw.bags = append(gw.bags, gearPiece{entry: entry, guid: guid, count: 1})
+	gw.bagPos[canonGUID(guid)] = invPos{container: container, slot: slot}
+}
+
+// unwear takes a piece off the server without touching the login snapshot
+// (the server-side unequip the bench asked for).
+func (gw *playerGearWorld) unwear(slot int) {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	delete(gw.server, slot)
+}
+
+// lagBags makes the next n inventory reads omit every bag row (a server-side
+// move whose slot update the client has not applied yet).
+func (gw *playerGearWorld) lagBags(n int) {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	gw.bagLag = n
+}
+
+// bagPosLocked is where one bag row sits.
+func (gw *playerGearWorld) bagPosLocked(i int) invPos {
+	if p, ok := gw.bagPos[canonGUID(gw.bags[i].guid)]; ok {
+		return p
+	}
+	return invPos{container: 255, slot: 35 + i}
 }
 
 func (gw *playerGearWorld) wornEntry(slot int) int32 {
@@ -328,12 +385,17 @@ func (gw *playerGearWorld) hook(method string, params map[string]any) {
 				"count": it.count, "placed": true, "unconfirmed": false,
 			})
 		}
+		lag := gw.bagLag > 0
+		if lag {
+			gw.bagLag--
+		}
 		for i, it := range gw.bags {
-			if gw.hiddenBags[canonGUID(it.guid)] {
+			if lag || gw.hiddenBags[canonGUID(it.guid)] {
 				continue
 			}
+			pos := gw.bagPosLocked(i)
 			items = append(items, map[string]any{
-				"guid": it.guid, "container": 255, "slot": 35 + i, "entry": it.entry,
+				"guid": it.guid, "container": pos.container, "slot": pos.slot, "entry": it.entry,
 				"count": it.count, "placed": true, "unconfirmed": false,
 			})
 		}
@@ -380,8 +442,13 @@ func (gw *playerGearWorld) hook(method string, params map[string]any) {
 			// The bench named the bag row by position: the serve resolves
 			// that exact row, never another copy of the same entry.
 			slot := int(numOrZero(raw))
+			container := 255
+			if rawBag, has := params["bag"]; has {
+				container = int(numOrZero(rawBag))
+			}
 			for i, it := range gw.bags {
-				if it.entry == entry && 35+i == slot {
+				pos := gw.bagPosLocked(i)
+				if it.entry == entry && pos.container == container && pos.slot == slot {
 					idx = i
 					break
 				}
@@ -483,8 +550,9 @@ func (gw *playerGearWorld) tbAnswer(line string) []string {
 			if itemCounter(it.guid) == want {
 				delete(gw.server, slot)
 				gw.bags = append(gw.bags, it)
+				pos := gw.bagPosLocked(len(gw.bags) - 1)
 				gw.ownMoveUpdateLocked()
-				return []string{fmt.Sprintf("unequip bot=%s guid=%s item=%d result=unequipped bag=255 slot=%d", f[2], want, it.entry, 30+len(gw.bags))}
+				return []string{fmt.Sprintf("unequip bot=%s guid=%s item=%d result=unequipped bag=%d slot=%d", f[2], want, it.entry, pos.container, pos.slot)}
 			}
 		}
 		for _, it := range gw.bags {
@@ -748,7 +816,7 @@ func TestPlayerGearInstanceUnequipKeepsTheInventoryFresh(t *testing.T) {
 	const twoHand = 11702
 	guid := gw.wear(15, twoHand)
 	io := s.playerGearIOOf(rep, "Atank")
-	moved, why, err := io.unequip(context.Background(), playerGearPiece{Slot: 15, Entry: twoHand, GUID: guid})
+	moved, why, _, err := io.unequip(context.Background(), playerGearPiece{Slot: 15, Entry: twoHand, GUID: guid})
 	if err != nil || !moved {
 		t.Fatalf("the module must take the worn instance off: moved=%v why=%q err=%v", moved, why, err)
 	}
@@ -1641,7 +1709,7 @@ func TestPlayerGearEquipReportsAnAnsweredRefusalAsUnsent(t *testing.T) {
 	bagged := gw.putBag(entry, 1)
 	gw.f.errCodes["equip"] = []int{-32000}
 	io := s.playerGearIOOf(rep, "Atank")
-	_, sent, err := io.equip(context.Background(), playerGearPiece{Slot: 5, Entry: int64(entry), GUID: bagged})
+	_, sent, err := io.equip(context.Background(), playerGearPiece{Slot: 5, Entry: int64(entry), GUID: bagged}, nil)
 	if err == nil {
 		t.Fatal("the answered refusal must be an error")
 	}

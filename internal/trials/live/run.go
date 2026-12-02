@@ -95,6 +95,11 @@ type Repeat struct {
 	GrantPerCharacter bool
 	SessionPath       string
 	PlayerGearPath    string
+	// GearLandings is where this process's module unequip answers put the
+	// pieces the bench took off (playergear.go): the put-back reads it when the
+	// client's inventory cannot place the piece, and it dies with the run so a
+	// later one never swaps a position the server has reused.
+	GearLandings *gearLandings
 
 	// RunBaseline is this run's per-character, per-item baseline, and OnBench
 	// says whether a character is named in the slots file (baseline.go): the
@@ -132,6 +137,14 @@ type Repeat struct {
 	// ExtraChecks are the situation's own read-backs (mobs_ready); the
 	// repeat appends them to setup.json's checks when the situation ends.
 	ExtraChecks []map[string]any
+}
+
+// gearLandings is this repeat's landing store, created on first use.
+func (r *Repeat) gearLandings() *gearLandings {
+	if r.GearLandings == nil {
+		r.GearLandings = newGearLandings()
+	}
+	return r.GearLandings
 }
 
 // Runner owns one trials run: the out dir, the client, and the interfaces

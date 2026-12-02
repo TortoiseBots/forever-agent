@@ -7,10 +7,11 @@ package live
 // a named slot) and the server's equipment is read back with the test kit's
 // read-only `.tb gear <character> show`, which reports the item in every
 // occupied slot from the server's own Player. Neither read is the client's
-// `equipment` snapshot: this client never decodes the core's equipment update,
-// so after any move the bench makes the snapshot keeps its old rows and marks
-// only the client's own move pending. A snapshot row is therefore the proof of
-// nothing the bench moved, and an empty snapshot row never proves a slot empty.
+// `equipment` snapshot: the client now reads the InvSlots behind an equipment
+// change's PlayerData block, so the snapshot learns a moved item a moment
+// after the server's answer, but a snapshot row is still the client's word and
+// is never the proof the bench acts on; an empty snapshot row never proves a
+// slot empty either.
 //
 // The record is an undo list, not a snapshot: one entry per move the bench
 // made (a piece it gave into the bags at a zero baseline, the kit piece it put
@@ -44,6 +45,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pjerra/forever-agent/internal/forever/command/tbcmd"
@@ -76,6 +78,17 @@ func instanceKey(s string) string {
 		return v
 	}
 	return canonGUID(t)
+}
+
+// gearLanding is where the server put a piece it moved off the body: the
+// module's own unequip answer names its container (255 for the player's own
+// slot array, 30-33 for a worn bag) and the slot inside it, in the same form
+// the serve's bag/slot position takes. The put-back uses it for a piece the
+// client's inventory cannot place; it lives only in this process, so a later
+// run never swaps a position the server may have reused.
+type gearLanding struct {
+	Bag  int `json:"bag"`
+	Slot int `json:"slot"`
 }
 
 // playerGearMove is one move this bench made on the player's equipment.
@@ -323,6 +336,49 @@ func (st *playerGearState) dropMove(want playerGearMove) bool {
 	return false
 }
 
+// gearLandings is where the module's own unequip answers said the pieces the
+// bench took off went, for this run only: a landing lives in memory until the
+// process ends, so a later run can never swap a position the server has reused
+// since. The put-back uses it only for a twin slot (the module's instance form
+// wears the exact copy everywhere else).
+type gearLandings struct {
+	mu sync.Mutex
+	at map[string]gearLanding
+}
+
+func newGearLandings() *gearLandings { return &gearLandings{at: map[string]gearLanding{}} }
+
+func landingKey(guid string, slot int) string {
+	return instanceKey(guid) + "/" + strconv.Itoa(slot)
+}
+
+// set records where one instance went.
+func (g *gearLandings) set(guid string, slot int, landing *gearLanding) {
+	if g == nil || landing == nil || instanceKey(guid) == "" {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.at == nil {
+		g.at = map[string]gearLanding{}
+	}
+	g.at[landingKey(guid, slot)] = *landing
+}
+
+// get is the landing one instance has, when this run recorded one.
+func (g *gearLandings) get(guid string, slot int) *gearLanding {
+	if g == nil || instanceKey(guid) == "" {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	l, ok := g.at[landingKey(guid, slot)]
+	if !ok {
+		return nil
+	}
+	return &l
+}
+
 // ---- the module and serve reads/moves the record needs ----
 
 // playerGearIO is one character's gear handles: the session client (inv,
@@ -342,6 +398,20 @@ type playerGearIO struct {
 	Wait     time.Duration
 	Poll     time.Duration
 	Timeout  time.Duration
+	// Landings is this run's in-memory record of where the module's own
+	// unequip answers put the pieces it took off (nil when the caller keeps
+	// none: the put-back then uses the module's instance form).
+	Landings *gearLandings
+}
+
+// recordLanding keeps where the module's unequip answer put one instance.
+func (io *playerGearIO) recordLanding(guid string, slot int, landing *gearLanding) {
+	io.Landings.set(guid, slot, landing)
+}
+
+// landingFor is where this run's module answer put one instance (nil when none).
+func (io *playerGearIO) landingFor(guid string, slot int) *gearLanding {
+	return io.Landings.get(guid, slot)
 }
 
 func (io *playerGearIO) waitVal() time.Duration {
@@ -617,38 +687,61 @@ func (io *playerGearIO) waitBagGUID(ctx context.Context, guid string) error {
 	}
 }
 
-// equip moves one known bag instance into its slot through the serve's equip,
-// naming the row's own bag position and destination slot (so neither another
-// copy of the item nor an unrelated worn slot is touched), and reads the
-// module's gear back: the snapshot cannot confirm this move. The returned
+// equip moves one known bag instance into its slot and reads the module's gear
+// back: the module's read is the proof, never the snapshot. The row the client's
+// inventory places is moved through the serve's equip by its own bag position
+// (so neither another copy of the item nor an unrelated worn slot is touched).
+// When the client cannot place the instance, this run's landing (the module's
+// own unequip answer, bag/slot) is used, and the serve builds the swap from
+// that server-named position; the landing lives only in this process, so a
+// position is never taken from a record a later run wrote. The returned
 // instance is the one the server moved: when it is not the recorded copy, the
-// caller records the moved instance and fails, so the teardown still undoes
-// the move it did make.
-func (io *playerGearIO) equip(ctx context.Context, p playerGearPiece) (moved string, sent bool, err error) {
+// caller records the moved instance and fails, so the teardown still undoes the
+// move it did make.
+func (io *playerGearIO) equip(ctx context.Context, p playerGearPiece, landing *gearLanding) (moved string, sent bool, err error) {
 	p.GUID = instanceKey(p.GUID)
 	if p.GUID == "" {
 		return "", false, fmt.Errorf("item %d has no recorded instance", p.Entry)
 	}
 	row, berr := io.placedBagRow(ctx, p.Entry, p.GUID)
-	if berr != nil {
+	if berr == nil {
+		// The row's own position, not just the entry: a second copy of the item
+		// in the bags must never be the one the serve moves.
+		tctx, cancel := io.ctxOf(ctx)
+		res, rerr := io.Client.EquipSlotAt(tctx, int32(p.Entry), row.Container, row.Slot, p.Slot, row.GUID, io.EmptyDst)
+		cancel()
+		return io.equipDone(ctx, p, res, rerr, "client row")
+	}
+	if landing == nil || !io.landingFree(ctx, p, landing) {
 		return "", false, berr
 	}
+	return io.equipAtLanding(ctx, p, landing)
+}
+
+// equipAtLanding moves a bag row the SERVER's own answer named (a module
+// unequip's bag=/slot=) into p.Slot through the serve's equip, for a piece the
+// client's inventory cannot place. The serve checks the position and the
+// instance again before it sends the swap.
+func (io *playerGearIO) equipAtLanding(ctx context.Context, p playerGearPiece, landing *gearLanding) (moved string, sent bool, err error) {
 	tctx, cancel := io.ctxOf(ctx)
-	// The row's own position, not just the entry: a second copy of the item
-	// in the bags must never be the one the serve moves.
-	res, rerr := io.Client.EquipSlotAt(tctx, int32(p.Entry), row.Container, row.Slot, p.Slot, row.GUID, io.EmptyDst)
+	res, rerr := io.Client.EquipServerPos(tctx, int32(p.Entry), landing.Bag, landing.Slot, p.Slot, p.GUID, io.EmptyDst)
 	cancel()
+	return io.equipDone(ctx, p, res, rerr, fmt.Sprintf("module position %d/%d", landing.Bag, landing.Slot))
+}
+
+// equipDone records and proves one serve equip answer: the move's instance must
+// be the recorded copy, and the module's gear read must show it in p.Slot.
+func (io *playerGearIO) equipDone(ctx context.Context, p playerGearPiece, res EquippedRow, rerr error, source string) (moved string, sent bool, err error) {
 	// A daemon answer (any RPC code) means the move was refused or made;
 	// only a transport failure leaves the dispatch unknown.
 	if _, answered := codeOf(rerr); rerr == nil || !answered {
 		sent = true
 	}
 	moved = instanceKey(res.GUID)
-	err = rerr
 	io.log(map[string]any{"kind": "equip", "player": io.Player, "item": p.Entry,
-		"slot": res.Slot, "item_guid": p.GUID, "moved": moved, "why": io.Reason, "error": errText(err)})
-	if err != nil {
-		return moved, sent, fmt.Errorf("equip item %d into slot %d: %w", p.Entry, p.Slot, err)
+		"slot": res.Slot, "item_guid": p.GUID, "moved": moved, "source": source, "why": io.Reason, "error": errText(rerr)})
+	if rerr != nil {
+		return moved, sent, fmt.Errorf("equip item %d into slot %d: %w", p.Entry, p.Slot, rerr)
 	}
 	if moved == "" {
 		return "", true, fmt.Errorf("equip item %d into slot %d answered no item instance", p.Entry, p.Slot)
@@ -656,28 +749,84 @@ func (io *playerGearIO) equip(ctx context.Context, p playerGearPiece) (moved str
 	if moved != instanceKey(p.GUID) {
 		return moved, true, fmt.Errorf("equip item %d into slot %d moved instance %s, not the recorded %s", p.Entry, p.Slot, moved, p.GUID)
 	}
-	if err := io.waitGear(ctx, map[int]int64{p.Slot: p.Entry}, nil); err != nil {
+	if err := io.waitWorn(ctx, p.Slot, p.Entry, p.GUID); err != nil {
 		return moved, true, err
 	}
 	return moved, true, nil
 }
 
+// waitWorn polls the module's gear read until the named slot holds the named
+// instance (or, from a module that names no instance, the named entry). The
+// serve's own answer can echo the instance the caller asked for; only the
+// module's read of the worn slots says which copy the server really holds.
+func (io *playerGearIO) waitWorn(ctx context.Context, slot int, entry int64, guid string) error {
+	deadline := time.Now().Add(io.waitVal())
+	want := instanceKey(guid)
+	var last string
+	for {
+		worn, err := io.wornPieces(ctx)
+		if err == nil {
+			cur, ok := worn[slot]
+			switch {
+			case ok && cur.Entry == entry && (instanceKey(cur.GUID) == "" || instanceKey(cur.GUID) == want):
+				return nil
+			case ok:
+				last = fmt.Sprintf("slot %d holds item %d (instance %q), not item %d (instance %s)", slot, cur.Entry, cur.GUID, entry, want)
+			default:
+				last = fmt.Sprintf("slot %d is empty", slot)
+			}
+		} else {
+			last = err.Error()
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("the module's gear read does not show instance %s (item %d) in slot %d after %s: %s",
+				want, entry, slot, io.waitVal(), last)
+		}
+		sleepCtx(ctx, io.pollVal())
+	}
+}
+
+// landingFree reports whether a landing the module named can still be used: a
+// client read that places ANOTHER instance at that position means the server
+// reused it, and the swap would move a piece the bench did not prove. A read
+// that fails or cannot place the row leaves the module's word standing (it is
+// the server's own answer, and the serve checks the position again).
+func (io *playerGearIO) landingFree(ctx context.Context, p playerGearPiece, landing *gearLanding) bool {
+	items, err := io.items(ctx)
+	if err != nil {
+		return true
+	}
+	want := instanceKey(p.GUID)
+	for _, it := range items {
+		if !it.Placed || it.Container != landing.Bag || it.Slot != landing.Slot {
+			continue
+		}
+		if instanceKey(it.GUID) != want {
+			return false
+		}
+	}
+	return true
+}
+
 // unequip takes one known worn instance off by its own GUID and proves it in
 // the bags. moved is false when the module answers not-worn (the instance is
-// not the one on the body); that is a report, not an error.
-func (io *playerGearIO) unequip(ctx context.Context, p playerGearPiece) (bool, string, error) {
+// not the one on the body); that is a report, not an error. landing is where
+// the module's own answer said the piece went (nil when it named no position),
+// for a put-back the client's inventory cannot place.
+func (io *playerGearIO) unequip(ctx context.Context, p playerGearPiece) (moved bool, why string, landing *gearLanding, err error) {
 	p.GUID = instanceKey(p.GUID)
 	if p.GUID == "" {
-		return false, "", fmt.Errorf("item %d has no recorded instance", p.Entry)
+		return false, "", nil, fmt.Errorf("item %d has no recorded instance", p.Entry)
 	}
 	tctx, cancel := io.ctxOf(ctx)
 	io.expectOwnItemMove(tctx)
 	res, _, err := io.TB.UnequipItemInstance(tctx, io.Player, p.GUID)
 	cancel()
 	io.log(map[string]any{"kind": "unequip", "player": io.Player, "item_id": p.Entry,
-		"item_guid": p.GUID, "result": res.Result, "why": whyOr(res.Why, io.Reason), "bench_why": io.Reason, "error": errText(err)})
+		"item_guid": p.GUID, "result": res.Result, "bag": res.Bag, "slot": res.Slot,
+		"why": whyOr(res.Why, io.Reason), "bench_why": io.Reason, "error": errText(err)})
 	if err != nil {
-		return false, "", fmt.Errorf("unequip instance %s of item %d: %w", p.GUID, p.Entry, err)
+		return false, "", nil, fmt.Errorf("unequip instance %s of item %d: %w", p.GUID, p.Entry, err)
 	}
 	if !res.Moved() {
 		why := res.Why
@@ -685,14 +834,17 @@ func (io *playerGearIO) unequip(ctx context.Context, p playerGearPiece) (bool, s
 			why = res.Result
 		}
 		if why == "not-worn" {
-			return false, why, nil
+			return false, why, nil, nil
 		}
-		return false, why, fmt.Errorf("the module did not take instance %s off (item %d): %s", p.GUID, p.Entry, why)
+		return false, why, nil, fmt.Errorf("the module did not take instance %s off (item %d): %s", p.GUID, p.Entry, why)
+	}
+	if res.HasPos {
+		landing = &gearLanding{Bag: res.Bag, Slot: res.Slot}
 	}
 	if err := io.waitBagGUID(ctx, p.GUID); err != nil {
-		return true, "", err
+		return true, "", landing, err
 	}
-	return true, "", nil
+	return true, "", landing, nil
 }
 
 // give creates one unit of an item on the player through the GM's own
@@ -895,6 +1047,7 @@ func (io *playerGearIO) undoMove(ctx context.Context, st *playerGearState, mv pl
 		if strings.TrimSpace(p.GUID) == "" {
 			return fmt.Errorf("slot %d: the record names no instance of item %d", mv.Slot, mv.Entry)
 		}
+		putBack := io.landingFor(p.GUID, mv.Slot)
 		if slot, cur, found := wornPieceSlot(worn, p.GUID); found {
 			if slot == mv.Slot {
 				st.setKnown(p)
@@ -904,13 +1057,17 @@ func (io *playerGearIO) undoMove(ctx context.Context, st *playerGearState, mv pl
 			// and put it into its own, never leave it where the record did
 			// not move it.
 			io.Reason = fmt.Sprintf("teardown: move instance %s from slot %d back to slot %d", instanceKey(p.GUID), slot, mv.Slot)
-			moved, why, err := io.unequip(ctx, playerGearPiece{Slot: slot, Entry: cur.Entry, GUID: p.GUID})
+			moved, why, landing, err := io.unequip(ctx, playerGearPiece{Slot: slot, Entry: cur.Entry, GUID: p.GUID})
 			if err != nil {
 				return fmt.Errorf("take instance %s off slot %d: %w", instanceKey(p.GUID), slot, err)
 			}
 			if !moved {
 				return fmt.Errorf("slot %d wears item %d but the module did not take instance %s off (%s); left in place",
 					slot, cur.Entry, instanceKey(p.GUID), why)
+			}
+			if landing != nil {
+				// This unequip's own answer is the freshest server position.
+				putBack = landing
 			}
 			delete(worn, slot)
 		}
@@ -920,7 +1077,7 @@ func (io *playerGearIO) undoMove(ctx context.Context, st *playerGearState, mv pl
 			return fmt.Errorf("slot %d holds item %d (instance %s), not the %d (instance %s) this bench took off; left in place",
 				mv.Slot, cur.Entry, cur.GUID, p.Entry, instanceKey(p.GUID))
 		}
-		if _, _, err := io.equip(ctx, p); err != nil {
+		if _, _, err := io.equip(ctx, p, putBack); err != nil {
 			return fmt.Errorf("put item %d back in slot %d: %w", mv.Entry, mv.Slot, err)
 		}
 		st.setKnown(p)
@@ -939,7 +1096,7 @@ func (io *playerGearIO) undoMove(ctx context.Context, st *playerGearState, mv pl
 				if cur.Entry != mv.Entry {
 					return fmt.Errorf("slot %d holds item %d, not the kit piece %d; left in place", mv.Slot, cur.Entry, mv.Entry)
 				}
-				moved, why, err := io.unequip(ctx, cur)
+				moved, why, _, err := io.unequip(ctx, cur)
 				if err != nil {
 					return fmt.Errorf("take item %d off slot %d: %w", mv.Entry, mv.Slot, err)
 				}
@@ -951,7 +1108,7 @@ func (io *playerGearIO) undoMove(ctx context.Context, st *playerGearState, mv pl
 			return nil
 		}
 		if slot, cur, found := wornPieceSlot(worn, p.GUID); found {
-			moved, why, err := io.unequip(ctx, playerGearPiece{Slot: slot, Entry: cur.Entry, GUID: p.GUID})
+			moved, why, _, err := io.unequip(ctx, playerGearPiece{Slot: slot, Entry: cur.Entry, GUID: p.GUID})
 			if err != nil {
 				return fmt.Errorf("take item %d off slot %d: %w", cur.Entry, slot, err)
 			}
@@ -1005,7 +1162,7 @@ func restorePlayerGear(ctx context.Context, rep *Repeat, tb *tbcmd.Client, path,
 	if err != nil {
 		return "the player gear record is unreadable: " + err.Error(), false, ""
 	}
-	io := &playerGearIO{Client: rep.Client, TB: tb, Player: player, Ledger: rep.Ledger}
+	io := &playerGearIO{Client: rep.Client, TB: tb, Player: player, Ledger: rep.Ledger, Landings: rep.gearLandings()}
 	return recoverPlayerGear(ctx, io, path, &st)
 }
 
@@ -1154,7 +1311,7 @@ func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearSta
 				continue // an unrelated piece holds the slot; never push it out
 			}
 			io.Reason = fmt.Sprintf("teardown: move the pre-trial instance %s from slot %d back to slot %d", want.GUID, other, slot)
-			took, _, uerr := io.unequip(ctx, playerGearPiece{Slot: other, Entry: int64(slots[other].Item), GUID: want.GUID})
+			took, _, landing, uerr := io.unequip(ctx, playerGearPiece{Slot: other, Entry: int64(slots[other].Item), GUID: want.GUID})
 			attempted[slot] = true
 			if uerr != nil {
 				continue // the compare below names the slot that still differs
@@ -1163,7 +1320,7 @@ func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearSta
 				continue
 			}
 			io.EmptyDst = true
-			moved, sent, eerr := io.equip(ctx, want)
+			moved, sent, eerr := io.equip(ctx, want, landing)
 			io.EmptyDst = false
 			attempted[slot] = attempted[slot] || sent
 			if eerr != nil {
@@ -1193,7 +1350,7 @@ func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearSta
 		}
 		io.Reason = fmt.Sprintf("teardown: put the pre-trial instance %s back in slot %d", want.GUID, slot)
 		io.EmptyDst = true
-		moved, sent, eerr := io.equip(ctx, want)
+		moved, sent, eerr := io.equip(ctx, want, io.landingFor(want.GUID, slot))
 		io.EmptyDst = false
 		attempted[slot] = sent
 		if eerr != nil {

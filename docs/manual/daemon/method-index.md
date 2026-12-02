@@ -122,7 +122,7 @@ Call shape, error codes and the `rpc` command are on [RPC basics](rpc-basics.md)
 
 | Method | Params | What it does | Page |
 |---|---|---|---|
-| `equip` | `item_entry`, `bag`, `slot`, `dst` | Equip or swap an item | [Items](../player-actions/items-and-inventory.md) |
+| `equip` | `item_entry`, `bag`, `slot`, `dst`, `pos_from_server`, `expect_guid`, `dst_empty` | Equip or swap an item | [Items](../player-actions/items-and-inventory.md) |
 | `use_item` | `item_entry`, `bag`, `slot`, `target`, `spell_id` | Use an item | [Items](../player-actions/items-and-inventory.md) |
 
 # The bank
