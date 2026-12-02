@@ -50,6 +50,36 @@ func TestParseValid(t *testing.T) {
 	}
 }
 
+// TestBossPatrolAndOutsideRoute: a boss's own beat uses the pull group's patrol schema (entries, path, period_s,
+// source), and outside_route is a top-level list of points on the portal's map. Both round-trip through Marshal.
+func TestBossPatrolAndOutsideRoute(t *testing.T) {
+	const plan = `{"version":1,"name":"t","map":1,"entrance":{"x":0,"y":0,"z":0},
+	"portal":{"map":1,"x":100,"y":0,"z":0},
+	"outside_route":[{"x":50,"y":0,"z":0},{"x":80,"y":0,"z":0}],
+	"legs":[{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},
+	 "patrol":{"entries":[4],"path":[{"x":1,"y":0,"z":0},{"x":9,"y":0,"z":0}],"period_s":30,"source":"spawn 7"}}}]}`
+	p, err := Parse("t.json", []byte(plan))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Portal == nil || len(p.OutsideRoute) != 2 || p.OutsideRoute[1].X != 80 {
+		t.Fatalf("portal %+v outside_route %+v", p.Portal, p.OutsideRoute)
+	}
+	b := p.Legs[0].Boss
+	if b == nil || b.Patrol == nil || len(b.Patrol.Path) != 2 || b.Patrol.PeriodS != 30 || b.Patrol.Entries[0] != 4 || b.Patrol.Source != "spawn 7" {
+		t.Fatalf("boss %+v", b)
+	}
+	out, err := Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"outside_route"`, `"patrol"`, `"period_s": 30`} {
+		if !strings.Contains(string(out), want) {
+			t.Fatalf("Marshal dropped %s:\n%s", want, out)
+		}
+	}
+}
+
 // TestPullGroupMemberRadius: a group may name a smaller radius for the match over its positions than the row's Radius,
 // which still has to cover the whole group from its centre (the Ragefire Chasm step-14 merge: 20 for the row, 10 for
 // the match).
@@ -110,6 +140,11 @@ func TestParseErrors(t *testing.T) {
 		{"skip holds boss", leg(`{"to":{"x":0,"y":0,"z":0},"skip":[4],"boss":{"entry":4,"position":{"x":0,"y":0,"z":0}}}`), "legs[1].skip[0]: skips the boss (4)"},
 		{"boss wait over the row limit", leg(`{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},"wait_s":601}}`), "legs[1].boss.wait_s: 601 s is outside 1-600"},
 		{"boss wait negative", leg(`{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},"wait_s":-1}}`), "legs[1].boss.wait_s: -1 s is outside 1-600"},
+		{"boss patrol without the boss", leg(`{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},"patrol":{"entries":[5],"path":[{"x":1,"y":0,"z":0},{"x":9,"y":0,"z":0}],"period_s":30}}}`), "legs[1].boss.patrol.entries: must contain the boss (4)"},
+		{"boss patrol one point", leg(`{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},"patrol":{"entries":[4],"path":[{"x":1,"y":0,"z":0}],"period_s":30}}}`), "legs[1].boss.patrol.path: needs at least two points"},
+		{"boss patrol no period", leg(`{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},"patrol":{"entries":[4],"path":[{"x":1,"y":0,"z":0},{"x":9,"y":0,"z":0}],"period_s":0}}}`), "legs[1].boss.patrol.period_s"},
+		{"outside route without portal", `{"version":1,"name":"t","map":1,"entrance":{"x":0,"y":0,"z":0},"outside_route":[{"x":1,"y":0,"z":0}],"legs":[{"to":{"x":0,"y":0,"z":0}}]}`, "outside_route: needs portal"},
+		{"outside route point without z", `{"version":1,"name":"t","map":1,"entrance":{"x":0,"y":0,"z":0},"portal":{"map":1,"x":0,"y":0,"z":0},"outside_route":[{"x":1,"y":0}],"legs":[{"to":{"x":0,"y":0,"z":0}}]}`, "outside_route[0].z: required"},
 		{"boss hold with skip_unreachable", leg(`{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},"hold":{"instance_data":1,"spot":{"x":1,"y":0,"z":0},"radius":30,"timeout_s":600},"skip_unreachable":"cut off"}}`), "legs[1].boss.skip_unreachable: a boss with a hold cannot be skipped as out of reach"},
 		{"boss hold with stand_pull", leg(`{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},"stand_pull":true,"approach":[{"x":0,"y":0,"z":0}],"hold":{"instance_data":1,"spot":{"x":1,"y":0,"z":0},"radius":30,"timeout_s":600}}}`), "legs[1].boss.stand_pull: a stand_pull boss with a hold is an error"},
 		{"boss stand_pull without approach", leg(`{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},"stand_pull":true}}`), "legs[1].boss.stand_pull: a stand_pull boss needs an approach point"},

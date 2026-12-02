@@ -358,10 +358,26 @@
       "boss": {
         "entry": 3653,
         "position": {"x": -64.4082, "y": 319.084, "z": -106.699},
-        "wait_s": 300
+        "wait_s": 300,
+        "patrol": {
+          "entries": [3653],
+          "path": [
+            {"x": -64.4082, "y": 319.084, "z": -106.699},
+            {"x": -33.3439, "y": 299.292, "z": -106.417},
+            {"x": -3.64081, "y": 229.268, "z": -106.189},
+            {"x": -16.9356, "y": 143.141, "z": -106.162},
+            {"x": -55.7879, "y": 93.6158, "z": -106.162},
+            {"x": -17.6203, "y": 142.151, "z": -106.162},
+            {"x": -3.64081, "y": 229.268, "z": -106.189},
+            {"x": -33.3439, "y": 299.292, "z": -106.417},
+            {"x": -64.4082, "y": 319.084, "z": -106.699}
+          ],
+          "period_s": 210.35,
+          "source": "creature_movement 20027368 (ForeverCore map 43 export)"
+        }
       },
       "notes": [
-        "Kresh (3653, faction 7: neutral to every player, guid 27368, level 20, 1452 hp, one ability: a daze 13496) walks creature_movement guid 27368: -64.4 319.1, -33.3 299.3, -3.6 229.3, -16.9 143.1, -55.8 93.6 and back, 525.9 yd in the river at the walk speed 2.5 yd/s, about 210 s a round (movement_type 2, flags_extra 0: not always-run). A NEUTRAL MOB MUST BE ATTACKED: the boss row is what makes the run leader pull him (a neutral boss is pulled; only a friendly one is left alone), and ai_dungeon_boss already names 3653 on map 43 (20261021114931). The boss point is his spawn -64.4 319.1 -106.699, the first and last waypoint of his beat: the party walks the river road to the leg's to -18 234 -104.5 and then to the spawn, where he is out of the boss row's 30 yd radius for 186.3 s of the 210 s round, so 300 s of wait covers one return. The row's timeout_s is the wait the run leader spends at the point for him (plan wait_s 300; the code's default 60 s sees one pass at most and pauses when it misses, 80% of runs: a round is 210 s). A Forever check matches a unit row against a static spawn row, so the plan fights him at the spawn rather than at the mid-beat waypoint it used before; the spawn stands 15.5 yd from an unlisted Deviate Crocolisk (guid 20027365), so the live proof has to watch that neighbour. The old cobrahn_a pull group 3 at the spawn failed with a 12 yd radius and the 60 s patroller wait (r19-19z36 step 41 and proof20d4 step 41: 'pack cleared' in 1 s, no kill); the boss row's 300 s covers the whole round."
+        "Kresh (3653, faction 7: neutral to every player, guid 27368, level 20, 1452 hp, one ability: a daze 13496) walks creature_movement guid 27368: -64.4 319.1, -33.3 299.3, -3.6 229.3, -16.9 143.1, -55.8 93.6 and back, 525.9 yd in the river at the walk speed 2.5 yd/s, about 210 s a round (movement_type 2, flags_extra 0: not always-run). A NEUTRAL MOB MUST BE ATTACKED: the boss row is what makes the run leader pull him (a neutral boss is pulled; only a friendly one is left alone), and ai_dungeon_boss already names 3653 on map 43 (20261021114931). The boss point is his spawn -64.4 319.1 -106.699, the first and last waypoint of his beat: the party walks the river road to the leg's to -18 234 -104.5 and then to the spawn, where he is out of the boss row's 30 yd radius for 186.3 s of the 210 s round, so 300 s of wait covers one return. The row's timeout_s is the wait the run leader spends at the point for him (plan wait_s 300; the code's default 60 s sees one pass at most and pauses when it misses, 80% of runs: a round is 210 s). A Forever check matches a unit row against a static spawn row, so the plan fights him at the spawn rather than at the mid-beat waypoint it used before; the spawn stands 15.5 yd from an unlisted Deviate Crocolisk (guid 20027365), so the live proof has to watch that neighbour. The old cobrahn_a pull group 3 at the spawn failed with a 12 yd radius and the 60 s patroller wait (r19-19z36 step 41 and proof20d4 step 41: 'pack cleared' in 1 s, no kill); the boss row's 300 s covers the whole round. The boss carries ForeverCore's own beat as `patrol` (creature_movement 20027368, the map 43 export's nine points in order: the four out, the south end, and back to the spawn; 525.9 yd, 210.35 s at 2.5 yd/s): a player run waits at the spawn and, when Kresh is not seen, sweeps the beat forward and back and pulls him where it meets him, so a round longer than the wait no longer ends the leg as bosses-alive."
       ]
     },
     {

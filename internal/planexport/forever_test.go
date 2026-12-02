@@ -812,6 +812,31 @@ func TestForeverDeadminesObjectRows(t *testing.T) {
 	}
 }
 
+// TestForeverBossPatrolIsNotExported: a boss's own beat is a driver-side input; the run leader's rows have no patrol
+// column, so the same plan with and without it writes the same bytes.
+func TestForeverBossPatrolIsNotExported(t *testing.T) {
+	const base = `{"version":1,"name":"Tiny_Cave","map":70,"entrance":{"x":0,"y":0,"z":0},"legs":[
+	 {"name":"first","to":{"x":20,"y":0,"z":0},"boss":{"entry":6906,"position":{"x":30,"y":0,"z":0},"wait_s":30}}]}`
+	const patrol = `{"entries":[6906],"path":[{"x":30,"y":0,"z":0},{"x":50,"y":0,"z":0}],"period_s":30,"source":"spawn 7"}`
+	plain := parsePlan(t, base)
+	withPatrol := parsePlan(t, strings.Replace(base, `"wait_s":30`, `"wait_s":30,"patrol":`+patrol, 1))
+	if withPatrol.Legs[0].Boss.Patrol == nil {
+		t.Fatal("the test plan carries no patrol")
+	}
+	a, err := BuildForever(plain, Options{Source: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := BuildForever(withPatrol, Options{Source: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ga, gb := WriteForeverSQL([]ForeverReport{a}), WriteForeverSQL([]ForeverReport{b}); ga != gb {
+		_, diff := firstLineDiff(ga, gb)
+		t.Fatalf("boss.patrol reached the rows at line %d:\n  without: %q\n  with:    %q", diff.line, diff.want, diff.got)
+	}
+}
+
 // Wailing Caverns has no object step; the golden file is the export of the plan after the #301 plan round, so the
 // bytes stay pinned when a later plan edit is not meant to reach the rows.
 func TestForeverWailingCavernsUnchanged(t *testing.T) {

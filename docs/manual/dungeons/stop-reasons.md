@@ -81,7 +81,7 @@ Walking, pulling and fighting:
 | `straggler-behind-pack:<role>` | The commander could not walk back to a straggler behind an uncleared pack within 30 s. | Check the pack and the route. |
 | `boss-missing` | The boss was not at the plan's point within the state's wait (`Boss`, 60 s, plus `wait_s` for a patrolling boss). | Check the boss position and `wait_s`; a boss with no spawn row is summoned by an event and must not be a plain boss. |
 | `boss-not-ready` | Before a boss, after both rest windows, the party was still short: the healer under 50% mana or the tank under 70% health. The gate fails closed, so a tank or healer missing from the roster, dead, a ghost, or without a readable bar counts as short, and so does a healer whose power is not mana. | Let the party rest and pull again; check the named member's power type. |
-| `bosses-alive` | At the end, a boss of the run was still alive (a player run's check of every boss up to `--last-leg`). A boss a fight's view saw dead counts as killed even when it died as an add in another pack's fight. | The route or the boss order is wrong. |
+| `bosses-alive` | At the end, a boss of the run was still alive (a player run's check of every boss up to `--last-leg`). A boss a fight's view saw dead counts as killed even when it died as an add in another pack's fight. A roaming boss whose patrol sweep ended without finding him is `boss_missed` at his leg and the run goes on; he is still alive here at the end. | The route or the boss order is wrong. |
 
 Deaths, wipes and the end:
 
@@ -154,7 +154,7 @@ Deaths, wipes and the end:
 | `rest` | Resting failed. | Check the character's state. |
 | `step:<kind>` | A plan step could not be done; the trace records its leg, index, kind and the reason. | Read the trace's `step_failed` event. |
 | `whisper`, `send` | A line could not be sent (a bad whisper word, or a send error). | Check the module's chat grammar and the link. |
-| `recover`, `recover:path` | The ghost run or the raise failed; `recover:path` means the ghost could not get closer to the portal on a walk. | Check the plan's portal and `entrance_trigger`. |
+| `recover`, `recover:path` | The ghost run or the raise failed; `recover:path` means the walk could not get within the portal's reach (`ghost_path_failed` says whether the character was alive and how many points the route had). | Check the plan's `portal` and `entrance_trigger`, and the plan's `outside_route` when the navmesh does not reach the portal in one route. |
 | `raid-convert` | A player-led raid's party would not become a raid: the convert before the second add was refused or never read back. Nothing is walked. | The character must lead the group it owns; check the module and the connection. |
 | `raid-move` | A player-led raid's `--layout` could not be applied: a move was refused, or the roster cannot satisfy the layout (more than five members named into one subgroup, a name the party does not hold, one member named for two subgroups; a member the layout does not name may be swapped into the mover's old subgroup, so a full target subgroup is never itself a reason). Nothing is walked. | Fix the layout; the trace's `raid_layout_refused` names the reason, and a move's `raid_move` event names the member and subgroup. |
 | `raid-group-unsupported` | The session's group layer cannot convert a party to a raid or move a raid member (a build without the raid group calls). The run stops before the sixth add. | Use a build that has the raid group calls. |

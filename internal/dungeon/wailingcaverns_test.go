@@ -1315,3 +1315,50 @@ func TestNaralexReturnHop(t *testing.T) {
 		t.Errorf("the entrance %v to the lip is walkable: the event would need no hop (or the mesh changed)", extra.Entrance)
 	}
 }
+
+// TestWailingKreshPatrolIsForeverCoresBeat: the kresh leg's boss carries ForeverCore's own movement (creature_movement
+// 20027368) as the plan's patrol, point for point, and its period is that loop at the core's 2.5 yd/s walk. A plan edit
+// that moves him off the core's beat, or a guessed point, fails here instead of only on a server.
+func TestWailingKreshPatrolIsForeverCoresBeat(t *testing.T) {
+	p, err := Load(wailingPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := wcPatrolPathsAt(t, wailingForever)["20027368"]
+	if len(want) < 2 {
+		t.Fatalf("the ForeverCore export has %d waypoints for Kresh", len(want))
+	}
+	kl := -1
+	for i, l := range p.Legs {
+		if l.Name == "kresh" {
+			kl = i
+		}
+	}
+	if kl < 0 || p.Legs[kl].Boss == nil || p.Legs[kl].Boss.Patrol == nil {
+		t.Fatalf("legs[%d] (kresh) has no boss patrol", kl)
+	}
+	b := p.Legs[kl].Boss
+	if !slices.Contains(b.Patrol.Entries, b.Entry) {
+		t.Errorf("patrol entries %v do not name the boss %d", b.Patrol.Entries, b.Entry)
+	}
+	if len(b.Patrol.Path) != len(want) {
+		t.Fatalf("patrol path %d points, the core's movement %d", len(b.Patrol.Path), len(want))
+	}
+	var length float64
+	for i := range want {
+		if dist3(b.Patrol.Path[i], want[i]) > 0.01 {
+			t.Errorf("patrol point %d = %v, the core's waypoint %v", i, b.Patrol.Path[i], want[i])
+		}
+		if i > 0 {
+			length += math.Hypot(float64(want[i].X-want[i-1].X), float64(want[i].Y-want[i-1].Y))
+		}
+	}
+	// The core's waypoint movement goes on from the last point to the first; the export's last row is the first point.
+	length += math.Hypot(float64(want[0].X-want[len(want)-1].X), float64(want[0].Y-want[len(want)-1].Y))
+	if period := length / 2.5; math.Abs(float64(b.Patrol.PeriodS)-period) > 0.5 {
+		t.Errorf("patrol period_s %g, the core's %.1f yd loop at 2.5 yd/s is %.1f s", b.Patrol.PeriodS, length, period)
+	}
+	if b.Patrol.Source == "" {
+		t.Error("the patrol names no source")
+	}
+}

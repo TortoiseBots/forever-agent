@@ -449,6 +449,14 @@ type playRun struct {
 	// bosses is the clear's evidence: every plan boss, dead or not.
 	bosses map[string]bool
 	clear  bool
+	// bossSweepOn, bossSweepLeg and bossSweepAt are the roaming boss sweep in progress: the leg it belongs to and the
+	// point it walks next (a pack in the way resumes the sweep there). bossWaitFrom is when the boss's wait began, and
+	// bossMissed names the bosses a sweep did not find: their legs count them not killed and the run goes on.
+	bossSweepOn  bool
+	bossSweepLeg int
+	bossSweepAt  int
+	bossWaitFrom time.Time
+	bossMissed   map[uint32]bool
 
 	// added are the bots this run's own `.bot add` brought online, in order; left is set once LEAVE has done the
 	// end-of-run disband and logouts, so a failed run's cleanup does not repeat them.
@@ -531,7 +539,7 @@ func newPlayRun(route *Route, ports PlayPorts, cfg PlayConfig) *playRun {
 	p := &playRun{
 		cfg: cfg, route: route, ports: ports, lim: cfg.Limits.withDefaults(),
 		farSince: map[string]time.Time{}, farStopAt: map[string]time.Time{}, farStage: map[string]int{},
-		farSummon: newSummonWaiter(), bosses: map[string]bool{},
+		farSummon: newSummonWaiter(), bosses: map[string]bool{}, bossMissed: map[uint32]bool{},
 		pack: -1, pulled: map[int]bool{}, bossKilled: map[uint32]bool{}, encStarted: map[uint32]bool{}, bossEnc: map[uint32]bool{},
 		agentPulled: map[int]bool{}, agentPulledUnit: map[wire.GUID]bool{},
 		strangerPulls: map[wire.GUID]int{}, strangerGaveUp: map[wire.GUID]bool{}, strangerRetry: map[wire.GUID]time.Time{}, reaction: map[int32]bool{},
@@ -878,6 +886,17 @@ func (p *playRun) travel(ctx context.Context) string {
 		return ""
 	}
 	p.refreshSelf()
+	if p.selfMap == portal.Map {
+		for _, pt := range p.route.OutsideRoute {
+			if dist3(p.self, pt) <= PlayArriveYd {
+				continue
+			}
+			p.walkTo(ctx, pt, false, false)
+			if p.stopReason != "" || p.stall != "" {
+				return ""
+			}
+		}
+	}
 	if dist3(p.self, portal.Pos) > PlayArriveYd {
 		p.walkTo(ctx, portal.Pos, false, false)
 		if p.stopReason != "" || p.stall != "" {
@@ -1043,7 +1062,7 @@ func (p *playRun) legWalk(ctx context.Context) string {
 	if p.stepIdx < len(leg.Steps) {
 		return StateSteps
 	}
-	if leg.Boss != nil && !p.bossDone(leg.Boss.Entry) {
+	if leg.Boss != nil && !p.bossDone(leg.Boss.Entry) && !p.bossMissed[leg.Boss.Entry] {
 		return StateBoss
 	}
 	if p.legIdx >= p.lastLeg {

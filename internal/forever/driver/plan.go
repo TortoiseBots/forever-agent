@@ -101,6 +101,9 @@ type Route struct {
 	EntranceTele string
 	OutsideTele  string
 	Portal       *Portal
+	// OutsideRoute are the plan's points on the portal's map, walked in order before the portal by TRAVEL and by the
+	// recovery after a release. Empty: straight to the portal.
+	OutsideRoute []Vec3
 	// LevelLo and LevelHi are the plan's level band; 0, 0 when the plan gives none.
 	LevelLo, LevelHi int
 	Fleers           map[uint32]bool
@@ -203,6 +206,8 @@ type Boss struct {
 	// WaitS is the plan's wait for a patrolling boss; a watch route keeps it (the module runs the wait), the run
 	// route refuses it.
 	WaitS float64
+	// Patrol is the boss's own beat: the player run sweeps it once the wait is up and the boss is not seen.
+	Patrol *Patrol
 	// Tactics is the plan's fight tactics for the boss, filled in the player modes only (the run mode refuses them):
 	// the player run orders its kill order and never_target, and leaves the cast's circle itself (move_out).
 	Tactics *tactics.Tactics
@@ -403,6 +408,9 @@ func newRoute(p *dungeon.Plan, mode routeMode, lastLeg string) (*Route, error) {
 	if p.Portal != nil {
 		r.Portal = &Portal{Map: p.Portal.Map, Pos: vec(p.Portal.Point)}
 	}
+	for _, pt := range p.OutsideRoute {
+		r.OutsideRoute = append(r.OutsideRoute, vec(pt))
+	}
 	for _, b := range p.Avoid {
 		r.Avoid = append(r.Avoid, Box{Min: vec(b.Min), Max: vec(b.Max)})
 	}
@@ -571,6 +579,9 @@ func newRoute(p *dungeon.Plan, mode routeMode, lastLeg string) (*Route, error) {
 				if mode == modeRun && pl.Boss.WaitS != 0 {
 					refuse(bw, "wait_s", "a boss wait for a patrolling boss is not run by this round")
 				}
+				if mode == modeRun && pl.Boss.Patrol != nil {
+					refuse(bw, "patrol", "a roaming boss's sweep is not run by this round")
+				}
 				if len(pl.Boss.PhaseEntries) > 0 {
 					refuse(bw, "phase_entries", "an encounter's phase entries are not run by this round")
 				}
@@ -602,6 +613,13 @@ func newRoute(p *dungeon.Plan, mode routeMode, lastLeg string) (*Route, error) {
 				}
 			}
 			l.Boss = &Boss{Leg: i, Entry: pl.Boss.Entry, Pos: vec(pl.Boss.Position), First: skipEntries(pl.Boss.First, l.Skip), Radius: pl.Boss.Radius, Tactics: bossTactics}
+			if pl.Boss.Patrol != nil {
+				pt := &Patrol{Entries: append([]uint32(nil), pl.Boss.Patrol.Entries...), PeriodS: float64(pl.Boss.Patrol.PeriodS)}
+				for _, pos := range pl.Boss.Patrol.Path {
+					pt.Path = append(pt.Path, vec(pos))
+				}
+				l.Boss.Patrol = pt
+			}
 			if mode != modeRun {
 				l.Boss.WaitS = float64(pl.Boss.WaitS)
 			}

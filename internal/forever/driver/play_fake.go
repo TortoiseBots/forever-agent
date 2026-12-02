@@ -90,6 +90,10 @@ type PlayFake struct {
 	// Graveyard is where a released ghost stands, on the plan's portal map: the plan's portal, 40 yd out, unless a test
 	// scripts another point.
 	Graveyard Vec3
+	// ReleaseAlive makes Release answer like an instance's entrance graveyard: the character is put at the graveyard
+	// ALIVE instead of as a ghost (the core revives it at the teleport), so the recovery walks it back as a living
+	// character.
+	ReleaseAlive bool
 
 	units []Unit
 	// objects is the scripted game objects the steps read back (Objects is the PlayerPort's view), and UseNoChange
@@ -163,9 +167,10 @@ type PlayFake struct {
 	Offer    *RezOffer
 	Used     []uint32
 	Gossips  []int
-	// TriggeredAt is when the entrance trigger was sent; TriggerFails makes it do nothing, so the agent never
-	// arrives on the plan's map.
+	// TriggeredAt is when the entrance trigger was last sent; Triggers counts every send; TriggerFails makes it do
+	// nothing, so the agent never arrives on the plan's map.
 	TriggeredAt  time.Time
+	Triggers     int
 	TriggerFails bool
 	// OnWalk, when set, is asked before a walk of that destination: a test scripts the party's state there.
 	OnWalk func(f *PlayFake, to Vec3)
@@ -1249,9 +1254,14 @@ func (f *PlayFake) Rest(ctx context.Context, limit time.Duration) error {
 // Phase is the character's state.
 func (f *PlayFake) Phase() PlayerPhase { return f.SelfPhase }
 
-// Release makes the character a ghost at the graveyard on the plan's portal map.
+// Release makes the character a ghost at the graveyard on the plan's portal map, or alive there when ReleaseAlive
+// scripts an instance's entrance graveyard.
 func (f *PlayFake) Release() error {
-	f.Released, f.SelfPhase = true, PhaseGhost
+	f.Released = true
+	f.SelfPhase = PhaseGhost
+	if f.ReleaseAlive {
+		f.SelfPhase = PhaseAlive
+	}
 	if p, mapID := f.portal(); p != nil {
 		f.SelfPos, f.GoldenOwner.SelfMap = f.Graveyard, mapID
 		f.trail = nil // a teleport is no walk: a trailing bot starts over from where the agent stands
@@ -1423,6 +1433,7 @@ func (f *PlayFake) PlayerGUIDOfCounter(uint64) (wire.GUID, bool) { return wire.G
 // EnterAreaTrigger takes the agent into the instance, and every bot that follows its owner with it.
 func (f *PlayFake) EnterAreaTrigger(id int32) error {
 	f.TriggeredAt = f.Clock.Now()
+	f.Triggers++
 	if f.TriggerFails {
 		return nil
 	}
