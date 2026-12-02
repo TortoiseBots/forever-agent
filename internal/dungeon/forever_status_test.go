@@ -100,11 +100,13 @@ func TestSharedPlansKeepTurtleContent(t *testing.T) {
 		{"razorfen_kraul", map[uint32]int{62501: 9, 62502: 5, 62503: 1}},
 		// Scarlet Graveyard's Turtle spawns: the Scarlet Jailer pack (14), Duke Dreadmoore and Scorn.
 		{"scarlet_graveyard", map[uint32]int{61971: 14, 61972: 1, 14693: 1}},
-		// Scarlet Library's Turtle boss, Brother Wystan.
-		{"scarlet_library", map[uint32]int{61983: 1}},
-		// Scarlet Armory's Turtle boss, Armory Quartermaster Daghelm.
-		{"scarlet_armory", map[uint32]int{61982: 1}},
-		// Scarlet Cathedral has no Turtle-only entry: its refused field is the Mograine hold, pinned by
+		// Scarlet Library's Turtle boss Brother Wystan (61983) was dropped by the 2026-12-02 Karrz import round:
+		// the core has no map-189 spawn of him and the leg keeps its real pulls (TestForeverScarletLibraryRowsMatchTheCoreSpawns).
+		{"scarlet_library", nil},
+		// Scarlet Armory's Turtle boss Armory Quartermaster Daghelm (61982) was dropped by the same round for the
+		// same reason (TestForeverScarletArmoryRowsMatchTheCoreSpawns).
+		{"scarlet_armory", nil},
+		// Scarlet Cathedral has no Turtle-only entry: its Mograine hold is carried as a hold row and pinned by
 		// TestScarletCathedralKeepsMograineHold.
 		{"scarlet_cathedral", nil},
 		// Razorfen Downs' Turtle-only Death's Head room: the Worshipper pack, the Servitor and Battleguard
@@ -191,11 +193,12 @@ func TestSharedPlansKeepTurtleContent(t *testing.T) {
 		}
 		// A plan with Turtle-only units cannot be cleared for Forever, so it says refused. Wailing Caverns has no such
 		// unit, and its three core spawn rows and the off-tiles point were re-placed in the #301 plan round; the Naralex
-		// event (#314) has none either and exports since gossip and hold rows are carried. Those two are the exported ones;
+		// event (#314) has none either and exports since gossip and hold rows are carried. The 2026-12-02 Karrz import
+		// round dropped the two Scarlet Turtle bosses and re-anchored the other rows, so those three wings export too;
 		// Blackfathom Deeps matches the data but needs swimming, so it is blocked.
 		want := ForeverRefused
 		switch tc.plan {
-		case "wailing_caverns", "wailing_caverns-extra":
+		case "wailing_caverns", "wailing_caverns-extra", "scarlet_library", "scarlet_armory", "scarlet_cathedral":
 			want = ForeverExported
 		case "blackfathom_deeps":
 			want = ForeverBlocked
@@ -230,10 +233,42 @@ func TestUpperBlackrockSpireKeepsValthalak(t *testing.T) {
 	}
 }
 
-// TestScarletCathedralKeepsMograineHold: Scarlet Cathedral's Forever check stopped on plan-export's refusal of
-// legs[1].boss.hold, because the module's plan table has no hold rows. The plan keeps the hold for the Turtle stack
-// (the Mograine/Whitemane event: instance data 1 at 4, Whitemane 3977 summoned when it ends), so a Forever check must
-// not delete it to make the plan export.
+// TestScarletWingsDroppedTheirTurtleBosses pins the owner decision of the 2026-12-02 import round: Brother Wystan
+// (61983, Scarlet Library) and Armory Quartermaster Daghelm (61982, Scarlet Armory) are Turtle additions ForeverCore
+// does not spawn, and the shared plans no longer carry them, so a Forever run can clear both wings. A Turtle draft run
+// of these wings therefore no longer represents those two encounters; the plans stay draft and neither stack has
+// live-checked them, and the manual's shared-plan note records the decision.
+func TestScarletWingsDroppedTheirTurtleBosses(t *testing.T) {
+	for _, tc := range []struct {
+		plan  string
+		entry uint32
+	}{
+		{"scarlet_library", 61983},
+		{"scarlet_armory", 61982},
+	} {
+		p, err := Load(filepath.Join(plansDir, tc.plan+".json"))
+		if err != nil {
+			t.Errorf("%s: %v", tc.plan, err)
+			continue
+		}
+		for _, l := range p.Legs {
+			if l.Boss != nil && l.Boss.Entry == tc.entry {
+				t.Errorf("%s: boss %d (Turtle-only) is still in the plan; the 2026-12-02 round dropped it", tc.plan, tc.entry)
+			}
+			for _, g := range l.PullGroups {
+				for _, e := range g.Entries {
+					if e == tc.entry {
+						t.Errorf("%s: entry %d (Turtle-only boss) is still a pull member", tc.plan, tc.entry)
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestScarletCathedralKeepsMograineHold: Scarlet Cathedral's Forever export now carries the Mograine hold as a hold
+// row (the event: instance data 1 at 4, Whitemane 3977 summoned when it ends), and the plan keeps it for the Turtle
+// stack. The 2026-12-02 Karrz import round must not delete it to make the plan export.
 func TestScarletCathedralKeepsMograineHold(t *testing.T) {
 	p, err := Load(filepath.Join(plansDir, "scarlet_cathedral.json"))
 	if err != nil {
@@ -258,8 +293,8 @@ func TestScarletCathedralKeepsMograineHold(t *testing.T) {
 	if !whitemane {
 		t.Errorf("scarlet_cathedral: the hold's entries %v name no Whitemane (3977)", h.Entries)
 	}
-	if word, _, _ := strings.Cut(p.ForeverStatus, " "); word != ForeverRefused {
-		t.Errorf("scarlet_cathedral: forever_status %q, want %s: the module has no hold rows", p.ForeverStatus, ForeverRefused)
+	if word, _, _ := strings.Cut(p.ForeverStatus, " "); word != ForeverExported {
+		t.Errorf("scarlet_cathedral: forever_status %q, want %s", p.ForeverStatus, ForeverExported)
 	}
 }
 
@@ -281,12 +316,12 @@ func TestBatchPlansKeepTheirContent(t *testing.T) {
 			"26c0ebdf712e41ebc16647f49425739ba891525a066736b824dffd2c10452e41"},
 		{"scarlet_graveyard", 5, 0, 49, 140,
 			"7c5bf4fb0c9ac3a9379209e220f80943bd5fea4727848317f017d4df9750909a"},
-		{"scarlet_library", 3, 0, 42, 83,
-			"19750c7881152e656d219e3071919f197709de41deb66f9f37490fb477e077a8"},
-		{"scarlet_armory", 2, 0, 42, 82,
-			"c439e3505e0a25e8140534426568aec110b7e456b4e297980b1d7363eb2a1f28"},
+		{"scarlet_library", 3, 0, 40, 76,
+			"e6273b8beac56d2f7af3d8826c9ec1e7b7166bf70a0a31653884823b22b9a1a5"},
+		{"scarlet_armory", 2, 0, 35, 67,
+			"8418da343f1c22cb49ca3d8ec34b8cf168ec16a38d9b6850e701f17f93280e47"},
 		{"scarlet_cathedral", 2, 0, 53, 95,
-			"895edd895cbec3c64f7c277e1d8bce4691978e81d463f284ed9649ab9ec1810d"},
+			"77fe988cefebfa56b7247a7020047da020e9e792ca5310f1e64afe89ea137d17"},
 		{"razorfen_downs", 4, 0, 79, 238,
 			"05a96166810bfa00ed55ec37bfa5891b984c6116aec30e70365320a311e7fa90"},
 		{"uldaman", 14, 10, 65, 209,
