@@ -265,18 +265,24 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 					continue
 				}
 				why := fmt.Sprintf("hire %s is not within 10 yd of the arena", h.name)
-				wrongTo, wrong := curWrong[h.name]
-				if !wrong && a != nil && lastStateSeen[h.name] && lastStateMap[h.name] != uint32(a.Map) {
-					// This pass's read failed: the newest readable state still
-					// explains why the hire is out instead of an older distance.
-					wrongTo, wrong = lastStateMap[h.name], true
-				}
+				wrongTo, freshMap := curWrong[h.name]
+				lastTo, lastReadable := lastStateMap[h.name], lastStateSeen[h.name]
 				switch {
 				case refused[h.name] != nil:
 					why += fmt.Sprintf(" (the teleport was refused: %v)", refused[h.name])
-				case wrong && a != nil:
+				case freshMap && a != nil:
 					why += fmt.Sprintf(" (its own state places it on map %d, not the arena's map %d)",
 						wrongTo, a.Map)
+				case lastReadable && a != nil && lastTo != uint32(a.Map):
+					// This pass's read failed: label the map as the last
+					// readable one and keep the units distance, so a retry
+					// that may have moved the hire is not called a fresh map.
+					why += fmt.Sprintf(" (the last readable state placed it on map %d, not the arena's map %d",
+						lastTo, a.Map)
+					if seenDist[h.name] {
+						why += fmt.Sprintf("; the units read last saw it at %.1f yd", lastDist[h.name])
+					}
+					why += "; the final state read was unavailable)"
 				case seenDist[h.name] && seenState[h.name]:
 					why += fmt.Sprintf(" (last seen at %.1f yd; its own state read says %.1f yd)",
 						lastDist[h.name], stateDist[h.name])

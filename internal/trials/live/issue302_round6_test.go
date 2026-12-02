@@ -661,4 +661,7 @@ func TestHireStopReasonKeepsTheLastReadableMap(t *testing.T) {
 	if !strings.Contains(why, "Bmage") || !strings.Contains(why, "map 1") || !strings.Contains(why, "map 0") {
 		t.Fatalf("the reason must keep the last readable map and name both: %q", why)
 	}
+	if !strings.Contains(why, "last readable state") || !strings.Contains(why, "final state read was unavailable") {
+		t.Fatalf("a saved map must be labelled as the last readable one: %q", why)
+	}
 }
