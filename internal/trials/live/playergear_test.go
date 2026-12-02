@@ -1484,3 +1484,43 @@ func TestPlayerGearSnapshotRepairDoesNotDisplaceTheOffHand(t *testing.T) {
 		t.Fatalf("the off-hand piece must stay worn, slot16=%d", gw.wornEntry(16))
 	}
 }
+
+// TestPlayerGearSnapshotKeepsAnUntouchedMismatchWhenTheRepairProofFails: a
+// repair of one slot and a failed proof read must not erase a difference the
+// first read already proved in another slot.
+func TestPlayerGearSnapshotKeepsAnUntouchedMismatchWhenTheRepairProofFails(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	const (
+		wornEntry   = int32(1111)
+		repairEntry = int32(2362)
+	)
+	gw.wear(0, wornEntry)
+	bagged := gw.putBag(repairEntry, 1)
+	gw.mu.Lock()
+	other := gw.newGUIDLocked()
+	gw.mu.Unlock()
+	st := playerGearState{SnapshotSet: true, Snapshot: map[string]playerGearPiece{
+		slotKey(0): {Slot: 0, Entry: int64(wornEntry), GUID: other},    // wrong instance, untouched
+		slotKey(5): {Slot: 5, Entry: int64(repairEntry), GUID: bagged}, // empty slot, repairable
+	}}
+	calls := 0
+	inner := gw.sf.tbFn
+	gw.sf.tbFn = func(line string) []string {
+		if strings.HasPrefix(line, ".tb gear") {
+			calls++
+			if calls >= 3 {
+				return []string{"error code=gateway cmd=gear msg=timeout #T"}
+			}
+		}
+		return inner(line)
+	}
+	io := s.playerGearIOOf(rep, "Atank")
+	diff, proved, unproved := io.proveSnapshot(context.Background(), &st)
+	if proved || !strings.Contains(diff, "slot 0") || !strings.Contains(unproved, "after putting a pre-trial piece back failed") {
+		t.Fatalf("the untouched mismatch must survive the failed proof read: diff=%q proved=%v unproved=%q", diff, proved, unproved)
+	}
+	if gw.wornEntry(5) != repairEntry {
+		t.Fatalf("the repair itself must still have run, slot5=%d", gw.wornEntry(5))
+	}
+}

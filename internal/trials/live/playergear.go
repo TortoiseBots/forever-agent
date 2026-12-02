@@ -984,7 +984,8 @@ func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearSta
 	// Repair first: a snapshot slot that is empty (or wears another copy of
 	// the same item) and whose instance is in the bags gets that instance
 	// back. A slot holding a different item is never emptied.
-	repaired := false
+	pre := slots
+	repairedSlots := map[int]bool{}
 	for slot := 0; slot <= 18 && repair; slot++ {
 		want, had := st.snapshotPiece(slot)
 		if !had || strings.TrimSpace(want.GUID) == "" {
@@ -1007,6 +1008,7 @@ func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearSta
 			continue // nothing to put back (the compare below names it)
 		}
 		io.Reason = fmt.Sprintf("teardown: put the pre-trial instance %s back in slot %d", want.GUID, slot)
+		repairedSlots[slot] = true
 		moved, eerr := io.equip(ctx, want)
 		if eerr != nil {
 			if moved != "" && moved != instanceKey(want.GUID) {
@@ -1016,12 +1018,17 @@ func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearSta
 			}
 			continue // the compare below names the slot that still differs
 		}
-		repaired = true
 	}
-	if repaired {
-		if slots, err = io.gearSlots(ctx); err != nil {
-			return "", false, "the gear read after putting a pre-trial piece back failed: " + err.Error()
+	if len(repairedSlots) > 0 {
+		next, rerr := io.gearSlots(ctx)
+		if rerr != nil {
+			// The first read's differences in slots no repair touched still
+			// stand: only the repaired slots are left to the read that failed.
+			d, u := snapshotCompare(st, pre, EquipmentSnapshot{}, nil, repairedSlots)
+			u = append(u, "the gear read after putting a pre-trial piece back failed: "+rerr.Error())
+			return strings.Join(d, "; "), false, strings.Join(u, "; ")
 		}
+		slots = next
 	}
 	// A repaired slot may now be occupied by a piece the module's read does
 	// not name, so the client rows are read only after every repair attempt.
@@ -1044,8 +1051,22 @@ func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearSta
 			eqErr = fmt.Errorf("the client equipment read failed: %w", eqErr)
 		}
 	}
-	var diffs, unprovedSlots []string
+	diffs, unprovedSlots := snapshotCompare(st, slots, eq, eqErr, nil)
+	if len(unprovedSlots) > 0 {
+		return strings.Join(diffs, "; "), false, strings.Join(unprovedSlots, "; ")
+	}
+	return strings.Join(diffs, "; "), len(diffs) == 0, ""
+
+}
+
+// snapshotCompare names the slots whose worn piece differs from the snapshot
+// (diffs) and the slots only a client row could name (unproved). skip holds
+// the slots a repair already changed.
+func snapshotCompare(st playerGearState, slots map[int]tbcmd.GearSlot, eq EquipmentSnapshot, eqErr error, skip map[int]bool) (diffs, unproved []string) {
 	for slot := 0; slot <= 18; slot++ {
+		if skip[slot] {
+			continue
+		}
 		want, had := st.snapshotPiece(slot)
 		got := slots[slot]
 		if !had {
@@ -1079,7 +1100,7 @@ func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearSta
 			if eqErr != nil {
 				why = eqErr.Error()
 			}
-			unprovedSlots = append(unprovedSlots, fmt.Sprintf(
+			unproved = append(unproved, fmt.Sprintf(
 				"slot %d: the module's gear read names no instance and %s (item %d)",
 				slot, why, want.Entry))
 			continue
@@ -1089,10 +1110,7 @@ func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearSta
 				slot, guid, want.GUID))
 		}
 	}
-	if len(unprovedSlots) > 0 {
-		return strings.Join(diffs, "; "), false, strings.Join(unprovedSlots, "; ")
-	}
-	return strings.Join(diffs, "; "), len(diffs) == 0, ""
+	return diffs, unproved
 }
 
 // equipRowGUID is the instance a slot wears according to the client's own

@@ -2902,6 +2902,11 @@ func (p *Provisioner) restoreTrialGear(ctx context.Context, character string, be
 			p.Ledger.Add(map[string]any{"kind": "gear_restore", "bot": character, "slot": slot,
 				"item_guid": want, "result": eres.Result, "why": eres.Why, "error": errText(eerr)})
 		}
+		if eerr == nil && eres.Result != "equipped" {
+			// An explicit refusal changed nothing: the slot stays a proved
+			// difference for the fallback when the proof read fails.
+			delete(repaired, slot)
+		}
 	}
 	if len(repaired) == 0 {
 		// Nothing was sent: the first read's difference stands, and no
