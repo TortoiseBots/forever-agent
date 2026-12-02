@@ -1085,12 +1085,21 @@ func (s *LiveSetup) playerGearIOOf(r *Repeat, player string) *playerGearIO {
 // prove every slot back even when a move's record is lost. A later repeat of
 // the same trial continues its snapshot instead of restoring between repeats.
 func (s *LiveSetup) beginPlayerGear(ctx context.Context, r *Repeat, io *playerGearIO, path string, st *playerGearState, eq EquipmentSnapshot) string {
-	trial, repeat := "", 0
+	trial, repeat, run := "", 0, ""
 	if r != nil {
-		trial, repeat = r.TrialID, r.Index
+		trial, repeat, run = r.TrialID, r.Index, r.Run
 	}
-	if repeat > 0 && (len(st.Moves) > 0 || st.SnapshotSet) {
-		continues := st.SnapshotSet && st.SnapshotTrial == trial && repeat > st.SnapshotRepeat
+	if len(st.Moves) > 0 || st.SnapshotSet {
+		// A later repeat of the same run and trial continues its snapshot (the
+		// kit is already on, and the next repeat must not undo it between
+		// repeats); the same repeat's own record continues too, because the
+		// trial's player steps run one after another (the gear kit, then the
+		// off-hand). Everything else is a leftover: an earlier trial's or an
+		// earlier run's record (or one a killed run left) is cleaned BEFORE
+		// this trial starts, so the sweep never starts a trial on a character
+		// whose bags or slots the bench changed and did not prove back. The
+		// cleanup destroys only the instances the journal names.
+		continues := st.SnapshotSet && st.SnapshotTrial == trial && st.SnapshotRun == run && repeat >= st.SnapshotRepeat
 		if !continues {
 			summary, ok, diff := recoverPlayerGear(ctx, io, path, st)
 			if diff != "" {
@@ -1128,7 +1137,7 @@ func (s *LiveSetup) beginPlayerGear(ctx context.Context, r *Repeat, io *playerGe
 		}
 		pieces[slot] = p
 	}
-	st.setSnapshot(pieces, trial, repeat)
+	st.setSnapshot(pieces, trial, repeat, run)
 	if err := st.save(path); err != nil {
 		return "the pre-trial gear read cannot be recorded (" + err.Error() + "); nothing was moved"
 	}

@@ -159,6 +159,17 @@ func (gw *playerGearWorld) bagUnits(entry int32) int {
 	return n
 }
 
+// bagUnitsLocked is bagUnits for a caller already holding gw.mu (tbAnswer).
+func (gw *playerGearWorld) bagUnitsLocked(entry int32) int {
+	n := 0
+	for _, it := range gw.bags {
+		if it.entry == entry {
+			n += it.count
+		}
+	}
+	return n
+}
+
 func (gw *playerGearWorld) bagHasGUID(guid string) bool {
 	gw.mu.Lock()
 	defer gw.mu.Unlock()
@@ -497,7 +508,7 @@ func (gw *playerGearWorld) tbAnswer(line string) []string {
 				delete(gw.server, slot)
 				gw.ownMoveUpdateLocked()
 				return []string{fmt.Sprintf("removeitem bot=%s guid=%s item=%d removed=1 left=%d from=worn",
-					f[2], want, it.entry, gw.bagUnits(it.entry))}
+					f[2], want, it.entry, gw.bagUnitsLocked(it.entry))}
 			}
 			for i, it := range gw.bags {
 				if itemCounter(it.guid) != want {
@@ -510,7 +521,7 @@ func (gw *playerGearWorld) tbAnswer(line string) []string {
 				gw.bags = append(gw.bags[:i], gw.bags[i+1:]...)
 				gw.ownMoveUpdateLocked()
 				return []string{fmt.Sprintf("removeitem bot=%s guid=%s item=%d removed=%d left=%d from=bags",
-					f[2], want, it.entry, take, gw.bagUnits(it.entry))}
+					f[2], want, it.entry, take, gw.bagUnitsLocked(it.entry))}
 			}
 			return []string{fmt.Sprintf("TortoiseBots: %s does not hold instance %s (no-such-item).", f[2], want)}
 		}
@@ -1014,14 +1025,16 @@ func TestLogIncompleteOnlyForACoreWithoutTheWatch(t *testing.T) {
 }
 
 // TestPlayerGearSecondTrialInOneSessionDoesNotRepeatTheMoves: the kit is
-// already worn (the server's own read says so), so a later trial in the same
-// session gives and equips nothing, and the first trial's teardown still
-// restores everything.
+// already worn (the server's own read says so), so a later repeat of the same
+// trial gives and equips nothing, and the trial's teardown still restores
+// everything. (A later TRIAL does not continue the snapshot: it restores the
+// earlier trial's moves first, so it never starts on leftovers.)
 func TestPlayerGearSecondTrialInOneSessionDoesNotRepeatTheMoves(t *testing.T) {
 	gw := newPlayerGearWorld(t)
 	s, rep := gearSetup(gw)
 	gw.wearOwnGear()
 	trial := kitTrial("warrior", "dps", 40, "player_gear")
+	rep.Index = 1
 	if row := s.ensurePlayerGear(context.Background(), rep, trial); !rowOK(row) {
 		t.Fatalf("first trial: %v", row)
 	}
@@ -1029,6 +1042,7 @@ func TestPlayerGearSecondTrialInOneSessionDoesNotRepeatTheMoves(t *testing.T) {
 	// The client's view is stale: nothing it shows may make the bench repeat a
 	// move (the server's gear read is the only proof).
 	gw.staleSnapshot(map[int]gearPiece{})
+	rep.Index = 2 // the next repeat of the same trial continues its snapshot
 	if row := s.ensurePlayerGear(context.Background(), rep, trial); !rowOK(row) {
 		t.Fatalf("second trial: %v", row)
 	}
@@ -1200,7 +1214,7 @@ func TestPlayerGearSnapshotComparesTheModuleInstanceForm(t *testing.T) {
 
 	// A snapshot this bench recorded keeps the module's own form.
 	rec := playerGearState{}
-	rec.setSnapshot(map[int]playerGearPiece{16: {Slot: 16, Entry: int64(entry), GUID: client}}, "t", 0)
+	rec.setSnapshot(map[int]playerGearPiece{16: {Slot: 16, Entry: int64(entry), GUID: client}}, "t", 0, "")
 	if got, _ := rec.snapshotPiece(16); got.GUID != itemCounter(client) {
 		t.Fatalf("the record must keep the module's instance form %q, holds %q", itemCounter(client), got.GUID)
 	}
