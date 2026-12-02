@@ -27,6 +27,7 @@ When you want to drive a character from a script, read the daemon area; for a du
 * [RPC basics](daemon/rpc-basics.md) - Call a forever serve daemon's methods with the rpc command or any HTTP client, and understand the request envelope, errors and timeouts.
 * [Status and world reads](daemon/status-and-world-reads.md) - Read the character's own state and the units, game objects, ground spells, item data and map picture around it.
 * [Movement](daemon/movement.md) - Move the character with straight walks, navmesh routes and follow loops, ask the navmesh what ground is walkable, and check a walk live.
+* [Transports](daemon/transports.md) - Board a stopped lift, tram or ship, ride it with the transport block on every movement packet, and step off at a stop.
 * [Method index](daemon/method-index.md) - Every method a forever serve daemon registers, with its parameters, what it does and the page that explains it.
 * [The client brain](daemon/brain.md) - Run the client brain on the serving character, cast through its cast port, and read its decisions, holds and spell data.
 * [Events and logs](daemon/events-and-logs.md) - Read the combat log, the session's ordered event stream and the chat log, with cursors and long-poll waits.

@@ -70,7 +70,7 @@ Call shape and errors are on [RPC basics](rpc-basics.md). Units are also what
 | `guild`, `guild_name` | GUID, string | The character's own guild (omitted while none), and the guild of the last confirmed invite. |
 | `state`, `error`, `reconnect_attempt`, `reconnect_limit` | string, string, int | The link's lifecycle (`online`, `reconnecting`, `offline`), why it is not online, and the attempt number and budget. |
 | `locale`, `addon` | string | Client language claimed, and `on` or `off` for the add-on transport. |
-| `transport` | object | The transport the character's own object stands on: `guid`, `x`, `y`, `z`, `o` (its offset in the transport's frame). Omitted on the ground. `x/y/z` stay the client's own position. |
+| `transport` | object | The transport the character stands on: `guid`, `x`, `y`, `z`, `o` (its offset in the transport's frame). Omitted on the ground. The row's `x/y/z` follow the placed transport while the character is aboard, and the ride is reported from the client's own `board` even before the server states it (see [transports](transports.md)). |
 
 Example (abbreviated):
 
@@ -173,7 +173,8 @@ meaningless, so the row never matches a `within`/`radius` filter. Local readers 
 unit aboard it keeps the last world position the server sent, the map frame leaves it out, and a teleport onto it
 does not relocate the unit until the ship is back on this map.
 
-Boarding a transport is not supported yet; a unit already aboard is visible through its `transport` field.
+Boarding is the [transports](transports.md) page's `board` method; a unit already aboard is visible through its
+`transport` field and a character the client put aboard reports the ride there too.
 
 Using or opening one is on [quests and loot](../player-actions/quests-and-loot.md).
 

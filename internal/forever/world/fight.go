@@ -937,15 +937,16 @@ func (s *session) moverPos(i int) float32 {
 		}
 		return s.report.Position[i]
 	}
+	x, y, z, o := s.mover.Position()
 	switch i {
 	case 0:
-		return s.mover.X
+		return x
 	case 1:
-		return s.mover.Y
+		return y
 	case 2:
-		return s.mover.Z
+		return z
 	}
-	return s.mover.O
+	return o
 }
 
 // normalizeAngle folds an angle into (-pi, pi].
