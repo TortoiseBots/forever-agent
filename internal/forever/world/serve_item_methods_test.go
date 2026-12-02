@@ -406,3 +406,20 @@ func TestServeEquipRefusesAnotherCopyThanTheProvedOne(t *testing.T) {
 		t.Fatal("the refused equip sent a packet")
 	}
 }
+
+// The act resolves the source row itself from a fresh inventory read; the
+// expectation travels with the step, so a row that holds another copy by then
+// is refused before any packet.
+func TestActEquipRefusesAnotherCopyThanTheProvedOne(t *testing.T) {
+	f := newItemWorld(t)
+	before := len(f.sent)
+	err := f.s.actEquip(context.Background(), &actState{}, ActStep{Verb: "equip", Args: map[string]string{
+		"slot": "36", "dst": "15", "expect_guid": "0xdeadbeef",
+	}})
+	if err == nil || !strings.Contains(err.Error(), "another copy") {
+		t.Fatalf("a different copy than the proved instance must be refused: %v", err)
+	}
+	if len(f.sent) != before {
+		t.Fatal("the refused equip sent a packet")
+	}
+}

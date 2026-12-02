@@ -343,6 +343,9 @@ func (s *session) actEquip(ctx context.Context, a *actState, step ActStep) error
 	if err != nil {
 		return err
 	}
+	if want, ok := step.Args["expect_guid"]; ok && want != "" && !strings.EqualFold(it.GUID.String(), want) {
+		return fmt.Errorf("equip: the named row holds another copy (%s), not the instance the caller proved", it.GUID)
+	}
 	src := items.Pos{Container: it.Container, Slot: it.Slot}
 	if it.Container == items.BackpackContainer && it.Slot < items.EquippedSlots {
 		return fmt.Errorf("entry %d is already equipped at slot %d", it.Entry, it.Slot)

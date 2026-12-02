@@ -2862,26 +2862,29 @@ func (p *Provisioner) restoreTrialGear(ctx context.Context, character string, be
 		return gearUnproved, "the gear read after the teardown failed: " + tbErrText(err, nil)
 	}
 	diff := gearSlotDiff(before, now)
-	if repair {
-		for _, slot := range diff {
-			want := canonGUID(before[slot].GUID)
-			if want == "" {
-				continue
-			}
-			if _, worn := wornSlotByGUID(now, want); worn {
-				continue
-			}
-			tctx, cancel := p.ctxOf(ctx)
-			eres, eerr := p.TB.EquipItemInstance(tctx, character, want)
-			cancel()
-			if p.Ledger != nil {
-				p.Ledger.Add(map[string]any{"kind": "gear_restore", "bot": character, "slot": slot,
-					"item_guid": want, "result": eres.Result, "why": eres.Why, "error": errText(eerr)})
-			}
-		}
-	}
 	if len(diff) == 0 {
 		return gearRestored, ""
+	}
+	if !repair {
+		// The ordered undo failed: the first read already proved the
+		// difference, and a second read could only lose it.
+		return gearMismatch, gearDiffText(before, now, diff)
+	}
+	for _, slot := range diff {
+		want := canonGUID(before[slot].GUID)
+		if want == "" {
+			continue
+		}
+		if _, worn := wornSlotByGUID(now, want); worn {
+			continue
+		}
+		tctx, cancel := p.ctxOf(ctx)
+		eres, eerr := p.TB.EquipItemInstance(tctx, character, want)
+		cancel()
+		if p.Ledger != nil {
+			p.Ledger.Add(map[string]any{"kind": "gear_restore", "bot": character, "slot": slot,
+				"item_guid": want, "result": eres.Result, "why": eres.Why, "error": errText(eerr)})
+		}
 	}
 	after, err := p.gearSlots(ctx, character)
 	if err != nil {
@@ -2891,6 +2894,11 @@ func (p *Provisioner) restoreTrialGear(ctx context.Context, character string, be
 	if len(diff) == 0 {
 		return gearRestored, ""
 	}
+	return gearMismatch, gearDiffText(before, after, diff)
+}
+
+// gearDiffText renders the slots that differ for the teardown's evidence.
+func gearDiffText(before, after map[int]tbcmd.GearSlot, diff []int) string {
 	parts := make([]string, 0, len(diff))
 	for _, slot := range diff {
 		want := gearSlotKey(before[slot])
@@ -2904,7 +2912,7 @@ func (p *Provisioner) restoreTrialGear(ctx context.Context, character string, be
 		}
 		parts = append(parts, fmt.Sprintf("slot %d: instance %s is not worn (gear shows %s)", slot, want, got))
 	}
-	return gearMismatch, strings.Join(parts, "; ")
+	return strings.Join(parts, "; ")
 }
 
 // gearRestore is the outcome of the teardown's gear check: the snapshot is

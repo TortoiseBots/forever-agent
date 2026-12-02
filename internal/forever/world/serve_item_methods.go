@@ -295,6 +295,12 @@ func (s *session) serveEquip(ctx context.Context, p serveEquipParams) (ServeInvI
 	if p.Dst != nil {
 		args["dst"] = strconv.Itoa(*p.Dst)
 	}
+	if p.ExpectGUID != (GUID{}) {
+		// The act resolves the source again from a fresh inventory read: the
+		// expectation travels with it, so the row the packet is built from is
+		// the instance the caller proved.
+		args["expect_guid"] = wire.GUID(p.ExpectGUID).String()
+	}
 	inv := s.inventoryNow()
 	if !inv.Known {
 		return ServeInvItem{}, errors.New("equip: the character's own create has not arrived yet")
