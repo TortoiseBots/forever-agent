@@ -124,9 +124,10 @@ file against the Forever data.
 # Limits
 
 `use_item` is not available to the brain on this path: `CMSG_USE_ITEM` carries the item's on-use spell, and the
-client holds no item data that names it, so the brain's item actions (conjured food and water, potions, healthstones)
-report that refusal and are skipped. `tune_list` and `tune_set` stay refused: the brain's tuning knobs are the
-Turtle daemon's.
+client holds no item data that names it. The brain's item actions (conjured food and water, potions, healthstones)
+pass such an item over instead of failing the tick: the first refusal is remembered for the session, so the entry is
+not tried again and the action moves on to the next usable item. `tune_list` and `tune_set` stay refused: the
+brain's tuning knobs are the Turtle daemon's.
 
 # Related
 

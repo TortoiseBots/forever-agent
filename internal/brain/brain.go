@@ -47,6 +47,10 @@ type Game interface {
 	Emit(e events.Event)
 }
 
+// ErrNoItemData is the refusal of a UseItem whose item the client holds no data for: it cannot name the item's on-use
+// spell, so the call can never work on that session. A brain action passes such an item over instead of failing the tick.
+var ErrNoItemData = errors.New("the client has no item data naming its on-use spell")
+
 // Params are the options of a run of the brain.
 type Params struct {
 	// Strategies are strategy or preset names (see Strategies); the base strategy is always added.
@@ -140,6 +144,7 @@ type memory struct {
 	holds       map[uint32]hold
 	aholds      map[string]hold      // actions that are not casts, held back after a failed call or while the server answers
 	eholds      map[uint32]time.Time // items used a moment ago
+	noData      map[uint32]bool      // items the client cannot name the on-use spell of (ErrNoItemData): passed over for the session
 	failSeen    uint64
 	settleUntil time.Time
 	faceUntil   time.Time
@@ -225,6 +230,22 @@ func (m *memory) entryHeld(entry uint32, now time.Time) bool {
 	return ok
 }
 
+// itemNoData reports whether the client holds no item data naming the item's on-use spell (ErrNoItemData), so a use
+// of it can never be sent on this session.
+func (m *memory) itemNoData(entry uint32) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.noData[entry]
+}
+
+// passOverItem passes an item over for the rest of the session: the client's item data does not change under it, so a
+// retry would only repeat the same refusal.
+func (m *memory) passOverItem(entry uint32) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.noData[entry] = true
+}
+
 func (m *memory) settle(until time.Time) {
 	m.mu.Lock()
 	m.settleUntil = until
@@ -286,7 +307,7 @@ func assemble(g Game, cfg Config, p Params, strats []*Strategy, names []string) 
 		p.OpeningDelay = 2 * time.Second
 	}
 	b := &Brain{g: g, cfg: cfg.withDefaults(), p: p, strategies: strats, names: names, actions: map[string]*Action{},
-		mem: &memory{holds: map[uint32]hold{}, aholds: map[string]hold{}, eholds: map[uint32]time.Time{}}, vals: valueCache{}, restOK: func() bool { return true }, lock: NewMoveLock()}
+		mem: &memory{holds: map[uint32]hold{}, aholds: map[string]hold{}, eholds: map[uint32]time.Time{}, noData: map[uint32]bool{}}, vals: valueCache{}, restOK: func() bool { return true }, lock: NewMoveLock()}
 	b.data = b.cfg.Data
 	b.mem.stat.reset()
 	for _, s := range strats {

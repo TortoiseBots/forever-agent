@@ -1009,11 +1009,8 @@ func restDrink() *Strategy {
 				if e == 0 {
 					return errors.New("no drink in the bags")
 				}
-				if err := c.G.UseItem(ctx, e); err != nil {
-					return err
-				}
-				c.mem.holdEntry(e, c.Now.Add(drinkUseHold))
-				return nil
+				_, err := useConsumable(ctx, c, e, drinkUseHold)
+				return err
 			}}},
 		Rules: []Rule{{Trigger: Trigger{Name: "mana_low", Active: func(c *Ctx) bool {
 			return resting(c) && c.Class().Drinks && drinkEntry(c, false) != 0

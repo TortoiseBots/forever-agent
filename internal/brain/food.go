@@ -165,7 +165,7 @@ func foodEntry(c *Ctx, anyOK bool) uint32 {
 		have[it.Entry] = true
 	}
 	for _, f := range foodItems {
-		if !have[f.entry] || uint32(f.level) > c.Self.Level {
+		if !have[f.entry] || uint32(f.level) > c.Self.Level || c.mem.itemNoData(f.entry) {
 			continue
 		}
 		if !anyOK && c.mem.entryHeld(f.entry, c.Now) {
@@ -197,11 +197,8 @@ func restEat() *Strategy {
 					if e == 0 {
 						return errors.New("no food in the bags")
 					}
-					if err := c.G.UseItem(ctx, e); err != nil {
-						return err
-					}
-					c.mem.holdEntry(e, c.Now.Add(foodUseHold))
-					return nil
+					_, err := useConsumable(ctx, c, e, foodUseHold)
+					return err
 				}},
 		},
 		Rules: []Rule{

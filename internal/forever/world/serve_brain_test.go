@@ -179,6 +179,16 @@ func TestBrainAdapterTargetsAndAttacks(t *testing.T) {
 	}
 }
 
+// TestBrainAdapterUseItemReportsNoItemData: the adapter's refusal is brain.ErrNoItemData, the brain's signal to pass
+// a consumable over (the client names no on-use spell for it) instead of failing every tick.
+func TestBrainAdapterUseItemReportsNoItemData(t *testing.T) {
+	g := &brainGame{}
+	err := g.UseItem(context.Background(), 1707)
+	if !errors.Is(err, brain.ErrNoItemData) {
+		t.Fatalf("UseItem: %v", err)
+	}
+}
+
 // TestBrainAdapterUnknownTarget: a GUID the model never held is refused, never sent.
 func TestBrainAdapterUnknownTarget(t *testing.T) {
 	_, s := portSession(t, 200)

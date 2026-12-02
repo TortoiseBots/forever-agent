@@ -414,9 +414,10 @@ func (g *brainGame) StopAttack(ctx context.Context) error {
 }
 
 // UseItem refuses: CMSG_USE_ITEM carries the item's on-use spell, and the client holds no item data
-// that names it (Item.db2 has no spell column), so the brain's item actions cannot be sent on this path.
+// that names it (Item.db2 has no spell column), so the brain's item actions cannot be sent on this path. The
+// refusal is brain.ErrNoItemData, so the brain passes the item over instead of failing every tick.
 func (g *brainGame) UseItem(_ context.Context, entry uint32) error {
-	return fmt.Errorf("use_item: entry %d: the Forever client has no item data naming its on-use spell", entry)
+	return fmt.Errorf("use_item: entry %d: %w", entry, brain.ErrNoItemData)
 }
 
 // Emit appends one brain event to the session's event log.
