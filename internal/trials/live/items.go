@@ -1067,8 +1067,8 @@ func (g *grantFile) clearGearBefore(server, character string, item uint32, guid 
 // after it landed. A read that failed is not proof of nothing (beforeOK,
 // afterOK false), and the caller says so rather than guessing.
 type giveWear struct {
-	before, after       map[int]tbcmd.GearSlot
-	beforeOK, afterOK   bool
+	before, after     map[int]tbcmd.GearSlot
+	beforeOK, afterOK bool
 }
 
 // readGearForGive reads the worn slots around a give. An unreadable read is
@@ -2703,7 +2703,9 @@ type gearRecoveryFile struct {
 	Pieces    []gearRecoveryPiece `json:"pieces"`
 }
 
-// gearRecoveryPath is the sidecar's file, beside the item grants.
+// gearRecoveryPath is the sidecar's file, in the bench's state directory
+// (ArenaStateDir), whatever --grants names: the recovery must outlive the
+// journal path a run was given.
 func gearRecoveryPath(server, character string) string {
 	return filepath.Join(ArenaStateDir(), "gear-recovery-"+safeName(server)+"-"+safeName(character)+".json")
 }
