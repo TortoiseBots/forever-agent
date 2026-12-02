@@ -742,14 +742,61 @@ func classicUnitBit70009(bit int) int {
 	return bit + 9
 }
 
-// classicUnitBit applies the 70291 and 70425 steps of ClassicUnitDataBit (UpdateFields.cpp:1341-1348). The realm is
-// 70707, so both are on.
+// unitRun97To127Union is every Classic bit the two cores can move one UnitData value of the 97..127 run to, except
+// GuildGUID (Classic 135, a packed GUID) and FlightCapabilityID (136, right after it). The run is where the cores
+// disagree: 0.1.39.1's 70425 step puts RangedAttackPower..SetAttackSpeedAura at 100..109 and the fields up to
+// TaxiNodesID at 111..131, while 0.1.40 (which follows the client) puts them at 105..113 and 114..134, with the five
+// unnamed client fields at 100..104 and the group bit 128 between them. Both mappings are strictly increasing in
+// declaration order, so walking the union's set bits in ascending order reads the values of either core in the order
+// that core wrote them; every value of the run is four bytes.
+var unitRun97To127Union = func() []int {
+	out := make([]int, 0, 34)
+	for c := 100; c <= 134; c++ {
+		if c != 128 {
+			out = append(out, c)
+		}
+	}
+	return out
+}()
+
+// unitRun97To127Any reports whether any value of the 97..127 run is set, under either core's mapping.
+func (m *unitMask) unitRun97To127Any() bool {
+	if m.has(135) || m.has(136) { // GuildGUID and FlightCapabilityID, the same bits on both cores
+		return true
+	}
+	for _, c := range unitRun97To127Union {
+		if m.has(c) {
+			return true
+		}
+	}
+	return false
+}
+
+// classicUnitBit applies the 70291 and 70425 steps of ClassicUnitDataBit (UpdateFields.cpp:1341-1399). The realm is
+// 70707, so both are on. ForeverCore 0.1.40 changed the 70425 step: the 70425 client has five fields between
+// AttackPowerModSupport (70291 bit 99) and RangedAttackPower that TC's older UnitData did not name (the 70291 unknown
+// fields 105 and 110 and three more), so RangedAttackPower..RangedAttackPowerModSupport are five client bits higher,
+// the weapon attack powers and SetAttackSpeedAura four, and every field from Lifesteal on three (stepping over the
+// group bit 128). 0.1.39.1 sent the ranged attack power block at the lower bits, which the client read as those five
+// unnamed fields; 0.1.40 sends the client's own layout, mirrored here. The two cores advertise the same build and
+// nothing on the wire names the core, so the walk of the one run they disagree on (97..127) uses the union of both
+// mappings instead (unitRun97To127Union). Every field outside that run moves on neither core, and the affected values
+// are ones this decoder steps over rather than names.
 func classicUnitBit(bit int) int {
 	c := classicUnitBit70009(bit)
 	if c >= 140 {
 		c++
 	}
-	if c >= 132 {
+	switch {
+	case c >= 100 && c <= 104:
+		c += 5
+	case c >= 106 && c <= 109:
+		c += 4
+	case c >= 111 && c <= 124:
+		c += 3
+	case c >= 125 && c <= 127:
+		c += 4
+	case c >= 129:
 		c += 3
 	}
 	return c
@@ -778,7 +825,7 @@ func (i *Info) readUnitUpdate(b *wire.Buffer) error {
 	gate0 := m.rangeAny(1, 31)
 	gate32 := m.rangeAny(33, 63)
 	gate64 := m.rangeAny(65, 95)
-	gate96 := m.rangeAny(97, 127)
+	gate96 := m.unitRun97To127Any()
 	gate128 := m.rangeAny(129, 137) || m.present(230) || m.present(138)
 
 	if gate0 {
@@ -1037,15 +1084,16 @@ func (i *Info) readUnitUpdate(b *wire.Buffer) error {
 		}
 	}
 	if gate96 {
-		for bit := 97; bit <= 127; bit++ {
-			if !m.present(bit) {
-				continue
+		for _, c := range unitRun97To127Union {
+			if m.has(c) {
+				b.Skip(4)
 			}
-			if bit == 126 {
-				i.Guild = i.guid(b) // GuildGUID
-				i.f.Guild = true
-				continue
-			}
+		}
+		if m.has(135) { // GuildGUID, the same Classic bit on both cores
+			i.Guild = i.guid(b)
+			i.f.Guild = true
+		}
+		if m.has(136) { // FlightCapabilityID, right after it
 			b.Skip(4)
 		}
 	}
@@ -1680,9 +1728,10 @@ func readItemInstanceCreate(b *wire.Buffer) error {
 }
 
 // readActivePlayerPrefix is the head of ActivePlayerData::WriteCreate (UpdateFields.cpp:5398-5411): the 145
-// InvSlots (108 real slots and 37 empty ones the Classic client still reads), FarsightObject,
-// SummonedBattlePetGUID, the KnownTitles count, Coinage and AccountBankCoinage. The rest of ActivePlayerData is
-// not decoded (decision 1: a snapshot at login, kept current by events); the block's declared size frames it.
+// InvSlots the Classic client reads (0.1.39.1 fills the first 108 and leaves 108..144 empty, 0.1.40 fills 144 and
+// leaves 144 empty; slots 112..143 are the key ring), FarsightObject, SummonedBattlePetGUID, the KnownTitles
+// count, Coinage and AccountBankCoinage. The rest of ActivePlayerData is not decoded (decision 1: a snapshot at
+// login, kept current by events); the block's declared size frames it.
 func (i *Info) readActivePlayerPrefix(b *wire.Buffer) error {
 	pl := i.player()
 	for n := range pl.InvSlots {
@@ -1699,11 +1748,14 @@ func (i *Info) readActivePlayerPrefix(b *wire.Buffer) error {
 }
 
 // The ActivePlayerData changes mask: fourteen blocks in the Classic numbering, the group bit of the InvSlots array
-// and the bit of its first entry, which move with the realm build (UpdateFields.cpp:5823-5879). The server keeps 108
-// real slots and the client reads 145 (UpdateFields.cpp:5398-5404).
+// and the bit of its first entry, which move with the realm build (UpdateFields.cpp:5823-5879). The client reads
+// 145 InvSlots; the 0.1.39.1 core fills the first 108 and the 0.1.40 core 144, the key ring being 112..143
+// (Player.h KEYRING_SLOT_START..END). The cores number the fields after the run differently in their own
+// UpdateFields.h (0.1.39.1 remaps its 272+ by +42, 0.1.40 its 308+ by +6), but both land on the same Classic
+// bits: the changes mask is the client's layout, so one decoder reads the updates of both.
 const (
 	activePlayerMaskBlocks = 14
-	activePlayerInvSlots   = 108
+	activePlayerInvSlots   = 144
 	// build70291First is the realm build from which the 70291 update-field remap applies, build70425First the one
 	// from which the 70425 remap does (ClassicOpcodes.h, "selects that build's update field layouts").
 	build70291First uint32 = 70291
@@ -1766,6 +1818,18 @@ func activePlayerBuybackGroup(realmBuild uint32) uint32 {
 const (
 	activePlayerTransmogBit   uint32 = 18
 	activePlayerLocalFlagsBit uint32 = 101
+)
+
+// The two +hit totals ForeverCore 0.1.40 started writing (StatSystem.cpp: UpdateMeleeHitChances and
+// UpdateSpellHitChances set UiHitModifier and UiSpellHitModifier): single floats in the group 102 run, Classic bits
+// 118 and 119 on both layouts (TC 117 and 118 through ClassicActivePlayerDataBit; the 70425 remap leaves bits up to
+// 120 alone). The 0.1.39.1 core set neither, so an equip or unequip on 0.1.39.1 named only the slots. On 0.1.40 every
+// equipment change recomputes the ratings (Player::_ApplyItemMods -> UpdateAllStats -> UpdateAllRatings), so the two
+// floats travel in the same block as the slot change and the block was left undecoded: the inventory went stale.
+// The hit totals are the character sheet's; nothing this client acts on reads them.
+const (
+	activePlayerHitModifierBit      uint32 = 118
+	activePlayerSpellHitModifierBit uint32 = 119
 )
 
 // activePlayerTransportBit returns the Classic mask bit of TransportServerTime for a realm of the given build.
@@ -1836,6 +1900,7 @@ func (i *Info) readActivePlayerUpdate(b *wire.Buffer, realmBuild uint32) error {
 	// update that touches none of them reaches its values at the next byte boundary.
 	var slots []int
 	hasMeta, hasCoinage, hasBankCoin, hasTransmog, hasLocalFlags, hasTransport := false, false, false, false, false, false
+	hasHitModifier, hasSpellHitModifier := false, false
 	slotsGroup, other := false, false
 	buybackGroup := activePlayerBuybackGroup(realmBuild)
 	transportBit := activePlayerTransportBit(realmBuild)
@@ -1864,6 +1929,10 @@ func (i *Info) readActivePlayerUpdate(b *wire.Buffer, realmBuild uint32) error {
 				hasTransmog = true
 			case classic == activePlayerLocalFlagsBit:
 				hasLocalFlags = true
+			case classic == activePlayerHitModifierBit:
+				hasHitModifier = true
+			case classic == activePlayerSpellHitModifierBit:
+				hasSpellHitModifier = true
 			case classic == transportBit:
 				hasTransport = true
 			case classic > buybackGroup && classic <= buybackGroup+buybackEntries:
@@ -1886,7 +1955,17 @@ func (i *Info) readActivePlayerUpdate(b *wire.Buffer, realmBuild uint32) error {
 		i.f.InvSlotsUndecoded = slotsGroup || len(slots) != 0
 		return nil
 	}
-	if len(slots) == 0 && !hasMeta && !hasCoinage && !hasBankCoin && !hasBuyback && !hasTransmog && !hasLocalFlags && !hasTransport {
+	// A body that ends before a value its own mask declared loses the same slots as an unknown field does: the
+	// values from there on (the slots included) cannot be read, so the flag is set before the error leaves, and
+	// parseBlock keeps it on the fragment (an update the decoder cannot finish is never applied).
+	loseSlots := func(err error) error {
+		if slotsGroup || len(slots) != 0 {
+			i.f.InvSlotsUndecoded = true
+		}
+		return err
+	}
+	if len(slots) == 0 && !hasMeta && !hasCoinage && !hasBankCoin && !hasBuyback && !hasTransmog && !hasLocalFlags && !hasTransport &&
+		!hasHitModifier && !hasSpellHitModifier {
 		return nil
 	}
 	// The bit section comes before every value, in the structure's own order: the bool fields and the change mask of
@@ -1908,7 +1987,7 @@ func (i *Info) readActivePlayerUpdate(b *wire.Buffer, realmBuild uint32) error {
 			transmogValues += bits.OnesCount32(b.ReadBits(chunk))
 		}
 		if err := b.Err(); err != nil {
-			return fmt.Errorf("active player update transmog mask: %w", err)
+			return loseSlots(fmt.Errorf("active player update transmog mask: %w", err))
 		}
 		b.FlushBits() // the second run's flush, before the dynamic fields' values
 	}
@@ -1921,7 +2000,7 @@ func (i *Info) readActivePlayerUpdate(b *wire.Buffer, realmBuild uint32) error {
 	if hasCoinage {
 		coinage := b.ReadU64()
 		if err := b.Err(); err != nil {
-			return fmt.Errorf("active player update coinage: %w", err)
+			return loseSlots(fmt.Errorf("active player update coinage: %w", err))
 		}
 		i.player().Coinage = coinage
 		i.f.Coinage = true
@@ -1931,6 +2010,14 @@ func (i *Info) readActivePlayerUpdate(b *wire.Buffer, realmBuild uint32) error {
 	}
 	if hasLocalFlags {
 		b.Skip(4) // LocalFlags
+	}
+	// The group 102 run follows LocalFlags (group 70): the two +hit totals 0.1.40 writes are the only fields of it
+	// this round walks. They are floats in declaration order (UiHitModifier before UiSpellHitModifier, UpdateFields.cpp).
+	if hasHitModifier {
+		b.Skip(4) // UiHitModifier
+	}
+	if hasSpellHitModifier {
+		b.Skip(4) // UiSpellHitModifier
 	}
 	if hasTransport {
 		b.Skip(4) // TransportServerTime
@@ -1959,7 +2046,7 @@ func (i *Info) readActivePlayerUpdate(b *wire.Buffer, realmBuild uint32) error {
 		b.FlushBits()
 	}
 	if err := b.Err(); err != nil {
-		return fmt.Errorf("active player update transmog metadata: %w", err)
+		return loseSlots(fmt.Errorf("active player update transmog metadata: %w", err))
 	}
 	var deltas map[int]wire.GUID
 	if len(slots) != 0 {
@@ -1968,7 +2055,7 @@ func (i *Info) readActivePlayerUpdate(b *wire.Buffer, realmBuild uint32) error {
 			deltas[slot] = i.guid(b)
 		}
 		if err := b.Err(); err != nil {
-			return fmt.Errorf("active player update slots: %w", err)
+			return loseSlots(fmt.Errorf("active player update slots: %w", err))
 		}
 	}
 	// The buyback prices and timestamps come after the slots; they only have to be walked, the slot they belong to is
@@ -1982,7 +2069,7 @@ func (i *Info) readActivePlayerUpdate(b *wire.Buffer, realmBuild uint32) error {
 		}
 	}
 	if err := b.Err(); err != nil {
-		return fmt.Errorf("active player update buyback: %w", err)
+		return loseSlots(fmt.Errorf("active player update buyback: %w", err))
 	}
 	if len(slots) == 0 {
 		return nil
@@ -2046,6 +2133,17 @@ func (i *Info) ChangedContainerSlots() (map[int]wire.GUID, bool) {
 		out[n] = i.Container.Slots[n]
 	}
 	return out, out != nil
+}
+
+// ChangedItemContainer returns the container an item's own block named (UF::ItemData::ContainedIn), and whether the
+// block carried it: a values update that moves an item says where to, even when the slot update naming the new
+// position is one this client cannot decode. The live inventory spends a key-ring kind the push named when the item
+// says it moved elsewhere.
+func (i *Info) ChangedItemContainer() (wire.GUID, bool) {
+	if i.Item == nil || !i.f.ContainedIn {
+		return wire.GUID{}, false
+	}
+	return i.Item.ContainedIn, true
 }
 
 // ChangedInvSlots returns the item slots a values block carried, and whether it carried any. A create carries the

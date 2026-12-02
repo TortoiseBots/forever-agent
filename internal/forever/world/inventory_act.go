@@ -311,6 +311,9 @@ func whereItem(it items.Item) string {
 	if !it.Placed() {
 		return fmt.Sprintf("entry %d slot unknown%s", it.Entry, suffix)
 	}
+	if it.Location == items.LocationKeyring {
+		return fmt.Sprintf("entry %d at key ring slot %d%s", it.Entry, it.Slot, suffix)
+	}
 	if it.Container == items.BackpackContainer {
 		return fmt.Sprintf("entry %d at slot %d%s", it.Entry, it.Slot, suffix)
 	}

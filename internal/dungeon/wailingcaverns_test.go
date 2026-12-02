@@ -375,11 +375,12 @@ func TestWailingCavernsPlanMatchesTheExport(t *testing.T) {
 		t.Errorf("legs[%d] (serpentis) via[1] %v: want the plain direct landing after the exact foot", serp, via[1].Point)
 	}
 	// The four Fanglords open the Disciple's second menu (instance_wailing_caverns.cpp): Cobrahn, Pythas and Serpentis are
-	// bosses of the plan and Anacondra is a pack member at every one of her four pool spots (a pooled boss gets no boss
-	// row: a row stands at one point of four, so it would stand on an empty point on three resets of four). Skum and
-	// Verdan follow the script. Vangros (west wing) and Zandara (east spur) exist only on the server the plan was written
-	// from and are dropped here (added 2026-10-26, dropped for the second server).
-	want := []uint32{3653, 3669, 3670, 3674, 3673, 5775}
+	// bosses of the plan, and Anacondra carries her own boss row at her last pool spot (cobrahn_a's spot 4) while she stays
+	// a pack member at all four. The row records the kill wherever the pool put her: the module's instance search reads
+	// every spawn of her entry on the map (docs/forever/POOLED-BOSS-ROW.md). Skum and Verdan follow the script. Vangros
+	// (west wing) and Zandara (east spur) exist only on the server the plan was written from and are dropped here (added
+	// 2026-10-26, dropped for the second server).
+	want := []uint32{3671, 3653, 3669, 3670, 3674, 3673, 5775}
 	if len(bosses) != len(want) {
 		t.Fatalf("bosses %v, want %v", bosses, want)
 	}
@@ -415,9 +416,10 @@ func TestWailingCavernsPlanMatchesTheExport(t *testing.T) {
 	if gap := wcPatrolGapS(paths["27368"], p.Legs[kl].Boss.Position, 30); float64(p.Legs[kl].Boss.WaitS) < math.Ceil(gap)+30 {
 		t.Errorf("wait_s %d does not cover the %.0f s Kresh is out of the boss row's 30 yd radius", p.Legs[kl].Boss.WaitS, gap)
 	}
-	// Lady Anacondra has four spawn spots, and every one of them is a pack member: a pooled boss gets no boss row, because
-	// a row stands at one point, so on the resets the pool puts her elsewhere it would stand on an empty point and spend
-	// its wait there (round 2 of #307).
+	// Lady Anacondra has four spawn spots, and every one of them is a pack member; her boss row stands at the last of
+	// them in route order (cobrahn_a's spot 4) with a short wait, because the pack at whichever spot is up kills her
+	// before the row: the module's instance search reads every spawn of her entry on the map, so her kill is recorded
+	// wherever she died and a boss alive elsewhere pauses as any away boss does (docs/forever/POOLED-BOSS-ROW.md).
 	anaLeg := -1
 	for i, l := range p.Legs {
 		if l.Name == "cobrahn_a" {
@@ -427,8 +429,19 @@ func TestWailingCavernsPlanMatchesTheExport(t *testing.T) {
 	if anaLeg < 0 {
 		t.Fatalf("no cobrahn_a leg")
 	}
-	if b := p.Legs[anaLeg].Boss; b != nil {
-		t.Errorf("legs[%d] (%s): a boss row for entry %d on a four-spot pool pauses the run on the three resets she is elsewhere", anaLeg, p.Legs[anaLeg].Name, b.Entry)
+	if b := p.Legs[anaLeg].Boss; b == nil || b.Entry != 3671 {
+		t.Errorf("legs[%d] (%s): boss %+v, want Lady Anacondra (3671) at her last pool spot", anaLeg, p.Legs[anaLeg].Name, b)
+	} else {
+		spot := Point{X: -54, Y: 271.4, Z: -92.8}
+		if d := dist3(b.Position, spot); d > 0.1 {
+			t.Errorf("the Lady Anacondra boss point %v is %.2f yd from spot 4 %v", b.Position, d, spot)
+		}
+		if b.WaitS != 5 || b.Radius != 30 {
+			t.Errorf("the Lady Anacondra row is wait_s %d radius %v, want 5 and 30", b.WaitS, b.Radius)
+		}
+		if b.SkipUnreachable != "" {
+			t.Errorf("the Lady Anacondra row carries skip_unreachable %q: a player-led run refuses it", b.SkipUnreachable)
+		}
 	}
 	if ana != 4 {
 		t.Errorf("%d groups with Lady Anacondra as a member, want four (one per spawn spot)", ana)

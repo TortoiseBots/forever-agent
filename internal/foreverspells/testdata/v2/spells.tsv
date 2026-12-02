@@ -1,0 +1,6 @@
+# forever-spells v2 source=WOWSTATIC_1_60_1_70399
+id	name	class	skill_line	rank	level	recovery_ms	category_recovery_ms	category	gcd_ms	gcd_category	mechanic	dispel	attr0	school_mask	attr1	attr2	cast_ms	duration_ms	range_min	range_max	range_min_friend	range_max_friend	power	cost	cost_pct	prevention	interrupt_flags	channel_interrupt_flags	effects
+116	Frostbolt	mage	6	1	4	0	0	0	1500	133	0	1	0	16	0	0	2500	0	0	30	0	30	0	100	15	0	0	0	2:0:100:6:0
+118	Polymorph	mage	237	0	20	0	0	0	1500	133	17	1	0	0	0	0	0	-1	0	0	0	0	0	0	0	0	0	0	6:3:1:6:0
+1752	Sinister Strike	rogue	38	0	1	0	0	0	1500	133	0	0	4	1	0	0	0	0	0	0	0	0	1	0	0	0	0	0	-
+5143	Arcane Missiles	mage	237	0	20	0	0	0	1500	133	0	0	0	64	4	0	0	0	0	30	0	30	0	0	0	0	0	8	6:0:0:6:0

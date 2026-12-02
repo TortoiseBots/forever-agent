@@ -1,8 +1,8 @@
 # A pooled boss row (Wailing Caverns' Lady Anacondra)
 
-Status: **needed module change; not in the run engine yet**. Forever-agent's plan keeps Lady Anacondra (3671) as a member
-of the pack at each of her four spawn spots and exports no boss row for her. This page is the exact engine gap, so the
-next module round can close it and the plan can then add the row the issue asks for.
+Status: **module change in review** (TortoiseBotsForever PR #732, the module side of #725); the plan side adds the row
+here. Forever-agent's plan keeps Lady Anacondra (3671) as a member of the pack at each of her four spawn spots; the boss
+row on `cobrahn_a` records her kill once the module's search reads every spawn of her entry.
 
 ## What the plan has today
 
@@ -132,12 +132,13 @@ needed. It costs a new plan field (today the plan has no way to put extra unit r
 points repeated per boss, for the same result; the map-wide search above needs no plan data and also reports "alive
 elsewhere" for the other spots, which is the pause the plan's `skip_unreachable` reasoning already assumes.
 
-## What forever-agent does meanwhile
+## What forever-agent does
 
-* No boss row for 3671 is exported: a row today either spends its wait on an empty spot or pauses "not found" after she
-  died in another pack. `TestForeverWailingCavernsPooledBossKeepsNoBossRow` pins that from the exported rows.
-* The event side of the issue is done: `dungeons/wailing_caverns-extra.json` now exports its gate hold, gossip and
-  escort holds (see `docs/manual/dungeons/plan-tools.md`).
-* Once the module change lands, add to `wailing_caverns.json`, in the leg whose last pack can hold her (the route's
-  last of her spots, `cobrahn_a`, already ends at spot 4), `"boss": {"entry": 3671, "position": <that spot>,
-  "wait_s": 5, "radius": 30}` and a test over the exported rows; no other plan change is needed.
+* `dungeons/wailing_caverns.json` carries her boss row on `cobrahn_a` (the route's last of her spots): entry 3671 at
+  spot 4, `wait_s` 5 (her pack has killed her by then) and `radius` 30. Her four pack rows are unchanged; the boss step
+  writes no unit row of its own, because the pack row at that spot is the row of that spawn (the module's plan match
+  gives one spawn per row, and the boss search reads the step's entry).
+* `TestForeverWailingCavernsPooledBossRow` pins the boss step, the rank row, the four pack rows and the missing
+  duplicate row from the exported rows.
+* The event side of the issue is done: `dungeons/wailing_caverns-extra.json` exports its gate hold, gossip and escort
+  holds (see `docs/manual/dungeons/plan-tools.md`).

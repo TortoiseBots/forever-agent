@@ -125,6 +125,8 @@ func activeBitsWithSlot(self wire.GUID, bits ...int) []byte {
 
 // TestUndecodedInventorySlotsLogTheirMaskBitsOncePerLogin is the live finding: the branch that marks the inventory stale
 // because slots came next to fields the client does not walk logged no mask bits, so the field stayed unnamed.
+// Classic bit 317 is RestInfo[1], a real field after the 144-entry InvSlots run (bits 315-354 are the
+// between-inv-and-buyback range).
 func TestUndecodedInventorySlotsLogTheirMaskBitsOncePerLogin(t *testing.T) {
 	f := newItemWorld(t)
 	count := func() (n int, line string) {
@@ -136,13 +138,13 @@ func TestUndecodedInventorySlotsLogTheirMaskBitsOncePerLogin(t *testing.T) {
 		}
 		return
 	}
-	f.server(wire.SMSGUpdateObject, activeBitsWithSlot(itemSelf, 60, 300))
+	f.server(wire.SMSGUpdateObject, activeBitsWithSlot(itemSelf, 60, 317))
 	f.server(wire.SMSGUpdateObject, activeBitsWithSlot(itemSelf, 60))
 	n, line := count()
 	if n != 1 {
 		t.Fatalf("%d log lines, want 1 per login:\n%s", n, joinLines(f.lines))
 	}
-	if !strings.Contains(line, "before-inv-slots[60]") || !strings.Contains(line, "between-inv-and-buyback[300]") {
+	if !strings.Contains(line, "before-inv-slots[60]") || !strings.Contains(line, "between-inv-and-buyback[317]") {
 		t.Fatalf("the line does not name the bits by group: %q", line)
 	}
 	if inv := f.s.inventoryNow(); !inv.Stale {

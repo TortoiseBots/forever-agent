@@ -67,7 +67,7 @@ const (
 )
 
 // Forever status: where the plan stands on the Forever side, apart from the Turtle status above (a plan can be
-// live-checked on the Turtle stack and still never exported). The first word is one of these five; the rest is free
+// live-checked on the Turtle stack and still never exported). The first word is one of these six; the rest is free
 // text naming what is missing or when it happened ("todo (not exported)", "exported (2026-11-20)").
 const (
 	// ForeverNA is a plan of Turtle-custom content, which a Forever server does not have at all.
@@ -81,6 +81,10 @@ const (
 	// refuses a field it has no row for, or the plan's spawns or route do not match the Forever world export and tiles at
 	// the points it relies on. The free text names the reason.
 	ForeverRefused = "refused"
+	// ForeverBlocked is a plan whose points and packs match ForeverCore data (it is not refused) but which the module cannot
+	// run as the plan format stands: the reason in the free text names the missing capability, e.g. "needs swimming" (no
+	// walk leg may enter deep water and the format has no swim leg). Its runnable legs are cut from the exported rows.
+	ForeverBlocked = "blocked"
 	// ForeverLiveChecked is a plan that has been run on a Forever server.
 	ForeverLiveChecked = "live-checked"
 )
@@ -102,7 +106,7 @@ type Plan struct {
 	Kind string `json:"kind,omitempty"`
 	// Status says how far the plan has been checked: draft, mapped or live-checked, then free text (see StatusDraft). Absent: not said.
 	Status string `json:"status,omitempty"`
-	// ForeverStatus says where the plan stands on the Forever side (see ForeverNA): n/a, todo, exported, refused or
+	// ForeverStatus says where the plan stands on the Forever side (see ForeverNA): n/a, todo, exported, refused, blocked or
 	// live-checked, then free text. Absent: not said.
 	ForeverStatus string `json:"forever_status,omitempty"`
 	// Team is the party the plan needs ("alliance" or "horde"), when some of its steps only work for one. The run leader has no
@@ -1483,8 +1487,8 @@ func (c *checker) kindStatus(p *Plan, rp *rawPlan) {
 	}
 	if rp.Forever != "" {
 		word, _, _ := strings.Cut(rp.Forever, " ")
-		if !slices.Contains([]string{ForeverNA, ForeverTodo, ForeverExported, ForeverRefused, ForeverLiveChecked}, word) {
-			c.fail("forever_status", "%q: start with %s, %s, %s, %s or %s", rp.Forever, ForeverNA, ForeverTodo, ForeverExported, ForeverRefused, ForeverLiveChecked)
+		if !slices.Contains([]string{ForeverNA, ForeverTodo, ForeverExported, ForeverRefused, ForeverBlocked, ForeverLiveChecked}, word) {
+			c.fail("forever_status", "%q: start with %s, %s, %s, %s, %s or %s", rp.Forever, ForeverNA, ForeverTodo, ForeverExported, ForeverRefused, ForeverBlocked, ForeverLiveChecked)
 		} else {
 			p.ForeverStatus = rp.Forever
 		}

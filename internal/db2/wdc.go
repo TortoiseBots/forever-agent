@@ -124,7 +124,6 @@ type fieldStorage struct {
 	packedWidth uint32 // Immediate and Pallet: the number of bits of the packed value
 	arraySize   uint32 // PalletArray: the values of one index
 	defaultVal  uint32 // CommonData: the value when the record's id is absent
-	signed      bool
 
 	pallets []uint32 // Pallet and PalletArray: this field's part of the pallet data
 	common  map[uint32]uint32
@@ -292,9 +291,7 @@ func parse(b []byte) (*File, error) {
 			case compImmediate, compSignedImmediate:
 				c.u32(&fs.packedOff)
 				c.u32(&fs.packedWidth)
-				var signed uint32
-				c.u32(&signed)
-				fs.signed = signed != 0 && fs.compression == compSignedImmediate
+				c.skip(4) // the immediate union's Signed byte and padding: the compression type decides the sign
 			case compCommonData:
 				c.u32(&fs.defaultVal)
 				c.skip(8)
@@ -594,7 +591,7 @@ func (f *File) value(rec, field int) (uint64, error) {
 		return readBits(r, uint64(fs.bitOffset), min(fs.bitSize, 64)), nil
 	case compImmediate, compSignedImmediate:
 		v := readBits(r, uint64(fs.packedOff), fs.packedWidth)
-		if fs.signed {
+		if fs.compression == compSignedImmediate {
 			v = signExtend(v, fs.packedWidth)
 		}
 		return v, nil
@@ -864,8 +861,9 @@ func (f *File) hasParentOf(rec int) bool {
 func (f *File) Uint(r Row, field int) (uint64, error) { return f.value(r.rec, field) }
 
 // Int reads a scalar column as a signed number of the column's width: a SignedImmediate value is
-// already extended (return it as-is); compNone sign-extends at the column's bit size; Immediate at
-// its packed width; Pallet, PalletArray (size 1) and CommonData at 32.
+// already extended by its type (DB2FileLoader.cpp:863-874, the meta's Signed byte is not read);
+// compNone sign-extends at the column's bit size; Immediate at its packed width; Pallet,
+// PalletArray (size 1) and CommonData at 32.
 func (f *File) Int(r Row, field int) (int64, error) {
 	v, err := f.value(r.rec, field)
 	if err != nil {
