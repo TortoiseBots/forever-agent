@@ -415,13 +415,18 @@ func (b *Brain) Tick(ctx context.Context) (done *Decision) {
 		}
 		if ok, d := b.try(ctx, c, cd.a, cd.trigger, cd.rel, "", map[string]bool{}, 0); ok {
 			b.statDecision(d)
-			b.statTick(c, true)
-			b.record(d)
+			acted := d.Result != ResultSkipped // a skip sent nothing: it is not an action of the tick
+			b.statTick(c, acted)
+			if acted {
+				b.record(d) // a skip is recorded by emitDecision, once per window, with the other refusals
+			}
 			b.emitDecision(d)
-			b.mem.mu.Lock()
-			b.mem.acted++
-			b.mem.idle = ""
-			b.mem.mu.Unlock()
+			if acted {
+				b.mem.mu.Lock()
+				b.mem.acted++
+				b.mem.idle = ""
+				b.mem.mu.Unlock()
+			}
 			return &d
 		}
 	}

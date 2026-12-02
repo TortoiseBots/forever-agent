@@ -63,14 +63,23 @@ func bestItem(c *Ctx, tiers []itemTier) uint32 {
 	return 0
 }
 
-// useConsumable sends an item use. An item the client holds no data for is passed over for the session instead of failing
-// the action: the use can never be sent, so every tick would only repeat the refusal. A use that went out holds the item
-// for hold, so a pending aura is not used twice. sent is false when the use was passed over.
+// itemSkippedError is an action's skip: the client holds no item data for the item (Game's ErrNoItemData), so no call
+// went out. The engine records it as ResultSkipped — nothing held, no action counted — while the error text still says
+// which entry and why, and errors.Is(err, ErrNoItemData) stays true.
+type itemSkippedError struct{ err error }
+
+func (e itemSkippedError) Error() string { return e.err.Error() }
+func (e itemSkippedError) Unwrap() error { return e.err }
+
+// useConsumable sends an item use. An item the client holds no data for is passed over for the session: the use can
+// never be sent, so every tick would only repeat the refusal; it is reported as a skipped action, never as a success or
+// an error. A use that went out holds the item for hold, so a pending aura is not used twice. sent is false when the
+// use was passed over, and the answer is then an itemSkippedError.
 func useConsumable(ctx context.Context, c *Ctx, entry uint32, hold time.Duration) (sent bool, err error) {
 	if err := c.G.UseItem(ctx, entry); err != nil {
 		if errors.Is(err, ErrNoItemData) {
 			c.mem.passOverItem(entry)
-			return false, nil
+			return false, itemSkippedError{err}
 		}
 		return false, err
 	}
@@ -147,12 +156,8 @@ func combatConsumables() *Strategy {
 					if e == 0 {
 						return errors.New("no bandage in the bags")
 					}
-					sent, err := useConsumable(ctx, c, e, 0)
-					if err != nil {
-						return err
-					}
-					if !sent {
-						return nil
+					if _, err := useConsumable(ctx, c, e, 0); err != nil {
+						return err // a skip of an item with no data is its own outcome, reported by the engine
 					}
 					c.mem.ext.mu.Lock()
 					c.mem.ext.bandage = &pendingBandage{entry: e, at: c.Now}

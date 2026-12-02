@@ -126,8 +126,9 @@ file against the Forever data.
 `use_item` is not available to the brain on this path: `CMSG_USE_ITEM` carries the item's on-use spell, and the
 client holds no item data that names it. The brain's item actions (conjured food and water, potions, healthstones)
 pass such an item over instead of failing the tick: the first refusal is remembered for the session, so the entry is
-not tried again and the action moves on to the next usable item. `tune_list` and `tune_set` stay refused: the
-brain's tuning knobs are the Turtle daemon's.
+not tried again and the action moves on to the next usable item. The skip is a `skipped` decision with
+`why: no_item_data` (it says which entry and why), not a success or an error, and it is not counted as an action.
+`tune_list` and `tune_set` stay refused: the brain's tuning knobs are the Turtle daemon's.
 
 # Related
 

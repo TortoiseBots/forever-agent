@@ -214,10 +214,10 @@ func TestEatSkipsFoodTheClientHasNoDataFor(t *testing.T) {
 	r.g.items = []world.Item{{Entry: 1707, Count: 5}, {Entry: itemBread, Count: 5}} // Stormwind Brie, then bread
 	r.g.useNoData = map[uint32]bool{1707: true}
 	r.g.setSelf(func(u *world.Unit) { u.Health = 600 }) // 75 %
-	if d := r.tick(time.Second); d == nil || d.Action != "eat" || d.Error != "" || len(r.g.used) != 1 || r.g.used[0] != 1707 {
+	if d := r.tick(time.Second); d == nil || d.Action != "eat" || d.Result != ResultSkipped || d.Why != "no_item_data" || len(r.g.used) != 1 || r.g.used[0] != 1707 {
 		t.Fatalf("%+v used %v", d, r.g.used)
 	}
-	if d := r.tick(2 * time.Second); d == nil || d.Action != "eat" || d.Error != "" || len(r.g.used) != 2 || r.g.used[1] != itemBread {
+	if d := r.tick(2 * time.Second); d == nil || d.Action != "eat" || d.Result != ResultOK || len(r.g.used) != 2 || r.g.used[1] != itemBread {
 		t.Fatalf("%+v used %v", d, r.g.used)
 	}
 }
@@ -229,8 +229,14 @@ func TestEatDoesNotRetryFoodTheClientHasNoDataFor(t *testing.T) {
 	r.g.items = []world.Item{{Entry: 1707, Count: 5}}
 	r.g.useNoData = map[uint32]bool{1707: true}
 	r.g.setSelf(func(u *world.Unit) { u.Health = 600 })
-	if d := r.tick(time.Second); d == nil || d.Error != "" {
+	if d := r.tick(time.Second); d == nil || d.Result != ResultSkipped {
 		t.Fatalf("%+v", d)
+	}
+	r.b.mem.stat.mu.Lock()
+	acted := r.b.mem.stat.s.Actions["eat"]
+	r.b.mem.stat.mu.Unlock()
+	if acted != 0 {
+		t.Fatalf("a skipped food counted as %d eat action(s)", acted)
 	}
 	for i := 0; i < 3; i++ {
 		if d := r.tick(2 * time.Second); d != nil {
@@ -249,10 +255,10 @@ func TestRestDrinkSkipsADrinkTheClientHasNoDataFor(t *testing.T) {
 	g.items = []world.Item{{Entry: 1179, Count: 5}, {Entry: 159, Count: 5}} // Ice Cold Milk, Refreshing Spring Water
 	g.useNoData = map[uint32]bool{1179: true}
 	r := newRig(t, g, Params{Strategies: []string{"rest_drink"}})
-	if d := r.tick(time.Second); d == nil || d.Action != "drink" || d.Error != "" || len(g.used) != 1 || g.used[0] != 1179 {
+	if d := r.tick(time.Second); d == nil || d.Action != "drink" || d.Result != ResultSkipped || len(g.used) != 1 || g.used[0] != 1179 {
 		t.Fatalf("%+v used %v", d, g.used)
 	}
-	if d := r.tick(2 * time.Second); d == nil || d.Action != "drink" || d.Error != "" || len(g.used) != 2 || g.used[1] != 159 {
+	if d := r.tick(2 * time.Second); d == nil || d.Action != "drink" || d.Result != ResultOK || len(g.used) != 2 || g.used[1] != 159 {
 		t.Fatalf("%+v used %v", d, g.used)
 	}
 }
