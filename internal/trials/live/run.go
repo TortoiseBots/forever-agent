@@ -186,6 +186,7 @@ type Runner struct {
 	// not prove back: the trial's verdict is INVALID and the sweep stops.
 	trialGear       map[string]map[int]tbcmd.GearSlot
 	gearNotRestored map[string]string
+	gearUnproved    map[string]string
 
 	started    string
 	runID      string
@@ -329,6 +330,7 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 	r.trialHires = nil
 	r.trialGear = map[string]map[int]tbcmd.GearSlot{}
 	r.gearNotRestored = nil
+	r.gearUnproved = nil
 	tornDown := false
 	var unproven []string
 	var teardownBlocked map[string]string
@@ -382,11 +384,11 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 			r.logf("%s: RUN.json after a skip: %v", id, werr)
 		}
 		doc := map[string]any{"trial": id, "verdict": "SKIPPED", "needs": skipNeeds}
-		if len(r.gearNotRestored) > 0 {
-			// The kit was given before the skip and the teardown could not put
-			// the character's own gear back: that outranks the skip.
+		if reason, gearFailed := r.gearScoreReason(); gearFailed {
+			// The kit was given before the skip and the teardown could not
+			// prove the character's own gear back: that outranks the skip.
 			doc["verdict"] = "INVALID"
-			doc["verdict_reason"] = gearFailureReason(r.gearNotRestored)
+			doc["verdict_reason"] = reason
 			if werr := r.writeGearFailure(trialDir); werr != nil {
 				return nil, r.trialFailure(id, werr, unproven, teardownBlocked)
 			}
@@ -403,7 +405,7 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 	// run's note) BEFORE the rest of the way out: an aborted repeat and a
 	// normal score must leave the same invalidation behind, and a failed
 	// write is a stop, not a note in the log.
-	if len(r.gearNotRestored) > 0 {
+	if _, gearFailed := r.gearScoreReason(); gearFailed {
 		if werr := r.writeGearFailure(trialDir); werr != nil {
 			return nil, r.trialFailure(id, werr, unproven, teardownBlocked)
 		}
@@ -422,7 +424,7 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 		}
 		return nil, trialErr
 	}
-	if len(r.gearNotRestored) == 0 && !extraRepDirs(trialDir, repeats) {
+	if _, gearFailed := r.gearScoreReason(); !gearFailed && !extraRepEntries(trialDir, repeats) {
 		// A completed, clean attempt clears an earlier run's gear note before
 		// its score reads it — but only when it replaced every repeat the
 		// scorer can consume. An aborted attempt, or one that left a repeat of
@@ -441,11 +443,11 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 	if err != nil {
 		return nil, r.trialFailure(id, err, unproven, teardownBlocked)
 	}
-	if len(r.gearNotRestored) > 0 {
-		// A character's own gear is not back: the fight cannot stand as
-		// evidence for this trial, so every rule row (and the trial itself)
-		// reads INVALID with the slot and instance named, and the sweep stops.
-		reason := gearFailureReason(r.gearNotRestored)
+	if reason, gearFailed := r.gearScoreReason(); gearFailed {
+		// A character's own gear is not back (or the teardown could not prove
+		// it): the fight cannot stand as evidence for this trial, so every rule
+		// row (and the trial itself) reads INVALID. A gear DIFFERENCE also
+		// stops the sweep (TeardownUnproven.Gear); an unproved check does not.
 		invalidateTrialVerdicts(doc, reason)
 		if werr := dumpDoc(joinPath(trialDir, "trial.json"), doc); werr != nil {
 			r.logf("%s: trial.json after the gear check: %v", id, werr)
@@ -493,20 +495,23 @@ func (r *Runner) teardownUnproven(id string, cause error, unproven []string, blo
 		Gear: len(r.gearNotRestored) > 0, Cause: cause}
 }
 
-// extraRepDirs reports whether the trial folder holds a repeat directory
-// beyond the count this attempt ran (an earlier run's rep4 after a 3-repeat
-// run): the scorer reads it, so a clean attempt that did not replace it must
-// not clear the earlier run's gear note.
-func extraRepDirs(trialDir string, repeats int) bool {
+// extraRepEntries reports whether the trial folder holds any entry the
+// scorer's own repeat enumeration (every name with the "rep" prefix) reads
+// beyond the repeats this attempt ran: an earlier run's rep4 after a 3-repeat
+// run, a rep-prefixed file or a symlink. The scorer consumes those entries, so
+// a clean attempt that did not replace them must not clear an earlier run's
+// gear note. An unreadable folder counts as extra (keep the note).
+func extraRepEntries(trialDir string, repeats int) bool {
 	entries, err := os.ReadDir(trialDir)
 	if err != nil {
-		return false
+		return true
 	}
 	for _, e := range entries {
-		if !e.IsDir() || !strings.HasPrefix(e.Name(), "rep") {
+		name := e.Name()
+		if !strings.HasPrefix(name, "rep") {
 			continue
 		}
-		if n, cerr := strconv.Atoi(strings.TrimPrefix(e.Name(), "rep")); cerr == nil && n > repeats {
+		if n, cerr := strconv.Atoi(strings.TrimPrefix(name, "rep")); cerr != nil || n < 1 || n > repeats {
 			return true
 		}
 	}
@@ -516,11 +521,37 @@ func extraRepDirs(trialDir string, repeats int) bool {
 // writeGearFailure records this trial's gear failures beside its repeats, the
 // input every score (now, the sweep's card, a later rescore) reads.
 func (r *Runner) writeGearFailure(trialDir string) error {
-	if len(r.gearNotRestored) == 0 {
+	reason, ok := r.gearScoreReason()
+	if !ok {
 		return nil
 	}
-	return dumpDoc(joinPath(trialDir, score.GearNotRestoredFile),
-		map[string]any{"reason": gearFailureReason(r.gearNotRestored)})
+	return dumpDoc(joinPath(trialDir, score.GearNotRestoredFile), map[string]any{"reason": reason})
+}
+
+// gearScoreReason renders every gear failure of this trial for the durable
+// score input: a slot that is still different (the sweep stops) and a check a
+// teardown gate could not run (the trial is INVALID, the other trials run).
+func (r *Runner) gearScoreReason() (string, bool) {
+	var parts []string
+	if len(r.gearNotRestored) > 0 {
+		parts = append(parts, gearFailureReason(r.gearNotRestored))
+	}
+	if len(r.gearUnproved) > 0 {
+		names := make([]string, 0, len(r.gearUnproved))
+		for name := range r.gearUnproved {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		var unproved []string
+		for _, name := range names {
+			unproved = append(unproved, name+": "+r.gearUnproved[name])
+		}
+		parts = append(parts, "the character's own gear could not be proved back: "+strings.Join(unproved, "; "))
+	}
+	if len(parts) == 0 {
+		return "", false
+	}
+	return strings.Join(parts, "; "), true
 }
 
 // gearFailureReason renders the per-character gear failures, sorted, for the

@@ -433,23 +433,34 @@ func TestTeardownNamesAGearCheckItCouldNotRun(t *testing.T) {
 	if len(r.gearNotRestored) != 0 {
 		t.Fatalf("an unrun check is no gear difference: %v", r.gearNotRestored)
 	}
+	if r.gearUnproved["Bheal"] == "" {
+		t.Fatalf("the unrun check must be recorded for the durable verdict: %v", r.gearUnproved)
+	}
 }
 
 // A repeat directory an earlier run left beyond this attempt's count is not
 // replaced by it, so a clean attempt must keep the earlier gear note (the
 // scorer reads that repeat too).
-func TestExtraRepDirsFindsAnEarlierRunsRepeat(t *testing.T) {
+func TestExtraRepEntriesFindsAnEarlierRunsRepeat(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{"rep1", "rep2", "notes"} {
+	for _, name := range []string{"rep1", "rep2"} {
 		if err := os.Mkdir(filepath.Join(dir, name), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if !extraRepDirs(dir, 1) {
+	// The scorer's own enumeration reads every "rep"-prefixed entry, files and
+	// symlinks included, not just integer directories.
+	if err := os.WriteFile(filepath.Join(dir, "rep3"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !extraRepEntries(dir, 2) {
+		t.Fatal("rep3 beyond a two-repeat attempt must be found")
+	}
+	if !extraRepEntries(dir, 1) {
 		t.Fatal("rep2 beyond a one-repeat attempt must be found")
 	}
-	if extraRepDirs(dir, 2) {
-		t.Fatal("an attempt that ran both repeats replaced them all")
+	if extraRepEntries(dir, 3) {
+		t.Fatal("an attempt that ran every repeat replaced them all")
 	}
 }
 

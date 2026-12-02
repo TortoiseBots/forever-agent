@@ -1771,11 +1771,15 @@ func (p *Provisioner) clearEarlierRun(ctx context.Context, character string) ([]
 		guid string
 	}
 	var originals []gearOriginal
+	var gearRecords []ItemGrant
 	seenOriginal := map[string]bool{}
 	collectGear := func(recs []ItemGrant) {
 		for _, g := range recs {
 			if g.Run == run {
 				continue
+			}
+			if len(g.GearBefore) > 0 {
+				gearRecords = append(gearRecords, g)
 			}
 			for key, old := range g.GearBefore {
 				guid := strings.ToLower(strings.TrimSpace(old))
@@ -1843,9 +1847,11 @@ func (p *Provisioner) clearEarlierRun(ctx context.Context, character string) ([]
 	// pending record's pre-give map does. A piece that cannot be worn leaves
 	// its item unproven, so the run start fails closed instead of starting on
 	// the wrong gear.
+	restoreFailed := false
 	if len(originals) > 0 {
 		slots, serr := p.gearSlots(ctx, character)
 		if serr != nil {
+			restoreFailed = true
 			for _, o := range originals {
 				mark(o.item)
 			}
@@ -1865,6 +1871,7 @@ func (p *Provisioner) clearEarlierRun(ctx context.Context, character string) ([]
 			}
 			after, aerr := p.gearSlots(ctx, character)
 			if aerr != nil {
+				restoreFailed = true
 				for _, o := range originals {
 					mark(o.item)
 				}
@@ -1872,11 +1879,24 @@ func (p *Provisioner) clearEarlierRun(ctx context.Context, character string) ([]
 			} else {
 				for _, o := range originals {
 					if _, worn := wornSlotByGUID(after, o.guid); !worn {
+						restoreFailed = true
 						mark(o.item)
 						notes = append(notes, fmt.Sprintf("item %d: the earlier give's own piece %s (slot %d) is not worn after the run start",
 							o.item, o.guid, o.slot))
 					}
 				}
+			}
+		}
+	}
+	if restoreFailed && len(gearRecords) > 0 {
+		// The records were (or may have been) retired by the item clear: put
+		// the ones that name a pre-give instance back, so the ONLY durable
+		// copy of an original this read could not prove is not lost with them.
+		// The item stays unproven above, so this start still gives nothing.
+		if aerr := p.grantsFor(character).add(gearRecords); aerr != nil {
+			notes = append(notes, "the earlier gives' pre-give gear notes cannot be kept for the next run: "+aerr.Error())
+			for _, g := range gearRecords {
+				mark(g.Item)
 			}
 		}
 	}

@@ -445,6 +445,10 @@ func (r *Runner) noteGearUnproved(rep *Repeat, name, why string, problems *[]str
 		return
 	}
 	ev := "the gear check could not run: " + why
+	if r.gearUnproved == nil {
+		r.gearUnproved = map[string]string{}
+	}
+	r.gearUnproved[name] = ev
 	*problems = append(*problems, "gear of "+name+" not proved: "+trimReason(ev))
 	if prev := blocked[name]; prev != "" {
 		blocked[name] = prev + "; gear not proved"
