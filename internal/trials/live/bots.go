@@ -1842,15 +1842,19 @@ func mustItemID(name string) uint32 {
 // ensureRole sets the bot's role through typed `Role` and proves it reads
 // back in `State`: a queued/stored answer only confirms the command was
 // accepted, so the row is ok ONLY when the State read-back shows the
-// requested role in effect on that bot. Anything else is UNVERIFIED-failed:
-// a delayed, dropped, or unapplied change leaves the trial INVALID, never
-// PASS.
+// requested role in effect on that bot. `none` clears the forced role, and
+// `.tb state` prints the role the bot RESOLVES to (tank, healer or dps), never
+// an empty word: an explicit none is proved by rolesrc=auto, not by the role
+// word, so a bot whose forced role is still stored fails the row. Anything
+// else is UNVERIFIED-failed: a delayed, dropped, or unapplied change leaves
+// the trial INVALID, never PASS.
 func (p *Provisioner) ensureRole(ctx context.Context, spec BotSpec, name string) map[string]any {
 	if spec.Role == "" {
 		return nil
 	}
 	want := strings.ToLower(spec.Role)
-	if want == "none" {
+	clear := want == "none"
+	if clear {
 		want = ""
 	}
 	tctx, cancel := p.ctxOf(ctx)
@@ -1877,6 +1881,14 @@ func (p *Provisioner) ensureRole(ctx context.Context, spec BotSpec, name string)
 	}
 	for _, b := range bots {
 		if strings.EqualFold(b.Name, name) {
+			if clear {
+				if b.RoleSource == "auto" {
+					return rowOf("bot_role", true, spec.Spec, ".tb role "+name+" none ("+status+"); state rolesrc=auto role="+b.Role)
+				}
+				return rowOf("bot_role", false, spec.Spec, fmt.Sprintf(
+					"UNVERIFIED: .tb role %s none (%s); state reads rolesrc=%s role=%s, want rolesrc=auto",
+					name, status, b.RoleSource, b.Role))
+			}
 			if strings.EqualFold(b.Role, want) {
 				return rowOf("bot_role", true, spec.Spec, ".tb role "+name+" "+rep.Role+" ("+status+"); state role="+b.Role)
 			}
