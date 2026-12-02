@@ -30,6 +30,11 @@ var ErrOutOfRange = errors.New("world: the target is outside the cast's range wi
 // ErrCastFailed is a cast the server refused; the result string carries the reason's name.
 var ErrCastFailed = errors.New("world: the cast failed")
 
+// errCastWatch is a cast the caller's own rule ended before its answer (the session's castWatch: the player run's
+// leader drops its cast when a boss cast it must leave starts, so the fight loop can walk out of it). The spell is
+// cancelled on the core and its generation quarantined, as a cast that ran out of patience.
+var errCastWatch = errors.New("world: the cast ends for a move_out cast that started")
+
 // ErrTargetGone is a target that left the model or died while a fight was running.
 var ErrTargetGone = errors.New("world: the target is gone")
 
@@ -870,6 +875,11 @@ func (s *session) castAt(ctx context.Context, spellID int32, target wire.GUID, t
 		if link.Now().After(deadline) {
 			// The deferred quarantine above holds this generation off the next Cast of the same spell.
 			return "", fmt.Errorf("world: no answer to CMSG_CAST_SPELL for spell %d", spellID)
+		}
+		// A reason the caller's own data names (the player run's move_out rule) ends the cast before its answer: the
+		// deferred abandon cancels it on the core and the quarantine keeps its late answer off the next cast.
+		if s.castWatch != nil && s.castWatch(link.Now()) {
+			return "", errCastWatch
 		}
 		if err := link.WaitUntil(ctx, link.Now().Add(100*time.Millisecond)); err != nil {
 			return "", err

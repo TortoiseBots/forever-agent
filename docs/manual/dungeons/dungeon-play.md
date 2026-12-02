@@ -4,7 +4,7 @@ title: forever dungeon-play
 description: Play one dungeon plan as a real character leading four bots, and read the run's record and its pass or fail verdict.
 tags: [dungeons, play, player, command]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-02T20:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-03T00:40:00Z }
 sources:
   - id: play-cmd
     resource: cmd/forever-agent/forever_play.go
@@ -138,8 +138,12 @@ is not a class default (`fire_mage`, `tank_warrior`) plays as it is, and `rot:` 
   owns where the leader stands.
 - The brain's fight target is the run's **skull**: the driver's target comes before the tank's pick, the player's
   selection or a mob on the player, and an empty target (outside the run's fight) is no fight at all, so the REST tick
-  starts nothing. An action that names its own unit keeps it — an interrupt names the caster, a heal its ally, and a
-  rotation row written for `melee_mob` names the mob on the leader.
+  starts nothing. The run's own target is the fight even when the model cannot prove it hostile or in combat (a server
+  whose faction data answers nothing for the mob's template, a combat flag no packet has set yet): the leader is
+  swinging at it, so the class rules run on it. An action that names its own unit keeps it — an interrupt names the
+  caster, a heal its ally, and a rotation row written for `melee_mob` names the mob on the leader. A rotation row's
+  spell must be in the character's spellbook, at any rank it has learned: a spell the character never trained is
+  simply an entry that cannot run.
 - The plan's boss tactics become the brain's **encounters**. While the boss (or an add the plan names with it) is in
   view and in combat, the tactics' `kill_first`, `never_target`, `interrupt`, `dispel` and `no_dispel` rows bend the
   brain's rules, so the leader interrupts the cast the plan names and dispels the aura it names with its own class
@@ -150,16 +154,19 @@ is not a class default (`fire_mage`, `tank_warrior`) plays as it is, and `rot:` 
 - A spell the server refuses the same way **five times in a row** is held for **30 s**: the sixth attempt sends no
   packet, and the hold ends by itself. This is the run's own guard under the brain's shorter per-refusal holds, so one
   bad spell cannot become a packet loop.
-- Two limits of this phase. The run's swing is the **melee** auto-attack it has always sent, and the brain does not
+- One limit of this phase. The run's swing is the **melee** auto-attack it has always sent, and the brain does not
   move the character: a ranged class still stands in melee reach, so a shot with a minimum range (a hunter's 8 yd) is
   refused and held, and only spells usable there land; a ranged engagement band is later work. A cast is waited for on
-  the fight tick, as the fixed plan's casts were, so the fight reads the world again when the server answers: a boss
-  `move_out` hazard that starts and ends inside a long leader cast is not walked out of.
+  the fight tick, as the fixed plan's casts were, so the fight reads the world again when the server answers; the
+  plan's boss `move_out` casts are the exception, and end the leader's cast the moment one starts, so the leader still
+  walks out of a hazard that begins inside its own cast.
 - The value is checked before a login: an unknown preset or rotation is a usage error. `--dry` is refused with
   `--brain`, because the dry world has no cast port. With `--serve-dir`, a `brain_start` that is already driving the
   character in that daemon is refused (`brain_stop it first`): one driver at a time, the same rule the daemon applies
   between `brain_start` and a dungeon run.
-- Without `--brain` the run's fights are byte-for-byte the ones the previous rounds ran.
+- Without `--brain` the run keeps the fight-check's fixed plan for the character's class: a caster casts the bolt the
+  spellbook holds first (Fireball, Frostbolt, Shadow Bolt, Smite, Lightning Bolt or Wrath) and a warrior its rage
+  ability, exactly as `forever fight-check` does.
 
 ## The party gate
 

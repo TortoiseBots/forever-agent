@@ -33,6 +33,7 @@ import (
 	"github.com/pjerra/forever-agent/internal/forever/party"
 	"github.com/pjerra/forever-agent/internal/forever/sightcmd"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
+	"github.com/pjerra/forever-agent/internal/tactics"
 )
 
 // The adapters' bounds. The reply window is a variable so the tests shorten it.
@@ -760,6 +761,10 @@ type playPlayer struct {
 	refused        int
 	lastErrSeq     uint64
 	gaveUp         map[wire.GUID]bool
+	// moveOut are the route's boss move_out cast rules (dungeonPlay sets them): a cast of one of them within its
+	// yards, seen while the leader's own cast waits, ends that cast (moveOutWatch), so the fight loop reads the
+	// world again and walks out of the cast instead of missing one that starts and ends inside the wait.
+	moveOut []tactics.MoveOut
 }
 
 func newPlayPlayer(ctx context.Context, s *session) *playPlayer {
@@ -812,13 +817,44 @@ func (p *playPlayer) Attack(guid wire.GUID) error {
 	// The fight log counts a round as contact only with the unit it was told is the target: without this a stop
 	// after real contact would read as a refused swing.
 	s.fight.setTarget(guid)
-	p.plan = planSpells(s.known)
+	p.plan = s.spellPlan()
 	p.hook = s.castBetweenSwings(&p.plan, guid)
 	return nil
 }
 
 // endSwing forgets the target; it sends nothing.
 func (p *playPlayer) endSwing() { p.target, p.attacking = wire.GUID{}, false }
+
+// moveOutWatch ends the leader's cast in flight when the plan's boss cast starts: the fight loop is inside the cast's
+// wait then, so it reads the boss's cast only after the wait, and one that starts and ends inside it would be missed
+// and never walked out of. The leader's own rows never trip it (a boss casting the same spell as the leader does not
+// count itself), and a cast stays ignored until it changes, so one hazard ends one cast. It is the session's
+// castWatch: it runs on the cast's wait, between packets, on the session's own goroutine.
+func (p *playPlayer) moveOutWatch(now time.Time) bool {
+	s := p.s
+	if len(p.moveOut) == 0 || s.world == nil {
+		return false
+	}
+	self := s.selfOrMover()
+	for _, o := range s.world.Units(s.MoverX(), s.MoverY(), s.MoverZ()) {
+		// The leader and its party (and their pets) are never a hazard to leave.
+		if o.GUID == self || !o.Info.HasUnit || o.Dead || s.eventParty(o.GUID) {
+			continue
+		}
+		cs, ok := s.world.Combat(o.GUID)
+		if !ok || cs.Cast == nil {
+			continue
+		}
+		x, y, z := o.Position(now)
+		dist := objects.Distance(s.MoverX(), s.MoverY(), s.MoverZ(), x, y, z)
+		for _, mo := range p.moveOut {
+			if mo.Cast != nil && mo.Cast.Matches(uint32(max(cs.Cast.SpellID, 0)), func(id uint32) string { return s.spellName(int32(id)) }) && dist <= mo.YardsOf() {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // StopAttack ends the agent's own attack.
 func (p *playPlayer) StopAttack() error {

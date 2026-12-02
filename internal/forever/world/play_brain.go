@@ -273,6 +273,27 @@ func (g *playBrainGame) Selected() neutral.GUID {
 	return g.brainGame.Selected()
 }
 
+// Units is the model's units with the run's own fight target marked as the fight: the driver's kill order is
+// authoritative, so the mob the leader swings at is hostile to it and in combat with the party even when the
+// snapshot cannot prove either (a server whose faction data answers nothing for the mob's template, a combat flag
+// no packet has set yet). Without this the brain saw no fight at all on live ForeverCore and cast only its self
+// buffs. Every other unit keeps the reaction the server's own data gives it.
+func (g *playBrainGame) Units() []neutral.Unit {
+	out := g.brainGame.Units()
+	if !g.p.attacking || g.p.target.IsZero() {
+		return out
+	}
+	id := g.guids.brain(g.p.target)
+	for i := range out {
+		if out[i].GUID == id {
+			out[i].Hostile = true
+			out[i].InCombat = true
+			break
+		}
+	}
+	return out
+}
+
 // Focus is the driver's kill order: ValFight takes this unit before the tank's target, a mob on the player or the
 // selection, so ordinary damage and pet attacks stay on the skull the party was ordered onto. An interrupt or a heal
 // names its own unit in its cast.
