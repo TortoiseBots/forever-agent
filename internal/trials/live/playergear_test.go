@@ -1585,3 +1585,25 @@ func TestPlayerGearSnapshotUnprovesARegisteredRepairWhenTheProofFails(t *testing
 		t.Fatalf("the repair itself must have landed, slot5=%d", gw.wornEntry(5))
 	}
 }
+
+// TestPlayerGearSnapshotKeepsTheMismatchOnARefusedRepair: a repair the
+// daemon refuses before sending keeps the first read's proved difference; it
+// is not excluded as "maybe changed" and does not need a proof read.
+func TestPlayerGearSnapshotKeepsTheMismatchOnARefusedRepair(t *testing.T) {
+	gw := newPlayerGearWorld(t)
+	s, rep := gearSetup(gw)
+	const repairEntry = int32(2362)
+	bagged := gw.putBag(repairEntry, 1)
+	st := playerGearState{SnapshotSet: true, Snapshot: map[string]playerGearPiece{
+		slotKey(5): {Slot: 5, Entry: int64(repairEntry), GUID: bagged},
+	}}
+	gw.f.errCodes["equip"] = []int{-32000}
+	io := s.playerGearIOOf(rep, "Atank")
+	diff, proved, unproved := io.proveSnapshot(context.Background(), &st)
+	if proved || unproved != "" || !strings.Contains(diff, "slot 5") {
+		t.Fatalf("a refused repair must keep the mismatch: diff=%q proved=%v unproved=%q", diff, proved, unproved)
+	}
+	if !gw.bagHasGUID(bagged) {
+		t.Fatal("the refused repair must leave the piece in the bags")
+	}
+}

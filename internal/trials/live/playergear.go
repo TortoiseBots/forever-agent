@@ -631,7 +631,11 @@ func (io *playerGearIO) equip(ctx context.Context, p playerGearPiece) (moved str
 	// in the bags must never be the one the serve moves.
 	res, rerr := io.Client.EquipSlotAt(tctx, int32(p.Entry), row.Container, row.Slot, p.Slot, row.GUID, io.EmptyDst)
 	cancel()
-	sent = true
+	// A daemon answer (any RPC code) means the move was refused or made;
+	// only a transport failure leaves the dispatch unknown.
+	if _, answered := codeOf(rerr); rerr == nil || !answered {
+		sent = true
+	}
 	moved = instanceKey(res.GUID)
 	err = rerr
 	io.log(map[string]any{"kind": "equip", "player": io.Player, "item": p.Entry,
