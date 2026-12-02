@@ -924,6 +924,9 @@ func (m *Mover) ChaseTo(ctx context.Context, goal ChaseGoal) error {
 	if m.airborne {
 		return ErrAirborne
 	}
+	if err := m.rideError(); err != nil {
+		return err
+	}
 	if m.RunSpeed <= 0 {
 		return fmt.Errorf("objects: no run speed for the mover")
 	}
@@ -974,6 +977,11 @@ func (m *Mover) ChaseTo(ctx context.Context, goal ChaseGoal) error {
 			if m.airborne {
 				return ErrAirborne
 			}
+			if m.ride != nil {
+				// A teleport put the character on a transport while the wait ran: the chase's ground is gone and
+				// no stop packet goes out (the server carries the passenger).
+				return ErrOnTransport
+			}
 			m.advance(sx, sy, sz, tx, ty, tz, dist, start, m.Sender.Now())
 			_ = m.send(wire.CMSGMoveStop, base)
 			return err
@@ -983,6 +991,11 @@ func (m *Mover) ChaseTo(ctx context.Context, goal ChaseGoal) error {
 		}
 		if m.airborne {
 			return ErrAirborne
+		}
+		if m.ride != nil {
+			// A teleport (or an own create) started a ride since the last wake: end the chase where it is, with no
+			// stop packet, because a stop would carry the deck block and the ground line is over.
+			return ErrOnTransport
 		}
 		if m.teleported {
 			if m.settleTeleport() {

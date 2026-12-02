@@ -186,3 +186,32 @@ func TestMoverRefusesOrdinaryMovementWhileAboard(t *testing.T) {
 		t.Fatalf("the position moved to %.2f on an unplaced transport", m.X)
 	}
 }
+
+// TestMoverChaseEndsWhenARideStarts: a teleport onto a transport during a chase ends the chase with ErrOnTransport
+// and no stop packet (the ground line is over and the server carries the passenger).
+func TestMoverChaseEndsWhenARideStarts(t *testing.T) {
+	start := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	m, sender, _ := rideMover(start)
+	var lift wire.GUID
+	lift.Low = 0x55
+	waits := 0
+	sender.onWait = func(time.Time) {
+		if waits++; waits == 2 {
+			m.Board(Ride{GUID: lift, X: 1, Y: 0, Z: 0, Seat: -1, Pose: func(time.Time) (float32, float32, float32, float32, bool) {
+				return 100, 200, 30, 0, true
+			}})
+		}
+	}
+	err := m.ChaseTo(context.Background(), ChaseGoal{
+		Dest:    func(time.Time) (float32, float32, float32) { return 1100, 2000, 50 },
+		Arrived: func(time.Time) bool { return false },
+	})
+	if !errors.Is(err, ErrOnTransport) {
+		t.Fatalf("the chase: %v, want ErrOnTransport", err)
+	}
+	for _, p := range sender.sent {
+		if p.core == wire.CMSGMoveStop {
+			t.Fatalf("a stop packet went out after the ride started: %v", sender.sent)
+		}
+	}
+}
