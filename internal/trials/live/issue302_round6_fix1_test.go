@@ -154,6 +154,9 @@ func TestTrialGearSnapshotPutsBackAPieceTheJournalMissed(t *testing.T) {
 	if err := prov.grantsFor("Bnpal").markKit("test2", "Bnpal", 9359, kitGUID, true, 15, "", ""); err != nil {
 		t.Fatal(err)
 	}
+	if err := prov.grantsFor("Bnpal").clearGearBefore("test2", "Bnpal", 9359, kitGUID); err != nil {
+		t.Fatal(err)
+	}
 	if ev, ok := prov.ClearGiven(context.Background(), "Bnpal"); !ok {
 		t.Fatalf("the item clear must remove the bench's copy: %s", ev)
 	}
@@ -172,6 +175,69 @@ func TestTrialGearSnapshotPutsBackAPieceTheJournalMissed(t *testing.T) {
 	}
 	if pos := lineAt(bags, ".tb equip Bnpal guid "+own); pos < 0 {
 		t.Fatalf("the snapshot's instance must be equipped by its GUID: %v", bags.seen(".tb equip"))
+	}
+}
+
+// A give whose post-give gear read is lost still journals the worn slots read
+// BEFORE it: a later run (a crash, a restart) finds the give's copy worn, takes
+// it off and puts the character's own piece back by that record.
+func TestJournaledGearBeforeRestoresAfterARestart(t *testing.T) {
+	prov, s, bags := bagProv(t)
+	prov.OnBench = func(string) bool { return true }
+	prov.Baseline = NewRunBaseline()
+	bags.setWorn(3, 45)
+	bags.setWorn(15, 2361)
+	own := itemGUID(t, bags, 2361)
+	bags.equipDisplaces = true
+	bags.itemSlot[9359] = kitSlotIndex("main_hand")
+	if row := prov.snapshotGearBeforeGive(context.Background(), "Bnpal"); row != nil {
+		t.Fatalf("the pre-trial read must pass: %v", row)
+	}
+	// The read right AFTER the give is lost (a transient module timeout).
+	var mu sync.Mutex
+	failGear := false
+	inner := s.tbFn
+	s.tbFn = func(line string) []string {
+		mu.Lock()
+		defer mu.Unlock()
+		if strings.HasPrefix(line, ".tb additem") {
+			failGear = true
+			return inner(line)
+		}
+		if strings.HasPrefix(line, ".tb gear") && failGear {
+			failGear = false
+			return []string{"error code=gateway cmd=gear msg=timeout #T"}
+		}
+		return inner(line)
+	}
+	if _, err := prov.giveItem(context.Background(), "Bnpal", "Wirt's Third Leg", 9359, 1); err != nil {
+		t.Fatalf("the give itself must stand: %v", err)
+	}
+	grants := readGrants(t, prov.GrantPath)
+	if len(grants) != 1 || grants[0].Worn {
+		t.Fatalf("the give must be recorded unworn, with its pre-give gear: %+v", grants)
+	}
+	if got := grants[0].GearBefore["15"]; got != own {
+		t.Fatalf("the record must name the pre-give instance of slot 15 (%s): %+v", own, grants[0])
+	}
+	// A new process (a restart) with the same journal: the next run's setup
+	// clear restores the piece from the record alone.
+	next := levelProv(s)
+	next.Server, next.GrantPath = "test2", prov.GrantPath
+	next.OnBench = func(string) bool { return true }
+	next.Baseline = NewRunBaseline()
+	ev, ok := next.ClearGiven(context.Background(), "Bnpal")
+	if !ok {
+		t.Fatalf("the next run must restore the journaled original: %s", ev)
+	}
+	if got := bags.wornAt(15); got != 2361 {
+		t.Fatalf("the own two-hander must be worn again, slot 15 holds %d (%s)", got, ev)
+	}
+	if got := bags.wornGUIDAt(15); got != own {
+		t.Fatalf("the own two-hander must be back by the same instance %s, got %q", own, got)
+	}
+	if got := bags.count(9359); got != 0 {
+		t.Fatalf("the bench's copy must be gone, bags=%d (%s)", got, ev)
 	}
 }
 
@@ -194,6 +260,20 @@ func TestTrialGearSnapshotFailureNamesSlotAndInstance(t *testing.T) {
 	}
 	if !strings.Contains(ev, "slot 15") || !strings.Contains(ev, own) {
 		t.Fatalf("the failure must name slot 15 and instance %s: %q", own, ev)
+	}
+}
+
+// An EMPTY pre-trial snapshot is a real read (the character wore nothing): a
+// piece left on it after the clear is a difference, never an automatic pass.
+func TestTrialGearEmptySnapshotStillFails(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	bags.setWorn(15, 9359)
+	ok, ev := prov.restoreTrialGear(context.Background(), "Bnpal", map[int]tbcmd.GearSlot{})
+	if ok {
+		t.Fatalf("a piece left on a character that wore nothing must fail the check")
+	}
+	if !strings.Contains(ev, "slot 15") || !strings.Contains(ev, "had the slot empty") {
+		t.Fatalf("the failure must name slot 15 and the empty pre-trial read: %q", ev)
 	}
 }
 

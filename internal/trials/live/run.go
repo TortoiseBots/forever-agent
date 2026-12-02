@@ -315,11 +315,6 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 	if err := mkdirAll(trialDir); err != nil {
 		return nil, err
 	}
-	// A rerun into the same folder starts without an earlier run's gear
-	// failure: the teardown writes its own note when it fails this time.
-	if err := removeFile(joinPath(trialDir, score.GearNotRestoredFile)); err != nil {
-		return nil, err
-	}
 	// Trial.effective.json: the complete trial as it runs (merged variant).
 	if err := dumpDoc(joinPath(trialDir, scenario.SnapshotName), trial); err != nil {
 		return nil, err
@@ -391,8 +386,10 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 			doc["verdict"] = "INVALID"
 			doc["verdict_reason"] = gearFailureReason(r.gearNotRestored)
 			if werr := r.writeGearFailure(trialDir); werr != nil {
-				r.logf("%s: gear failure note: %v", id, werr)
+				return nil, r.trialFailure(id, werr, unproven, teardownBlocked)
 			}
+		} else if werr := removeFile(joinPath(trialDir, score.GearNotRestoredFile)); werr != nil {
+			return nil, werr
 		}
 		if len(unproven) > 0 {
 			return doc, r.teardownUnproven(id, nil, unproven, teardownBlocked)
@@ -400,6 +397,15 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 		return doc, nil
 	}
 	teardownTrial()
+	// The gear verdict is published (or a clean teardown clears an earlier
+	// run's note) BEFORE the rest of the way out: an aborted repeat and a
+	// normal score must leave the same invalidation behind, and a failed
+	// write is a stop, not a note in the log.
+	if len(r.gearNotRestored) > 0 {
+		if werr := r.writeGearFailure(trialDir); werr != nil {
+			return nil, r.trialFailure(id, werr, unproven, teardownBlocked)
+		}
+	}
 	if trialErr != nil {
 		// The repeat ended early (an aborted call, a lost session). The
 		// teardown still ran: its problems must not vanish with the early
@@ -414,10 +420,13 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 		}
 		return nil, trialErr
 	}
-	// The teardown's gear verdict is durable scoring input: a card rescore or
-	// a later offline score reads this file and keeps the trial INVALID.
-	if werr := r.writeGearFailure(trialDir); werr != nil {
-		r.logf("%s: gear failure note: %v", id, werr)
+	if len(r.gearNotRestored) == 0 {
+		// A completed, clean attempt clears an earlier run's gear note before
+		// its score reads it. An aborted attempt leaves it: the repeats may be
+		// mixed, and a failed rerun must not strip the invalidation.
+		if werr := removeFile(joinPath(trialDir, score.GearNotRestoredFile)); werr != nil {
+			return nil, r.trialFailure(id, werr, unproven, teardownBlocked)
+		}
 	}
 	var doc map[string]any
 	if kindOf(trial) == "dummy" {

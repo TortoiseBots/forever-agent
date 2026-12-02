@@ -129,6 +129,12 @@ type ItemGrant struct {
 	// hire's own piece when the answer was lost; the teardown resolves it
 	// from a fresh `.tb gear show` first.
 	EquipPending bool `json:"equip_pending,omitempty"`
+	// GearBefore is the worn gear read just before the give (slot number ->
+	// instance GUID). It is the fallback the restore uses when the read AFTER
+	// the give was lost, or when the process died before the teardown ran: the
+	// copy is found on a fresh gear read and the piece it pushed out is named
+	// here, so no crash can strand a character's own item in the bags.
+	GearBefore map[string]string `json:"gear_before,omitempty"`
 }
 
 // sameGrant reports whether two records are the same stored grant. A pending
@@ -151,7 +157,52 @@ func sameGrant(a, b ItemGrant) bool {
 func sameRestoreState(a, b ItemGrant) bool {
 	return a.Worn == b.Worn && a.EquipSlot == b.EquipSlot && a.EquipPending == b.EquipPending &&
 		a.Displaced == b.Displaced && a.DisplacedOffhand == b.DisplacedOffhand &&
-		a.Seq == b.Seq && a.Grant == b.Grant && a.PendingRef == b.PendingRef
+		a.Seq == b.Seq && a.Grant == b.Grant && a.PendingRef == b.PendingRef &&
+		gearBeforeKey(a.GearBefore) == gearBeforeKey(b.GearBefore)
+}
+
+// gearBeforeKey is one record's pre-give worn gear in a stable form, for the
+// journal's adoption comparison (a map is not comparable and Go's JSON map
+// order is not the file's).
+func gearBeforeKey(m map[string]string) string {
+	if len(m) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(m))
+	for slot := range m {
+		keys = append(keys, slot)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for _, slot := range keys {
+		b.WriteString(slot)
+		b.WriteByte('=')
+		b.WriteString(canonGUID(m[slot]))
+		b.WriteByte(';')
+	}
+	return b.String()
+}
+
+// gearBeforeAt names the pre-give instance of one slot ("" when absent).
+func gearBeforeAt(m map[string]string, slot int) string {
+	return canonGUID(m[strconv.Itoa(slot)])
+}
+
+// gearBeforeOf renders the worn slots read before a give for the journal.
+func gearBeforeOf(slots map[int]tbcmd.GearSlot) map[string]string {
+	if len(slots) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(slots))
+	for slot, s := range slots {
+		if guid := canonGUID(s.GUID); guid != "" {
+			out[strconv.Itoa(slot)] = guid
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // grantFile is the item grants of one player's trials on one server.
@@ -999,6 +1050,19 @@ func (g *grantFile) markKitWorn(server, character string, item uint32, guid stri
 	})
 }
 
+// clearGearBefore drops a record's pre-give worn slots once the restore has
+// acted on them (or proved the give displaced nothing).
+func (g *grantFile) clearGearBefore(server, character string, item uint32, guid string) error {
+	return g.updateKit(server, character, item, guid, func(rec *ItemGrant) bool {
+		if !strings.EqualFold(rec.Server, server) || !strings.EqualFold(rec.Character, character) ||
+			rec.Item != item || !strings.EqualFold(rec.GUID, guid) {
+			return false
+		}
+		rec.GearBefore = nil
+		return true
+	})
+}
+
 // giveWear is one give's worn-gear reads: the slots before it was sent and
 // after it landed. A read that failed is not proof of nothing (beforeOK,
 // afterOK false), and the caller says so rather than guessing.
@@ -1461,6 +1525,13 @@ func (p *Provisioner) giveItem(ctx context.Context, bot, itemName string, item u
 	// the before-read names what the teardown must put back.
 	wear := giveWear{}
 	wear.before, wear.beforeOK = p.readGearForGive(ctx, bot)
+	// The pre-give worn slots go on the grant record itself: if the read after
+	// the give is lost, or the process dies before the teardown, a later run
+	// still knows the instance the give's copy pushed out.
+	preGear := gearBeforeOf(wear.before)
+	if preGear == nil && p.GearBefore != nil {
+		preGear = gearBeforeOf(p.GearBefore[strings.ToLower(strings.TrimSpace(bot))])
+	}
 	tctx, cancel := p.ctxOf(ctx)
 	res, reply, rerr := p.TB.AddItemInstances(tctx, bot, item, count)
 	cancel()
@@ -1499,7 +1570,8 @@ func (p *Provisioner) giveItem(ctx context.Context, bot, itemName string, item u
 			grants := make([]ItemGrant, 0, len(res.Created))
 			for _, guid := range res.Created {
 				grants = append(grants, ItemGrant{Server: p.Server, Character: bot, CharGUID: p.charGUID(bot), Run: p.runID(),
-					Trial: p.Trial, Repeat: p.Repeat, Item: item, GUID: guid, Units: int(count), Baseline: baseline, Grant: nextGrant()})
+					Trial: p.Trial, Repeat: p.Repeat, Item: item, GUID: guid, Units: int(count), Baseline: baseline, Grant: nextGrant(),
+					GearBefore: preGear})
 			}
 			if aerr := p.grantsFor(pending.Character).resolvePending(pending, grants); aerr != nil {
 				return lines, &UnrecordedGrant{Item: item, Character: bot, Cause: aerr,
@@ -1538,7 +1610,8 @@ func (p *Provisioner) giveItem(ctx context.Context, bot, itemName string, item u
 	grants := make([]ItemGrant, 0, len(res.Created))
 	for _, guid := range res.Created {
 		grants = append(grants, ItemGrant{Server: p.Server, Character: bot, CharGUID: p.charGUID(bot), Run: p.runID(),
-			Trial: p.Trial, Repeat: p.Repeat, Item: item, GUID: guid, Units: int(count), Baseline: baseline, Grant: nextGrant()})
+			Trial: p.Trial, Repeat: p.Repeat, Item: item, GUID: guid, Units: int(count), Baseline: baseline, Grant: nextGrant(),
+			GearBefore: preGear})
 	}
 	if aerr := p.grantsFor(pending.Character).resolvePending(pending, grants); aerr != nil {
 		return lines, &UnrecordedGrant{Item: item, Character: bot, Cause: aerr,
@@ -2511,7 +2584,10 @@ func (p *Provisioner) snapshotGearBeforeGive(ctx context.Context, name string) m
 // and the sweep stops, because the next fight would start on a character whose
 // own gear is not back.
 func (p *Provisioner) restoreTrialGear(ctx context.Context, character string, before map[int]tbcmd.GearSlot) (bool, string) {
-	if len(before) == 0 {
+	if before == nil {
+		// No pre-trial read was taken: nothing to prove. An EMPTY read is a
+		// real snapshot (the character wore nothing) and is still checked: a
+		// piece the clear left on is a difference.
 		return true, ""
 	}
 	now, err := p.gearSlots(ctx, character)
@@ -2553,6 +2629,10 @@ func (p *Provisioner) restoreTrialGear(ctx context.Context, character string, be
 		if s, ok := after[slot]; ok && gearSlotKey(s) != "" {
 			got = gearSlotKey(s)
 		}
+		if want == "" {
+			parts = append(parts, fmt.Sprintf("slot %d: gear shows instance %s, but the pre-trial read had the slot empty", slot, got))
+			continue
+		}
 		parts = append(parts, fmt.Sprintf("slot %d: instance %s is not worn (gear shows %s)", slot, want, got))
 	}
 	return false, strings.Join(parts, "; ")
@@ -2578,7 +2658,8 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 	}
 	var kit []ItemGrant
 	for _, g := range grants {
-		if g.Worn || strings.TrimSpace(g.Displaced) != "" || strings.TrimSpace(g.DisplacedOffhand) != "" {
+		if g.Worn || strings.TrimSpace(g.Displaced) != "" || strings.TrimSpace(g.DisplacedOffhand) != "" ||
+			len(g.GearBefore) > 0 {
 			kit = append(kit, g)
 		}
 	}
@@ -2612,6 +2693,12 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 	for _, g := range kit {
 		addOriginal(g.Displaced)
 		addOriginal(g.DisplacedOffhand)
+		// The pre-give worn slots are the same proof for a record whose
+		// displaced piece arrived with a lost read: every own piece they name
+		// must be worn again at the end.
+		for _, old := range g.GearBefore {
+			addOriginal(old)
+		}
 	}
 	ok := true
 	var notes []string
@@ -2628,6 +2715,42 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 		}
 		_, isWorn := wornSlotByGUID(slots, g.GUID)
 		worn, displaced, offhand := g.Worn, g.Displaced, g.DisplacedOffhand
+		if !worn && !g.EquipPending && len(g.GearBefore) > 0 {
+			// The read after this give was lost (or the process died before
+			// the teardown): the record names the worn slots read just before
+			// it. A fresh gear read is the answer — the give's copy worn means
+			// it pushed out that slot's pre-give instance; a copy still in the
+			// bags displaced nothing.
+			slot, found := wornSlotByGUID(slots, g.GUID)
+			if !found {
+				if merr := p.grantsFor(character).clearGearBefore(p.Server, character, g.Item, g.GUID); merr != nil {
+					fail("item %d (instance %s): the give's copy is in the bags and its pre-give gear note cannot be cleared (%s)",
+						g.Item, g.GUID, merr)
+				}
+				continue
+			}
+			worn = true
+			g.EquipSlot = slot + 1
+			if displaced == "" {
+				if old := gearBeforeAt(g.GearBefore, slot); old != "" && !bench[strings.ToLower(old)] {
+					if _, still := wornSlotByGUID(slots, old); !still {
+						displaced = old
+					}
+				}
+			}
+			if offhand == "" && slot != 16 {
+				if old := gearBeforeAt(g.GearBefore, 16); old != "" && !bench[strings.ToLower(old)] {
+					if _, still := wornSlotByGUID(slots, old); !still {
+						offhand = old
+					}
+				}
+			}
+			if merr := p.grantsFor(character).markKit(p.Server, character, g.Item, g.GUID, true, slot, displaced, offhand); merr != nil {
+				fail("item %d (instance %s): the resolved give cannot be recorded for the teardown (%s)",
+					g.Item, g.GUID, merr)
+				continue
+			}
+		}
 		if g.EquipPending {
 			// The equip's answer was lost; the server moved the pieces before
 			// the answer existed. The fresh gear read is the answer: a piece
@@ -2672,6 +2795,23 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 				continue
 			}
 			destSlot = slot
+			if displaced == "" {
+				// The read after the give was lost: the pre-give worn slots on
+				// the record still name the instance this give's copy pushed
+				// out.
+				if old := gearBeforeAt(g.GearBefore, destSlot); old != "" && !bench[strings.ToLower(old)] {
+					if _, still := wornSlotByGUID(slots, old); !still {
+						displaced = old
+					}
+				}
+			}
+			if offhand == "" && destSlot != 16 {
+				if old := gearBeforeAt(g.GearBefore, 16); old != "" && !bench[strings.ToLower(old)] {
+					if _, still := wornSlotByGUID(slots, old); !still {
+						offhand = old
+					}
+				}
+			}
 			// Destroy the bench's worn copy in place: an unequip would put it
 			// in the bags, where the bot's own item-push poll would put it
 			// straight back on and the slot would never be free for the
@@ -2808,6 +2948,9 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 			if merr := p.grantsFor(character).markKitRestored(p.Server, character, g.Item, g.GUID, false, true); merr != nil {
 				notes = append(notes, fmt.Sprintf("item %d (instance %s): the off-hand is worn but its record cannot be cleared (%s)", g.Item, g.GUID, merr))
 			}
+		}
+		if merr := p.grantsFor(character).clearGearBefore(p.Server, character, g.Item, g.GUID); merr != nil {
+			notes = append(notes, fmt.Sprintf("item %d (instance %s): the pre-give gear note cannot be cleared (%s)", g.Item, g.GUID, merr))
 		}
 	}
 	// The undo is only done when the hire's own pieces are proved worn again.
