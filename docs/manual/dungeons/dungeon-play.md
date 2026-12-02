@@ -4,7 +4,7 @@ title: forever dungeon-play
 description: Play one dungeon plan as a real character leading four bots, and read the run's record and its pass or fail verdict.
 tags: [dungeons, play, player, command]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-02T13:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-02T20:00:00Z }
 sources:
   - id: play-cmd
     resource: cmd/forever-agent/forever_play.go
@@ -125,7 +125,10 @@ a rotation file name. A rotation plays the preset that already carries it, else 
 replaces (a rotation that fits no preset, or more than one, is refused and the preset name must be given instead). A
 name that is both a preset and a rotation uses the preset; `rot:` names the rotation file explicitly
 (`--brain rot:frost_mage`). The brain reads the server's own spell data, so its rules never read the Turtle spell
-table.
+table. A **class default preset** (`frost_mage`, `arms_warrior`, `ret_paladin`, `marksman_hunter`, `combat_rogue`,
+`shadow_priest`, `enhancement_shaman`, `affliction_warlock`, `feral_cat_druid`) plays the Forever rotation written for
+it (`rot:forever_<spec>_<class>`, for example `forever_frost_mage`) in place of the preset's Go class list; a preset that
+is not a class default (`fire_mage`, `tank_warrior`) plays as it is, and `rot:` still forces a file by name.
 
 - The run's fight tick keeps the **auto-attack swing**: it closes in, faces and swings exactly as without the brain,
   then asks the brain for one action (a cast, a heal, a buff, an interrupt) on the same tick. Once the run's REST has

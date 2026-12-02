@@ -4,7 +4,7 @@ title: The client brain
 description: Run the client brain on the serving character, cast through its cast port, and read its decisions, holds and spell data.
 tags: [daemon, brain, rotation, spells]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-01T20:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-02T20:00:00Z }
 sources:
   - id: serve-brain
     resource: internal/forever/world/serve_brain.go
@@ -20,6 +20,8 @@ sources:
     resource: internal/brain/controller.go
   - id: play-brain
     resource: internal/forever/world/play_brain.go
+  - id: forever-rotations
+    resource: internal/brain/rotation_forever_test.go
 ---
 
 The client brain (`internal/brain`) plays the character the daemon is logged in as: it reads the model, ranks
@@ -127,6 +129,16 @@ The Forever spell table (`foreverspells`) supplies the brain's metadata: cooldow
 range, power cost, duration, school, mechanic, dispel, effects and the derived flags. Rotations are still
 rotation files, but their spell names and ranks must be Forever ones: `forever rotation check --forever` checks a
 file against the Forever data.
+
+The nine class damage presets have a Forever rotation built in, written for the Forever spell data and checked
+against it by the test suite: `forever_arms_warrior`, `forever_retribution_paladin`,
+`forever_marksmanship_hunter`, `forever_combat_rogue`, `forever_shadow_priest`, `forever_enhancement_shaman`,
+`forever_frost_mage`, `forever_affliction_warlock` and `forever_feral_cat_druid`. In a player-led run,
+`forever dungeon-play --brain <class default preset>` (for example `frost_mage` or `arms_warrior`) applies the
+matching file (the run reports `rot:forever_<spec>_<class>`) in place of the preset's Go class list;
+`--brain rot:<name>` still forces a file by name, including another preset's. A preset that is not a class default
+(`fire_mage`, `tank_warrior`) plays as it is, and the serve daemon's `brain_start` plays exactly the strategies and
+`rotation` its caller names.
 
 # Limits
 

@@ -149,7 +149,8 @@ func (g *playTestGame) UseItem(context.Context, uint32) error      { return brai
 func (g *playTestGame) Emit(e events.Event)                        { g.evs = append(g.evs, e) }
 
 // TestPlayBrainParamsHonorsAnExplicitRotation: rot:frost_mage names the rotation file even though frost_mage is also
-// a preset; the preset name alone still means the preset.
+// a preset; the preset name alone still means the preset, and on Forever a class default preset plays the Forever
+// rotation written for it (frost_mage -> forever_frost_mage). A preset that is not a class default is unchanged.
 func TestPlayBrainParamsHonorsAnExplicitRotation(t *testing.T) {
 	s, _ := newPlaySession(t)
 	params, err := playBrainParams(s, nil, "rot:frost_mage", "")
@@ -160,7 +161,16 @@ func TestPlayBrainParamsHonorsAnExplicitRotation(t *testing.T) {
 		t.Fatalf("rot:frost_mage: %+v", params)
 	}
 	params, err = playBrainParams(s, nil, "frost_mage", "")
-	if err != nil || params.Rotation != "" || len(params.Strategies) != 1 || params.Strategies[0] != "frost_mage" {
+	if err != nil || params.Rotation != "forever_frost_mage" || len(params.Strategies) != 1 || params.Strategies[0] != "frost_mage" {
 		t.Fatalf("frost_mage: %+v %v", params, err)
+	}
+	params, err = playBrainParams(s, nil, "rot:forever_frost_mage", "")
+	if err != nil || params.Rotation != "forever_frost_mage" || params.Strategies[0] != "frost_mage" {
+		t.Fatalf("rot:forever_frost_mage: %+v %v", params, err)
+	}
+	// fire_mage is a preset but not a class default: the Forever default does not take it over.
+	params, err = playBrainParams(s, nil, "fire_mage", "")
+	if err != nil || params.Rotation != "" || params.Strategies[0] != "fire_mage" {
+		t.Fatalf("fire_mage: %+v %v", params, err)
 	}
 }

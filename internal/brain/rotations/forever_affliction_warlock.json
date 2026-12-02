@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "name": "forever_affliction_warlock",
+  "class": "warlock",
+  "spec": "affliction",
+  "replaces": [
+    "warlock_affliction"
+  ],
+  "notes": "Ported from kb_affliction_warlock.json to the Forever spell data. Dark Harvest is Turtle-only: the Forever data has no row for it, so both of its rows are left out. The data names the curse Bane of Agony, so the curse row and its no_mob_aura guard use that name; Siphon Life is listed at the data's level 30.",
+  "sources": [
+    "internal/brain/rotations/kb_affliction_warlock.json (the Turtle knowledge base rotation this was ported from)",
+    "ForeverCore spell data"
+  ],
+  "priorities": [
+    {
+      "id": "shadow_bolt_nightfall",
+      "spell": "Shadow Bolt",
+      "level": 1,
+      "target": "fight",
+      "when": {
+        "moving": false,
+        "self_aura": [
+          "Shadow Trance"
+        ]
+      }
+    },
+    {
+      "id": "curse_of_agony",
+      "spell": "Bane of Agony",
+      "level": 8,
+      "target": "fight",
+      "when": {
+        "no_mob_aura": [
+          "Bane of Agony"
+        ]
+      }
+    },
+    {
+      "id": "corruption",
+      "spell": "Corruption",
+      "level": 4,
+      "target": "fight",
+      "when": {
+        "no_mob_aura": [
+          "Corruption"
+        ]
+      }
+    },
+    {
+      "id": "siphon_life",
+      "spell": "Siphon Life",
+      "target": "fight",
+      "when": {
+        "no_mob_aura": [
+          "Siphon Life"
+        ]
+      },
+      "level": 30
+    },
+    {
+      "id": "life_tap",
+      "spell": "Life Tap",
+      "level": 6,
+      "target": "self",
+      "band": "high",
+      "when": {
+        "state": "combat",
+        "power_below": 25
+      },
+      "note": "the KB gives no number: 25% is this recipe's (the shipped warlock uses 25% in combat)."
+    },
+    {
+      "id": "rain_of_fire",
+      "spell": "Rain of Fire",
+      "level": 20,
+      "target": "fight",
+      "threat": "aoe",
+      "harmful": true,
+      "when": {
+        "moving": false,
+        "mobs_near_mob_min": 5
+      }
+    },
+    {
+      "id": "drain_soul",
+      "spell": "Drain Soul",
+      "level": 10,
+      "target": "fight",
+      "when": {
+        "moving": false
+      },
+      "note": "Moved after the AoE entry: the filler has no cooldown, so as a rule it would starve the AoE casts the KB lists after it."
+    },
+    {
+      "id": "death_coil",
+      "spell": "Death Coil",
+      "level": 42,
+      "target": "fight",
+      "band": "high",
+      "when": {
+        "state": "combat",
+        "mob_on_me": true,
+        "self_hp_below": 50
+      },
+      "note": "\"emergency self-heal\": 50% is the phrase table's default where the KB gives no number."
+    }
+  ]
+}

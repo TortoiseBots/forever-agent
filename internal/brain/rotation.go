@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/pjerra/forever-agent/internal/foreverspells"
 	"github.com/pjerra/forever-agent/internal/spells"
 	"github.com/pjerra/forever-agent/internal/world"
 )
@@ -242,6 +243,21 @@ func (TurtleSpells) IDsByName(name string) []uint32 { return spells.IDsByName(na
 func (TurtleSpells) Lookup(id uint32) (SpellRow, bool) {
 	m, ok := spells.Lookup(id)
 	return SpellRow{Rank: int(m.Rank), Level: int(m.Level)}, ok
+}
+
+// ForeverSpells is the Forever spell data (internal/foreverspells, embedded): the source the
+// forever_*.json built-in rotations are checked against. The table is parsed once per process.
+type ForeverSpells struct{}
+
+var foreverSpellTable = sync.OnceValue(func() *foreverspells.Table { return foreverspells.Default() })
+
+func (ForeverSpells) Name(id uint32) string { return foreverSpellTable().Name(id) }
+
+func (ForeverSpells) IDsByName(name string) []uint32 { return foreverSpellTable().IDsByName(name) }
+
+func (ForeverSpells) Lookup(id uint32) (SpellRow, bool) {
+	s, ok := foreverSpellTable().Lookup(id)
+	return SpellRow{Rank: int(s.Rank), Level: int(s.Level), Class: s.Class}, ok
 }
 
 // ParseRotation reads a rotation file's bytes and checks it against the Turtle spell data.
@@ -605,7 +621,9 @@ var (
 	rotBuilt sync.Once
 )
 
-// builtinRotations loads the files embedded in the binary, once.
+// builtinRotations loads the files embedded in the binary, once. A file named forever_*.json is a
+// Forever rotation and is checked against the Forever spell data it names; every other file is a
+// Turtle rotation and is checked against the Turtle table.
 func builtinRotations() {
 	rotBuilt.Do(func() {
 		ents, err := fs.ReadDir(builtinRotationFiles, "rotations")
@@ -617,7 +635,11 @@ func builtinRotations() {
 			if err != nil {
 				panic(err)
 			}
-			r, err := ParseRotation(data)
+			var src SpellSource
+			if strings.HasPrefix(e.Name(), "forever_") {
+				src = ForeverSpells{}
+			}
+			r, err := ParseRotationWith(data, src)
 			if err != nil {
 				panic(fmt.Sprintf("built-in rotation %s: %v", e.Name(), err))
 			}
