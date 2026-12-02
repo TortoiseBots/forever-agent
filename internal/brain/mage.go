@@ -67,7 +67,7 @@ func drinkEntry(c *Ctx, anyOK bool) uint32 {
 		have[it.Entry] = true
 	}
 	for _, d := range drinksFor(c.Class()) {
-		if !have[d.entry] || uint32(d.level) > c.Self.Level {
+		if !have[d.entry] || uint32(d.level) > c.Self.Level || c.mem.itemNoData(d.entry) {
 			continue
 		}
 		if !anyOK && c.mem.entryHeld(d.entry, c.Now) {
@@ -137,11 +137,8 @@ func mageRest() *Strategy {
 					if e == 0 {
 						return errors.New("no drink in the bags")
 					}
-					if err := c.G.UseItem(ctx, e); err != nil {
-						return err
-					}
-					c.mem.holdEntry(e, c.Now.Add(drinkUseHold))
-					return nil
+					_, err := useConsumable(ctx, c, e, drinkUseHold)
+					return err
 				}},
 		},
 		Rules: []Rule{

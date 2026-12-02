@@ -31,8 +31,7 @@ own registration, so it cannot go stale. The implemented methods are in the [met
 | Methods | Area | Why it is refused | What to use instead |
 |---|---|---|---|
 | `addon_click` | The add-on's own panel | The button table is the TortoiseBotsManager add-on's own UI; `addon_start` runs that add-on's events and slash commands, not its buttons | [Run an add-on headless](../bots-and-raids/addon-host.md) |
-| `brain_start`, `brain_status`, `brain_stop` | The client brain | The module's bots fight on the server, so a client brain has nothing to drive | The module's own brain (`commander`, `bot`); a player character in `forever dungeon-play` is driven by the module ([bot control](../bots-and-raids/bot-control.md)) |
-| `tune_list`, `tune_set` | Brain tuning | The client brain is retired on Forever, so there is nothing to tune | Nothing: read the module's state with `commander status` or `run status` |
+| `tune_list`, `tune_set` | Brain tuning | The brain's knobs are the Turtle daemon's; the Forever brain takes its strategies, role, tank and rotation in `brain_start` | `brain_start` and `brain_status` ([the client brain](brain.md)) |
 | `dungeon_skip`, `dungeon_stage` | The older dungeon driver's step control | A module-led run has no client-side step control: the module owns its run | `dungeon_pause`, `dungeon_resume` and `dungeon_stop` are its verbs; an agent-led run's start step is `forever dungeon-run --from-leg/--legs` ([dungeon-run](../dungeons/dungeon-run.md)) |
 | `lfg_auto`, `lfg_join`, `lfg_leave`, `lfg_listing_role`, `lfg_listings`, `lfg_proposal_answer`, `lfg_role_check_answer`, `lfg_status` | The client dungeon finder | The client-side LFG protocol is not built on Forever: the module's own finder fills the party and queues | `forever fb-dungeon`, and the module's `.bot lfg` and `.bot dungeon` commands ([bot control](../bots-and-raids/bot-control.md)) |
 | `tbm_buttons`, `tbm_click` | The TBM buttons | The buttons are the add-on's own UI table, so they need the add-on host | `tbm_handshake` and `tbm_send` speak the protocol without one ([add-on protocol](../bots-and-raids/addon-protocol.md)) |
@@ -40,7 +39,8 @@ own registration, so it cannot go stale. The implemented methods are in the [met
 
 The old names that used to be refused and are now implemented — `addon_start`, `addon_state`, `addon_tick`,
 `addon_stop`, `dungeon_run`, `dungeon_status`, `dungeon_stop`, `dungeon_pause`, `dungeon_resume`, `plan_check`,
-`bot_view`, `tbm_handshake`, `tbm_send` and `tbm` — are rows in the [method index](method-index.md), with their
+`bot_view`, `tbm_handshake`, `tbm_send` and `tbm`, and the client brain's `brain_start`, `brain_status` and
+`brain_stop` — are rows in the [method index](method-index.md), with their
 parameters.
 
 # Why it works this way

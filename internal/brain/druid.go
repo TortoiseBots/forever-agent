@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/pjerra/forever-agent/internal/spells"
 	"github.com/pjerra/forever-agent/internal/world"
 )
 
@@ -290,7 +289,7 @@ func noteMotwFailure(c *Ctx) {
 	d.failInit = true
 	fresh := cs.Failures != d.failSeen
 	d.failSeen = cs.Failures
-	if first || !fresh || cs.LastFailure == nil || spells.Name(cs.LastFailure.SpellID) != "Mark of the Wild" {
+	if first || !fresh || cs.LastFailure == nil || c.SpellName(cs.LastFailure.SpellID) != "Mark of the Wild" {
 		return
 	}
 	c.mem.mu.Lock()

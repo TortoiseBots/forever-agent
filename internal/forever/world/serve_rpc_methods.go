@@ -25,8 +25,7 @@ import (
 // was, why it has no Forever meaning, and the command or method that does the
 // job. Docs/forever/METHOD-TABLE.md holds the same text, row by row.
 const (
-	reasonBrainRetired = "the client brain is retired on Forever: the module's bots fight on the server, so a client brain has nothing to drive"
-	reasonBrainTuning  = "brain tuning: the client brain is retired on Forever (the module's bots fight on the server), so there is nothing to tune"
+	reasonBrainTuning  = "brain tuning: the brain's knobs are the Turtle daemon's; the Forever brain takes its strategies, role, tank and rotation in brain_start"
 	reasonLFG          = "the client dungeon finder is not built on Forever: the module's own finder fills the party and queues (forever fb-dungeon)"
 	reasonAddonClick   = "addon_click drives a button of the TortoiseBotsManager panel: the button table is that add-on's own UI, so addon_start runs the add-on's own events and slash commands instead"
 	reasonAddonButtons = "the TBM buttons are the add-on's own UI table, so they need that add-on's panel; tbm_handshake and tbm_send speak the protocol without one"
@@ -45,10 +44,8 @@ type serveRefusal struct {
 // implement, each with its reason. A name here is registered and answers the
 // typed refusal; nothing is left "not ported".
 var refusedMethods = []serveRefusal{
-	// The client brain (rotations, pull tests, tuning): retired on Forever.
-	{name: "brain_start", why: reasonBrainRetired},
-	{name: "brain_status", why: reasonBrainRetired},
-	{name: "brain_stop", why: reasonBrainRetired},
+	// The client brain's tuning: the brain itself runs on Forever (#313 piece 1 phase 4), but its knobs are
+	// the Turtle daemon's.
 	{name: "tune_list", why: reasonBrainTuning},
 	{name: "tune_set", why: reasonBrainTuning},
 

@@ -3,7 +3,6 @@ package brain
 import (
 	"context"
 
-	"github.com/pjerra/forever-agent/internal/spells"
 	"github.com/pjerra/forever-agent/internal/world"
 )
 
@@ -123,7 +122,7 @@ func shadowCastAtMe(c *Ctx) bool {
 		if !hostileMob(u) || !u.InCombat || u.Casting == nil || u.Casting.Target != c.Self.GUID {
 			continue
 		}
-		if m, ok := spells.Lookup(u.Casting.SpellID); ok && m.School == warlockShieldSchool {
+		if m, ok := c.Meta(u.Casting.SpellID); ok && m.School == warlockShieldSchool {
 			return true
 		}
 	}

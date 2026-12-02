@@ -98,6 +98,10 @@ const (
 // server's answers to one cast arrive within the base window; three seconds past that is a slow round trip.
 const castQuarantineWindow = 3 * time.Second
 
+// castAbandonWait bounds the cleanup of a cast Cast gave up on: the cancel reaches the core, its answer is drained,
+// and the call returns. Two seconds is a slow round trip; a dead link ends the drain sooner.
+const castAbandonWait = 2 * time.Second
+
 // maxStaleCastIDs and maxQuarantinedSpells bound the cast ids and spells a timed-out generation leaves behind for
 // exact drops; the quarantine window alone would do, but a packet that names the id is attributable whatever the
 // window. Both are fixed arrays: the reader writes them and the fighter reads them, and a map would crash on a
@@ -514,6 +518,22 @@ type FightHook func(ctx context.Context, s *session) error
 // flag test, Object.cpp:2429-2443). The model cannot tell friend from foe: it has faction TEMPLATES but no faction or
 // reputation table, so a friendly unit is only discovered from the server's SMSG_ATTACK_STOP, exactly as a real
 // client's server round trip would.
+// castTarget resolves the unit a cast is aimed at: the fight's live-unit rule, or, for a spell that may name
+// the dead (a resurrection), the model's row for the unit (a corpse is no live unit, but it is a target).
+func (s *session) castTarget(guid wire.GUID, allowDead bool) (*objects.Object, error) {
+	if !allowDead {
+		return s.liveUnit(guid)
+	}
+	o, ok := s.world.Object(guid)
+	if !ok {
+		return nil, ErrTargetGone
+	}
+	if !o.Info.HasUnit {
+		return nil, fmt.Errorf("%w: %s is not a unit", ErrTargetGone, GUID(guid))
+	}
+	return o, nil
+}
+
 func (s *session) liveUnit(guid wire.GUID) (*objects.Object, error) {
 	o, ok := s.world.Object(guid)
 	if !ok {
@@ -766,6 +786,17 @@ func (s *session) Attack(ctx context.Context, guid wire.GUID, hooks ...FightHook
 // timeout; a refusal the server gives by name is the outcome, not an error. The wait is bounded by castWaitMax
 // whatever the start names, and the pending state is cleared on every exit.
 func (s *session) Cast(ctx context.Context, spellID int32, target wire.GUID, window RangeWindow) (string, error) {
+	block := combat.SelfTarget()
+	if !target.IsZero() {
+		block = combat.UnitTarget(target)
+	}
+	return s.castAt(ctx, spellID, target, block, window, false)
+}
+
+// castAt sends CMSG_CAST_SPELL for one spell with the target block the caller built (a unit, the caster or a
+// ground point, castport.go) and waits for its go or failure, as Cast does. A zero target skips the range and
+// facing checks. allowDead lets a resurrection name a dead unit; every other cast needs a live one.
+func (s *session) castAt(ctx context.Context, spellID int32, target wire.GUID, targetBlock combat.SpellTarget, window RangeWindow, allowDead bool) (string, error) {
 	if s.mover == nil {
 		return "", errors.New("world: no mover (the character's create block never arrived)")
 	}
@@ -777,9 +808,8 @@ func (s *session) Cast(ctx context.Context, spellID int32, target wire.GUID, win
 			return "", err
 		}
 	}
-	targetBlock := combat.SelfTarget()
 	if !target.IsZero() {
-		t, err := s.liveUnit(target)
+		t, err := s.castTarget(target, allowDead)
 		if err != nil {
 			return "", err
 		}
@@ -798,7 +828,6 @@ func (s *session) Cast(ctx context.Context, spellID int32, target wire.GUID, win
 				return "", fmt.Errorf("world: facing the target: %w", err)
 			}
 		}
-		targetBlock = combat.UnitTarget(target)
 	}
 	s.castSerial++
 	castID := combat.CastGUID(s.world.MapID(), spellID, s.castSerial)
@@ -810,12 +839,26 @@ func (s *session) Cast(ctx context.Context, spellID int32, target wire.GUID, win
 	if err := link.Send(wire.CMSGCastSpell, combat.BuildCastSpell(req)); err != nil {
 		return "", fmt.Errorf("world: CMSG_CAST_SPELL: %w", err)
 	}
+	// A cast that goes out and is then abandoned without an answer (a timeout, the caller's cancel, a dead
+	// link) is cancelled on the core and its generation quarantined on a live session, so its late
+	// START/GO/FAILURE cannot complete the next cast of the spell and the spell does not land after the caller
+	// gave up (a brain_stop must not leave a Pyroblast running under the next driver). The reset runs after this
+	// defer, so the generation's ids are still there.
+	answered := false
+	defer func() {
+		if answered || s.linkDead() != nil {
+			return
+		}
+		s.abandonCast(ctx, spellID)
+		s.fight.quarantineCast(spellID, link.Now())
+	}()
 	// The wait: a go or a failure ends it; the first matching start extends it by its clamped cast time. The base is
 	// generous because an instant cast still waits for its go and a lagging server answers after one or two ticks.
 	deadline := link.Now().Add(castWaitBase)
 	hardDeadline := link.Now().Add(castWaitMax)
 	for {
 		if s.fight.castSeq > before {
+			answered = true
 			return s.fight.castResult, nil
 		}
 		if ends := s.fight.castEnds; ends.After(deadline) {
@@ -825,9 +868,7 @@ func (s *session) Cast(ctx context.Context, spellID int32, target wire.GUID, win
 			}
 		}
 		if link.Now().After(deadline) {
-			// This generation is abandoned: quarantine the spell so its late START/GO/FAILURE cannot complete the
-			// next Cast of the same spell, and the next Cast waits the window out.
-			s.fight.quarantineCast(spellID, link.Now())
+			// The deferred quarantine above holds this generation off the next Cast of the same spell.
 			return "", fmt.Errorf("world: no answer to CMSG_CAST_SPELL for spell %d", spellID)
 		}
 		if err := link.WaitUntil(ctx, link.Now().Add(100*time.Millisecond)); err != nil {
@@ -839,6 +880,46 @@ func (s *session) Cast(ctx context.Context, spellID int32, target wire.GUID, win
 // CancelCast cancels the cast in progress (CMSG_CANCEL_CAST).
 func (s *session) CancelCast(spellID int32, castID wire.GUID) error {
 	return s.transport().Send(wire.CMSGCancelCast, combat.BuildCancelCast(castID, spellID))
+}
+
+// cancelOwnSpell ends the spell the character has in flight when a driver stops: the core cancels a non-melee cast
+// and a channel by spell id (SpellHandler.cpp:258-268), so the empty cast id is enough. A channel outlives the cast
+// that started it (its GO is the cast's success), and a stopped brain must not leave one ticking for the next
+// driver; an idle character sends nothing.
+func (s *session) cancelOwnSpell(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return ctx.Err() // the stop's own bound ran out: a late cancel must not touch what drives now
+	}
+	cs := s.ownSpellState().CastState().Cast
+	if cs.State == "idle" || cs.SpellID == 0 {
+		return nil
+	}
+	return s.sendOnCtx(ctx, sideInstance, wire.CMSGCancelCast, combat.BuildCancelCast(wire.EmptyGUID, int32(cs.SpellID)))
+}
+
+// abandonCast ends a cast Cast gave up on: it asks the core to cancel the spell and drains the answer for one
+// bounded period on a context of its own (the caller's has ended, and the session's may have ended too). Without
+// it a cancelled Cast leaves the core to finish the spell alone, and a driver that starts after the stop inherits
+// a character still casting.
+func (s *session) abandonCast(ctx context.Context, spellID int32) {
+	if !s.fight.castOpen {
+		return // a go or a failure already ended it
+	}
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), castAbandonWait)
+	defer cancel()
+	// The queue goes first: a request the core queued but has not begun is not the current spell, so a
+	// cancel-cast alone does not stop it. Clearing it first also leaves nothing that could become active between
+	// the two packets: a request that activates before the queue-clear is the current spell by the time the
+	// cancel-cast arrives, and one that would activate after it has no request left.
+	wasStarted := s.fight.castStarted
+	if !wasStarted {
+		_ = s.sendOnCtx(cctx, sideInstance, wire.CMSGCancelQueuedSpell, nil)
+	}
+	id := s.fight.castID
+	if !wasStarted {
+		id = s.fight.castClientID // no start seen: the id this client sent is the only one there is
+	}
+	_ = s.sendOnCtx(cctx, sideInstance, wire.CMSGCancelCast, combat.BuildCancelCast(id, spellID))
 }
 
 // MoverX and the rest are the mover's belief, which is where the client is; the model's copy of the fighter lags

@@ -59,14 +59,16 @@ var paladinHeals = HealKit{
 var scriptHealNames = []string{"Flash of Light"}
 
 // scriptHeal says the spell is one of the heals that heal through a script effect.
-func scriptHeal(m spells.Meta) bool { return slices.Contains(scriptHealNames, spells.Name(m.ID)) }
+func scriptHeal(c *Ctx, m spells.Meta) bool {
+	return slices.Contains(scriptHealNames, c.SpellName(m.ID))
+}
 
 // isHealSpell says the spell heals: a heal effect or an aura that heals, or a script heal.
-func isHealSpell(m spells.Meta) bool {
+func isHealSpell(c *Ctx, m spells.Meta) bool {
 	if m.Flags.Has(spells.FlagHeal) {
 		return true
 	}
-	if !scriptHeal(m) {
+	if !scriptHeal(c, m) {
 		return false
 	}
 	return slices.ContainsFunc(m.Effects[:], func(e spells.Effect) bool { return e.Effect == 77 })
@@ -239,7 +241,7 @@ func shieldWanted(c *Ctx) bool {
 func divineFavorSpell(c *Ctx) (uint32, bool) {
 	ranks := c.Spells.Ranks("Divine Favor")
 	for i := len(ranks) - 1; i >= 0; i-- {
-		if m, ok := spells.Lookup(ranks[i]); ok && !m.Flags.Has(spells.FlagPassive) {
+		if m, ok := c.Meta(ranks[i]); ok && !m.Flags.Has(spells.FlagPassive) {
 			return ranks[i], true
 		}
 	}

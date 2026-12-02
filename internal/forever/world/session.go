@@ -2730,6 +2730,24 @@ func (s *session) handleCombat(p worldconn.Packet) {
 		if s.selfSeen && v.Caster == s.self {
 			s.ownSpellState().CastDelayed(v.Delay)
 		}
+	case wire.SMSGSpellChannelStart:
+		v, err := combat.ParseSpellChannelStart(p.Payload)
+		if err != nil {
+			s.noteParseError(p, err)
+			return
+		}
+		if s.selfSeen && v.Caster == s.self {
+			s.onOwnChannelStart(v.SpellID, v.Duration)
+		}
+	case wire.SMSGSpellChannelUpdate:
+		v, err := combat.ParseSpellChannelUpdate(p.Payload)
+		if err != nil {
+			s.noteParseError(p, err)
+			return
+		}
+		if s.selfSeen && v.Caster == s.self {
+			s.onOwnChannelUpdate(v.Remaining)
+		}
 	case wire.SMSGAuraUpdate:
 		v, err := combat.ParseAuraUpdate(p.Payload)
 		if err != nil {

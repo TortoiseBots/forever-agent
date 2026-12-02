@@ -49,18 +49,44 @@ const (
 	damageQuiet       = 4 * time.Second // no health lost for this long: out of the combat-damage window
 )
 
-// bestItem is the best of a tier list the bags hold, the character's level allows, and no hold keeps back.
+// bestItem is the best of a tier list the bags hold, the character's level allows, and no hold or missing item data keeps back.
 func bestItem(c *Ctx, tiers []itemTier) uint32 {
 	have := map[uint32]bool{}
 	for _, it := range c.G.Items() {
 		have[it.Entry] = true
 	}
 	for _, t := range tiers {
-		if have[t.entry] && uint32(t.level) <= c.Self.Level && !c.mem.entryHeld(t.entry, c.Now) {
+		if have[t.entry] && uint32(t.level) <= c.Self.Level && !c.mem.entryHeld(t.entry, c.Now) && !c.mem.itemNoData(t.entry) {
 			return t.entry
 		}
 	}
 	return 0
+}
+
+// itemSkippedError is an action's skip: the client holds no item data for the item (Game's ErrNoItemData), so no call
+// went out. The engine records it as ResultSkipped — nothing held, no action counted — while the error text still says
+// which entry and why, and errors.Is(err, ErrNoItemData) stays true.
+type itemSkippedError struct{ err error }
+
+func (e itemSkippedError) Error() string { return e.err.Error() }
+func (e itemSkippedError) Unwrap() error { return e.err }
+
+// useConsumable sends an item use. An item the client holds no data for is passed over for the rest of the brain's run:
+// the use can never be sent, so every tick would only repeat the refusal; it is reported as a skipped action, never as a
+// success or an error. A use that went out holds the item for hold, so a pending aura is not used twice. sent is false
+// when the use was passed over, and the answer is then an itemSkippedError.
+func useConsumable(ctx context.Context, c *Ctx, entry uint32, hold time.Duration) (sent bool, err error) {
+	if err := c.G.UseItem(ctx, entry); err != nil {
+		if errors.Is(err, ErrNoItemData) {
+			c.mem.passOverItem(entry)
+			return false, itemSkippedError{err}
+		}
+		return false, err
+	}
+	if hold > 0 {
+		c.mem.holdEntry(entry, c.Now.Add(hold))
+	}
+	return true, nil
 }
 
 // useBest uses the best item of a list on the player.
@@ -70,7 +96,8 @@ func useBest(tiers []itemTier, what string) func(context.Context, *Ctx) error {
 		if e == 0 {
 			return errors.New("no " + what + " in the bags")
 		}
-		return c.G.UseItem(ctx, e)
+		_, err := useConsumable(ctx, c, e, 0)
+		return err
 	}
 }
 
@@ -129,8 +156,8 @@ func combatConsumables() *Strategy {
 					if e == 0 {
 						return errors.New("no bandage in the bags")
 					}
-					if err := c.G.UseItem(ctx, e); err != nil {
-						return err
+					if _, err := useConsumable(ctx, c, e, 0); err != nil {
+						return err // a skip of an item with no data is its own outcome, reported by the engine
 					}
 					c.mem.ext.mu.Lock()
 					c.mem.ext.bandage = &pendingBandage{entry: e, at: c.Now}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/pjerra/forever-agent/internal/spells"
 	"github.com/pjerra/forever-agent/internal/world"
 )
 
@@ -116,7 +115,7 @@ func feared(c *Ctx) bool {
 		if !a.Harmful {
 			continue
 		}
-		if m, ok := spells.Lookup(a.SpellID); ok && (m.Mechanic == 5 || m.Mechanic == 24) {
+		if m, ok := c.Meta(a.SpellID); ok && (m.Mechanic == 5 || m.Mechanic == 24) {
 			return true
 		}
 	}

@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pjerra/forever-agent/internal/spells"
 	"github.com/pjerra/forever-agent/internal/world"
 )
 
@@ -251,7 +250,7 @@ func soulShards(c *Ctx) int { return int(ValBag.Get(c)[itemSoulShard]) }
 
 // reagentsOK says the bags hold what the spell's reagents need.
 func reagentsOK(c *Ctx, spell uint32) bool {
-	m, ok := spells.Lookup(spell)
+	m, ok := c.Meta(spell)
 	if !ok || len(m.Reagents) == 0 {
 		return true
 	}
