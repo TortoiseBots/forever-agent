@@ -2019,19 +2019,21 @@ func (p *playRun) tankYdTo(at Vec3) float64 {
 
 // bossNear is the plan boss within yd of at, with its distance: the boss's live unit where the view has it (a
 // patrolling boss is judged where it really stands) and the plan's own point where the view has not sent it yet. A boss
-// seen dead is no neighbour, and neither is a boss the pull's own members name: pulling that pack pulls the boss on
-// purpose, so its entry is no reason to hand the pull back to the tank.
+// seen dead is no neighbour, and neither is the boss's own unit when the pull's members hold it: pulling that pack pulls
+// the boss on purpose, so its unit is no reason to hand the pull back to the tank. Another live unit of the same entry
+// outside the pull is still judged.
 func (p *playRun) bossNear(at Vec3, yd float64, members []Unit) (uint32, float64, bool) {
 	units := p.ports.World.Units()
 	for _, leg := range p.route.Legs {
-		if leg.Boss == nil || p.bossKilled[leg.Boss.Entry] || pullMemberEntry(members, leg.Boss.Entry) {
+		if leg.Boss == nil || p.bossKilled[leg.Boss.Entry] {
 			continue
 		}
-		pos, alive := leg.Boss.Pos, true
+		pos, alive, seen := leg.Boss.Pos, true, false
 		for _, u := range units {
-			if u.Entry != leg.Boss.Entry {
+			if u.Entry != leg.Boss.Entry || pullMemberUnit(members, u.GUID) {
 				continue
 			}
+			seen = true
 			if u.Dead || u.Friendly {
 				alive = false
 				break
@@ -2041,6 +2043,11 @@ func (p *playRun) bossNear(at Vec3, yd float64, members []Unit) (uint32, float64
 		if !alive {
 			continue
 		}
+		if !seen && pullMemberEntry(members, leg.Boss.Entry) {
+			// No unit of the entry outside the pull is in view and the pack lists that entry as its own: the plan's
+			// point is that member's spot, not a neighbour.
+			continue
+		}
 		if d := dist3(pos, at); d <= yd {
 			return leg.Boss.Entry, d, true
 		}
@@ -2048,8 +2055,18 @@ func (p *playRun) bossNear(at Vec3, yd float64, members []Unit) (uint32, float64
 	return 0, 0, false
 }
 
-// pullMemberEntry reports whether the pull's live units name entry: a pooled boss the pack row lists as its own member
-// is that pack's unit, so the agent's swing at the pack is the boss's pull by design.
+// pullMemberUnit reports whether the pull's live units hold guid: a pooled boss the pack row lists as its own member is
+// that pack's unit, so the agent's swing at the pack is the boss's pull by design.
+func pullMemberUnit(units []Unit, guid wire.GUID) bool {
+	for _, u := range units {
+		if u.GUID == guid {
+			return true
+		}
+	}
+	return false
+}
+
+// pullMemberEntry reports whether the pull's live units name entry, for a boss the view has not sent at all.
 func pullMemberEntry(units []Unit, entry uint32) bool {
 	for _, u := range units {
 		if u.Entry == entry {
