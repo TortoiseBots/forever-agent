@@ -4,7 +4,7 @@ title: Boss tactics
 description: Add kill-first, never-target, interrupt, dispel, no-dispel and move-out rules to a plan boss, and know which run mode plays them.
 tags: [dungeons, plans, tactics, combat]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-01T12:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-02T13:00:00Z }
 sources:
   - id: tactics-go
     resource: internal/tactics/tactics.go
@@ -20,6 +20,8 @@ sources:
     resource: cmd/forever-agent/dungeon_methods.go
   - id: dungeon-modes
     resource: cmd/forever-agent/dungeon_modes.go
+  - id: play-brain
+    resource: internal/forever/world/play_brain.go
 ---
 
 # What a tactics block is
@@ -93,19 +95,24 @@ Nothing else acts on it:
 - `forever dungeon-play` runs the block's kill order, `never_target` and a `move_out` `cast` rule, and refuses
   none of it: the boss's `first` entries, then the tactics `kill_first` entries, then the boss; a `never_target`
   entry is never the skull or the cross; and when a unit casts a `move_out` `cast` spell the leader stops swinging
-  and walks out of the plan's `yards` plus 3 yd, then waits out the cast. `interrupt`, `dispel` and `no_dispel` stay
-  the server module's own bots' work, and a `ground` rule is not run. The run notes the first once
-  (`interrupt and dispel are the bots' own (the module's boss tactic rows); the leader runs kill order, never_target
-  and move_out`) and, when a boss carries a `ground` rule, `move_out ground is not run by player runs`. Its own page
-  says what each rule does there
-  ([the fight's plan rules](dungeon-play.md#the-fights-plan-rules)).
+  and walks out of the plan's `yards` plus 3 yd, then waits out the cast. With `--brain` the run's own class brain
+  also reads the block as its encounter, so `interrupt`, `dispel` and `no_dispel` are the leader's; without the flag
+  those three stay the server module's own bots' work. A `ground` rule is not run by a player run. The run notes
+  the first once (`interrupt and dispel are the bots' own unless the run plays with --brain (its brain runs the
+  plan's rows); the leader runs kill order, never_target and move_out`) and, when a boss carries a `ground` rule,
+  `move_out ground is not run by player runs`. Its own page says what each rule does there
+  ([the fight's plan rules](dungeon-play.md#the-fights-plan-rules),
+  [the leader's class brain](dungeon-play.md#the-leaders-class-brain---brain)).
 - `forever serve`'s `dungeon_run` method (`plan`, `lead_bot`) starts a module-led run by the plan's name on the
   server module: its bots fight by the module's own boss-tactics rows (`ai_boss_tactic`), and this block is not
   read. `plan-export` does not carry tactics into the run-leader rows either.
 
-The encounter switches on when the boss or one of the boss's `first` adds is in the units the character can see, is
-hostile and is in combat; it switches off when none of them is. The brain logs the change as
-`brain_state encounter <plan>/<leg>` and `brain_state encounter_end <plan>/<leg>`.
+These are the brain's rules. The Turtle daemon's leader mode runs all of them for the agent's own character.
+`forever dungeon-play --brain` hands the brain the same block: the target and interrupt/dispel rows apply, while the
+run's own driver keeps the `move_out` walk (the player run's brain never moves). The encounter switches on when the
+boss or one of the boss's `first` adds is in the units the character can see, is hostile and is in combat; it switches
+off when none of them is. The brain logs the change as `brain_state encounter <plan>/<leg>` and
+`brain_state encounter_end <plan>/<leg>`.
 
 | Key | What the brain does |
 |---|---|

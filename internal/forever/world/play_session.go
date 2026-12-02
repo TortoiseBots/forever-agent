@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pjerra/forever-agent/internal/brain"
 	"github.com/pjerra/forever-agent/internal/forever/chat"
 	"github.com/pjerra/forever-agent/internal/forever/combat"
 	"github.com/pjerra/forever-agent/internal/forever/command"
@@ -739,6 +740,15 @@ type playPlayer struct {
 	attacking bool
 	plan      spellPlan
 	hook      FightHook
+	// brain is the class brain the fights play (--brain): one tick per fight tick, after the swing. nil keeps the
+	// fight-check's fixed plan (hook), byte for byte.
+	brain *brain.Brain
+	// castRefused is what the cast port heard about each spell: a spell the server refused the same way five times in
+	// a row is held (handsOff), so the brain's retries send no packet until the hold ends.
+	castRefused map[uint32]castRefusal
+	// castPort is the session's cast port. A test replaces it to script outcomes; production leaves it at the
+	// session's own (CastPort).
+	castPort func(context.Context, uint32, wire.GUID) (string, error)
 	// stopsAtSwing and contactAtSwing are the fight log's attack-stop and contact counts when the swing started: a
 	// stop the server sent after them, with no contact, is a swing it refused.
 	stopsAtSwing   int
@@ -755,7 +765,9 @@ func newPlayPlayer(ctx context.Context, s *session) *playPlayer {
 		s.fight = &fightLog{started: s.Now(), now: s.Now}
 	}
 	s.fight.self = s.self
-	return &playPlayer{ctx: ctx, s: s, gaveUp: map[wire.GUID]bool{}}
+	p := &playPlayer{ctx: ctx, s: s, gaveUp: map[wire.GUID]bool{}, castRefused: map[uint32]castRefusal{}}
+	p.castPort = s.CastPort
+	return p
 }
 
 // Select is CMSG_SET_SELECTION: the unit `.bot attack` takes for a bot.
@@ -921,9 +933,15 @@ func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 		p.attacking = true
 		p.stopsAtSwing, p.contactAtSwing = s.fight.attackStops, s.fight.contact
 	}
-	if p.attacking && p.hook != nil {
-		if err := p.hook(ctx, s); err != nil {
-			return playPortErr(err)
+	if p.attacking {
+		if p.brain != nil {
+			// The brain's tick owns the casts; the swing above is the run's. A tick that cannot act is the brain's
+			// own record, never the fight's failure.
+			p.tickBrain(ctx)
+		} else if p.hook != nil {
+			if err := p.hook(ctx, s); err != nil {
+				return playPortErr(err)
+			}
 		}
 	}
 	return nil
@@ -939,6 +957,11 @@ func (p *playPlayer) Rest(ctx context.Context, limit time.Duration) error {
 		return nil
 	}
 	p.s.rest(ctx, 0.8, limit)
+	if p.brain != nil {
+		// Out of combat: the brain's pet calls (Call Pet, Revive Pet) and upkeep are reachable here, never in a
+		// fight tick.
+		p.tickBrain(ctx)
+	}
 	return dungeonPortErr(p.s.linkDead())
 }
 

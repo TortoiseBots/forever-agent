@@ -116,6 +116,7 @@ func TestDungeonPlayFlagErrors(t *testing.T) {
 		"minutes -1":   with("--max-minutes", "-1"),
 		"map no out":   with("--map"),
 		"min-active":   with("--min-active", "-1"),
+		"brain dry":    with("--brain", "frost_mage"),
 		"stray arg":    with("extra"),
 	}
 	for name, args := range cases {
@@ -131,6 +132,10 @@ func TestDungeonPlayFlagErrors(t *testing.T) {
 	raid := filepath.Join("..", "..", "dungeons", "blackwing_lair.json")
 	if code, _, stderr := runPlayCmd(t, "--dry", "--plan", raid, "--bots", playBotsArg, "--character", "Hero"); code != driver.ExitPlanRefused {
 		t.Errorf("a raid plan: exit %d stderr %q", code, stderr)
+	}
+	// --brain is checked before a login too: an unknown name is a usage error.
+	if code, _, stderr := runPlayCmd(t, "--plan", rfcPlan(), "--bots", playBotsArg, "--character", "Hero", "--brain", "nope"); code != exitUsage || !strings.Contains(stderr, "not a preset or a rotation") {
+		t.Errorf("an unknown --brain: exit %d stderr %q", code, stderr)
 	}
 	// Live mode without a login is a usage error, and nothing is sent.
 	if code, _, _ := runPlayCmd(t, "--plan", rfcPlan(), "--bots", playBotsArg, "--character", "Hero"); code != exitUsage {
@@ -376,5 +381,17 @@ func TestPlayCmdRaidLastLegUnknown(t *testing.T) {
 	code, _, stderr := runPlayCmd(t, args...)
 	if code != exitUsage || !strings.Contains(stderr, "nowhere") {
 		t.Fatalf("exit %d stderr %q; want usage error naming nowhere", code, stderr)
+	}
+}
+
+// TestCheckPlayBrain: a preset the brain holds and a rotation file it can read pass; an unknown name does not.
+func TestCheckPlayBrain(t *testing.T) {
+	for _, ok := range []string{"frost_mage", "fire_mage", "arms_warrior", "kb_affliction_warlock"} {
+		if err := checkPlayBrain(ok); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+	if err := checkPlayBrain("no_such_brain"); err == nil {
+		t.Error("an unknown name passed")
 	}
 }

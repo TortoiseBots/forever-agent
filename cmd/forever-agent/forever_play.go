@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pjerra/forever-agent/internal/brain"
 	"github.com/pjerra/forever-agent/internal/bughunt"
 	"github.com/pjerra/forever-agent/internal/forever/driver"
 	"github.com/pjerra/forever-agent/internal/forever/fpreflight"
@@ -32,7 +33,7 @@ import (
 const playMilestoneWipes = 2
 
 func foreverDungeonPlayCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	const usage = "usage: forever-agent forever dungeon-play --plan FILE (--bots TANK,HEALER,DPS,DPS | --tanks NAMES --healers NAMES --dps NAMES [--layout FILE]) [--rest host:port --rpc host:port --ca FILE --account EMAIL] --character NAME [--max-minutes N] [--max-wipes N] [--last-leg NAME] [--disband] [--out DIR] [--map] [--min-active SEC] [--navmesh DIR] [--dry] [--no-preflight | --preflight-only] [--serve-dir DIR] [--export FILE] [--soap-user NAME --soap-password-file FILE]"
+	const usage = "usage: forever-agent forever dungeon-play --plan FILE (--bots TANK,HEALER,DPS,DPS | --tanks NAMES --healers NAMES --dps NAMES [--layout FILE]) [--rest host:port --rpc host:port --ca FILE --account EMAIL] --character NAME [--max-minutes N] [--max-wipes N] [--last-leg NAME] [--disband] [--brain PRESET|ROTATION] [--out DIR] [--map] [--min-active SEC] [--navmesh DIR] [--dry] [--no-preflight | --preflight-only] [--serve-dir DIR] [--export FILE] [--soap-user NAME --soap-password-file FILE]"
 	fs := flag.NewFlagSet("forever dungeon-play", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var common foreverCommon
@@ -53,6 +54,7 @@ func foreverDungeonPlayCmd(ctx context.Context, args []string, stdout, stderr io
 	drawMap := fs.Bool("map", false, "after the run, write its map (SVG and HTML replay) into --out; a failure is one log line and never fails the run")
 	minActive := fs.Float64("min-active", 30, "seconds a bot must be alive and in combat in the frames to be judged by the spell judge")
 	navmeshDir := fs.String("navmesh", "", "mmaps folder for the live walker (the dry walker is a straight line)")
+	brainOpt := fs.String("brain", "", "play the leader's own fights with the class brain: a preset name (frost_mage, arms_warrior, holy_priest, ...) or a rotation file name (played on the class preset of the role its class list replaces); the plan's interrupt and dispel rows are the brain's")
 	dry := fs.Bool("dry", false, "run the whole machine against the scripted world (no network)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
@@ -106,6 +108,16 @@ func foreverDungeonPlayCmd(ctx context.Context, args []string, stdout, stderr io
 		fmt.Fprintln(stderr, "forever dungeon-play: --map needs --out (the map is written beside the trace)")
 		return exitUsage
 	}
+	if *brainOpt != "" {
+		if *dry {
+			fmt.Fprintln(stderr, "forever dungeon-play: --brain plays the live fights through the session's cast port; drop --dry")
+			return exitUsage
+		}
+		if err := checkPlayBrain(*brainOpt); err != nil {
+			fmt.Fprintf(stderr, "forever dungeon-play: --brain: %v\n", err)
+			return exitUsage
+		}
+	}
 	if !pf.check("forever dungeon-play", *dry, stderr) {
 		return exitUsage
 	}
@@ -157,6 +169,7 @@ func foreverDungeonPlayCmd(ctx context.Context, args []string, stdout, stderr io
 	}
 	cfg := playConfig(route.Name, names, *maxMinutes, *maxWipes, *lastLeg, *disband, *out, runID)
 	cfg.Raid = raid
+	cfg.Brain = *brainOpt
 
 	var res *driver.Result
 	if *dry {
@@ -173,6 +186,11 @@ func foreverDungeonPlayCmd(ctx context.Context, args []string, stdout, stderr io
 		}
 		if stop, code := runPreflight(ctx, "forever dungeon-play", fpreflight.KindPlay, &pf, fpreflight.PlanLoader(load, *plan), common.character, playBotNames(cfg), stdout, stderr); stop {
 			return code
+		}
+		if *brainOpt != "" {
+			if code, refuse := refusePlayBrainBesideServe(ctx, pf.serveDir, stderr); refuse {
+				return code
+			}
 		}
 		budget := *maxMinutes
 		if budget == 0 {
@@ -237,6 +255,53 @@ func foreverDungeonPlayCmd(ctx context.Context, args []string, stdout, stderr io
 	}
 	return exitWorld
 }
+
+// checkPlayBrain validates --brain before a session is spent: a preset the brain holds, or a rotation file it can
+// read. (A rotation still needs the character's class, so the class's default preset is chosen once the character is
+// in the world.)
+func checkPlayBrain(value string) error {
+	v := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(value), "rot:"))
+	presets, _ := brain.Strategies()
+	for _, p := range presets {
+		if strings.EqualFold(p, v) {
+			return nil
+		}
+	}
+	if _, err := brain.RotationNamed(value); err == nil {
+		return nil
+	}
+	return fmt.Errorf("%q is not a preset or a rotation", strings.TrimSpace(value))
+}
+
+// refusePlayBrainBesideServe refuses --brain when the serve daemon named by --serve-dir reports a running brain: one
+// driver at a time, the rule #343 also holds at the serve's own brain_start and run doors. A serve dir is optional;
+// without one there is no status to read. A status read that fails is refused too, as the serve refuses a start when
+// the status it needs cannot be read.
+func refusePlayBrainBesideServe(ctx context.Context, dir string, stderr io.Writer) (int, bool) {
+	if dir == "" {
+		return 0, false
+	}
+	client, err := openSlotClient(dir)
+	if err != nil {
+		fmt.Fprintf(stderr, "forever dungeon-play: --brain: the serve's brain status cannot be read: %v\n", err)
+		return exitWorld, true
+	}
+	cctx, cancel := context.WithTimeout(ctx, playBrainStatusWait)
+	defer cancel()
+	var st brain.Status
+	if err := client.Call(cctx, "brain_status", nil, &st, playBrainStatusWait); err != nil {
+		fmt.Fprintf(stderr, "forever dungeon-play: --brain: the serve's brain status was not read (%v); stop the serve brain first\n", err)
+		return exitWorld, true
+	}
+	if st.Running {
+		fmt.Fprintln(stderr, "forever dungeon-play: --brain: serve brain_start is driving the character (brain_stop it first)")
+		return exitWorld, true
+	}
+	return 0, false
+}
+
+// playBrainStatusWait bounds the serve brain status call --brain makes before its login.
+const playBrainStatusWait = 5 * time.Second
 
 // playConfig is the run's config from the flags. A zero maxMinutes takes the plan's budget in the machine.
 func playConfig(plan string, bots [4]string, maxMinutes, maxWipes int, lastLeg string, disband bool, out, runID string) driver.PlayConfig {

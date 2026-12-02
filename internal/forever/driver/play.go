@@ -31,9 +31,10 @@ const StateForm = "FORM"
 
 const (
 	// playTacticsNote and playMoveOutGroundNote are the plan fields a player run accepts without acting on them
-	// (D-8): the bosses' interrupt, dispel and no_dispel rows are the module's own bots' work, and a move_out ground
-	// effect has no driver form in v1. The run says so once instead of dropping them silently.
-	playTacticsNote       = "interrupt and dispel are the bots' own (the module's boss tactic rows); the leader runs kill order, never_target and move_out"
+	// (D-8): the bosses' interrupt, dispel and no_dispel rows are the module's own bots' work unless the run plays
+	// with --brain (then the leader's brain runs them), and a move_out ground effect has no driver form in v1. The
+	// run says so once instead of dropping them silently.
+	playTacticsNote       = "interrupt and dispel are the bots' own unless the run plays with --brain (its brain runs the plan's rows); the leader runs kill order, never_target and move_out"
 	playMoveOutGroundNote = "move_out ground is not run by player runs"
 
 	// PlayPortalYd is how near the plan's portal the run may start: it never travels by GM (300 yd).
@@ -280,6 +281,10 @@ type PlayConfig struct {
 	// Out is the folder of the run's record and RunID the name of its files; an empty Out writes nothing.
 	Out   string
 	RunID string
+	// Brain is the class brain the run's own fights play (--brain): a preset the brain holds or a rotation file
+	// name (played on the class preset of the role its class list replaces). Empty keeps the fight-check's fixed
+	// spell plan (D-8), unchanged.
+	Brain string
 	// Limits overrides the run's timeouts; the zero value takes DefaultPlayLimits.
 	Limits PlayLimits
 }
