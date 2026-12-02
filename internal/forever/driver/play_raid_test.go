@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/pjerra/forever-agent/internal/dungeon"
+	"github.com/pjerra/forever-agent/internal/forever/command/botcmd"
 	"github.com/pjerra/forever-agent/internal/forever/party"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
 	"github.com/pjerra/forever-agent/internal/trace"
@@ -878,5 +879,166 @@ func TestPlayRaidFirstPullGatherAfterSpentEpisode(t *testing.T) {
 	}
 	if !gathered {
 		t.Fatal("the first pull's gather skipped its hold after the spent episode")
+	}
+}
+
+// --- the raid wipe's recovery (#108 R5): the player's `.bot revive ... here` ---
+
+// raidWipeRig is a player-led raid inside the instance with every bot down where it stands and the leader alive: the
+// state wipe() finds after its own ghost walk and healer wait. It uses the 19-bot group a twenty-member raid allows.
+func raidWipeRig(t *testing.T) (*playRig, *PlayRaid) {
+	t.Helper()
+	group := raidGroup(14) // two tanks, three healers and fourteen damage dealers: nineteen bots
+	rig := newRaidRig(t, group, true, nil)
+	rig.fake.SelfPos, rig.fake.GoldenOwner.SelfMap = rig.route.Entrance, rig.route.Map
+	for _, name := range raidRosterNames(group) {
+		b := rig.fake.bot(name)
+		b.Online, b.InParty, b.Dead, b.Ghost = true, true, true, false
+		b.Map = rig.route.Map
+	}
+	rig.cfg.Out = t.TempDir()
+	return rig, group
+}
+
+// raidWipeRun opens the run in the state wipe() is entered from after a wipe: the mark that the whole party was down
+// (the leader has since been raised) is set, so the budget is spent as it is in the run.
+func raidWipeRun(rig *playRig) *playRun {
+	p := newPlayRun(rig.route, rig.ports, rig.cfg)
+	p.wipeLatched = true
+	return p
+}
+
+// playReviveLines are the `.bot revive` lines the fake module got, in order.
+func playReviveLines(f *PlayFake) []PlaySend {
+	return f.Lines(".bot revive ")
+}
+
+// playRevivePaced fails when more than per of the lines fall inside any one-second window: a chat command is a
+// packet, and the core throttles them like any other.
+func playRevivePaced(t *testing.T, lines []PlaySend, per int) {
+	t.Helper()
+	for i := range lines {
+		n := 0
+		for j := range lines {
+			if !lines[j].At.Before(lines[i].At) && lines[j].At.Sub(lines[i].At) < time.Second {
+				n++
+			}
+		}
+		if n > per {
+			t.Fatalf("%d revive lines fell in the second from %v (line %d of %v)", n, lines[i].At, i, len(lines))
+		}
+	}
+}
+
+// TestPlayRaidWipeRevivesEveryBot: the raid slice has no corpse run, so a wipe is recovered with `.bot revive <bot>
+// here` for every down bot, paced at four a second, and the recovery ends as `recovered`.
+func TestPlayRaidWipeRevivesEveryBot(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	lines := playReviveLines(rig.fake)
+	if len(lines) != 19 {
+		t.Fatalf("revive lines = %d; want 19 (one per down bot of the raid)", len(lines))
+	}
+	for _, name := range raidRosterNames(group) {
+		if n := playCountLines(rig.fake.Actions, ".bot revive "+name+" here"); n != 1 {
+			t.Fatalf("%s got %d `.bot revive ... here` lines; want one", name, n)
+		}
+	}
+	if whispers := playWhispers(rig.fake); len(whispers) != 0 {
+		t.Fatalf("whispers = %v; want none in the raid slice (the corpse run does nothing there)", whispers)
+	}
+	playRevivePaced(t, lines, revivePerSecond)
+	if pr := p.playRecord(p.now()); pr.LinesByPrefix[".bot revive"] != 19 || pr.GMLines != 0 {
+		t.Fatalf("play record = %d `.bot revive` lines, %d gm lines; want 19 and 0", pr.LinesByPrefix[".bot revive"], pr.GMLines)
+	}
+	p.rec.Finish(p.now(), p.stopReason, "")
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	if n := len(events(tf, "recovered")); n != 1 {
+		t.Fatalf("recovered events = %d; want one", n)
+	}
+	if n := len(events(tf, "bot_revive")); n != 19 {
+		t.Fatalf("bot_revive events = %d; want one per raise", n)
+	}
+	for _, e := range events(tf, "bot_revive") {
+		if got, _ := e.D["result"].(string); got != "ok" {
+			t.Fatalf("bot_revive = %v; want every raise ok", e.D)
+		}
+	}
+}
+
+// TestPlayRaidWipeReviveRetriesInCombat: an in-combat refusal is asked again after the retry wait and then succeeds,
+// while every other bot is raised once.
+func TestPlayRaidWipeReviveRetriesInCombat(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	blocked := group.Tanks[0] // the first member asked, so the refusal lands before the clock clears it
+	rig.fake.bot(blocked).InCombat = true
+	rig.fake.Clock.After(time.Second, func() { rig.fake.bot(blocked).InCombat = false })
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if n := playCountLines(rig.fake.Actions, ".bot revive "+blocked+" here"); n != 2 {
+		t.Fatalf("%s got %d revive lines; want 2 (the in-combat refusal, then the raise)", blocked, n)
+	}
+	if n := len(playReviveLines(rig.fake)); n != 20 {
+		t.Fatalf("revive lines = %d; want 20 (19 bots and one retry)", n)
+	}
+	if b := rig.fake.bot(blocked); b.Dead || b.Ghost {
+		t.Fatalf("%s is still down after the retry", blocked)
+	}
+}
+
+// TestPlayRaidWipeReviveOffLeavesTheDeadline: revive off refuses every raise at once; the recovery stays as it is and
+// stops on its own deadline.
+func TestPlayRaidWipeReviveOffLeavesTheDeadline(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	rig.fake.ReviveOff = true
+	rig.cfg.Limits.Recover = 10 * time.Second
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != "" {
+		t.Fatalf("wipe = %q; want it to end on the deadline", next)
+	}
+	if p.stopReason != "wipe-unrecovered" {
+		t.Fatalf("stop = %q; want wipe-unrecovered", p.stopReason)
+	}
+	if n := len(playReviveLines(rig.fake)); n != 19 {
+		t.Fatalf("revive lines = %d; want 19 (one refusal each, no retries)", n)
+	}
+	p.rec.Finish(p.now(), p.stopReason, "")
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	for _, e := range events(tf, "bot_revive") {
+		if code, _ := e.D["code"].(string); code != botcmd.ReviveOff {
+			t.Fatalf("bot_revive = %v; want the revive-off code", e.D)
+		}
+	}
+}
+
+// TestPlayRaidWipeReviveHereRefusedRaisesInPlace: a destination refusal of `here` gets one more attempt without it,
+// which raises the bot at its corpse; the recovery's own ladder brings it over.
+func TestPlayRaidWipeReviveHereRefusedRaisesInPlace(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	bot := group.DPS[0]
+	rig.fake.bot(bot).HereRefused = true
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if n := playCountLines(rig.fake.Actions, ".bot revive "+bot+" here"); n != 1 {
+		t.Fatalf("%s got %d `here` lines; want one", bot, n)
+	}
+	if n := playCountLines(rig.fake.Actions, ".bot revive "+bot); n != 2 {
+		t.Fatalf("%s got %d revive lines; want 2 (here refused, then the raise at the corpse)", bot, n)
+	}
+	if b := rig.fake.bot(bot); b.Dead || b.Ghost {
+		t.Fatalf("%s is still down after the in-place raise", bot)
 	}
 }

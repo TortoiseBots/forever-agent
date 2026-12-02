@@ -291,17 +291,31 @@ func (p *playRun) wipe(ctx context.Context) string {
 			}
 		}
 	}
-	for _, name := range p.downBots() {
-		if !p.whisper(ctx, name, botcmd.WhisperRelease) {
+	var fallbackAt time.Time
+	if p.cfg.Raid != nil {
+		// The raid slice has no corpse run: the player's own raise is the recovery, one `.bot revive <bot> here` per
+		// down bot, paced, until each is up or the deadline passes.
+		if !p.reviveBots(ctx, p.downBots(), deadline) {
 			return ""
 		}
-	}
-	if len(p.downBots()) > 0 && !p.sleep(ctx, p.lim.CorpseWord) {
-		return ""
-	}
-	for _, name := range p.downBots() {
-		if !p.whisper(ctx, name, botcmd.WhisperCorpseRun) {
+	} else {
+		for _, name := range p.downBots() {
+			if !p.whisper(ctx, name, botcmd.WhisperRelease) {
+				return ""
+			}
+		}
+		if len(p.downBots()) > 0 && !p.sleep(ctx, p.lim.CorpseWord) {
 			return ""
+		}
+		for _, name := range p.downBots() {
+			if !p.whisper(ctx, name, botcmd.WhisperCorpseRun) {
+				return ""
+			}
+		}
+		// A bot the corpse run left down falls back to the player raise once, this long after the whisper: a party
+		// whose corpse run does nothing still recovers instead of waiting out the whole deadline.
+		if len(p.downBots()) > 0 {
+			fallbackAt = p.now().Add(p.lim.PlayReviveFallback)
 		}
 	}
 	followed := map[string]bool{}
@@ -319,6 +333,14 @@ func (p *playRun) wipe(ctx context.Context) string {
 		if p.timeUp() {
 			p.stop("time")
 			return ""
+		}
+		if !fallbackAt.IsZero() && !p.now().Before(fallbackAt) {
+			fallbackAt = time.Time{}
+			if names := p.downBots(); len(names) > 0 {
+				if !p.reviveBots(ctx, names, deadline) {
+					return ""
+				}
+			}
 		}
 		if !p.now().Before(deadline) {
 			p.stop("wipe-unrecovered")

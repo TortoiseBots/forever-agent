@@ -1,5 +1,7 @@
 // Package botcmd is the typed layer over the bot module's player commands: the `.bot` lines a player says and the
-// system chat lines the module answers with (contract bot-commands v1, contracts/bot-commands/v1).
+// system chat lines the module answers with (contract bot-commands v1, contracts/bot-commands/v1). The ten v1 verbs
+// are the contract; `revive` is the module's later player command, with the v1 reply shapes and the one optional
+// argument `here`, so the v1 files are untouched.
 //
 // The grammar is human text, not the key=value reports of `.tb`: a reply is `TortoiseBots: <verb> <Bot>: ok <text>`
 // or `...: refused <code>: <text>`, and `who` is a header plus one row per bot. Nothing here acts on a reply that
@@ -13,6 +15,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/pjerra/forever-agent/internal/forever/chat"
 	"github.com/pjerra/forever-agent/internal/forever/command"
@@ -43,6 +46,26 @@ const (
 	VerbFlee   Verb = "flee"
 	VerbSummon Verb = "summon"
 	VerbStats  Verb = "stats"
+	// VerbRevive is the module's player revive, added after contract v1: `.bot revive <Bot> [here]` raises a dead
+	// bot of the caller's where it stands, and `here` brings it over after the raise. Its replies keep the v1 shapes
+	// (`revive <Bot>: ok ...` and `revive: refused <code>: ...`); it is not one of v1's ten verbs.
+	VerbRevive Verb = "revive"
+)
+
+// The revive refusal codes the player run acts on: the module's own wire codes. A raise answers with the first
+// group; `here` adds the destination codes it shares with `.bot summon` (the requester's side, and the summon wait).
+const (
+	ReviveOff           = "revive-off"
+	ReviveNotDead       = "not-dead"
+	ReviveHardcore      = "hardcore"
+	ReviveBattleground  = "in-battleground"
+	ReviveTeleporting   = "teleporting"
+	ReviveRequesterDead = "requester-dead"
+	ReviveInCombat      = "in-combat"
+	ReviveWait          = "on-cooldown"
+	ReviveInFlight      = "in-flight"
+	ReviveNotFound      = "not-found"
+	ReviveNotABot       = "not-a-bot"
 )
 
 // Errors this layer adds to the command channel's.
@@ -85,20 +108,21 @@ type WhoRow struct {
 	Mode  string
 }
 
-// ParseVerb reports whether s is one of the ten v1 verbs.
+// ParseVerb reports whether s is a verb this layer knows: the ten of contract v1 and the module's later revive.
 func ParseVerb(s string) (Verb, bool) {
 	switch Verb(s) {
-	case VerbHelp, VerbWho, VerbAdd, VerbLogout, VerbFollow, VerbStay, VerbAttack, VerbFlee, VerbSummon, VerbStats:
+	case VerbHelp, VerbWho, VerbAdd, VerbLogout, VerbFollow, VerbStay, VerbAttack, VerbFlee, VerbSummon, VerbStats,
+		VerbRevive:
 		return Verb(s), true
 	}
 	return "", false
 }
 
-// Line builds one request line from the verb and the bot. arg is part of the signature for v2's argument verbs;
-// no v1 verb takes one, so a non-empty arg is refused as firmly as an unknown verb.
+// Line builds one request line from the verb and the bot. No v1 verb takes an argument; the module's revive takes the
+// one word `here`, and nothing else is accepted.
 func Line(v Verb, bot, arg string) (string, error) {
 	if _, ok := ParseVerb(string(v)); !ok {
-		return "", fmt.Errorf("botcmd: %q is not a v1 verb", v)
+		return "", fmt.Errorf("botcmd: %q is not a bot command verb", v)
 	}
 	line := ".bot " + string(v)
 	switch v {
@@ -107,14 +131,20 @@ func Line(v Verb, bot, arg string) (string, error) {
 			return "", fmt.Errorf("botcmd: %s names no bot and takes no argument", v)
 		}
 	default:
-		if arg != "" {
-			return "", errors.New("botcmd: no v1 verb takes an argument")
+		if arg != "" && v != VerbRevive {
+			return "", fmt.Errorf("botcmd: %s takes no argument", v)
+		}
+		if arg != "" && arg != "here" {
+			return "", errors.New(`botcmd: revive's only argument is "here"`)
 		}
 		name, err := chat.NormaliseName(bot)
 		if err != nil {
 			return "", err
 		}
 		line += " " + name
+		if arg != "" {
+			line += " " + arg
+		}
 	}
 	if strings.Contains(line, `\`) {
 		return "", errors.New("botcmd: the module's chain separator never appears in a v1 line")
@@ -325,7 +355,12 @@ func NewClient(s *command.Session) *Client { return &Client{run: s} }
 
 // call sends one verb's line and classifies the answer. A refusal is returned as both a Reply and an error.
 func (c *Client) call(ctx context.Context, v Verb, bot string) (Reply, error) {
-	line, err := Line(v, bot, "")
+	return c.callArg(ctx, v, bot, "")
+}
+
+// callArg is call with the verb's one optional argument (only revive takes one).
+func (c *Client) callArg(ctx context.Context, v Verb, bot, arg string) (Reply, error) {
+	line, err := Line(v, bot, arg)
 	if err != nil {
 		return Reply{}, err
 	}
@@ -376,6 +411,36 @@ func (c *Client) Flee(ctx context.Context, bot string) (Reply, error) {
 // Summon moves one bot next to the requester, within the module's cooldown.
 func (c *Client) Summon(ctx context.Context, bot string) (Reply, error) {
 	return c.call(ctx, VerbSummon, bot)
+}
+
+// Revive raises one dead bot of the requester's with full health and mana where it stands; here also brings it over
+// after the raise. A refusal is returned as both a Reply and an error, its Code one of the module's revive codes:
+// WaitLeft reads the seconds an on-cooldown reply names.
+func (c *Client) Revive(ctx context.Context, bot string, here bool) (Reply, error) {
+	arg := ""
+	if here {
+		arg = "here"
+	}
+	return c.callArg(ctx, VerbRevive, bot, arg)
+}
+
+// WaitLeft reads the seconds a cooldown refusal names ("...; try again in 300 s"): the module's on-cooldown reply for
+// a raise or a summon. It reports false when the text carries no such wait.
+func WaitLeft(text string) (time.Duration, bool) {
+	const marker = "try again in "
+	i := strings.Index(text, marker)
+	if i < 0 {
+		return 0, false
+	}
+	word, rest, ok := cutWord(text[i+len(marker):])
+	if !ok || !strings.HasPrefix(rest, "s") {
+		return 0, false
+	}
+	n, err := strconv.Atoi(word)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return time.Duration(n) * time.Second, true
 }
 
 // Stats asks for one bot's stats line.

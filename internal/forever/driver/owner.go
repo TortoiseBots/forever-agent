@@ -20,6 +20,9 @@ type Owner interface {
 	Stay(ctx context.Context, bot string) (botcmd.Reply, error)
 	Attack(ctx context.Context, bot string) (botcmd.Reply, error)
 	Summon(ctx context.Context, bot string) (botcmd.Reply, error)
+	// Revive raises one dead bot where it stands, with full health and mana, and with here brings it to the run:
+	// the raid slice's only wipe recovery, and the party's fallback once the corpse run has failed.
+	Revive(ctx context.Context, bot string, here bool) (botcmd.Reply, error)
 	Who(ctx context.Context) (botcmd.Reply, error)
 	// Whisper says one word of the module's chat grammar A (B-6) to one bot: `release` for a dead bot, `corpse run`
 	// once it is a ghost. It is the one Owner call that is not a bot-commands v1 request — a whisper is a chat word

@@ -81,8 +81,9 @@ type PlayFake struct {
 	trailAt []time.Time
 	// Stuck names the bots whose follow order does not move them: the run has to summon those.
 	Stuck map[string]bool
-	// NoAnswer names the bots (by lower-cased name, like Moved) that do not answer the corpse-run whisper: they stay
-	// ghosts, and a recovery that needs them cannot finish (§3.10's wipe-unrecovered).
+	// NoAnswer names the bots (by lower-cased name, like Moved) that do not answer the run's chat at all: the whispers
+	// leave them as they are and a `.bot revive` is refused ("no-answer"), so a recovery that needs them cannot finish
+	// (§3.10's wipe-unrecovered).
 	NoAnswer map[string]bool
 	// RosterOffline names the bots (by lower-cased name) whose party row stays while the roster pushes it offline: the
 	// row is there, the member is not. The owner table still has the bot; only the roster's last push disagrees.
@@ -576,8 +577,11 @@ func (f *PlayFake) packOf(guid wire.GUID) []wire.GUID {
 }
 
 // send records the line a bot command of v and name builds.
-func (f *PlayFake) send(v botcmd.Verb, name string) {
-	line, err := botcmd.Line(v, name, "")
+func (f *PlayFake) send(v botcmd.Verb, name string) { f.sendArg(v, name, "") }
+
+// sendArg is send with the verb's one optional argument (only revive's `here`).
+func (f *PlayFake) sendArg(v botcmd.Verb, name, arg string) {
+	line, err := botcmd.Line(v, name, arg)
 	if err != nil {
 		return
 	}
@@ -812,6 +816,24 @@ func (m *PlayModule) Whisper(ctx context.Context, name, word string) error {
 		m.f.Moved[key] = true // it runs back to its owner's side
 	}
 	return nil
+}
+
+// Revive is `.bot revive`: the golden owner's raise on the fake's bot table, and a bot named NoAnswer refuses it the
+// way it ignores the whispers (it does not answer the run's chat).
+func (m *PlayModule) Revive(ctx context.Context, name string, here bool) (botcmd.Reply, error) {
+	arg := ""
+	if here {
+		arg = "here"
+	}
+	m.f.sendArg(botcmd.VerbRevive, name, arg)
+	if m.f.NoAnswer[strings.ToLower(name)] {
+		return m.GoldenOwner.refuse(botcmd.VerbRevive, name, "no-answer", "the bot does not answer the player's lines")
+	}
+	rep, err := m.GoldenOwner.Revive(ctx, name, here)
+	if err == nil && here {
+		m.f.Moved[strings.ToLower(name)] = true
+	}
+	return rep, err
 }
 
 // Who is `.bot who`.
