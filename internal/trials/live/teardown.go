@@ -611,7 +611,7 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 		// trial is INVALID and the sweep stops.
 		if before, ok := rep.GearBefore[strings.ToLower(strings.TrimSpace(h.name))]; ok {
 			gearCtx, cancelGear := r.teardownCtx(ctx)
-			checked, gearEv := prov.restoreTrialGear(gearCtx, h.name, before)
+			checked, gearEv := prov.restoreTrialGear(gearCtx, h.name, before, cleared)
 			cancelGear()
 			rep.Ledger.Add(map[string]any{"kind": "gear_restored", "bot": h.name, "ok": checked == gearRestored, "evidence": gearEv})
 			switch checked {

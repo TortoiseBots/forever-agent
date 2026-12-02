@@ -970,9 +970,16 @@ func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearSta
 	if err != nil {
 		return "", false, "the gear read that must prove the pre-trial gear failed: " + err.Error()
 	}
-	items, err := io.items(ctx)
-	if err != nil {
-		return "", false, "the inventory read that must name the pre-trial pieces failed: " + err.Error()
+	// Only a repair needs the bags; the worn slots are the server's own word
+	// and are compared even when the inventory read fails.
+	var items []InvItem
+	if repair {
+		got, ierr := io.items(ctx)
+		if ierr != nil {
+			repair = false
+		} else {
+			items = got
+		}
 	}
 	// Repair first: a snapshot slot that is empty (or wears another copy of
 	// the same item) and whose instance is in the bags gets that instance
@@ -1014,9 +1021,6 @@ func (io *playerGearIO) proveSnapshotWith(ctx context.Context, st *playerGearSta
 	if repaired {
 		if slots, err = io.gearSlots(ctx); err != nil {
 			return "", false, "the gear read after putting a pre-trial piece back failed: " + err.Error()
-		}
-		if items, err = io.items(ctx); err != nil {
-			return "", false, "the inventory read after putting a pre-trial piece back failed: " + err.Error()
 		}
 	}
 	// A repaired slot may now be occupied by a piece the module's read does

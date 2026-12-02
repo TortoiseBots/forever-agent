@@ -165,7 +165,7 @@ func TestTrialGearSnapshotPutsBackAPieceTheJournalMissed(t *testing.T) {
 	if got := bags.wornAt(15); got != 0 {
 		t.Fatalf("without the journal record the slot stays empty (the round-6 state), got %d", got)
 	}
-	checked, ev := prov.restoreTrialGear(context.Background(), "Bnpal", before)
+	checked, ev := prov.restoreTrialGear(context.Background(), "Bnpal", before, true)
 	if checked != gearRestored {
 		t.Fatalf("the snapshot check must put the own two-hander back: %s", ev)
 	}
@@ -282,7 +282,7 @@ func TestTrialGearSnapshotFailureNamesSlotAndInstance(t *testing.T) {
 	// The instance cannot be worn and is not in the bags: the snapshot check
 	// must not report the character restored.
 	bags.setWorn(15, 0)
-	checked, ev := prov.restoreTrialGear(context.Background(), "Bnpal", before)
+	checked, ev := prov.restoreTrialGear(context.Background(), "Bnpal", before, true)
 	if checked != gearMismatch {
 		t.Fatalf("a slot that still differs must be a mismatch, got %d", checked)
 	}
@@ -296,7 +296,7 @@ func TestTrialGearSnapshotFailureNamesSlotAndInstance(t *testing.T) {
 func TestTrialGearEmptySnapshotStillFails(t *testing.T) {
 	prov, _, bags := bagProv(t)
 	bags.setWorn(15, 9359)
-	checked, ev := prov.restoreTrialGear(context.Background(), "Bnpal", map[int]tbcmd.GearSlot{})
+	checked, ev := prov.restoreTrialGear(context.Background(), "Bnpal", map[int]tbcmd.GearSlot{}, true)
 	if checked != gearMismatch {
 		t.Fatalf("a piece left on a character that wore nothing must be a mismatch, got %d", checked)
 	}
@@ -322,7 +322,7 @@ func TestTrialGearReadFailureIsUnprovedNotAMismatch(t *testing.T) {
 		}
 		return inner(line)
 	}
-	checked, ev := prov.restoreTrialGear(context.Background(), "Bnpal", before)
+	checked, ev := prov.restoreTrialGear(context.Background(), "Bnpal", before, true)
 	if checked != gearUnproved {
 		t.Fatalf("an unreadable gear read is unproved, got %d (%s)", checked, ev)
 	}
@@ -727,8 +727,29 @@ func TestTrialGearRestoreRefusesAGuidlessBaseline(t *testing.T) {
 	bags.setWorn(15, 2361)
 	state, why := prov.restoreTrialGear(context.Background(), "Brec", map[int]tbcmd.GearSlot{
 		15: {Slot: 15, Item: 2361},
-	})
+	}, true)
 	if state != gearUnproved || !strings.Contains(why, "named no instance") {
 		t.Fatalf("a guidless baseline must be unproved: state=%v why=%q", state, why)
+	}
+}
+
+// TestTrialGearRestoreDoesNotRepairAfterAFailedClear: when the ordered undo
+// fails, the snapshot pass only compares; it never equips a piece into a slot
+// whose occupant the guarded undo left alone.
+func TestTrialGearRestoreDoesNotRepairAfterAFailedClear(t *testing.T) {
+	prov, _, bags := bagProv(t)
+	bags.setWorn(16, 44) // the occupant the guarded undo left alone
+	bags.set(2361, 1)    // the original piece, in the bags
+	own := itemGUID(t, bags, 2361)
+	before := map[int]tbcmd.GearSlot{16: {Slot: 16, Item: 2361, GUID: own}}
+	state, why := prov.restoreTrialGear(context.Background(), "Brec", before, false)
+	if state != gearMismatch || !strings.Contains(why, "slot 16") {
+		t.Fatalf("the occupied slot must be a mismatch, not a repair: state=%v why=%q", state, why)
+	}
+	if got := bags.wornAt(16); got != 44 {
+		t.Fatalf("the occupant must stay worn, slot16=%d", got)
+	}
+	if bags.count(2361) != 1 {
+		t.Fatalf("the original must stay in the bags, count=%d", bags.count(2361))
 	}
 }

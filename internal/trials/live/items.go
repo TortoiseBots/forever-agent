@@ -2836,11 +2836,14 @@ func (p *Provisioner) snapshotGearBeforeGive(ctx context.Context, name string) m
 // restoreTrialGear is the teardown's last gear check: every slot of the
 // trial's pre-trial snapshot must wear the same instance again. The pieces the
 // kit journals did not restore (a lost record, a give the journal never saw)
-// are put back here by their own instance. When a slot still differs, ok is
+// are put back here by their own instance. repair is false when the ordered
+// undo failed: the snapshot pass then only reads and compares, because an
+// equip could push out a piece the guarded undo deliberately left alone.
+// When a slot still differs, ok is
 // false and the evidence names the slot and the instance: the trial is INVALID
 // and the sweep stops, because the next fight would start on a character whose
 // own gear is not back.
-func (p *Provisioner) restoreTrialGear(ctx context.Context, character string, before map[int]tbcmd.GearSlot) (gearRestore, string) {
+func (p *Provisioner) restoreTrialGear(ctx context.Context, character string, before map[int]tbcmd.GearSlot, repair bool) (gearRestore, string) {
 	if before == nil {
 		// No pre-trial read was taken: nothing to prove. An EMPTY read is a
 		// real snapshot (the character wore nothing) and is still checked: a
@@ -2859,20 +2862,22 @@ func (p *Provisioner) restoreTrialGear(ctx context.Context, character string, be
 		return gearUnproved, "the gear read after the teardown failed: " + tbErrText(err, nil)
 	}
 	diff := gearSlotDiff(before, now)
-	for _, slot := range diff {
-		want := canonGUID(before[slot].GUID)
-		if want == "" {
-			continue
-		}
-		if _, worn := wornSlotByGUID(now, want); worn {
-			continue
-		}
-		tctx, cancel := p.ctxOf(ctx)
-		eres, eerr := p.TB.EquipItemInstance(tctx, character, want)
-		cancel()
-		if p.Ledger != nil {
-			p.Ledger.Add(map[string]any{"kind": "gear_restore", "bot": character, "slot": slot,
-				"item_guid": want, "result": eres.Result, "why": eres.Why, "error": errText(eerr)})
+	if repair {
+		for _, slot := range diff {
+			want := canonGUID(before[slot].GUID)
+			if want == "" {
+				continue
+			}
+			if _, worn := wornSlotByGUID(now, want); worn {
+				continue
+			}
+			tctx, cancel := p.ctxOf(ctx)
+			eres, eerr := p.TB.EquipItemInstance(tctx, character, want)
+			cancel()
+			if p.Ledger != nil {
+				p.Ledger.Add(map[string]any{"kind": "gear_restore", "bot": character, "slot": slot,
+					"item_guid": want, "result": eres.Result, "why": eres.Why, "error": errText(eerr)})
+			}
 		}
 	}
 	if len(diff) == 0 {
