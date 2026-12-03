@@ -137,6 +137,75 @@ func TestRunnerRecordWithSessionMatches(t *testing.T) {
 	}
 }
 
+// TestRunnerRecordSourceTakesAFileVar: a record matcher's source names a file var. Recording compiled the matcher
+// without the run's vars, the expansion failed, and every event was silently left out of the transcript.
+func TestRunnerRecordSourceTakesAFileVar(t *testing.T) {
+	f := parseFile(t, `{"scenario":"t","sessions":{"A":{"rpc":"127.0.0.1:8774"}},"vars":{"bot":"Rinkum"},
+		"record":[{"session":"A","source":"${bot}"}],
+		"steps":[{"do":"mark"}]}`)
+	a := &fakeCaller{}
+	a.script = func(call int) {
+		if call == 1 {
+			a.add(events.Event{Kind: "chat", Source: "Other", Text: "from another sender"})
+			a.add(events.Event{Kind: "chat", Source: "Rinkum", Text: "from the bot"})
+		}
+	}
+	clk := newFakeClock()
+	res, _ := runWith(t, f, map[string]*fakeCaller{"A": a}, nil, clk)
+	var got []string
+	for _, rec := range res.Records {
+		if rec.T == "event" {
+			got = append(got, rec.Raw)
+		}
+	}
+	if res.Errors != 0 || len(got) != 1 || !strings.Contains(got[0], "from the bot") {
+		t.Fatalf("recorded %q, errors %d", got, res.Errors)
+	}
+}
+
+// TestRunnerExpectWithAnEmptySavedSourceErrors: a saved var can be empty (an RPC field, an optional regexp group). An
+// expect whose source expands to it must not pass on another sender's event, as an unset filter would.
+func TestRunnerExpectWithAnEmptySavedSourceErrors(t *testing.T) {
+	f := parseFile(t, scenarioBase()+`
+		{"do":"expect","session":"A","match":"^hired(?: (\\w+))?$","capture":{"bot":1}},
+		{"do":"expect","session":"A","source":"${bot}","match":"^joined$","timeout_s":1}
+	]}`)
+	a := &fakeCaller{}
+	a.script = func(call int) {
+		if call == 1 {
+			a.add(events.Event{Kind: "chat", Source: "Broker", Text: "hired"})
+			a.add(events.Event{Kind: "chat", Source: "Other", Text: "joined"})
+		}
+	}
+	clk := newFakeClock()
+	res, _ := runWith(t, f, map[string]*fakeCaller{"A": a}, nil, clk)
+	if res.Passed != 1 || res.Errors != 1 {
+		t.Fatalf("want the capture to pass and the empty source to error: %+v", res)
+	}
+	found := false
+	for _, rec := range res.Records {
+		if rec.Status == "ERROR" && strings.Contains(rec.Raw, `source "${bot}": ${bot} is empty`) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no ERROR naming the empty source: %+v", res.Records)
+	}
+}
+
+// TestRunnerRecordCompileErrorEndsTheRunAsAnError: a record matcher that fails to compile with the run's vars (here
+// the expansion makes an invalid repeat count) is an ERROR with exit 15, not a result with exit 0 and no transcript.
+func TestRunnerRecordCompileErrorEndsTheRunAsAnError(t *testing.T) {
+	f := parseFile(t, `{"scenario":"t","sessions":{"A":{"rpc":"127.0.0.1:8774"}},"vars":{"n":"1001"},
+		"record":[{"match":"x{${n}}"}],
+		"steps":[{"do":"mark"}]}`)
+	clk := newFakeClock()
+	res, _ := runWith(t, f, map[string]*fakeCaller{"A": {}}, nil, clk)
+	if res.Errors != 1 || res.Exit != 15 {
+		t.Fatalf("want one ERROR and exit 15: errors %d exit %d", res.Errors, res.Exit)
+	}
+}
+
 // TestRunnerExpectIsOrderedPerSession pins ordered matching: expects see only
 // events after the previous match.
 func TestRunnerExpectIsOrderedPerSession(t *testing.T) {

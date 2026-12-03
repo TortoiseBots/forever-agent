@@ -150,37 +150,31 @@ func (rr *run) drainForever(ctx context.Context, step int, name string, st *sess
 	return nil
 }
 
-// matchable reports whether a matcher applies to the event for recording.
-// The caller filters by session; the matcher's Session field is ignored here.
-func matchable(m Matcher, e events.Event) bool {
-	c, err := m.compile(nil)
-	if err != nil {
-		return false
+// compileRecord compiles the file's record matchers once, with the run's vars.
+// The loader allows only vars known before the first step (file vars and
+// <session>.character), so they are all set here; a failure (an unset or
+// empty var) is reported, never turned into a silent non-match that would
+// leave the evidence out of the transcript.
+func (rr *run) compileRecord() bool {
+	rr.record = rr.record[:0]
+	ok := true
+	for i, m := range rr.f.Record {
+		c, err := m.compile(rr.vars)
+		if err != nil {
+			rr.errorf(0, fmt.Sprintf("record %d", i), "%v", err)
+			ok = false
+			continue
+		}
+		rr.record = append(rr.record, recordMatcher{session: m.Session, m: c})
 	}
-	// A record matcher's match is optional; an empty regexp matches all.
-	if m.Match == "" {
-		kindOK := m.Kind == "" || e.Kind == m.Kind
-		if !kindOK {
-			return false
-		}
-		if m.Prefix != "" {
-			p, _ := e.Data["prefix"].(string)
-			if e.Kind != events.KindAddon || p != m.Prefix {
-				return false
-			}
-		}
-		if m.Channel != "" {
-			typ, _ := e.Data["type"].(string)
-			if typ != m.Channel {
-				return false
-			}
-		}
-		if m.Source != "" && !strings.EqualFold(e.Source, m.Source) {
-			return false
-		}
-		return true
-	}
-	return c.matches(e)
+	return ok
+}
+
+// recordMatcher is a compiled record matcher; session "" means every session.
+// A record matcher's match is optional: with none, its filters alone decide.
+type recordMatcher struct {
+	session string
+	m       *matcher
 }
 
 // writeRecorded writes every new event matching any record matcher (or an
@@ -200,13 +194,10 @@ func (rr *run) writeRecordedExtra(step int, extra map[uint64]bool) {
 			}
 			matched := extra != nil && extra[e.Seq]
 			if !matched {
-				for _, m := range rr.f.Record {
-					mm := m
-					if mm.Session == "" || mm.Session == name {
-						if matchable(mm, *e) {
-							matched = true
-							break
-						}
+				for _, rm := range rr.record {
+					if (rm.session == "" || rm.session == name) && rm.m.matches(*e) {
+						matched = true
+						break
 					}
 				}
 			}

@@ -1,6 +1,7 @@
 package scenario
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -46,35 +47,42 @@ type matcher struct {
 }
 
 // compile expands vars in the match (regex-quoted, so a name with a dot
-// cannot match anything) and compiles it.
+// cannot match anything) and compiles it. source, prefix and channel take
+// ${vars} too; they compare as plain text, so they expand unquoted. A field
+// that was set but expands to empty is an error: empty means "no filter", so
+// an empty saved var would widen the matcher to every event.
 func (m Matcher) compile(vars map[string]string) (*matcher, error) {
-	pat := m.Match
-	if pat != "" {
-		x, err := expand(pat, vars, true)
+	fields := [4]struct{ name, tmpl string }{{"match", m.Match}, {"source", m.Source}, {"prefix", m.Prefix}, {"channel", m.Channel}}
+	var out [4]string
+	for i, f := range fields {
+		if f.tmpl == "" {
+			continue
+		}
+		x, err := expand(f.tmpl, vars, f.name == "match")
 		if err != nil {
 			return nil, err
 		}
-		pat = x
+		// An empty var widens the filter even inside other text ("joined ${bot}" becomes "joined ", which matches
+		// any "joined ..."), so any empty var in a filter is refused, not only a field that is nothing but the var.
+		for _, r := range refs(f.tmpl) {
+			if vars[r] == "" {
+				return nil, fmt.Errorf("scenario: %s %q: ${%s} is empty, which would widen the filter to other events", f.name, f.tmpl, r)
+			}
+		}
+		if x == "" {
+			return nil, fmt.Errorf("scenario: %s %q expands to an empty string, which would match every event", f.name, f.tmpl)
+		}
+		out[i] = x
 	}
 	var re *regexp.Regexp
-	if pat != "" {
+	if out[0] != "" {
 		var err error
-		re, err = regexp.Compile(pat)
+		re, err = regexp.Compile(out[0])
 		if err != nil {
 			return nil, err
 		}
 	}
-	// source, prefix and channel take ${vars} too (the load check already reads them as templates); they compare
-	// as plain text, so they expand unquoted.
-	plain := [3]string{m.Source, m.Prefix, m.Channel}
-	for i, t := range plain {
-		x, err := expand(t, vars, false)
-		if err != nil {
-			return nil, err
-		}
-		plain[i] = x
-	}
-	return &matcher{kind: m.Kind, prefix: plain[1], channel: plain[2], source: plain[0], re: re}, nil
+	return &matcher{kind: m.Kind, source: out[1], prefix: out[2], channel: out[3], re: re}, nil
 }
 
 func (m *matcher) matches(e events.Event) bool {

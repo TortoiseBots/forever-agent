@@ -1,6 +1,7 @@
 package scenario
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/pjerra/forever-agent/internal/events"
@@ -89,5 +90,48 @@ func TestMatcherSourceTakesAVar(t *testing.T) {
 	}
 	if _, err := (Matcher{Kind: "guild", Source: "${unset}"}).compile(map[string]string{}); err == nil {
 		t.Fatal("an unset var in source compiled")
+	}
+}
+
+// TestMatcherRefusesAFilterThatExpandsToEmpty: an empty source, prefix, channel or match means "no filter", so a
+// filter that was set but expands to an empty saved var would match every sender's event; compile refuses it.
+func TestMatcherRefusesAFilterThatExpandsToEmpty(t *testing.T) {
+	vars := map[string]string{"bot": ""}
+	for _, m := range []Matcher{
+		{Kind: "guild", Source: "${bot}"},
+		{Kind: "addon", Prefix: "${bot}"},
+		{Kind: "addon", Channel: "${bot}"},
+		{Kind: "guild", Match: "${bot}"},
+	} {
+		if _, err := m.compile(vars); err == nil || !strings.Contains(err.Error(), "${bot} is empty") {
+			t.Fatalf("%+v: got %v", m, err)
+		}
+	}
+	// A filter left unset is still no filter.
+	if _, err := (Matcher{Kind: "guild"}).compile(vars); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestMatcherRefusesAnEmptyVarInsideAFilter: an empty var inside other text widens a match too ("joined ${bot}" with
+// bot "" would match "joined Other"); compile refuses it.
+func TestMatcherRefusesAnEmptyVarInsideAFilter(t *testing.T) {
+	_, err := Matcher{Kind: "guild", Match: "^joined ${bot}$"}.compile(map[string]string{"bot": ""})
+	if err == nil || !strings.Contains(err.Error(), "${bot} is empty") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// TestMatcherDollarDollarIsALiteralDollar: "$$" writes a "$" in a filter, and "$${x}" names no var, so it needs none.
+func TestMatcherDollarDollarIsALiteralDollar(t *testing.T) {
+	m, err := Matcher{Kind: "chat", Source: "$${x}"}.compile(map[string]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.matches(events.Event{Kind: "chat", Source: "${x}"}) {
+		t.Fatal(`source "$${x}" does not match the sender "${x}"`)
+	}
+	if r := refs("a $${x} b ${y}"); len(r) != 1 || r[0] != "y" {
+		t.Fatalf("refs %q", r)
 	}
 }

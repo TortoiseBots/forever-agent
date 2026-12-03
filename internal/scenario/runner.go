@@ -175,6 +175,7 @@ type run struct {
 	f        *File
 	vars     map[string]string
 	sess     map[string]*sessState
+	record   []recordMatcher // the file's record matchers, compiled once the sessions are in (compileRecord)
 	order    []string
 	records  []Record
 	checks   []CheckResult
@@ -301,7 +302,11 @@ func (r *Runner) Run(ctx context.Context, f *File) (*Result, error) {
 		st.cursor, st.window, st.from, st.recorded = stt.LastSeq, stt.LastSeq, stt.LastSeq, stt.LastSeq
 		rr.vars[name+".character"] = stt.Character
 	}
+	rr.compileRecord()
 	if rr.errs > 0 {
+		// A start error (a session or a record matcher) ends the run as an ERROR with its transcript, never as a
+		// result with exit 0 and nothing in it.
+		res = rr.finish(res, 15)
 		return res, nil
 	}
 	rr.header()

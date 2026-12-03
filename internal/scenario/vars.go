@@ -146,6 +146,10 @@ func refs(s string) []string {
 			break
 		}
 		i += j
+		if i+1 < len(s) && s[i+1] == '$' {
+			i += 2 // "$$" is a literal "$" (expand), so "$${x}" names no var
+			continue
+		}
 		if i+1 < len(s) && s[i+1] == '{' {
 			end := strings.IndexByte(s[i+2:], '}')
 			if end < 0 {
