@@ -113,6 +113,10 @@ type Step struct {
 	// gm / bot
 	Text    string `json:"-"`
 	Command string `json:"-"`
+	// QuietMS and WaitMS are the serve gm and bot methods' reply timing (Forever sessions only); 0 keeps the
+	// method's default.
+	QuietMS int `json:"-"`
+	WaitMS  int `json:"-"`
 
 	// addon_send
 	Channel string `json:"-"`
@@ -437,13 +441,16 @@ func splitAddr(addr string) (string, int, error) {
 var actionKinds = map[string]bool{"section": true, "mark": true, "gm": true, "bot": true, "addon_send": true, "soap": true, "rpc": true, "sleep": true}
 
 // checkKinds are the step kinds that take name/on_fail.
+// maxReplyMS is the most a gm or bot step's quiet_ms or wait_ms may ask: the serve methods' own bound.
+const maxReplyMS = 30000
+
 var checkKinds = map[string]bool{"expect": true, "expect_not": true, "check_db": true, "check_rpc": true}
 
 var stepFields = map[string]map[string]bool{
 	"section":    {"do": true, "note": true, "title": true},
 	"mark":       {"do": true, "note": true},
-	"gm":         {"do": true, "note": true, "session": true, "text": true, "settle_s": true},
-	"bot":        {"do": true, "note": true, "session": true, "command": true, "settle_s": true},
+	"gm":         {"do": true, "note": true, "session": true, "text": true, "quiet_ms": true, "wait_ms": true, "settle_s": true},
+	"bot":        {"do": true, "note": true, "session": true, "command": true, "quiet_ms": true, "wait_ms": true, "settle_s": true},
 	"soap":       {"do": true, "note": true, "text": true, "settle_s": true},
 	"addon_send": {"do": true, "note": true, "session": true, "text": true, "channel": true, "prefix": true, "to": true, "settle_s": true},
 	"rpc":        {"do": true, "note": true, "session": true, "method": true, "params": true, "timeout_s": true, "ignore_error": true, "save": true, "record_result": true, "settle_s": true},
@@ -920,6 +927,15 @@ func parseStep(raw json.RawMessage, n int, inFinally bool) (*Step, error) {
 				return nil, fmt.Errorf("step %d (check_rpc): timeout_s %g out of range", n, ts)
 			}
 			s.TimeoutS = ts
+		}
+	}
+	if do.Do == "gm" || do.Do == "bot" {
+		for key, dst := range map[string]*int{"quiet_ms": &s.QuietMS, "wait_ms": &s.WaitMS} {
+			if v, ok := kv[key]; ok {
+				if err := json.Unmarshal(v, dst); err != nil || *dst < 0 || *dst > maxReplyMS {
+					return nil, fmt.Errorf("step %d (%s): bad %s (0-%d)", n, do.Do, key, maxReplyMS)
+				}
+			}
 		}
 	}
 	if v, ok := kv["settle_s"]; ok && (do.Do == "gm" || do.Do == "bot" || do.Do == "addon_send" || do.Do == "rpc") {

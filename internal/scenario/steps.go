@@ -3,6 +3,7 @@ package scenario
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -310,6 +311,21 @@ func (rr *run) openSession(s *Step, n int) (*sessState, bool) {
 }
 
 // callTimeout resolves a step's RPC timeout: step value, else 60 s.
+// errTurtleReplyTiming refuses quiet_ms and wait_ms on a Turtle session: its gm method has no such parameters.
+var errTurtleReplyTiming = errors.New("quiet_ms and wait_ms need a Forever session")
+
+// replyParams is a gm or bot call's params: the line under its key, and the step's reply timing when it set one.
+func replyParams(s *Step, key, line string) map[string]any {
+	p := map[string]any{key: line}
+	if s.QuietMS > 0 {
+		p["quiet_ms"] = s.QuietMS
+	}
+	if s.WaitMS > 0 {
+		p["wait_ms"] = s.WaitMS
+	}
+	return p
+}
+
 func callTimeout(s *Step) time.Duration {
 	if s.TimeoutS > 0 {
 		return time.Duration(s.TimeoutS * float64(time.Second))
@@ -343,7 +359,9 @@ func (rr *run) doGM(ctx context.Context, s *Step, n int, inFinally bool) bool {
 	// method the serve side does not port is an ERROR naming it.
 	var gmErr error
 	if rr.isForever(s.Session) {
-		_, gmErr = rr.callForever(ctx, st, "gm", map[string]any{"text": text}, callTimeout(s))
+		_, gmErr = rr.callForever(ctx, st, "gm", replyParams(s, "text", text), callTimeout(s))
+	} else if s.QuietMS > 0 || s.WaitMS > 0 {
+		gmErr = errTurtleReplyTiming
 	} else {
 		_, gmErr = st.caller.Call(ctx, "gm", map[string]any{"text": text}, callTimeout(s))
 	}
@@ -473,9 +491,15 @@ func (rr *run) doBot(ctx context.Context, s *Step, n int, inFinally bool) bool {
 	if rr.isForever(s.Session) {
 		// Serve's bot takes the module line itself (its prefix guard still applies); not-ported is an ERROR
 		// naming the method.
-		if _, err := rr.callForever(ctx, st2, "bot", map[string]any{"line": line}, callTimeout(s)); err != nil {
+		if _, err := rr.callForever(ctx, st2, "bot", replyParams(s, "line", line), callTimeout(s)); err != nil {
 			return rr.foreverCallError(ctx, s, n, inFinally, "bot", err)
 		}
+	} else if s.QuietMS > 0 || s.WaitMS > 0 {
+		rr.errorf(n, fmt.Sprintf("step %d (%s)", n, s.Do), "%v", errTurtleReplyTiming)
+		if !inFinally {
+			rr.skipRest(n + 1)
+		}
+		return false
 	} else if _, err := st2.caller.Call(ctx, "gm", map[string]any{"text": line}, callTimeout(s)); err != nil {
 		rr.errorf(n, fmt.Sprintf("step %d (%s)", n, s.Do), "gm: %v", rpcText(err))
 		if !inFinally {

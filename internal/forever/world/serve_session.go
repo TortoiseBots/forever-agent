@@ -158,6 +158,12 @@ func (s *session) serveFace(o *objects.Object) error {
 // serveGM runs one GM line through the command channel. The guard is confirmed once per session; every later line
 // rides the same channel.
 func (s *session) serveGM(ctx context.Context, text string) (*command.Reply, error) {
+	return s.serveGMWith(ctx, text, command.Options{})
+}
+
+// serveGMWith is serveGM with the caller's reply timing (the gm method's quiet_ms and wait_ms) under the line's own
+// handling: a silent line still lasts no longer than its silence wait, a teleport still waits for its arrival.
+func (s *session) serveGMWith(ctx context.Context, text string, base command.Options) (*command.Reply, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil, errors.New("gm: needs text")
@@ -165,7 +171,7 @@ func (s *session) serveGM(ctx context.Context, text string) (*command.Reply, err
 	if !strings.HasPrefix(text, ".") && !strings.HasPrefix(text, "!") {
 		text = "." + text
 	}
-	opts, done, err := s.gmLinePrep(text, command.Options{})
+	opts, done, err := s.gmLinePrep(text, base)
 	if err != nil {
 		return nil, err
 	}
@@ -188,36 +194,54 @@ const (
 
 // serveBot runs one module line. The prefix is checked here so this method cannot be used to say arbitrary chat.
 // maxLines lifts the tokenless reply's line cap (the collector's own bound still clamps it); 0 keeps the default.
-func (s *session) serveBot(ctx context.Context, line string, wait time.Duration, maxLines int) (*command.Reply, error) {
+// quiet ends a tokenless reply after that long without a new line; 0 keeps the session's default.
+func (s *session) serveBot(ctx context.Context, line string, wait time.Duration, maxLines int, quiet time.Duration) (*command.Reply, error) {
 	line = strings.TrimSpace(line)
 	lower := strings.ToLower(line)
 	if !strings.HasPrefix(lower, serveBotPrefix+" ") && !strings.HasPrefix(lower, serveTBPrefix) {
 		return nil, errors.New("bot: the line must start with " + serveBotPrefix + " or " + serveTBPrefix)
 	}
-	return s.serveCommandLine(ctx, line, wait, maxLines)
+	return s.serveCommandLine(ctx, line, wait, maxLines, quiet)
 }
 
 // serveCommandLine runs one command through the session's serialised command channel. A `.bot` line is an owner
 // command: a normal player (a Battle.net owner) runs it, so it is sent without the GM probe. Every other line
 // (`.tb`, the GM lines) confirms the GM guard on first use.
-func (s *session) serveCommandLine(ctx context.Context, line string, wait time.Duration, maxLines int) (*command.Reply, error) {
+func (s *session) serveCommandLine(ctx context.Context, line string, wait time.Duration, maxLines int, quiet time.Duration) (*command.Reply, error) {
 	if !s.gmConfirmed && !isOwnerLine(line) {
 		if err := s.confirmGM(ctx); err != nil {
 			return nil, err
 		}
 	}
-	opts := command.Options{}
-	if wait > 0 {
-		if wait > 30*time.Second {
-			return nil, errors.New("a command deadline is at most 30s")
-		}
-		opts.Deadline = wait
+	opts, err := replyTiming(quiet, wait)
+	if err != nil {
+		return nil, err
 	}
 	if maxLines < 0 {
 		return nil, errors.New("bot: max_lines must not be negative")
 	}
 	opts.MaxLines = maxLines // 0 keeps the command default; normalise clamps the collector's bound
 	return s.serveRunLine(ctx, line, opts)
+}
+
+// maxReplyWait bounds both reply timings a caller may set: the quiet window and the deadline.
+const maxReplyWait = 30 * time.Second
+
+// replyTiming turns a caller's quiet window and deadline into command options; zero keeps the session's default.
+func replyTiming(quiet, wait time.Duration) (command.Options, error) {
+	opts := command.Options{}
+	if quiet < 0 || wait < 0 {
+		return opts, errors.New("quiet_ms and wait_ms must not be negative")
+	}
+	if quiet > maxReplyWait {
+		return opts, errors.New("a command's quiet window is at most 30s")
+	}
+	if wait > maxReplyWait {
+		return opts, errors.New("a command deadline is at most 30s")
+	}
+	opts.Quiet = quiet
+	opts.Deadline = wait
+	return opts, nil
 }
 
 // serveCommandOptions is serveCommandLine for a caller that brings its own options: the typed `.tb` client sets
