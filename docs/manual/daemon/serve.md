@@ -106,8 +106,14 @@ so the shared login rate is spent twice.
    (exit `15`).
 5. Logs in through the login server, selects a build, enters the world with `--character` and keeps the link
    alive (realm pings, name queries for players coming into view). The realm ping is every long-running
-   session's, one-shot runs included: a run that waits (a cast, a walk, an `act` wait) pings every 30 s, so the
-   server's 60 s idle timeout (`SocketTimeOutTimeActive`) closes no session mid-run.
+   session's, one-shot runs included: each read of the realm socket gets a 60 s deadline, and once login is over
+   the server sends nothing more on that socket (its time syncs go on the instance socket), so a session that
+   stays quiet loses its own read. A run that waits (a cast, a walk, an `act` wait) pings every 30 s, the real
+   client's schedule (the core drops a socket that pings faster than every 27 s), and the server's `SMSG_PONG`
+   is the traffic that keeps the next read inside the deadline; the first wait pings at once. The ping is not
+   what resets the server's own 60 s session idle timer (the ping opcode does not; the time-sync answer on the
+   instance socket does), and no ping goes out while the session is busy outside a wait, so a call that runs
+   longer than the read deadline there (a long model call) can still lose the link.
 6. Serves `POST /rpc` until Ctrl-C, SIGTERM, the `logout` method, a successful `teardown`, a lost link
    whose reconnect budget ran out, or a lease renewal that found the slot taken by another holder (exit `13`).
 

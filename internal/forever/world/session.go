@@ -3293,6 +3293,14 @@ func (s *session) nextCtx(ctx context.Context, what string, timeout time.Duratio
 func (s *session) nextExceptCtx(ctx context.Context, what string, timeout time.Duration, ignore int) (event, error) {
 	end := time.Now().Add(timeout)
 	for {
+		// The realm socket's keep-alive is every session's, not only the serving daemon's: a run that waits sends
+		// nothing on that socket, and its own 60 s read deadline (worldconn frames.go) ends the reader when no
+		// packet arrives for that long. The ping's value is the SMSG_PONG it draws: the core's CMSG_PING handler
+		// never resets its idle timer, so it is our read deadline the pong keeps fed. It is checked before a queued
+		// packet is handed back too: a busy session's queue can stay populated for long stretches, and a wait that
+		// never reaches the code below would then starve the ping. A wait that spans the ping's turn wakes for it
+		// below, so a long cast, walk or stay wait does not skip it either.
+		s.keepAlivePing()
 		// A packet the readers already delivered is handled before the link's death: it arrived first, and the
 		// logout's response may sit in the queue when the server closes that socket.
 		select {
@@ -3323,11 +3331,6 @@ func (s *session) nextExceptCtx(ctx context.Context, what string, timeout time.D
 		if err := s.flightTick(now); err != nil {
 			return event{}, err
 		}
-		// The realm socket's keep-alive is every session's, not only the serving daemon's: a run that waits sends
-		// nothing on it, and the core closes the socket of a session that sends nothing for
-		// SocketTimeOutTimeActive (60 s) while the socket's own read deadline is the same bound. A wait that spans
-		// the ping's turn wakes for it below, so a long cast, walk or stay wait does not skip the ping.
-		s.keepAlivePing()
 		remaining := time.Until(end)
 		if s.flight != nil && !s.mapChg.between {
 			next := s.flight.nextBeat
