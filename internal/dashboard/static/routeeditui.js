@@ -104,6 +104,9 @@
     function drawOverlay(rec, st, geo, visible) {
       const g = rec.svg && rec.svg.querySelector("g.editg");
       if (!g || st.drag) return;
+      // The world frame draws in parchment pixels while every handle here is placed in plan yards: the editor belongs to
+      // a map view, so the frame hides its handles rather than accepting coordinates it cannot convert.
+      if (rec.world) { rec.svg.classList.remove("editing"); g.replaceChildren(); return; }
       rec.svg.classList.toggle("editing", st.active);
       if (!st.active || !st.model) { g.replaceChildren(); return; }
       const w = RE.apply(st.model, st.hist.ops), kids = [], doc = env.routeDoc ? env.routeDoc(st.name) : null;
@@ -165,7 +168,7 @@
     }
 
     function startDrag(rec, st, geo, e, el, d) {
-      if (e.button > 0) return;
+      if (e.button > 0 || rec.world) return;
       e.stopPropagation(); e.preventDefault();
       if (d.kind === "move" && d.hd.locked) { st.msg = "Locked: " + d.hd.why + ". Edit it in the plan file."; refresh(st); return; }
       st.drag = { ...d, pid: e.pointerId, x0: e.clientX, y0: e.clientY, moved: false, el };
@@ -179,7 +182,7 @@
         const dr = st.drag;
         if (!dr || ev.pointerId !== dr.pid) return;
         if (Math.hypot(ev.clientX - dr.x0, ev.clientY - dr.y0) > 4) dr.moved = true;
-        if (!dr.moved) return;
+        if (!dr.moved || rec.world) return;
         const p = worldOf(rec, ev);
         dr.x = p.x; dr.y = p.y;
         place(rec, el, p.x, p.y);

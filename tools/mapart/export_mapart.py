@@ -17,9 +17,11 @@ Usage:
     python tools/mapart/export_mapart.py --map-dir <src> --out <dst> \
         [--maps 0,1] [--check]
 
-Without --check the output folder is deleted, rebuilt and verified.
-With --check only the verification pass runs against an existing folder.
-Exit code is non-zero on any verification failure.
+Without --check the folder is built in a staging folder beside --out, verified
+there, and only then swapped in, so a failed run leaves the previous export
+untouched. --out must be empty or carry the stamp a previous export wrote, and
+it may not overlap --map-dir. With --check only the verification pass runs
+against an existing folder. Exit code is non-zero on any verification failure.
 """
 
 import argparse
@@ -27,8 +29,10 @@ import json
 import math
 import os
 import random
+import re
 import shutil
 import sys
+import tempfile
 from PIL import Image, ImageDraw
 
 # Layer table: id, label, style, max_ypp, file pattern.
@@ -45,10 +49,102 @@ ALPHA_INSIDE_SAMPLES = 40
 ALPHA_OUTSIDE_SAMPLES = 40
 ROUND_DIGITS = 6
 
+# The dashboard's own rule for a tile file name (internal/dashboard/mapart.go): a relative .png, every segment starting
+# with a letter or a digit. A manifest the dashboard would refuse must fail verification here too.
+MAPART_FILE_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9._-]*/)*[A-Za-z0-9][A-Za-z0-9._-]*\.png$")
+# STAMP marks a folder this tool wrote: the only non-empty --out a rebuild may replace.
+STAMP = ".mapart-stamp"
+
 
 def die(msg):
     print("ERROR: %s" % msg, file=sys.stderr)
     sys.exit(2)
+
+
+def _real(path):
+    return os.path.normcase(os.path.realpath(os.path.abspath(path)))
+
+
+def _inside(child, parent):
+    """True when child is parent or lies under it; two different drives never contain each other."""
+    try:
+        return os.path.commonpath([child, parent]) == parent
+    except ValueError:
+        return False
+
+
+def check_out_dir(src_dir, out_dir):
+    """Refuse an --out this tool must not replace: one overlapping the source, or a non-empty folder it did not write."""
+    src, out = _real(src_dir), _real(out_dir)
+    if _inside(out, src) or _inside(src, out):
+        die("refusing: --map-dir and --out overlap (%s, %s)" % (src, out))
+    if os.path.exists(out) and not os.path.isdir(out):
+        die("--out is not a folder: %s" % out)
+    if os.path.isdir(out):
+        names = os.listdir(out)
+        if names and STAMP not in names:
+            die("refusing to replace %s: it is not empty and carries no %s stamp from a previous export; "
+                "point --out at an empty folder or at the folder this tool wrote" % (out, STAMP))
+
+
+def write_stamp(out_dir, ids):
+    with open(os.path.join(out_dir, STAMP), "w", encoding="utf-8") as fh:
+        json.dump({"tool": "tools/mapart/export_mapart.py", "maps": sorted(ids)}, fh)
+        fh.write("\n")
+
+
+def swap_in(staging, out_dir):
+    """Replace out_dir with staging after a clean verify; the old folder is kept until the new one is in place."""
+    old = None
+    if os.path.isdir(out_dir):
+        old = out_dir + ".old-%d" % os.getpid()
+        os.replace(out_dir, old)
+    try:
+        os.replace(staging, out_dir)
+    except OSError:
+        if old is not None:
+            os.replace(old, out_dir)
+        raise
+    if old is not None:
+        shutil.rmtree(old, ignore_errors=True)
+
+
+def keep_layers(layers):
+    """Drop a layer with no tiles: the dashboard refuses a whole manifest when any layer is empty."""
+    return [layer for layer in layers if layer.get("tiles")]
+
+
+def manifest_problems(doc, mid):
+    """The dashboard's own manifest rules (internal/dashboard/mapart.go), as verify's problems."""
+    problems = []
+    got = doc.get("map")
+    if not isinstance(got, int) or isinstance(got, bool) or got != int(mid):
+        problems.append("map %d: the manifest says map %r" % (mid, got))
+    layers = doc.get("layers", [])
+    if not isinstance(layers, list) or not layers:
+        problems.append("map %d: no layers (the dashboard rejects the manifest)" % mid)
+        return problems
+    for layer in layers:
+        lid = layer.get("id")
+        if not isinstance(lid, str) or not lid.strip():
+            problems.append("map %d: a layer has no id" % mid)
+            lid = "?"
+        style = layer.get("style", "")
+        if style not in ("", "terrain", "atlas"):
+            problems.append("map %d layer %s: style %r, want terrain, atlas or nothing" % (mid, lid, style))
+        my = layer.get("max_ypp", 0)
+        if not isinstance(my, (int, float)) or not math.isfinite(float(my)) or float(my) < 0:
+            problems.append("map %d layer %s: max_ypp %r, want a zoom in yards per pixel or 0" % (mid, lid, my))
+        tiles = layer.get("tiles", [])
+        if not isinstance(tiles, list) or not tiles:
+            problems.append("map %d layer %s: no tiles (the dashboard rejects the whole manifest)" % (mid, lid))
+            continue
+        for idx, tile in enumerate(tiles):
+            rel = tile.get("file", "") if isinstance(tile, dict) else ""
+            if not isinstance(rel, str) or not MAPART_FILE_RE.match(rel):
+                problems.append("map %d layer %s tile %d: %r is not a relative .png the dashboard accepts"
+                                % (mid, lid, idx, rel))
+    return problems
 
 
 def load_json(path):
@@ -218,6 +314,11 @@ def build_map(out_dir, src_dir, entries, maps_doc, atlas_doc, cid_doc, stats):
     })
 
     # --- <id>.json ----------------------------------------------------------
+    # The dashboard rejects a whole manifest when any layer has no tiles, so an optional layer that found no art for
+    # this map is left out rather than written empty.
+    layers = keep_layers(layers)
+    if not layers:
+        die("map %d has no tiles for any layer" % mid)
     doc = {"map": mid, "name": name, "layers": layers}
     with open(os.path.join(out_dir, "%d.json" % mid), "w", encoding="utf-8") as fh:
         json.dump(doc, fh, indent=1)
@@ -317,6 +418,8 @@ def verify(out_dir, src_dir, ids):
         except Exception as exc:  # noqa: BLE001 - report, do not crash
             problems.append("unparseable %s: %s" % (json_path, exc))
             continue
+        # The dashboard's own rules first: a manifest it would refuse must fail here, not pass and be dropped there.
+        problems.extend(manifest_problems(doc, mid))
 
         print("  map %d (%s):" % (mid, doc.get("name", "?")))
         entry = by_id.get(int(mid))
@@ -592,50 +695,59 @@ def main(argv=None):
         return
 
     # --- rebuild -----------------------------------------------------------
-    guard_parts = [p for p in os.path.normpath(out_dir).split(os.sep) if p]
-    if len(guard_parts) < 3 or os.path.abspath(out_dir) == os.path.abspath(src_dir):
-        die("refusing to delete unsafe output path: %s" % out_dir)
-    if os.path.isdir(out_dir):
-        shutil.rmtree(out_dir)
-    os.makedirs(out_dir)
+    # The new folder is built and verified in a staging folder beside --out, then swapped in: a failed run leaves the
+    # previous export in place, and --out is never deleted before its replacement has proven itself.
+    check_out_dir(src_dir, out_dir)
+    parent = os.path.dirname(out_dir) or "."
+    os.makedirs(parent, exist_ok=True)
+    staging = tempfile.mkdtemp(prefix=".mapart-build-", dir=parent)
+    try:
+        stats = {"files": 0, "bytes": 0}
+        print("Building %s" % out_dir)
+        summaries = {}
+        for mid in ids:
+            entry = map_entry(maps_doc, mid)
+            summaries[mid] = build_map(staging, src_dir, entry, maps_doc,
+                                       atlas_doc, city_doc, stats)
 
-    stats = {"files": 0, "bytes": 0}
-    print("Building %s" % out_dir)
-    summaries = {}
-    for mid in ids:
-        entry = map_entry(maps_doc, mid)
-        summaries[mid] = build_map(out_dir, src_dir, entry, maps_doc,
-                                   atlas_doc, city_doc, stats)
+        n_cont = build_world(staging, src_dir, maps_doc,
+                             [i for i in ids if i in frame_ids], stats)
 
-    n_cont = build_world(out_dir, src_dir, maps_doc,
-                         [i for i in ids if i in frame_ids], stats)
+        for fn in ("zones.json", "zone_shapes.json"):
+            src = os.path.join(src_dir, fn)
+            if not os.path.exists(src):
+                die("missing source file: %s" % src)
+            shutil.copyfile(src, os.path.join(staging, fn))
+        write_stamp(staging, ids)
 
-    for fn in ("zones.json", "zone_shapes.json"):
-        src = os.path.join(src_dir, fn)
-        if not os.path.exists(src):
-            die("missing source file: %s" % src)
-        shutil.copyfile(src, os.path.join(out_dir, fn))
+        print("Layers:")
+        for mid in ids:
+            summary_entry = map_entry(maps_doc, mid)
+            name = summary_entry["name"] if summary_entry else str(mid)
+            parts = ", ".join("%s=%d" % (lid, n) for lid, n in summaries[mid])
+            print("  map %d %s: %s" % (mid, name, parts))
+        print("Copied PNGs: %d files, %d bytes (%.1f MiB)"
+              % (stats["files"], stats["bytes"], stats["bytes"] / 1048576.0))
+        print("world.json continents: %d" % n_cont)
 
-    print("Layers:")
-    for mid in ids:
-        summary_entry = map_entry(maps_doc, mid)
-        name = summary_entry["name"] if summary_entry else str(mid)
-        parts = ", ".join("%s=%d" % (lid, n) for lid, n in summaries[mid])
-        print("  map %d %s: %s" % (mid, name, parts))
-    print("Copied PNGs: %d files, %d bytes (%.1f MiB)"
-          % (stats["files"], stats["bytes"], stats["bytes"] / 1048576.0))
-    print("world.json continents: %d" % n_cont)
+        files, total, pngs, png_bytes = folder_stats(staging)
+        print("Out folder: %s" % out_dir)
+        print("Out folder size: %d bytes (%.1f MiB), %d files, %d PNGs (%.1f MiB)"
+              % (total, total / 1048576.0, files, pngs, png_bytes / 1048576.0))
 
-    files, total, pngs, png_bytes = folder_stats(out_dir)
-    print("Out folder: %s" % out_dir)
-    print("Out folder size: %d bytes (%.1f MiB), %d files, %d PNGs (%.1f MiB)"
-          % (total, total / 1048576.0, files, pngs, png_bytes / 1048576.0))
+        # --- verify the staged folder before it replaces anything -----------
+        print("")
+        print("Verifying the staged folder")
+        problems = verify(staging, src_dir, ids)
+        if problems:
+            _finish(problems, staging)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
 
-    # --- verify after every build ------------------------------------------
+    swap_in(staging, out_dir)
     print("")
-    print("Verifying %s" % out_dir)
-    problems = verify(out_dir, src_dir, ids)
-    _finish(problems, out_dir)
+    _finish([], out_dir)
 
 
 def _finish(problems, out_dir):

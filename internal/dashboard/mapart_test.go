@@ -502,3 +502,43 @@ func TestMapArtMapDataCap(t *testing.T) {
 		t.Errorf("an oversized zones.json = %d %s %s, want 404 JSON naming the cap", code, ct, body)
 	}
 }
+
+// The index bounds its scan, not only its answer: only the lowest maxMapArtIndex manifests are opened, so a folder of
+// thousands of files cannot make the route read them all.
+func TestMapArtIndexCap(t *testing.T) {
+	dir := t.TempDir()
+	for id := 0; id < maxMapArtIndex+6; id++ {
+		man := fmt.Sprintf(`{"map":%d,"name":"m%d","layers":[{"id":"a","tiles":[{"file":"a%d.png","x":0,"y":0,"w":1,"h":1}]}]}`, id, id, id)
+		writeArtManifest(t, dir, fmt.Sprintf("%d.json", id), man, fmt.Sprintf("a%d.png", id))
+	}
+	maps, err := MapArtIndex(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(maps) != maxMapArtIndex {
+		t.Fatalf("index = %d entries, want the %d cap", len(maps), maxMapArtIndex)
+	}
+	for i, m := range maps {
+		if m.Map != uint32(i) {
+			t.Fatalf("entry %d = map %d, want the lowest ids in order", i, m.Map)
+		}
+	}
+}
+
+// A .png the map's manifest does not list is not that map's art, even when it sits in the folder.
+func TestMapArtImageUnlisted(t *testing.T) {
+	dir := t.TempDir()
+	writeArtManifest(t, dir, "0.json", oneTile("a.png", 0, 0, 1, 1), "a.png")
+	writeArtFile(t, dir, "b.png", "\x89PNG fake")
+
+	p := NewPoller(Options{MapArtDir: dir, ConfigDir: t.TempDir(), Agents: "auto"})
+	srv := httptest.NewServer(Handler(p, "", nil))
+	defer srv.Close()
+
+	if code, _, _, body := artGet(t, srv, "/mapart/0/a.png"); code != 200 {
+		t.Fatalf("the listed picture = %d %s, want 200", code, body)
+	}
+	if code, _, _, body := artGet(t, srv, "/mapart/0/b.png"); code != 404 {
+		t.Fatalf("an unlisted picture = %d %s, want 404", code, body)
+	}
+}

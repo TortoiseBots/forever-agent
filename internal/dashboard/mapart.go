@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"os"
@@ -18,6 +19,41 @@ import (
 // all inside the folder. The page draws a layer's tiles under the plan in the file's order, so a view zoomed in past a layer's
 // max_ypp gets the detailed art (a city floor plan) and a zoomed-out one keeps the coarse atlas or the drawn map.
 const maxMapArtManifest = 1 << 20 // a manifest is a few KB; a continent's whole atlas of tiles still fits well under this
+
+// errNotRegular and errTooBig are readCapped's two refusals: a path that is not a regular file, and one over its cap.
+var (
+	errNotRegular = errors.New("not a regular file")
+	errTooBig     = errors.New("over the cap")
+)
+
+// readCapped opens one file of the art folder and returns at most max bytes of it. The size test and the read are the
+// same open, so a file that grows or is replaced between them cannot pass the cap, and the regular-file test runs on the
+// opened handle rather than on a name that could be swapped for a symbolic link afterwards.
+func readCapped(full string, max int64) ([]byte, error) {
+	f, err := os.Open(full)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, errNotRegular
+	}
+	if st.Size() > max {
+		return nil, errTooBig
+	}
+	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > max {
+		return nil, errTooBig
+	}
+	return b, nil
+}
 
 // mapArtPath is the shape of a tile file and of what /mapart/ hands out: folders of letters, digits, dots, dashes and underscores,
 // ending in a .png, each segment starting with a letter or a digit. An absolute path, a backslash, a dot-dot and a dot file are
@@ -92,17 +128,16 @@ func LoadMapArt(dir string, id uint32) (MapArt, error) {
 	if err != nil {
 		return MapArt{}, fmt.Errorf("No map art for map %d: the folder has no %s.json", id, base)
 	}
-	st, err := os.Stat(full)
-	if err != nil || st.Size() > maxMapArtManifest {
-		return MapArt{}, fmt.Errorf("Map art for map %d is unusable: %s.json is not a manifest", id, base)
-	}
-	b, err := os.ReadFile(full)
+	b, err := readCapped(full, maxMapArtManifest)
 	if err != nil {
-		return MapArt{}, fmt.Errorf("Map art for map %d is unreadable: %v", id, err)
+		if errors.Is(err, errTooBig) {
+			return MapArt{}, fmt.Errorf("Map art for map %d is unusable: %s.json is bigger than a manifest", id, base)
+		}
+		return MapArt{}, fmt.Errorf("Map art for map %d is unusable: %s.json is not a manifest", id, base)
 	}
 	var man mapArtManifest
 	if err := json.Unmarshal(b, &man); err != nil {
-		return MapArt{}, fmt.Errorf("Map art for map %d is not JSON: %v", id, err)
+		return MapArt{}, fmt.Errorf("Map art for map %d is not JSON", id)
 	}
 	if man.Map == nil {
 		return MapArt{}, fmt.Errorf("Map art for map %d has no map id: %s.json must say which map it is", id, base)
@@ -171,9 +206,37 @@ func serveMapArt(w http.ResponseWriter, r *http.Request, dir string) {
 	writeJSON(w, b)
 }
 
-// serveMapArtImage serves <map id>/<file> from the map art folder and nothing else: a .png under the folder, in the sub-folders
-// the manifest names, and only for a map the folder has a manifest of. The path's shape keeps it a picture and SafeJoin keeps a
-// symbolic link from pointing out of the folder.
+// mapArtListed reports whether the map's manifest names this tile file. It reads the manifest alone, with no per-tile
+// check: the route only needs the manifest's own answer, and the full validation is LoadMapArt's job.
+func mapArtListed(dir string, id uint32, file string) (bool, error) {
+	if dir == "" {
+		return false, errors.New(mapArtNoFolder)
+	}
+	base := strconv.FormatUint(uint64(id), 10)
+	full, err := SafeJoin(dir, base+".json")
+	if err != nil {
+		return false, fmt.Errorf("No map art for map %d: the folder has no %s.json", id, base)
+	}
+	b, err := readCapped(full, maxMapArtManifest)
+	if err != nil {
+		return false, fmt.Errorf("Map art for map %d is unusable: %s.json is not a manifest", id, base)
+	}
+	var man mapArtManifest
+	if err := json.Unmarshal(b, &man); err != nil || man.Map == nil || *man.Map != id {
+		return false, fmt.Errorf("Map art for map %d is unusable: %s.json is not a manifest", id, base)
+	}
+	for _, l := range man.Layers {
+		for _, t := range l.Tiles {
+			if t.File == file {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// serveMapArtImage serves <map id>/<file> from the map art folder and nothing else: a .png the map's own manifest lists,
+// inside the folder. The path's shape keeps it a picture and SafeJoin keeps a symbolic link from pointing out of it.
 func serveMapArtImage(w http.ResponseWriter, r *http.Request, dir string) {
 	if dir == "" {
 		mapArtMissing(w, mapArtNoFolder)
@@ -186,9 +249,13 @@ func serveMapArtImage(w http.ResponseWriter, r *http.Request, dir string) {
 		mapArtMissing(w, "No such map art picture: the route takes /mapart/<map id>/<file>.png")
 		return
 	}
-	base := strconv.FormatUint(id, 10)
-	if _, err := SafeJoin(dir, base+".json"); err != nil {
-		mapArtMissing(w, "No map art for map "+base+": the folder has no "+base+".json")
+	listed, err := mapArtListed(dir, uint32(id), file)
+	if err != nil {
+		mapArtMissing(w, err.Error())
+		return
+	}
+	if !listed {
+		mapArtMissing(w, "No such map art picture: the map's manifest does not list it")
 		return
 	}
 	full, err := SafeJoin(dir, file)
@@ -233,9 +300,13 @@ func MapArtIndex(dir string) ([]MapArtIndexEntry, error) {
 	}
 	ents, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, fmt.Errorf("No map art: the --map-art folder cannot be read: %v", err)
+		return nil, errors.New("No map art: the --map-art folder cannot be read")
 	}
-	out := make([]MapArtIndexEntry, 0, len(ents))
+	type candidate struct {
+		id   uint32
+		name string
+	}
+	cands := make([]candidate, 0, len(ents))
 	for _, e := range ents {
 		stem, ok := strings.CutSuffix(e.Name(), ".json")
 		if !ok || e.IsDir() {
@@ -245,27 +316,29 @@ func MapArtIndex(dir string) ([]MapArtIndexEntry, error) {
 		if err != nil || strconv.FormatUint(id, 10) != stem {
 			continue
 		}
-		full, err := SafeJoin(dir, e.Name())
+		cands = append(cands, candidate{id: uint32(id), name: e.Name()})
+	}
+	// The cap bounds the scan too, not just the answer: the lowest ids are read and the rest are never opened, so a
+	// folder with thousands of manifests still answers in bounded time.
+	sort.Slice(cands, func(i, j int) bool { return cands[i].id < cands[j].id })
+	if len(cands) > maxMapArtIndex {
+		cands = cands[:maxMapArtIndex]
+	}
+	out := make([]MapArtIndexEntry, 0, len(cands))
+	for _, c := range cands {
+		full, err := SafeJoin(dir, c.name)
 		if err != nil {
 			continue
 		}
-		st, err := os.Stat(full)
-		if err != nil || st.Size() > maxMapArtManifest {
-			continue
-		}
-		b, err := os.ReadFile(full)
+		b, err := readCapped(full, maxMapArtManifest)
 		if err != nil {
 			continue
 		}
 		var man mapArtManifest
-		if json.Unmarshal(b, &man) != nil || man.Map == nil || *man.Map != uint32(id) {
+		if json.Unmarshal(b, &man) != nil || man.Map == nil || *man.Map != c.id {
 			continue
 		}
-		out = append(out, MapArtIndexEntry{Map: uint32(id), Name: man.Name})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Map < out[j].Map })
-	if len(out) > maxMapArtIndex {
-		out = out[:maxMapArtIndex]
+		out = append(out, MapArtIndexEntry{Map: c.id, Name: man.Name})
 	}
 	return out, nil
 }
@@ -321,18 +394,13 @@ func serveMapData(w http.ResponseWriter, r *http.Request, dir string) {
 		mapArtMissing(w, "No map data: the --map-art folder has no "+file)
 		return
 	}
-	st, err := os.Stat(full)
+	b, err := readCapped(full, maxMapData)
 	if err != nil {
+		if errors.Is(err, errTooBig) {
+			mapArtMissing(w, fmt.Sprintf("Map data %s is unusable: %s is over the %d byte cap", r.URL.Path, file, maxMapData))
+			return
+		}
 		mapArtMissing(w, "No map data: the --map-art folder has no "+file)
-		return
-	}
-	if !mapDataFits(st.Size()) {
-		mapArtMissing(w, fmt.Sprintf("Map data %s is unusable: %s is %d bytes, over the %d byte cap", r.URL.Path, file, st.Size(), maxMapData))
-		return
-	}
-	b, err := os.ReadFile(full)
-	if err != nil {
-		mapArtMissing(w, "Map data "+file+" is unreadable: "+err.Error())
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

@@ -329,12 +329,35 @@ named, and a zone needs 52x20 px of itself on screen to earn a name. The zone un
 raster, never from the box, and is filled and stroked as its own rings. The character's own zone is in the card's
 header (`· in Elwynn Forest`): at a close zoom the zone under it fills the map and its centre is off screen.
 
-`GET /api/mapart/<map id>` answers the manifest as `{map, name, layers: [{id, label, style, max_ypp, tiles: [{url, x, y, w, h}]}]}`.
+`GET /api/mapart` answers the index the page offers: `{maps: [{map, name}]}` for the lowest 64 manifest ids the folder
+holds, each read from its `<map id>.json` alone. `GET /api/mapart/<map id>` answers the manifest as `{map, name, layers: [{id, label, style, max_ypp, tiles: [{url, x, y, w, h}]}]}`.
 `GET /mapart/<map id>/<file>.png` serves one picture: only a `.png` inside the folder, checked with the same
 `SafeJoin` as every other served file, and only for a map the folder has a manifest of. A dashboard started without
 the flag, a map the folder has no manifest for, and a manifest naming a missing file all answer 404 with a one-line
 `reason`, and the page draws nothing: the folder is optional throughout, and the manifest is read on each request,
 so a re-extract needs no restart.
+
+## Building the folder
+
+`tools/mapart/export_mapart.py` bakes the folder from a client extract: the minimap tile set (`maps.json`,
+`atlas.json`, `city.json`, `minimap/`, `atlas/`, `city/`, `world_<map id>.png`, `atlas_fill_<map id>.png`,
+`zone/947_full.png`) together with the add-on's `zones.json` and `zone_shapes.json`. It writes one `<map id>.json`
+per map with the PNGs it names, `world.json` with each continent's frame and land crop, and copies the two zone files;
+a `.mapart-stamp` marker records that the folder came from this tool.
+
+```
+python tools/mapart/export_mapart.py --map-dir <extract> --out <folder>
+python tools/mapart/export_mapart.py --map-dir <extract> --out <folder> --check
+```
+
+`--maps` narrows the export; maps with a world frame are always included. A rebuild is built and verified in a
+staging folder beside `--out` and swapped in only when it passes, so a failed run leaves the previous export in
+place. `--out` must be empty or carry the stamp this tool wrote, and it may not overlap `--map-dir`. `--check` runs
+the verification alone: every manifest is held to the dashboard's own rules, so a layer with no tiles (a map with no
+capital art, say) fails here instead of becoming a map the page silently drops.
+
+The pictures come from the game client and are never committed: the folder is produced locally and passed to
+`forever-agent dashboard --map-art DIR` at run time.
 
 # casc-cat
 

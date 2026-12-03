@@ -21,7 +21,7 @@ try { const d = parseInt(localStorage.getItem("mapdim"), 10); if (d >= 0 && d <=
 let artStyle = MD.DEFAULT_STYLE;
 try { artStyle = MD.styleOf(localStorage.getItem("mapstyle")); } catch (e) { /* storage may be blocked */ }
 // The two-continents frame and the zone layer: the maps' own data, asked for once and shared by every card.
-let worldData = null, worldAsked = false, zonesData = null, shapesData = null, zonesAsked = false;
+let worldData = null, worldAsked = false, worldMiss = 0, zonesData = null, shapesData = null, zonesAsked = false, zonesMiss = 0;
 const GROUP_COLORS = ["#ff6ec7", "#7dd3fc", "#a3e635", "#f0abfc", "#fdba74", "#5eead4"]; // a trail and dots colour per group (per agent)
 let hiddenGroups = new Set();
 try { hiddenGroups = new Set(JSON.parse(localStorage.getItem("grouphide") || "[]")); } catch (e) { /* ignore */ }
@@ -324,20 +324,27 @@ function ensureMapArt(id) {
 }
 
 // ---- the two-continents frame and the zone layer ----
-// Both are data of the map folder (--map-art), asked for once and shared by every card: `world` is the one parchment both
-// continents are drawn on, `zones` the 60 boxes that name a zone, `zone-shapes` the cell raster a mouse hits. A dashboard
-// without the folder answers 404 and the page simply draws none of it.
+// Both are data of the map folder (--map-art), shared by every card: `world` is the one parchment both continents are
+// drawn on, `zones` the 60 boxes that name a zone, `zone-shapes` the cell raster a mouse hits. A dashboard without the
+// folder answers 404, the page draws none of it, and the answer is asked again after ART_ASK_AGAIN_MS so a dashboard
+// that gains the folder needs no reload.
 function ensureWorld() {
-  if (worldAsked) return worldData;
+  if (worldData) return worldData;
+  if (worldAsked && Date.now() - worldMiss <= ART_ASK_AGAIN_MS) return null;
   worldAsked = true;
-  getJSON("/api/mapdata/world").then((d) => { if (d && Array.isArray(d.continents) && d.continents.length) { worldData = d; if (last) render(last); } });
+  worldMiss = Date.now(); // the throttle runs from the attempt, so a hanging answer cannot re-ask on every render
+  getJSON("/api/mapdata/world").then((d) => {
+    if (d && Array.isArray(d.continents) && d.continents.length) { worldData = d; if (last) render(last); }
+  }).catch(() => { /* a miss is retried after ART_ASK_AGAIN_MS */ });
   return null;
 }
 function ensureZones() {
-  if (zonesAsked) return;
+  if (zonesData && shapesData) return;
+  if (zonesAsked && Date.now() - zonesMiss <= ART_ASK_AGAIN_MS) return;
   zonesAsked = true;
-  getJSON("/api/mapdata/zones").then((d) => { if (d && Array.isArray(d.zones)) { zonesData = d.zones; if (last) render(last); } });
-  getJSON("/api/mapdata/zone-shapes").then((d) => { if (d && d.maps) { shapesData = d; if (last) render(last); } });
+  zonesMiss = Date.now();
+  getJSON("/api/mapdata/zones").then((d) => { if (d && Array.isArray(d.zones)) { zonesData = d.zones; if (last) render(last); } }).catch(() => { /* retried after ART_ASK_AGAIN_MS */ });
+  getJSON("/api/mapdata/zone-shapes").then((d) => { if (d && d.maps) { shapesData = d; if (last) render(last); } }).catch(() => { /* retried after ART_ASK_AGAIN_MS */ });
 }
 
 // The world frame's size in parchment pixels.
