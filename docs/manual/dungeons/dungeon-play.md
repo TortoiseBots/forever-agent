@@ -4,7 +4,7 @@ title: forever dungeon-play
 description: Play one dungeon plan as a real character leading four bots, and read the run's record and its pass or fail verdict.
 tags: [dungeons, play, player, command]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-02T13:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-03T01:00:00Z }
 sources:
   - id: play-cmd
     resource: cmd/forever-agent/forever_play.go
@@ -135,8 +135,10 @@ table.
   owns where the leader stands.
 - The brain's fight target is the run's **skull**: the driver's target comes before the tank's pick, the player's
   selection or a mob on the player, and an empty target (outside the run's fight) is no fight at all, so the REST tick
-  starts nothing. An action that names its own unit keeps it — an interrupt names the caster, a heal its ally, and a
-  rotation row written for `melee_mob` names the mob on the leader.
+  starts nothing. The run's own target is the fight even when the model cannot prove it hostile or in combat (a server
+  whose faction data answers nothing for the mob's template, a combat flag no packet has set yet): the leader is
+  swinging at it, so the class rules run on it. An action that names its own unit keeps it — an interrupt names the
+  caster, a heal its ally, and a rotation row written for `melee_mob` names the mob on the leader.
 - The plan's boss tactics become the brain's **encounters**. While the boss (or an add the plan names with it) is in
   view and in combat, the tactics' `kill_first`, `never_target`, `interrupt`, `dispel` and `no_dispel` rows bend the
   brain's rules, so the leader interrupts the cast the plan names and dispels the aura it names with its own class
@@ -156,7 +158,9 @@ table.
   `--brain`, because the dry world has no cast port. With `--serve-dir`, a `brain_start` that is already driving the
   character in that daemon is refused (`brain_stop it first`): one driver at a time, the same rule the daemon applies
   between `brain_start` and a dungeon run.
-- Without `--brain` the run's fights are byte-for-byte the ones the previous rounds ran.
+- Without `--brain` the run keeps the fight-check's fixed plan for the character's class: a caster casts the bolt the
+  spellbook holds first (Fireball, Frostbolt, Shadow Bolt, Smite, Lightning Bolt or Wrath) and a warrior its rage
+  ability, exactly as `forever fight-check` does.
 
 ## The party gate
 

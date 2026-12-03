@@ -6,6 +6,8 @@ package world
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -49,6 +51,84 @@ func TestPlayFightTickWithBrainCastsAndSwings(t *testing.T) {
 	}
 	if f.castSpellID != 200 {
 		t.Fatalf("the cast was spell %d, want the rotation's 200", f.castSpellID)
+	}
+}
+
+// TestPlayFightTickWithBrainCastsFrostboltAtTheFightsMob is the live shape of #313 (the run's skull is the fight):
+// the model cannot prove the mob hostile (a server whose faction data answers nothing for its template) and no
+// round has marked it in combat yet, but the leader is swinging at it, so the frost rotation's Frostbolt goes
+// through the cast port at that mob. Before the fix the brain saw no fight at all and cast nothing.
+func TestPlayFightTickWithBrainCastsFrostboltAtTheFightsMob(t *testing.T) {
+	ctx := context.Background()
+	f, s := portSession(t, 116) // Frostbolt, the port data's rank-1 mage bolt
+	f.castSpell = 116
+	s.nowFn = f.Now // the brain's clock is the run's, so a tick can walk past the opening delay
+	if o := s.selfObject(); o != nil {
+		o.Info.Class = brain.ClassMage
+	}
+	// The live shape: the mob's template is not one the server names, and it is not flagged in combat.
+	if o, ok := s.world.Object(f.target); ok {
+		o.Info.FactionTemplate = 0
+		o.InCombat = false
+	}
+	rot := registerPortFightRotation(t, s.spellTable())
+	p := newPlayPlayer(ctx, s)
+	if err := p.useBrain("rot:"+rot.Name, nil, "run-1"); err != nil {
+		t.Fatalf("useBrain: %v", err)
+	}
+	if err := p.Attack(f.target); err != nil {
+		t.Fatalf("Attack: %v", err)
+	}
+	// A fight tick a second: the brain holds a harmful cast for the fight's opening delay (2 s) before it opens,
+	// as it does on the run's own ticks.
+	for i := 0; i < 4 && !f.castSeen; i++ {
+		f.now = f.now.Add(time.Second)
+		if err := p.FightTick(ctx, f.target); err != nil {
+			t.Fatalf("FightTick %d: %v", i, err)
+		}
+	}
+	if !f.castSeen {
+		// The gates the brain reads: the run's focus as the game names it, and that row among the units.
+		g := newPlayBrainGame(p)
+		focus := g.Focus()
+		var row *neutral.Unit
+		for _, u := range g.Units() {
+			if u.GUID == focus {
+				row = &u
+				break
+			}
+		}
+		self, _ := g.Self()
+		t.Fatalf("the brain cast nothing at the mob it is swinging at (focus %d row %+v self %+v events: %s)",
+			focus, row, self, brainEventKinds(s))
+	}
+	if f.castSpellID != 116 {
+		t.Fatalf("the brain cast spell %d, want Frostbolt 116", f.castSpellID)
+	}
+	if f.lastCastTarget.Unit != f.target {
+		t.Fatalf("the cast named %s, want the run's mob %s", f.lastCastTarget.Unit, f.target)
+	}
+}
+
+// TestPlayFightTickCastsTheClassBoltWithoutABrain: without --brain the run's own plan is the fight-check's plan for
+// the character's class, so a mage leader casts its bolt; the warrior-only list left every caster silent (the live
+// baseline run's zero casts).
+func TestPlayFightTickCastsTheClassBoltWithoutABrain(t *testing.T) {
+	ctx := context.Background()
+	f, s := portSession(t, 116)
+	f.castSpell = 116
+	if o := s.selfObject(); o != nil {
+		o.Info.Class = brain.ClassMage
+	}
+	p := newPlayPlayer(ctx, s)
+	if err := p.Attack(f.target); err != nil {
+		t.Fatalf("Attack: %v", err)
+	}
+	if err := p.FightTick(ctx, f.target); err != nil {
+		t.Fatalf("FightTick: %v", err)
+	}
+	if !f.castSeen || f.castSpellID != 116 {
+		t.Fatalf("the run's own plan cast %v (spell %d), want Frostbolt 116", f.castSeen, f.castSpellID)
 	}
 }
 
@@ -163,4 +243,26 @@ func TestPlayBrainParamsHonorsAnExplicitRotation(t *testing.T) {
 	if err != nil || params.Rotation != "" || len(params.Strategies) != 1 || params.Strategies[0] != "frost_mage" {
 		t.Fatalf("frost_mage: %+v %v", params, err)
 	}
+}
+
+// brainEventKinds lists the session's brain events, for a failure message: the decision and idle rows the brain
+// wrote to the session's own log.
+func brainEventKinds(s *session) string {
+	var out []string
+	for _, e := range s.EventLog().Read(0, 500).Rows {
+		if !strings.HasPrefix(e.Kind, "brain") {
+			continue
+		}
+		line := e.Kind + "=" + e.Text
+		for _, k := range []string{"result", "why", "error", "reason"} {
+			if v, ok := e.Data[k]; ok {
+				line += " " + k + "=" + fmt.Sprint(v)
+			}
+		}
+		out = append(out, line)
+	}
+	if len(out) == 0 {
+		return "none"
+	}
+	return strings.Join(out, ", ")
 }

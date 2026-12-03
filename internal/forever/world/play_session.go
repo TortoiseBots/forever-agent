@@ -812,7 +812,7 @@ func (p *playPlayer) Attack(guid wire.GUID) error {
 	// The fight log counts a round as contact only with the unit it was told is the target: without this a stop
 	// after real contact would read as a refused swing.
 	s.fight.setTarget(guid)
-	p.plan = planSpells(s.known)
+	p.plan = s.spellPlan()
 	p.hook = s.castBetweenSwings(&p.plan, guid)
 	return nil
 }

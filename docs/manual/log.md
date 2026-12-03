@@ -1,5 +1,10 @@
 # Directory Update Log
 
+## 2026-12-03
+
+* **Fix**: A player-led run's brain fights the run's own **skull** even when the snapshot cannot prove the mob hostile or in combat (a server whose faction data answers nothing for the mob's template, a combat flag no packet has set yet): a live Ragefire Chasm run with `--brain` cast only self buffs and no Frostbolt at any mob, because the brain saw no fight at all. With the fix the leader casts its class rotation at the mob it swings at. [forever dungeon-play](dungeons/dungeon-play.md#the-leaders-class-brain---brain).
+* **Fix**: Without `--brain`, a player-led run casts the **fight-check's fixed plan for the character's class** instead of the warrior-only ability list, so a mage, warlock, priest, shaman or druid leader casts its bolt: the live baseline run of a frost mage made no hostile cast at all, while the fight-check command's own plan does. [forever dungeon-play](dungeons/dungeon-play.md#the-leaders-class-brain---brain).
+
 ## 2026-12-02
 
 * **Update**: [forever dungeon-play](dungeons/dungeon-play.md#the-leaders-class-brain---brain) takes `--brain PRESET|ROTATION`: the leader's own fights cast the class brain's choice through the session's cast port while the run keeps the auto-attack swing, the plan's boss tactics become the brain's encounters (the leader runs `interrupt`, `dispel` and `no_dispel`), a hunter's or warlock's Call/Revive/Mend Pet come from the brain, five identical server refusals hold a spell for 30 s, and `--serve-dir` refuses a character a serve `brain_start` is driving. Without the flag the fights are unchanged.
