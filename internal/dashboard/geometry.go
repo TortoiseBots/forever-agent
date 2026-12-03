@@ -430,7 +430,7 @@ func BuildGeometry(plan *dungeon.Plan) Geometry {
 				fmt.Fprintf(&sb, `<g class="mk gossip" data-leg="%d" data-x="%.1f" data-y="%.1f"><circle r="5"/><text class="num" y="3">?</text>%s</g>`, i, m.X, m.Y, label(m.Label, 9, 4, "lt"))
 			}
 		}
-		fmt.Fprintf(&sb, `<g class="mk legname" data-x="%.1f" data-y="%.1f">%s</g></g>`, prevX, prevY, label(gl.Label, 9, 22, "lt"))
+		fmt.Fprintf(&sb, `<g class="mk legname" data-x="%.1f" data-y="%.1f">%s</g></g>`, toX, toY, label(gl.Label, 9, 22, "lt"))
 		prevX, prevY = toX, toY
 		g.Legs = append(g.Legs, gl)
 	}
