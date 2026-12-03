@@ -352,7 +352,7 @@ func (r *Runner) healFull(ctx context.Context, rep *Repeat, tb *tbcmd.Client) ma
 		if tg.name == "" {
 			continue
 		}
-		if _, err := tb.FreeTextHurt(ctx, tg.name, 100); err != nil {
+		if _, err := hurtRaised(ctx, tb, r.Ledger, tg.name, 100, r.healWait(), r.healPoll()); err != nil {
 			fail(".tb hurt %s 100: %s", tg.name, trimReason(err.Error()))
 		}
 	}
@@ -428,33 +428,114 @@ func reviveProvenDead(ctx context.Context, tb *tbcmd.Client, ledger *Ledger, nam
 	if rerr != nil {
 		return false, ".tb revive " + name + ": " + tbErrText(rerr, nil)
 	}
+	return awaitAlive(ctx, tb, ledger, name, wait, poll)
+}
+
+// raiseForced is the raise of a bot the module itself refused as dead
+// (botDeadRefusal): a state read may still say alive and the refusal outranks
+// it, so `.tb revive` is sent at once and proved by awaitAlive. A revive the
+// module refuses for a character that a fresh state read shows alive needs no
+// raise: the caller sends its step again and that answer decides.
+func raiseForced(ctx context.Context, tb *tbcmd.Client, ledger *Ledger, name string, wait, poll time.Duration) (bool, string) {
+	rep, rerr := tb.Revive(ctx, name)
+	if ledger != nil {
+		ledger.Add(map[string]any{"kind": "revived", "bot": name, "forced": true, "reply": fmt.Sprint(rep), "error": errText(rerr)})
+	}
+	if rerr != nil {
+		if bots, serr := tb.State(ctx, name); serr == nil && botAlive(bots, name) {
+			return true, ""
+		}
+		return false, ".tb revive " + name + ": " + tbErrText(rerr, nil)
+	}
+	return awaitAlive(ctx, tb, ledger, name, wait, poll)
+}
+
+// awaitAlive proves a revive: a fresh `.tb state` must show the character
+// alive, read again every poll until wait is spent.
+func awaitAlive(ctx context.Context, tb *tbcmd.Client, ledger *Ledger, name string, wait, poll time.Duration) (bool, string) {
 	deadline := time.Now().Add(wait)
 	for {
 		if cerr := ctx.Err(); cerr != nil {
 			return false, "the revive of " + name + " cannot be proved alive: " + cerr.Error()
 		}
-		bots, serr := tb.State(ctx, name)
-		if serr == nil {
-			found, alive := false, false
-			for _, b := range bots {
-				if strings.EqualFold(b.Name, name) {
-					found, alive = true, b.State != "dead"
-					break
-				}
+		if bots, serr := tb.State(ctx, name); serr == nil && botAlive(bots, name) {
+			if ledger != nil {
+				ledger.Add(map[string]any{"kind": "revived", "bot": name, "ok": true,
+					"evidence": name + " is alive after .tb revive"})
 			}
-			if found && alive {
-				if ledger != nil {
-					ledger.Add(map[string]any{"kind": "revived", "bot": name, "ok": true,
-						"evidence": name + " is alive after .tb revive"})
-				}
-				return true, ""
-			}
+			return true, ""
 		}
 		if !time.Now().Before(deadline) {
 			return false, name + " is still dead after .tb revive"
 		}
 		time.Sleep(poll)
 	}
+}
+
+// botAlive reports that the state rows name the character and do not read dead.
+func botAlive(bots []tbcmd.BotState, name string) bool {
+	for _, b := range bots {
+		if strings.EqualFold(b.Name, name) {
+			return b.State != "dead"
+		}
+	}
+	return false
+}
+
+// botDeadRefusal reports the module's refusal of a step because the character
+// is dead: an equip or unequip answer names EQUIP_ERR_PLAYER_DEAD (player_dead),
+// a hurt answer says "<name> is dead". The error and the answer lines are read
+// together.
+func botDeadRefusal(err error, texts ...string) bool {
+	parts := append([]string{}, texts...)
+	if err != nil {
+		parts = append(parts, err.Error())
+	}
+	low := strings.ToLower(strings.Join(parts, " "))
+	return strings.Contains(low, "player_dead") || strings.Contains(low, "player dead") || strings.Contains(low, "is dead")
+}
+
+// botNotRaised is a bench character a gear or hurt step could not raise. The
+// step is not sent again, nothing is put back or removed on the character, and
+// the caller keeps its journal records for the next setup, which raises the
+// character and replays them.
+type botNotRaised struct {
+	Name  string
+	Why   string
+	Cause error
+}
+
+func (e *botNotRaised) Error() string {
+	msg := e.Name + " is dead and cannot be revived (" + e.Why + ")"
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+func (e *botNotRaised) Unwrap() error { return e.Cause }
+
+// asBotNotRaised reports whether err is, or wraps, a botNotRaised.
+func asBotNotRaised(err error) (*botNotRaised, bool) {
+	var nr *botNotRaised
+	if errors.As(err, &nr) {
+		return nr, true
+	}
+	return nil, false
+}
+
+// hurtRaised is FreeTextHurt for a bench bot: a refusal the module gives
+// because the bot is dead raises it once (raiseForced) and sends the hurt
+// again. A bot that cannot be raised answers with a botNotRaised error.
+func hurtRaised(ctx context.Context, tb *tbcmd.Client, ledger *Ledger, name string, pct uint8, wait, poll time.Duration) ([]string, error) {
+	lines, err := tb.FreeTextHurt(ctx, name, pct)
+	if !botDeadRefusal(err, lines...) {
+		return lines, err
+	}
+	if ok, why := raiseForced(ctx, tb, ledger, name, wait, poll); !ok {
+		return lines, &botNotRaised{Name: name, Why: why, Cause: err}
+	}
+	return tb.FreeTextHurt(ctx, name, pct)
 }
 
 // noteGearUnproved records that a gate before the clear kept the teardown
@@ -479,6 +560,16 @@ func (r *Runner) noteGearUnproved(rep *Repeat, name, why string, problems *[]str
 		blocked[name] = "gear not proved: " + trimReason(ev)
 	}
 	rep.Ledger.Add(map[string]any{"kind": "gear_restored", "bot": name, "ok": false, "evidence": ev})
+}
+
+// noteBotKept records a hire the teardown could not raise: the trial is INVALID
+// with the reason, and the character's gear records stay in its journal. The
+// character is not blocked, so the next setup raises it and replays them.
+func (r *Runner) noteBotKept(name, why string) {
+	if r.gearUnproved == nil {
+		r.gearUnproved = map[string]string{}
+	}
+	r.gearUnproved[name] = "dead and not revived, so its gear was not checked and its records are kept for the next setup (" + trimReason(why) + ")"
 }
 
 // noteGearNotRestored records a character whose own gear the teardown could
@@ -682,9 +773,11 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 			cancelRevive()
 			r.logf("%s: revive of %s: %s", trialID, h.name, why)
 			problems = append(problems, "revive of "+h.name+" not proved: "+trimReason(why))
-			blocked[h.name] = "dead at teardown: " + trimReason(why)
 			rep.Ledger.Add(map[string]any{"kind": "revived", "bot": h.name, "ok": false, "evidence": why})
-			r.noteGearUnproved(rep, h.name, "the character stayed dead, so its gear was not checked", &problems, blocked)
+			// Not blocked, and no item or gear step went out on it: the records
+			// stay in its journal, the trial is INVALID with this reason, and
+			// the next setup raises the character and replays them.
+			r.noteBotKept(h.name, why)
 			continue
 		}
 		cancelRevive()

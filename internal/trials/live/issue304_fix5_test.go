@@ -186,11 +186,11 @@ func benchStateAnswer(name, life string, hp, hpmax int) []string {
 		"state-end count=1 records=1 resting=0 ready=yes target= #T"}
 }
 
-// The hire the previous trial left dead is refused at setup, not hurt,
-// revived or equipped: a corpse refuses every heal and equip
-// (EQUIP_ERR_PLAYER_DEAD, 2 of the AFTER-8 rows), and the TEARDOWN of the
-// trial that killed it is what revives it (round 6: a hire left dead made
-// every later trial fail setup).
+// The hire the previous trial left dead is raised before its gear, and one
+// that cannot be raised is refused at setup: nothing is given, hurt or equipped
+// on the corpse (EQUIP_ERR_PLAYER_DEAD, 2 of the AFTER-8 rows). PR #347 round
+// 10: the raise is the bench's own `.tb revive` (raiseBench), sent before the
+// first gear step; the refused raise here leaves the INVALID reason.
 func TestHireGearRefusesADeadCharacterBeforeItGives(t *testing.T) {
 	prov, s, _ := bagProv(t)
 	benchGrants(prov, "Bheal")
@@ -219,10 +219,11 @@ func TestHireGearRefusesADeadCharacterBeforeItGives(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
+	if countLines(lines, ".tb revive") != 1 {
+		t.Fatalf("setup must try the raise exactly once before it refuses: %v", lines)
+	}
 	for _, line := range lines {
 		switch {
-		case strings.HasPrefix(line, ".tb revive"):
-			t.Fatalf("setup must not revive a character: %v", lines)
 		case strings.HasPrefix(line, ".tb hurt"):
 			t.Fatalf("setup must not hurt a dead character: %v", lines)
 		case strings.HasPrefix(line, ".tb additem"):

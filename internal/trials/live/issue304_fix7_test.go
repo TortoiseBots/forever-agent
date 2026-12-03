@@ -109,10 +109,10 @@ func TestEnsureAwakeLiveBotAtOneHealthIsNotRevived(t *testing.T) {
 	}
 }
 
-// TestEnsureAwakeRefusesADeadHire: the kit precondition refuses a dead hire
-// with the INVALID reason and never sends a revive (the teardown of the trial
-// that killed it is what raises it); a cancelled context still ends the check
-// at once.
+// TestEnsureAwakeRefusesADeadHire: the kit precondition raises a dead hire
+// once (PR #347 round 10: the bench's own `.tb revive`, before any gear step)
+// and refuses it with the INVALID reason when the raise is refused; nothing is
+// given or equipped behind it. A cancelled context still ends the check at once.
 func TestEnsureAwakeRefusesADeadHire(t *testing.T) {
 	s, _ := newSetupFake(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -123,8 +123,11 @@ func TestEnsureAwakeRefusesADeadHire(t *testing.T) {
 		mu.Lock()
 		sent = append(sent, line)
 		mu.Unlock()
-		if line == ".tb state Bheal" {
+		switch line {
+		case ".tb state Bheal":
 			return benchStateAnswer("Bheal", "dead", 0, 1500)
+		case ".tb revive Bheal":
+			return []string{"error code=revive-refused cmd=revive msg=Bheal cannot be raised #T"}
 		}
 		return nil
 	}
@@ -144,9 +147,12 @@ func TestEnsureAwakeRefusesADeadHire(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
+	if countLines(sent, ".tb revive") != 1 {
+		t.Fatalf("the dead hire must be raised once before the refusal: %v", sent)
+	}
 	for _, line := range sent {
-		if strings.HasPrefix(line, ".tb revive") {
-			t.Fatalf("the setup must not revive a dead hire: %v", sent)
+		if strings.HasPrefix(line, ".tb level") || strings.HasPrefix(line, ".tb equip") || strings.HasPrefix(line, ".tb hurt") {
+			t.Fatalf("nothing is provisioned on a dead hire that cannot be raised: %v", sent)
 		}
 	}
 }

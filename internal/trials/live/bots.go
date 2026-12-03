@@ -1060,6 +1060,16 @@ func (p *Provisioner) startRevive(ctx context.Context, name string) (bool, strin
 	if !dead {
 		return true, ""
 	}
+	wait, poll := p.reviveTimes()
+	// The read that proved the death is the proof this raise acts on: no
+	// second death read stands between it and `.tb revive`, so a dropped read
+	// cannot spend the sweep's one raise without sending the command.
+	return reviveProvenDead(ctx, p.TB, p.Ledger, name, wait, poll)
+}
+
+// reviveTimes bounds the alive read-back of a bench raise (ReviveWait and
+// RevivePoll), with the defaults the sweep start has always used.
+func (p *Provisioner) reviveTimes() (time.Duration, time.Duration) {
 	wait, poll := p.ReviveWait, p.RevivePoll
 	if wait <= 0 {
 		wait = 6 * time.Second
@@ -1067,20 +1077,86 @@ func (p *Provisioner) startRevive(ctx context.Context, name string) (bool, strin
 	if poll <= 0 {
 		poll = 500 * time.Millisecond
 	}
-	// The read that proved the death is the proof this raise acts on: no
-	// second death read stands between it and `.tb revive`, so a dropped read
-	// cannot spend the sweep's one raise without sending the command.
-	return reviveProvenDead(ctx, p.TB, p.Ledger, name, wait, poll)
+	return wait, poll
 }
 
-// ensureAlive refuses a hire the previous trial left dead and helps a live
-// one to full health. A corpse cannot be provisioned: the core refuses every
-// heal and equip on it, and a trial that runs on one scores a dead hire. The
-// setup therefore ends INVALID with "character dead at setup" (and with an
-// unproved state, which is not a licence to hurt the character); the TEARDOWN
-// of the trial that killed it is what revives it again (teardown.go), and a
-// sweep raises a character already dead when it started before that
-// character's first trial (startRevive), so no later trial starts on a corpse.
+// raiseBench raises a bench bot before one of its gear or hurt steps with the
+// module's own `.tb revive`, proved alive by `.tb state`. Without force only a
+// state read that says dead sends the revive; with force (the step's own answer
+// said dead, which outranks a state read that says alive) it is sent at once.
+// It returns "" when the character is alive or nothing needed raising, else
+// the reason it stays dead. Every caller is gated to the bench's own character.
+func (p *Provisioner) raiseBench(ctx context.Context, name string, force bool) string {
+	if p.TB == nil {
+		return ""
+	}
+	wait, poll := p.reviveTimes()
+	var ok bool
+	var why string
+	if force {
+		ok, why = raiseForced(ctx, p.TB, p.Ledger, name, wait, poll)
+	} else {
+		ok, why = reviveDeadHire(ctx, p.TB, p.Ledger, name, wait, poll)
+	}
+	if ok {
+		return ""
+	}
+	return why
+}
+
+// equipBench is EquipItemInstance for a bench bot. An answer that refuses the
+// equip because the bot is dead raises it once (forced) and sends the same
+// equip again. A bot that cannot be raised answers a botNotRaised error and
+// nothing is put on it.
+func (p *Provisioner) equipBench(ctx context.Context, name, guid string) (tbcmd.EquipReport, error) {
+	eres, err := p.TB.EquipItemInstance(ctx, name, guid)
+	if !botDeadRefusal(err, eres.Why) {
+		return eres, err
+	}
+	if why := p.raiseBench(ctx, name, true); why != "" {
+		return eres, &botNotRaised{Name: name, Why: why, Cause: err}
+	}
+	return p.TB.EquipItemInstance(ctx, name, guid)
+}
+
+// unequipBench is UnequipItemInstance for a bench bot, with equipBench's rule:
+// a move refused as dead raises the bot once and is sent again.
+func (p *Provisioner) unequipBench(ctx context.Context, name, guid string) (tbcmd.UnequipResult, []string, error) {
+	ures, lines, err := p.TB.UnequipItemInstance(ctx, name, guid)
+	if !botDeadRefusal(err, ures.Why, strings.Join(lines, " ")) {
+		return ures, lines, err
+	}
+	if why := p.raiseBench(ctx, name, true); why != "" {
+		return ures, lines, &botNotRaised{Name: name, Why: why, Cause: err}
+	}
+	return p.TB.UnequipItemInstance(ctx, name, guid)
+}
+
+// removeBench is RemoveItemInstance for a bench bot, with equipBench's rule.
+func (p *Provisioner) removeBench(ctx context.Context, name, guid string) (tbcmd.RemoveInstanceResult, []string, error) {
+	res, lines, err := p.TB.RemoveItemInstance(ctx, name, guid)
+	if !botDeadRefusal(err, strings.Join(lines, " ")) {
+		return res, lines, err
+	}
+	if why := p.raiseBench(ctx, name, true); why != "" {
+		return res, lines, &botNotRaised{Name: name, Why: why, Cause: err}
+	}
+	return p.TB.RemoveItemInstance(ctx, name, guid)
+}
+
+// hurtBench is FreeTextHurt for a bench bot, with equipBench's rule.
+func (p *Provisioner) hurtBench(ctx context.Context, name string, pct uint8) ([]string, error) {
+	wait, poll := p.reviveTimes()
+	return hurtRaised(ctx, p.TB, p.Ledger, name, pct, wait, poll)
+}
+
+// ensureAlive raises a hire the previous trial left dead and helps a live one
+// to full health. A corpse cannot be provisioned: the core refuses every heal
+// and equip on it. A hire the state reads dead is raised with the bench's own
+// `.tb revive` before its heal (raiseBench), and a hire that cannot be raised
+// ends the setup INVALID with "character dead at setup", its gear records kept
+// for the next setup. A heal the module refuses as dead raises the hire once
+// (hurtBench). An unproved state is no licence to hurt the character.
 func (p *Provisioner) ensureAlive(ctx context.Context, name string) map[string]any {
 	dead, known := false, false
 	if bots, err := p.TB.State(ctx, name); err == nil {
@@ -1099,14 +1175,23 @@ func (p *Provisioner) ensureAlive(ctx context.Context, name string) map[string]a
 			" named no readable row, so the bench does not hurt or equip it")
 	}
 	if dead {
-		return rowOf("bot_present", false, name, "character dead at setup: "+name+
-			" is dead (.tb state), so the bench does not hurt or equip it; the trial is INVALID and the teardown of the trial that killed it revives it")
+		// The raise comes before the heal: a corpse refuses it and every equip.
+		rctx, rcancel := p.ctxOf(ctx)
+		why := p.raiseBench(rctx, name, false)
+		rcancel()
+		if why != "" {
+			return rowOf("bot_present", false, name, "character dead at setup: "+name+
+				" is dead (.tb state) and cannot be revived ("+why+"); the trial is INVALID and its gear records are kept for the next setup")
+		}
 	}
-	// Full health: no hurt command is sent to a corpse.
 	hctx, hcancel := p.ctxOf(ctx)
-	_, err := p.TB.FreeTextHurt(hctx, name, 100)
+	_, err := p.hurtBench(hctx, name, 100)
 	hcancel()
 	if err != nil && !IsNoReply(err) {
+		if nr, ok := asBotNotRaised(err); ok {
+			return rowOf("bot_present", false, name, "character dead at setup: "+nr.Error()+
+				"; the trial is INVALID and its gear records are kept for the next setup")
+		}
 		return rowOf("bot_present", false, name, ".tb hurt "+name+" 100: "+err.Error())
 	}
 	sctx, scancel := p.ctxOf(ctx)
@@ -1151,33 +1236,25 @@ func reusedUnowned(role string) string {
 	return "needs a bench-owned bot: " + role + " is a reused character the bench does not own"
 }
 
-// ensureAwake refuses a hire the previous trial left dead, before the kit is
+// ensureAwake raises a hire the previous trial left dead, before the kit is
 // given or worn: a corpse refuses every equip (EQUIP_ERR_PLAYER_DEAD, 2 of the
-// AFTER-8 rows) and the trial cannot score. The setup is INVALID with
-// "character dead at setup"; the TEARDOWN of the trial that killed the
-// character is what revives it (teardown.go), so no later trial starts on a
-// corpse. An unreadable state is no proof of death: nothing is refused then,
-// and the equip itself answers the core's refusal. Only the state's dead flag
-// is death (a live character at 1 health is alive). A cancelled context ends
-// the check at once.
+// AFTER-8 rows). A state that reads dead is raised with the bench's own
+// `.tb revive` (raiseBench); one that cannot be raised ends the setup INVALID
+// with "character dead at setup", its gear records kept for the next setup. An
+// unreadable state is no proof of death, and the equip itself answers the
+// core's refusal (equipBench raises a refusal as dead). Only the state's dead
+// flag is death (a live character at 1 health is alive). A cancelled context
+// ends the check at once.
 func (p *Provisioner) ensureAwake(ctx context.Context, name string) map[string]any {
 	if cerr := ctx.Err(); cerr != nil {
 		return rowOf("bot_items", false, nil, "the state read before the kit: "+cerr.Error())
 	}
-	sctx, cancel := p.ctxOf(ctx)
-	bots, err := p.TB.State(sctx, name)
+	rctx, cancel := p.ctxOf(ctx)
+	why := p.raiseBench(rctx, name, false)
 	cancel()
-	if err != nil {
-		if p.Ledger != nil {
-			p.Ledger.Add(map[string]any{"kind": "dead_check", "bot": name, "error": errText(err)})
-		}
-		return nil
-	}
-	for _, b := range bots {
-		if strings.EqualFold(b.Name, name) && b.State == "dead" {
-			return rowOf("bot_items", false, nil, "character dead at setup: "+name+
-				" is dead (.tb state), so the sweep does not hurt or equip it; the trial is INVALID and the teardown of the trial that killed it revives it")
-		}
+	if why != "" {
+		return rowOf("bot_items", false, nil, "character dead at setup: "+name+
+			" is dead (.tb state) and cannot be revived ("+why+"); the trial is INVALID and its gear records are kept for the next setup")
 	}
 	return nil
 }
@@ -1591,7 +1668,7 @@ func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name stri
 	// slots-file character's earlier-run records are handled by its run start
 	// (items.go's benchStart), which runs before every give and stops on a
 	// leftover it cannot prove; this clear is the non-slot rule's.
-	clearEv, clearOK := p.ClearGiven(ctx, name)
+	clearEv, clearOK := p.clearGivenReplayed(ctx, name)
 	if !clearOK {
 		p.Ledger.Add(map[string]any{"kind": "items_clear_failed", "bot": name, "evidence": clearEv})
 		if pendingGrantIn(clearEv) || grantsUnreadable(clearEv) {
@@ -1774,11 +1851,19 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 			return nil, fmt.Errorf("item %d (%s): the equip of instance %s (displacing %s) cannot be recorded before the send: %w",
 				item.Entry, item.Name, guid, preDisplaced, merr)
 		}
-		eres, eerr := p.TB.EquipItemInstance(ctx, name, guid)
+		eres, eerr := p.equipBench(ctx, name, guid)
 		p.Ledger.Add(map[string]any{"kind": "equip_instance", "bot": name, "item_id": item.Entry,
 			"item_guid": guid, "result": eres.Result, "why": eres.Why, "worn": eres.Worn,
 			"displaced": eres.Displaced, "error": errText(eerr)})
 		if eerr != nil {
+			if nr, ok := asBotNotRaised(eerr); ok {
+				// The character could not be raised: nothing was worn, the
+				// give's copy and its record stay for the next setup, and the
+				// trial is INVALID (the kit was never refused by the module).
+				return rowOf("bot_items", false, ids, fmt.Sprintf(
+					"character dead at setup: %s; the trial is INVALID, the give's copy %s stays in the bags and its record is kept for the next setup",
+					nr.Error(), guid)), nil
+			}
 			// No answer: the pending record stays, and the teardown resolves
 			// it from a fresh gear read (restoreKitWear).
 			return rowOf("bot_items", false, ids, fmt.Sprintf(

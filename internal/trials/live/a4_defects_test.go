@@ -267,6 +267,19 @@ type bagModel struct {
 	// CanEquipNewItem answers EQUIP_ERR_2HANDED_EQUIPPED) and `.tb equip guid`
 	// refuses the off-hand, as Player::_CanEquipItem does (IsTwoHandUsed).
 	twoHandWorn bool
+	// stateAnswers makes `.tb state` answer the bot's row (benchStateAnswer);
+	// dead makes the module refuse every equip, unequip, removal and hurt of
+	// the bot as dead (EQUIP_ERR_PLAYER_DEAD, "is dead"); staleState keeps the
+	// state row reading alive while the bot is dead, so the module's refusal
+	// is the only word; reviveFails leaves the bot dead after `.tb revive`
+	// (the raise answers but cannot be proved); refuseEquipsOnce refuses the
+	// next guid equip once with a reason that is not a death (a transient
+	// refusal).
+	stateAnswers     bool
+	dead             bool
+	staleState       bool
+	reviveFails      bool
+	refuseEquipsOnce int
 }
 
 // wornItemLocked is the instance worn in slot, or nil when the slot is empty.
@@ -541,6 +554,32 @@ func (b *bagModel) answer(line string) []string {
 		return n, err == nil
 	}
 	switch f[1] {
+	case "state":
+		if !b.stateAnswers {
+			return fastTypedError(line)
+		}
+		life := "non-combat"
+		if b.dead && !b.staleState {
+			life = "dead"
+		}
+		return benchStateAnswer(f[2], life, 1500, 1500)
+	case "revive":
+		if !b.stateAnswers {
+			return fastTypedError(line)
+		}
+		b.lines = append(b.lines, line)
+		if !b.reviveFails {
+			b.dead = false
+		}
+		return []string{"revive-begin #T",
+			fmt.Sprintf("revive bot=%s tag=PRACTICE status=revived practice=yes #T", f[2]),
+			fmt.Sprintf("revive-end count=1 records=1 tag=PRACTICE target=%s bots=1 revived=1 refused=0 #T", f[2])}
+	case "hurt":
+		if !b.dead {
+			return fastTypedError(line)
+		}
+		b.lines = append(b.lines, line)
+		return []string{fmt.Sprintf("TortoiseBots: %s is dead.", f[2])}
 	case "itemscan":
 		b.lines = append(b.lines, line)
 		out := []string{"itemscan-begin #T"}
@@ -667,6 +706,9 @@ func (b *bagModel) answer(line string) []string {
 		return append(out, fmt.Sprintf("gear-end count=%d records=%d bots=1 target=%s #T", len(slots), len(slots), f[2]))
 	case "unequip":
 		b.lines = append(b.lines, line)
+		if b.dead && len(f) == 5 && f[3] == "guid" {
+			return []string{fmt.Sprintf("unequip bot=%s guid=%s result=refused why=player_dead", f[2], f[4])}
+		}
 		if len(f) != 5 || f[3] != "guid" || b.refuseUnequip {
 			return []string{"TortoiseBots: usage: .tb unequip <character> guid <item guid>"}
 		}
@@ -711,6 +753,9 @@ func (b *bagModel) answer(line string) []string {
 		return []string{fmt.Sprintf("unequip bot=%s guid=%s result=refused why=no-such-item", f[2], want)}
 	case "removeitem":
 		b.lines = append(b.lines, line)
+		if b.dead && len(f) >= 5 && f[3] == "guid" {
+			return []string{fmt.Sprintf("TortoiseBots: %s is dead (player_dead): the removal was refused.", f[2])}
+		}
 		if len(f) >= 5 && f[3] == "guid" {
 			if b.unknownRemoveItemGuid {
 				return []string{"error code=bad-id cmd=removeitem msg=guid"}
@@ -790,6 +835,13 @@ func (b *bagModel) answer(line string) []string {
 		return []string{fmt.Sprintf("removeitem bot=%s item=%d removed=%d left=%d", f[2], item, want, b.inv[item])}
 	case "equip":
 		b.lines = append(b.lines, line)
+		if b.dead && len(f) == 5 && f[3] == "guid" {
+			return []string{"equip-begin #T", fmt.Sprintf("equip bot=%s guid=%s result=refused why=EQUIP_ERR_PLAYER_DEAD #T", f[2], f[4]), fmt.Sprintf("equip-end bot=%s count=1 records=1 #T", f[2])}
+		}
+		if b.refuseEquipsOnce > 0 && len(f) == 5 && f[3] == "guid" {
+			b.refuseEquipsOnce--
+			return []string{"equip-begin #T", fmt.Sprintf("equip bot=%s guid=%s result=refused why=EQUIP_ERR_NOT_IN_COMBAT #T", f[2], f[4]), fmt.Sprintf("equip-end bot=%s count=1 records=1 #T", f[2])}
+		}
 		if len(f) == 5 && f[3] == "guid" {
 			return b.equipGUIDLocked(f[2], f[4])
 		}

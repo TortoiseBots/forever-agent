@@ -94,8 +94,10 @@ func TestSweepStartRevivesAHireFoundDead(t *testing.T) {
 		t.Fatalf("the revive must precede the heal (revive=%d hurt=%d): %v", reviveAt, hurtAt, gotSent)
 	}
 
-	// The character dies again between trials: the sweep does not raise it a
-	// second time. The dead read is the later trial's own INVALID reason.
+	// The character dies again between trials. The start raise is spent, but
+	// the later trial's own gear step raises a hire its state reads dead before
+	// the heal (PR #347 round 10: a corpse refuses every heal and equip), so the
+	// setup does not stop on the corpse.
 	mu.Lock()
 	dead = true
 	mu.Unlock()
@@ -107,17 +109,13 @@ func TestSweepStartRevivesAHireFoundDead(t *testing.T) {
 	mu.Lock()
 	gotRevives = revives
 	mu.Unlock()
-	if gotRevives != 1 {
-		t.Fatalf("a later trial of the same sweep must not revive again, saw %d revives", gotRevives)
+	if gotRevives != 2 {
+		t.Fatalf("a later trial must raise a hire its state reads dead before its heal, saw %d revives", gotRevives)
 	}
-	named := false
 	for _, row := range rows {
-		if strings.Contains(rowEvidence(row), "character dead at setup") {
-			named = true
+		if strings.Contains(rowEvidence(row), "character dead") {
+			t.Fatalf("a hire the trial raised must not read dead at setup: %v", rows)
 		}
-	}
-	if !named {
-		t.Fatalf("a dead hire at a later trial must end the setup INVALID with its reason: %v", rows)
 	}
 }
 
