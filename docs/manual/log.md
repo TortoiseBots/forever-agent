@@ -2,6 +2,12 @@
 
 ## 2026-12-03
 
+* **Fix**: The client reads an equipment change on ForeverCore 0.1.40 in [items and inventory](player-actions/items-and-inventory.md) even when the stat recompute travels with it: the melee expertise, the healing-done and spell-power modifiers, the per-school damage-done arrays, the weapon multipliers, the combat ratings and `NoReagentCostMask` are all 32-bit values and are stepped over, so the `InvSlots` behind them are read and the inventory no longer goes stale before a trial's kit is on.
+
+* **Fix**: The trial bench's teardown in [trials](testing/trials.md) runs every call on its own bounded context (a bot gear read, a `.tb itemscan`, a removal, a re-equip): a clear with one read and one removal per journaled copy of many items no longer runs out of a shared budget, so its last copies are removed instead of answered `cancelled: the call was aborted and the connection is closed`. A session that answers nothing still leaves every grant record and player-gear entry in its journal for the next start.
+
+* **Fix**: The trial bench's engine step in [trials](testing/trials.md) brings a hire an earlier run left inside an instance out with the module's own `.tb tele <bot> to <player>` before reading its state, and reports a refused or failed escape as an `INVALID` setup naming the block; a block naming the commander's instance moves nobody, and only a module without the bot engine (`stuck=noengine`) is `needs=bot_engine`.
+
 * **Fix**: The trial bench's player-gear teardown in [trials](testing/trials.md) settles the player's record before the hires' item work and gives each undo step a fresh bounded teardown context: a call that ends before a reply (`cancelled: the call was aborted and the connection is closed`) is retried instead of counted as a failed move, so every player-gear move of the trial is undone and the snapshot proof runs even after a long teardown. A session that answers nothing ends the trial `INVALID` with `teardown connection lost` and stops the sweep instead of leaving the kit copies on the player.
 
 ## 2026-12-02

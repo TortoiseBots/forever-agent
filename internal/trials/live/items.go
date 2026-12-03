@@ -2510,7 +2510,9 @@ func (p *Provisioner) removeAbove(ctx context.Context, character string, item ui
 	if fresh != baseline+want {
 		return fmt.Sprintf("item %d: the character carries %d unit(s) where the removal was proved against %d (baseline %d + %d); nothing was removed", item, fresh, baseline+want, baseline, want), false
 	}
-	res, raws, rerr := p.TB.RemoveItemByID(ctx, character, item, uint32(want))
+	tctx, cancel := p.ctxOf(ctx)
+	res, raws, rerr := p.TB.RemoveItemByID(tctx, character, item, uint32(want))
+	cancel()
 	if p.Ledger != nil {
 		p.Ledger.Add(map[string]any{"kind": "removeitem", "bot": character, "item_id": item,
 			"reply": firstLines(raws), "removed": res.Removed, "left": res.Left, "where": where,
@@ -2559,7 +2561,9 @@ func (p *Provisioner) removeAboveCapped(ctx context.Context, character string, i
 	if want > proven {
 		want = proven
 	}
-	res, raws, rerr := p.TB.RemoveItemByID(ctx, character, item, uint32(want))
+	tctx, cancel := p.ctxOf(ctx)
+	res, raws, rerr := p.TB.RemoveItemByID(tctx, character, item, uint32(want))
+	cancel()
 	if p.Ledger != nil {
 		p.Ledger.Add(map[string]any{"kind": "removeitem", "bot": character, "item_id": item,
 			"reply": firstLines(raws), "removed": res.Removed, "left": res.Left, "where": where,

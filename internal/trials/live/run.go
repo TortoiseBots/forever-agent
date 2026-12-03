@@ -179,10 +179,15 @@ type Runner struct {
 	// TeardownAbort, when set, is the only abort the teardown's GM hands
 	// honour (nil: none, so Ctrl-C cannot cancel the kills).
 	TeardownTimeout time.Duration
-	TeardownWait    time.Duration
-	TeardownPoll    time.Duration
-	LogoutWait      time.Duration
-	TeardownAbort   func() string
+	// TeardownStep bounds ONE teardown call (a bot gear read, an itemscan, a
+	// removal); 0 is the provisioner's own 20 s. Every call gets a fresh
+	// context, so a clear that needs many calls cannot run out of a shared
+	// budget before its last copy is removed.
+	TeardownStep  time.Duration
+	TeardownWait  time.Duration
+	TeardownPoll  time.Duration
+	LogoutWait    time.Duration
+	TeardownAbort func() string
 
 	// Abort reports why the run must stop (a lost lease renewal, an
 	// interrupt): runRepeat checks it before every repeat and the guard

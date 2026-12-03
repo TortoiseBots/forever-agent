@@ -57,6 +57,16 @@ type Provisioner struct {
 	// Timeout bounds one provisioning step; 0 means 20 s.
 	Timeout time.Duration
 
+	// Step, when set, mints the fresh context of one teardown call. The
+	// teardown sets it because a clear can issue dozens of calls (one itemscan
+	// and one removal per recorded copy) and a budget shared by the whole
+	// clear expired mid-way in the live 2026-12-03 smoke: every later call
+	// then answered "cancelled: the call was aborted and the connection is
+	// closed" and the bot's own gear and item copies stayed behind. With it,
+	// each call is bounded only by Timeout, from its own start. A caller
+	// without one keeps the context it was given (the setup path).
+	Step func() (context.Context, context.CancelFunc)
+
 	// CombatWait bounds the wait for a hire still in combat before its
 	// equipment is touched (0 means 20 s); CombatPoll is one read interval
 	// (0 means 1 s).
@@ -373,9 +383,15 @@ func (p *Provisioner) timeoutOf() time.Duration {
 	return 20 * time.Second
 }
 
-// ctxOf bounds ctx by the step timeout.
+// ctxOf bounds one call by the step timeout, from a fresh parent when the teardown supplies a Step factory: a call
+// never runs on a budget an earlier call of the same clear spent.
 func (p *Provisioner) ctxOf(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(ctx, p.timeoutOf())
+	base, baseCancel := ctx, context.CancelFunc(func() {})
+	if p.Step != nil {
+		base, baseCancel = p.Step()
+	}
+	tctx, cancel := context.WithTimeout(base, p.timeoutOf())
+	return tctx, func() { cancel(); baseCancel() }
 }
 
 // BotContext carries the per-repeat hire names for teardown: the main hire
@@ -1218,10 +1234,17 @@ func (p *Provisioner) combatPollOf() time.Duration {
 }
 
 // engineOn runs `.tb engine <bot> on` and proves engine=yes in `State`.
+//
+// A bench bot left inside an instance by an earlier run cannot attach the engine where it stands: the module refuses
+// the catch-up teleport for a bot in an instance (`stuck=blocked:bot in an instance`, TbBotMgr.cpp), so the state never
+// turns engine=yes. That is not a missing bot engine, and the live 2026-12-03 smoke lost 7 of 8 trials to it reading
+// as `SKIPPED needs=bot_engine`. The bot is brought out with the module's own `.tb tele <bot> to <master>` and the
+// state is read again; when it stays parked, the trial reports that as an ordinary setup failure naming the block,
+// never as a capability SKIP.
 func (p *Provisioner) engineOn(ctx context.Context, name string) (bool, string) {
 	tctx, cancel := p.ctxOf(ctx)
-	defer cancel()
 	lines, err := p.TB.FreeTextEngine(tctx, name, true)
+	cancel()
 	if err != nil {
 		p.Ledger.Add(map[string]any{"kind": "engine", "bot": name, "reply": firstLines(lines)})
 		return false, ".tb engine " + name + " on: " + tbErrText(err, lines)
@@ -1231,25 +1254,71 @@ func (p *Provisioner) engineOn(ctx context.Context, name string) (bool, string) 
 	// tick. Give it a moment, then read the state: engine=no with
 	// stuck=noengine is a build without the bot engine (a spike-only
 	// module), a missing server capability, not a failed hire.
-	var last string
-	for attempt := 0; attempt < 5; attempt++ {
-		st, err := p.TB.State(tctx, name)
-		if err != nil {
-			return false, ".tb state " + name + " after engine on: " + err.Error()
+	var last, parked string
+	escaped := false
+	for range 2 {
+		parked = ""
+		for range 5 {
+			sctx, cancelState := p.ctxOf(ctx)
+			st, serr := p.TB.State(sctx, name)
+			cancelState()
+			if serr != nil {
+				return false, ".tb state " + name + " after engine on: " + serr.Error()
+			}
+			for _, b := range st {
+				if !strings.EqualFold(b.Name, name) {
+					continue
+				}
+				if b.Engine {
+					return true, "engine on (state engine=yes)"
+				}
+				last = "engine=no"
+				reason := strings.ToLower(b.Stuck.Reason)
+				switch {
+				case b.Stuck.Kind == "blocked" && reason == "bot in an instance":
+					// The bot itself stands inside an instance: a teleport to
+					// its master is the module's own way out.
+					parked = b.Stuck.Raw
+					last = "stuck=" + b.Stuck.Raw
+				case b.Stuck.Kind == "blocked" && strings.Contains(reason, "instance"):
+					// The commander (or another map's instance) is the reason,
+					// not the bot: a teleport could move the bot INTO the
+					// dungeon its master stands in, so nothing is moved and the
+					// block is a setup failure.
+					return false, fmt.Sprintf("%s: the module blocks its engine (stuck=%s): the trial cannot start its engine", name, b.Stuck.Raw)
+				case b.Stuck.Kind == "noengine":
+					last = "engine=no, stuck=noengine"
+				}
+			}
+			if parked != "" {
+				break // only a map change releases an instance block
+			}
+			time.Sleep(time.Second)
 		}
-		for _, b := range st {
-			if !strings.EqualFold(b.Name, name) {
-				continue
-			}
-			if b.Engine {
-				return true, "engine on (state engine=yes)"
-			}
-			last = "engine=no"
-			if b.NoEngine {
-				last = "engine=no, stuck=noengine"
-			}
+		if parked == "" || escaped {
+			break
 		}
-		time.Sleep(time.Second)
+		if strings.TrimSpace(p.Player) == "" {
+			return false, fmt.Sprintf("%s is parked in an instance (stuck=%s) and no player name is known to bring it out: the trial cannot start its engine", name, parked)
+		}
+		tctx, cancel = p.ctxOf(ctx)
+		trep, terr := p.TB.TeleTo(tctx, name, p.Player)
+		cancel()
+		p.Ledger.Add(map[string]any{"kind": "engine_unescape", "bot": name, "to": p.Player, "stuck": parked,
+			"reply": firstLines(trep.Raw), "error": errText(terr)})
+		if terr != nil {
+			return false, fmt.Sprintf("%s is parked in an instance (stuck=%s); the teleport to %s was refused: %s; the trial cannot start its engine",
+				name, parked, p.Player, tbErrText(terr, trep.Raw))
+		}
+		escaped = true
+	}
+	if parked != "" {
+		return false, fmt.Sprintf("%s stayed parked in an instance (stuck=%s) after a teleport to %s: the trial cannot start its engine; bring the bot out of the instance",
+			name, parked, p.Player)
+	}
+	if escaped && last == "engine=no" {
+		return false, fmt.Sprintf("%s was brought out of an instance to %s, but its engine did not attach (the state stays engine=no); the trial cannot start its engine",
+			name, p.Player)
 	}
 	return false, "SKIPPED needs=bot_engine: .tb engine " + name + " on is acknowledged, but the state stays " + last +
 		" (this module build has no bot engine, so the hire runs no strategies)"

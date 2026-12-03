@@ -548,7 +548,20 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 		GrantPath: rep.GrantPath, GrantPerCharacter: rep.GrantPerCharacter, Player: rep.Player,
 		Account: rep.Account, SessionPath: rep.SessionPath, Trial: rep.TrialID,
 		Repeat: rep.Index, Baseline: rep.RunBaseline, OnBench: rep.OnBench, Run: rep.Run,
-		Blocked: rep.Blocked}
+		Blocked: rep.Blocked,
+		// Every teardown call gets its own bounded context: a clear with one
+		// recorded copy per item costs a read and a removal per copy, and a
+		// budget shared by the whole phase expired mid-clear in the live
+		// 2026-12-03 smoke, leaving the last removes (and every call after
+		// them) answered "cancelled: the call was aborted and the connection is
+		// closed". The factory carries no parent deadline on purpose: the
+		// phase deadline bounds the teardown as a whole, never one call that
+		// has already started.
+		Step: func() (context.Context, context.CancelFunc) {
+			return context.WithCancel(context.WithoutCancel(ctx))
+		},
+		Timeout: r.TeardownStep,
+	}
 	if prov.Server == "" {
 		prov.Server = rep.Server
 	}
