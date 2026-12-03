@@ -2,6 +2,7 @@
 
 ## 2026-12-03
 
+* **Fix**: The serve `gm` method takes `.guild create`, `.guild delete`, `.guild invite` and `.guild uninvite` for what they are, commands the core runs without printing anything (`cs_guild.cpp`): a working line answered `command: the server sent no reply` and failed. Silence is now the success, and a refusal or syntax line is still the error. [Safety and GM guards](getting-started/safety-and-gm-guards.md).
 * **Fix**: A one-shot session keeps its link alive the way the serving daemon always did: the realm ping is every long-running session's, sent from the wait loop on the real client's 30 s schedule, and the first wait pings at once. Once login is over the server sends nothing on the realm socket, and every read of it has a 60 s deadline, so a run that only waits (a player run's cast, walk or recovery, a `dungeon-run` leg, an `act` wait) no longer loses the link to its own read deadline: the server's `SMSG_PONG` keeps the reads inside it. The ping never reset the server's session idle timer (the ping opcode does not; the time-sync answer on the instance socket does), and a session busy outside the wait loop (a long model call) sends no ping. [forever serve](daemon/serve.md).
 
 ## 2026-12-02
