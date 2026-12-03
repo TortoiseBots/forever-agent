@@ -233,6 +233,11 @@ type fakeServer struct {
 	// realmLoop keeps the fake accepting realm sessions until close: a reconnect scenario logs in again on a new
 	// socket, and each accepted session runs serveRealmConn from the start.
 	realmLoop bool
+	// idleKick, when set, ends the realm socket when no client frame arrives for that long: the socket has gone
+	// silent, and the client's reader ends the same way when a read gets no packet for 60 s. It makes the client's
+	// keep-alive observable on a real socket pair, since every ping draws a pong; zero leaves the realm loop
+	// reading forever.
+	idleKick time.Duration
 	// loginFails makes that many further realm connections close as soon as they are accepted, so the client's
 	// login attempt fails the way a server refusing the socket does. Under mu.
 	loginFails int
@@ -879,8 +884,19 @@ func (f *fakeServer) serveRealmConn(conn net.Conn) {
 	}
 
 	for {
+		if f.idleKick > 0 {
+			_ = conn.SetReadDeadline(time.Now().Add(f.idleKick))
+		}
 		wire, payload, err := c.readFrame()
 		if err != nil {
+			var ne net.Error
+			if f.idleKick > 0 && errors.As(err, &ne) && ne.Timeout() {
+				// The realm socket has gone silent: no frame arrived for idleKick, so the reader ends the link
+				// here the way the client's own 60 s read deadline does when no server packet comes. Only the
+				// client's keep-alive keeps traffic flowing.
+				_ = conn.Close()
+				return
+			}
 			select {
 			case <-f.logoutDone:
 				return

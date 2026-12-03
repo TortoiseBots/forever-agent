@@ -1,5 +1,9 @@
 # Directory Update Log
 
+## 2026-12-03
+
+* **Fix**: A one-shot session keeps its link alive the way the serving daemon always did: the realm ping is every long-running session's, sent from the wait loop on the real client's 30 s schedule, and the first wait pings at once. Once login is over the server sends nothing on the realm socket, and every read of it has a 60 s deadline, so a run that only waits (a player run's cast, walk or recovery, a `dungeon-run` leg, an `act` wait) no longer loses the link to its own read deadline: the server's `SMSG_PONG` keeps the reads inside it. The ping never reset the server's session idle timer (the ping opcode does not; the time-sync answer on the instance socket does), and a session busy outside the wait loop (a long model call) sends no ping. [forever serve](daemon/serve.md).
+
 ## 2026-12-02
 
 * **Update**: The [trials](testing/trials.md) bench adds the edge trial `paladin-sub-tank-no-warrior`: a retribution paladin with no forced role (`role: none`) becomes the module's substitute tank when the party has no warrior and a Holy priest healer, scored by the mob's hits on the paladin (`PAL-SUBTANK-HOLDS` at least 60%), on the priest (`PAL-SUBTANK-NOT-HEALER-HIT` at most 20%) and the paladin's casts (`PAL-SUBTANK-FOUGHT` at least 5), with `min_n: 10` so a fight under 10 counted mob rows is `INCONCLUSIVE`; the page carries the live arms and the unread server switch.
