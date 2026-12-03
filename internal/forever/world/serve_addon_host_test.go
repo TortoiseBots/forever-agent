@@ -1304,6 +1304,9 @@ func TestServeAddonHostStartAndStopLeaveTheSessionListAsItWas(t *testing.T) {
 		}
 	}
 	a.mustCall(t, "addon_stop", nil)
+	// addon_stop answers once the session has unregistered the host's prefixes; the client's own list follows on the
+	// fake connection, so it must be waited for (a load-heavy full package run read it before the packet landed).
+	waitRegistered(t, hook, "TINY", false)
 	if after, _ := hook.registration(); len(after) != 0 {
 		t.Fatalf("after the stop the session holds %v, want the list it started with (none)", after)
 	}
