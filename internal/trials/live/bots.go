@@ -74,6 +74,13 @@ type Provisioner struct {
 	CombatWait time.Duration
 	CombatPoll time.Duration
 
+	// stuckMu guards stuck: the bench characters whose fight could not be
+	// ended once (lower-case name -> reason). Every later gear step on one of
+	// them fails at once with the same botInCombat answer and nothing is sent
+	// (see markStuck).
+	stuckMu sync.Mutex
+	stuck   map[string]string
+
 	// LogoutWait and LogoutPoll bound the wait for a leftover session (a
 	// pool bot found already online) to leave the party roster; 0 means 20 s
 	// and 500 ms.
@@ -1092,12 +1099,16 @@ func (p *Provisioner) raiseBench(ctx context.Context, name string, force bool) s
 		return ""
 	}
 	wait, poll := p.reviveTimes()
+	// The callers hand over their own context (a gear step's budget is minted
+	// per call, see equipOnce), so the raise is bounded here.
+	rctx, cancel := p.ctxOf(ctx)
+	defer cancel()
 	var ok bool
 	var why string
 	if force {
-		ok, why = raiseForced(ctx, p.TB, p.Ledger, name, wait, poll)
+		ok, why = raiseForced(rctx, p.TB, p.Ledger, name, wait, poll)
 	} else {
-		ok, why = reviveDeadHire(ctx, p.TB, p.Ledger, name, wait, poll)
+		ok, why = reviveDeadHire(rctx, p.TB, p.Ledger, name, wait, poll)
 	}
 	if ok {
 		return ""
@@ -1112,15 +1123,18 @@ func (p *Provisioner) raiseBench(ctx context.Context, name string, force bool) s
 // cannot be ended, answers a botInCombat error and nothing more is sent. The
 // dead rule (equipBenchRaised) is unchanged.
 func (p *Provisioner) equipBench(ctx context.Context, name, guid string) (tbcmd.EquipReport, error) {
+	if ic := p.stuckErr(name); ic != nil {
+		return tbcmd.EquipReport{}, ic
+	}
 	if why := p.leaveCombatBench(ctx, name); why != "" {
-		return tbcmd.EquipReport{}, &botInCombat{Name: name, Why: why}
+		return tbcmd.EquipReport{}, p.markStuck(name, why, nil)
 	}
 	eres, err := p.equipBenchRaised(ctx, name, guid)
 	if !botCombatRefusal(err, eres.Why) {
 		return eres, err
 	}
 	if why := p.endBenchFight(ctx, name); why != "" {
-		return eres, &botInCombat{Name: name, Why: why, Cause: err}
+		return eres, p.markStuck(name, why, err)
 	}
 	return p.equipBenchRaised(ctx, name, guid)
 }
@@ -1130,29 +1144,53 @@ func (p *Provisioner) equipBench(ctx context.Context, name, guid string) (tbcmd.
 // equip again. A bot that cannot be raised answers a botNotRaised error and
 // nothing is put on it.
 func (p *Provisioner) equipBenchRaised(ctx context.Context, name, guid string) (tbcmd.EquipReport, error) {
-	eres, err := p.TB.EquipItemInstance(ctx, name, guid)
+	eres, err := p.equipOnce(ctx, name, guid)
 	if !botDeadRefusal(err, eres.Why) {
 		return eres, err
 	}
 	if why := p.raiseBench(ctx, name, true); why != "" {
 		return eres, &botNotRaised{Name: name, Why: why, Cause: err}
 	}
-	return p.TB.EquipItemInstance(ctx, name, guid)
+	return p.equipOnce(ctx, name, guid)
+}
+
+// equipOnce, unequipOnce and removeOnce send one gear step on a fresh
+// per-step context (ctxOf): the caller's context is never the step's budget,
+// so the combat wait that runs before the step cannot spend it.
+func (p *Provisioner) equipOnce(ctx context.Context, name, guid string) (tbcmd.EquipReport, error) {
+	tctx, cancel := p.ctxOf(ctx)
+	defer cancel()
+	return p.TB.EquipItemInstance(tctx, name, guid)
+}
+
+func (p *Provisioner) unequipOnce(ctx context.Context, name, guid string) (tbcmd.UnequipResult, []string, error) {
+	tctx, cancel := p.ctxOf(ctx)
+	defer cancel()
+	return p.TB.UnequipItemInstance(tctx, name, guid)
+}
+
+func (p *Provisioner) removeOnce(ctx context.Context, name, guid string) (tbcmd.RemoveInstanceResult, []string, error) {
+	tctx, cancel := p.ctxOf(ctx)
+	defer cancel()
+	return p.TB.RemoveItemInstance(tctx, name, guid)
 }
 
 // unequipBench is UnequipItemInstance for a bench bot, with equipBench's fight
 // rule (leaveCombatBench, then one combat end and one retry on a refusal as in
 // combat) and the dead rule of unequipBenchRaised.
 func (p *Provisioner) unequipBench(ctx context.Context, name, guid string) (tbcmd.UnequipResult, []string, error) {
+	if ic := p.stuckErr(name); ic != nil {
+		return tbcmd.UnequipResult{}, nil, ic
+	}
 	if why := p.leaveCombatBench(ctx, name); why != "" {
-		return tbcmd.UnequipResult{}, nil, &botInCombat{Name: name, Why: why}
+		return tbcmd.UnequipResult{}, nil, p.markStuck(name, why, nil)
 	}
 	ures, lines, err := p.unequipBenchRaised(ctx, name, guid)
 	if !botCombatRefusal(err, ures.Why, strings.Join(lines, " ")) {
 		return ures, lines, err
 	}
 	if why := p.endBenchFight(ctx, name); why != "" {
-		return ures, lines, &botInCombat{Name: name, Why: why, Cause: err}
+		return ures, lines, p.markStuck(name, why, err)
 	}
 	return p.unequipBenchRaised(ctx, name, guid)
 }
@@ -1160,42 +1198,45 @@ func (p *Provisioner) unequipBench(ctx context.Context, name, guid string) (tbcm
 // unequipBenchRaised is one unequip with the dead rule: a move refused as dead
 // raises the bot once and is sent again.
 func (p *Provisioner) unequipBenchRaised(ctx context.Context, name, guid string) (tbcmd.UnequipResult, []string, error) {
-	ures, lines, err := p.TB.UnequipItemInstance(ctx, name, guid)
+	ures, lines, err := p.unequipOnce(ctx, name, guid)
 	if !botDeadRefusal(err, ures.Why, strings.Join(lines, " ")) {
 		return ures, lines, err
 	}
 	if why := p.raiseBench(ctx, name, true); why != "" {
 		return ures, lines, &botNotRaised{Name: name, Why: why, Cause: err}
 	}
-	return p.TB.UnequipItemInstance(ctx, name, guid)
+	return p.unequipOnce(ctx, name, guid)
 }
 
 // removeBench is RemoveItemInstance for a bench bot, with equipBench's fight
 // rule and the dead rule of removeBenchRaised.
 func (p *Provisioner) removeBench(ctx context.Context, name, guid string) (tbcmd.RemoveInstanceResult, []string, error) {
+	if ic := p.stuckErr(name); ic != nil {
+		return tbcmd.RemoveInstanceResult{}, nil, ic
+	}
 	if why := p.leaveCombatBench(ctx, name); why != "" {
-		return tbcmd.RemoveInstanceResult{}, nil, &botInCombat{Name: name, Why: why}
+		return tbcmd.RemoveInstanceResult{}, nil, p.markStuck(name, why, nil)
 	}
 	res, lines, err := p.removeBenchRaised(ctx, name, guid)
 	if !botCombatRefusal(err, strings.Join(lines, " ")) {
 		return res, lines, err
 	}
 	if why := p.endBenchFight(ctx, name); why != "" {
-		return res, lines, &botInCombat{Name: name, Why: why, Cause: err}
+		return res, lines, p.markStuck(name, why, err)
 	}
 	return p.removeBenchRaised(ctx, name, guid)
 }
 
 // removeBenchRaised is one removal with the dead rule.
 func (p *Provisioner) removeBenchRaised(ctx context.Context, name, guid string) (tbcmd.RemoveInstanceResult, []string, error) {
-	res, lines, err := p.TB.RemoveItemInstance(ctx, name, guid)
+	res, lines, err := p.removeOnce(ctx, name, guid)
 	if !botDeadRefusal(err, strings.Join(lines, " ")) {
 		return res, lines, err
 	}
 	if why := p.raiseBench(ctx, name, true); why != "" {
 		return res, lines, &botNotRaised{Name: name, Why: why, Cause: err}
 	}
-	return p.TB.RemoveItemInstance(ctx, name, guid)
+	return p.removeOnce(ctx, name, guid)
 }
 
 // Combat rule of the bench's gear steps. The core refuses an armor or shield
@@ -1249,14 +1290,42 @@ func (p *Provisioner) benchGUIDOf(ctx context.Context, name string) string {
 	return guid
 }
 
-// waitBenchOutOfCombat polls the serve's unit row of guid for at most wait. It
-// returns (true, true) when the row still reads in combat at the deadline,
-// (false, true) when it reads out of combat, and (false, false) when no row can
-// be read: no proof of a fight, so nothing is waited out.
+// combatCtx is the context of one combat phase (the wait, the `.combatstop`
+// and its proof read): a context of its own, never the budget of a gear step.
+// Its budget is the longest wait plus the proof read plus two calls, and it
+// starts from the teardown's fresh base when Step is set, like ctxOf.
+func (p *Provisioner) combatCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	base, baseCancel := ctx, context.CancelFunc(func() {})
+	if p.Step != nil {
+		base, baseCancel = p.Step()
+	}
+	wait := p.gearCombatWaitOf()
+	if w := p.combatWaitOf(); w > wait {
+		wait = w
+	}
+	cctx, cancel := context.WithTimeout(base, wait+p.combatProofOf()+2*p.timeoutOf())
+	return cctx, func() { cancel(); baseCancel() }
+}
+
+// boundedOf bounds one call by the step timeout under ctx itself: unlike ctxOf
+// it never swaps ctx for the teardown's fresh base, so a combat phase that ran
+// out of its own budget stops reading instead of looping on a new context.
+func (p *Provisioner) boundedOf(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, p.timeoutOf())
+}
+
+// waitBenchOutOfCombat polls the serve's unit row of guid for at most wait,
+// under ctx (a combat phase context, combatCtx). It returns (true, true) when
+// the row still reads in combat at the deadline, (false, true) when it reads
+// out of combat, and (false, false) when no row can be read (or ctx ended): no
+// proof of a fight, so nothing is waited out.
 func (p *Provisioner) waitBenchOutOfCombat(ctx context.Context, guid string, wait time.Duration) (bool, bool) {
 	deadline := time.Now().Add(wait)
 	for {
-		tctx, cancel := p.ctxOf(ctx)
+		if ctx.Err() != nil {
+			return false, false
+		}
+		tctx, cancel := p.boundedOf(ctx)
 		u, err := p.Client.Unit(tctx, guid)
 		cancel()
 		if err != nil {
@@ -1268,7 +1337,9 @@ func (p *Provisioner) waitBenchOutOfCombat(ctx context.Context, guid string, wai
 		if !time.Now().Before(deadline) {
 			return true, true
 		}
-		sleepCtx(ctx, p.combatPollOf())
+		if sleepCtx(ctx, p.combatPollOf()); ctx.Err() != nil {
+			return false, false
+		}
 	}
 }
 
@@ -1276,48 +1347,55 @@ func (p *Provisioner) waitBenchOutOfCombat(ctx context.Context, guid string, wai
 // combat is waited on for gearCombatWaitOf and then ended (endBenchCombat). It
 // returns "" when the character reads out of combat, or when no guid or row can
 // be read (no proof of a fight: the step's own answer decides), else the reason
-// the fight is still on.
+// the fight is still on. The wait and the end run on their own context
+// (combatCtx), outside any gear step's budget.
 func (p *Provisioner) leaveCombatBench(ctx context.Context, name string) string {
 	if p.Client == nil {
 		return ""
 	}
-	guid := p.benchGUIDOf(ctx, name)
+	cctx, cancel := p.combatCtx(ctx)
+	defer cancel()
+	guid := p.benchGUIDOf(cctx, name)
 	if guid == "" {
 		return ""
 	}
-	inCombat, _ := p.waitBenchOutOfCombat(ctx, guid, p.gearCombatWaitOf())
+	inCombat, _ := p.waitBenchOutOfCombat(cctx, guid, p.gearCombatWaitOf())
 	if !inCombat {
 		return ""
 	}
-	return p.endBenchCombat(ctx, name, guid)
+	return p.endBenchCombat(cctx, name, guid)
 }
 
 // endBenchFight ends a bench character's fight after a gear step was refused as
-// in combat: one `.combatstop` and the proof read (endBenchCombat). The caller
-// sends the step once more only when it returns "".
+// in combat: one `.combatstop` and the proof read (endBenchCombat), on a combat
+// phase context of its own. The caller sends the step once more only when it
+// returns "".
 func (p *Provisioner) endBenchFight(ctx context.Context, name string) string {
 	if p.Client == nil {
 		return "no unit client, so the fight cannot be read or ended"
 	}
-	guid := p.benchGUIDOf(ctx, name)
+	cctx, cancel := p.combatCtx(ctx)
+	defer cancel()
+	guid := p.benchGUIDOf(cctx, name)
 	if guid == "" {
 		return "the character's guid is unknown, so .combatstop cannot be scoped to it"
 	}
-	return p.endBenchCombat(ctx, name, guid)
+	return p.endBenchCombat(cctx, name, guid)
 }
 
 // endBenchCombat sends `.combatstop <name>` through the guard (CombatStop on
 // that one character; the guard's hire scope refuses any other guid) and proves
-// the end with the unit row. "" means the row reads out of combat afterwards;
-// anything else is the reason the fight is not proved over.
+// the end with the unit row. ctx is a combat phase context (combatCtx). "" means
+// the row reads out of combat afterwards; anything else is the reason the fight
+// is not proved over.
 func (p *Provisioner) endBenchCombat(ctx context.Context, name, guid string) string {
 	if p.Guard == nil {
 		return "no GM guard is wired, so .combatstop cannot be sent"
 	}
 	// The provisioner handles bench characters only, so the guid is the
-	// bench's own; the guard needs it in scope before it sends the line.
+	// bench's own; the guard needs it named before it sends the line.
 	p.Guard.AddBench(guid)
-	gctx, cancel := p.ctxOf(ctx)
+	gctx, cancel := p.boundedOf(ctx)
 	err := p.Guard.Send(gctx, "combatstop", TargetHire, guid, name)
 	cancel()
 	if err != nil {
@@ -1331,6 +1409,40 @@ func (p *Provisioner) endBenchCombat(ctx context.Context, name, guid string) str
 		return "still in combat after .combatstop"
 	}
 	return ""
+}
+
+// markStuck records that name's fight could not be ended and returns the
+// botInCombat answer for the step that found out. Every later gear step on the
+// same character answers it at once (stuckErr): nothing is waited on or sent
+// again, and the callers keep their journal records as for the first answer.
+func (p *Provisioner) markStuck(name, why string, cause error) *botInCombat {
+	p.stuckMu.Lock()
+	if p.stuck == nil {
+		p.stuck = map[string]string{}
+	}
+	p.stuck[strings.ToLower(name)] = why
+	p.stuckMu.Unlock()
+	return &botInCombat{Name: name, Why: why, Cause: cause}
+}
+
+// clearStuck lifts the mark of markStuck for name (a replay of the journal is a
+// new attempt at the fight end).
+func (p *Provisioner) clearStuck(name string) {
+	p.stuckMu.Lock()
+	delete(p.stuck, strings.ToLower(name))
+	p.stuckMu.Unlock()
+}
+
+// stuckErr is the botInCombat answer for a character marked by markStuck, or
+// nil for one that never failed to leave combat.
+func (p *Provisioner) stuckErr(name string) *botInCombat {
+	p.stuckMu.Lock()
+	defer p.stuckMu.Unlock()
+	why, ok := p.stuck[strings.ToLower(name)]
+	if !ok {
+		return nil
+	}
+	return &botInCombat{Name: name, Why: why + "; an earlier step already failed to end the fight, so nothing more is sent"}
 }
 
 // botInCombat is a bench character a gear step could not get out of combat
@@ -1488,17 +1600,24 @@ func (p *Provisioner) waitOutOfCombatFor(ctx context.Context, name string) strin
 	if p.Client == nil {
 		return ""
 	}
-	guid := p.benchGUIDOf(ctx, name)
+	if ic := p.stuckErr(name); ic != nil {
+		return ic.Error()
+	}
+	cctx, cancel := p.combatCtx(ctx)
+	defer cancel()
+	guid := p.benchGUIDOf(cctx, name)
 	if guid == "" {
 		return ""
 	}
-	inCombat, _ := p.waitBenchOutOfCombat(ctx, guid, p.combatWaitOf())
+	inCombat, _ := p.waitBenchOutOfCombat(cctx, guid, p.combatWaitOf())
 	if !inCombat {
 		return ""
 	}
-	if why := p.endBenchCombat(ctx, name, guid); why != "" {
-		return fmt.Sprintf("%s (%s) is still in combat after %s and .combatstop did not end it (%s); nothing is equipped while a bench character fights",
+	if why := p.endBenchCombat(cctx, name, guid); why != "" {
+		msg := fmt.Sprintf("%s (%s) is still in combat after %s and .combatstop did not end it (%s); nothing is equipped while a bench character fights",
 			name, guid, p.combatWaitOf(), why)
+		p.markStuck(name, msg, nil)
+		return msg
 	}
 	return ""
 }

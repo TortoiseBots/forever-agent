@@ -1936,9 +1936,7 @@ func (p *Provisioner) clearEarlierRun(ctx context.Context, character string) ([]
 						o.item, o.guid, o.slot, holder))
 					continue
 				}
-				tctx, cancel := p.ctxOf(ctx)
-				eres, eerr := p.equipBench(tctx, character, o.guid)
-				cancel()
+				eres, eerr := p.equipBench(ctx, character, o.guid)
 				if p.Ledger != nil {
 					p.Ledger.Add(map[string]any{"kind": "gear_restore", "bot": character, "slot": o.slot,
 						"item_guid": o.guid, "result": eres.Result, "why": eres.Why, "error": errText(eerr)})
@@ -2014,9 +2012,7 @@ func (p *Provisioner) unequipInstances(ctx context.Context, character string, it
 		if strings.TrimSpace(grant.GUID) == "" {
 			continue
 		}
-		tctx, cancel := p.ctxOf(ctx)
-		ures, _, uerr := p.unequipBench(tctx, character, grant.GUID)
-		cancel()
+		ures, _, uerr := p.unequipBench(ctx, character, grant.GUID)
 		if p.Ledger != nil {
 			p.Ledger.Add(map[string]any{"kind": "unequip", "bot": character, "item_id": item,
 				"item_guid": grant.GUID, "result": ures.Result, "why": ures.Why, "error": errText(uerr)})
@@ -2348,9 +2344,7 @@ func (p *Provisioner) unequipWornOf(ctx context.Context, character string, item 
 			break
 		}
 		s := slots[slot]
-		tctx, cancel := p.ctxOf(ctx)
-		ures, _, uerr := p.unequipBench(tctx, character, s.GUID)
-		cancel()
+		ures, _, uerr := p.unequipBench(ctx, character, s.GUID)
 		if p.Ledger != nil {
 			p.Ledger.Add(map[string]any{"kind": "unequip", "bot": character, "item_id": item,
 				"item_guid": s.GUID, "result": ures.Result, "why": ures.Why, "error": errText(uerr)})
@@ -2406,9 +2400,7 @@ func (p *Provisioner) removeItemInstance(ctx context.Context, character string, 
 	if !bok {
 		return 0, false, bnote, false
 	}
-	tctx, cancel := p.ctxOf(ctx)
-	res, raws, err := p.removeBench(tctx, character, guid)
-	cancel()
+	res, raws, err := p.removeBench(ctx, character, guid)
 	if p.Ledger != nil {
 		p.Ledger.Add(map[string]any{"kind": "removeitem", "bot": character, "item_id": item,
 			"item_guid": guid, "reply": firstLines(raws), "removed": res.Removed, "left": res.Left,
@@ -2904,9 +2896,7 @@ func (p *Provisioner) restoreTrialGear(ctx context.Context, character string, be
 				continue
 			}
 			emptied[slot] = true
-			tctx, cancel := p.ctxOf(ctx)
-			ures, _, uerr := p.unequipBench(tctx, character, holder.GUID)
-			cancel()
+			ures, _, uerr := p.unequipBench(ctx, character, holder.GUID)
 			if p.Ledger != nil {
 				p.Ledger.Add(map[string]any{"kind": "gear_restore", "bot": character, "slot": slot,
 					"item_guid": holder.GUID, "step": "unequip_a_piece_from_an_empty_slot",
@@ -2946,9 +2936,7 @@ func (p *Provisioner) restoreTrialGear(ctx context.Context, character string, be
 			}
 		}
 		repaired[slot] = true
-		tctx, cancel := p.ctxOf(ctx)
-		eres, eerr := p.equipBench(tctx, character, want)
-		cancel()
+		eres, eerr := p.equipBench(ctx, character, want)
 		if p.Ledger != nil {
 			p.Ledger.Add(map[string]any{"kind": "gear_restore", "bot": character, "slot": slot,
 				"item_guid": want, "result": eres.Result, "why": eres.Why, "error": errText(eerr)})
@@ -3242,9 +3230,7 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 					// restore is never claimed proved.
 					ok = false
 					notes = append(notes, "UNPROVEN: "+rnote)
-					tctx, cancel := p.ctxOf(ctx)
-					ures, ulines, uerr := p.unequipBench(tctx, character, g.GUID)
-					cancel()
+					ures, ulines, uerr := p.unequipBench(ctx, character, g.GUID)
 					if p.Ledger != nil {
 						p.Ledger.Add(map[string]any{"kind": "kit_restore", "bot": character, "item_id": g.Item,
 							"item_guid": g.GUID, "step": "unequip", "result": ures.Result, "why": ures.Why,
@@ -3315,9 +3301,7 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 					g.Item, what, guid, slot, s.GUID)
 				return false
 			}
-			tctx, cancel := p.ctxOf(ctx)
-			eres, eerr := p.equipBench(tctx, character, guid)
-			cancel()
+			eres, eerr := p.equipBench(ctx, character, guid)
 			if p.Ledger != nil {
 				p.Ledger.Add(map[string]any{"kind": "kit_restore", "bot": character, "item_id": g.Item,
 					"item_guid": guid, "step": "equip_" + strings.ReplaceAll(what, " ", "_"), "result": eres.Result, "why": eres.Why,
@@ -3404,6 +3388,10 @@ func (p *Provisioner) clearGivenReplayed(ctx context.Context, name string) (stri
 	if ok || !p.isBench(name) || pendingGrantIn(ev) || grantsUnreadable(ev) || notRaisedIn(ev) {
 		return ev, ok
 	}
+	// The replay is a fresh attempt: the stuck mark of the first pass (a fight
+	// that could not be ended) is lifted so the replay tries the fight end once
+	// more, and marks the character again when it fails again.
+	p.clearStuck(name)
 	again, okAgain := p.ClearGiven(ctx, name)
 	if p.Ledger != nil {
 		p.Ledger.Add(map[string]any{"kind": "journal_replay", "bot": name, "ok": okAgain,
@@ -3610,9 +3598,7 @@ func (p *Provisioner) ClearGiven(ctx context.Context, character string) (string,
 				notes = append(notes, rnote)
 				moved := true
 				for _, grant := range named {
-					tctx, cancel := p.ctxOf(ctx)
-					ures, _, uerr := p.unequipBench(tctx, character, grant.GUID)
-					cancel()
+					ures, _, uerr := p.unequipBench(ctx, character, grant.GUID)
 					p.Ledger.Add(map[string]any{"kind": "unequip", "bot": character, "item_id": item,
 						"item_guid": grant.GUID, "result": ures.Result, "why": ures.Why, "error": errText(uerr)})
 					if uerr != nil {
@@ -3929,9 +3915,7 @@ func (p *Provisioner) unequipGrantsOf(ctx context.Context, character string, ite
 		if grant.Item != item || grant.Run != p.runID() || strings.TrimSpace(grant.GUID) == "" {
 			continue
 		}
-		tctx, cancel := p.ctxOf(ctx)
-		ures, _, uerr := p.unequipBench(tctx, character, grant.GUID)
-		cancel()
+		ures, _, uerr := p.unequipBench(ctx, character, grant.GUID)
 		if p.Ledger != nil {
 			p.Ledger.Add(map[string]any{"kind": "unequip", "bot": character, "item_id": item,
 				"item_guid": grant.GUID, "result": ures.Result, "why": ures.Why, "error": errText(uerr)})

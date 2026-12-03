@@ -220,6 +220,9 @@ func TestFightThatWillNotEndKeepsTheJournalAndTheNextSetupReplaysIt(t *testing.T
 	fb.mu.Lock()
 	fb.stopFails = false
 	fb.mu.Unlock()
+	// The next setup is a new provisioner: the stuck mark of the first one
+	// (markStuck) does not carry over.
+	prov.clearStuck("Bnpal")
 	ev, ok = prov.clearGivenReplayed(ctx, "Bnpal")
 	if !ok {
 		t.Fatalf("the next setup must end the fight and replay the journal: %s", ev)
@@ -296,8 +299,16 @@ func TestGuardAddBenchKeepsTheScopeOfTheBench(t *testing.T) {
 	g.AddBench("")
 	g.AddBench(gTester)
 	g.AddBench(gHire)
-	if got := g.where(gHire); got != TargetHire {
-		t.Fatalf("the named bench character must be a hire-class unit, got %q", got)
+	if got := g.where(gHire); got != "" {
+		t.Fatalf("a bench character named for the fight end must not become a hire-class unit for the other hands, got %q", got)
+	}
+	if !g.allowedTarget("combatstop", TargetHire, gHire) {
+		t.Fatal("the fight end on the named bench character must be allowed")
+	}
+	for _, kind := range []string{"modify_hp", "aura", "unaura", "cooldown"} {
+		if g.allowedTarget(kind, TargetHire, gHire) {
+			t.Fatalf("%s must stay refused on a bench character that is only named for the fight end", kind)
+		}
 	}
 	if got := g.where(gTester); got != TargetSelf {
 		t.Fatalf("the session's own character must keep its self class, got %q", got)

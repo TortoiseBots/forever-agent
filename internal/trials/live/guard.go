@@ -159,6 +159,7 @@ type Guard struct {
 	// guids the serve's GM-unit allowlist must hold before a hand acts.
 	hire     string
 	extras   []string
+	bench    []string
 	summons  func() []string
 	mu       sync.Mutex
 	lastUnit string
@@ -250,11 +251,14 @@ func (g *Guard) SetExtras(guids []string) {
 	}
 }
 
-// AddBench puts one of the bench's own characters in the trial's scope as a
-// hire-class unit. The setup and the teardown provision the hires before the
-// run learns its hire and extra guids, so a fight end on one of them is only
-// possible once the provisioner names it here. The provisioner handles bench
-// characters only (OnBench), so the guid is the bench's own. An empty guid, the
+// AddBench names one of the bench's own characters for the fight end only. The
+// setup and the teardown provision the hires before the run learns its hire and
+// extra guids, so `.combatstop <name>` on one of them is only possible once the
+// provisioner names it here. The character joins the unit scope the serve is
+// told (trial_units) and is accepted as the hire-class target of combatstop and
+// of nothing else: every other hand still needs the hire or an extra the run
+// named, so naming a bench character never widens what a hand may do. The
+// provisioner handles bench characters only (OnBench). An empty guid, the
 // session's own character and a guid already in scope change nothing.
 func (g *Guard) AddBench(guid string) {
 	v := normGUIDOf(guid)
@@ -271,7 +275,28 @@ func (g *Guard) AddBench(guid string) {
 			return
 		}
 	}
-	g.extras = append(g.extras, v)
+	for _, e := range g.bench {
+		if e == v {
+			return
+		}
+	}
+	g.bench = append(g.bench, v)
+}
+
+// isBench reports whether guid was named through AddBench.
+func (g *Guard) isBench(guid string) bool {
+	v := normGUIDOf(guid)
+	if v == "" {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, e := range g.bench {
+		if e == v {
+			return true
+		}
+	}
+	return false
 }
 
 // normGUIDOf is the one guid normaliser of the bench: see canonGUID.
@@ -302,7 +327,11 @@ func (g *Guard) allowedTarget(kind string, class GuardTarget, target string) boo
 	// A hire or summon target must be one of this trial's own units: the
 	// serve's trial_units allowlist is the second barrier, not the only one.
 	if (class == TargetHire || class == TargetSummon) && g.where(tg) != class {
-		return false
+		// A bench character named through AddBench is a hire-class target of
+		// the fight end only.
+		if !(kind == "combatstop" && class == TargetHire && g.isBench(tg)) {
+			return false
+		}
 	}
 	return true
 }
@@ -358,7 +387,7 @@ var unitLineKinds = map[string]bool{
 func (g *Guard) scope() []string {
 	g.mu.Lock()
 	player, hire := g.playerGUID, g.hire
-	extras := append([]string(nil), g.extras...)
+	extras := append(append([]string(nil), g.extras...), g.bench...)
 	g.mu.Unlock()
 	seen := map[string]bool{}
 	var out []string

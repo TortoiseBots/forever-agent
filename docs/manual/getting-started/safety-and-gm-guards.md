@@ -116,6 +116,8 @@ one command per line is classified.
 | `.revive` with no name | the selected player, if any; the character itself when nothing is selected |
 | `.combatstop <name>` | its own boundary: the session's own character or a registered player (a player only) |
 | `.combatstop` with no name | the selected player, if any; the character itself when nothing is selected |
+
+The trial bench's own `.combatstop <name>` goes through the GM guard, which names a bench character for that line only: the character joins the units the serve is told about (`trial_units`) and is accepted as the target of `combatstop`, and every other GM hand still needs the hire or an extra the run named. A prefix of the command (`.c`, `.co`) that could also be another command is classified as the named combat stop and held to the same boundary, so such a short form is refused for a name outside the scope even when the core would read it as a different command.
 | anything else (`.tb ...`, `.gps`, `.server info`, chat) | not a unit command; passes untouched |
 
 `.revive` is a resurrection, so it cannot damage a guarded unit; it is still restricted so a session cannot raise
