@@ -205,6 +205,20 @@ type Portal struct {
 	Map uint32 `json:"map"`
 	Point
 	Reach float64 `json:"radius,omitempty"`
+	// Center is the area trigger's own centre when the walkable point stands off it (the centre itself may lie on a polygon no
+	// walk reaches). With it, Reach is measured from Center, and ReachFromPoint says how near Point a walk must end to be in
+	// the trigger. Nil: Point is the centre, as the field always meant.
+	Center *Point `json:"center,omitempty"`
+}
+
+// ReachFromPoint is the distance around Point within which a position is inside the trigger: Reach when the plan gives no
+// centre, else Reach less how far Point stands off the centre (0 when the point itself is not inside).
+func (p *Portal) ReachFromPoint() float64 {
+	if p.Center == nil {
+		return p.Reach
+	}
+	dx, dy, dz := float64(p.X-p.Center.X), float64(p.Y-p.Center.Y), float64(p.Z-p.Center.Z)
+	return math.Max(0, p.Reach-math.Sqrt(dx*dx+dy*dy+dz*dz))
 }
 
 // Leg is one stretch of the dungeon. The driver walks to To, clears PullGroups in order, runs Steps in order, then
@@ -1018,7 +1032,8 @@ type rawPlan struct {
 type rawPortal struct {
 	Map     *uint32 `json:"map"`
 	X, Y, Z *float32
-	Radius  *float32 `json:"radius"`
+	Radius  *float32  `json:"radius"`
+	Center  *rawPoint `json:"center"`
 }
 
 type rawWaypoint struct {
@@ -1404,6 +1419,18 @@ func Parse(name string, data []byte) (*Plan, error) {
 					c.fail("portal.radius", "%g: the trigger's reach is 1-100 yd", r)
 				} else {
 					p.Portal.Reach = float64(r)
+				}
+			}
+			if rp.Portal.Center != nil {
+				center := c.point("portal.center", rp.Portal.Center)
+				switch {
+				case p.Portal.Reach == 0:
+					c.fail("portal.center", "needs portal.radius: the centre only says how the reach is measured")
+				case p.Portal.ReachFromPoint() <= 0:
+					c.fail("portal.center", "the portal point is outside the trigger's %g yd reach of the centre %.1f %.1f %.1f, so no walk point is inside it",
+						p.Portal.Reach, center.X, center.Y, center.Z)
+				default:
+					p.Portal.Center = &center
 				}
 			}
 		}

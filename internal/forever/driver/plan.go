@@ -50,11 +50,24 @@ func (e *PlanRefusal) Error() string {
 }
 
 // Portal is the entrance portal on the outer map. Reach is the plan's portal.radius (the area trigger's reach): a walk
-// that ends within it has entered the trigger, so the entrance may be taken from there.
+// that ends within ReachAt of Pos has entered the trigger, so the entrance may be taken from there.
 type Portal struct {
 	Map   uint32
 	Pos   Vec3
 	Reach float64
+	// Center is the trigger's own centre (the plan's portal.center), nil when Pos is the centre. Pos may stand off it: a
+	// walkable point is all a walk can reach, and the centre itself can lie on a polygon no walk reaches.
+	Center *Vec3
+}
+
+// ReachAt is the distance around Pos within which a character is inside the trigger: Reach when the plan gives no centre,
+// else Reach less how far Pos stands off the centre (dungeon.Portal.ReachFromPoint).
+func (p *Portal) ReachAt() float64 {
+	if p.Center == nil {
+		return p.Reach
+	}
+	dx, dy, dz := float64(p.Pos[0]-p.Center[0]), float64(p.Pos[1]-p.Center[1]), float64(p.Pos[2]-p.Center[2])
+	return math.Max(0, p.Reach-math.Sqrt(dx*dx+dy*dy+dz*dz))
 }
 
 // Box is a region the party must never stand in or walk through (the plan's avoid boxes: ground that kills although the
@@ -409,6 +422,10 @@ func newRoute(p *dungeon.Plan, mode routeMode, lastLeg string) (*Route, error) {
 	}
 	if p.Portal != nil {
 		r.Portal = &Portal{Map: p.Portal.Map, Pos: vec(p.Portal.Point), Reach: p.Portal.Reach}
+		if p.Portal.Center != nil {
+			center := vec(*p.Portal.Center)
+			r.Portal.Center = &center
+		}
 	}
 	for _, pt := range p.OutsideRoute {
 		r.OutsideRoute = append(r.OutsideRoute, vec(pt))

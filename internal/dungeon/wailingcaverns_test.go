@@ -223,6 +223,11 @@ func TestWailingCavernsPlanMatchesTheExport(t *testing.T) {
 	if p.Map != 43 || p.Name != "wailing_caverns" || p.EntranceTrigger != 228 || p.Portal == nil || p.Portal.Map != 1 || p.Portal.Reach != 13 {
 		t.Fatalf("%+v", p)
 	}
+	// The trigger's own centre (area trigger 228 at -753.6 -2212.8 21.5) stands 7.4 yd off the walkable portal point, so a walk
+	// may stop only 5.6 yd from the point and still be inside the 13 yd trigger (a partial route's end is judged by that).
+	if p.Portal.Center == nil || p.Portal.ReachFromPoint() < 5.5 || p.Portal.ReachFromPoint() > 5.7 {
+		t.Fatalf("portal centre %+v gives a reach of %g around the point; want the centre at -753.6 -2212.8 21.5 and about 5.6 yd", p.Portal.Center, p.Portal.ReachFromPoint())
+	}
 	if lo, hi := p.Band(); lo != 18 || hi != 23 || p.Status != "mapped (not live-checked)" {
 		t.Fatalf("band %d-%d status %q", lo, hi, p.Status)
 	}

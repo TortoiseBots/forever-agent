@@ -223,11 +223,12 @@ func (p *playRun) awaitRelease(ctx context.Context) (PlayerPhase, bool) {
 	}
 }
 
-// walkReach is how near a point a walk may stop and still be an arrival: the plan's portal.radius for the portal (the
-// entrance trigger's reach), PlayArriveYd for every other point.
+// walkReach is how near a point a walk may stop and still be an arrival: for the portal, how near it a character is still
+// inside the entrance trigger (Portal.ReachAt, which is the trigger's radius measured from its own centre when the plan
+// gives one and the walkable point stands off it), PlayArriveYd for every other point.
 func (p *playRun) walkReach(to Vec3) float64 {
 	if p.route.Portal != nil && p.route.Portal.Reach > 0 && to == p.route.Portal.Pos {
-		return p.route.Portal.Reach
+		return p.route.Portal.ReachAt()
 	}
 	return PlayArriveYd
 }

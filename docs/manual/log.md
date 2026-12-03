@@ -2,6 +2,7 @@
 
 ## 2026-12-03
 
+* **Fix**: [Dungeon plans](dungeons/plans.md) — a plan's `portal` may carry `center`, the entrance area trigger's own centre: the reach a walk is judged by is then measured from the centre, so a partial route's end is no arrival when it is outside the trigger although it is within `portal.radius` of the walkable point (Wailing Caverns' trigger stands 7.4 yd off its portal point). [forever dungeon-play](dungeons/dungeon-play.md) words the recovery's reach the same way.
 * **Fix**: [Dungeon plans](dungeons/plans.md) — Wailing Caverns names the stand of 12 pull groups that had none: a group without an `approach` point has no fixed stand, so the player-led run computes one 21 yd from the pack's centre from wherever it stands, and for those groups a place on the plan's own walk gives a stand the v16 tiles of map 43 cannot take (the 2026-12-02 live run stopped `walk:none` this way in leg anacondra_b, `goal (64.9, 233.5, -91.0) is not on the navmesh`). Each group now names the stand its own walk had computed, so the walk and the pull are unchanged and no direction computes a stand any more; `plan-check --forever` reports 263 points and no failing walk hop.
 
 ## 2026-12-02

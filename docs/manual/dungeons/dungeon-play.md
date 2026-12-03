@@ -134,7 +134,8 @@ cases end differently:
 
 - **The walk's end is within the portal's reach**: the run sends the entrance trigger anyway, for a ghost or a living
   character, before it gives up. The reach is the plan's `portal.radius` when it gives one (the area trigger's own
-  radius), else `PlayArriveYd` (2 yd).
+  radius), measured from `portal.center` when the plan gives the trigger's centre and the walkable point stands off it,
+  else `PlayArriveYd` (2 yd).
 - **The server revived the character ALIVE at the entrance graveyard** (an instance's entrance graveyard revives at
   the teleport): the run waits up to 5 s for the server's answer before choosing alive over ghost (the revive lands
   with the map change), then records `revived_outside` (`map`) when the character is outside the instance's map, walks the

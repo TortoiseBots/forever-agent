@@ -566,6 +566,45 @@ func TestPullGroupAltEntries(t *testing.T) {
 	}
 }
 
+// TestPortalCenterMeasuresTheReach: portal.center is the area trigger's own centre when the walkable portal point stands
+// off it. The reach a walk is judged by is then measured from the centre, so a point 7 yd from a 13 yd trigger leaves 6 yd
+// around the point inside it. A centre without a radius, and one that puts the portal point outside the trigger, are
+// refused by name; the pair round-trips through Marshal.
+func TestPortalCenterMeasuresTheReach(t *testing.T) {
+	const plan = `{"version":1,"name":"t","map":1,"entrance":{"x":0,"y":0,"z":0},
+	"portal":{"map":1,"x":93,"y":0,"z":0,"radius":13,"center":{"x":100,"y":0,"z":0}},
+	"legs":[{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0}}}]}`
+	p, err := Parse("t.json", []byte(plan))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Portal == nil || p.Portal.Center == nil || p.Portal.Center.X != 100 {
+		t.Fatalf("portal %+v", p.Portal)
+	}
+	if got := p.Portal.ReachFromPoint(); got < 5.99 || got > 6.01 {
+		t.Fatalf("reach around the point = %g; want 6 (13 less the 7 yd to the centre)", got)
+	}
+	out, err := Marshal(p)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if again, err := Parse("t.json", out); err != nil || again.Portal == nil || again.Portal.Center == nil || again.Portal.Center.X != 100 {
+		t.Fatalf("Marshal lost the centre: %s, %v", out, err)
+	}
+	for _, bad := range []struct{ name, rep, want string }{
+		{"centre without radius", `"radius":13,"center":{"x":100,"y":0,"z":0}`, `"center":{"x":100,"y":0,"z":0}`},
+		{"centre outside the reach", `"radius":13,"center":{"x":100,"y":0,"z":0}`, `"center":{"x":80,"y":0,"z":0}`},
+	} {
+		b := strings.Replace(plan, bad.rep, bad.want, 1)
+		if bad.name == "centre without radius" {
+			b = strings.Replace(b, `"radius":13,`, "", 1)
+		}
+		if _, err := Parse("t.json", []byte(b)); err == nil || !strings.Contains(err.Error(), "portal.center") {
+			t.Errorf("%s: err = %v; want a portal.center refusal", bad.name, err)
+		}
+	}
+}
+
 // TestPortalRadiusRefused: the portal radius is the area trigger's reach, so 0 (not given), a negative value and one
 // over the plan format's 100 yd bound are refused by name.
 func TestPortalRadiusRefused(t *testing.T) {

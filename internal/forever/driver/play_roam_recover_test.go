@@ -414,6 +414,48 @@ func TestPlayBossPullResetsTheSweep(t *testing.T) {
 	}
 }
 
+// TestPlayAliveReleasePartialOffCenterTrigger: the plan's portal point may stand off the trigger's centre
+// (portal.center), because only a walkable point can be walked to. The reach a partial route's end is judged by is then
+// measured from the centre: an end inside portal.radius of the point but outside the trigger is no arrival, and one
+// inside the reach that remains is.
+func TestPlayAliveReleasePartialOffCenterTrigger(t *testing.T) {
+	portal := Vec3{100, 0, 0}
+	plan := playFightPlan()
+	plan.Portal.Reach = 13
+	plan.Portal.Center = &dungeon.Point{X: 107} // 7 yd off the point: 6 yd around the point is inside the trigger
+	for _, c := range []struct {
+		name  string
+		off   float32
+		enter bool
+	}{
+		{"inside the trigger", 5, true},
+		{"outside the trigger", 10, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rig := aliveReleaseRig(t, plan, func(from, to Vec3) navmesh.Route {
+				if to == portal && f1(from, to) > 1 {
+					end := Vec3{to[0] + c.off, to[1], to[2]}
+					return navmesh.Route{Kind: navmesh.RoutePartial, Points: []Vec3{from, end}, Start: from, End: end}
+				}
+				return navmesh.Route{Kind: navmesh.RouteComplete, Points: []Vec3{from, to}, Start: from, End: to}
+			}, nil)
+			res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+			if c.enter {
+				if res.Stop == "recover:path" {
+					t.Fatal("the walk ended recover:path although its end was inside the trigger")
+				}
+				if rig.fake.Triggers < 2 {
+					t.Fatalf("triggers = %d; want the entrance taken from the trigger", rig.fake.Triggers)
+				}
+				return
+			}
+			if res.Stop != "recover:path" {
+				t.Fatalf("stop = %q; want recover:path: the end %g yd from the point is outside the trigger", res.Stop, c.off)
+			}
+		})
+	}
+}
+
 // TestPlayAliveReleasePartialWithinTriggerReachEnters: a partial route that ends inside the plan's portal.radius is an
 // arrival, even when it is further than PlayArriveYd from the portal's centre: the trigger fires from its reach.
 func TestPlayAliveReleasePartialWithinTriggerReachEnters(t *testing.T) {
