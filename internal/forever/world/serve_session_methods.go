@@ -1366,11 +1366,12 @@ func serveGMRefused(method, why string) error {
 type serveGMHandClass uint8
 
 const (
-	serveGMHandNone     serveGMHandClass = iota // not a command that acts on a unit
-	serveGMHandSelected                         // the selected unit (the character itself when nothing is selected)
-	serveGMHandSelf                             // the ".aura self"/".unaura self" form
-	serveGMHandNamed                            // a player the line names (".revive <name>")
-	serveGMHandRevive                           // the bare ".revive" form, which the core applies to the selected player
+	serveGMHandNone       serveGMHandClass = iota // not a command that acts on a unit
+	serveGMHandSelected                           // the selected unit (the character itself when nothing is selected)
+	serveGMHandSelf                               // the ".aura self"/".unaura self" form
+	serveGMHandNamed                              // a player the line names (".revive <name>")
+	serveGMHandRevive                             // the bare ".revive" form, which the core applies to the selected player
+	serveGMHandCombatStop                         // a player the line names (".combatstop <name>"), held to the trial's scope
 )
 
 // serveGMHandCommand classifies one raw gm text. It is the core's own command table that decides which lines act on
@@ -1426,6 +1427,14 @@ func serveGMHandCommand(text string) (serveGMHandClass, string) {
 		// The bare form raises the selected player, or the character itself when the selection is not a player
 		// (Chat::getSelectedPlayerOrSelf), so it has a boundary of its own.
 		return serveGMHandRevive, ""
+	case serveGMNameIs(cmd, "combatstop"):
+		// `.combatstop <name>` (cs_misc.cpp HandleCombatStopCommand) runs CombatStop on the player the line names, and
+		// any player online can be named, so the named form has its own boundary. The bare form stops the selected
+		// player or the character itself, which is the selection's check.
+		if len(fields) > 1 {
+			return serveGMHandCombatStop, fields[1]
+		}
+		return serveGMHandSelected, ""
 	}
 	return serveGMHandNone, ""
 }
@@ -1462,6 +1471,11 @@ func (s *session) serveGMUnitLine(method, text string) error {
 			return err
 		}
 		return s.serveGMReviveNamed(name, method)
+	case serveGMHandCombatStop:
+		if err := s.serveGMUnitGate(method); err != nil {
+			return err
+		}
+		return s.serveGMNamedUnit(name, method, s.serveGMCombatStopUnit)
 	case serveGMHandSelf:
 		self, ok := s.world.Object(s.selfOrMover())
 		if !ok {
@@ -1497,11 +1511,16 @@ func (s *session) serveGMUnitLine(method, text string) error {
 	return nil
 }
 
-// serveGMReviveNamed resolves the name a `.revive <name>` line carries. This session's own character is matched by
-// the login report's name first, because the model may not have learned it yet (nothing has asked for it), then by
-// the world's name; any other name is looked up in the model, so a trial bot the runner registered is found. A name
-// the model does not hold is refused without sending the line.
+// serveGMReviveNamed resolves the name a `.revive <name>` line carries and checks the unit with serveGMReviveUnit.
 func (s *session) serveGMReviveNamed(name, method string) error {
+	return s.serveGMNamedUnit(name, method, s.serveGMReviveUnit)
+}
+
+// serveGMNamedUnit resolves the name a unit line carries. This session's own character is matched by the login
+// report's name first, because the model may not have learned it yet (nothing has asked for it), then by the world's
+// name; any other name is looked up in the model, so a trial bot the runner registered is found. A name the model
+// does not hold is refused without sending the line. The unit found is checked by check.
+func (s *session) serveGMNamedUnit(name, method string, check func(*objects.Object, string) error) error {
 	name = strings.TrimSpace(strings.Trim(name, "\"'"))
 	self, haveSelf := s.world.Object(s.selfOrMover())
 	isSelf := name != "" && (strings.EqualFold(name, s.report.Character.Name) || (haveSelf && strings.EqualFold(name, s.world.Name(self))))
@@ -1509,13 +1528,33 @@ func (s *session) serveGMReviveNamed(name, method string) error {
 		if !haveSelf {
 			return serveGMRefused(method, "the character's own unit is not in view, so the target cannot be checked")
 		}
-		return s.serveGMReviveUnit(self, method)
+		return check(self, method)
 	}
 	o, err := s.serveUnitByName(GUID{}, name)
 	if err != nil {
 		return serveGMRefused(method, fmt.Sprintf("the line names a player other than this session's character (%s)", chat.SanitiseName(name)))
 	}
-	return s.serveGMReviveUnit(o, method)
+	return check(o, method)
+}
+
+// serveGMCombatStopUnit is the `.combatstop <name>` line's own boundary. CombatStop acts on any player the line names,
+// so the line is held to the trial's scope like the unit hands: the session's own character, or a unit the runner
+// registered through trial_units (the bench's hires and extras). Any other player is refused. The line goes through
+// the same serveGMResult command channel as every GM hand, so the core's GM log carries it.
+func (s *session) serveGMCombatStopUnit(o *objects.Object, method string) error {
+	if err := s.serveGMUnitGate(method); err != nil {
+		return err
+	}
+	if o.Type != objects.TypePlayer && o.Type != objects.TypeActivePlayer {
+		return serveGMRefused(method, fmt.Sprintf("%s is not a player; .combatstop stops players only", o.GUID))
+	}
+	if o.GUID == s.selfOrMover() {
+		return nil
+	}
+	if _, ok := s.serveRT.st.gmUnits[o.GUID]; ok {
+		return nil
+	}
+	return serveGMRefused(method, fmt.Sprintf("%s is a player other than this session's character that the trial did not register", o.GUID))
 }
 
 // serveGMReviveUnit is the `.revive` line's own boundary. A revive raises a player, so it cannot damage a unit the

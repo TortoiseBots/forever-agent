@@ -414,6 +414,11 @@ type playerGearIO struct {
 	// while the character is dead (EQUIP_ERR_PLAYER_DEAD), so the record is
 	// settled only after this ran. nil means no revive is available.
 	Revive func(ctx context.Context, force bool) error
+	// Guard ends the player's own fight with `.combatstop` when a gear step
+	// is refused in combat (leaveCombat, endFight). CombatWait bounds the
+	// wait for the player to leave combat before one step (0 means 60 s).
+	Guard      *Guard
+	CombatWait time.Duration
 	// gone is the last call whose answer was the session being gone (an
 	// aborted call or a typed disconnect): it proves nothing about the gear,
 	// so the restore says the session is lost instead of reporting the failed
@@ -748,13 +753,20 @@ func (io *playerGearIO) equip(ctx context.Context, p playerGearPiece, landing *g
 	if p.GUID == "" {
 		return "", false, fmt.Errorf("item %d has no recorded instance", p.Entry)
 	}
+	// The core refuses an armor or shield change in a fight, so the player
+	// leaves combat first (leaveCombat), and a refusal as in combat ends it
+	// once and sends the move again.
+	if why := io.leaveCombat(ctx); why != "" {
+		return "", false, fmt.Errorf("the move is not sent: %s", why)
+	}
 	row, berr := io.placedBagRow(ctx, p.Entry, p.GUID)
 	if berr == nil {
 		// The row's own position, not just the entry: a second copy of the item
 		// in the bags must never be the one the serve moves.
-		tctx, cancel := io.ctxOf(ctx)
-		res, rerr := io.Client.EquipSlotAt(tctx, int32(p.Entry), row.Container, row.Slot, p.Slot, row.GUID, io.EmptyDst)
-		cancel()
+		res, rerr := io.equipSlotAt(ctx, p, row)
+		if botCombatRefusal(rerr) && io.endFight(ctx) == "" {
+			res, rerr = io.equipSlotAt(ctx, p, row)
+		}
 		return io.equipDone(ctx, p, res, rerr, "client row")
 	}
 	if landing == nil || !io.landingFree(ctx, p, landing) {
@@ -763,15 +775,77 @@ func (io *playerGearIO) equip(ctx context.Context, p playerGearPiece, landing *g
 	return io.equipAtLanding(ctx, p, landing)
 }
 
+// equipSlotAt is one serve equip of the bag row the client read.
+func (io *playerGearIO) equipSlotAt(ctx context.Context, p playerGearPiece, row InvItem) (EquippedRow, error) {
+	tctx, cancel := io.ctxOf(ctx)
+	defer cancel()
+	return io.Client.EquipSlotAt(tctx, int32(p.Entry), row.Container, row.Slot, p.Slot, row.GUID, io.EmptyDst)
+}
+
 // equipAtLanding moves a bag row the SERVER's own answer named (a module
 // unequip's bag=/slot=) into p.Slot through the serve's equip, for a piece the
 // client's inventory cannot place. The serve checks the position and the
-// instance again before it sends the swap.
+// instance again before it sends the swap. equip has already left combat.
 func (io *playerGearIO) equipAtLanding(ctx context.Context, p playerGearPiece, landing *gearLanding) (moved string, sent bool, err error) {
-	tctx, cancel := io.ctxOf(ctx)
-	res, rerr := io.Client.EquipServerPos(tctx, int32(p.Entry), landing.Bag, landing.Slot, p.Slot, p.GUID, io.EmptyDst)
-	cancel()
+	res, rerr := io.equipServerPos(ctx, p, landing)
+	if botCombatRefusal(rerr) && io.endFight(ctx) == "" {
+		res, rerr = io.equipServerPos(ctx, p, landing)
+	}
 	return io.equipDone(ctx, p, res, rerr, fmt.Sprintf("module position %d/%d", landing.Bag, landing.Slot))
+}
+
+// equipServerPos is one serve equip of the bag position the module's answer named.
+func (io *playerGearIO) equipServerPos(ctx context.Context, p playerGearPiece, landing *gearLanding) (EquippedRow, error) {
+	tctx, cancel := io.ctxOf(ctx)
+	defer cancel()
+	return io.Client.EquipServerPos(tctx, int32(p.Entry), landing.Bag, landing.Slot, p.Slot, p.GUID, io.EmptyDst)
+}
+
+// combatWaitVal bounds the wait for the player to leave combat before one gear
+// step: 60 s, or CombatWait when a test sets it.
+func (io *playerGearIO) combatWaitVal() time.Duration {
+	if io.CombatWait > 0 {
+		return io.CombatWait
+	}
+	return 60 * time.Second
+}
+
+// leaveCombat is the player's gear steps' fight rule, the same as the hires'
+// (leaveCombatBench): a status that reads in combat is polled for up to
+// combatWaitVal, and then the fight is ended with `.combatstop` (endFight). ""
+// when the status reads out of combat or cannot be read (no proof of a fight:
+// the step's own answer decides), else the reason the fight is still on.
+func (io *playerGearIO) leaveCombat(ctx context.Context) string {
+	if io.Client == nil {
+		return ""
+	}
+	st, err := io.Client.StatusOf(ctx)
+	if err != nil || !st.InCombat {
+		return ""
+	}
+	deadline := time.Now().Add(io.combatWaitVal())
+	for time.Now().Before(deadline) {
+		sleepCtx(ctx, io.pollVal())
+		st, err = io.Client.StatusOf(ctx)
+		if err != nil || !st.InCombat {
+			return ""
+		}
+	}
+	return endOwnFight(ctx, io.Client, io.Guard, st, io.combatWaitVal(), io.pollVal())
+}
+
+// endFight ends the player's own fight after a gear step was refused as in
+// combat: one `.combatstop` through the guard and a fresh status read
+// (endOwnFight). "" means the status reads out of combat afterwards.
+func (io *playerGearIO) endFight(ctx context.Context) string {
+	if io.Client == nil {
+		return "no client, so the fight cannot be read or ended"
+	}
+	st, err := io.Client.StatusOf(ctx)
+	if err != nil {
+		return "the status cannot be read: " + err.Error()
+	}
+	return endOwnFight(ctx, io.Client, io.Guard, st, io.combatWaitVal(), io.pollVal())
 }
 
 // equipDone records and proves one serve equip answer: the move's instance must
@@ -863,10 +937,20 @@ func (io *playerGearIO) unequip(ctx context.Context, p playerGearPiece) (moved b
 	if p.GUID == "" {
 		return false, "", nil, fmt.Errorf("item %d has no recorded instance", p.Entry)
 	}
+	if why := io.leaveCombat(ctx); why != "" {
+		return false, "", nil, fmt.Errorf("the unequip is not sent: %s", why)
+	}
 	tctx, cancel := io.ctxOf(ctx)
 	io.expectOwnItemMove(tctx)
-	res, _, err := io.TB.UnequipItemInstance(tctx, io.Player, p.GUID)
+	res, lines, err := io.TB.UnequipItemInstance(tctx, io.Player, p.GUID)
 	cancel()
+	if botCombatRefusal(err, res.Why, strings.Join(lines, " ")) && io.endFight(ctx) == "" {
+		// The fight ended: the unequip is sent once more (one retry).
+		tctx, cancel = io.ctxOf(ctx)
+		io.expectOwnItemMove(tctx)
+		res, lines, err = io.TB.UnequipItemInstance(tctx, io.Player, p.GUID)
+		cancel()
+	}
 	io.log(map[string]any{"kind": "unequip", "player": io.Player, "item_id": p.Entry,
 		"item_guid": p.GUID, "result": res.Result, "bag": res.Bag, "slot": res.Slot,
 		"why": whyOr(res.Why, io.Reason), "bench_why": io.Reason, "error": errText(err)})
@@ -960,10 +1044,20 @@ func (io *playerGearIO) removeUnits(ctx context.Context, entry int64, units int,
 	// row), and retiring a live grant on that absence is how a copy is lost.
 	// The module's own answer says whether the instance was destroyed or is
 	// not held at all.
+	if why := io.leaveCombat(ctx); why != "" {
+		return 0, fmt.Errorf("the removal is not sent: %s", why)
+	}
 	tctx, cancel := io.ctxOf(ctx)
 	io.expectOwnItemMove(tctx)
 	res, raws, rerr := io.TB.RemoveItemInstance(tctx, io.Player, want)
 	cancel()
+	if botCombatRefusal(rerr, strings.Join(raws, " ")) && io.endFight(ctx) == "" {
+		// The fight ended: the removal is sent once more (one retry).
+		tctx, cancel = io.ctxOf(ctx)
+		io.expectOwnItemMove(tctx)
+		res, raws, rerr = io.TB.RemoveItemInstance(tctx, io.Player, want)
+		cancel()
+	}
 	io.log(map[string]any{"kind": "removeitem", "player": io.Player, "item_id": entry,
 		"item_guid": want, "reply": firstLines(raws), "removed": res.Removed, "left": res.Left,
 		"from": res.From, "why": io.Reason, "error": errText(rerr)})
@@ -1233,7 +1327,7 @@ func restorePlayerGear(ctx context.Context, rep *Repeat, tb *tbcmd.Client, path,
 	if err != nil {
 		return playerGearRestore{Evidence: "the player gear record is unreadable: " + err.Error()}
 	}
-	io := &playerGearIO{Client: rep.Client, TB: tb, Player: player, Ledger: rep.Ledger, Landings: rep.gearLandings()}
+	io := &playerGearIO{Client: rep.Client, TB: tb, Player: player, Ledger: rep.Ledger, Landings: rep.gearLandings(), Guard: rep.Guard}
 	io.Revive = playerRevive(rep.Client, rep.Guard, rep.Ledger, player, 0, 0)
 	if teardown != nil {
 		io.Step = func() (context.Context, context.CancelFunc) { return teardown(ctx) }

@@ -819,6 +819,7 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 	rep.Guids = GuidsOf(setupDoc)
 	collect.SetGuids(&rep.Guids)
 	guard.SetHire(rep.Guids.Bot)
+	guard.SetExtras(rep.Guids.Extras)
 	rep.BotName, _ = setupDoc["bot_name"].(string)
 	rep.ExtraNames = nil
 	if list, ok := setupDoc["extra_names"].([]any); ok {

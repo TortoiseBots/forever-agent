@@ -637,7 +637,7 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 	hires := acquiredHires(rep)
 	prov := &Provisioner{Client: rep.Client, TB: tb, Ledger: rep.Ledger, Server: r.Server,
 		GrantPath: rep.GrantPath, GrantPerCharacter: rep.GrantPerCharacter, Player: rep.Player,
-		Account: rep.Account, SessionPath: rep.SessionPath, Trial: rep.TrialID,
+		Guard: rep.Guard, Account: rep.Account, SessionPath: rep.SessionPath, Trial: rep.TrialID,
 		Repeat: rep.Index, Baseline: rep.RunBaseline, OnBench: rep.OnBench, Run: rep.Run,
 		Blocked: rep.Blocked,
 		// Every teardown call gets its own bounded context: a clear with one

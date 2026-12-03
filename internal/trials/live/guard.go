@@ -14,15 +14,19 @@ import (
 // The closed template set of gm_guard.py for ForeverCore, rendered here
 // instead of raw text: levelup learn unaura aura damage modify_hp
 // modify_mana modify_rage modify_energy npc_add_temp go_xyz additem cooldown
-// die revive gm_off gm_visible_on lookup_item. `.tb` lines go through TBM only
+// die revive gm_off gm_visible_on lookup_item combatstop. `.tb` lines go through TBM only
 // (the hires' items are the test kit's commands); additem is the one item a
 // player may be given, and only on the bench's own character (playergear.go
 // gives a kit piece when the character carries none of it); revive raises that
 // same character when the previous trial left it dead (`.revive` with no name
-// revives the sender, cs_misc.cpp HandleReviveCommand).
+// revives the sender, cs_misc.cpp HandleReviveCommand); combatstop ends the
+// fight of one named character the bench owns: a hire or extra in the trial's
+// scope, or the session's own character (`.combatstop <name>`,
+// cs_misc.cpp HandleCombatStopCommand, CombatStop on that player only).
 // There is one `gm` call site in this package (Guard.Send); the test
 // TestGuardOneCallSite greps for it.
 var guardTemplates = map[string]string{
+	"combatstop":    ".combatstop {0}",
 	"levelup":       ".levelup {0}",
 	"learn":         ".learn {0}",
 	"unaura":        ".unaura {0}",
@@ -66,11 +70,13 @@ var guardClassifiers = []struct {
 	{regexp.MustCompile(`\.cooldown`), "cooldown"},
 	{regexp.MustCompile(`\.die`), "die"},
 	{regexp.MustCompile(`\.revive`), "revive"},
+	{regexp.MustCompile(`\.combatstop ([A-Za-z]{2,12})`), "combatstop"},
 	{regexp.MustCompile(`\.lookup item ([A-Za-z0-9 ':.\-]{1,60})`), "lookup_item"},
 }
 
 // guardTargets bounds each kind to a target class, as TARGETS does.
 var guardTargets = map[string][]string{
+	"combatstop":    {"self", "hire"},
 	"gm_visible_on": {"none", "self"},
 	"gm_off":        {"none", "self"},
 	"levelup":       {"self"},
@@ -105,7 +111,7 @@ var guardArgCounts = map[string]int{
 	"levelup": 1, "learn": 1, "unaura": 1, "aura": 1, "damage": 1,
 	"modify_hp": 2, "modify_mana": 2, "modify_rage": 2, "modify_energy": 2,
 	"npc_add_temp": 1, "go_xyz": 4, "additem": 2, "cooldown": 0, "die": 0, "revive": 0,
-	"gm_off": 0, "gm_visible_on": 0, "lookup_item": 1,
+	"gm_off": 0, "gm_visible_on": 0, "lookup_item": 1, "combatstop": 1,
 }
 
 // ClassifyGuard names the template kind of raw text, or "" when no template
@@ -230,6 +236,44 @@ func (g *Guard) SetHire(guid string) {
 	g.hire = normGUIDOf(guid)
 }
 
+// SetExtras replaces the extra bots' guids once the setup knows them, so a
+// line that acts on an extra (combatstop ends its fight) finds it in the
+// trial's scope. An empty guid is dropped.
+func (g *Guard) SetExtras(guids []string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.extras = nil
+	for _, e := range guids {
+		if v := normGUIDOf(e); v != "" {
+			g.extras = append(g.extras, v)
+		}
+	}
+}
+
+// AddBench puts one of the bench's own characters in the trial's scope as a
+// hire-class unit. The setup and the teardown provision the hires before the
+// run learns its hire and extra guids, so a fight end on one of them is only
+// possible once the provisioner names it here. The provisioner handles bench
+// characters only (OnBench), so the guid is the bench's own. An empty guid, the
+// session's own character and a guid already in scope change nothing.
+func (g *Guard) AddBench(guid string) {
+	v := normGUIDOf(guid)
+	if v == "" {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if v == g.playerGUID || v == g.hire {
+		return
+	}
+	for _, e := range g.extras {
+		if e == v {
+			return
+		}
+	}
+	g.extras = append(g.extras, v)
+}
+
 // normGUIDOf is the one guid normaliser of the bench: see canonGUID.
 func normGUIDOf(s string) string { return canonGUID(s) }
 
@@ -306,6 +350,7 @@ var selectionKinds = map[string]bool{
 var unitLineKinds = map[string]bool{
 	"damage": true, "modify_hp": true, "modify_mana": true, "modify_rage": true,
 	"modify_energy": true, "aura": true, "unaura": true, "die": true,
+	"combatstop": true,
 }
 
 // scope is every guid this trial's GM hands may touch: the player, the hire,

@@ -114,6 +114,8 @@ one command per line is classified.
 | `.aura`, `.unaura` (including the `self` form) | unit command |
 | `.revive <name>` | its own boundary: the session's own character or a registered player |
 | `.revive` with no name | the selected player, if any; the character itself when nothing is selected |
+| `.combatstop <name>` | its own boundary: the session's own character or a registered player (a player only) |
+| `.combatstop` with no name | the selected player, if any; the character itself when nothing is selected |
 | anything else (`.tb ...`, `.gps`, `.server info`, chat) | not a unit command; passes untouched |
 
 `.revive` is a resurrection, so it cannot damage a guarded unit; it is still restricted so a session cannot raise

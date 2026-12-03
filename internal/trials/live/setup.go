@@ -616,7 +616,7 @@ func (s *LiveSetup) ensurePlayerReady(ctx context.Context, r *Repeat) map[string
 			return rowOf("player_state", false, "dead", why)
 		}
 	}
-	if why := s.waitOwnCombat(ctx, cl); why != "" {
+	if why := s.waitOwnCombat(ctx, cl, s.guardOr(r)); why != "" {
 		return rowOf("player_state", false, "in_combat", why)
 	}
 	return rowOf("player_state", true, "alive", name+" is alive and out of combat")
@@ -640,8 +640,10 @@ func (s *LiveSetup) waitPlayerAlive(ctx context.Context, cl *Client) string {
 // waitOwnCombat waits (bounded) until the player's own status reads out of
 // combat. The core refuses an armor or shield change in a fight
 // (EQUIP_ERR_NOT_IN_COMBAT), so a waiting character is never equipped; a
-// status read that fails is UNVERIFIED, never a pass.
-func (s *LiveSetup) waitOwnCombat(ctx context.Context, cl *Client) string {
+// status read that fails is UNVERIFIED, never a pass. A fight that outlasts
+// the wait gets one `.combatstop` through the guard (endOwnCombat) and a fresh
+// status read before the wait fails.
+func (s *LiveSetup) waitOwnCombat(ctx context.Context, cl *Client, g *Guard) string {
 	deadline := time.Now().Add(s.combatWaitVal())
 	for {
 		st, err := cl.StatusOf(ctx)
@@ -656,9 +658,43 @@ func (s *LiveSetup) waitOwnCombat(ctx context.Context, cl *Client) string {
 			if name == "" {
 				name = "the player"
 			}
-			return name + " is still in combat after " + s.combatWaitVal().String() + "; nothing is equipped while a bench character fights"
+			if why := endOwnFight(ctx, cl, g, st, s.combatWaitVal(), s.combatPollVal()); why != "" {
+				return name + " is still in combat after " + s.combatWaitVal().String() + " and .combatstop did not end it (" + why + "); nothing is equipped while a bench character fights"
+			}
+			return ""
 		}
 		sleepCtx(ctx, s.combatPollVal())
+	}
+}
+
+// endOwnFight ends the session's own character's fight the GM way the bench
+// allows: `.combatstop <name>` through the guard (TargetSelf, CombatStop on
+// that one player), proved by a fresh status read within wait. "" means the
+// status reads out of combat afterwards. The player's gear steps use it too
+// (playerGearIO.leaveCombat).
+func endOwnFight(ctx context.Context, cl *Client, g *Guard, st Status, wait, poll time.Duration) string {
+	if g == nil {
+		return "no GM guard is wired, so .combatstop cannot be sent"
+	}
+	if st.GUID == "" || st.Character == "" {
+		return "the character's guid or name is not readable"
+	}
+	if err := g.Send(ctx, "combatstop", TargetSelf, st.GUID, st.Character); err != nil {
+		return ".combatstop " + st.Character + ": " + err.Error()
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		after, err := cl.StatusOf(ctx)
+		if err != nil {
+			return "the status cannot be read after .combatstop: " + err.Error()
+		}
+		if !after.InCombat {
+			return ""
+		}
+		if !time.Now().Before(deadline) {
+			return "still in combat after .combatstop"
+		}
+		sleepCtx(ctx, poll)
 	}
 }
 
@@ -681,7 +717,7 @@ func (s *LiveSetup) playerGearRows(ctx context.Context, r *Repeat, trial map[str
 	// (EQUIP_ERR_NOT_IN_COMBAT), so the gear rows wait the fight out first.
 	// The failed wait is the gear rows' own failure: the readiness row
 	// (`player_state`) is the pre-setup check's and is never appended twice.
-	if why := s.waitOwnCombat(ctx, s.clientOr(r)); why != "" {
+	if why := s.waitOwnCombat(ctx, s.clientOr(r), s.guardOr(r)); why != "" {
 		if wanted["player_gear"] {
 			out = append(out, rowOf("player_gear", false, nil, why))
 		}
@@ -1083,7 +1119,7 @@ func (s *LiveSetup) playerGearIOOf(r *Repeat, player string) *playerGearIO {
 	}
 	io := &playerGearIO{Client: s.clientOr(r), TB: tbcmd.NewClient(s.runnerOr(r)), Player: player,
 		Ledger: s.ledgerOr(r), Wait: s.equipWaitVal(), Poll: s.equipPollVal(), Timeout: s.timeoutVal(),
-		Landings: landings}
+		Landings: landings, Guard: s.guardOr(r), CombatWait: s.CombatWait}
 	io.Revive = playerRevive(io.Client, s.guardOr(r), io.Ledger, player, s.combatWaitVal(), s.combatPollVal())
 	return io
 }
