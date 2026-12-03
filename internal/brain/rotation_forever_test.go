@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"github.com/pjerra/forever-agent/internal/foreverspells"
+	"github.com/pjerra/forever-agent/internal/spells"
+	"github.com/pjerra/forever-agent/internal/spellstate"
 )
 
 // foreverCheckpoints are the character levels a forever_ rotation is checked at: every spell of an
@@ -177,6 +179,61 @@ func TestForeverRotationFilesAreNamedForTheirPreset(t *testing.T) {
 		}
 		if _, apply, err := PresetForRotation(r); err != nil || !apply || preset == "" {
 			t.Errorf("%s: not playable as %s: %v", name, preset, err)
+		}
+	}
+}
+
+// foreverMetaSource is the spell state's view of the embedded Forever data: the source a Forever session gives
+// Spells.Highest.
+type foreverMetaSource struct{ tab *foreverspells.Table }
+
+func (s foreverMetaSource) Lookup(id uint32) (spells.Meta, bool) {
+	m, ok := s.tab.Lookup(id)
+	return m.Meta(), ok
+}
+
+func (s foreverMetaSource) Name(id uint32) string { return s.tab.Name(id) }
+
+// TestForeverOnlySpellResolvesThroughTheRotationsHighest: a rotation row naming a spell the Turtle data does not
+// carry resolves to the Forever id through Spells.Highest, the path a rotation row's cast takes. Ice Lance is a
+// full Forever row; Touch of the Grave has no row at all and is only in the Forever names table.
+func TestForeverOnlySpellResolvesThroughTheRotationsHighest(t *testing.T) {
+	tab := foreverspells.Default()
+	if !tab.Loaded() {
+		t.Fatal("no Forever spell data is embedded")
+	}
+	cases := []struct {
+		name, spell string
+		id          uint32
+		prio        string
+	}{
+		{"ice_lance", "Ice Lance", 400640, `{"id":"ice_lance","spell":"Ice Lance","level":20,"target":"fight","when":{}}`},
+		{"touch_of_the_grave", "Touch of the Grave", 1260198, `{"id":"touch","spell":"Touch of the Grave","talent":true,"target":"fight","when":{}}`},
+	}
+	for _, c := range cases {
+		if got := tab.Name(c.id); got != c.spell {
+			t.Fatalf("%d is %q in the Forever names, want %q", c.id, got, c.spell)
+		}
+		if _, ok := spells.Lookup(c.id); ok {
+			t.Errorf("%s (%d) is in the Turtle data too: the case is not Forever-only", c.spell, c.id)
+			continue
+		}
+		file := `{"version":1,"name":"fixture_` + c.name + `","class":"mage","spec":"frost","replaces":["mage_frost"],
+		 "priorities":[` + c.prio + `]}`
+		r, err := ParseRotationWith([]byte(file), ForeverSpells{})
+		if err != nil {
+			t.Errorf("%s: the Forever check refused the file: %v", c.spell, err)
+			continue
+		}
+		st := spellstate.NewWithSource(foreverMetaSource{tab}, nil)
+		st.SetKnown([]uint32{c.id})
+		a := r.Priorities[0].action(nil)
+		id, ok := a.spell(&Ctx{Spells: st})
+		if !ok || id != c.id {
+			t.Errorf("Spells.Highest(%q) = %d, %v; want the Forever id %d", c.spell, id, ok, c.id)
+		}
+		if _, err := ParseRotationWith([]byte(file), TurtleSpells{}); err == nil {
+			t.Errorf("%s: the Turtle check took a Forever-only spell", c.spell)
 		}
 	}
 }
