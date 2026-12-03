@@ -4,7 +4,7 @@ title: forever dungeon-play
 description: Play one dungeon plan as a real character leading four bots, and read the run's record and its pass or fail verdict.
 tags: [dungeons, play, player, command]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-03T02:15:00Z }
+generated: { by: forever-agent docs, at: 2026-12-03T02:25:00Z }
 sources:
   - id: play-cmd
     resource: cmd/forever-agent/forever_play.go
@@ -56,6 +56,11 @@ five-member party, from a raid plan; see [a player-led raid](#a-player-led-raid)
 
 The run is also judged: a spell judge reads the run's recording and checks that each bot cast what its class and
 role should, and the milestone's rule turns the run and the judge's findings into a single PASS or FAIL.
+
+The run holds the login link the way `forever serve` does, and its waits keep the realm socket alive with the serve
+loop's own ping schedule (every 30 s): the server sends nothing on that socket after the login burst, so without the
+pings a long sit (a patrol hold, a rest, a boss phase) ended a live run at the socket's 60 s read deadline with
+`link-lost`.
 
 # What it does
 

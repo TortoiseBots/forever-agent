@@ -154,6 +154,11 @@ func (s *session) dungeonPlay(ctx context.Context, o *PlayRunOptions) (*driver.R
 	}
 	c, route := o.Config, o.Route
 	s.initChat()
+	// The run waits long stretches (a patrol, a rest, a boss's phases) on the session's one packet loop, and the
+	// realm socket carries no server traffic after the login burst: the run's waits keep it alive on the serve
+	// loop's schedule, as a serving session does.
+	s.realmKeepAlive = true
+	defer func() { s.realmKeepAlive = false }()
 	settle := s.opts.Settle
 	if settle <= 0 {
 		settle = dungeonSettle
