@@ -271,6 +271,32 @@ that is not a folder then is dropped with a stderr note, and every `GET /api/min
 after startup is not checked again: the route still answers 200 with the three unavailable slots. A picture is
 served from `/minimap/<map id>[.<kind>[-<n>f]].png`; `<map id>.status.json` is never served.
 
+# Map art
+
+`forever-agent dashboard --map-art DIR` adds a second, optional backdrop under the plan: pictures baked at more
+than one zoom, so a zoomed-in view keeps detail past the world map's own resolution (an atlas of tiles, capital
+floor plans). The folder is shared by every map and holds one `<map id>.json` manifest per map plus the PNGs it
+names, each path relative to the folder:
+
+```json
+{"map": 0, "name": "Eastern Kingdoms", "layers": [
+  {"id": "atlas", "label": "Drawn world map (atlas)", "max_ypp": 12,
+   "tiles": [{"file": "atlas/20_4.png", "x": -16000, "y": -7466.6, "w": 1421.6, "h": 1421.7}]}]}
+```
+
+`x` and `y` are the picture's top-left corner and `w` and `h` its size, in the drawing plane's yards — the same
+rectangle `OverlayRect` gives a minimap picture, so a tile sits exactly where the world map under it sits.
+`max_ypp` is the coarsest view the layer is drawn at, in yards per pixel (12 draws it only when zoomed in past
+12 yd/px); a layer without it draws at every zoom. Layers draw in the order they are listed, the first furthest
+back: the art grows over the picture slot the picker chose and stays under the plan, the grid and the markers.
+
+`GET /api/mapart/<map id>` answers the manifest as `{map, name, layers: [{id, label, max_ypp, tiles: [{url, x, y, w, h}]}]}`.
+`GET /mapart/<map id>/<file>.png` serves one picture: only a `.png` inside the folder, checked with the same
+`SafeJoin` as every other served file, and only for a map the folder has a manifest of. A dashboard started without
+the flag, a map the folder has no manifest for, and a manifest naming a missing file all answer 404 with a one-line
+`reason`, and the page draws nothing: the folder is optional throughout, and the manifest is read on each request,
+so a re-extract needs no restart.
+
 # casc-cat
 
 Writes one file out of a CASC install by FileDataID — the live check for the native reader of the encoding and root

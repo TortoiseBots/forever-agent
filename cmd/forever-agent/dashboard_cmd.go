@@ -18,7 +18,7 @@ import (
 	"github.com/pjerra/forever-agent/internal/rpc"
 )
 
-const dashboardUsage = "usage: forever-agent dashboard [--listen 127.0.0.1:8790] [--allow-host HOST[,HOST]] [--agents auto|<rpc,...>] [--tests-dir DIR] [--traces-dir DIR] [--plans-dir DIR[,DIR]] [--minimap-dir DIR] [--records-dir DIR] [--embed-from ORIGIN[,ORIGIN]] [--config-dir DIR] [--mmaps-dir DIR [--mmaps-format turtle|forever] [--parent MAP=PARENT[,MAP=PARENT]]]\n" +
+const dashboardUsage = "usage: forever-agent dashboard [--listen 127.0.0.1:8790] [--allow-host HOST[,HOST]] [--agents auto|<rpc,...>] [--tests-dir DIR] [--traces-dir DIR] [--plans-dir DIR[,DIR]] [--minimap-dir DIR] [--map-art DIR] [--records-dir DIR] [--embed-from ORIGIN[,ORIGIN]] [--config-dir DIR] [--mmaps-dir DIR [--mmaps-format turtle|forever] [--parent MAP=PARENT[,MAP=PARENT]]]\n" +
 	"                          [--edit [--edit-dir DIR] [--edit-source DIR] [--edit-tokens FILE] [--edit-allow-default-dir FILE[,FILE]] [--edit-trust-local [--edit-trust-label LABEL]]]\n" +
 	"                          [--control [--control-tokens FILE] [--control-trust-local [--control-trust-label LABEL]] [--control-log FILE]]\n" +
 	"  serves a read-only live page of the running agents (README \"Live dashboard\"); with --edit or --control the page can also write.\n" +
@@ -48,6 +48,7 @@ func dashboardCmd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	plans := fs.String("plans-dir", filepath.Join(home, "forever-agent", "dungeons"), "folder(s) with the dungeon plan files, comma separated")
 	records := fs.String("records-dir", filepath.Join(home, "forever-agent", "tests"), "folder of run record folders the 3D view replays (one folder per run, with its trace .jsonl); every read stays inside it")
 	minimaps := fs.String("minimap-dir", filepath.Join(home, "forever-agent-minimaps"), "folder with the map images `forever-agent minimap-extract` wrote (<map>.png, <map>.json); the run map draws over the image of its map id when there is one")
+	mapArt := fs.String("map-art", filepath.Join(home, "forever-agent-mapart"), "folder of pre-baked map art: one <map id>.json manifest per map and the PNG tiles it names (relative to the folder); the run map draws a layer's pictures under the plan at the zooms its max_ypp allows")
 	embed := fs.String("embed-from", "", "extra origins (http://host:port, comma separated) that may show this page in a frame; loopback pages always may")
 	edit := fs.Bool("edit", false, "turn on the route editor: POST /api/edit/<plan> with the editing token writes a navmesh-checked version of a plan's route into --edit-dir (off: the page is GET/HEAD only)")
 	editDir := fs.String("edit-dir", filepath.Join(home, "forever-agent-route-edits"), "with --edit: where the versions are written (<plan>/vNNNN.json, .meta.json, .diff); must not be, contain or lie inside any slot's dungeons_dir")
@@ -134,7 +135,7 @@ func dashboardCmd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	}
 	// A Forever slot's live map (map_snapshot, drawn by the daemon) is polled by the poller itself: every 5 s, never
 	// under 2 s, under a 10 s bound (internal/dashboard/live_map.go), so no flag is needed here.
-	p := dashboard.NewPoller(dashboard.Options{ConfigDir: expandHome(*cfgDir), Agents: *agents, TestsDir: testsDir, TracesDir: expandHome(*traces), PlansDirs: planDirs, MinimapDir: minimapDir(expandHome(*minimaps), stderr), RecordsDir: expandHome(*records)})
+	p := dashboard.NewPoller(dashboard.Options{ConfigDir: expandHome(*cfgDir), Agents: *agents, TestsDir: testsDir, TracesDir: expandHome(*traces), PlansDirs: planDirs, MinimapDir: minimapDir(expandHome(*minimaps), stderr), MapArtDir: mapArtDir(expandHome(*mapArt), stderr), RecordsDir: expandHome(*records)})
 	var editor *dashboard.Editor
 	if *editMmaps != "" && !*edit { // the real route needs the navmesh, not the editor
 		mm := expandHome(*editMmaps)
@@ -408,6 +409,15 @@ func splitList(s string) []string {
 func minimapDir(dir string, stderr io.Writer) string {
 	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
 		fmt.Fprintf(stderr, "dashboard: --minimap-dir %s is not a folder: the map has no background image (run forever-agent minimap-extract)\n", dir)
+		return ""
+	}
+	return dir
+}
+
+// mapArtDir is dir when it is a folder, else "" (the page then draws no pre-baked art).
+func mapArtDir(dir string, stderr io.Writer) string {
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		fmt.Fprintf(stderr, "dashboard: --map-art %s is not a folder: the map has no pre-baked art\n", dir)
 		return ""
 	}
 	return dir

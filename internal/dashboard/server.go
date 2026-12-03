@@ -131,6 +131,11 @@ func HandlerFull(p *Poller, testsDir string, allowHosts, embedFrom []string, ed 
 	mux.HandleFunc("/api/minimap/", func(w http.ResponseWriter, r *http.Request) {
 		serveMinimapLayers(w, r, p.opt.MinimapDir)
 	})
+	// The pre-baked map art (--map-art): one map's layers of pictures, drawn under the plan, then the tiles it names. The folder
+	// is the only root, as with the minimaps, and a map the folder has no art for is answered with one line of reason.
+	mux.HandleFunc("/api/mapart/", func(w http.ResponseWriter, r *http.Request) {
+		serveMapArt(w, r, p.opt.MapArtDir)
+	})
 	// The live map: a Forever serve's own map_snapshot drawing, as an image. The poller refreshes it at its bounded
 	// rate, so this route never calls the serve and never waits: it serves the last picture or says there is none.
 	mux.HandleFunc("/api/map/", func(w http.ResponseWriter, r *http.Request) {
@@ -152,6 +157,9 @@ func HandlerFull(p *Poller, testsDir string, allowHosts, embedFrom []string, ed 
 	})
 	mux.HandleFunc("/minimap/", func(w http.ResponseWriter, r *http.Request) {
 		serveMinimapImage(w, r, p.opt.MinimapDir)
+	})
+	mux.HandleFunc("/mapart/", func(w http.ResponseWriter, r *http.Request) {
+		serveMapArtImage(w, r, p.opt.MapArtDir)
 	})
 	mux.HandleFunc("/files/", func(w http.ResponseWriter, r *http.Request) {
 		serveTestFile(w, r, testsDir)

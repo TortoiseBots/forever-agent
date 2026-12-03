@@ -1,5 +1,9 @@
 # Directory Update Log
 
+## 2026-12-03
+
+* **Update**: [navmesh and maps](dungeons/navmesh-and-maps.md#map-art) gains `forever-agent dashboard --map-art DIR`: a folder of pre-baked pictures at one or more zooms (one `<map id>.json` manifest per map, PNG tiles with their rectangle in the drawing plane and a `max_ypp` zoom gate) drawn over the picture slot and under the plan, served by `GET /api/mapart/<map id>` and `GET /mapart/<map id>/<file>.png`; without the folder the dashboard draws exactly as before.
+
 ## 2026-12-02
 
 * **Update**: The [trials](testing/trials.md) bench adds the edge trial `paladin-sub-tank-no-warrior`: a retribution paladin with no forced role (`role: none`) becomes the module's substitute tank when the party has no warrior and a Holy priest healer, scored by the mob's hits on the paladin (`PAL-SUBTANK-HOLDS` at least 60%), on the priest (`PAL-SUBTANK-NOT-HEALER-HIT` at most 20%) and the paladin's casts (`PAL-SUBTANK-FOUGHT` at least 5), with `min_n: 10` so a fight under 10 counted mob rows is `INCONCLUSIVE`; the page carries the live arms and the unread server switch.

@@ -10,6 +10,8 @@ const cards = new Map(); // id -> {el, parts, geo}
 const plans = new Map(); // name -> geometry | "loading" | null
 const minimaps = new Map(); // map id -> [picture slot] | "loading" | null (no minimap folder; looked for again after a while)
 const minimapMiss = new Map(); // map id -> when it was found to have no image
+const mapArts = new Map(); // map id -> {map, name, layers} | "loading" | null (no map art folder; looked for again after a while)
+const mapArtMiss = new Map(); // map id -> when it was found to have no map art
 let view = "grid", activeTab = null, last = null;
 let dim = 30, followPref = true; // dim: percent the game map is darkened under the drawing; followPref: follow the party (per browser)
 try { view = localStorage.getItem("view") === "tabs" ? "tabs" : "grid"; } catch (e) { /* storage may be blocked */ }
@@ -26,6 +28,7 @@ let styleState = ML.styleDefaults();
 try { styleState = ML.loadStyle(window.localStorage); } catch (e) { /* storage may be blocked */ }
 const ghosts = new Map(), heats = new Map(); // "<plan>|<run>" / plan -> {at, loading, data}: the best earlier run and the death places, from the server
 const GHOST_TTL_MS = 300000, LIVE_EVERY_MS = 3000;
+const ART_ASK_AGAIN_MS = (typeof PS !== "undefined" && PS.ASK_AGAIN_MS) || 30000; // a map with no map art answer is asked again after this long: a dashboard can gain the folder
 const store = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } };
 const namesOf = (c) => { const g = plans.get(planKeyOf(c)); return g && g.names ? g.names : {}; };
 // The plan view (#/plan/<name>): the plan with no run. route says which page is shown; planList is /api/plans (the plan files the dashboard can draw);
@@ -291,6 +294,54 @@ function ensureMinimap(id) {
   return "loading";
 }
 
+// The optional map art of a map: a second, multi-resolution backdrop of tiles (GET /api/mapart/<map>). A dashboard started
+// without the art folder answers 404, and the page simply draws nothing. Like the picture slots, an answer with no art is
+// looked at again after a while, so a dashboard that gains the folder picks it up without a reload.
+function ensureMapArt(id) {
+  if (id == null) return undefined;
+  const have = mapArts.get(id);
+  if (have === "loading") return have;
+  if (mapArts.has(id) && (have || Date.now() - (mapArtMiss.get(id) || 0) <= ART_ASK_AGAIN_MS)) return have;
+  mapArts.set(id, "loading");
+  fetch("/api/mapart/" + encodeURIComponent(id), { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => { mapArts.set(id, d && Array.isArray(d.layers) ? d : null); mapArtMiss.set(id, Date.now()); if (last) render(last); })
+    .catch(() => { mapArts.set(id, null); mapArtMiss.set(id, Date.now()); });
+  return "loading";
+}
+
+// The art of the current view: the tiles of every layer whose max_ypp allows this zoom (0 or absent: always), culled to the
+// tiles that touch the view rect. They go over the coarse picture (image.bg) and under the drawing (grid, static, plan); only
+// the tiles on screen are in the DOM. The key makes a render that changes neither the map, the layers nor the visible tiles a no-op.
+function drawArt(rec, svg) {
+  const geo = rec.geo, d = ensureMapArt(geo ? geo.map : null);
+  const { pw, ph } = panelSize(rec), v = rec.v, box = v && pw >= 20 && ph >= 20 ? MV.viewBox(v, pw, ph) : null;
+  const layers = d && d !== "loading" ? d.layers : null, want = [], key = [geo ? geo.map : "", d ? "y" : "n"];
+  if (layers && box) {
+    const [vx, vy, vw, vh] = box, ypp = 1 / v.scale;
+    layers.forEach((l, li) => {
+      if (!l || !Array.isArray(l.tiles)) return;
+      const max = +l.max_ypp || 0; // a layer is drawn only at or below its yards per pixel
+      if (max > 0 && ypp > max) return;
+      l.tiles.forEach((t, ti) => {
+        if (!t || !t.url || !(t.w > 0) || !(t.h > 0)) return;
+        if (t.x >= vx + vw || t.x + t.w <= vx || t.y >= vy + vh || t.y + t.h <= vy) return; // no part of it in the view
+        want.push(t); key.push(li + ":" + ti);
+      });
+    });
+  }
+  const sig = key.join("|");
+  if (svg.dataset.art === sig) return;
+  svg.dataset.art = sig;
+  svg.querySelectorAll("image.art").forEach((e) => e.remove());
+  if (!want.length) return;
+  let at = svg.firstChild; // after the coarse picture, before the drawing
+  while (at && at.nodeType === 1 && at.tagName === "image" && at.classList.contains("bg")) at = at.nextSibling;
+  const frag = document.createDocumentFragment();
+  for (const t of want) frag.append(s("image", { class: "art", href: t.url, x: t.x, y: t.y, width: t.w, height: t.h, preserveAspectRatio: "none" }));
+  svg.insertBefore(frag, at);
+}
+
 const getJSON = (url) => fetch(url, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
 
 // The digest of the agent's run (member walks, stalls, refused walks, rests, pulls, objects), from the server's follow of the run's trace: asked again every few
@@ -340,6 +391,7 @@ function applyLayer(rec, svg, geo) {
   rec.parts.picWhy.textContent = plan.reason;
   rec.parts.picWhy.hidden = !plan.reason;
   rec.pick = plan.pick || null;
+  drawArt(rec, svg);
   const key = plan.pick ? plan.pick.url : "";
   if (rec.layerApplied === key) { if (plan.pick) sel.value = plan.pick.label; return; }
   rec.layerApplied = key;
@@ -537,6 +589,7 @@ function applyViewBox(rec) {
   rec.svg.querySelectorAll(".mk").forEach((g) => { g.setAttribute("transform", "translate(" + g.dataset.x + " " + g.dataset.y + ") scale(" + k + ")" + (g.dataset.hd ? " rotate(" + g.dataset.hd + ")" : "")); });
   drawGrid(rec, pw, ph);
   drawScale(rec);
+  drawArt(rec, rec.svg);
 }
 
 // The grid layer: lines about 80 px apart across the view, rebuilt as the view moves (only while the layer is on).
