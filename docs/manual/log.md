@@ -2,6 +2,7 @@
 
 ## 2026-12-03
 
+* **Fix**: A player-led run no longer dies with `link-lost` at ~10 min because the realm socket went silent: the run's waits keep it alive with the serve loop's own 30 s ping schedule, inside the socket's 60 s read deadline. [forever dungeon-play](dungeons/dungeon-play.md#what-it-does).
 * **Fix**: A player-led run's brain fights the run's own **skull** even when the snapshot cannot prove the mob hostile or in combat (a server whose faction data answers nothing for the mob's template, a combat flag no packet has set yet): a live Ragefire Chasm run with `--brain` cast only self buffs and no Frostbolt at any mob, because the brain saw no fight at all. With the fix the leader casts its class rotation at the mob it swings at. [forever dungeon-play](dungeons/dungeon-play.md#the-leaders-class-brain---brain).
 * **Fix**: Without `--brain`, a player-led run casts the **fight-check's fixed plan for the character's class** instead of the warrior-only ability list, so a mage, warlock, priest, shaman or druid leader casts its bolt: the live baseline run of a frost mage made no hostile cast at all, while the fight-check command's own plan does. [forever dungeon-play](dungeons/dungeon-play.md#the-leaders-class-brain---brain).
 

@@ -646,6 +646,10 @@ type session struct {
 	nameAskLast time.Time
 	// realmPingAt is when a serving session next pings the realm socket (serveRealmPing).
 	realmPingAt time.Time
+	// realmKeepAlive makes a run's own waits ping the realm socket on the serve loop's schedule (drain): a player run
+	// is not the serve loop, and without this the socket carries nothing outside the login burst and ends the run at
+	// its read deadline.
+	realmKeepAlive bool
 	// realmPingSerial is the last serial the realm socket's ping used; nameScanAt is when the idle tick next scans for
 	// unnamed players (serveIdleTick); cooldownScanAt is the 1 s cooldown-expiry tick.
 	realmPingSerial uint32
@@ -1549,9 +1553,24 @@ func (s *session) drain(ctx context.Context, what string, end time.Time, check f
 		if remaining <= 0 {
 			return nil
 		}
+		// A player run is not the serve loop: nothing else pings the realm socket while it waits, and the socket
+		// carries no server traffic after the login burst, so a wait longer than its read deadline would end the run.
+		// The ping is the serve loop's own (serveRealmPing) on its schedule, and the wait wakes for it instead of
+		// sitting silent past the deadline.
+		keepAlive := false
+		if s.realmKeepAlive {
+			s.serveRealmPing()
+			if wait := time.Until(s.realmPingAt); wait > 0 && wait < remaining {
+				remaining = wait
+				keepAlive = true
+			}
+		}
 		ev, err := s.nextCtx(ctx, what, remaining)
 		if err != nil {
 			if errors.Is(err, errWaitTimeout) {
+				if keepAlive && time.Until(end) > 0 {
+					continue // the wake was the keep-alive ping's turn, not the wait's end
+				}
 				return nil
 			}
 			return err
