@@ -11,24 +11,37 @@ import (
 	"github.com/pjerra/forever-agent/internal/forever/wire"
 )
 
-// serveRealmPingEvery is how often a serving session pings the realm socket. The server sends its time syncs on the
-// instance socket only, so once the login burst is over the realm socket carries nothing unless the client pings:
-// the socket's 60 s read deadline then ended an idle session ("reading a frame header: i/o timeout"). The real client
-// pings every 30 s, and the core drops a socket that pings faster than every 27 s (WorldSocket::HandlePing), so this
-// is the real schedule and no faster. It is a variable so a test can shorten it.
-var serveRealmPingEvery = 30 * time.Second
+// keepAliveEvery is how often a session pings the realm socket. Once the login burst is over the server sends
+// nothing more on that socket (its time syncs go on the instance socket), and every read of the realm socket is
+// armed with a 60 s deadline (worldconn frames.go, defaultIOTimeout): a read that gets no packet for 60 s fails,
+// and the reader marks the link dead ("reading a frame header: i/o timeout"). The ping's own value is the answer it
+// draws: the core's CMSG_PING handler (WorldSocket::HandlePing) never refreshes the session's idle timer, so a ping
+// is not what stops the SocketTimeOutTimeActive kick (the instance socket's time sync answer, sent every ~10 s, does
+// that); the SMSG_PONG is what puts a packet back on our realm socket inside the read deadline. The real client
+// pings every 30 s, and the core drops a socket that pings faster than every 27 s (WorldSocket::HandlePing), so
+// this is the real schedule and no faster. Every long-running session sends it, not only the serving daemon: a
+// run's waits call it from nextExceptCtx. It is a variable so a test can shorten it.
+var keepAliveEvery = 30 * time.Second
 
-// serveRealmPing sends the realm socket's ping when its turn has come. The pong reads as traffic on that socket. A
-// failed send is not handled here: a dead link is seen by the loop on its next pass.
-func (s *session) serveRealmPing() {
+// keepAlivePing sends the realm socket's ping when its turn has come; the pong it draws is the traffic that keeps
+// the socket's read inside its deadline. A failed send is not handled here: a dead link is seen by the loop on its
+// next pass. The first wait pings at once: the socket has been quiet since the login, so waiting one interval for
+// the first ping would spend half of the read deadline first. A session with only the tests' fake transport (no
+// socket, so no deadline) keeps the old schedule of one interval, so handler tests send no ping of their own.
+func (s *session) keepAlivePing() {
 	now := time.Now()
-	if now.Before(s.realmPingAt) {
+	if s.realmPingAt.IsZero() {
+		if s.realm == nil && s.fightSender == nil {
+			return
+		}
+		if s.realm == nil {
+			s.realmPingAt = now.Add(keepAliveEvery)
+			return
+		}
+	} else if now.Before(s.realmPingAt) {
 		return
 	}
-	s.realmPingAt = now.Add(serveRealmPingEvery)
-	if s.realm == nil && s.fightSender == nil {
-		return
-	}
+	s.realmPingAt = now.Add(keepAliveEvery)
 	// The realm socket's ping has its own serials, in the upper half of the number space, so its pong is never taken
 	// for the instance socket's (whose serial and send time drive the latency).
 	if s.realmPingSerial == 0 {
@@ -55,7 +68,7 @@ func (s *session) serveAskNames() {
 // players runs on a timer (dungeonNameAskGap, the least time between two queries anyway), not on every pass; a
 // lookup that misses a name asks at once (serveAskNames) without waiting for it.
 func (s *session) serveIdleTick() {
-	s.serveRealmPing()
+	s.keepAlivePing()
 	now := s.Now()
 	if !now.Before(s.cooldownScanAt) {
 		s.cooldownScanAt = now.Add(time.Second)
