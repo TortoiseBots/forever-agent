@@ -4,7 +4,7 @@ title: forever dungeon-play
 description: Play one dungeon plan as a real character leading four bots, and read the run's record and its pass or fail verdict.
 tags: [dungeons, play, player, command]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-03T01:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-03T02:15:00Z }
 sources:
   - id: play-cmd
     resource: cmd/forever-agent/forever_play.go
@@ -159,7 +159,8 @@ is not a class default (`fire_mage`, `tank_warrior`) plays as it is, and `rot:` 
   refused and held, and only spells usable there land; a ranged engagement band is later work. A cast is waited for on
   the fight tick, as the fixed plan's casts were, so the fight reads the world again when the server answers; the
   plan's boss `move_out` casts are the exception, and end the leader's cast the moment one starts, so the leader still
-  walks out of a hazard that begins inside its own cast.
+  walks out of a hazard that begins inside its own cast. One boss cast ends one leader cast: while that same cast still
+  runs the leader's later casts go, so one hazard does not cancel every attempt.
 - The value is checked before a login: an unknown preset or rotation is a usage error. `--dry` is refused with
   `--brain`, because the dry world has no cast port. With `--serve-dir`, a `brain_start` that is already driving the
   character in that daemon is refused (`brain_stop it first`): one driver at a time, the same rule the daemon applies

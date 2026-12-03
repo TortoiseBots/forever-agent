@@ -258,6 +258,58 @@ func TestPlayBrainParamsHonorsAnExplicitRotation(t *testing.T) {
 	}
 }
 
+// TestPlayMoveOutWatchEndsOneCastPerBossCast: one boss cast the plan's move_out names ends one leader cast. The next
+// leader cast goes while that same boss cast still runs (the hazard was answered; cancelling every attempt would
+// cost a packet and a quarantine each), and a new boss cast, with its own cast id, ends a cast of its own.
+func TestPlayMoveOutWatchEndsOneCastPerBossCast(t *testing.T) {
+	ctx := context.Background()
+	f, s := portSession(t, 116)
+	f.castSpell = 116
+	f.castNoAnswer = true        // the first leader cast is not answered while it waits
+	f.castStartDelay = time.Hour // and its late start is not part of this test's timeline
+	s.nowFn = f.Now              // the spell state's own clock is the fake's
+	p := newPlayPlayer(ctx, s)
+	p.moveOut = []tactics.MoveOut{{Cast: &tactics.SpellRef{Name: "Frostbolt"}, Yards: 10}}
+	s.castWatch = p.moveOutWatch
+	// The boss cast runs before the leader's first cast: the watch ends it before the first wait.
+	boss := combat.CastGUID(0, 116, 7)
+	f.server(wire.SMSGSpellStart, buildSpellStart(f.target, f.target, boss, 116, 1500, combat.UnitTarget(f.self)))
+
+	outcome, err := p.Cast(ctx, 116, f.target)
+	if !errors.Is(err, errCastWatch) {
+		t.Fatalf("the first cast answered %q, %v; want it ended for the move_out cast", outcome, err)
+	}
+	if n := f.countCore(wire.CMSGCancelCast); n != 1 {
+		t.Fatalf("%d CMSG_CANCEL_CAST, want the first cast cancelled once", n)
+	}
+
+	// The same boss cast still runs: the next leader cast goes, and the server answers it.
+	f.castNoAnswer = false
+	f.castStartDelay = 0
+	outcome, err = p.Cast(ctx, 116, f.target)
+	if err != nil || outcome != "success" {
+		t.Fatalf("the second cast answered %q, %v; want it to go while the ended boss cast still runs", outcome, err)
+	}
+	if n := f.countCore(wire.CMSGCancelCast); n != 1 {
+		t.Fatalf("%d CMSG_CANCEL_CAST after the second cast, want only the first cast's one", n)
+	}
+
+	// A new boss cast is a new hazard: it ends a leader cast of its own. The second cast's global cooldown runs
+	// out first, as it would while the leader walks out of the hazard.
+	f.now = f.now.Add(2 * time.Second)
+	f.server(wire.SMSGSpellGo, buildSpellGo(f.target, f.target, boss, 116, 0, combat.UnitTarget(f.self)))
+	next := combat.CastGUID(0, 116, 8)
+	f.server(wire.SMSGSpellStart, buildSpellStart(f.target, f.target, next, 116, 1500, combat.UnitTarget(f.self)))
+	f.castNoAnswer = true
+	outcome, err = p.Cast(ctx, 116, f.target)
+	if !errors.Is(err, errCastWatch) {
+		t.Fatalf("the cast under the new boss cast answered %q, %v; want it ended", outcome, err)
+	}
+	if n := f.countCore(wire.CMSGCancelCast); n != 2 {
+		t.Fatalf("%d CMSG_CANCEL_CAST, want one per boss cast", n)
+	}
+}
+
 // brainEventKinds lists the session's brain events, for a failure message: the decision and idle rows the brain
 // wrote to the session's own log.
 func brainEventKinds(s *session) string {
