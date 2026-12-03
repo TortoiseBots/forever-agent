@@ -35,6 +35,7 @@ import random
 import re
 import shutil
 import sys
+import tempfile
 from typing import NoReturn
 
 from PIL import Image, ImageDraw
@@ -85,11 +86,30 @@ def _inside(child, parent):
         return False
 
 
+def _managed_paths(out_dir):
+    """Every path the exporter may create, park or remove beside --out: the destination, its lock, its parked export and
+    any staging folder of a previous run. Fixed names and one prefix, all in the tool's own namespace."""
+    parent = os.path.dirname(out_dir) or "."
+    base = os.path.basename(out_dir)
+    paths = [out_dir, out_dir + LOCK_SUFFIX, out_dir + OLD_SUFFIX]
+    prefix = base + BUILD_SUFFIX
+    try:
+        names = os.listdir(parent)
+    except OSError:
+        names = []
+    paths.extend(os.path.join(parent, n) for n in names if n.startswith(prefix))
+    return paths
+
+
 def check_out_dir(src_dir, out_dir):
-    """Refuse an --out this tool must not replace: one overlapping the source, or a non-empty folder it did not write."""
-    src, out = _real(src_dir), _real(out_dir)
-    if _inside(out, src) or _inside(src, out):
-        die("refusing: --map-dir and --out overlap (%s, %s)" % (src, out))
+    """Refuse an --out this tool must not replace: one overlapping the source, or a non-empty folder it did not write.
+    The source is also checked against every path the tool manages, so a source nested inside a staging or parked folder
+    is refused before any cleanup can touch it."""
+    for managed in _managed_paths(out_dir):
+        src, path = _real(src_dir), _real(managed)
+        if _inside(src, path) or _inside(path, src):
+            die("refusing: --map-dir and a path this tool manages overlap (%s, %s)" % (src, path))
+    out = _real(out_dir)
     if os.path.exists(out) and not os.path.isdir(out):
         die("--out is not a folder: %s" % out)
     if os.path.isdir(out):
@@ -97,6 +117,19 @@ def check_out_dir(src_dir, out_dir):
         if names and not stamp_ok(out):
             die("refusing to replace %s: it is not empty and carries no %s stamp from a previous export; "
                 "point --out at an empty folder or at the folder this tool wrote" % (out, STAMP))
+
+
+def clean_stale_builds(out_dir):
+    """Remove the staging folders a killed run left beside --out. Only folders carrying this tool's stamp are touched: an
+    unrelated directory that happens to share the name is left alone."""
+    removed = []
+    for path in _managed_paths(out_dir):
+        if not os.path.basename(path).startswith(os.path.basename(out_dir) + BUILD_SUFFIX):
+            continue
+        if os.path.isdir(path) and stamp_ok(path):
+            shutil.rmtree(path, ignore_errors=True)
+            removed.append(path)
+    return removed
 
 
 def stamp_ok(out_dir):
@@ -138,15 +171,23 @@ def write_stamp(out_dir, ids):
 
 def swap_in(staging, out_dir):
     """Replace out_dir with staging after a clean verify. The destination is re-checked at publication: a folder that
-    appeared or changed while the export was building is refused, never deleted, and any folder without our stamp is
-    kept. The previous export is parked beside --out until the new one is in place, and a killed run's parked folder is
-    put back by the next run instead of being deleted."""
+    appeared or changed while the export was building is refused, never deleted, and a folder without our stamp is kept.
+    The previous export is parked beside --out until the new one is in place, and a killed run's parked folder is put back
+    by the next run instead of being deleted."""
     old = out_dir + OLD_SUFFIX
     if os.path.exists(old):
+        if not os.path.isdir(old) or not stamp_ok(old):
+            die("refusing: %s exists beside --out and is not a folder this tool parked; move it away first" % old)
         if os.path.isdir(out_dir) and stamp_ok(out_dir):
-            shutil.rmtree(old, ignore_errors=True)  # a killed run's leftover; --out is the live export
+            shutil.rmtree(old, ignore_errors=True)  # --out is the live export; the parked copy is a leftover
         elif not os.path.isdir(out_dir):
             os.replace(old, out_dir)  # a killed run parked the previous export: put it back before anything else
+        elif not os.listdir(out_dir):
+            os.rmdir(out_dir)  # an empty, unstamped --out next to a parked export: the parked one is the real export
+            os.replace(old, out_dir)
+        # else: --out is non-empty and unstamped; both are kept and the publication check below refuses.
+    if os.path.exists(out_dir) and not os.path.isdir(out_dir):
+        die("refusing to replace %s: it became a file while the export was building" % out_dir)
     if os.path.isdir(out_dir):
         names = os.listdir(out_dir)
         if names and not stamp_ok(out_dir):
@@ -762,13 +803,17 @@ def main(argv=None):
     parent = os.path.dirname(out_dir) or "."
     os.makedirs(parent, exist_ok=True)
     lock = acquire_lock(out_dir)
-    staging = out_dir + BUILD_SUFFIX
+    staging = None
     try:
-        if os.path.isdir(staging):
-            shutil.rmtree(staging, ignore_errors=True)  # a killed run's staging folder; this run holds the lock
+        # Staging folders of killed runs, but only the ones this tool stamped: an unrelated directory that happens to share
+        # the prefix is left alone. Then the parked previous export, if a killed run left --out missing.
+        clean_stale_builds(out_dir)
         if not os.path.isdir(out_dir) and os.path.isdir(out_dir + OLD_SUFFIX):
             os.replace(out_dir + OLD_SUFFIX, out_dir)  # ... and its parked previous export
-        os.makedirs(staging)
+        # A unique staging folder per run, stamped before anything is written: a killed run leaves a folder the next run
+        # recognises as its own, and no other run can be holding it (the lock).
+        staging = tempfile.mkdtemp(prefix=os.path.basename(out_dir) + BUILD_SUFFIX + "-", dir=parent)
+        write_stamp(staging, ids)
         stats = {"files": 0, "bytes": 0}
         print("Building %s" % out_dir)
         summaries = {}
@@ -810,7 +855,7 @@ def main(argv=None):
             _finish(problems, staging)
         swap_in(staging, out_dir)
     finally:
-        if os.path.isdir(staging):
+        if staging is not None and os.path.isdir(staging):
             shutil.rmtree(staging, ignore_errors=True)
         release_lock(lock)
 

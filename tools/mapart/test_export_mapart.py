@@ -10,6 +10,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -108,6 +109,36 @@ class OutDirGuardTest(unittest.TestCase):
                     self._run(src, out)
             EM.write_stamp(out, [])
             self._run(src, out)  # its own stamp: allowed, no exit
+
+    def test_a_source_nested_under_a_managed_path_is_refused(self):
+        # A staging or parked folder this tool may clean up must never hold --map-dir.
+        with tempfile.TemporaryDirectory() as root:
+            out = os.path.join(root, "art")
+            os.makedirs(out)
+            for managed in (out + EM.BUILD_SUFFIX + "-stale", out + EM.OLD_SUFFIX):
+                os.makedirs(managed)
+                src = os.path.join(managed, "src")
+                os.makedirs(src)
+                with self.assertRaises(SystemExit):
+                    self._run(src, out)
+                shutil.rmtree(managed)
+
+    def test_clean_stale_builds_removes_only_stamped_folders(self):
+        with tempfile.TemporaryDirectory() as root:
+            out = os.path.join(root, "art")
+            os.makedirs(out)
+            ours = out + EM.BUILD_SUFFIX + "-ours"
+            foreign = out + EM.BUILD_SUFFIX + "-foreign"
+            os.makedirs(ours)
+            os.makedirs(foreign)
+            EM.write_stamp(ours, [0])
+            with open(os.path.join(foreign, "keep.txt"), "w", encoding="utf-8"):
+                pass
+            removed = EM.clean_stale_builds(out)
+            self.assertEqual(removed, [ours])
+            self.assertFalse(os.path.exists(ours))
+            self.assertTrue(os.path.exists(os.path.join(foreign, "keep.txt")),
+                            "an unstamped folder sharing the prefix was deleted")
 
     def test_a_fresh_export_is_not_refused(self):
         with tempfile.TemporaryDirectory() as root:
@@ -245,6 +276,41 @@ class SwapInTest(unittest.TestCase):
             EM.swap_in(staging, out)
             self.assertTrue(os.path.exists(os.path.join(out, "new.txt")))
             self.assertFalse(os.path.exists(os.path.join(out, "previous.txt")))
+            self.assertFalse(os.path.exists(out + EM.OLD_SUFFIX))
+
+    def test_a_foreign_parked_folder_is_refused_and_kept(self):
+        # A <out>.mapart-old this tool did not write must never be deleted (or replaced) by a swap.
+        with tempfile.TemporaryDirectory() as root:
+            out = os.path.join(root, "art")
+            staging = os.path.join(root, "stage")
+            os.makedirs(out)
+            os.makedirs(staging)
+            os.makedirs(out + EM.OLD_SUFFIX)
+            keep = os.path.join(out + EM.OLD_SUFFIX, "keep.txt")
+            with open(keep, "w", encoding="utf-8") as fh:
+                fh.write("not the tool's\n")
+            with open(os.path.join(staging, "new.txt"), "w", encoding="utf-8"):
+                pass
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                EM.swap_in(staging, out)
+            self.assertTrue(os.path.exists(keep), "an unrelated .mapart-old was deleted")
+
+    def test_an_empty_out_beside_a_parked_export_keeps_the_parked_one(self):
+        # --out exists but is empty (a user recreated it); the parked folder is the real previous export and must survive
+        # until the verified new one replaces it.
+        with tempfile.TemporaryDirectory() as root:
+            out = os.path.join(root, "art")
+            staging = os.path.join(root, "stage")
+            os.makedirs(out)
+            os.makedirs(staging)
+            os.makedirs(out + EM.OLD_SUFFIX)
+            EM.write_stamp(out + EM.OLD_SUFFIX, [0])
+            with open(os.path.join(out + EM.OLD_SUFFIX, "previous.txt"), "w", encoding="utf-8"):
+                pass
+            with open(os.path.join(staging, "new.txt"), "w", encoding="utf-8"):
+                pass
+            EM.swap_in(staging, out)
+            self.assertTrue(os.path.exists(os.path.join(out, "new.txt")))
             self.assertFalse(os.path.exists(out + EM.OLD_SUFFIX))
 
     def test_two_exports_cannot_share_one_destination(self):

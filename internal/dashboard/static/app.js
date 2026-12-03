@@ -727,6 +727,9 @@ function partyPoints(c) {
 
 function saveView(rec) {
   if (!rec.geo || !rec.v || rec.world) return; // the world frame's camera is not a map view: never saved over one
+  // Browsing another continent draws that continent's frame while rec.geo is still the plan's map: its camera is not the
+  // plan's view either, so storing it under the plan map's key would open the plan off-screen on the next reload.
+  if (rec.viewMap != null && (rec.geo.map | 0) !== (rec.viewMap | 0)) return;
   store("mapview:" + rec.geo.map, JSON.stringify({ mode: rec.mode, cx: rec.v.cx, cy: rec.v.cy, scale: rec.v.scale, fs: rec.followScale }));
 }
 function loadView(rec) {

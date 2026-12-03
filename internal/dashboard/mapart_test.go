@@ -575,6 +575,21 @@ func TestMapArtWorldPictures(t *testing.T) {
 		t.Errorf("a picture in neither file = %d %s, want 404", code, body)
 	}
 
+	// The names are cached by world.json's size and time: a rewrite is seen on the next request, and a name the new file
+	// dropped stops being admitted.
+	writeArtFile(t, dir, "world.json", `{"atlas":"atlas_two.png","continents":[{"map":0,"terrain":"crop_two.png"}]}`)
+	for _, name := range []string{"atlas_two.png", "crop_two.png"} {
+		writeArtFile(t, dir, name, "\x89PNG again")
+	}
+	for _, path := range []string{"/mapart/0/atlas_two.png", "/mapart/0/crop_two.png"} {
+		if code, ct, _, body := artGet(t, srv, path); code != 200 || ct != "image/png" {
+			t.Errorf("after the rewrite %s = %d %s %q, want 200 image/png", path, code, ct, body)
+		}
+	}
+	if code, _, _, body := artGet(t, srv, "/mapart/0/world_crop_0.png"); code == 200 {
+		t.Errorf("a name the rewritten world.json dropped was still served: %s", body)
+	}
+
 	// A world.json that names a path outside the folder shape, or a file that is not a .png, admits nothing.
 	writeArtFile(t, dir, "world.json", `{"atlas":"../secret.png","continents":[{"map":0,"terrain":"world_crop_0.jpg"}]}`)
 	writeArtFile(t, dir, "secret.png", "\x89PNG secret")
@@ -682,5 +697,19 @@ func TestMapArtIndexSkipsBroken(t *testing.T) {
 	}
 	if len(maps) != 2 || maps[0].Map != 3 || maps[1].Map != 4 {
 		t.Fatalf("index = %+v, want maps 3 and 4", maps)
+	}
+}
+
+// A manifest that is a symbolic link out of the folder is refused like a tile: every read goes through the folder's root,
+// so the name and the file cannot disagree.
+func TestMapArtSymlinkedManifest(t *testing.T) {
+	outside := t.TempDir()
+	writeArtManifest(t, outside, "0.json", oneTile("a.png", 0, 0, 1, 1), "a.png")
+	dir := t.TempDir()
+	if err := os.Symlink(filepath.Join(outside, "0.json"), filepath.Join(dir, "0.json")); err != nil {
+		t.Skip("no symbolic links here: the symlinked manifest is not checked")
+	}
+	if _, err := LoadMapArt(dir, 0); err == nil {
+		t.Fatal("a manifest symlinked out of the folder was loaded")
 	}
 }

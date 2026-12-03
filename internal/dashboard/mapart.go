@@ -5,14 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // Map art is the optional folder of pre-baked pictures (--map-art): one <map id>.json manifest per map and the PNG tiles it names,
@@ -20,17 +21,22 @@ import (
 // max_ypp gets the detailed art (a city floor plan) and a zoomed-out one keeps the coarse atlas or the drawn map.
 const maxMapArtManifest = 1 << 20 // a manifest is a few KB; a continent's whole atlas of tiles still fits well under this
 
-// errNotRegular and errTooBig are readCapped's two refusals: a path that is not a regular file, and one over its cap.
+// errNotRegular and errTooBig are the read helper's two refusals: a name that is not a regular file, and one over its cap.
 var (
 	errNotRegular = errors.New("not a regular file")
 	errTooBig     = errors.New("over the cap")
 )
 
-// readCapped opens one file of the art folder and returns at most max bytes of it. The size test and the read are the
-// same open, so a file that grows or is replaced between them cannot pass the cap, and the regular-file test runs on the
-// opened handle rather than on a name that could be swapped for a symbolic link afterwards.
-func readCapped(full string, max int64) ([]byte, error) {
-	f, err := os.Open(full)
+// openArtRoot anchors the art folder for one request. Every file the map art routes read or serve is opened through this
+// root, so the name is resolved and the file is opened in one step: a symbolic link swapped in after a check cannot point
+// the read outside the folder, and an absolute path or a dot-dot never reaches the file system.
+func openArtRoot(dir string) (*os.Root, error) { return os.OpenRoot(dir) }
+
+// readInRoot opens one file of the art folder through its root and returns at most max bytes of it. The regular-file test
+// and the size cap run on the opened handle, and the read is an io.LimitReader at cap+1, so a file that grows or is
+// swapped between a check and the read cannot pass either.
+func readInRoot(root *os.Root, name string, max int64) ([]byte, error) {
+	f, err := root.Open(name)
 	if err != nil {
 		return nil, err
 	}
@@ -123,15 +129,19 @@ func LoadMapArt(dir string, id uint32) (MapArt, error) {
 	if dir == "" {
 		return MapArt{}, errors.New(mapArtNoFolder)
 	}
-	base := strconv.FormatUint(uint64(id), 10)
-	full, err := SafeJoin(dir, base+".json")
+	root, err := openArtRoot(dir)
 	if err != nil {
-		return MapArt{}, fmt.Errorf("No map art for map %d: the folder has no %s.json", id, base)
+		return MapArt{}, fmt.Errorf("Map art for map %d is unusable: the --map-art folder cannot be read", id)
 	}
-	b, err := readCapped(full, maxMapArtManifest)
+	defer root.Close()
+	base := strconv.FormatUint(uint64(id), 10)
+	b, err := readInRoot(root, base+".json", maxMapArtManifest)
 	if err != nil {
 		if errors.Is(err, errTooBig) {
 			return MapArt{}, fmt.Errorf("Map art for map %d is unusable: %s.json is bigger than a manifest", id, base)
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return MapArt{}, fmt.Errorf("No map art for map %d: the folder has no %s.json", id, base)
 		}
 		return MapArt{}, fmt.Errorf("Map art for map %d is unusable: %s.json is not a manifest", id, base)
 	}
@@ -170,7 +180,7 @@ func LoadMapArt(dir string, id uint32) (MapArt, error) {
 			if !finiteRect(t.X, t.Y, t.W, t.H) || t.W <= 0 || t.H <= 0 {
 				return MapArt{}, fmt.Errorf("Map art for map %d: tile %q has rectangle %v,%v %vx%v, want finite numbers and a size above zero", id, t.File, t.X, t.Y, t.W, t.H)
 			}
-			if _, err := SafeJoin(dir, t.File); err != nil {
+			if st, err := root.Stat(t.File); err != nil || !st.Mode().IsRegular() {
 				return MapArt{}, fmt.Errorf("Map art for map %d: tile %q is not in the folder", id, t.File)
 			}
 			l.Tiles = append(l.Tiles, MapArtTile{URL: "/mapart/" + base + "/" + t.File, X: t.X, Y: t.Y, W: t.W, H: t.H})
@@ -214,24 +224,46 @@ type mapArtWorld struct {
 	} `json:"continents"`
 }
 
+// worldNamesCache holds each folder's world.json picture names, keyed by the file's size and modification time: every
+// image request asks for the names, and the file is re-read only when it changes.
+type worldNamesCache struct {
+	mu    sync.Mutex
+	byDir map[string]worldNamesEntry
+}
+
+type worldNamesEntry struct {
+	key   string
+	names map[string]bool
+}
+
+var artWorldNames = worldNamesCache{byDir: map[string]worldNamesEntry{}}
+
 // mapArtWorldFiles lists the pictures world.json names: the atlas the world frame asks /mapart/<first map>/<atlas> for,
 // and every continent's terrain crop it asks that continent's map for. The names are held to the tile path shape, so a
 // world.json that names anything else admits nothing; a world.json that is missing, oversized, unreadable or not JSON
 // names nothing, and the world view's own 404s say why.
-func mapArtWorldFiles(dir string) map[string]bool {
-	names := map[string]bool{}
-	full, err := SafeJoin(dir, "world.json")
-	if err != nil {
+func mapArtWorldFiles(root *os.Root, dir string) map[string]bool {
+	st, err := root.Stat("world.json")
+	if err != nil || !st.Mode().IsRegular() {
+		artWorldNames.mu.Lock()
+		delete(artWorldNames.byDir, dir)
+		artWorldNames.mu.Unlock()
+		return map[string]bool{}
+	}
+	key := fmt.Sprintf("%d|%d", st.Size(), st.ModTime().UnixNano())
+	artWorldNames.mu.Lock()
+	if e, ok := artWorldNames.byDir[dir]; ok && e.key == key {
+		names := e.names
+		artWorldNames.mu.Unlock()
 		return names
 	}
-	b, err := readCapped(full, maxMapData)
-	if err != nil {
-		return names
-	}
+	artWorldNames.mu.Unlock()
+	b, err := readInRoot(root, "world.json", maxMapData)
 	var w mapArtWorld
-	if json.Unmarshal(b, &w) != nil {
-		return names
+	if err != nil || json.Unmarshal(b, &w) != nil {
+		return map[string]bool{}
 	}
+	names := map[string]bool{}
 	if mapArtPath.MatchString(w.Atlas) {
 		names[w.Atlas] = true
 	}
@@ -240,6 +272,9 @@ func mapArtWorldFiles(dir string) map[string]bool {
 			names[c.Terrain] = true
 		}
 	}
+	artWorldNames.mu.Lock()
+	artWorldNames.byDir[dir] = worldNamesEntry{key: key, names: names}
+	artWorldNames.mu.Unlock()
 	return names
 }
 
@@ -247,20 +282,16 @@ func mapArtWorldFiles(dir string) map[string]bool {
 // names (the world frame asks for each continent's crop under that continent's map id and for the atlas under the first
 // one, and the exporter lists those pictures in world.json alone). It reads those two files alone, with no per-tile
 // check: the route only needs their own answer, and the full validation is LoadMapArt's job.
-func mapArtListed(dir string, id uint32, file string) (bool, error) {
-	if dir == "" {
-		return false, errors.New(mapArtNoFolder)
-	}
-	if mapArtWorldFiles(dir)[file] {
+func mapArtListed(root *os.Root, dir string, id uint32, file string) (bool, error) {
+	if mapArtWorldFiles(root, dir)[file] {
 		return true, nil
 	}
 	base := strconv.FormatUint(uint64(id), 10)
-	full, err := SafeJoin(dir, base+".json")
+	b, err := readInRoot(root, base+".json", maxMapArtManifest)
 	if err != nil {
-		return false, fmt.Errorf("No map art for map %d: the folder has no %s.json", id, base)
-	}
-	b, err := readCapped(full, maxMapArtManifest)
-	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, fmt.Errorf("No map art for map %d: the folder has no %s.json", id, base)
+		}
 		return false, fmt.Errorf("Map art for map %d is unusable: %s.json is not a manifest", id, base)
 	}
 	var man mapArtManifest
@@ -277,8 +308,9 @@ func mapArtListed(dir string, id uint32, file string) (bool, error) {
 	return false, nil
 }
 
-// serveMapArtImage serves <map id>/<file> from the map art folder and nothing else: a .png the map's own manifest lists,
-// inside the folder. The path's shape keeps it a picture and SafeJoin keeps a symbolic link from pointing out of it.
+// serveMapArtImage serves <map id>/<file> from the map art folder and nothing else: a .png the map's art names, opened
+// through the folder's own root so the name and the file cannot disagree. The path's shape keeps it a picture, and the
+// root refuses a symbolic link that points out of the folder.
 func serveMapArtImage(w http.ResponseWriter, r *http.Request, dir string) {
 	if dir == "" {
 		mapArtMissing(w, mapArtNoFolder)
@@ -291,7 +323,13 @@ func serveMapArtImage(w http.ResponseWriter, r *http.Request, dir string) {
 		mapArtMissing(w, "No such map art picture: the route takes /mapart/<map id>/<file>.png")
 		return
 	}
-	listed, err := mapArtListed(dir, uint32(id), file)
+	root, err := openArtRoot(dir)
+	if err != nil {
+		mapArtMissing(w, "No such map art picture: the --map-art folder cannot be read")
+		return
+	}
+	defer root.Close()
+	listed, err := mapArtListed(root, dir, uint32(id), file)
 	if err != nil {
 		mapArtMissing(w, err.Error())
 		return
@@ -300,14 +338,20 @@ func serveMapArtImage(w http.ResponseWriter, r *http.Request, dir string) {
 		mapArtMissing(w, "No such map art picture: neither the map's manifest nor world.json lists it")
 		return
 	}
-	full, err := SafeJoin(dir, file)
+	f, err := root.Open(file)
 	if err != nil {
+		mapArtMissing(w, "No such map art picture: the folder does not hold it")
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
 		mapArtMissing(w, "No such map art picture: the folder does not hold it")
 		return
 	}
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "no-cache")
-	http.ServeFile(w, r, filepath.Clean(full))
+	http.ServeContent(w, r, file, st.ModTime(), f)
 }
 
 // mapArtMissing answers 404 with one line of reason, the shape a minimap slot without a picture carries: {"reason":"..."}. The
@@ -349,6 +393,11 @@ func MapArtIndex(dir string) ([]MapArtIndexEntry, error) {
 	if err != nil {
 		return nil, errors.New("No map art: the --map-art folder cannot be read")
 	}
+	root, err := openArtRoot(dir)
+	if err != nil {
+		return nil, errors.New("No map art: the --map-art folder cannot be read")
+	}
+	defer root.Close()
 	type candidate struct {
 		id   uint32
 		name string
@@ -374,11 +423,7 @@ func MapArtIndex(dir string) ([]MapArtIndexEntry, error) {
 		if len(out) == maxMapArtIndex || scanned == maxMapArtScan {
 			break
 		}
-		full, err := SafeJoin(dir, c.name)
-		if err != nil {
-			continue
-		}
-		b, err := readCapped(full, maxMapArtManifest)
+		b, err := readInRoot(root, c.name, maxMapArtManifest)
 		if err != nil {
 			continue
 		}
@@ -437,12 +482,13 @@ func serveMapData(w http.ResponseWriter, r *http.Request, dir string) {
 		mapArtMissing(w, mapArtNoFolder)
 		return
 	}
-	full, err := SafeJoin(dir, file)
+	root, err := openArtRoot(dir)
 	if err != nil {
-		mapArtMissing(w, "No map data: the --map-art folder has no "+file)
+		mapArtMissing(w, "No map data: the --map-art folder cannot be read")
 		return
 	}
-	b, err := readCapped(full, maxMapData)
+	defer root.Close()
+	b, err := readInRoot(root, file, maxMapData)
 	if err != nil {
 		if errors.Is(err, errTooBig) {
 			mapArtMissing(w, fmt.Sprintf("Map data %s is unusable: %s is over the %d byte cap", r.URL.Path, file, maxMapData))
