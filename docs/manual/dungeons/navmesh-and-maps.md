@@ -288,9 +288,48 @@ names, each path relative to the folder:
 rectangle `OverlayRect` gives a minimap picture, so a tile sits exactly where the world map under it sits.
 `max_ypp` is the coarsest view the layer is drawn at, in yards per pixel (12 draws it only when zoomed in past
 12 yd/px); a layer without it draws at every zoom. Layers draw in the order they are listed, the first furthest
-back: the art grows over the picture slot the picker chose and stays under the plan, the grid and the markers.
+back: the art grows over the picture slot the picker chose and stays under the plan, the grid and the markers. A
+base layer is drawn first, then every layer the zoom allows, the coarsest first, so detail lands on its base and a
+capital's floor plan lands on the atlas tiles.
 
-`GET /api/mapart/<map id>` answers the manifest as `{map, name, layers: [{id, label, max_ypp, tiles: [{url, x, y, w, h}]}]}`.
+`style` is optional: `"terrain"` for the client's own terrain tiles, `"atlas"` for the hand-drawn world map. A
+layer without it is drawn in both styles. The map bar's `Terrain | Atlas` buttons pick one style for every map and
+the choice is kept in the browser's local storage; Terrain is the default.
+
+## The world frame
+
+`<DIR>/world.json` puts both continents on one canvas: the size of the client's world map in pixels and, for each
+continent, its own `UiMapAssignment` frame — the numbers the game uses to stand the player's arrow on its world
+map — and a terrain picture cropped to its land:
+
+```json
+{"w": 1002, "h": 668, "atlas": "world_atlas.png", "continents": [
+  {"map": 0, "name": "Eastern Kingdoms", "terrain": "world_crop_0.png",
+   "frame": [-16000, -7466.7, 6933.3, 8000, 0.5505, 0.0994, 0.8966, 0.8691]}]}
+```
+
+The page draws the world frame while the view is further out than 12 yards per pixel: `world_atlas.png` (the
+client's parchment, both continents and the Maelstrom) in Atlas style, or each continent's terrain crop placed on
+its own frame in Terrain style. The plan goes through its continent's frame, so it lands on the right landmass.
+Zooming in past 12 yd/px hands the frame to the continent under the cursor at the same scale; zooming out past it
+returns to the two-continent view, fitted, as the map opens. Without `world.json` a map is drawn at every zoom, as
+before.
+
+## Zone names and the zone under the cursor
+
+`<DIR>/zones.json` holds one box per zone (name, depth, and the `Region` rectangle in yards).
+`<DIR>/zone_shapes.json` holds the add-on's own 33.3-yard cell raster — one UiMap per cell — and the rings of every
+zone. Both are served as they are: `GET /api/mapdata/zones` and `GET /api/mapdata/zone-shapes`;
+`GET /api/mapdata/world` serves `world.json`. Each answers 404 with a one-line `reason` when the folder has no such
+file, reads with the same `SafeJoin` as every other served file, and refuses a file over 8 MB.
+
+A zone's name sits at the zone's own centre, never on the visible slice of it, and is dropped rather than moved
+when it would overlap a name already placed: the smallest box places first, a container (`depth` below 2) is never
+named, and a zone needs 52x20 px of itself on screen to earn a name. The zone under the cursor comes from the cell
+raster, never from the box, and is filled and stroked as its own rings. The character's own zone is in the card's
+header (`· in Elwynn Forest`): at a close zoom the zone under it fills the map and its centre is off screen.
+
+`GET /api/mapart/<map id>` answers the manifest as `{map, name, layers: [{id, label, style, max_ypp, tiles: [{url, x, y, w, h}]}]}`.
 `GET /mapart/<map id>/<file>.png` serves one picture: only a `.png` inside the folder, checked with the same
 `SafeJoin` as every other served file, and only for a map the folder has a manifest of. A dashboard started without
 the flag, a map the folder has no manifest for, and a manifest naming a missing file all answer 404 with a one-line

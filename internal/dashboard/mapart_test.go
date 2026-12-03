@@ -275,3 +275,230 @@ func TestMapArtRoutes(t *testing.T) {
 		}
 	}
 }
+
+// artGet fetches one path of a test server and returns its status, content type, cache control and body.
+func artGet(t *testing.T, srv *httptest.Server, path string) (code int, ct, cache, body string) {
+	t.Helper()
+	resp, err := http.Get(srv.URL + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Cache-Control"), string(b)
+}
+
+// A layer's style says what the art is made of: "terrain" and "atlas" are kept and reach the page, a layer with no style carries
+// none, and any other value is refused with the layer named.
+func TestMapArtLayerStyle(t *testing.T) {
+	dir := t.TempDir()
+	const man = `{"map":0,"name":"Eastern Kingdoms","layers":[
+		{"id":"terrain","label":"Terrain","style":"terrain","tiles":[{"file":"t/a.png","x":0,"y":0,"w":1,"h":1}]},
+		{"id":"atlas","label":"Atlas","style":"atlas","max_ypp":12,"tiles":[{"file":"a/b.png","x":0,"y":0,"w":1,"h":1}]},
+		{"id":"city","label":"Stormwind","max_ypp":2,"tiles":[{"file":"c/d.png","x":0,"y":0,"w":1,"h":1}]}]}`
+	writeArtManifest(t, dir, "0.json", man, "t/a.png", "a/b.png", "c/d.png")
+
+	art, err := LoadMapArt(dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(art.Layers) != 3 {
+		t.Fatalf("layers = %+v", art.Layers)
+	}
+	if got := art.Layers[0].Style; got != "terrain" {
+		t.Errorf("terrain style = %q, want terrain", got)
+	}
+	if got := art.Layers[1].Style; got != "atlas" {
+		t.Errorf("atlas style = %q, want atlas", got)
+	}
+	if got := art.Layers[2].Style; got != "" {
+		t.Errorf("a layer with no style = %q, want it empty", got)
+	}
+
+	// the served layers carry it, and an empty style stays out of the JSON
+	p := NewPoller(Options{MapArtDir: dir, ConfigDir: t.TempDir(), Agents: "auto"})
+	srv := httptest.NewServer(Handler(p, "", nil))
+	defer srv.Close()
+	code, ct, _, body := artGet(t, srv, "/api/mapart/0")
+	if code != 200 || ct != "application/json" {
+		t.Fatalf("/api/mapart/0 = %d %s %s", code, ct, body)
+	}
+	var served struct {
+		Layers []struct {
+			ID    string `json:"id"`
+			Style string `json:"style"`
+		} `json:"layers"`
+	}
+	if err := json.Unmarshal([]byte(body), &served); err != nil {
+		t.Fatalf("art = %s: %v", body, err)
+	}
+	if len(served.Layers) != 3 || served.Layers[0].Style != "terrain" || served.Layers[1].Style != "atlas" || served.Layers[2].Style != "" {
+		t.Errorf("served layers = %+v", served.Layers)
+	}
+	if n := strings.Count(body, `"style"`); n != 2 {
+		t.Errorf("style appears %d times in %s, want only the two layers that have one", n, body)
+	}
+
+	// any other style is refused, and the reason names the layer
+	bad := t.TempDir()
+	const zone = `{"map":0,"name":"x","layers":[{"id":"floors","style":"zone","tiles":[{"file":"x.png","x":0,"y":0,"w":1,"h":1}]}]}`
+	writeArtManifest(t, bad, "0.json", zone, "x.png")
+	if _, err := LoadMapArt(bad, 0); err == nil {
+		t.Error("a layer of style zone was loaded")
+	} else if !strings.Contains(err.Error(), `layer "floors" has style "zone"`) || !strings.Contains(err.Error(), "terrain") {
+		t.Errorf("style refusal = %v, want the layer and the wanted values named", err)
+	}
+	// the route answers the same one line as a 404 reason
+	pb := NewPoller(Options{MapArtDir: bad, ConfigDir: t.TempDir(), Agents: "auto"})
+	srvb := httptest.NewServer(Handler(pb, "", nil))
+	defer srvb.Close()
+	if code, ct, _, body := artGet(t, srvb, "/api/mapart/0"); code != 404 || ct != "application/json" || !strings.Contains(body, `style`) {
+		t.Errorf("/api/mapart/0 with a bad style = %d %s %s, want 404 JSON naming the style", code, ct, body)
+	}
+}
+
+// The art index lists every <map id>.json the folder holds, by map id, and answers 404 with one line of reason when the folder has
+// none.
+func TestMapArtIndex(t *testing.T) {
+	dir := t.TempDir()
+	writeArtManifest(t, dir, "1.json", strings.Replace(oneTile("one.png", 0, 0, 1, 1), `"map":0`, `"map":1`, 1), "one.png")
+	writeArtManifest(t, dir, "0.json", oneTile("zero.png", 0, 0, 1, 1), "zero.png")
+	// neither a junk file nor a name that is not a plain decimal id is a manifest
+	writeArtFile(t, dir, "junk.txt", "no")
+	writeArtFile(t, dir, "notes.json", `{"map":2,"name":"Notes"}`)
+	writeArtFile(t, dir, "01.json", `{"map":3,"name":"Leading zero"}`)
+
+	maps, err := MapArtIndex(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(maps) != 2 || maps[0].Map != 0 || maps[1].Map != 1 {
+		t.Fatalf("index = %+v, want maps 0 and 1", maps)
+	}
+	if maps[0].Name != "Eastern Kingdoms" || maps[1].Name != "Eastern Kingdoms" {
+		t.Errorf("names = %q, %q", maps[0].Name, maps[1].Name)
+	}
+
+	p := NewPoller(Options{MapArtDir: dir, ConfigDir: t.TempDir(), Agents: "auto"})
+	srv := httptest.NewServer(Handler(p, "", nil))
+	defer srv.Close()
+	code, ct, _, body := artGet(t, srv, "/api/mapart")
+	if code != 200 || ct != "application/json" {
+		t.Fatalf("/api/mapart = %d %s %s", code, ct, body)
+	}
+	var got struct {
+		Maps []MapArtIndexEntry `json:"maps"`
+	}
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatalf("index = %s: %v", body, err)
+	}
+	if len(got.Maps) != 2 || got.Maps[0].Map != 0 || got.Maps[1].Map != 1 {
+		t.Fatalf("index = %+v, want maps 0 and 1", got.Maps)
+	}
+	if i, j := strings.Index(body, `"map":0`), strings.Index(body, `"map":1`); i < 0 || j < 0 || i > j {
+		t.Errorf("index body = %s, want map 0 before map 1", body)
+	}
+	// the exact path did not shadow one map's art
+	if code, _, _, body := artGet(t, srv, "/api/mapart/0"); code != 200 || !strings.Contains(body, "\"layers\"") {
+		t.Errorf("/api/mapart/0 = %d %s, want the art", code, body)
+	}
+
+	// a folder with no manifest is 404 with one line of reason
+	empty := t.TempDir()
+	writeArtFile(t, empty, "junk.txt", "no")
+	pe := NewPoller(Options{MapArtDir: empty, ConfigDir: t.TempDir(), Agents: "auto"})
+	srve := httptest.NewServer(Handler(pe, "", nil))
+	defer srve.Close()
+	code, ct, _, body = artGet(t, srve, "/api/mapart")
+	if code != 404 || ct != "application/json" || !strings.Contains(body, "\"reason\"") || !strings.Contains(body, "manifest") {
+		t.Errorf("/api/mapart of an empty folder = %d %s %s, want 404 JSON with a reason", code, ct, body)
+	}
+}
+
+// The map data routes pass the extractor's bytes through untouched: zones, zone shapes and the world frame, each only at its own
+// path, with no-store, and 404 for anything else.
+func TestMapArtMapData(t *testing.T) {
+	dir := t.TempDir()
+	const zones = `{"zones":[{"name":"Elwynn Forest","min":0,"max":100}]}` + "\n"
+	const shapes = `{"shapes":[{"id":1,"points":[[0,0],[1,0],[1,1]]}]}`
+	const world = `{"world":{"width":1000,"height":500},"origin":{"x":-16000,"y":-7466.6}}`
+	writeArtFile(t, dir, "zones.json", zones)
+	writeArtFile(t, dir, "zone_shapes.json", shapes)
+	writeArtFile(t, dir, "world.json", world)
+	writeArtFile(t, dir, "secret.json", `{"secret":true}`)
+
+	p := NewPoller(Options{MapArtDir: dir, ConfigDir: t.TempDir(), Agents: "auto"})
+	srv := httptest.NewServer(Handler(p, "", nil))
+	defer srv.Close()
+
+	for _, tc := range []struct{ path, want string }{
+		{"/api/mapdata/zones", zones},
+		{"/api/mapdata/zone-shapes", shapes},
+		{"/api/mapdata/world", world},
+	} {
+		code, ct, cache, body := artGet(t, srv, tc.path)
+		if code != 200 || ct != "application/json" || cache != "no-store" {
+			t.Errorf("%s = %d %s %q, want 200 application/json no-store", tc.path, code, ct, cache)
+		}
+		if body != tc.want {
+			t.Errorf("%s = %q, want the file's exact bytes %q", tc.path, body, tc.want)
+		}
+	}
+
+	// only the three names, and nothing else under the path
+	for _, path := range []string{"/api/mapdata/secret", "/api/mapdata/zones/extra", "/api/mapdata/", "/api/mapdata"} {
+		code, ct, _, body := artGet(t, srv, path)
+		if code != 404 || ct != "application/json" || !strings.Contains(body, "\"reason\"") {
+			t.Errorf("%s = %d %s %s, want 404 JSON with a reason", path, code, ct, body)
+		}
+	}
+	// a dot-dot path never reaches a file: the server answers 404, and never the file it points at
+	if code, _, _, body := artGet(t, srv, "/api/mapdata/../secret"); code != 404 || strings.Contains(body, "true") {
+		t.Errorf("/api/mapdata/../secret = %d %s, want 404 and no file", code, body)
+	}
+
+	// a file the folder does not hold is 404 with the file's name in the reason
+	part := t.TempDir()
+	writeArtFile(t, part, "zones.json", zones)
+	pp := NewPoller(Options{MapArtDir: part, ConfigDir: t.TempDir(), Agents: "auto"})
+	srvp := httptest.NewServer(Handler(pp, "", nil))
+	defer srvp.Close()
+	if code, ct, _, body := artGet(t, srvp, "/api/mapdata/world"); code != 404 || ct != "application/json" || !strings.Contains(body, "world.json") {
+		t.Errorf("/api/mapdata/world with no file = %d %s %s, want 404 naming world.json", code, ct, body)
+	}
+
+	// no folder at all: the --map-art reason
+	pn := NewPoller(Options{ConfigDir: t.TempDir(), Agents: "auto"})
+	srvn := httptest.NewServer(Handler(pn, "", nil))
+	defer srvn.Close()
+	if code, _, _, body := artGet(t, srvn, "/api/mapdata/zones"); code != 404 || !strings.Contains(body, "--map-art") {
+		t.Errorf("/api/mapdata/zones without a folder = %d %s, want 404 with the --map-art reason", code, body)
+	}
+}
+
+// The map data guard refuses a file over the cap. The bound is checked directly, and the handler is shown to refuse an oversized
+// file made sparse with Truncate, so neither case writes or allocates 8 MB.
+func TestMapArtMapDataCap(t *testing.T) {
+	if maxMapData != 8<<20 {
+		t.Errorf("maxMapData = %d, want 8 MiB", maxMapData)
+	}
+	if mapDataFits(maxMapData + 1) {
+		t.Errorf("mapDataFits(%d) = true, want one byte over the cap refused", maxMapData+1)
+	}
+	if !mapDataFits(maxMapData) {
+		t.Errorf("mapDataFits(%d) = false, want the cap itself served", maxMapData)
+	}
+
+	dir := t.TempDir()
+	writeArtFile(t, dir, "zones.json", "{}")
+	if err := os.Truncate(filepath.Join(dir, "zones.json"), maxMapData+1); err != nil {
+		t.Fatal(err)
+	}
+	p := NewPoller(Options{MapArtDir: dir, ConfigDir: t.TempDir(), Agents: "auto"})
+	srv := httptest.NewServer(Handler(p, "", nil))
+	defer srv.Close()
+	code, ct, _, body := artGet(t, srv, "/api/mapdata/zones")
+	if code != 404 || ct != "application/json" || !strings.Contains(body, "cap") {
+		t.Errorf("an oversized zones.json = %d %s %s, want 404 JSON naming the cap", code, ct, body)
+	}
+}

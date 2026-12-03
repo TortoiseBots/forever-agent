@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -39,9 +40,11 @@ type MapArtTile struct {
 
 // MapArtLayer is one layer of a map's art: its pictures in draw order, first furthest back. MaxYPP is the coarsest view the layer
 // is drawn at (the view's yards per pixel), so a lower number means the layer shows only when zoomed in; 0 draws it at every zoom.
+// Style names what the layer is made of ("terrain" or "atlas") when the extractor says so, and is empty for a layer that does not.
 type MapArtLayer struct {
 	ID     string       `json:"id"`
 	Label  string       `json:"label"`
+	Style  string       `json:"style,omitempty"`
 	MaxYPP float64      `json:"max_ypp"`
 	Tiles  []MapArtTile `json:"tiles"`
 }
@@ -64,6 +67,7 @@ type mapArtManifest struct {
 type mapArtManifestLayer struct {
 	ID     string               `json:"id"`
 	Label  string               `json:"label"`
+	Style  string               `json:"style"`
 	MaxYPP float64              `json:"max_ypp"`
 	Tiles  []mapArtManifestTile `json:"tiles"`
 }
@@ -114,13 +118,16 @@ func LoadMapArt(dir string, id uint32) (MapArt, error) {
 		if strings.TrimSpace(in.ID) == "" {
 			return MapArt{}, fmt.Errorf("Map art for map %d has a layer without an id", id)
 		}
+		if in.Style != "" && in.Style != "terrain" && in.Style != "atlas" {
+			return MapArt{}, fmt.Errorf("Map art for map %d: layer %q has style %q, want \"terrain\", \"atlas\" or nothing", id, in.ID, in.Style)
+		}
 		if math.IsNaN(in.MaxYPP) || math.IsInf(in.MaxYPP, 0) || in.MaxYPP < 0 {
 			return MapArt{}, fmt.Errorf("Map art for map %d: layer %q has max_ypp %v, want a zoom in yards per pixel or 0 for every zoom", id, in.ID, in.MaxYPP)
 		}
 		if len(in.Tiles) == 0 {
 			return MapArt{}, fmt.Errorf("Map art for map %d: layer %q has no tiles", id, in.ID)
 		}
-		l := MapArtLayer{ID: in.ID, Label: in.Label, MaxYPP: in.MaxYPP, Tiles: make([]MapArtTile, 0, len(in.Tiles))}
+		l := MapArtLayer{ID: in.ID, Label: in.Label, Style: in.Style, MaxYPP: in.MaxYPP, Tiles: make([]MapArtTile, 0, len(in.Tiles))}
 		for _, t := range in.Tiles {
 			if !mapArtPath.MatchString(t.File) {
 				return MapArt{}, fmt.Errorf("Map art for map %d: layer %q names %q, want a relative .png inside the folder", id, in.ID, t.File)
@@ -203,5 +210,132 @@ func mapArtMissing(w http.ResponseWriter, reason string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusNotFound)
+	_, _ = w.Write(b)
+}
+
+// maxMapArtIndex bounds the art index: a folder of a few continents holds a handful of manifests, and the page only needs the ids
+// and names to offer them.
+const maxMapArtIndex = 64
+
+// MapArtIndexEntry is one map of the art index: the id the page asks /api/mapart/<id> with, and the name it shows for it.
+type MapArtIndexEntry struct {
+	Map  uint32 `json:"map"`
+	Name string `json:"name"`
+}
+
+// MapArtIndex lists the maps the folder has art for, sorted by map id: <id>.json files only, each read for its map id and name.
+// This is an index, not a validation: a manifest that is not JSON, names another map, or is too big to be one is skipped, so one
+// broken file does not hide the rest. A file whose name is not a plain decimal id (01.json, notes.json, 3.json.bak) is not a
+// manifest. An empty folder answers an empty list; no folder at all is the --map-art reason.
+func MapArtIndex(dir string) ([]MapArtIndexEntry, error) {
+	if dir == "" {
+		return nil, errors.New(mapArtNoFolder)
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("No map art: the --map-art folder cannot be read: %v", err)
+	}
+	out := make([]MapArtIndexEntry, 0, len(ents))
+	for _, e := range ents {
+		stem, ok := strings.CutSuffix(e.Name(), ".json")
+		if !ok || e.IsDir() {
+			continue
+		}
+		id, err := strconv.ParseUint(stem, 10, 32)
+		if err != nil || strconv.FormatUint(id, 10) != stem {
+			continue
+		}
+		full, err := SafeJoin(dir, e.Name())
+		if err != nil {
+			continue
+		}
+		st, err := os.Stat(full)
+		if err != nil || st.Size() > maxMapArtManifest {
+			continue
+		}
+		b, err := os.ReadFile(full)
+		if err != nil {
+			continue
+		}
+		var man mapArtManifest
+		if json.Unmarshal(b, &man) != nil || man.Map == nil || *man.Map != uint32(id) {
+			continue
+		}
+		out = append(out, MapArtIndexEntry{Map: uint32(id), Name: man.Name})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Map < out[j].Map })
+	if len(out) > maxMapArtIndex {
+		out = out[:maxMapArtIndex]
+	}
+	return out, nil
+}
+
+// serveMapArtIndex answers /api/mapart with every map the folder has art for, or 404 with one line of reason when it has none.
+func serveMapArtIndex(w http.ResponseWriter, r *http.Request, dir string) {
+	maps, err := MapArtIndex(dir)
+	if err != nil {
+		mapArtMissing(w, err.Error())
+		return
+	}
+	if len(maps) == 0 {
+		mapArtMissing(w, "No map art: the --map-art folder has no <map id>.json manifest")
+		return
+	}
+	b, _ := json.Marshal(struct {
+		Maps []MapArtIndexEntry `json:"maps"`
+	}{maps})
+	writeJSON(w, b)
+}
+
+// maxMapData bounds a map data file: the extractor's zone list is about 13 KB and its zone shapes about 216 KB, so anything past
+// this is not one of them.
+const maxMapData = 8 << 20
+
+// mapDataFits reports whether a map data file of size bytes is small enough to serve. It is the handler's guard, kept separate so
+// a test can check the bound without writing the file.
+func mapDataFits(size int64) bool { return size <= maxMapData }
+
+// mapDataFiles is the whitelist of the map data routes: the exact path, and the one file of the map art folder it serves. The page's
+// zone layer asks for these; the world frame (world.json) is the same shape as the two zone files.
+var mapDataFiles = map[string]string{
+	"/api/mapdata/zones":       "zones.json",
+	"/api/mapdata/zone-shapes": "zone_shapes.json",
+	"/api/mapdata/world":       "world.json",
+}
+
+// serveMapData answers the map data routes with the exact bytes of their file: application/json, never cached, and only the three
+// whitelisted names. A path outside the whitelist, a missing file or folder, and a file over the cap are 404 with one line of
+// reason; the JSON is passed through as the extractor wrote it, never parsed or rewritten here.
+func serveMapData(w http.ResponseWriter, r *http.Request, dir string) {
+	file, ok := mapDataFiles[r.URL.Path]
+	if !ok {
+		mapArtMissing(w, "No such map data: the route takes /api/mapdata/zones, /api/mapdata/zone-shapes or /api/mapdata/world")
+		return
+	}
+	if dir == "" {
+		mapArtMissing(w, mapArtNoFolder)
+		return
+	}
+	full, err := SafeJoin(dir, file)
+	if err != nil {
+		mapArtMissing(w, "No map data: the --map-art folder has no "+file)
+		return
+	}
+	st, err := os.Stat(full)
+	if err != nil {
+		mapArtMissing(w, "No map data: the --map-art folder has no "+file)
+		return
+	}
+	if !mapDataFits(st.Size()) {
+		mapArtMissing(w, fmt.Sprintf("Map data %s is unusable: %s is %d bytes, over the %d byte cap", r.URL.Path, file, st.Size(), maxMapData))
+		return
+	}
+	b, err := os.ReadFile(full)
+	if err != nil {
+		mapArtMissing(w, "Map data "+file+" is unreadable: "+err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(b)
 }

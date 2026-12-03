@@ -398,3 +398,32 @@ button.ctl:disabled { opacity: .5; cursor: default; }
 /* The header's link to the 3D view (#250). */
 .view3dlink { color: #ffd257; text-decoration: none; border: 1px solid #2b3a46; border-radius: 6px; padding: 2px 8px; }
 .view3dlink:hover { border-color: #ffd257; }
+
+/* The map's style (Terrain | Atlas): the layers bar's own segmented control. One choice for every map. */
+.mseg { display: inline-flex; }
+.mseg .mb { height: 30px; border-radius: 0; min-width: 0; }
+.mseg .mb:first-child { border-radius: 6px 0 0 6px; }
+.mseg .mb:last-child { border-radius: 0 6px 6px 0; border-left: 0; }
+.mseg .mb.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+/* Zone names, at the zone's own centre and under the plan. The plate keeps a name readable over any art; the group takes no
+ * pointer events, so a name never blocks a pan or a hover. */
+svg g.zones { pointer-events: none; }
+svg .zl .lbg { fill: rgba(8, 10, 14, .34); }
+svg .zl text { fill: #ece8dc; font: 600 11px "Segoe UI", system-ui, sans-serif; text-anchor: middle; stroke: rgba(8, 10, 14, .85); stroke-width: 3px; stroke-linejoin: round; paint-order: stroke; }
+/* The hovered zone is its own cells, filled and stroked: one even-odd path, never a rectangle. */
+svg .zonehl { fill: rgba(236, 203, 85, .055); stroke: rgba(236, 203, 85, .45); stroke-width: 1; vector-effect: non-scaling-stroke; fill-rule: evenodd; pointer-events: none; }
+
+/* The zone under the pointer, beside it. */
+.zonetip { position: absolute; z-index: 6; max-width: min(280px, calc(100% - 16px)); background: rgba(14, 18, 26, .95); color: #f2f4f8; border: 1px solid #5a6578; border-radius: 7px;
+  padding: 5px 9px; font-size: 12px; box-shadow: 0 4px 16px rgba(0, 0, 0, .4); pointer-events: none; white-space: nowrap; }
+.zonetip[hidden] { display: none; }
+
+/* The character's own zone, in the card's header. */
+.chead .zone { color: var(--muted); }
+
+/* In the world frame the picture slot (one continent's own world map) has no place: the parchment, or the two terrain crops,
+ * is the art there. The panel is filled with the same sea tone the baked bases use, so a crop's own sea does not show as a
+ * rectangle against it. */
+.stage svg.world { background: #101a20; }
+.stage svg.world image.bg { display: none; }

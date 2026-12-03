@@ -2,6 +2,7 @@
 
 ## 2026-12-03
 
+* **Update**: [navmesh and maps](dungeons/navmesh-and-maps.md#map-art) draws the whole map of Azeroth in the dashboard: a layer's optional `style` picks the client's own terrain tiles or the hand-drawn atlas (the map bar's `Terrain | Atlas` buttons, one choice for every map, Terrain by default and kept in the browser); `<DIR>/world.json` puts both continents on one canvas through each one's own UiMap frame, with the hand-off at 12 yards a pixel both ways; and `<DIR>/zones.json` with `<DIR>/zone_shapes.json` name the zones at their own centres (a colliding name is dropped, never moved) and answer a hover from the add-on's 33.3-yard cell raster, the character's own zone going in the card's header. Served by `GET /api/mapdata/zones`, `GET /api/mapdata/zone-shapes` and `GET /api/mapdata/world`.
 * **Update**: [navmesh and maps](dungeons/navmesh-and-maps.md#map-art) gains `forever-agent dashboard --map-art DIR`: a folder of pre-baked pictures at one or more zooms (one `<map id>.json` manifest per map, PNG tiles with their rectangle in the drawing plane and a `max_ypp` zoom gate) drawn over the picture slot and under the plan, served by `GET /api/mapart/<map id>` and `GET /mapart/<map id>/<file>.png`; without the folder the dashboard draws exactly as before.
 
 ## 2026-12-02
