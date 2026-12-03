@@ -837,8 +837,9 @@ func TestForeverBossPatrolIsNotExported(t *testing.T) {
 	}
 }
 
-// Wailing Caverns has no object step; the golden file is the export of the plan after the #301 plan round, so the
-// bytes stay pinned when a later plan edit is not meant to reach the rows.
+// Wailing Caverns has no object step; the golden file is the export of the plan after the 2026-12-03 named stands (the #301
+// plan round and the 12 approach points added then), so the bytes stay pinned when a later plan edit is not meant to reach
+// the rows.
 func TestForeverWailingCavernsUnchanged(t *testing.T) {
 	p, err := dungeon.Load("../../dungeons/wailing_caverns.json")
 	if err != nil {
@@ -895,9 +896,9 @@ func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
 			packs++
 		}
 	}
-	if len(rep.Rows.Legs) != 13 || len(rep.Rows.Steps) != 157 || pulls != 89 || moves != 61 ||
+	if len(rep.Rows.Legs) != 13 || len(rep.Rows.Steps) != 169 || pulls != 89 || moves != 73 ||
 		packs != 184 || len(rep.Units) != 205 || len(rep.Bosses) != 7 {
-		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d unit rows, %d boss rows; want 13, 157 (89, 61), 184, 205, 7",
+		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d unit rows, %d boss rows; want 13, 169 (89, 73), 184, 205, 7",
 			len(rep.Rows.Legs), len(rep.Rows.Steps), pulls, moves, packs, len(rep.Units), len(rep.Bosses))
 	}
 

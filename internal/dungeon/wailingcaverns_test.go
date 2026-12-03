@@ -646,9 +646,12 @@ func TestWailingCavernsReturnChainFromCobrahnHasShortRows(t *testing.T) {
 	}
 }
 
-// The two live walk:partial stops of 2026-11-29 were a pack's computed stand off the mesh (cobrahn_b's Viper pack, 10.3 yd;
-// pythas_c's Shambler pack, 8.2 yd). Both groups now carry an approach point on the floor, so the run walks to a fixed
-// point instead of computing one between itself and the pack.
+// The live walk:partial stops of 2026-11-29 were a pack's computed stand off the mesh (cobrahn_b's Viper pack, 10.3 yd;
+// pythas_c's Shambler pack, 8.2 yd), and the 2026-12-02 run stopped walk:none the same way (anacondra_b's Guardian pack,
+// 21 yd east of it). Every group whose stand the run computes off the floor from a point of the plan's own walk now carries
+// an approach point on the floor, so the run walks to a fixed point instead of computing one between itself and the pack;
+// the Forever walk check on the real tiles (planexport's TestForeverWailingCavernsStandsOnTheMesh) holds the whole plan to
+// the same rule, and this table pins the packs a live run found, so a tile-free test still catches a lost approach.
 func TestWailingCavernsOffMeshStandsHaveApproachPoints(t *testing.T) {
 	p := loadPlan(t, wailingPlan)
 	for _, c := range []struct {
@@ -658,6 +661,18 @@ func TestWailingCavernsOffMeshStandsHaveApproachPoints(t *testing.T) {
 	}{
 		{"cobrahn_b", 5755, Point{X: 16.9, Y: 438.6, Z: -80.9}},
 		{"pythas_c", 5761, Point{X: -120.5, Y: -101, Z: -72.8}},
+		{"anacondra_a", 3636, Point{X: -73.7, Y: 197.6, Z: -93.9}},
+		{"anacondra_a", 3840, Point{X: -40.4414, Y: 150.653, Z: -94.0708}},
+		{"anacondra_a", 3636, Point{X: -71, Y: 106.6, Z: -89}},
+		{"anacondra_b", 3637, Point{X: 47, Y: 230.1, Z: -88.2}},
+		{"cobrahn_b", 5048, Point{X: 23.5, Y: 398.1, Z: -59.4}},
+		{"cobrahn_b", 5048, Point{X: 65.1, Y: 436.9, Z: -64.3}},
+		{"cobrahn_c", 3840, Point{X: 27.7, Y: 504, Z: -60.1}},
+		{"cobrahn_c", 5048, Point{X: -123.7, Y: 412.6, Z: -72.7}},
+		{"pythas_b", 3840, Point{X: -133.5, Y: -31.8, Z: -76.9}},
+		{"west_column", 5055, Point{X: -292.9, Y: -245.8, Z: -64.2}},
+		{"west_column", 5055, Point{X: -179.3, Y: -213.5, Z: -57.2}},
+		{"west_column", 5056, Point{X: -304.7, Y: -104.3, Z: -63.8}},
 	} {
 		l := zfLeg(t, p, c.leg)
 		found := false
@@ -789,9 +804,10 @@ func TestNaralexFollowStretches(t *testing.T) {
 const escortWalkMax = 90.0
 
 // The route is one complete navmesh walk from the entrance to Verdan: every plain waypoint is reached by a complete path from the one before,
-// the hop is the only break, and the whole walk to every member position is about 6213 yd (8189 before the zandara and vangros legs were
-// dropped for the second server, 8223 before the Serpentis pack became the boss's first on 2026-10-29, 8195 before the kresh leg of
-// 2026-10-28, 6240 before the vangros and zandara legs of 2026-10-26; a change of route moves this number: update it with the plan's notes).
+// the hop is the only break, and the whole walk to every member position is about 6446 yd (6213 before the 2026-12-02 round gave 12
+// pull groups a named stand, 8189 before the zandara and vangros legs were dropped for the second server, 8223 before the Serpentis pack
+// became the boss's first on 2026-10-29, 8195 before the kresh leg of 2026-10-28, 6240 before the vangros and zandara legs of
+// 2026-10-26; a change of route moves this number: update it with the plan's notes).
 func TestWailingCavernsOnNavmesh(t *testing.T) {
 	dir := mapMmaps(43)
 	if dir == "" {
@@ -851,8 +867,8 @@ func TestWailingCavernsOnNavmesh(t *testing.T) {
 			stop = l.To
 		}
 		t.Logf("%s: %.0f yd of path, %d direct hops", p.Name, total, hops)
-		if p.Name == "wailing_caverns" && (total < 6160 || total > 6290 || hops != 1) {
-			t.Errorf("%s: %.0f yd and %d hops, expected about 6213 yd and one hop", p.Name, total, hops)
+		if p.Name == "wailing_caverns" && (total < 6400 || total > 6500 || hops != 1) {
+			t.Errorf("%s: %.0f yd and %d hops, expected about 6446 yd and one hop", p.Name, total, hops)
 		}
 		// The Naralex event, walked from the end of the verdan leg: the walk to the ramp lip, the hop down to the foot (the ramp
 		// cannot be walked back, live 2026-10-18; the hop worked 3 of 3 on 2026-10-22), the long walk to the Disciple's stand,
