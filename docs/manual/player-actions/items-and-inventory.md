@@ -4,7 +4,7 @@ title: Items and inventory
 description: Read the character's inventory and equipment, move items between slots and bags, use an item, and mount or dismount.
 tags: [player-actions, items, inventory, equipment, mounts]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-02T22:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-03T03:30:00Z }
 sources:
   - id: inventory
     resource: internal/forever/world/inventory.go
@@ -66,10 +66,12 @@ or map change, and `stale_reason` says what was lost. Destructive steps refuse t
 than act on a guessed position. An equipment change is written as a `PlayerData` update naming the `VisibleItems`
 entries of the slots it touched, then an `ActivePlayerData` update naming the moved `InvSlots`; the client steps
 over those visible-item entries and reads the slots, so an unequip or equip done on the server (a `.tb unequip`,
-another player's swap) places the moved item on the client too. On ForeverCore 0.1.40 the same block carries the
-character sheet's two +hit totals (`UiHitModifier` and `UiSpellHitModifier`); the client steps over them as well.
-Any other field the client does not decode still marks the slots lost, and so does a block whose values end before
-the fields its own mask named.
+another player's swap) places the moved item on the client too. On ForeverCore 0.1.40 an equipment change also
+carries what its stat recompute writes into the same block: the character sheet's two +hit totals (`UiHitModifier`,
+`UiSpellHitModifier`), the melee expertise, the healing-done and spell-power modifiers, the seven-element per-school
+damage-done arrays, the weapon multipliers, the combat ratings and `NoReagentCostMask`. Every one of them is a 32-bit
+value, so the client steps over each and still reads the slots. Any other field the client does not decode still marks
+the slots lost, and so does a block whose values end before the fields its own mask named.
 
 `placed: false` marks an item that arrived after the login snapshot (a purchase, a loot): the item's own block names
 no slot, so its position is unknown until the push result that follows the gain, or the next login. `unconfirmed`
