@@ -648,7 +648,8 @@ type session struct {
 	nameAsks map[wire.GUID]nameAsk
 	// nameAskLast is when the last name query of a dungeon port went out (dungeonNameAskGap).
 	nameAskLast time.Time
-	// realmPingAt is when a serving session next pings the realm socket (serveRealmPing).
+	// realmPingAt is when the session next pings the realm socket (keepAlivePing; the serve idle tick and every
+	// session wait call it).
 	realmPingAt time.Time
 	// realmPingSerial is the last serial the realm socket's ping used; nameScanAt is when the idle tick next scans for
 	// unnamed players (serveIdleTick); cooldownScanAt is the 1 s cooldown-expiry tick.
@@ -3322,6 +3323,11 @@ func (s *session) nextExceptCtx(ctx context.Context, what string, timeout time.D
 		if err := s.flightTick(now); err != nil {
 			return event{}, err
 		}
+		// The realm socket's keep-alive is every session's, not only the serving daemon's: a run that waits sends
+		// nothing on it, and the core closes the socket of a session that sends nothing for
+		// SocketTimeOutTimeActive (60 s) while the socket's own read deadline is the same bound. A wait that spans
+		// the ping's turn wakes for it below, so a long cast, walk or stay wait does not skip the ping.
+		s.keepAlivePing()
 		remaining := time.Until(end)
 		if s.flight != nil && !s.mapChg.between {
 			next := s.flight.nextBeat
@@ -3338,6 +3344,11 @@ func (s *session) nextExceptCtx(ctx context.Context, what string, timeout time.D
 				// waiting out this call's longer one.
 				remaining = left
 			}
+		}
+		pingWake := false
+		if d := time.Until(s.realmPingAt); d > 0 && d < remaining {
+			remaining = d
+			pingWake = true
 		}
 		if remaining <= 0 {
 			if err := s.mapChangeTimedOut(); err != nil {
@@ -3376,6 +3387,11 @@ func (s *session) nextExceptCtx(ctx context.Context, what string, timeout time.D
 			if silent {
 				s.markStale(silentSide(ignore))
 				return event{}, s.silenceLost(ignore)
+			}
+			// The keep-alive's turn is not this wait's end: it is sent at the top of the next pass, and the wait
+			// goes on for its own deadline.
+			if pingWake && time.Now().Before(end) {
+				continue
 			}
 			// The timer may have been shortened by the map change's own deadline: that ended the run, and it must
 			// not look like this wait's own timeout to a caller that treats one as the end of a stay.
