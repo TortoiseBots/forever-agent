@@ -110,6 +110,22 @@ class OutDirGuardTest(unittest.TestCase):
             EM.write_stamp(out, [])
             self._run(src, out)  # its own stamp: allowed, no exit
 
+    def test_an_out_named_like_a_managed_path_is_refused(self):
+        # Publishing an export AT art.mapart-old would make the next rebuild of art delete it (it carries an export stamp
+        # and is the folder art parks its previous export in). The tool's own names are reserved for both flags.
+        with tempfile.TemporaryDirectory() as root:
+            src = os.path.join(root, "src")
+            os.makedirs(src)
+            for name in ("art.mapart-old", "art.mapart-build-x", "art.mapart-lock"):
+                out = os.path.join(root, name)
+                os.makedirs(out)
+                with self.assertRaises(SystemExit):
+                    self._run(src, out)
+            src2 = os.path.join(root, "bake.mapart-old")
+            os.makedirs(src2)
+            with self.assertRaises(SystemExit):
+                self._run(src2, os.path.join(root, "out"))
+
     def test_a_foreign_parked_folder_is_refused(self):
         # A <out>.mapart-old this tool did not write is refused before the build touches anything.
         with tempfile.TemporaryDirectory() as root:

@@ -63,11 +63,12 @@ func readInRoot(root *os.Root, name string, max int64) ([]byte, error) {
 
 // mapArtPath is the shape of a tile file and of what /mapart/ hands out: folders of letters, digits, dots, dashes and underscores,
 // ending in a .png, each segment starting with a letter or a digit. An absolute path, a backslash, a dot-dot and a dot file are
-// refused before SafeJoin ever sees them.
+// refused before any open.
 var mapArtPath = regexp.MustCompile(`^(?:[A-Za-z0-9][A-Za-z0-9._-]*/)*[A-Za-z0-9][A-Za-z0-9._-]*\.png$`)
 
-// mapArtNoFolder is the one line the page gets when the dashboard runs without the folder.
-const mapArtNoFolder = "No map art: the dashboard has no --map-art folder"
+// mapArtNoFolder is the one line the page gets when the dashboard runs without the folder. It is an error string, so it
+// keeps the lower-case convention; mapArtMissing capitalises it for the page like every other reason.
+const mapArtNoFolder = "no map art: the dashboard has no --map-art folder"
 
 // MapArtTile is one pre-baked picture of a layer, ready for the page: the rectangle it covers in the drawing's plane (the plane
 // Project makes, the same one OverlayRect fills for a minimap picture: x,y is its top-left corner and w,h its size in yards) and
@@ -131,57 +132,57 @@ func LoadMapArt(dir string, id uint32) (MapArt, error) {
 	}
 	root, err := openArtRoot(dir)
 	if err != nil {
-		return MapArt{}, fmt.Errorf("Map art for map %d is unusable: the --map-art folder cannot be read", id)
+		return MapArt{}, fmt.Errorf("map art for map %d is unusable: the --map-art folder cannot be read", id)
 	}
 	defer root.Close()
 	base := strconv.FormatUint(uint64(id), 10)
 	b, err := readInRoot(root, base+".json", maxMapArtManifest)
 	if err != nil {
 		if errors.Is(err, errTooBig) {
-			return MapArt{}, fmt.Errorf("Map art for map %d is unusable: %s.json is bigger than a manifest", id, base)
+			return MapArt{}, fmt.Errorf("map art for map %d is unusable: %s.json is bigger than a manifest", id, base)
 		}
 		if errors.Is(err, fs.ErrNotExist) {
-			return MapArt{}, fmt.Errorf("No map art for map %d: the folder has no %s.json", id, base)
+			return MapArt{}, fmt.Errorf("no map art for map %d: the folder has no %s.json", id, base)
 		}
-		return MapArt{}, fmt.Errorf("Map art for map %d is unusable: %s.json is not a manifest", id, base)
+		return MapArt{}, fmt.Errorf("map art for map %d is unusable: %s.json is not a manifest", id, base)
 	}
 	var man mapArtManifest
 	if err := json.Unmarshal(b, &man); err != nil {
-		return MapArt{}, fmt.Errorf("Map art for map %d is not JSON", id)
+		return MapArt{}, fmt.Errorf("map art for map %d is not JSON", id)
 	}
 	if man.Map == nil {
-		return MapArt{}, fmt.Errorf("Map art for map %d has no map id: %s.json must say which map it is", id, base)
+		return MapArt{}, fmt.Errorf("map art for map %d has no map id: %s.json must say which map it is", id, base)
 	}
 	if *man.Map != id {
-		return MapArt{}, fmt.Errorf("Map art for map %d is %s.json of map %d: the file's name and its map must agree", id, base, *man.Map)
+		return MapArt{}, fmt.Errorf("map art for map %d is %s.json of map %d: the file's name and its map must agree", id, base, *man.Map)
 	}
 	if len(man.Layers) == 0 {
-		return MapArt{}, fmt.Errorf("Map art for map %d has no layers", id)
+		return MapArt{}, fmt.Errorf("map art for map %d has no layers", id)
 	}
 	art := MapArt{Map: id, Name: man.Name, Layers: make([]MapArtLayer, 0, len(man.Layers))}
 	for _, in := range man.Layers {
 		if strings.TrimSpace(in.ID) == "" {
-			return MapArt{}, fmt.Errorf("Map art for map %d has a layer without an id", id)
+			return MapArt{}, fmt.Errorf("map art for map %d has a layer without an id", id)
 		}
 		if in.Style != "" && in.Style != "terrain" && in.Style != "atlas" {
-			return MapArt{}, fmt.Errorf("Map art for map %d: layer %q has style %q, want \"terrain\", \"atlas\" or nothing", id, in.ID, in.Style)
+			return MapArt{}, fmt.Errorf("map art for map %d: layer %q has style %q, want \"terrain\", \"atlas\" or nothing", id, in.ID, in.Style)
 		}
 		if math.IsNaN(in.MaxYPP) || math.IsInf(in.MaxYPP, 0) || in.MaxYPP < 0 {
-			return MapArt{}, fmt.Errorf("Map art for map %d: layer %q has max_ypp %v, want a zoom in yards per pixel or 0 for every zoom", id, in.ID, in.MaxYPP)
+			return MapArt{}, fmt.Errorf("map art for map %d: layer %q has max_ypp %v, want a zoom in yards per pixel or 0 for every zoom", id, in.ID, in.MaxYPP)
 		}
 		if len(in.Tiles) == 0 {
-			return MapArt{}, fmt.Errorf("Map art for map %d: layer %q has no tiles", id, in.ID)
+			return MapArt{}, fmt.Errorf("map art for map %d: layer %q has no tiles", id, in.ID)
 		}
 		l := MapArtLayer{ID: in.ID, Label: in.Label, Style: in.Style, MaxYPP: in.MaxYPP, Tiles: make([]MapArtTile, 0, len(in.Tiles))}
 		for _, t := range in.Tiles {
 			if !mapArtPath.MatchString(t.File) {
-				return MapArt{}, fmt.Errorf("Map art for map %d: layer %q names %q, want a relative .png inside the folder", id, in.ID, t.File)
+				return MapArt{}, fmt.Errorf("map art for map %d: layer %q names %q, want a relative .png inside the folder", id, in.ID, t.File)
 			}
 			if !finiteRect(t.X, t.Y, t.W, t.H) || t.W <= 0 || t.H <= 0 {
-				return MapArt{}, fmt.Errorf("Map art for map %d: tile %q has rectangle %v,%v %vx%v, want finite numbers and a size above zero", id, t.File, t.X, t.Y, t.W, t.H)
+				return MapArt{}, fmt.Errorf("map art for map %d: tile %q has rectangle %v,%v %vx%v, want finite numbers and a size above zero", id, t.File, t.X, t.Y, t.W, t.H)
 			}
 			if st, err := root.Stat(t.File); err != nil || !st.Mode().IsRegular() {
-				return MapArt{}, fmt.Errorf("Map art for map %d: tile %q is not in the folder", id, t.File)
+				return MapArt{}, fmt.Errorf("map art for map %d: tile %q is not in the folder", id, t.File)
 			}
 			l.Tiles = append(l.Tiles, MapArtTile{URL: "/mapart/" + base + "/" + t.File, X: t.X, Y: t.Y, W: t.W, H: t.H})
 		}
@@ -290,13 +291,13 @@ func mapArtListed(root *os.Root, dir string, id uint32, file string) (bool, erro
 	b, err := readInRoot(root, base+".json", maxMapArtManifest)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return false, fmt.Errorf("No map art for map %d: the folder has no %s.json", id, base)
+			return false, fmt.Errorf("no map art for map %d: the folder has no %s.json", id, base)
 		}
-		return false, fmt.Errorf("Map art for map %d is unusable: %s.json is not a manifest", id, base)
+		return false, fmt.Errorf("map art for map %d is unusable: %s.json is not a manifest", id, base)
 	}
 	var man mapArtManifest
 	if err := json.Unmarshal(b, &man); err != nil || man.Map == nil || *man.Map != id {
-		return false, fmt.Errorf("Map art for map %d is unusable: %s.json is not a manifest", id, base)
+		return false, fmt.Errorf("map art for map %d is unusable: %s.json is not a manifest", id, base)
 	}
 	for _, l := range man.Layers {
 		for _, t := range l.Tiles {
@@ -354,12 +355,24 @@ func serveMapArtImage(w http.ResponseWriter, r *http.Request, dir string) {
 	http.ServeContent(w, r, file, st.ModTime(), f)
 }
 
+// upperFirst makes a lower-case error string the page's one-line reason: every reason the page shows starts with a
+// capital, while Go error strings keep the lower-case convention staticcheck holds them to.
+func upperFirst(r string) string {
+	if r == "" {
+		return r
+	}
+	if c := r[0]; c >= 'a' && c <= 'z' {
+		return string(c-'a'+'A') + r[1:]
+	}
+	return r
+}
+
 // mapArtMissing answers 404 with one line of reason, the shape a minimap slot without a picture carries: {"reason":"..."}. The
-// reason is held to one line like every other hand-written text the page shows.
+// reason is held to one line like every other hand-written text the page shows, and starts with a capital like the others.
 func mapArtMissing(w http.ResponseWriter, reason string) {
 	b, _ := json.Marshal(struct {
 		Reason string `json:"reason"`
-	}{shortReason(reason)})
+	}{upperFirst(shortReason(reason))})
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusNotFound)
@@ -391,11 +404,11 @@ func MapArtIndex(dir string) ([]MapArtIndexEntry, error) {
 	}
 	ents, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, errors.New("No map art: the --map-art folder cannot be read")
+		return nil, errors.New("no map art: the --map-art folder cannot be read")
 	}
 	root, err := openArtRoot(dir)
 	if err != nil {
-		return nil, errors.New("No map art: the --map-art folder cannot be read")
+		return nil, errors.New("no map art: the --map-art folder cannot be read")
 	}
 	defer root.Close()
 	type candidate struct {

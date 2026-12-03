@@ -321,7 +321,7 @@ before.
 `<DIR>/zone_shapes.json` holds the add-on's own 33.3-yard cell raster — one UiMap per cell — and the rings of every
 zone. Both are served as they are: `GET /api/mapdata/zones` and `GET /api/mapdata/zone-shapes`;
 `GET /api/mapdata/world` serves `world.json`. Each answers 404 with a one-line `reason` when the folder has no such
-file, reads with the same `SafeJoin` as every other served file, and refuses a file over 8 MB.
+file, reads through an `os.Root` anchored at the folder like every other served file, and refuses a file over 8 MB.
 
 A zone's name sits at the zone's own centre, never on the visible slice of it, and is dropped rather than moved
 when it would overlap a name already placed: the smallest box places first, a container (`depth` below 2) is never
@@ -357,13 +357,15 @@ python tools/mapart/export_mapart.py --map-dir <extract> --out <folder> --check
 unique staging folder beside `--out`, carrying the export stamp and a staging marker that names that exact `--out`
 from the moment it is made, and swapped in only when it passes, so a failed run leaves the previous export in
 place. `--out` must be empty or carry the stamp this tool wrote: the stamp holds the tool's own name, so a file of
-that name from somewhere else is refused. The destination is checked again just before the swap, and a folder that
-appeared or changed while the build ran is kept, never deleted. One export runs per `--out` at a time; a lock file
-beside the folder enforces it. The next run removes a killed run's staging folder only when its marker names this
-`--out` (a finished export published under a similar name is left alone), puts a parked previous export back only
-when that folder carries the stamp, and refuses a `--map-dir` that sits inside any path it manages. `--out` may not
-overlap `--map-dir`. `--check` runs the verification alone: every manifest is held to the dashboard's own rules, so
-a layer with no tiles (a map with no capital art, say) fails here instead of becoming a map the page silently drops.
+that name from somewhere else is refused. Neither `--map-dir` nor `--out` may name a path the tool reserves for
+itself (`…mapart-old`, `…mapart-lock`, `…mapart-build-…`), so no command can publish an export into a folder the
+next rebuild manages. The destination is checked again just before the swap, and a folder that appeared or changed
+while the build ran is kept, never deleted. One export runs per `--out` at a time; a lock file beside the folder
+enforces it. The next run removes a killed run's staging folder only when its marker names this `--out` (a finished
+export published under a similar name is left alone), puts a parked previous export back only when that folder
+carries the stamp, and refuses a `--map-dir` that sits inside any path it manages. `--check` runs the verification
+alone: every manifest is held to the dashboard's own rules, so a layer with no tiles (a map with no capital art,
+say) fails here instead of becoming a map the page silently drops.
 
 The pictures come from the game client and are never committed: the folder is produced locally and passed to
 `forever-agent dashboard --map-art DIR` at run time.

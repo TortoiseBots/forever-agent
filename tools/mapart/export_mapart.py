@@ -124,10 +124,23 @@ def staging_ok(path, out_dir):
             and doc.get("staging_for") == _real(out_dir))
 
 
+def _reserved_name(path):
+    """True when the last component of path is a name this tool reserves: <anything>.mapart-old, <anything>.mapart-lock or
+    a staging folder <anything>.mapart-build-*. An ordinary command must not publish an export into a path the tool
+    itself manages."""
+    name = os.path.basename(os.path.normpath(os.path.abspath(path))).lower()
+    return (name.endswith(OLD_SUFFIX) or name.endswith(LOCK_SUFFIX)
+            or (BUILD_SUFFIX + "-") in name)
+
+
 def check_out_dir(src_dir, out_dir):
     """Refuse an --out this tool must not replace: one overlapping the source, or a non-empty folder it did not write.
     The source is also checked against every path the tool manages, so a source nested inside a staging or parked folder
-    is refused before any cleanup can touch it."""
+    is refused before any cleanup can touch it. Neither flag may name one of the tool's own managed paths."""
+    for label, path in (("--map-dir", src_dir), ("--out", out_dir)):
+        if _reserved_name(path):
+            die("refusing: %s names a path this tool manages (%s); a name carrying %s or ending in %s is reserved"
+                % (label, os.path.basename(os.path.normpath(path)), BUILD_SUFFIX + "-*", OLD_SUFFIX))
     for managed in _managed_paths(out_dir):
         src, path = _real(src_dir), _real(managed)
         if _inside(src, path) or _inside(path, src):
