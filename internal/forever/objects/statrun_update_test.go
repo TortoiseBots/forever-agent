@@ -124,7 +124,7 @@ func TestActivePlayerUpdateTruncatedTrailingStatsLoseTheirSlots(t *testing.T) {
 	b.WriteU32(uint32(1) << uint(TypeActivePlayer))
 	writeClassicMaskHeader(b, blocks)
 	b.FlushBits()
-	b.WriteFloat32(11.5)          // MainhandExpertise
+	b.WriteFloat32(11.5)             // MainhandExpertise
 	wire.WritePackedGUID(b, apSword) // the slot
 	// CombatRatings[24] is missing: the declared trailing value has no bytes.
 	u, err := ParseUpdateObjectForBuild(updateObjectPayload(apSelf, b.Bytes()), pinnedRealmBuild)
