@@ -53,7 +53,12 @@ type playerGearWorld struct {
 	noGearShow      bool
 	noGearGUID      bool
 	refuseUnequip   bool
-	target          string
+	// dead makes the module refuse every item move player_dead (the corpse
+	// cannot wear or take off anything) and the status read name it dead; the
+	// GM's `.revive` clears it unless reviveFails is set.
+	dead        bool
+	reviveFails bool
+	target      string
 	// stale is the client's inventory stale flag (the `inv` answer's stale_reason), and expects is how many
 	// expect_item_change announcements the serve holds. A server-side item command on the player produces an
 	// ActivePlayerData update the client cannot decode: announced as the bench's own move it never marks the
@@ -116,9 +121,9 @@ func newPlayerGearWorld(t *testing.T) *playerGearWorld {
 	sf.runner.now = jumpClock(time.Second)
 	f.statusFn = func() map[string]any {
 		gw.mu.Lock()
-		target := gw.target
+		target, dead := gw.target, gw.dead
 		gw.mu.Unlock()
-		return map[string]any{"state": "in_world", "guid": gTester, "character": "Atank", "level": 40, "mono_ms": 1000, "target": target}
+		return map[string]any{"state": "in_world", "guid": gTester, "character": "Atank", "level": 40, "mono_ms": 1000, "target": target, "dead": dead}
 	}
 	f.hook = gw.hook
 	return gw
@@ -353,6 +358,10 @@ func (gw *playerGearWorld) hook(method string, params map[string]any) {
 		defer gw.mu.Unlock()
 		gw.gmLines = append(gw.gmLines, text)
 		switch {
+		case text == ".revive":
+			if !gw.reviveFails {
+				gw.dead = false
+			}
 		case strings.HasPrefix(text, ".learn "):
 			var sp int
 			if _, err := fmt.Sscanf(text, ".learn %d", &sp); err == nil {
@@ -510,6 +519,9 @@ func (gw *playerGearWorld) tbAnswer(line string) []string {
 		}
 		n, err := strconv.Atoi(f[i])
 		return n, err == nil
+	}
+	if gw.dead && (f[1] == "unequip" || f[1] == "equip" || f[1] == "removeitem") {
+		return []string{fmt.Sprintf("%s bot=%s guid=%s result=refused why=player_dead", f[1], f[2], f[len(f)-1])}
 	}
 	switch f[1] {
 	case "gear":

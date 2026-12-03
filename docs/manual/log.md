@@ -2,6 +2,8 @@
 
 ## 2026-12-03
 
+* **Fix**: The trial bench's teardown in [trials](testing/trials.md) raises the bench's own character with `.revive` before the gear put-back when it died in the trial (the module refuses every item move on a corpse, `player_dead`), retries a move the module answers `player_dead` once after a forced revive, and when the character cannot be raised keeps the gear record whole and ends the trial `INVALID` without blocking the character, so the next trial's setup revives it, replays the record and puts the gear back instead of stopping on `the previous trial left the player's own gear different`. The page also names what a `SKIPPED needs=bot_items` row means on a reused box (an unproven earlier run's records on the bench character).
+
 * **Fix**: The client reads an equipment change on ForeverCore 0.1.40 in [items and inventory](player-actions/items-and-inventory.md) even when the stat recompute travels with it: the melee expertise, the healing-done and spell-power modifiers, the per-school damage-done arrays, the weapon multipliers, the combat ratings and `NoReagentCostMask` are all 32-bit values and are stepped over, so the `InvSlots` behind them are read and the inventory no longer goes stale before a trial's kit is on.
 
 * **Fix**: The trial bench's teardown in [trials](testing/trials.md) runs every call on its own bounded context (a bot gear read, a `.tb itemscan`, a removal, a re-equip): a clear with one read and one removal per journaled copy of many items no longer runs out of a shared budget, so its last copies are removed instead of answered `cancelled: the call was aborted and the connection is closed`. A session that answers nothing still leaves every grant record and player-gear entry in its journal for the next start.

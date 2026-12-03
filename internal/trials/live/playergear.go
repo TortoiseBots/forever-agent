@@ -407,6 +407,13 @@ type playerGearIO struct {
 	// earlier move (or the trial's own connection) already spent; a caller
 	// without one keeps the context it was given.
 	Step func() (context.Context, context.CancelFunc)
+	// Revive, when set, raises the bench's own character with the GM's own
+	// `.revive` and proves it alive by a fresh status read. force sends the
+	// command even when the status read says alive (the module answered
+	// player_dead, so its word outranks a stale flag). The put-back is refused
+	// while the character is dead (EQUIP_ERR_PLAYER_DEAD), so the record is
+	// settled only after this ran. nil means no revive is available.
+	Revive func(ctx context.Context, force bool) error
 	// gone is the last call whose answer was the session being gone (an
 	// aborted call or a typed disconnect): it proves nothing about the gear,
 	// so the restore says the session is lost instead of reporting the failed
@@ -1195,6 +1202,10 @@ type playerGearRestore struct {
 	OK       bool
 	Diff     string
 	Lost     error
+	// Dead is set when the character is dead and could not be revived: the
+	// record (moves and snapshot) is kept untouched and the next trial's
+	// setup replays it after its own revive, so the character is not blocked.
+	Dead bool
 }
 
 // undoAttempts bounds how often one move's undo is sent when every call comes
@@ -1223,6 +1234,7 @@ func restorePlayerGear(ctx context.Context, rep *Repeat, tb *tbcmd.Client, path,
 		return playerGearRestore{Evidence: "the player gear record is unreadable: " + err.Error()}
 	}
 	io := &playerGearIO{Client: rep.Client, TB: tb, Player: player, Ledger: rep.Ledger, Landings: rep.gearLandings()}
+	io.Revive = playerRevive(rep.Client, rep.Guard, rep.Ledger, player, 0, 0)
 	if teardown != nil {
 		io.Step = func() (context.Context, context.CancelFunc) { return teardown(ctx) }
 	}
@@ -1247,6 +1259,11 @@ func recoverPlayerGear(ctx context.Context, io *playerGearIO, path string, st *p
 func recoverPlayerGearResult(ctx context.Context, io *playerGearIO, path string, st *playerGearState) playerGearRestore {
 	if len(st.Moves) == 0 && !st.SnapshotSet {
 		return playerGearRestore{Evidence: "no player gear move to restore", OK: true}
+	}
+	if why := io.ensureAlive(ctx); why != "" {
+		// The put-back would be refused player_dead on every move. Nothing
+		// was moved: the record stays as it is for the next setup to replay.
+		return playerGearRestore{Evidence: why, Dead: true}
 	}
 	total := len(st.Moves)
 	undone := 0
@@ -1370,6 +1387,7 @@ func (io *playerGearIO) wornPiecesStep(ctx context.Context) (map[int]playerGearP
 // the lost session and leaves the record for a live session's next run.
 func (io *playerGearIO) undoMoveStep(ctx context.Context, st *playerGearState, mv playerGearMove, worn map[int]playerGearPiece) error {
 	var last error
+	revived := false
 	for attempt := 1; attempt <= undoAttempts; attempt++ {
 		stepCtx, cancel := io.stepCtx(ctx)
 		uerr := io.undoMove(stepCtx, st, mv, worn)
@@ -1379,6 +1397,23 @@ func (io *playerGearIO) undoMoveStep(ctx context.Context, st *playerGearState, m
 			return nil
 		}
 		last = uerr
+		if !revived && isPlayerDeadErr(uerr) && io.Revive != nil {
+			// The module says the character is dead although the status read
+			// did not: raise it (forced) and send the move again on a fresh
+			// worn read. This does not use up an attempt.
+			revived = true
+			rctx, rcancel := io.stepCtx(ctx)
+			rerr := io.Revive(rctx, true)
+			rcancel()
+			if rerr != nil {
+				return fmt.Errorf("%s; the revive failed: %w", uerr.Error(), rerr)
+			}
+			if next, nerr := io.wornPiecesStep(ctx); nerr == nil {
+				worn = next
+			}
+			attempt--
+			continue
+		}
 		if !CallAborted(uerr) || attempt == undoAttempts {
 			return uerr
 		}
@@ -1621,4 +1656,83 @@ func equipRowGUID(eq EquipmentSnapshot, slot int, entry int64) (string, bool) {
 		return row.GUID, true
 	}
 	return "", false
+}
+
+// isPlayerDeadErr reports the module's refusal of a move on a dead character
+// (EQUIP_ERR_PLAYER_DEAD, error code player_dead).
+func isPlayerDeadErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error() + " " + tbErrText(err, nil))
+	return strings.Contains(low, "player_dead") || strings.Contains(low, "player dead")
+}
+
+// ensureAlive revives the bench's own character when a fresh status read
+// names it dead, before the record's put-back. It returns "" when the
+// character is alive (or no revive is wired), else the reason it is still
+// dead.
+func (io *playerGearIO) ensureAlive(ctx context.Context) string {
+	if io.Revive == nil {
+		return ""
+	}
+	rctx, cancel := io.stepCtx(ctx)
+	defer cancel()
+	if err := io.Revive(rctx, false); err != nil {
+		return "the player " + io.Player + " is dead and cannot be revived (" + err.Error() +
+			"); the gear record is kept and the next trial's setup puts the gear back"
+	}
+	return ""
+}
+
+// playerRevive builds the revive of the bench's own character: a status read,
+// then (when it reads dead, or force is set) the GM's own `.revive` through
+// the guard, then a bounded wait until the status reads alive. nil when there
+// is no client or guard to do it with.
+func playerRevive(cl *Client, g *Guard, ledger *Ledger, name string, wait, poll time.Duration) func(context.Context, bool) error {
+	if cl == nil || g == nil {
+		return nil
+	}
+	if wait <= 0 {
+		wait = 6 * time.Second
+	}
+	if poll <= 0 {
+		poll = 500 * time.Millisecond
+	}
+	return func(ctx context.Context, force bool) error {
+		st, err := cl.StatusOf(ctx)
+		if err != nil {
+			// An unread status proves nothing about death: the put-back goes
+			// on and its own answers (player_dead, a lost session) decide.
+			return nil
+		}
+		if !st.Dead && !force {
+			return nil
+		}
+		if serr := g.Send(ctx, "revive", TargetSelf, st.GUID); serr != nil {
+			return fmt.Errorf(".revive: %w", serr)
+		}
+		deadline := time.Now().Add(wait)
+		for {
+			now, rerr := cl.StatusOf(ctx)
+			if rerr == nil && !now.Dead {
+				if ledger != nil {
+					ledger.Add(map[string]any{"kind": "player_revived", "player": name, "ok": true,
+						"evidence": name + " is alive after .revive, before the gear put-back"})
+				}
+				return nil
+			}
+			if cerr := ctx.Err(); cerr != nil {
+				return fmt.Errorf("the revive cannot be proved: %w", cerr)
+			}
+			if !time.Now().Before(deadline) {
+				if ledger != nil {
+					ledger.Add(map[string]any{"kind": "player_revived", "player": name, "ok": false,
+						"evidence": name + " is still dead after .revive"})
+				}
+				return fmt.Errorf("still dead after .revive")
+			}
+			sleepCtx(ctx, poll)
+		}
+	}
 }

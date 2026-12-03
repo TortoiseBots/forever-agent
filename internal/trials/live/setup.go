@@ -1081,9 +1081,11 @@ func (s *LiveSetup) playerGearIOOf(r *Repeat, player string) *playerGearIO {
 	if r != nil {
 		landings = r.gearLandings()
 	}
-	return &playerGearIO{Client: s.clientOr(r), TB: tbcmd.NewClient(s.runnerOr(r)), Player: player,
+	io := &playerGearIO{Client: s.clientOr(r), TB: tbcmd.NewClient(s.runnerOr(r)), Player: player,
 		Ledger: s.ledgerOr(r), Wait: s.equipWaitVal(), Poll: s.equipPollVal(), Timeout: s.timeoutVal(),
 		Landings: landings}
+	io.Revive = playerRevive(io.Client, s.guardOr(r), io.Ledger, player, s.combatWaitVal(), s.combatPollVal())
+	return io
 }
 
 // beginPlayerGear makes the player's record ready for this trial's moves. An

@@ -613,6 +613,18 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 			problems = append(problems, "player gear not restored: "+trimReason(why))
 			blocked[player] = "player gear not restored: " + trimReason(why)
 			r.noteGearNotRestored(player, why)
+		case res.Dead:
+			// The player is dead and the revive failed: no move was tried and
+			// the record (moves and snapshot) is kept as it was. The trial is
+			// INVALID with the reason; the character is NOT blocked, because
+			// the next trial's setup revives it and replays the record (the
+			// gear is put back there) instead of refusing to start.
+			r.logf("%s: player gear not restored: %s", trialID, res.Evidence)
+			problems = append(problems, "player gear not restored: "+trimReason(res.Evidence))
+			if r.gearUnproved == nil {
+				r.gearUnproved = map[string]string{}
+			}
+			r.gearUnproved[player] = res.Evidence
 		case res.Diff != "":
 			// A worn slot still differs from the pre-trial snapshot: the
 			// trial is INVALID and the sweep stops (a later trial must not
