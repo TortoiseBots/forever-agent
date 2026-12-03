@@ -20,8 +20,11 @@ Usage:
 Without --check the folder is built in a staging folder beside --out, verified
 there, and only then swapped in, so a failed run leaves the previous export
 untouched. --out must be empty or carry the stamp a previous export wrote, and
-it may not overlap --map-dir. With --check only the verification pass runs
-against an existing folder. Exit code is non-zero on any verification failure.
+it may not overlap --map-dir; the destination is checked again at publication,
+and a folder without this tool's stamp is kept, never deleted. One export per
+--out runs at a time (a lock file sits beside it). With --check only the
+verification pass runs against an existing folder. Exit code is non-zero on any
+verification failure.
 """
 
 import argparse
@@ -32,7 +35,8 @@ import random
 import re
 import shutil
 import sys
-import tempfile
+from typing import NoReturn
+
 from PIL import Image, ImageDraw
 
 # Layer table: id, label, style, max_ypp, file pattern.
@@ -52,11 +56,19 @@ ROUND_DIGITS = 6
 # The dashboard's own rule for a tile file name (internal/dashboard/mapart.go): a relative .png, every segment starting
 # with a letter or a digit. A manifest the dashboard would refuse must fail verification here too.
 MAPART_FILE_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9._-]*/)*[A-Za-z0-9][A-Za-z0-9._-]*\.png$")
-# STAMP marks a folder this tool wrote: the only non-empty --out a rebuild may replace.
+# STAMP marks a folder this tool wrote: the only non-empty --out a rebuild may replace. Its content names the tool, so a
+# folder that merely holds a file of that name is not ours. STAMP_TOOL is that name.
 STAMP = ".mapart-stamp"
+STAMP_TOOL = "tools/mapart/export_mapart.py"
+# LOCK, BUILD and OLD are the names this tool uses beside --out, in its own namespace: the per-destination lock, the
+# staging folder a build writes and verifies, and the parked previous export. Fixed names, not random ones, so a killed
+# run leaves evidence the next run can clean up or restore instead of an unknown temp tree.
+LOCK_SUFFIX = ".mapart-lock"
+BUILD_SUFFIX = ".mapart-build"
+OLD_SUFFIX = ".mapart-old"
 
 
-def die(msg):
+def die(msg) -> NoReturn:
     print("ERROR: %s" % msg, file=sys.stderr)
     sys.exit(2)
 
@@ -82,9 +94,40 @@ def check_out_dir(src_dir, out_dir):
         die("--out is not a folder: %s" % out)
     if os.path.isdir(out):
         names = os.listdir(out)
-        if names and STAMP not in names:
+        if names and not stamp_ok(out):
             die("refusing to replace %s: it is not empty and carries no %s stamp from a previous export; "
                 "point --out at an empty folder or at the folder this tool wrote" % (out, STAMP))
+
+
+def stamp_ok(out_dir):
+    """True when the folder carries the stamp this tool writes, with this tool's name in it: a folder that merely holds a
+    file named .mapart-stamp (empty, another tool's, or not JSON) is not ours."""
+    try:
+        with open(os.path.join(out_dir, STAMP), "r", encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    return isinstance(doc, dict) and doc.get("tool") == STAMP_TOOL
+
+
+def acquire_lock(out_dir):
+    """Take the per-destination lock beside --out, so two exports cannot stage and swap over each other. Returns its path."""
+    path = out_dir + LOCK_SUFFIX
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        die("another export is building %s (lock %s is held); wait for it, or delete the lock if no export is running"
+            % (out_dir, path))
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("%d\n" % os.getpid())
+    return path
+
+
+def release_lock(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 def write_stamp(out_dir, ids):
@@ -94,18 +137,34 @@ def write_stamp(out_dir, ids):
 
 
 def swap_in(staging, out_dir):
-    """Replace out_dir with staging after a clean verify; the old folder is kept until the new one is in place."""
-    old = None
+    """Replace out_dir with staging after a clean verify. The destination is re-checked at publication: a folder that
+    appeared or changed while the export was building is refused, never deleted, and any folder without our stamp is
+    kept. The previous export is parked beside --out until the new one is in place, and a killed run's parked folder is
+    put back by the next run instead of being deleted."""
+    old = out_dir + OLD_SUFFIX
+    if os.path.exists(old):
+        if os.path.isdir(out_dir) and stamp_ok(out_dir):
+            shutil.rmtree(old, ignore_errors=True)  # a killed run's leftover; --out is the live export
+        elif not os.path.isdir(out_dir):
+            os.replace(old, out_dir)  # a killed run parked the previous export: put it back before anything else
     if os.path.isdir(out_dir):
-        old = out_dir + ".old-%d" % os.getpid()
-        os.replace(out_dir, old)
+        names = os.listdir(out_dir)
+        if names and not stamp_ok(out_dir):
+            die("refusing to replace %s: it changed while the export was building and carries no %s stamp from this tool"
+                % (out_dir, STAMP))
+    parked = False
     try:
+        if os.path.isdir(out_dir):
+            if os.path.exists(old):
+                shutil.rmtree(old, ignore_errors=True)
+            os.replace(out_dir, old)
+            parked = True
         os.replace(staging, out_dir)
-    except OSError:
-        if old is not None:
+    except BaseException:
+        if parked and not os.path.isdir(out_dir):
             os.replace(old, out_dir)
         raise
-    if old is not None:
+    if parked:
         shutil.rmtree(old, ignore_errors=True)
 
 
@@ -695,13 +754,21 @@ def main(argv=None):
         return
 
     # --- rebuild -----------------------------------------------------------
-    # The new folder is built and verified in a staging folder beside --out, then swapped in: a failed run leaves the
-    # previous export in place, and --out is never deleted before its replacement has proven itself.
+    # The new folder is built and verified in a fixed staging folder beside --out, then swapped in under a per-destination
+    # lock: a failed run leaves the previous export in place, and --out is never deleted before its replacement has proven
+    # itself. A killed run leaves the staging folder, and possibly a parked export, beside --out; the next run removes the
+    # first and puts the second back.
     check_out_dir(src_dir, out_dir)
     parent = os.path.dirname(out_dir) or "."
     os.makedirs(parent, exist_ok=True)
-    staging = tempfile.mkdtemp(prefix=".mapart-build-", dir=parent)
+    lock = acquire_lock(out_dir)
+    staging = out_dir + BUILD_SUFFIX
     try:
+        if os.path.isdir(staging):
+            shutil.rmtree(staging, ignore_errors=True)  # a killed run's staging folder; this run holds the lock
+        if not os.path.isdir(out_dir) and os.path.isdir(out_dir + OLD_SUFFIX):
+            os.replace(out_dir + OLD_SUFFIX, out_dir)  # ... and its parked previous export
+        os.makedirs(staging)
         stats = {"files": 0, "bytes": 0}
         print("Building %s" % out_dir)
         summaries = {}
@@ -741,11 +808,12 @@ def main(argv=None):
         problems = verify(staging, src_dir, ids)
         if problems:
             _finish(problems, staging)
-    except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
-        raise
+        swap_in(staging, out_dir)
+    finally:
+        if os.path.isdir(staging):
+            shutil.rmtree(staging, ignore_errors=True)
+        release_lock(lock)
 
-    swap_in(staging, out_dir)
     print("")
     _finish([], out_dir)
 

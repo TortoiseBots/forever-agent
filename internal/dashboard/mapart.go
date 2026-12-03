@@ -206,11 +206,53 @@ func serveMapArt(w http.ResponseWriter, r *http.Request, dir string) {
 	writeJSON(w, b)
 }
 
-// mapArtListed reports whether the map's manifest names this tile file. It reads the manifest alone, with no per-tile
-// check: the route only needs the manifest's own answer, and the full validation is LoadMapArt's job.
+// mapArtWorld is world.json as the image route needs it: the atlas picture and each continent's terrain crop, by name.
+type mapArtWorld struct {
+	Atlas      string `json:"atlas"`
+	Continents []struct {
+		Terrain string `json:"terrain"`
+	} `json:"continents"`
+}
+
+// mapArtWorldFiles lists the pictures world.json names: the atlas the world frame asks /mapart/<first map>/<atlas> for,
+// and every continent's terrain crop it asks that continent's map for. The names are held to the tile path shape, so a
+// world.json that names anything else admits nothing; a world.json that is missing, oversized, unreadable or not JSON
+// names nothing, and the world view's own 404s say why.
+func mapArtWorldFiles(dir string) map[string]bool {
+	names := map[string]bool{}
+	full, err := SafeJoin(dir, "world.json")
+	if err != nil {
+		return names
+	}
+	b, err := readCapped(full, maxMapData)
+	if err != nil {
+		return names
+	}
+	var w mapArtWorld
+	if json.Unmarshal(b, &w) != nil {
+		return names
+	}
+	if mapArtPath.MatchString(w.Atlas) {
+		names[w.Atlas] = true
+	}
+	for _, c := range w.Continents {
+		if mapArtPath.MatchString(c.Terrain) {
+			names[c.Terrain] = true
+		}
+	}
+	return names
+}
+
+// mapArtListed reports whether the map's art names this file: a picture the map's own <id>.json lists, or one world.json
+// names (the world frame asks for each continent's crop under that continent's map id and for the atlas under the first
+// one, and the exporter lists those pictures in world.json alone). It reads those two files alone, with no per-tile
+// check: the route only needs their own answer, and the full validation is LoadMapArt's job.
 func mapArtListed(dir string, id uint32, file string) (bool, error) {
 	if dir == "" {
 		return false, errors.New(mapArtNoFolder)
+	}
+	if mapArtWorldFiles(dir)[file] {
+		return true, nil
 	}
 	base := strconv.FormatUint(uint64(id), 10)
 	full, err := SafeJoin(dir, base+".json")
@@ -255,7 +297,7 @@ func serveMapArtImage(w http.ResponseWriter, r *http.Request, dir string) {
 		return
 	}
 	if !listed {
-		mapArtMissing(w, "No such map art picture: the map's manifest does not list it")
+		mapArtMissing(w, "No such map art picture: neither the map's manifest nor world.json lists it")
 		return
 	}
 	full, err := SafeJoin(dir, file)
@@ -281,8 +323,13 @@ func mapArtMissing(w http.ResponseWriter, reason string) {
 }
 
 // maxMapArtIndex bounds the art index: a folder of a few continents holds a handful of manifests, and the page only needs the ids
-// and names to offer them.
-const maxMapArtIndex = 64
+// and names to offer them. maxMapArtScan bounds how many candidates the index opens: the answer is the lowest valid ids, so a
+// broken file does not consume a slot, and the scan bound keeps a folder of thousands of broken files from making the route read
+// them all.
+const (
+	maxMapArtIndex = 64
+	maxMapArtScan  = 4 * maxMapArtIndex
+)
 
 // MapArtIndexEntry is one map of the art index: the id the page asks /api/mapart/<id> with, and the name it shows for it.
 type MapArtIndexEntry struct {
@@ -318,14 +365,15 @@ func MapArtIndex(dir string) ([]MapArtIndexEntry, error) {
 		}
 		cands = append(cands, candidate{id: uint32(id), name: e.Name()})
 	}
-	// The cap bounds the scan too, not just the answer: the lowest ids are read and the rest are never opened, so a
-	// folder with thousands of manifests still answers in bounded time.
+	// The answer is the lowest VALID ids: a broken manifest does not consume one of the maxMapArtIndex slots, so a few
+	// corrupt low-id files cannot push the rest out. The scan is bounded too, so a folder of thousands of broken files
+	// still answers in bounded time; only the first maxMapArtScan candidates are ever opened.
 	sort.Slice(cands, func(i, j int) bool { return cands[i].id < cands[j].id })
-	if len(cands) > maxMapArtIndex {
-		cands = cands[:maxMapArtIndex]
-	}
-	out := make([]MapArtIndexEntry, 0, len(cands))
-	for _, c := range cands {
+	out := make([]MapArtIndexEntry, 0, maxMapArtIndex)
+	for scanned, c := range cands {
+		if len(out) == maxMapArtIndex || scanned == maxMapArtScan {
+			break
+		}
 		full, err := SafeJoin(dir, c.name)
 		if err != nil {
 			continue

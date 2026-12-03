@@ -329,13 +329,15 @@ named, and a zone needs 52x20 px of itself on screen to earn a name. The zone un
 raster, never from the box, and is filled and stroked as its own rings. The character's own zone is in the card's
 header (`· in Elwynn Forest`): at a close zoom the zone under it fills the map and its centre is off screen.
 
-`GET /api/mapart` answers the index the page offers: `{maps: [{map, name}]}` for the lowest 64 manifest ids the folder
-holds, each read from its `<map id>.json` alone. `GET /api/mapart/<map id>` answers the manifest as `{map, name, layers: [{id, label, style, max_ypp, tiles: [{url, x, y, w, h}]}]}`.
-`GET /mapart/<map id>/<file>.png` serves one picture: only a `.png` inside the folder, checked with the same
-`SafeJoin` as every other served file, and only for a map the folder has a manifest of. A dashboard started without
-the flag, a map the folder has no manifest for, and a manifest naming a missing file all answer 404 with a one-line
-`reason`, and the page draws nothing: the folder is optional throughout, and the manifest is read on each request,
-so a re-extract needs no restart.
+`GET /api/mapart` answers the index the page offers: `{maps: [{map, name}]}` for the lowest 64 valid manifest
+ids the folder holds, each read from its `<map id>.json` alone (a broken low id does not fill a slot, and the scan
+itself is bounded). `GET /api/mapart/<map id>` answers the manifest as `{map, name, layers: [{id, label, style, max_ypp, tiles: [{url, x, y, w, h}]}]}`.
+`GET /mapart/<map id>/<file>.png` serves one picture: only a `.png` inside the folder that the map's own manifest
+or `world.json` names (the world frame's atlas and each continent's land crop are listed in `world.json` alone),
+checked with the same `SafeJoin` as every other served file. A dashboard started without the flag, a map the folder
+has no manifest for, and a picture neither file names all answer 404 with a one-line `reason`, and the page draws
+nothing: the folder is optional throughout, and the manifest is read on each request, so a re-extract needs no
+restart.
 
 ## Building the folder
 
@@ -352,9 +354,13 @@ python tools/mapart/export_mapart.py --map-dir <extract> --out <folder> --check
 
 `--maps` narrows the export; maps with a world frame are always included. A rebuild is built and verified in a
 staging folder beside `--out` and swapped in only when it passes, so a failed run leaves the previous export in
-place. `--out` must be empty or carry the stamp this tool wrote, and it may not overlap `--map-dir`. `--check` runs
-the verification alone: every manifest is held to the dashboard's own rules, so a layer with no tiles (a map with no
-capital art, say) fails here instead of becoming a map the page silently drops.
+place. `--out` must be empty or carry the stamp this tool wrote: the stamp holds the tool's own name, so a file of
+that name from somewhere else is refused. The destination is checked again just before the swap, and a folder that
+appeared or changed while the build ran is kept, never deleted. One export runs per `--out` at a time; a lock file
+beside the folder enforces it, and the next run cleans up a killed run's staging folder or restores its parked
+export. `--out` may not overlap `--map-dir`. `--check` runs the verification alone: every manifest is held to the
+dashboard's own rules, so a layer with no tiles (a map with no capital art, say) fails here instead of becoming a
+map the page silently drops.
 
 The pictures come from the game client and are never committed: the folder is produced locally and passed to
 `forever-agent dashboard --map-art DIR` at run time.

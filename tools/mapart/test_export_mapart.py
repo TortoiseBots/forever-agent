@@ -100,9 +100,22 @@ class OutDirGuardTest(unittest.TestCase):
                 pass
             with self.assertRaises(SystemExit):
                 self._run(src, out)
-            with open(os.path.join(out, EM.STAMP), "w", encoding="utf-8"):
-                pass
+            # A file with the stamp's name but no stamp content is not ours either.
+            for body in ("", "not json", '{"tool":"someone-else"}'):
+                with open(os.path.join(out, EM.STAMP), "w", encoding="utf-8") as fh:
+                    fh.write(body)
+                with self.assertRaises(SystemExit):
+                    self._run(src, out)
+            EM.write_stamp(out, [])
             self._run(src, out)  # its own stamp: allowed, no exit
+
+    def test_a_fresh_export_is_not_refused(self):
+        with tempfile.TemporaryDirectory() as root:
+            out = os.path.join(root, "out")
+            os.makedirs(out)
+            EM.write_stamp(out, [0, 1])
+            self.assertTrue(EM.stamp_ok(out))
+            self.assertFalse(EM.stamp_ok(os.path.join(root, "missing")))
 
     def test_an_empty_folder_is_accepted(self):
         with tempfile.TemporaryDirectory() as root:
@@ -190,6 +203,7 @@ class SwapInTest(unittest.TestCase):
             staging = os.path.join(root, "stage")
             os.makedirs(out)
             os.makedirs(staging)
+            EM.write_stamp(out, [0])  # the previous export, one this tool wrote
             for name in ("old.txt",):
                 with open(os.path.join(out, name), "w", encoding="utf-8"):
                     pass
@@ -199,6 +213,50 @@ class SwapInTest(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(out, "new.txt")))
             self.assertFalse(os.path.exists(os.path.join(out, "old.txt")))
             self.assertFalse(os.path.exists(staging))
+
+    def test_a_folder_that_changed_during_the_build_is_kept(self):
+        # --out was empty (or ours) at check time; something else populated it while the export was building.
+        with tempfile.TemporaryDirectory() as root:
+            out = os.path.join(root, "art")
+            staging = os.path.join(root, "stage")
+            os.makedirs(out)
+            os.makedirs(staging)
+            with open(os.path.join(out, "keep.txt"), "w", encoding="utf-8") as fh:
+                fh.write("not the tool's\n")
+            with open(os.path.join(staging, "new.txt"), "w", encoding="utf-8"):
+                pass
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                EM.swap_in(staging, out)
+            self.assertTrue(os.path.exists(os.path.join(out, "keep.txt")), "the changed folder was modified")
+            self.assertFalse(os.path.exists(os.path.join(out, "new.txt")), "the new folder was published over it")
+
+    def test_a_parked_export_is_put_back_before_the_swap(self):
+        # A killed run renamed --out aside and died before the new folder landed: the next run must restore it, then swap.
+        with tempfile.TemporaryDirectory() as root:
+            out = os.path.join(root, "art")
+            staging = os.path.join(root, "stage")
+            os.makedirs(staging)
+            os.makedirs(out + EM.OLD_SUFFIX)
+            EM.write_stamp(out + EM.OLD_SUFFIX, [0])
+            with open(os.path.join(out + EM.OLD_SUFFIX, "previous.txt"), "w", encoding="utf-8"):
+                pass
+            with open(os.path.join(staging, "new.txt"), "w", encoding="utf-8"):
+                pass
+            EM.swap_in(staging, out)
+            self.assertTrue(os.path.exists(os.path.join(out, "new.txt")))
+            self.assertFalse(os.path.exists(os.path.join(out, "previous.txt")))
+            self.assertFalse(os.path.exists(out + EM.OLD_SUFFIX))
+
+    def test_two_exports_cannot_share_one_destination(self):
+        with tempfile.TemporaryDirectory() as root:
+            out = os.path.join(root, "art")
+            lock = EM.acquire_lock(out)
+            try:
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    EM.acquire_lock(out)
+            finally:
+                EM.release_lock(lock)
+            EM.release_lock(EM.acquire_lock(out))  # released: the next run can take it
 
 
 if __name__ == "__main__":

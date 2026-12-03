@@ -503,8 +503,9 @@ func TestMapArtMapDataCap(t *testing.T) {
 	}
 }
 
-// The index bounds its scan, not only its answer: only the lowest maxMapArtIndex manifests are opened, so a folder of
-// thousands of files cannot make the route read them all.
+// The index bounds its scan, not only its answer: with every file valid, the lowest ids fill the answer and the rest are never
+// opened, so a folder of thousands of manifests cannot make the route read them all. (A broken file does not fill a slot; see
+// TestMapArtIndexSkipsBroken.)
 func TestMapArtIndexCap(t *testing.T) {
 	dir := t.TempDir()
 	for id := 0; id < maxMapArtIndex+6; id++ {
@@ -540,5 +541,146 @@ func TestMapArtImageUnlisted(t *testing.T) {
 	}
 	if code, _, _, body := artGet(t, srv, "/mapart/0/b.png"); code != 404 {
 		t.Fatalf("an unlisted picture = %d %s, want 404", code, body)
+	}
+}
+
+// world.json's pictures are served under the map id the page asks them with, even though only world.json names them: the
+// world frame's atlas and each continent's terrain crop. A name of another shape admits nothing, and a picture neither file
+// names stays 404.
+func TestMapArtWorldPictures(t *testing.T) {
+	dir := t.TempDir()
+	writeArtManifest(t, dir, "0.json", oneTile("a.png", 0, 0, 1, 1), "a.png")
+	writeArtManifest(t, dir, "1.json", strings.Replace(oneTile("b.png", 0, 0, 1, 1), `"map":0`, `"map":1`, 1), "b.png")
+	const world = `{"w":1002,"h":668,"atlas":"world_atlas.png","continents":[
+		{"map":0,"name":"Eastern Kingdoms","terrain":"world_crop_0.png"},
+		{"map":1,"name":"Kalimdor","terrain":"world_crop_1.png"}]}`
+	writeArtFile(t, dir, "world.json", world)
+	writeArtFile(t, dir, "world_atlas.png", "\x89PNG atlas")
+	writeArtFile(t, dir, "world_crop_0.png", "\x89PNG crop")
+	writeArtFile(t, dir, "world_crop_1.png", "\x89PNG crop")
+	writeArtFile(t, dir, "stray.png", "\x89PNG stray")
+
+	p := NewPoller(Options{MapArtDir: dir, ConfigDir: t.TempDir(), Agents: "auto"})
+	srv := httptest.NewServer(Handler(p, "", nil))
+	defer srv.Close()
+
+	for _, path := range []string{
+		"/mapart/0/world_crop_0.png", "/mapart/1/world_crop_1.png", "/mapart/0/world_atlas.png",
+	} {
+		if code, ct, _, body := artGet(t, srv, path); code != 200 || ct != "image/png" {
+			t.Errorf("%s = %d %s %q, want 200 image/png", path, code, ct, body)
+		}
+	}
+	if code, _, _, body := artGet(t, srv, "/mapart/0/stray.png"); code != 404 {
+		t.Errorf("a picture in neither file = %d %s, want 404", code, body)
+	}
+
+	// A world.json that names a path outside the folder shape, or a file that is not a .png, admits nothing.
+	writeArtFile(t, dir, "world.json", `{"atlas":"../secret.png","continents":[{"map":0,"terrain":"world_crop_0.jpg"}]}`)
+	writeArtFile(t, dir, "secret.png", "\x89PNG secret")
+	for _, path := range []string{"/mapart/0/secret.png", "/mapart/0/world_crop_0.jpg"} {
+		if code, _, _, body := artGet(t, srv, path); code == 200 {
+			t.Errorf("%s was served through a refused world.json name: %s", path, body)
+		}
+	}
+}
+
+// Every image URL the page builds is served: each layer tile under its map, and the world frame's pictures in BOTH styles
+// (each continent's terrain crop under its map id, the atlas under the first one). This is the fixture the exporter
+// produces, so a manifest the verifier accepts cannot name a picture the route refuses.
+func TestMapArtPageImageURLs(t *testing.T) {
+	dir := t.TempDir()
+	const man0 = `{"map":0,"name":"Eastern Kingdoms","layers":[
+		{"id":"terrain","style":"terrain","max_ypp":0,"tiles":[{"file":"terrain_0.png","x":-16000,"y":-7466.6,"w":35199.9,"h":26399.9}]},
+		{"id":"atlas","style":"atlas","max_ypp":12,"tiles":[{"file":"atlas/0_0.png","x":-16000,"y":-7466.6,"w":1427.5,"h":1427.5}]},
+		{"id":"city","style":"atlas","max_ypp":5,"tiles":[{"file":"city/1.png","x":-9000,"y":-1000,"w":800,"h":600}]}]}`
+	const man1 = `{"map":1,"name":"Kalimdor","layers":[
+		{"id":"terrain","style":"terrain","max_ypp":0,"tiles":[{"file":"terrain_1.png","x":-12800,"y":-9600,"w":12266.7,"h":6933.3}]},
+		{"id":"atlas","style":"atlas","max_ypp":12,"tiles":[{"file":"atlas/1_0.png","x":-12800,"y":-9600,"w":1427.5,"h":1427.5}]}]}`
+	writeArtManifest(t, dir, "0.json", man0, "terrain_0.png", "atlas/0_0.png", "city/1.png")
+	writeArtManifest(t, dir, "1.json", man1, "terrain_1.png", "atlas/1_0.png")
+	const world = `{"w":1002,"h":668,"atlas":"world_atlas.png","continents":[
+		{"map":0,"name":"Eastern Kingdoms","terrain":"world_crop_0.png"},
+		{"map":1,"name":"Kalimdor","terrain":"world_crop_1.png"}]}`
+	writeArtFile(t, dir, "world.json", world)
+	for _, name := range []string{"world_atlas.png", "world_crop_0.png", "world_crop_1.png"} {
+		writeArtFile(t, dir, name, "\x89PNG world")
+	}
+
+	p := NewPoller(Options{MapArtDir: dir, ConfigDir: t.TempDir(), Agents: "auto"})
+	srv := httptest.NewServer(Handler(p, "", nil))
+	defer srv.Close()
+
+	// The tile URLs come from the route the page reads, exactly as it reads them.
+	var urls []string
+	for _, id := range []string{"0", "1"} {
+		code, _, _, body := artGet(t, srv, "/api/mapart/"+id)
+		if code != 200 {
+			t.Fatalf("/api/mapart/%s = %d %s", id, code, body)
+		}
+		var art struct {
+			Layers []struct {
+				Tiles []struct {
+					URL string `json:"url"`
+				} `json:"tiles"`
+			} `json:"layers"`
+		}
+		if err := json.Unmarshal([]byte(body), &art); err != nil {
+			t.Fatalf("art %s = %s: %v", id, body, err)
+		}
+		for _, l := range art.Layers {
+			for _, tl := range l.Tiles {
+				urls = append(urls, tl.URL)
+			}
+		}
+	}
+
+	// The world frame's URLs, as app.js builds them: the crop under each continent's map, the atlas under the first one.
+	var w struct {
+		Atlas      string `json:"atlas"`
+		Continents []struct {
+			Map     uint32 `json:"map"`
+			Terrain string `json:"terrain"`
+		} `json:"continents"`
+	}
+	code, _, _, body := artGet(t, srv, "/api/mapdata/world")
+	if code != 200 {
+		t.Fatalf("/api/mapdata/world = %d %s", code, body)
+	}
+	if err := json.Unmarshal([]byte(body), &w); err != nil {
+		t.Fatalf("world = %s: %v", body, err)
+	}
+	for _, c := range w.Continents {
+		urls = append(urls, fmt.Sprintf("/mapart/%d/%s", c.Map, c.Terrain))
+	}
+	if len(w.Continents) > 0 {
+		urls = append(urls, fmt.Sprintf("/mapart/%d/%s", w.Continents[0].Map, w.Atlas))
+	}
+	if len(urls) < 4 {
+		t.Fatalf("only %d image URLs built: %v", len(urls), urls)
+	}
+	for _, path := range urls {
+		if code, ct, _, body := artGet(t, srv, path); code != 200 || ct != "image/png" {
+			t.Errorf("the page asks %s = %d %s %q, want 200 image/png", path, code, ct, body)
+		}
+	}
+}
+
+// A broken low-id manifest does not consume an index slot: the scan validates as it reads, so the answer is the lowest VALID
+// ids, not the lowest ids whatever they hold.
+func TestMapArtIndexSkipsBroken(t *testing.T) {
+	dir := t.TempDir()
+	writeArtFile(t, dir, "0.json", "{broken")
+	writeArtFile(t, dir, "1.json", `{"map":2,"name":"names another map"}`)
+	writeArtFile(t, dir, "2.json", strings.Repeat(" ", maxMapArtManifest+1)+oneTile("a.png", 0, 0, 1, 1))
+	writeArtManifest(t, dir, "3.json", strings.Replace(oneTile("c.png", 0, 0, 1, 1), `"map":0`, `"map":3`, 1), "c.png")
+	writeArtManifest(t, dir, "4.json", strings.Replace(oneTile("d.png", 0, 0, 1, 1), `"map":0`, `"map":4`, 1), "d.png")
+
+	maps, err := MapArtIndex(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(maps) != 2 || maps[0].Map != 3 || maps[1].Map != 4 {
+		t.Fatalf("index = %+v, want maps 3 and 4", maps)
 	}
 }
