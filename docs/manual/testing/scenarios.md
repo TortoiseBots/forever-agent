@@ -4,7 +4,7 @@ title: Scenarios
 description: "Write, check and run scenario files: scripted live tests that drive one or more agent sessions and check what came back."
 tags: [testing, scenarios, live, checks]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-24T20:35:15Z }
+generated: { by: forever-agent docs, at: 2026-12-03T18:00:00Z }
 sources:
   - id: scenario-cmd
     resource: cmd/forever-agent/scenario_cmd.go
@@ -66,7 +66,7 @@ Unknown keys at any level are refused, as are bad enums, so a typo fails at load
 | `server` | `turtle` | default for sessions and `check_db` steps: `turtle` or `forever` |
 | `sessions` | required | 1-8 sessions, each `{rpc, token_file, server}`; `rpc` must be loopback |
 | `db` | none | `{host, container, schema}` for read-only `check_db` counts (Forever counts name the core's characters schema) |
-| `vars` | empty | placeholders expanded as `${NAME}`; an empty value must be set with `--var` |
+| `vars` | empty | placeholders expanded as `${NAME}` (in commands, params, checks and a matcher's `match`, `source`, `prefix` and `channel`); an empty value must be set with `--var` |
 | `addon_prefix` | empty | default add-on prefix for `addon_send` |
 | `settle_s` | `1` | settle time after each action step (0-60) |
 | `timeout_s` | `10` | default wait of a check (1-3600) |

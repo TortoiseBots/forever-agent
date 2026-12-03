@@ -701,7 +701,7 @@ func (rr *run) doSleep(ctx context.Context, s *Step, n int) bool {
 // checkErr maps an unset var at run time to an ERROR.
 func (rr *run) checkErr(n int, s *Step, err error) bool {
 	if strings.Contains(err.Error(), "is not set") {
-		for _, r := range refs(s.Text + s.Command + s.Match) {
+		for _, r := range refs(s.Text + s.Command + s.Match + s.Source + s.Prefix + s.Channel) {
 			if _, ok := rr.vars[r]; !ok {
 				rr.errorf(n, fmt.Sprintf("step %d (%s)", n, s.Do), "${%s} is not set", r)
 				rr.skipRest(n + 1)

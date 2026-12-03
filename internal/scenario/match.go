@@ -64,7 +64,17 @@ func (m Matcher) compile(vars map[string]string) (*matcher, error) {
 			return nil, err
 		}
 	}
-	return &matcher{kind: m.Kind, prefix: m.Prefix, channel: m.Channel, source: m.Source, re: re}, nil
+	// source, prefix and channel take ${vars} too (the load check already reads them as templates); they compare
+	// as plain text, so they expand unquoted.
+	plain := [3]string{m.Source, m.Prefix, m.Channel}
+	for i, t := range plain {
+		x, err := expand(t, vars, false)
+		if err != nil {
+			return nil, err
+		}
+		plain[i] = x
+	}
+	return &matcher{kind: m.Kind, prefix: plain[1], channel: plain[2], source: plain[0], re: re}, nil
 }
 
 func (m *matcher) matches(e events.Event) bool {

@@ -71,3 +71,23 @@ func TestMatcherAddonPrefixAndChannel(t *testing.T) {
 		}
 	}
 }
+
+// TestMatcherSourceTakesAVar: a matcher's source names a ${var} (a bot the scenario was given or saved); it compared
+// the text "${wb1}" with the event's source and never matched.
+func TestMatcherSourceTakesAVar(t *testing.T) {
+	e := events.Event{Kind: "guild", Source: "Rinkum", Text: "joined"}
+	m, err := Matcher{Kind: "guild", Source: "${bot}", Match: "^joined$"}.compile(map[string]string{"bot": "Rinkum"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.matches(e) {
+		t.Fatal("source ${bot} = Rinkum does not match the event from Rinkum")
+	}
+	m, _ = Matcher{Kind: "guild", Source: "${bot}"}.compile(map[string]string{"bot": "Other"})
+	if m.matches(e) {
+		t.Fatal("source ${bot} = Other matched the event from Rinkum")
+	}
+	if _, err := (Matcher{Kind: "guild", Source: "${unset}"}).compile(map[string]string{}); err == nil {
+		t.Fatal("an unset var in source compiled")
+	}
+}
