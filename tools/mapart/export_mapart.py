@@ -61,9 +61,12 @@ MAPART_FILE_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9._-]*/)*[A-Za-z0-9][A-Za-
 # folder that merely holds a file of that name is not ours. STAMP_TOOL is that name.
 STAMP = ".mapart-stamp"
 STAMP_TOOL = "tools/mapart/export_mapart.py"
+# STAGING marks a folder as an unfinished build for one exact --out. A staging folder also carries the export stamp, but
+# the stamp alone does not say "staging": a finished export this tool wrote is stamped too, and a sibling someone
+# published under a similar name must never be cleaned up. Only a staging marker naming THIS destination is removed.
+STAGING = ".mapart-staging"
 # LOCK, BUILD and OLD are the names this tool uses beside --out, in its own namespace: the per-destination lock, the
-# staging folder a build writes and verifies, and the parked previous export. Fixed names, not random ones, so a killed
-# run leaves evidence the next run can clean up or restore instead of an unknown temp tree.
+# staging folders a build writes and verifies, and the parked previous export.
 LOCK_SUFFIX = ".mapart-lock"
 BUILD_SUFFIX = ".mapart-build"
 OLD_SUFFIX = ".mapart-old"
@@ -88,17 +91,37 @@ def _inside(child, parent):
 
 def _managed_paths(out_dir):
     """Every path the exporter may create, park or remove beside --out: the destination, its lock, its parked export and
-    any staging folder of a previous run. Fixed names and one prefix, all in the tool's own namespace."""
+    any staging folder of a previous run. Fixed names and one prefix (with its trailing dash), all in the tool's own
+    namespace; a sibling named like <out>.mapart-buildings is not ours and is never touched."""
     parent = os.path.dirname(out_dir) or "."
     base = os.path.basename(out_dir)
     paths = [out_dir, out_dir + LOCK_SUFFIX, out_dir + OLD_SUFFIX]
-    prefix = base + BUILD_SUFFIX
+    prefix = base + BUILD_SUFFIX + "-"
     try:
         names = os.listdir(parent)
     except OSError:
         names = []
     paths.extend(os.path.join(parent, n) for n in names if n.startswith(prefix))
     return paths
+
+
+def write_staging(staging, out_dir):
+    """Mark a staging folder as an unfinished build for exactly this --out (resolved)."""
+    with open(os.path.join(staging, STAGING), "w", encoding="utf-8") as fh:
+        json.dump({"tool": STAMP_TOOL, "staging_for": _real(out_dir)}, fh)
+        fh.write("\n")
+
+
+def staging_ok(path, out_dir):
+    """True when path carries the staging marker naming --out: only such a folder is an abandoned build of this
+    destination, and only such a folder may be cleaned up. A finished export is stamped but not staged."""
+    try:
+        with open(os.path.join(path, STAGING), "r", encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    return (isinstance(doc, dict) and doc.get("tool") == STAMP_TOOL
+            and doc.get("staging_for") == _real(out_dir))
 
 
 def check_out_dir(src_dir, out_dir):
@@ -117,16 +140,21 @@ def check_out_dir(src_dir, out_dir):
         if names and not stamp_ok(out):
             die("refusing to replace %s: it is not empty and carries no %s stamp from a previous export; "
                 "point --out at an empty folder or at the folder this tool wrote" % (out, STAMP))
+    old = out_dir + OLD_SUFFIX
+    if os.path.exists(old) and (not os.path.isdir(old) or not stamp_ok(old)):
+        die("refusing: %s exists beside --out and is not a folder this tool parked; move it away first" % old)
 
 
 def clean_stale_builds(out_dir):
-    """Remove the staging folders a killed run left beside --out. Only folders carrying this tool's stamp are touched: an
-    unrelated directory that happens to share the name is left alone."""
+    """Remove the staging folders a killed run of THIS destination left beside --out. Only a folder whose staging marker
+    names this --out is touched: a finished export published under a similar name, or an unrelated directory sharing the
+    prefix, is left alone."""
     removed = []
+    prefix = os.path.basename(out_dir) + BUILD_SUFFIX + "-"
     for path in _managed_paths(out_dir):
-        if not os.path.basename(path).startswith(os.path.basename(out_dir) + BUILD_SUFFIX):
+        if not os.path.basename(path).startswith(prefix):
             continue
-        if os.path.isdir(path) and stamp_ok(path):
+        if os.path.isdir(path) and staging_ok(path, out_dir):
             shutil.rmtree(path, ignore_errors=True)
             removed.append(path)
     return removed
@@ -795,7 +823,7 @@ def main(argv=None):
         return
 
     # --- rebuild -----------------------------------------------------------
-    # The new folder is built and verified in a fixed staging folder beside --out, then swapped in under a per-destination
+    # The new folder is built and verified in a unique staging folder beside --out, then swapped in under a per-destination
     # lock: a failed run leaves the previous export in place, and --out is never deleted before its replacement has proven
     # itself. A killed run leaves the staging folder, and possibly a parked export, beside --out; the next run removes the
     # first and puts the second back.
@@ -805,15 +833,17 @@ def main(argv=None):
     lock = acquire_lock(out_dir)
     staging = None
     try:
-        # Staging folders of killed runs, but only the ones this tool stamped: an unrelated directory that happens to share
-        # the prefix is left alone. Then the parked previous export, if a killed run left --out missing.
+        # Staging folders a killed run of THIS destination left behind, recognised by their staging marker naming --out;
+        # any other folder sharing the prefix is left alone. Then the parked previous export, if a killed run left --out
+        # missing (check_out_dir already refused a parked folder that is not ours).
         clean_stale_builds(out_dir)
         if not os.path.isdir(out_dir) and os.path.isdir(out_dir + OLD_SUFFIX):
             os.replace(out_dir + OLD_SUFFIX, out_dir)  # ... and its parked previous export
-        # A unique staging folder per run, stamped before anything is written: a killed run leaves a folder the next run
-        # recognises as its own, and no other run can be holding it (the lock).
+        # A unique staging folder per run, carrying the export stamp and the staging marker before anything is written: a
+        # killed run leaves a folder the next run recognises as this destination's, and the lock keeps another run out.
         staging = tempfile.mkdtemp(prefix=os.path.basename(out_dir) + BUILD_SUFFIX + "-", dir=parent)
         write_stamp(staging, ids)
+        write_staging(staging, out_dir)
         stats = {"files": 0, "bytes": 0}
         print("Building %s" % out_dir)
         summaries = {}
@@ -853,6 +883,12 @@ def main(argv=None):
         problems = verify(staging, src_dir, ids)
         if problems:
             _finish(problems, staging)
+        # The folder is becoming the export, not a staging folder: the marker that allowed a future run to clean it up as
+        # an abandoned build must not travel with it.
+        try:
+            os.remove(os.path.join(staging, STAGING))
+        except OSError:
+            pass
         swap_in(staging, out_dir)
     finally:
         if staging is not None and os.path.isdir(staging):

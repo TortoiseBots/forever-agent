@@ -110,6 +110,21 @@ class OutDirGuardTest(unittest.TestCase):
             EM.write_stamp(out, [])
             self._run(src, out)  # its own stamp: allowed, no exit
 
+    def test_a_foreign_parked_folder_is_refused(self):
+        # A <out>.mapart-old this tool did not write is refused before the build touches anything.
+        with tempfile.TemporaryDirectory() as root:
+            src = os.path.join(root, "src")
+            out = os.path.join(root, "art")
+            os.makedirs(src)
+            os.makedirs(out)
+            os.makedirs(out + EM.OLD_SUFFIX)
+            keep = os.path.join(out + EM.OLD_SUFFIX, "keep.txt")
+            with open(keep, "w", encoding="utf-8"):
+                pass
+            with self.assertRaises(SystemExit):
+                self._run(src, out)
+            self.assertTrue(os.path.exists(keep))
+
     def test_a_source_nested_under_a_managed_path_is_refused(self):
         # A staging or parked folder this tool may clean up must never hold --map-dir.
         with tempfile.TemporaryDirectory() as root:
@@ -123,22 +138,29 @@ class OutDirGuardTest(unittest.TestCase):
                     self._run(src, out)
                 shutil.rmtree(managed)
 
-    def test_clean_stale_builds_removes_only_stamped_folders(self):
+    def test_clean_stale_builds_removes_only_this_destinations_staging(self):
+        # Only a folder whose staging marker names THIS --out is an abandoned build and may be removed. A finished export
+        # published under a similar name, a folder with a similar prefix, and a staging folder for another --out survive.
         with tempfile.TemporaryDirectory() as root:
             out = os.path.join(root, "art")
             os.makedirs(out)
             ours = out + EM.BUILD_SUFFIX + "-ours"
-            foreign = out + EM.BUILD_SUFFIX + "-foreign"
-            os.makedirs(ours)
-            os.makedirs(foreign)
+            published = out + EM.BUILD_SUFFIX + "-backup"
+            lookalike = out + EM.BUILD_SUFFIX + "ings"
+            elsewhere = os.path.join(root, "other")
+            other_stage = elsewhere + EM.BUILD_SUFFIX + "-stage"
+            for path in (ours, published, lookalike, other_stage):
+                os.makedirs(path)
             EM.write_stamp(ours, [0])
-            with open(os.path.join(foreign, "keep.txt"), "w", encoding="utf-8"):
-                pass
+            EM.write_staging(ours, out)
+            EM.write_stamp(published, [0])  # a finished export someone published beside --out
+            EM.write_staging(other_stage, elsewhere)
             removed = EM.clean_stale_builds(out)
             self.assertEqual(removed, [ours])
             self.assertFalse(os.path.exists(ours))
-            self.assertTrue(os.path.exists(os.path.join(foreign, "keep.txt")),
-                            "an unstamped folder sharing the prefix was deleted")
+            self.assertTrue(EM.stamp_ok(published), "a published sibling export sharing the prefix was deleted")
+            self.assertTrue(os.path.isdir(lookalike), "a folder with a similar prefix was deleted")
+            self.assertTrue(os.path.isdir(other_stage), "another destination's staging folder was deleted")
 
     def test_a_fresh_export_is_not_refused(self):
         with tempfile.TemporaryDirectory() as root:
