@@ -532,8 +532,12 @@ func (g *Guard) ensureFightUnits(ctx context.Context) error {
 // ClearFightCreatures empties the serve's fight allowlist: the fight end is
 // done, so a creature it named is no longer reachable by any hand. The guard's
 // own list stays (the Go side refuses it after this call too, because the list
-// is only used by the fight end).
+// is only used by the fight end). A teardown that named nothing sends nothing,
+// so a serve without the method is never asked for an empty list.
 func (g *Guard) ClearFightCreatures(ctx context.Context) error {
+	if len(g.fightScope()) == 0 {
+		return nil
+	}
 	if _, err := g.client.FightUnits(ctx, nil); err != nil {
 		return fmt.Errorf("fight_units clear: %w", err)
 	}
