@@ -183,8 +183,15 @@ type PlayFake struct {
 	// OnRest, when set, is asked before the party is sat down: the pre-boss gate's rows are scripted there, after the
 	// pull's gather and before the gate's first read.
 	OnRest func(f *PlayFake)
-	// PathFunc, when set, answers the walker's route: a test scripts a partial route (the navmesh's edge) or none.
-	PathFunc func(from, to Vec3) navmesh.Route
+	// PathFunc, when set, answers the walker's strict route (Walker.Path): a test scripts a partial route (the
+	// navmesh's edge) or none. PathGoalFunc answers a route goal (Walker.PathGoal) instead; both default to a
+	// straight line.
+	PathFunc     func(from, to Vec3) navmesh.Route
+	PathGoalFunc func(from, to Vec3) navmesh.Route
+	// PathCalls/PathGoalCalls count the routes asked of each method: a test pins that a goal walk takes PathGoal and
+	// a unit/portal goal takes Path.
+	PathCalls     int
+	PathGoalCalls int
 
 	// The fight. A unit the group is ordered onto turns on the tank (and its pack-mates on their own members) after
 	// AggroDelay, and loses playHitPerTick of its health on every FightTick until it dies. BotPower is a bot's power:
@@ -1490,13 +1497,31 @@ func (f *PlayFake) EncounterOpen() bool { return false }
 
 // Path is a straight line: the fake does not use the map data. A test's PathFunc answers instead.
 func (f *PlayFake) Path(from, to Vec3) (navmesh.Route, error) {
+	f.PathCalls++
 	if f.PathFunc != nil {
 		return f.PathFunc(from, to), nil
 	}
+	return straightRoute(from, to), nil
+}
+
+// PathGoal is Path for a route goal: PathGoalFunc answers when a test sets it, else the same straight line.
+func (f *PlayFake) PathGoal(from, to Vec3) (navmesh.Route, error) {
+	f.PathGoalCalls++
+	if f.PathGoalFunc != nil {
+		return f.PathGoalFunc(from, to), nil
+	}
+	if f.PathFunc != nil {
+		return f.PathFunc(from, to), nil
+	}
+	return straightRoute(from, to), nil
+}
+
+// straightRoute is the fake walker's idle route: a straight line between the two points.
+func straightRoute(from, to Vec3) navmesh.Route {
 	return navmesh.Route{
 		Kind: navmesh.RouteComplete, Corners: 2, Start: from, End: to,
 		Points: []Vec3{from, to}, Length: float32(dist3(from, to)),
-	}, nil
+	}
 }
 
 // Walk moves the agent at 7 yd/s.

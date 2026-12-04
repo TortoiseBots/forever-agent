@@ -898,7 +898,7 @@ func (p *playRun) travel(ctx context.Context) string {
 		}
 	}
 	if dist3(p.self, portal.Pos) > PlayArriveYd {
-		p.walkTo(ctx, portal.Pos, false, false)
+		p.walkToStrict(ctx, portal.Pos, false, false)
 		if p.stopReason != "" || p.stall != "" {
 			return ""
 		}
@@ -1118,11 +1118,23 @@ func (p *playRun) nextPack(leg *Leg) (int, bool) {
 // the walk), an avoid box stops the walk (the plan's ground that kills), and a live patrol of the leg near the way
 // holds it. A map change re-plans the rest of the walk. Every ending but an arrival sets the stop reason.
 func (p *playRun) walkTo(ctx context.Context, to Vec3, exact, direct bool) {
+	p.walkGoalTo(ctx, to, exact, direct, true)
+}
+
+// walkToStrict is walkTo for a goal the walk must not move: the portal's position (and a step measured from it). A
+// portal off the mesh keeps the old stop, walk:none, rather than a stand within 4 yd of it that may miss its reach.
+func (p *playRun) walkToStrict(ctx context.Context, to Vec3, exact, direct bool) {
+	p.walkGoalTo(ctx, to, exact, direct, false)
+}
+
+// walkGoalTo is walkTo's body: goal says the walk may snap an off-mesh goal to the nearest floor (Walker.PathGoal),
+// else it asks for the strict route (Walker.Path).
+func (p *playRun) walkGoalTo(ctx context.Context, to Vec3, exact, direct, goal bool) {
 	arrive := PlayArriveYd
 	if exact {
 		arrive = PlayExactYd
 	}
-	if !p.walkToWithin(ctx, to, arrive, direct) {
+	if !p.walkToWithin(ctx, to, arrive, direct, goal) {
 		return
 	}
 	if !direct {
@@ -1135,7 +1147,7 @@ func (p *playRun) walkTo(ctx context.Context, to Vec3, exact, direct bool) {
 // walkToWithin is walkTo's walk with the caller's own arrival tolerance: a point nearer than PlayArriveYd from where
 // the walk starts (the sight search's lead steps are one path sample each) is still walked, never swallowed. false is
 // a walk that did not arrive (a stop of the run's, a pack in the way, a map change that outlived its re-plans).
-func (p *playRun) walkToWithin(ctx context.Context, to Vec3, arrive float64, direct bool) bool {
+func (p *playRun) walkToWithin(ctx context.Context, to Vec3, arrive float64, direct, goal bool) bool {
 	p.refreshSelf()
 	if dist3(p.self, to) <= arrive {
 		return true
@@ -1151,7 +1163,13 @@ func (p *playRun) walkToWithin(ctx context.Context, to Vec3, arrive float64, dir
 	}
 	for range 3 {
 		p.refreshSelf()
-		route, err := p.walkPlan(p.self, to)
+		var route navmesh.Route
+		var err error
+		if goal {
+			route, err = p.walkGoal(p.self, to)
+		} else {
+			route, err = p.ports.Walker.Path(p.self, to)
+		}
 		if err != nil {
 			if errors.Is(err, ErrLinkLost) {
 				p.linkLost()
@@ -1177,11 +1195,13 @@ func (p *playRun) walkToWithin(ctx context.Context, to Vec3, arrive float64, dir
 	return false
 }
 
-// walkPlan plans a walk on the walker and records a goal the walker had to snap to the navmesh, so the trace names
-// the point the walk really goes to ("goal snapped <d> yd") instead of the asked one. The walker moves a goal within
-// 4 yd round and 6 yd up or down, so a stand a little off the floor is walked to rather than ending the run walk:none.
-func (p *playRun) walkPlan(from, to Vec3) (navmesh.Route, error) {
-	route, err := p.ports.Walker.Path(from, to)
+// walkGoal plans a route goal (a leg waypoint, a via, a stand) on the walker and records a goal the walker had to
+// snap to the navmesh, so the trace names the point the walk really goes to ("goal snapped <d> yd") instead of the
+// asked one. The walker moves a goal within 4 yd round and 6 yd up or down, so a stand a little off the floor is
+// walked to rather than ending the run walk:none. A unit, boss, door, portal or quest object is not a route goal:
+// its caller asks Walker.Path.
+func (p *playRun) walkGoal(from, to Vec3) (navmesh.Route, error) {
+	route, err := p.ports.Walker.PathGoal(from, to)
 	if err == nil && route.GoalSnapped > 0 {
 		at := route.End
 		if n := len(route.Points); n > 0 {
@@ -1614,7 +1634,7 @@ func (p *playRun) endHold(u Unit, moved bool) walkEnd {
 // reachable says whether the navmesh walks from where the agent stands to pos. It is the pull's own stand: a unit
 // the party cannot walk to is not pulled for (a link lost is the run's).
 func (p *playRun) reachable(to Vec3) bool {
-	route, err := p.walkPlan(p.self, to)
+	route, err := p.ports.Walker.Path(p.self, to)
 	if err != nil {
 		if errors.Is(err, ErrLinkLost) {
 			p.linkLost()

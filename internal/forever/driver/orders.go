@@ -245,7 +245,7 @@ func (r *Run) retreatToward(ctx context.Context, bot Vec3) float64 {
 		float32(float64(r.pos[1]) + (float64(bot[1])-float64(r.pos[1]))/base*step),
 		r.pos[2],
 	}
-	route, err := r.walkPath(r.pos, to)
+	route, err := r.walk.Path(r.pos, to)
 	if err != nil || route.Kind != navmesh.RouteComplete || len(route.Points) < 2 {
 		return 0
 	}

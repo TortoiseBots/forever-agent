@@ -684,14 +684,23 @@ func (c dungeonCombat) CombatRows(seq, limit int) ([]json.RawMessage, int, int, 
 }
 
 // dungeonWalker plans on the session's navmesh planner (the walking filter) and walks through the session's mover,
-// which is what keeps the movement packets anticheat-clean. The route takes PathToSnapped: a goal a little off the
-// floor (a stand computed from the pack, a plan point on an edge) is moved to the nearest walkable point inside
-// 4 yd round and 6 yd up or down rather than ending the walk.
+// which is what keeps the movement packets anticheat-clean. Path is the strict route: the goal is walked to exactly,
+// so a unit, boss, door, portal or quest object off the mesh is not reachable. PathGoal is the runtime route goal (a
+// leg waypoint, a via, a stand): a goal a little off the floor (a stand computed from the pack, a plan point on an
+// edge) is moved to the nearest walkable point inside 4 yd round and 6 yd up or down rather than ending the walk.
 type dungeonWalker struct {
 	s *session
 }
 
 func (w dungeonWalker) Path(from, to driver.Vec3) (navmesh.Route, error) {
+	p, err := w.s.navPlanner()
+	if err != nil {
+		return navmesh.Route{}, err
+	}
+	return p.PathTo(w.s.world.MapID(), from, to)
+}
+
+func (w dungeonWalker) PathGoal(from, to driver.Vec3) (navmesh.Route, error) {
 	p, err := w.s.navPlanner()
 	if err != nil {
 		return navmesh.Route{}, err

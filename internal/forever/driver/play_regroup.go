@@ -579,7 +579,7 @@ func (p *playRun) walkBack(ctx context.Context, to Vec3, until time.Time) walkBa
 	if dist3(p.self, to) <= PlayArriveYd {
 		return walkBackArrived
 	}
-	route, err := p.walkPlan(p.self, to)
+	route, err := p.walkGoal(p.self, to)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrMapChange):

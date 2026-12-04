@@ -57,10 +57,12 @@ func (p *Planner) PathToFilter(mapID uint32, from, to Vec3, f Filter) (Route, er
 	return p.pathTo(mapID, from, to, f, false)
 }
 
-// PathToSnapped is PathTo for a runtime walk: a goal that is not on the navmesh is first moved to the
-// walkable point nearest it, within 4 yd round and 6 yd up or down (the point's own floor, within 1 yd,
-// is tried before the whole height), and the route is planned to that point; GoalSnapped is the distance
-// moved. A goal with no walkable polygon inside the box keeps PathTo's answer (Kind none).
+// PathToSnapped is PathTo for a runtime route goal (a leg waypoint, a via, a stand): a goal that is not on
+// the navmesh is first moved to the walkable point nearest it, within 4 yd round and 6 yd up or down (the
+// point's own floor, within 1 yd, is tried before the whole height), and the route is planned to that
+// point; GoalSnapped is the distance moved. A candidate inside a plan avoid box (SetAvoid) is refused, and
+// so is one the walker cannot reach (a polygon across a gap or a wall): the next nearest is tried. A goal
+// with no walkable candidate inside the box that the walker can route to keeps PathTo's answer (Kind none).
 func (p *Planner) PathToSnapped(mapID uint32, from, to Vec3) (Route, error) {
 	return p.pathTo(mapID, from, to, p.format.WalkFilter(), true)
 }
@@ -97,7 +99,7 @@ func (p *Planner) pathTo(mapID uint32, from, to Vec3, f Filter, snap bool) (Rout
 			p.mu.Unlock()
 			return Route{}, err
 		}
-		route = makeRoute(p.format, m.eng, from, to, f, snap)
+		route = makeRoute(p.format, m.eng, from, to, f, snap, p.avoid[mapID])
 		p.mu.Unlock()
 		if route.Kind == RouteComplete || len(names) <= smallMap {
 			break
@@ -107,16 +109,21 @@ func (p *Planner) pathTo(mapID uint32, from, to Vec3, f Filter, snap bool) (Rout
 }
 
 // makeRoute asks Detour and fills the Route. The caller holds the planner lock. With snap, a goal that
-// Detour's own lookup cannot place on the mesh is moved first (see snapGoal) and the route planned to it.
-func makeRoute(f Format, eng *engine, from, to Vec3, filter Filter, snap bool) Route {
+// Detour's own lookup cannot place on the mesh is moved to the nearest candidate the walker can route to
+// (see snapGoals) and that is not inside a plan avoid box; the route planned to it is the answer.
+func makeRoute(f Format, eng *engine, from, to Vec3, filter Filter, snap bool, avoid []Box) Route {
 	asked := to
 	kind, corners, start, end, flags, sdist, edist, rc := eng.route(from, to, filter.Include, filter.Exclude)
 	snapped := float32(0)
 	if rc == -2 && snap {
-		if goal, ok := snapGoal(eng, asked, filter); ok {
-			to = goal
-			snapped = dist3D(asked, goal)
-			kind, corners, start, end, flags, sdist, edist, rc = eng.route(from, to, filter.Include, filter.Exclude)
+		for _, goal := range snapGoals(eng, asked, filter, avoid) {
+			k, c, s, e, fl, sd, ed, r := eng.route(from, goal, filter.Include, filter.Exclude)
+			if r != 0 || k != 0 || len(c) == 0 {
+				continue // across a gap or a wall, or a corridor Detour cannot build: the walker cannot stand there
+			}
+			to, snapped = goal, dist3D(asked, goal)
+			kind, corners, start, end, flags, sdist, edist, rc = k, c, s, e, fl, sd, ed, r
+			break
 		}
 	}
 	t := f.Terrain()
@@ -177,19 +184,32 @@ func makeRoute(f Format, eng *engine, from, to Vec3, filter Filter, snap bool) R
 	return r
 }
 
-// snapGoal is where a runtime walk's off-mesh goal is moved to: the walkable point nearest pt within 4 yd
-// round and 1 yd up or down (the point's own floor), else within 4 yd round and 6 yd up or down. ok is false
-// when neither box holds a walkable point inside that reach (Detour's box is square: a point at a corner is
-// farther than 4 yd round and is not taken).
-func snapGoal(eng *engine, pt Vec3, f Filter) (Vec3, bool) {
-	if out, ok := eng.nearest(pt, Vec3{4, 4, 1}, f.Include, f.Exclude); ok && dist2D(pt, out) <= 4 {
-		return out, true
+// snapGoals lists where a runtime walk's off-mesh goal may be moved to, nearest first: the walkable points
+// within 4 yd round and 1 yd up or down (the goal's own floor), then those within 4 yd round and 6 yd up or
+// down. A point inside an avoid box is left out (the plan's ground that kills is not a place to walk to), and
+// so is one Detour's square box found but that stands over 4 yd away round (a diagonal corner). The caller
+// tries them in order and keeps the first it can route to; an empty list keeps PathTo's answer (Kind none).
+func snapGoals(eng *engine, pt Vec3, f Filter, avoid []Box) []Vec3 {
+	var out []Vec3
+	for _, ext := range []Vec3{{4, 4, 1}, {4, 4, 6}} {
+		for _, c := range eng.nearestCandidates(pt, ext, f.Include, f.Exclude) {
+			if dist2D(pt, c) > 4 || inAvoid(avoid, c) {
+				continue
+			}
+			out = append(out, c)
+		}
 	}
-	out, ok := eng.nearest(pt, Vec3{4, 4, 6}, f.Include, f.Exclude)
-	if !ok || dist2D(pt, out) > 4 {
-		return Vec3{}, false
+	return out
+}
+
+// inAvoid reports whether one of the plan's avoid boxes holds p.
+func inAvoid(boxes []Box, p Vec3) bool {
+	for _, b := range boxes {
+		if b.Contains(p) {
+			return true
+		}
 	}
-	return out, true
+	return false
 }
 
 // densify inserts the floor samples of every long leg between the corners, in order.

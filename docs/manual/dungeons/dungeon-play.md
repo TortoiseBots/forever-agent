@@ -112,14 +112,20 @@ pulls it again nor fails `bosses-alive` on it.
 
 ## The walk's goal
 
-A walk is planned on the navmesh to one goal: a leg's `to`, a via point, a pull group's `approach` or the stand the
-run computes, a step's stand, or the portal. A goal the server's own polygon lookup cannot place (no walkable polygon
-within 3 yd round and 50 yd up or down, the boxes `PathGenerator::GetPolyByLocation` tries) is first moved to the
-nearest walkable point within **4 yd** round and **6 yd** up or down, the goal's own floor (within 1 yd) tried before
-the whole height: a stand a little over a hole is walked to instead of ending the run. The trace records the move as a
-`goal_snapped` event — `text` `goal snapped <d> yd`, `yd`, `to_x/y/z` (the asked point), `at_x/y/z` (the point walked
-to) and `leg`. A goal with no walkable floor inside that box keeps the old answer, and the run stops
-`walk`/`walk:<kind>` ([stop reasons](stop-reasons.md)).
+A walk to a **route goal** is planned on the navmesh to that goal: a leg's `to`, a via point, a pull group's
+`approach` or the stand the run computes, a step's stand, the move-out point, or a walk back. A goal the server's own
+polygon lookup cannot place (no walkable polygon within 3 yd round and 50 yd up or down, the boxes
+`PathGenerator::GetPolyByLocation` tries) is first moved to the nearest walkable point within **4 yd** round and
+**6 yd** up or down, the goal's own floor (within 1 yd) tried before the whole height: a stand a little off the floor
+is walked to instead of ending the run. A candidate inside a plan avoid box is refused and the next nearest tried, and so
+is one the walker cannot reach (a polygon across a gap or a wall). The trace records the move as a `goal_snapped`
+event — `text` `goal snapped <d> yd`, `yd`, `to_x/y/z` (the asked point), `at_x/y/z` (the point walked to) and `leg`.
+A goal with no walkable floor inside that box, or none the walker can reach or stand on outside an avoid box, keeps the
+old answer, and the run stops `walk`/`walk:<kind>` ([stop reasons](stop-reasons.md)).
+
+A **unit, boss, door, portal or quest object is not a route goal**: its position is asked exactly. A mob or a portal a
+little off the mesh therefore stays unreachable (a unit's reachability and the sight/approach stands are never widened
+by a snap), and a portal walk keeps the old `walk:none` instead of walking to a stand near the trigger.
 
 ## A roaming boss
 

@@ -558,7 +558,7 @@ func (p *playRun) sightStand(skull Vec3) (Vec3, bool) {
 		return Vec3{}, false
 	}
 	p.refreshSelf()
-	route, err := p.walkPlan(p.self, skull)
+	route, err := p.ports.Walker.Path(p.self, skull)
 	if err != nil || len(route.Points) < 2 {
 		return Vec3{}, false
 	}
@@ -749,7 +749,7 @@ func (p *playRun) tankSightStand(ctx context.Context, group int, u Unit, budget 
 	if at, ok := p.tankPos(); ok {
 		from = at
 	}
-	route, err := p.walkPlan(from, u.Pos)
+	route, err := p.ports.Walker.Path(from, u.Pos)
 	if err != nil || route.Kind != navmesh.RouteComplete || len(route.Points) < 2 {
 		// The module answered and says the tank cannot see it, and the mesh has no complete path to walk: the pull
 		// goes on as it stands (the module is the judge).
@@ -787,7 +787,7 @@ func (p *playRun) tankSightStand(ctx context.Context, group int, u Unit, budget 
 		// The stand walked to is the sample the server cleared: the arrival tolerance is the lead step's own, not the
 		// pull's PlayArriveYd (which could stop the agent short of the sample it asked about).
 		p.pullWalk = true
-		p.walkToWithin(ctx, at, PlaySightLeadArriveYd, false)
+		p.walkToWithin(ctx, at, PlaySightLeadArriveYd, false, true)
 		p.pullWalk = false
 		if p.stopReason != "" || p.stall != "" {
 			return false, true
@@ -835,7 +835,7 @@ func (p *playRun) tankSightStand(ctx context.Context, group int, u Unit, budget 
 			return false, true
 		}
 		p.pullWalk = true
-		p.walkToWithin(ctx, next, PlaySightLeadArriveYd, false)
+		p.walkToWithin(ctx, next, PlaySightLeadArriveYd, false, true)
 		p.pullWalk = false
 		if p.stopReason != "" || p.stall != "" {
 			return false, true
@@ -1477,7 +1477,7 @@ func (p *playRun) refusalStand(skull Vec3) Vec3 {
 		return from
 	}
 	step := math.Min(PlayPullStepYd, d-PlaySightTouchYd)
-	if route, err := p.walkPlan(from, skull); err == nil && len(route.Points) >= 2 {
+	if route, err := p.ports.Walker.Path(from, skull); err == nil && len(route.Points) >= 2 {
 		return alongPath(route.Points, step, skull, PlaySightTouchYd)
 	}
 	f := step / d
@@ -2084,7 +2084,7 @@ func (p *playRun) agentWalkTo(ctx context.Context, to Vec3, deadline time.Time) 
 	if dist3(p.self, to) <= PlayArriveYd {
 		return
 	}
-	route, err := p.walkPlan(p.self, to)
+	route, err := p.walkGoal(p.self, to)
 	if err != nil {
 		if errors.Is(err, ErrLinkLost) {
 			p.linkLost()
@@ -2172,7 +2172,7 @@ func (p *playRun) agentApproachPoint(group int, at Vec3) (Vec3, []Vec3, string, 
 		p.approachBase = map[wire.GUID]float64{}
 	}
 	stop := PlayAgentReachYd - PlayAgentPullMarginYd
-	route, err := p.walkPlan(p.self, at)
+	route, err := p.ports.Walker.Path(p.self, at)
 	if err != nil || route.Kind != navmesh.RouteComplete || len(route.Points) < 2 {
 		return Vec3{}, nil, "path", Unit{}, 0, false
 	}
@@ -3060,7 +3060,8 @@ func (p *playRun) boss(ctx context.Context) string {
 	sweep := p.bossSweepOn && p.bossSweepLeg == leg.Index
 	if !sweep {
 		for _, wp := range append(append([]Vec3(nil), b.Approach...), b.Pos) {
-			p.walkTo(ctx, wp, false, false)
+			// The boss's own points are not a route goal: the walk goes to them exactly, as a unit's position does.
+			p.walkToStrict(ctx, wp, false, false)
 			if p.stopReason != "" || p.stall != "" {
 				// #256: a death on the way to the boss is the regroup's; the boss walk resumes at the same point after it.
 				return ""
@@ -3105,7 +3106,8 @@ func (p *playRun) boss(ctx context.Context) string {
 	}
 	points := bossSweepPoints(b.Patrol.Path)
 	for p.bossSweepAt < len(points) {
-		p.walkTo(ctx, points[p.bossSweepAt], false, false)
+		// The patrol path is the boss's own: walked exactly, like the boss's position.
+		p.walkToStrict(ctx, points[p.bossSweepAt], false, false)
 		if p.stopReason != "" || p.stall != "" {
 			return ""
 		}

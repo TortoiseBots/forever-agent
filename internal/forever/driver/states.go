@@ -349,7 +349,7 @@ func (r *Run) enter(ctx context.Context) string {
 		if r.route.Portal != nil && r.mapID != r.route.Map {
 			r.refreshSelf()
 			if dist3(r.pos, r.route.Portal.Pos) > ArrivedYd {
-				if res := r.walkTo(ctx, r.route.Portal.Pos, -1, false); res == walkStop {
+				if res := r.walkToStrict(ctx, r.route.Portal.Pos, -1, false); res == walkStop {
 					return ""
 				}
 			}
@@ -683,10 +683,10 @@ func (r *Run) legWalk(ctx context.Context) string {
 	}
 }
 
-// walkPath plans one walk and records a goal the walker had to snap to the navmesh ("goal snapped <d> yd"), as a
-// player run records it (playRun.walkPlan).
-func (r *Run) walkPath(from, to Vec3) (navmesh.Route, error) {
-	route, err := r.walk.Path(from, to)
+// walkGoal plans one route goal and records a goal the walker had to snap to the navmesh ("goal snapped <d> yd"), as
+// a player run records it (playRun.walkGoal).
+func (r *Run) walkGoal(from, to Vec3) (navmesh.Route, error) {
+	route, err := r.walk.PathGoal(from, to)
 	if err == nil && route.GoalSnapped > 0 {
 		at := route.End
 		if n := len(route.Points); n > 0 {
@@ -712,6 +712,18 @@ func (r *Run) walkPath(from, to Vec3) (navmesh.Route, error) {
 // holds the walk for a while and then stops it (its patrols do not move out of the way in time). A failed poll stops
 // the walker at once and no segment is walked until a good report is back; every stop path ends the walker too.
 func (r *Run) walkTo(ctx context.Context, to Vec3, target int, checkHazard bool) walkResult {
+	return r.walkGoalTo(ctx, to, target, checkHazard, true)
+}
+
+// walkToStrict is walkTo for a goal the walk must not move: the portal's position. An off-mesh portal keeps the old
+// stop instead of a stand within 4 yd of it that may miss the trigger's reach.
+func (r *Run) walkToStrict(ctx context.Context, to Vec3, target int, checkHazard bool) walkResult {
+	return r.walkGoalTo(ctx, to, target, checkHazard, false)
+}
+
+// walkGoalTo is walkTo's body: goal says the walk may snap an off-mesh route goal to the nearest floor
+// (Walker.PathGoal), else it asks for the strict route (Walker.Path).
+func (r *Run) walkGoalTo(ctx context.Context, to Vec3, target int, checkHazard, goal bool) walkResult {
 	r.walking = true
 	defer func() { r.walking = false }()
 	for range 3 {
@@ -720,7 +732,13 @@ func (r *Run) walkTo(ctx context.Context, to Vec3, target int, checkHazard bool)
 			return walkStop
 		}
 		r.refreshSelf()
-		route, err := r.walkPath(r.pos, to)
+		var route navmesh.Route
+		var err error
+		if goal {
+			route, err = r.walkGoal(r.pos, to)
+		} else {
+			route, err = r.walk.Path(r.pos, to)
+		}
 		if err != nil {
 			r.stop("walk")
 			r.stopWalk()

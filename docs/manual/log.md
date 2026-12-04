@@ -1,5 +1,9 @@
 # Directory Update Log
 
+## 2026-12-05
+
+* **Fix**: The [dungeon walk goal](dungeons/dungeon-play.md#the-walks-goal) snap is only for route goals (a leg's `to`, a via, a stand, a step, the move-out point, a walk back): a unit, boss, door, portal or quest object is asked exactly, so a mob 3.5 yd across a gap no longer counts as reachable and a portal keeps its own `walk:none`. A snapped point inside a plan avoid box is refused and the next nearest tried, and so is one the walker cannot route to (across a gap or a wall). A Wailing Caverns test on the map 43 tiles replays the 2026-12-02 stand and finds no floor in its box either (it stood over the cave's hole): the plan's `approach` row is what saves that walk, and the snap never invents a floor. [Stop reasons](dungeons/stop-reasons.md).
+
 ## 2026-12-04
 
 * **Fix**: [forever dungeon-play](dungeons/dungeon-play.md) moves a walk goal the navmesh cannot place (no walkable polygon in the server's own 3 x 5 x 3 and 3 x 50 x 3 yd boxes) to the nearest walkable point within 4 yd round and 6 yd up or down, the goal's own floor first, instead of stopping the run `walk:none` there (the 2026-12-02 Wailing Caverns stop at `goal (64.9, 233.5, -91.0) is not on the navmesh`). The trace records a `goal_snapped` event (`goal snapped <d> yd`), and `walk:none` is left for a goal with no walkable floor in that box. [Stop reasons](dungeons/stop-reasons.md).
