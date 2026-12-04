@@ -202,6 +202,7 @@ func foreverDungeonPlayCmd(ctx context.Context, args []string, stdout, stderr io
 			Deadline:    time.Duration(budget+15) * time.Minute,
 			Settle:      2 * time.Second,
 			NavmeshDir:  *navmeshDir,
+			DB2Dir:      *db2Dir,
 			DungeonPlay: &world.PlayRunOptions{Route: route, Config: cfg},
 		})
 		if code, isLogin := loginExit(err, stderr); isLogin {
