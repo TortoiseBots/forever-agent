@@ -296,6 +296,7 @@ Call shape, error codes and the `rpc` command are on [RPC basics](rpc-basics.md)
 | `gm_evade` | `guid`, `name` | `.npc evade` on an allowlisted unit | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
 | `gm_respawn` | `guid`, `name` | `.respawn` on an allowlisted unit | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
 | `trial_units` | `guids` | Replace the GM hands' allowlist | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
+| `fight_units` | `guids` | Replace the fight-end allowlist: only `gm_evade` and `gm_kill` accept these creatures | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
 
 # Bot module
 

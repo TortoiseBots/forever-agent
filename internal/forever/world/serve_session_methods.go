@@ -547,6 +547,17 @@ type ServeTrialUnits struct {
 	GUIDs []GUID `json:"guids"`
 }
 
+// serveFightUnitsParams is fight_units' call: the creatures a trial teardown proved to be fighting one of its units.
+// It replaces the previous list (an empty list clears it). Only gm_evade and gm_kill accept these guids.
+type serveFightUnitsParams struct {
+	GUIDs []GUID `json:"guids"`
+}
+
+// ServeFightUnits is fight_units' result: the fight allowlist in force after the call, in registration order.
+type ServeFightUnits struct {
+	GUIDs []GUID `json:"guids"`
+}
+
 // ServeEventsPage is events' result: the combat rows above since, oldest first, and the ring's own bounds. Oldest
 // is the lowest seq the ring still holds; Dropped is how many rows fell out of it above since.
 type ServeEventsPage struct {
@@ -704,6 +715,9 @@ func registerServeMethods(srv *rpc.Server, st *serveState) {
 	}))
 	srv.Register("trial_units", serveCallTyped(st, func(_ *session, _ context.Context, p serveTrialUnitsParams) (ServeTrialUnits, error) {
 		return st.serveTrialUnits(p)
+	}))
+	srv.Register("fight_units", serveCallTyped(st, func(_ *session, _ context.Context, p serveFightUnitsParams) (ServeFightUnits, error) {
+		return st.serveFightUnits(p)
 	}))
 	srv.Register("gm", serveCallTyped(st, func(s *session, ctx context.Context, p serveGMTextParams) (ServeCommand, error) {
 		// The raw line reaches the module like any other, so a run start or resume hides behind it: the brain
@@ -1359,7 +1373,16 @@ func (s *session) serveGMUnit(o *objects.Object, method string) error {
 		}
 	}
 	if _, ok := rt.st.gmUnits[o.GUID]; !ok {
-		return serveGMRefused(method, fmt.Sprintf("%s is not registered for the trial", o.GUID))
+		// A fight creature (fight_units) is a world unit the teardown proved to
+		// be fighting a trial unit: only the fight end's two hands may act on
+		// it, and only while the teardown has it registered.
+		fightHand := method == "gm_evade" || method == "gm_kill"
+		if !fightHand {
+			return serveGMRefused(method, fmt.Sprintf("%s is not registered for the trial", o.GUID))
+		}
+		if _, ok := rt.st.fightUnits[o.GUID]; !ok {
+			return serveGMRefused(method, fmt.Sprintf("%s is not registered for the trial", o.GUID))
+		}
 	}
 	return nil
 }
@@ -1661,6 +1684,29 @@ func (st *serveState) serveTrialUnits(p serveTrialUnitsParams) (ServeTrialUnits,
 		out.GUIDs = append(out.GUIDs, g)
 	}
 	st.gmUnits = set
+	return out, nil
+}
+
+// serveFightUnits replaces the fight-end allowlist with the creatures a teardown proved to be fighting a trial unit.
+// Only gm_evade and gm_kill accept them (serveGMUnit); no other GM hand does, so widening this list cannot grant
+// the hands a world creature. It is refused without --allow-gm-units like trial_units, and an empty list clears it.
+func (st *serveState) serveFightUnits(p serveFightUnitsParams) (ServeFightUnits, error) {
+	if !st.allowGMUnits {
+		return ServeFightUnits{}, serveGMRefused("fight_units", "serve was started without --allow-gm-units")
+	}
+	set := make(map[wire.GUID]struct{}, len(p.GUIDs))
+	out := ServeFightUnits{GUIDs: make([]GUID, 0, len(p.GUIDs))}
+	for _, g := range p.GUIDs {
+		if wire.GUID(g).IsZero() {
+			return ServeFightUnits{}, &rpc.Error{Code: rpc.CodeInvalidParams, Message: "fight_units: a zero guid cannot be registered"}
+		}
+		if _, dup := set[wire.GUID(g)]; dup {
+			continue
+		}
+		set[wire.GUID(g)] = struct{}{}
+		out.GUIDs = append(out.GUIDs, g)
+	}
+	st.fightUnits = set
 	return out, nil
 }
 

@@ -1,0 +1,80 @@
+package world
+
+// fight_units: the narrower allowlist a trial teardown uses for the creatures
+// it proved to be fighting a trial unit (PR #347 round 14, smoke 6,
+// 2026-12-04). Only gm_evade and gm_kill accept such a creature; every other
+// unit hand still requires trial_units, and an empty list revokes the two.
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/pjerra/forever-agent/internal/rpc"
+)
+
+func TestServeFightUnitsOnlyOpenTheFightEnd(t *testing.T) {
+	f, a, creature, _ := gmHands(t, nil)
+	defer f.close()
+
+	var reg ServeFightUnits
+	json.Unmarshal(a.mustCall(t, "fight_units", map[string]any{"guids": []GUID{creature.GUID}}), &reg)
+	if len(reg.GUIDs) != 1 || reg.GUIDs[0] != creature.GUID {
+		t.Fatalf("fight_units registered %v", reg.GUIDs)
+	}
+
+	// The other unit hands still refuse it: a fight creature is not a trial
+	// unit, so widening the fight list cannot give a hand a world creature.
+	lines, selections := gapLines(f)
+	for _, call := range []struct {
+		method string
+		params map[string]any
+	}{
+		{"gm_set_hp", map[string]any{"guid": creature.GUID, "hp": 50}},
+		{"gm_aura", map[string]any{"guid": creature.GUID, "spell": 845}},
+		{"gm_respawn", map[string]any{"guid": creature.GUID}},
+	} {
+		a.mustFail(t, call.method, call.params, rpc.CodeForbidden, "not registered")
+	}
+	if after, sel := gapLines(f); len(after) != len(lines) || len(sel) != len(selections) {
+		t.Fatalf("a refused hand sent lines %v and selections %v", after[len(lines):], sel[len(selections):])
+	}
+
+	// The fight end's two hands accept it.
+	var ev ServeCommand
+	json.Unmarshal(a.mustCall(t, "gm_evade", map[string]any{"guid": creature.GUID}), &ev)
+	if ev.Sent != ".npc evade" {
+		t.Fatalf("gm_evade on a fight creature sent %q", ev.Sent)
+	}
+
+	// An empty list clears the permission: the same hand refuses again, and
+	// nothing is sent.
+	a.mustCall(t, "fight_units", map[string]any{"guids": []GUID{}})
+	before, selBefore := gapLines(f)
+	a.mustFail(t, "gm_evade", map[string]any{"guid": creature.GUID}, rpc.CodeForbidden, "not registered")
+	after, selAfter := gapLines(f)
+	if len(after) != len(before) || len(selAfter) != len(selBefore) {
+		t.Fatalf("a revoked fight hand sent lines %v and selections %v", after[len(before):], selAfter[len(selBefore):])
+	}
+
+	// gm_kill is the other hand the list opens; the registration is what
+	// matters, and it goes out after the list is registered again.
+	a.mustCall(t, "fight_units", map[string]any{"guids": []GUID{creature.GUID}})
+	var killed ServeCommand
+	json.Unmarshal(a.mustCall(t, "gm_kill", map[string]any{"guid": creature.GUID}), &killed)
+	if killed.Sent != ".die" {
+		t.Fatalf("gm_kill on a fight creature sent %q", killed.Sent)
+	}
+}
+
+// A fight_units registration is refused without --allow-gm-units, like
+// trial_units: the list is a test-bench path and a serving daemon that is not
+// one cannot be given it.
+func TestServeFightUnitsNeedsTheBench(t *testing.T) {
+	f := newFakeServer(t)
+	f.serveMode = true
+	f.serveSelectionEcho = true
+	defer f.close()
+	a := startServeDaemon(t, f, &stepLog{})
+	units := waitServeUnits(t, a)
+	a.mustFail(t, "fight_units", map[string]any{"guids": []GUID{units[0].GUID}}, rpc.CodeForbidden, "--allow-gm-units")
+}

@@ -235,11 +235,14 @@ type serveState struct {
 	// re-entry drops what the old session knew about the module's packages). It belongs to the loop goroutine.
 	cmdr *commanderCtl
 	// allowGMUnits is ServeConfig.AllowGMUnits; gmUnits is the trial allowlist the runner replaces through
-	// trial_units (the guids the GM hands may act on). Both belong to the loop goroutine: trial_units is a call
-	// and the hands are calls, so no lock is needed. The allowlist outlives a reconnect as it is the runner's
-	// registration for the current trial, not the session's.
+	// trial_units (the guids the GM hands may act on). fightUnits is the narrower list a teardown registers
+	// through fight_units: creatures proven to be fighting a trial unit, which ONLY gm_evade and gm_kill may
+	// act on, and which the runner empties when the fight end is done. All belong to the loop goroutine:
+	// trial_units, fight_units and the hands are calls, so no lock is needed. The allowlists outlive a
+	// reconnect as they are the runner's registration for the current trial, not the session's.
 	allowGMUnits bool
 	gmUnits      map[wire.GUID]struct{}
+	fightUnits   map[wire.GUID]struct{}
 	// stopped is set by logout: the loop ends after that call returns, and the RPC keeps its grace to flush the
 	// reply.
 	stopped bool

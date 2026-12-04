@@ -57,6 +57,7 @@ The hands that can damage, kill or buff a **unit** are disabled unless the daemo
 | `gm_aura` | puts an aura on one unit, or removes it with `remove: true` |
 | `gm_revive` | sends `.revive <name>`; its own player rule is below |
 | `trial_units` | registers the guids the hands above may act on; also refused without the flag |
+| `fight_units` | registers the creatures a teardown proved to be fighting a trial unit; only `gm_evade` and `gm_kill` accept them |
 | `gm_evade` | `.npc evade` on one creature (test setup) |
 | `gm_respawn` | `.respawn` on one dead creature (test setup) |
 
@@ -108,6 +109,20 @@ Two extra rules apply to players:
 * a unit that is not registered is refused: `<guid> is not registered for the trial`.
 
 The allowlist outlives a reconnect: a dropped link does not widen or lose it.
+
+## The fight allowlist
+
+A trial teardown that has to end a fight a world mob keeps alive registers that creature through `fight_units`, a
+second, narrower list:
+
+```json
+{"guids": ["0x200118000000ab00000000000000188d"]}
+```
+
+`fight_units` *replaces* the list and answers `{guids}` in registration order, refuses a zero guid and is refused
+without `--allow-gm-units` like `trial_units`; an empty list clears it. **Only `gm_evade` and `gm_kill` accept a
+guid from this list** — every other unit hand still requires `trial_units`, so a world creature registered for the
+fight end can be made to evade or killed and nothing else. The teardown clears the list when the fight end is done.
 
 ## Which raw lines are guarded
 

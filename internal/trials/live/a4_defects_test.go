@@ -787,12 +787,9 @@ func (b *bagModel) answer(line string) []string {
 				return []string{fmt.Sprintf("removeitem bot=%s guid=%s item=%d removed=%d left=%d from=%s",
 					f[2], want, it.item, it.count, b.inv[it.item], from)}
 			}
-			if it.worn {
-				from = "worn"
+			wasWorn := it.worn
+			if wasWorn {
 				delete(b.worn, it.slot)
-				if b.afterRemoveWorn != nil {
-					b.afterRemoveWorn(it.item)
-				}
 			} else {
 				b.inv[it.item] -= it.count
 				if b.inv[it.item] <= 0 {
@@ -800,6 +797,10 @@ func (b *bagModel) answer(line string) []string {
 				}
 			}
 			removed := it.count
+			// The instance is gone before the callback runs: a re-wear of the
+			// hire's own piece must not find the removed copy still marked
+			// worn in the model (it would count it back into the bags).
+			it.worn = false
 			keep := b.items[:0]
 			for _, x := range b.items {
 				if x != it {
@@ -807,6 +808,9 @@ func (b *bagModel) answer(line string) []string {
 				}
 			}
 			b.items = keep
+			if wasWorn && b.afterRemoveWorn != nil {
+				b.afterRemoveWorn(it.item)
+			}
 			return []string{fmt.Sprintf("removeitem bot=%s guid=%s item=%d removed=%d left=%d from=%s",
 				f[2], want, it.item, removed, b.inv[it.item], from)}
 		}

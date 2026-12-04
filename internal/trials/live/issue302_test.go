@@ -295,8 +295,10 @@ func TestRunSweepKeepsAScoredVerdictWhenTheTeardownFails(t *testing.T) {
 
 // Finding 1: the server moves the kit copy before `.tb equip guid` answers.
 // A lost answer must not lose the hire's own piece: the restore record (slot
-// and displaced instance) is written before the send, and the teardown
-// resolves it from a fresh gear read and puts the original back.
+// and displaced instance) is written before the send, and a fresh gear read
+// that shows the copy on the body proves the move (the answer is not the
+// proof), so the kit row passes and the teardown resolves the record and puts
+// the original back.
 func TestLostEquipAnswerStillRestoresTheDisplacedPiece(t *testing.T) {
 	prov, s, bags := bagProv(t)
 	benchGrants(prov, "Bheal")
@@ -317,11 +319,24 @@ func TestLostEquipAnswerStillRestoresTheDisplacedPiece(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if row == nil || rowOK(row) {
-		t.Fatalf("a lost equip answer must fail the kit row: %v", row)
+	if row == nil || !rowOK(row) {
+		t.Fatalf("a lost answer whose move a fresh gear read proves is worn, not a failed kit: %v", row)
 	}
 	if got := bags.wornAt(0); got != 9420 {
 		t.Fatalf("the fixture must model a move the server applied, slot0=%d", got)
+	}
+	grants, gerr := prov.grantsFor("Bheal").forCharacter("test2", "Bheal")
+	if gerr != nil {
+		t.Fatalf("journal: %v", gerr)
+	}
+	recorded := false
+	for _, g := range grants {
+		if g.Item == 9420 && g.Displaced != "" {
+			recorded = true
+		}
+	}
+	if !recorded {
+		t.Fatalf("the move's displaced piece must be journaled even when the answer was lost: %+v", grants)
 	}
 	s.runner.bot = inner
 	ev, ok := prov.ClearGiven(context.Background(), "Bheal")

@@ -161,13 +161,14 @@ type Guard struct {
 
 	// hire, extras and summons are the rest of the trial's unit scope: the
 	// guids the serve's GM-unit allowlist must hold before a hand acts.
-	hire     string
-	extras   []string
-	bench    []string
-	fight    []string
-	summons  func() []string
-	mu       sync.Mutex
-	lastUnit string
+	hire      string
+	extras    []string
+	bench     []string
+	fight     []string
+	summons   func() []string
+	mu        sync.Mutex
+	lastUnit  string
+	lastFight string
 }
 
 // GuardOptions carries the ledger, the marks file (for the gm rows), the
@@ -338,6 +339,17 @@ func (g *Guard) AddFightCreature(guid string) {
 	g.fight = append(g.fight, v)
 }
 
+// isFight reports whether guid was named through AddFightCreature.
+func (g *Guard) isFight(guid string) bool {
+	v := normGUIDOf(guid)
+	if v == "" {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.isFightLocked(v)
+}
+
 // isFight reports whether guid was named through AddFightCreature. The caller
 // holds the mutex.
 func (g *Guard) isFightLocked(guid string) bool {
@@ -438,7 +450,6 @@ func (g *Guard) scope() []string {
 	g.mu.Lock()
 	player, hire := g.playerGUID, g.hire
 	extras := append(append([]string(nil), g.extras...), g.bench...)
-	extras = append(extras, g.fight...)
 	g.mu.Unlock()
 	seen := map[string]bool{}
 	var out []string
@@ -480,6 +491,54 @@ func (g *Guard) ensureUnits(ctx context.Context) error {
 	}
 	g.mu.Lock()
 	g.lastUnit = key
+	g.mu.Unlock()
+	return nil
+}
+
+// fightScope is the fight-end allowlist: the creatures a teardown proved to be
+// fighting a trial character. It is NOT part of the trial scope: those units
+// reach the serve through fight_units, where only gm_evade and gm_kill accept
+// them, and the teardown clears the list when it is done.
+func (g *Guard) fightScope() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.fight...)
+}
+
+// ensureFightUnits registers the fight allowlist with the serve (fight_units)
+// when it changed. A serve without --allow-gm-units refuses it like
+// trial_units, and the fight end then claims nothing.
+func (g *Guard) ensureFightUnits(ctx context.Context) error {
+	guids := g.fightScope()
+	key := strings.Join(guids, ",")
+	if key == "" {
+		return nil
+	}
+	g.mu.Lock()
+	same := key == g.lastFight
+	g.mu.Unlock()
+	if same {
+		return nil
+	}
+	if _, err := g.client.FightUnits(ctx, guids); err != nil {
+		return fmt.Errorf("fight_units: %w", err)
+	}
+	g.mu.Lock()
+	g.lastFight = key
+	g.mu.Unlock()
+	return nil
+}
+
+// ClearFightCreatures empties the serve's fight allowlist: the fight end is
+// done, so a creature it named is no longer reachable by any hand. The guard's
+// own list stays (the Go side refuses it after this call too, because the list
+// is only used by the fight end).
+func (g *Guard) ClearFightCreatures(ctx context.Context) error {
+	if _, err := g.client.FightUnits(ctx, nil); err != nil {
+		return fmt.Errorf("fight_units clear: %w", err)
+	}
+	g.mu.Lock()
+	g.lastFight = ""
 	g.mu.Unlock()
 	return nil
 }
@@ -645,22 +704,52 @@ func (g *Guard) Kill(ctx context.Context, guid string) error {
 
 // EvadeFightCreature makes one creature a bench character is fighting leave
 // combat, walk home and reset (the serve's gm_evade hand, `.npc evade`). Only
-// a guid the teardown named through AddFightCreature is accepted: a fight
-// against a world mob cannot be ended by `.combatstop`, the mob keeps
-// restarting it.
+// a guid the teardown named through AddFightCreature is accepted, and only
+// through the fight allowlist (fight_units): no other GM hand can reach it.
 func (g *Guard) EvadeFightCreature(ctx context.Context, guid string) error {
-	return g.hand(ctx, "gm_evade", guid, TargetFight, func() error {
+	return g.fightHand(ctx, "gm_evade", guid, func() error {
 		return g.client.GMEvade(ctx, normGUIDOf(guid))
 	})
 }
 
 // KillFightCreature kills one creature a bench character is fighting with the
 // serve's gm_kill hand: the fallback when the creature cannot be made to
-// evade. Only a guid named through AddFightCreature is accepted.
+// evade. Only a guid named through AddFightCreature is accepted, through the
+// fight allowlist.
 func (g *Guard) KillFightCreature(ctx context.Context, guid string) error {
-	return g.hand(ctx, "gm_kill", guid, TargetFight, func() error {
+	return g.fightHand(ctx, "gm_kill", guid, func() error {
 		return g.client.GMKill(ctx, normGUIDOf(guid))
 	})
+}
+
+// fightHand is the shared body of the fight end's two hands: the abort check,
+// the fight list, the fight allowlist registration, the ledger row, the call.
+// It never uses the trial allowlist, so a fight creature can never be reached
+// by another hand through a stale registration.
+func (g *Guard) fightHand(ctx context.Context, kind, guid string, call func() error) error {
+	v := normGUIDOf(guid)
+	if !g.isFight(v) {
+		return &GmRefused{Text: kind + " " + v + " (not a fight creature of this teardown)"}
+	}
+	if fn := g.abortFn(); fn != nil && fn() != "" {
+		return &Disconnected{err: fmt.Errorf("aborted: %s", fn())}
+	}
+	if g.dryRun {
+		g.record(kind, kind+" "+v, v)
+		return nil
+	}
+	if err := g.ensureFightUnits(ctx); err != nil {
+		return err
+	}
+	g.record(kind, kind+" "+v, v)
+	err := call()
+	if IsNoReply(err) {
+		if g.marks != nil {
+			g.marks.Add(map[string]any{"kind": "gm_silent", "kind_detail": kind, "target": v})
+		}
+		return nil
+	}
+	return err
 }
 
 // SetHP sets one in-scope unit's health through gm_set_hp (the core sets

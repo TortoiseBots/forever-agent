@@ -374,6 +374,16 @@ func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provis
 	if rep == nil || rep.Client == nil || rep.Guard == nil || r.dry() {
 		return
 	}
+	// Whatever happens below, the fight allowlist is emptied when the step is
+	// done: a creature named for this fight end is reachable by gm_evade and
+	// gm_kill only while it runs.
+	defer func() {
+		clearCtx, cancel := r.teardownCtx(ctx)
+		if err := rep.Guard.ClearFightCreatures(clearCtx); err != nil {
+			r.logf("%s: fight_units clear: %v", rep.TrialID, err)
+		}
+		cancel()
+	}()
 	units, err := rep.Client.Units(ctx, 60)
 	if err != nil {
 		rep.Ledger.Add(map[string]any{"kind": "fight_end", "ok": false,
@@ -413,9 +423,10 @@ func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provis
 			addBench(prov.benchGUIDOf(ctx, h.name))
 		}
 	}
-	// A creature still fighting: its own target is a bench character, or a
-	// fighting bench character targets it. Players, pets, dead units and the
-	// trial's own scope are never fight targets here.
+	// A creature still fighting the bench: it must be in combat ITSELF and its
+	// own target must be a bench character. A selection alone proves nothing (a
+	// player can select a passing critter mid-fight), and a creature that is
+	// not in combat is not what keeps a character in the fight.
 	attackers := []string{}
 	seen := map[string]bool{}
 	add := func(g string) {
@@ -423,16 +434,11 @@ func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provis
 		if v == "" || bench[v] || seen[v] {
 			return
 		}
-		if u, ok := byGUID[v]; ok {
-			if u.Dead || strings.EqualFold(u.Type, "player") || strings.EqualFold(u.Type, "activeplayer") {
-				return
-			}
-		}
 		seen[v] = true
 		attackers = append(attackers, v)
 	}
 	for _, u := range units {
-		if bench[normGUIDOf(u.GUID)] || u.Dead {
+		if !u.InCombat || u.Dead || bench[normGUIDOf(u.GUID)] {
 			continue
 		}
 		if strings.EqualFold(u.Type, "player") || strings.EqualFold(u.Type, "activeplayer") {
@@ -440,15 +446,6 @@ func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provis
 		}
 		if bench[normGUIDOf(u.Target)] {
 			add(u.GUID)
-		}
-	}
-	for b := range bench {
-		u, ok := byGUID[b]
-		if !ok || !u.InCombat {
-			continue
-		}
-		if t, ok := byGUID[normGUIDOf(u.Target)]; ok && !bench[normGUIDOf(t.GUID)] {
-			add(t.GUID)
 		}
 	}
 	if len(attackers) == 0 {
@@ -465,21 +462,46 @@ func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provis
 		done++
 		u := byGUID[g]
 		what := fmt.Sprintf("%s (entry %d)", u.Name, u.Entry)
-		rep.Guard.AddFightCreature(g)
-		verr := rep.Guard.EvadeFightCreature(ctx, g)
-		action := "evade"
-		if verr != nil {
-			action = "kill"
-			verr = rep.Guard.KillFightCreature(ctx, g)
+		// The snapshot is not evidence enough for an irreversible hand: read
+		// the creature again and require it still in combat and still fighting
+		// a bench character. A relationship that cannot be proved now sends
+		// nothing.
+		fresh, ferr := r.unitNow(ctx, rep.Client, g)
+		if ferr != nil || fresh.Dead || !fresh.InCombat || !bench[normGUIDOf(fresh.Target)] {
+			ev := what + ": the fight is no longer proved by a fresh unit read; nothing was sent"
+			if ferr != nil {
+				ev = what + ": the unit read failed (" + trimReason(ferr.Error()) + "); nothing was sent"
+			}
+			rep.Ledger.Add(map[string]any{"kind": "fight_end", "guid": g, "entry": u.Entry,
+				"action": "", "ok": false, "evidence": ev})
+			continue
 		}
-		ev := what + " made to " + action
-		if verr != nil {
-			ev = what + ": evade and kill both failed: " + trimReason(verr.Error())
-		} else if action == "kill" {
-			ev += " (the evade was not proved)"
+		rep.Guard.AddFightCreature(g)
+		action := "evade"
+		ok := true
+		ev := what + " made to evade"
+		if eerr := rep.Guard.EvadeFightCreature(ctx, g); eerr != nil {
+			// A failed evade can still have ended the fight, and a creature can
+			// stop fighting on its own: only a fresh read allows the kill.
+			after, aerr := r.unitNow(ctx, rep.Client, g)
+			switch {
+			case aerr != nil:
+				ok = false
+				ev = what + ": the evade failed and the unit read a kill needs failed (" + trimReason(aerr.Error()) + "); nothing was killed (" + trimReason(eerr.Error()) + ")"
+			case after.Dead || !after.InCombat || !bench[normGUIDOf(after.Target)]:
+				ev = what + ": the evade answered an error but a fresh read shows it no longer fights a bench character; nothing was killed"
+			default:
+				action = "kill"
+				if kerr := rep.Guard.KillFightCreature(ctx, g); kerr != nil {
+					ok = false
+					ev = what + ": the evade failed (" + trimReason(eerr.Error()) + ") and the kill failed: " + trimReason(kerr.Error())
+				} else {
+					ev = what + " made to kill (the evade was not proved)"
+				}
+			}
 		}
 		rep.Ledger.Add(map[string]any{"kind": "fight_end", "guid": g, "entry": u.Entry,
-			"action": action, "ok": verr == nil, "evidence": ev})
+			"action": action, "ok": ok, "evidence": ev})
 	}
 	// A read taken after the evades proves the end, never the call's return.
 	for b := range bench {
@@ -496,6 +518,13 @@ func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provis
 		}
 		rep.Ledger.Add(map[string]any{"kind": "fight_settle", "guid": b, "ok": readable && !ended, "evidence": ev})
 	}
+}
+
+// unitNow is one fresh unit read, bounded on its own.
+func (r *Runner) unitNow(ctx context.Context, client *Client, guid string) (Unit, error) {
+	tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return client.Unit(tctx, guid)
 }
 
 // waitOutOfCombat polls one unit row until it reads out of combat or wait is

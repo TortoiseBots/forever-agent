@@ -199,9 +199,12 @@ func TestTrialTeardownEndsAFightWithAWorldMob(t *testing.T) {
 	}
 	bags.lines = nil
 
-	// The world: a world mob (never in the ledger) fights the hire; the
-	// teardown's gm_evade makes it leave, and the hire leaves combat with it.
+	// The world: a world mob (never in the ledger) fights the hire, and the
+	// hire also has a passing critter selected (not in combat, not fighting
+	// anyone). The teardown's gm_evade makes the mob leave, and the hire
+	// leaves combat with it; the selection alone must never reach a hand.
 	const mob = "0x200118000000AB00000000000000188D"
+	const critter = "0x200118000000AB000000000000001999"
 	var mu sync.Mutex
 	fighting, online, evades := true, true, 0
 	s.fake.unitsFn = func() []map[string]any {
@@ -212,8 +215,11 @@ func TestTrialTeardownEndsAFightWithAWorldMob(t *testing.T) {
 		if up {
 			rows = append(rows, map[string]any{"guid": gHire, "name": "Bnwar", "type": "player",
 				"level": 40, "health": 1500, "max_health": 1500, "power": 0, "max_power": 100,
-				"in_combat": fights, "auras": []any{}, "casting": nil, "target": ""})
+				"in_combat": fights, "auras": []any{}, "casting": nil, "target": critter})
 		}
+		rows = append(rows, map[string]any{"guid": critter, "name": "Mottled Boar", "type": "creature",
+			"entry": 3098, "level": 5, "health": 60, "max_health": 60, "in_combat": false,
+			"dead": false, "target": ""})
 		if fights {
 			rows = append(rows, map[string]any{"guid": mob, "name": "Shadowmaw Panther", "type": "creature",
 				"entry": 684, "level": 38, "health": 100, "max_health": 100, "in_combat": true,
@@ -283,6 +289,12 @@ func TestTrialTeardownEndsAFightWithAWorldMob(t *testing.T) {
 	ends := rep.Ledger.OfKind("fight_end")
 	if len(ends) != 1 || !boolOf(ends[0]["ok"]) || strOf(ends[0]["action"]) != "evade" {
 		t.Fatalf("one proved fight_end row for the world mob expected: %v", ends)
+	}
+	if g := strOf(ends[0]["guid"]); canonGUID(g) != canonGUID(mob) {
+		t.Fatalf("the fight_end row must name the mob that fought the hire, got %q (the hire's selection alone is no proof)", g)
+	}
+	if s.fake.callCount("gm_kill") != 0 {
+		t.Fatal("nothing may be killed when the evade proves the end")
 	}
 	settles := rep.Ledger.OfKind("combat_settle")
 	if len(settles) != 1 || !boolOf(settles[0]["ok"]) {
