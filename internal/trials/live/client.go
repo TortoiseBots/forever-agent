@@ -377,7 +377,8 @@ func (c *Client) GMKill(ctx context.Context, guid string) error {
 
 // FightUnits replaces the serve's fight-end allowlist (the creatures a
 // teardown proved to be fighting a trial unit) and returns it in force. Only
-// gm_evade and gm_kill accept those guids; an empty list clears the list.
+// gm_evade accepts those guids; gm_kill refuses them, and an empty list clears
+// the list.
 func (c *Client) FightUnits(ctx context.Context, guids []string) ([]string, error) {
 	params := map[string]any{"guids": guids}
 	var out struct {

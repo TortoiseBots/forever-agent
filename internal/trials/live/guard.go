@@ -143,7 +143,8 @@ const (
 	TargetSummon GuardTarget = "summon"
 	// TargetFight is a creature the teardown proved to be fighting a bench
 	// character (a world mob that wandered into the arena). Only the fight
-	// end's evade/kill hands accept it; every other hand refuses it.
+	// end's evade hand accepts it; every other hand refuses it, gm_kill
+	// included.
 	TargetFight GuardTarget = "fight"
 )
 
@@ -308,9 +309,9 @@ func (g *Guard) isBench(guid string) bool {
 // AddFightCreature names a creature the trial teardown proved to be fighting a
 // bench character, so the fight end may make it leave combat. The creature is
 // not a trial unit: it is only in the GM-unit allowlist the serve is told, and
-// only the fight end's gm_evade/gm_kill accept this class (where returns
-// TargetFight for it, which no other hand asks for). An empty guid, a guid
-// already named and any guid in the trial's own scope change nothing.
+// only the fight end's gm_evade accepts this class (where returns TargetFight
+// for it, which no other hand asks for). An empty guid, a guid already named
+// and any guid in the trial's own scope change nothing.
 func (g *Guard) AddFightCreature(guid string) {
 	v := normGUIDOf(guid)
 	if v == "" {
@@ -497,8 +498,8 @@ func (g *Guard) ensureUnits(ctx context.Context) error {
 
 // fightScope is the fight-end allowlist: the creatures a teardown proved to be
 // fighting a trial character. It is NOT part of the trial scope: those units
-// reach the serve through fight_units, where only gm_evade and gm_kill accept
-// them, and the teardown clears the list when it is done.
+// reach the serve through fight_units, where only gm_evade accepts them, and
+// the teardown clears the list when it is done.
 func (g *Guard) fightScope() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -698,8 +699,10 @@ func (g *Guard) hand(ctx context.Context, kind, guid string, want GuardTarget, c
 	return err
 }
 
-// Kill kills one ledgered summon through the serve's gm_kill hand. A guid
-// the repeat did not summon is refused before anything is sent.
+// Kill kills one ledgered summon through the serve's gm_kill hand. A guid the
+// repeat did not summon is refused before anything is sent: that includes a
+// creature the fight end named through AddFightCreature, because the bench
+// never kills a world creature it did not summon.
 func (g *Guard) Kill(ctx context.Context, guid string) error {
 	return g.hand(ctx, "gm_kill", guid, TargetSummon, func() error {
 		return g.client.GMKill(ctx, normGUIDOf(guid))
@@ -711,26 +714,19 @@ func (g *Guard) Kill(ctx context.Context, guid string) error {
 // a guid the teardown named through AddFightCreature is accepted, and only
 // through the fight allowlist (fight_units): no other GM hand can reach it.
 func (g *Guard) EvadeFightCreature(ctx context.Context, guid string) error {
-	return g.fightHand(ctx, "gm_evade", guid, func() error {
+	return g.fightHand(ctx, guid, func() error {
 		return g.client.GMEvade(ctx, normGUIDOf(guid))
 	})
 }
 
-// KillFightCreature kills one creature a bench character is fighting with the
-// serve's gm_kill hand: the fallback when the creature cannot be made to
-// evade. Only a guid named through AddFightCreature is accepted, through the
-// fight allowlist.
-func (g *Guard) KillFightCreature(ctx context.Context, guid string) error {
-	return g.fightHand(ctx, "gm_kill", guid, func() error {
-		return g.client.GMKill(ctx, normGUIDOf(guid))
-	})
-}
-
-// fightHand is the shared body of the fight end's two hands: the abort check,
-// the fight list, the fight allowlist registration, the ledger row, the call.
-// It never uses the trial allowlist, so a fight creature can never be reached
-// by another hand through a stale registration.
-func (g *Guard) fightHand(ctx context.Context, kind, guid string, call func() error) error {
+// fightHand is the body of the fight end's evade hand: the abort check, the
+// fight list, the fight allowlist registration, the ledger row, the call. It
+// never uses the trial allowlist, so a fight creature can never be reached by
+// another hand through a stale registration. It takes no kind argument: gm_kill
+// is deliberately absent, because a creature the bench did not summon is never
+// killed.
+func (g *Guard) fightHand(ctx context.Context, guid string, call func() error) error {
+	const kind = "gm_evade"
 	v := normGUIDOf(guid)
 	if !g.isFight(v) {
 		return &GmRefused{Text: kind + " " + v + " (not a fight creature of this teardown)"}

@@ -2,8 +2,9 @@ package world
 
 // fight_units: the narrower allowlist a trial teardown uses for the creatures
 // it proved to be fighting a trial unit (PR #347 round 14, smoke 6,
-// 2026-12-04). Only gm_evade and gm_kill accept such a creature; every other
-// unit hand still requires trial_units, and an empty list revokes the two.
+// 2026-12-04). Only gm_evade accepts such a creature; every other unit hand,
+// gm_kill included, still requires trial_units, and an empty list revokes the
+// evade.
 
 import (
 	"encoding/json"
@@ -39,7 +40,7 @@ func TestServeFightUnitsOnlyOpenTheFightEnd(t *testing.T) {
 		t.Fatalf("a refused hand sent lines %v and selections %v", after[len(lines):], sel[len(selections):])
 	}
 
-	// The fight end's two hands accept it.
+	// The fight end's evade hand accepts it.
 	var ev ServeCommand
 	json.Unmarshal(a.mustCall(t, "gm_evade", map[string]any{"guid": creature.GUID}), &ev)
 	if ev.Sent != ".npc evade" {
@@ -62,13 +63,14 @@ func TestServeFightUnitsOnlyOpenTheFightEnd(t *testing.T) {
 	a.mustCall(t, "trial_units", map[string]any{"guids": []GUID{}})
 	a.mustFail(t, "gm_evade", map[string]any{"guid": creature.GUID}, rpc.CodeForbidden, "not registered")
 
-	// gm_kill is the other hand the list opens; the registration is what
-	// matters, and it goes out after the list is registered again.
+	// gm_kill is NOT one of the hands the list opens: a creature the bench did
+	// not summon is never killed, even while the fight end has it registered.
 	a.mustCall(t, "fight_units", map[string]any{"guids": []GUID{creature.GUID}})
-	var killed ServeCommand
-	json.Unmarshal(a.mustCall(t, "gm_kill", map[string]any{"guid": creature.GUID}), &killed)
-	if killed.Sent != ".die" {
-		t.Fatalf("gm_kill on a fight creature sent %q", killed.Sent)
+	before, selBefore = gapLines(f)
+	a.mustFail(t, "gm_kill", map[string]any{"guid": creature.GUID}, rpc.CodeForbidden, "not registered")
+	after, selAfter = gapLines(f)
+	if len(after) != len(before) || len(selAfter) != len(selBefore) {
+		t.Fatalf("gm_kill on a fight creature sent lines %v and selections %v", after[len(before):], selAfter[len(selBefore):])
 	}
 }
 

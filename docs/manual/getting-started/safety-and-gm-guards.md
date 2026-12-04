@@ -52,12 +52,12 @@ The hands that can damage, kill or buff a **unit** are disabled unless the daemo
 
 | Method | What it does |
 |---|---|
-| `gm_kill` | kills one unit (`.die`); a player is refused |
+| `gm_kill` | kills one unit (`.die`); a player and a fight creature are refused; only a `trial_units` guid is killed |
 | `gm_set_hp` | sets one unit's health (`.modify hp`; `current_only` sends `.modify currenthp`) |
 | `gm_aura` | puts an aura on one unit, or removes it with `remove: true` |
 | `gm_revive` | sends `.revive <name>`; its own player rule is below |
 | `trial_units` | registers the guids the hands above may act on; also refused without the flag |
-| `fight_units` | registers the creatures a teardown proved to be fighting a trial unit; only `gm_evade` and `gm_kill` accept them |
+| `fight_units` | registers the creatures a teardown proved to be fighting a trial unit; only `gm_evade` accepts them |
 | `gm_evade` | `.npc evade` on one creature (test setup) |
 | `gm_respawn` | `.respawn` on one dead creature (test setup) |
 
@@ -120,9 +120,9 @@ second, narrower list:
 ```
 
 `fight_units` *replaces* the list and answers `{guids}` in registration order, refuses a zero guid and is refused
-without `--allow-gm-units` like `trial_units`; an empty list clears it. **Only `gm_evade` and `gm_kill` accept a
-guid from this list** — every other unit hand still requires `trial_units`, so a world creature registered for the
-fight end can be made to evade or killed and nothing else. The teardown clears the list when the fight end is done, and the next `trial_units` replaces it anyway.
+without `--allow-gm-units` like `trial_units`; an empty list clears it. **Only `gm_evade` accepts a
+guid from this list** — every other unit hand, `gm_kill` included, still requires `trial_units`, so a world
+creature registered for the fight end can be made to evade and is never killed. The teardown clears the list when the fight end is done, and the next `trial_units` replaces it anyway.
 
 ## Which raw lines are guarded
 

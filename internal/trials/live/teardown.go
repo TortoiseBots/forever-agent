@@ -367,16 +367,22 @@ func anyInCombat(ctx context.Context, client *Client) bool {
 // The attackers are read from the unit rows, never assumed: a creature whose
 // target is a bench character, and the creature a fighting bench character
 // targets. Each is named to the guard as a fight creature (never as a trial
-// unit the other hands may touch), made to evade with gm_evade and, when the
-// evade cannot be proved, killed with gm_kill. Nothing is claimed on a read
-// that fails: the gear steps' own fight rule still decides, exactly as before.
-func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provisioner, hires []hireTarget) {
+// unit the other hands may touch) and made to evade/leash with gm_evade. Only
+// that hand is allowed at a creature the bench did not summon: a world
+// creature is NEVER killed (its guid is in no journal, so the guard refuses a
+// gm_kill at it). When the evade cannot be proved and the bench character is
+// still in combat, that character is marked (Provisioner.markStuck), its
+// journal is kept, and the returned map stops the sweep with a line naming the
+// creature (entry, guid). Nothing is claimed on a read that fails: the gear
+// steps' own fight rule still decides, exactly as before.
+func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provisioner, hires []hireTarget) map[string]string {
+	blocked := map[string]string{}
 	if rep == nil || rep.Client == nil || rep.Guard == nil || r.dry() {
-		return
+		return blocked
 	}
 	// Whatever happens below, the fight allowlist is emptied when the step is
-	// done: a creature named for this fight end is reachable by gm_evade and
-	// gm_kill only while it runs.
+	// done: a creature named for this fight end is reachable by gm_evade only
+	// while it runs.
 	defer func() {
 		clearCtx, cancel := r.teardownCtx(ctx)
 		if err := rep.Guard.ClearFightCreatures(clearCtx); err != nil {
@@ -388,7 +394,7 @@ func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provis
 	if err != nil {
 		rep.Ledger.Add(map[string]any{"kind": "fight_end", "ok": false,
 			"evidence": "the unit read failed, so no attacker can be named: " + trimReason(err.Error())})
-		return
+		return blocked
 	}
 	byGUID := map[string]Unit{}
 	for _, u := range units {
@@ -398,29 +404,44 @@ func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provis
 	}
 	// `units` never lists the session's own character: its row comes from the
 	// status read, and its target can be the creature it fights.
+	playerName := ""
 	if st, serr := rep.Client.StatusOf(ctx); serr == nil {
+		playerName = st.Character
 		if g := normGUIDOf(st.GUID); g != "" {
 			if _, ok := byGUID[g]; !ok {
 				byGUID[g] = Unit{GUID: st.GUID, Type: "player", InCombat: st.InCombat, Target: st.Target}
 			}
 		}
 	}
-	bench := map[string]bool{}
-	addBench := func(g string) {
-		if v := normGUIDOf(g); v != "" {
-			bench[v] = true
-		}
+	if playerName == "" {
+		playerName = rep.Player
 	}
-	addBench(rep.Guids.Player)
-	addBench(rep.Guids.Bot)
-	addBench(rep.Guids.Pet)
-	for _, e := range rep.Guids.Extras {
-		addBench(e)
+	bench := map[string]bool{}
+	benchName := map[string]string{}
+	addBench := func(g, name string) string {
+		v := normGUIDOf(g)
+		if v == "" {
+			return ""
+		}
+		bench[v] = true
+		if strings.TrimSpace(name) != "" {
+			benchName[v] = name
+		}
+		return v
+	}
+	addBench(rep.Guids.Player, playerName)
+	addBench(rep.Guids.Bot, rep.BotName)
+	addBench(rep.Guids.Pet, "")
+	for i, e := range rep.Guids.Extras {
+		name := ""
+		if i < len(rep.ExtraNames) {
+			name = rep.ExtraNames[i]
+		}
+		addBench(e, name)
 	}
 	for _, h := range hires {
-		addBench(h.guid)
-		if normGUIDOf(h.guid) == "" && prov != nil {
-			addBench(prov.benchGUIDOf(ctx, h.name))
+		if addBench(h.guid, h.name) == "" && prov != nil {
+			addBench(prov.benchGUIDOf(ctx, h.name), h.name)
 		}
 	}
 	// A creature still fighting the bench: it must be in combat ITSELF and its
@@ -432,6 +453,11 @@ func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provis
 	add := func(g string) {
 		v := normGUIDOf(g)
 		if v == "" || bench[v] || seen[v] {
+			return
+		}
+		// A player row never fights the bench on its own: a real player near
+		// the arena is the stranger check's business, never a fight end's.
+		if u, ok := byGUID[v]; ok && (strings.EqualFold(u.Type, "player") || strings.EqualFold(u.Type, "activeplayer")) {
 			return
 		}
 		seen[v] = true
@@ -449,7 +475,7 @@ func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provis
 		}
 	}
 	if len(attackers) == 0 {
-		return
+		return blocked
 	}
 	// Each evade waits the serve's own settle; keep the whole step bounded so
 	// the teardown's gear work still has its window.
@@ -461,7 +487,7 @@ func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provis
 		}
 		done++
 		u := byGUID[g]
-		what := fmt.Sprintf("%s (entry %d)", u.Name, u.Entry)
+		what := fmt.Sprintf("%s (entry %d, guid %s)", u.Name, u.Entry, g)
 		// The snapshot is not evidence enough for an irreversible hand: read
 		// the creature again and require it still in combat and still fighting
 		// a bench character. A relationship that cannot be proved now sends
@@ -482,28 +508,46 @@ func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provis
 		ev := what + " made to evade"
 		if eerr := rep.Guard.EvadeFightCreature(ctx, g); eerr != nil {
 			// A failed evade can still have ended the fight, and a creature can
-			// stop fighting on its own: only a fresh read allows the kill.
+			// stop fighting on its own: only a fresh read says whether it did.
+			// There is no kill fallback: a world creature is not the bench's.
 			after, aerr := r.unitNow(ctx, rep.Client, g)
 			switch {
 			case aerr != nil:
 				ok = false
-				ev = what + ": the evade failed and the unit read a kill needs failed (" + trimReason(aerr.Error()) + "); nothing was killed (" + trimReason(eerr.Error()) + ")"
+				ev = what + ": the evade failed and the unit read that would prove the end failed (" + trimReason(aerr.Error()) + "); nothing was killed (" + trimReason(eerr.Error()) + ")"
 			case after.Dead || !after.InCombat || !bench[normGUIDOf(after.Target)]:
 				ev = what + ": the evade answered an error but a fresh read shows it no longer fights a bench character; nothing was killed"
 			default:
-				action = "kill"
-				if kerr := rep.Guard.KillFightCreature(ctx, g); kerr != nil {
-					ok = false
-					ev = what + ": the evade failed (" + trimReason(eerr.Error()) + ") and the kill failed: " + trimReason(kerr.Error())
-				} else {
-					ev = what + " made to kill (the evade was not proved)"
-				}
+				ok = false
+				ev = what + ": the evade failed (" + trimReason(eerr.Error()) + ") and it still fights a bench character; it is not killed (a world creature is not the bench's)"
 			}
 		}
 		rep.Ledger.Add(map[string]any{"kind": "fight_end", "guid": g, "entry": u.Entry,
 			"action": action, "ok": ok, "evidence": ev})
 	}
 	// A read taken after the evades proves the end, never the call's return.
+	// The creatures still fighting are read again: that row is what the stop
+	// line names when the fight outlasts the evade.
+	stillAttackers := map[string]string{} // creature guid -> bench guid it fights
+	if rows, rerr := rep.Client.Units(ctx, 60); rerr == nil {
+		for _, u := range rows {
+			g, t := normGUIDOf(u.GUID), normGUIDOf(u.Target)
+			if g == "" || bench[g] || !u.InCombat || u.Dead || !bench[t] {
+				continue
+			}
+			if strings.EqualFold(u.Type, "player") || strings.EqualFold(u.Type, "activeplayer") {
+				continue
+			}
+			byGUID[g] = u
+			stillAttackers[t] = g
+		}
+	} else {
+		for _, g := range attackers {
+			if u := byGUID[g]; u.InCombat && !u.Dead && bench[normGUIDOf(u.Target)] {
+				stillAttackers[normGUIDOf(u.Target)] = g
+			}
+		}
+	}
 	for b := range bench {
 		u, ok := byGUID[b]
 		if !ok || !u.InCombat {
@@ -511,13 +555,35 @@ func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provis
 		}
 		ended, readable := r.waitOutOfCombat(ctx, rep.Client, b, 12*time.Second)
 		ev := "out of combat after the attackers left"
+		rowOK := readable && ended
 		if !readable {
 			ev = "the unit row cannot be read after the fight end, so the end is not proved"
 		} else if !ended {
-			ev = "still in combat after the attackers left; the gear step's own wait and .combatstop follow"
+			name := benchName[b]
+			if name == "" {
+				name = b
+			}
+			attacker := stillAttackers[b]
+			if a, ok := byGUID[attacker]; attacker != "" && ok && (a.Name != "" || a.Entry != 0) {
+				why := fmt.Sprintf("%s is still in combat with %s (entry %d, guid %s): the evade/leash did not end it, the creature is not killed (a world creature is not the bench's), its journal is kept and no later trial starts",
+					name, a.Name, a.Entry, attacker)
+				ev = why
+				blocked[name] = why
+				if prov != nil {
+					prov.markStuck(name, why, nil)
+				}
+			} else {
+				why := fmt.Sprintf("%s is still in combat after the evade/leash and no attacker can be named; its journal is kept and no later trial starts", name)
+				ev = why
+				blocked[name] = why
+				if prov != nil {
+					prov.markStuck(name, why, nil)
+				}
+			}
 		}
-		rep.Ledger.Add(map[string]any{"kind": "fight_settle", "guid": b, "ok": readable && !ended, "evidence": ev})
+		rep.Ledger.Add(map[string]any{"kind": "fight_settle", "guid": b, "ok": rowOK, "evidence": ev})
 	}
+	return blocked
 }
 
 // unitNow is one fresh unit read, bounded on its own.
@@ -902,17 +968,22 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 	// The bench's own fight ends before ANY gear move, the player's included:
 	// every summon a repeat teardown did not prove gone is killed (the trial's
 	// summons are the bench's units), then every creature still fighting a
-	// bench character is made to leave the fight. The module refuses every
-	// removal on a character in combat, and a world mob that wandered into the
-	// arena (smoke 6, 2026-12-04) is not in the ledger: killing only the
-	// summons left Bnwar in combat for minutes, and `.combatstop` cannot end a
-	// fight a live mob restarts.
+	// bench character is made to leave the fight with an evade/leash. The
+	// module refuses every removal on a character in combat, and a world mob
+	// that wandered into the arena (smoke 6, 2026-12-04) is not in the ledger:
+	// killing only the summons left Bnwar in combat for minutes, and
+	// `.combatstop` cannot end a fight a live mob restarts. A world creature is
+	// never killed; a fight the evade cannot end marks the character (its
+	// journal is kept) and stops the sweep, naming the creature.
 	summonsCtx, cancelSummons := r.teardownCtx(ctx)
 	r.killTeardownSummons(summonsCtx, rep)
 	cancelSummons()
 	fightCtx, cancelFight := r.teardownCtx(ctx)
-	r.endTeardownFight(fightCtx, rep, prov, hires)
+	fightBlocked := r.endTeardownFight(fightCtx, rep, prov, hires)
 	cancelFight()
+	for name, why := range fightBlocked {
+		problems = append(problems, "fight of "+name+" not ended: "+why)
+	}
 	// The player's own gear goes back, and the kit copies the bench gave are
 	// removed, FIRST: the undo list is the trial's own record (playergear.go),
 	// and the session that answers `.tb gear <player> show` is the bench's own
@@ -1166,6 +1237,12 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 		if player != "" {
 			blocked[player] = "forced role not cleared: " + trimReason(roleErr.Error())
 		}
+	}
+	// The fight-end reason is the root cause of a dirty character and names
+	// the creature (entry, guid) the sweep must carry: it goes last, over the
+	// shorter reason a later step added for the same character.
+	for name, why := range fightBlocked {
+		blocked[name] = why
 	}
 	// One trial is one run for the item baseline: the next trial on this
 	// runner reads its own counts and marks its own gives, never this

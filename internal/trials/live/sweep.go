@@ -455,19 +455,28 @@ func sweepStopAfter(trialID string, td *TeardownUnproven) string {
 	if td == nil {
 		return ""
 	}
-	if td.Gear {
-		// The character's own gear is not back: a later trial on it would
-		// fight on the wrong gear.
-		return "gear of " + trialID + " not restored"
-	}
+	dirty := ""
 	if len(td.Blocked) > 0 {
 		names := make([]string, 0, len(td.Blocked))
 		for name := range td.Blocked {
 			names = append(names, name)
 		}
 		sort.Strings(names)
-		return "teardown of " + trialID + " left " + strings.Join(names, ", ") + " dirty (" +
+		dirty = "teardown of " + trialID + " left " + strings.Join(names, ", ") + " dirty (" +
 			td.Blocked[names[0]] + "); no later trial starts while a journal is unrestored"
+	}
+	if td.Gear {
+		// The character's own gear is not back: a later trial on it would
+		// fight on the wrong gear. A blocked reason is kept beside it: it
+		// names the creature a fight could not end, which the gear line alone
+		// would lose.
+		if dirty != "" {
+			return "gear of " + trialID + " not restored; " + dirty
+		}
+		return "gear of " + trialID + " not restored"
+	}
+	if dirty != "" {
+		return dirty
 	}
 	return "teardown of " + trialID + " not proven"
 }
