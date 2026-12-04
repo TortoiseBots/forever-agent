@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "name": "forever_marksmanship_hunter",
+  "class": "hunter",
+  "spec": "marksmanship",
+  "replaces": [
+    "hunter_marksman"
+  ],
+  "notes": "Ported from kb_marksmanship_hunter.json to the Forever spell data. Steady Shot and the Lock and Load proc (aimed_shot_locked) are Turtle-only: the Forever data has no castable row for them. Aspect of the Viper has a row with no level and no rank, so the data's hunter cannot learn it and it is left out with the same reason. The KB list carries no Auto Shot row: the Go hunter_marksman this file replaces sends the auto-repeat itself, and the rotation engine has no ranged auto attack, so the file plays the KB's shots only.",
+  "sources": [
+    "internal/brain/rotations/kb_marksmanship_hunter.json (the Turtle knowledge base rotation this was ported from)",
+    "ForeverCore spell data"
+  ],
+  "priorities": [
+    {
+      "id": "aimed_shot",
+      "spell": "Aimed Shot",
+      "target": "fight",
+      "when": {
+        "moving": false
+      },
+      "level": 20
+    },
+    {
+      "id": "arcane_shot",
+      "spell": "Arcane Shot",
+      "level": 6,
+      "target": "fight",
+      "when": {}
+    },
+    {
+      "id": "arcane_shot_moving",
+      "spell": "Arcane Shot",
+      "level": 6,
+      "target": "fight",
+      "when": {
+        "moving": true
+      }
+    },
+    {
+      "id": "multi_shot",
+      "spell": "Multi-Shot",
+      "level": 18,
+      "target": "fight",
+      "threat": "aoe",
+      "harmful": true,
+      "when": {
+        "mobs_near_mob_min": 2
+      }
+    },
+    {
+      "id": "volley",
+      "spell": "Volley",
+      "level": 40,
+      "target": "fight",
+      "threat": "aoe",
+      "harmful": true,
+      "when": {
+        "moving": false,
+        "mobs_near_mob_min": 3
+      }
+    },
+    {
+      "id": "rapid_fire",
+      "spell": "Rapid Fire",
+      "target": "self",
+      "band": "high",
+      "when": {
+        "state": "combat"
+      },
+      "level": 26
+    },
+    {
+      "id": "feign_death",
+      "spell": "Feign Death",
+      "level": 30,
+      "target": "self",
+      "band": "high",
+      "when": {
+        "state": "combat",
+        "mob_on_me": true
+      }
+    },
+    {
+      "id": "aspect_of_the_hawk",
+      "spell": "Aspect of the Hawk",
+      "level": 10,
+      "target": "self",
+      "band": "low",
+      "when": {
+        "state": "combat",
+        "power_above": 60,
+        "no_self_aura": [
+          "Aspect of the Hawk",
+          "Aspect of the Viper"
+        ]
+      },
+      "note": "60% is the number the shipped hunter uses for the switch back to the Hawk."
+    }
+  ]
+}

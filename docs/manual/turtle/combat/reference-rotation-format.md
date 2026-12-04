@@ -4,7 +4,7 @@ title: Rotation file format
 description: Every field of a version-1 rotation file, what it does, and an example.
 tags: [turtle, combat, rotation, reference]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-01T16:32:00Z }
+generated: { by: forever-agent docs, at: 2026-12-03T02:35:00Z }
 sources:
   - id: rotations-doc
     resource: docs/ROTATIONS.md
@@ -60,7 +60,7 @@ Version 1. `rotation check` enforces all of this against the spell data. Unknown
 
 ## Conditions (`when`)
 
-State: `state` (`combat`, `rest`, `any`; default `combat` for an enemy target, `any` for self). Mobs: `melee_mob`, `mob_in_reach`, `mobs_in_reach_min`, `mobs_in_cone_min`, `mob_distance_min`, `mob_distance_max`, `mob_on_me`, `tank_holds`, `mob_fleeing`, `mobs_near_mob_min` (hostiles in combat within 8 yd of the fight's mob, the ranged "3+ targets"). Self: `moving`, `in_combat`, `feared`, `after` (`dodge` or `avoided`), `combo_points_min`, `stance`, `self_hp_below` / `self_hp_above`, `power_below` / `power_above` (percent), `mob_hp_below` / `mob_hp_above` (percent). Auras: `self_aura`, `no_self_aura`, `self_aura_missing` (or under a minute left), `mob_aura`, `no_mob_aura`, `mob_stacks_below`, `mobs_lacking_aura`. Levels: `level_min`, `level_max` (1–60, min at most max). Heal target only: `heal_hp_below`, `heal_is_tank`, `heal_no_aura`; any target: `members_hurt_min`.
+State: `state` (`combat`, `rest`, `any`; default `combat` for an enemy target, `any` for self). Mobs: `melee_mob`, `mob_in_reach`, `mobs_in_reach_min`, `mobs_in_cone_min`, `mob_distance_min`, `mob_distance_max`, `mob_on_me`, `tank_holds`, `mob_fleeing`, `mobs_near_mob_min` (hostiles in combat within 8 yd of the fight's mob, the ranged "3+ targets"). Self: `moving`, `in_combat`, `feared`, `after` (`dodge` or `avoided`), `combo_points_min`, `stance`, `self_hp_below` / `self_hp_above`, `power_below` / `power_above` (percent), `mob_hp_below` / `mob_hp_above` (percent). `moving` is the unit's **server-side** movement, the spline the core sends for it: a mob's walk it reads, while the agent's own client-driven walk is not echoed to it as a spline, so its own row reads as standing and a `when.moving` on a `self` row does not see the agent's walk. Auras: `self_aura`, `no_self_aura`, `self_aura_missing` (or under a minute left), `mob_aura`, `no_mob_aura`, `mob_stacks_below`, `mobs_lacking_aura`. Levels: `level_min`, `level_max` (1–60, min at most max). Heal target only: `heal_hp_below`, `heal_is_tank`, `heal_no_aura`; any target: `members_hurt_min`.
 
 ## Built-ins, digests, KB files, load rules
 

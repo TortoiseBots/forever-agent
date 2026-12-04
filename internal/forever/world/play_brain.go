@@ -139,6 +139,14 @@ func playBrainParams(s *session, route *driver.Route, value, runID string) (brai
 		for _, name := range presets {
 			if strings.EqualFold(name, v) {
 				params.Strategies = []string{name}
+				// On Forever a class default preset plays its Forever rotation when one is written for it: the
+				// files are checked against the Forever spell data, so the Turtle preset's class list would name
+				// spells this server does not have. rot:forever_<spec>_<class> still forces a file either way.
+				if classDefaultPreset(name) {
+					if rot, ok := foreverRotation(name); ok {
+						params.Rotation = rot.Name
+					}
+				}
 				return params, nil
 			}
 		}
@@ -156,6 +164,41 @@ func playBrainParams(s *session, route *driver.Route, value, runID string) (brai
 		params.Rotation = rot.Name
 	}
 	return params, nil
+}
+
+// classDefaultPreset says a preset is the brain's default for a class's damage role: the nine
+// class defaults the forever_ rotation files are written for.
+func classDefaultPreset(name string) bool {
+	for _, roles := range brain.ClassPresets {
+		if p, ok := roles["dps"]; ok && strings.EqualFold(p, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// foreverRotation is the Forever rotation file written for a class default preset: the forever_*
+// file whose `replaces` are the class list of that preset. A file for another preset is not one,
+// and two files for the same preset are no default at all (the preset plays as it is).
+func foreverRotation(preset string) (*brain.Rotation, bool) {
+	var found *brain.Rotation
+	for _, name := range brain.RotationNames() {
+		if !strings.HasPrefix(name, "forever_") {
+			continue
+		}
+		rot, err := brain.RotationNamed(name)
+		if err != nil {
+			continue
+		}
+		if p, apply, err := brain.PresetForRotation(rot); err != nil || !apply || p != preset {
+			continue
+		}
+		if found != nil {
+			return nil, false
+		}
+		found = rot
+	}
+	return found, found != nil
 }
 
 // playEncounters are the route's bosses that carry tactics, in the brain's shape: the boss and every unit the plan

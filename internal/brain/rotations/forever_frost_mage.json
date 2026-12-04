@@ -1,0 +1,147 @@
+{
+  "version": 1,
+  "name": "forever_frost_mage",
+  "class": "mage",
+  "spec": "frost",
+  "replaces": [
+    "mage_frost"
+  ],
+  "notes": "Ported from kb_frost_mage.json to the Forever spell data. Icicles (and its Flash Freeze proc) is Turtle-only: the Forever data has no row for it, so it is left out. The rest of the list is in the data, with the data's own first-rank levels (Cold Snap and Ice Block are rankless there, at levels 1 and 4).",
+  "sources": [
+    "internal/brain/rotations/kb_frost_mage.json (the Turtle knowledge base rotation this was ported from)",
+    "ForeverCore spell data"
+  ],
+  "priorities": [
+    {
+      "id": "ice_barrier",
+      "spell": "Ice Barrier",
+      "target": "self",
+      "when": {
+        "no_self_aura": [
+          "Ice Barrier"
+        ]
+      },
+      "level": 40
+    },
+    {
+      "id": "frost_nova",
+      "spell": "Frost Nova",
+      "level": 10,
+      "target": "self",
+      "threat": "aoe",
+      "harmful": true,
+      "when": {
+        "mob_distance_max": 10
+      },
+      "note": "mob_distance_max 10 is Frost Nova's radius; the KB's \"freeze-immune\" is not a condition."
+    },
+    {
+      "id": "cone_of_cold",
+      "spell": "Cone of Cold",
+      "level": 26,
+      "target": "self",
+      "threat": "aoe",
+      "harmful": true,
+      "when": {
+        "mob_distance_max": 10
+      }
+    },
+    {
+      "id": "cold_snap",
+      "spell": "Cold Snap",
+      "target": "self",
+      "band": "high",
+      "when": {
+        "state": "combat",
+        "mob_aura": [
+          "Frost Nova"
+        ]
+      },
+      "note": "mob_aura Frost Nova stands in for \"Nova on cooldown\": the debuff means a Nova just landed.",
+      "level": 1
+    },
+    {
+      "id": "cone_of_cold_aoe",
+      "spell": "Cone of Cold",
+      "level": 26,
+      "target": "self",
+      "threat": "aoe",
+      "harmful": true,
+      "when": {
+        "mob_distance_max": 10,
+        "mobs_near_mob_min": 2
+      }
+    },
+    {
+      "id": "frost_nova_aoe",
+      "spell": "Frost Nova",
+      "level": 10,
+      "target": "self",
+      "threat": "aoe",
+      "harmful": true,
+      "when": {
+        "mob_distance_max": 10,
+        "mobs_near_mob_min": 2
+      }
+    },
+    {
+      "id": "arcane_explosion_aoe",
+      "spell": "Arcane Explosion",
+      "level": 14,
+      "target": "self",
+      "threat": "aoe",
+      "harmful": true,
+      "when": {
+        "mob_distance_max": 10,
+        "mobs_near_mob_min": 2
+      }
+    },
+    {
+      "id": "blizzard_rank1",
+      "spell": "Blizzard",
+      "level": 20,
+      "rank": 1,
+      "target": "fight",
+      "threat": "aoe",
+      "harmful": true,
+      "when": {
+        "moving": false,
+        "mobs_near_mob_min": 3
+      }
+    },
+    {
+      "id": "frostbolt",
+      "spell": "Frostbolt",
+      "level": 4,
+      "target": "fight",
+      "when": {
+        "moving": false
+      },
+      "note": "Moved after the AoE entries: the filler has no cooldown, so as a rule it would starve every entry the KB lists after it."
+    },
+    {
+      "id": "ice_barrier_cooldown",
+      "spell": "Ice Barrier",
+      "target": "self",
+      "band": "high",
+      "when": {
+        "no_self_aura": [
+          "Ice Barrier"
+        ]
+      },
+      "level": 40
+    },
+    {
+      "id": "ice_block_kb",
+      "spell": "Ice Block",
+      "target": "self",
+      "band": "high",
+      "when": {
+        "state": "combat",
+        "self_hp_below": 50
+      },
+      "note": "\"survival\": 50% is the phrase table's default where the KB gives no number.",
+      "level": 4
+    }
+  ]
+}

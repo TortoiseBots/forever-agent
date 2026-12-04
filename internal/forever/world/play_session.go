@@ -33,6 +33,7 @@ import (
 	"github.com/pjerra/forever-agent/internal/forever/party"
 	"github.com/pjerra/forever-agent/internal/forever/sightcmd"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
+	"github.com/pjerra/forever-agent/internal/tactics"
 )
 
 // The adapters' bounds. The reply window is a variable so the tests shorten it.
@@ -760,6 +761,13 @@ type playPlayer struct {
 	refused        int
 	lastErrSeq     uint64
 	gaveUp         map[wire.GUID]bool
+	// moveOut are the route's boss move_out cast rules (dungeonPlay sets them): a cast of one of them within its
+	// yards, seen while the leader's own cast waits, ends that cast (moveOutWatch), so the fight loop reads the
+	// world again and walks out of the cast instead of missing one that starts and ends inside the wait.
+	moveOut []tactics.MoveOut
+	// moveOutDone is the cast id of the boss cast that already ended one leader cast: while that same cast still
+	// runs the watch lets the leader's casts go, so one hazard ends at most one of them.
+	moveOutDone wire.GUID
 }
 
 func newPlayPlayer(ctx context.Context, s *session) *playPlayer {
@@ -819,6 +827,63 @@ func (p *playPlayer) Attack(guid wire.GUID) error {
 
 // endSwing forgets the target; it sends nothing.
 func (p *playPlayer) endSwing() { p.target, p.attacking = wire.GUID{}, false }
+
+// moveOutWatch ends the leader's cast in flight when the plan's boss cast starts: the fight loop is inside the cast's
+// wait then, so it reads the boss's cast only after the wait, and one that starts and ends inside it would be missed
+// and never walked out of. The leader's own party never trips it (a boss casting the same spell as the leader is
+// another unit, and the party is skipped). One boss cast ends one leader cast: its cast id is remembered while it
+// runs, so the casts after that first one go and the hazard cannot cost a cancelled packet on every attempt; once it
+// has ended (no matching cast runs any more) the next boss cast is new again and ends a cast of its own. It is the
+// session's castWatch: it runs on the cast's wait, between packets, on the session's own goroutine.
+func (p *playPlayer) moveOutWatch(now time.Time) bool {
+	s := p.s
+	if len(p.moveOut) == 0 || s.world == nil {
+		return false
+	}
+	self := s.selfOrMover()
+	// hazard is the matching boss cast in range; its cast id tells this boss cast from the next one.
+	var (
+		hazard    wire.GUID
+		matches   bool
+		hazardSet bool
+	)
+	for _, o := range s.world.Units(s.MoverX(), s.MoverY(), s.MoverZ()) {
+		// The leader and its party (and their pets) are never a hazard to leave.
+		if o.GUID == self || !o.Info.HasUnit || o.Dead || s.eventParty(o.GUID) {
+			continue
+		}
+		cs, ok := s.world.Combat(o.GUID)
+		if !ok || cs.Cast == nil {
+			continue
+		}
+		x, y, z := o.Position(now)
+		dist := objects.Distance(s.MoverX(), s.MoverY(), s.MoverZ(), x, y, z)
+		for _, mo := range p.moveOut {
+			if mo.Cast != nil && mo.Cast.Matches(uint32(max(cs.Cast.SpellID, 0)), func(id uint32) string { return s.spellName(int32(id)) }) && dist <= mo.YardsOf() {
+				matches = true
+				if !hazardSet {
+					hazard, hazardSet = cs.Cast.CastID, true
+				}
+				break
+			}
+		}
+		if hazardSet && !hazard.IsZero() {
+			break // a cast the model names ends this watch's job; the first one is the hazard to remember
+		}
+	}
+	if !matches {
+		// No boss cast of the plan is running: the next one is a new cast, never the one already answered.
+		p.moveOutDone = wire.GUID{}
+		return false
+	}
+	// A cast the model holds no id for cannot be told apart from the next one; it is not remembered (that would
+	// silence the watch for good) and ends this cast as before.
+	if !hazard.IsZero() && hazard == p.moveOutDone {
+		return false // this boss cast already ended one leader cast: the next one goes
+	}
+	p.moveOutDone = hazard
+	return true
+}
 
 // StopAttack ends the agent's own attack.
 func (p *playPlayer) StopAttack() error {

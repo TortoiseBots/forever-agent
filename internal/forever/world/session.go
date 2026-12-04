@@ -658,6 +658,9 @@ type session struct {
 	cooldownScanAt  time.Time
 	// nowFn replaces the client clock; the tests set a fake so the name backoff runs on a fake clock.
 	nowFn func() time.Time
+	// castWatch, when set, is asked between the packets of a cast's wait (nil: never): true ends the cast before the
+	// server answers, which is how the player run's leader drops its own cast for a boss cast it must leave.
+	castWatch func(time.Time) bool
 	// Round A0: the add-on inbox: the registered prefixes and the bounded FIFO of delivered messages. The two
 	// counters are the receive feed's log budget: lines printed, and messages whose line was withheld.
 	addon           *addonmsg.Inbox

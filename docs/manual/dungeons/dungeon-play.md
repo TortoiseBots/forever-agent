@@ -130,7 +130,10 @@ a rotation file name. A rotation plays the preset that already carries it, else 
 replaces (a rotation that fits no preset, or more than one, is refused and the preset name must be given instead). A
 name that is both a preset and a rotation uses the preset; `rot:` names the rotation file explicitly
 (`--brain rot:frost_mage`). The brain reads the server's own spell data, so its rules never read the Turtle spell
-table.
+table. A **class default preset** (`frost_mage`, `arms_warrior`, `ret_paladin`, `marksman_hunter`, `combat_rogue`,
+`shadow_priest`, `enhancement_shaman`, `affliction_warlock`, `feral_cat_druid`) plays the Forever rotation written for
+it (`rot:forever_<spec>_<class>`, for example `forever_frost_mage`) in place of the preset's Go class list; a preset that
+is not a class default (`fire_mage`, `tank_warrior`) plays as it is, and `rot:` still forces a file by name.
 
 - The run's fight tick keeps the **auto-attack swing**: it closes in, faces and swings exactly as without the brain,
   then asks the brain for one action (a cast, a heal, a buff, an interrupt) on the same tick. Once the run's REST has
@@ -145,7 +148,9 @@ table.
   swinging at it, so the class rules run on it. A player, an interactive NPC (an escort, a questgiver, a vendor) or a
   unit the server's own faction data calls friendly or neutral is never forced into that fight, even if the driver's
   target named it. An action that names its own unit keeps it — an interrupt names the
-  caster, a heal its ally, and a rotation row written for `melee_mob` names the mob on the leader.
+  caster, a heal its ally, and a rotation row written for `melee_mob` names the mob on the leader. A rotation row's
+  spell must be in the character's spellbook, at any rank it has learned: a spell the character never trained is
+  simply an entry that cannot run.
 - The plan's boss tactics become the brain's **encounters**. While the boss (or an add the plan names with it) is in
   view and in combat, the tactics' `kill_first`, `never_target`, `interrupt`, `dispel` and `no_dispel` rows bend the
   brain's rules, so the leader interrupts the cast the plan names and dispels the aura it names with its own class
@@ -156,11 +161,13 @@ table.
 - A spell the server refuses the same way **five times in a row** is held for **30 s**: the sixth attempt sends no
   packet, and the hold ends by itself. This is the run's own guard under the brain's shorter per-refusal holds, so one
   bad spell cannot become a packet loop.
-- Two limits of this phase. The run's swing is the **melee** auto-attack it has always sent, and the brain does not
+- One limit of this phase. The run's swing is the **melee** auto-attack it has always sent, and the brain does not
   move the character: a ranged class still stands in melee reach, so a shot with a minimum range (a hunter's 8 yd) is
   refused and held, and only spells usable there land; a ranged engagement band is later work. A cast is waited for on
-  the fight tick, as the fixed plan's casts were, so the fight reads the world again when the server answers: a boss
-  `move_out` hazard that starts and ends inside a long leader cast is not walked out of.
+  the fight tick, as the fixed plan's casts were, so the fight reads the world again when the server answers; the
+  plan's boss `move_out` casts are the exception, and end the leader's cast the moment one starts, so the leader still
+  walks out of a hazard that begins inside its own cast. One boss cast ends one leader cast: while that same cast still
+  runs the leader's later casts go, so one hazard does not cancel every attempt.
 - The value is checked before a login: an unknown preset or rotation is a usage error. `--dry` is refused with
   `--brain`, because the dry world has no cast port. With `--serve-dir`, a `brain_start` that is already driving the
   character in that daemon is refused (`brain_stop it first`): one driver at a time, the same rule the daemon applies

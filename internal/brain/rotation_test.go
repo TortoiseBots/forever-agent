@@ -26,6 +26,11 @@ func TestEveryBuiltinRotationIsValidAndMatchesTheSpellData(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if strings.HasPrefix(n, "forever_") {
+			// A Forever rotation is checked against the Forever table by
+			// TestForeverRotationsCheckAgainstForeverData: its spells and levels are the server's, not the Turtle ones.
+			continue
+		}
 		if len(r.Sources) == 0 || r.Notes == "" {
 			t.Errorf("%s: a rotation names its sources and says what it plays", n)
 		}
