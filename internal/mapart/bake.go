@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -100,11 +101,9 @@ func Run(ctx context.Context, o Options) error {
 	if err != nil {
 		return err
 	}
-	published := false
+	published, keepStaging := false, false
 	defer func() {
-		if !published {
-			os.RemoveAll(staging)
-		}
+		cleanupStaging(staging, published, keepStaging)
 	}()
 
 	// maps: the minimap pictures go out as they decode (a sink), the base pictures and the document below.
@@ -233,6 +232,8 @@ func Run(ctx context.Context, o Options) error {
 			o.OutDir+string(os.PathSeparator)))
 	}
 	if err := publishStaged(staging, o.OutDir); err != nil {
+		// The tree is the finished bake and the error names it: leave it for the retry or a manual move.
+		keepStaging = true
 		return err
 	}
 	published = true
@@ -407,12 +408,16 @@ func uniqueIDs(ids []uint32) []uint32 {
 // prepareOut refuses an output path that is not a folder or is a folder with something in it: the bake writes a
 // whole folder, and publishing into a folder that already holds files could only overwrite them.
 func prepareOut(out string) error {
-	fi, err := os.Stat(out)
+	fi, err := os.Lstat(out)
 	if os.IsNotExist(err) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if fi.Mode()&fs.ModeSymlink != 0 {
+		// The bake publishes with a rename onto the name, which would replace the link: name the folder itself.
+		return fmt.Errorf("%s is a symlink: the bake writes a new folder, so give the folder it points at", out)
 	}
 	if !fi.IsDir() {
 		return fmt.Errorf("%s is not a folder", out)
@@ -424,47 +429,72 @@ func prepareOut(out string) error {
 	if len(entries) == 0 {
 		return nil
 	}
-	// An older build of this command staged inside the destination, so its interrupted run left a
-	// .bake-staging-<pid> folder there. Name it rather than leaving the reader to find it.
-	if len(entries) == 1 && entries[0].IsDir() && strings.HasPrefix(entries[0].Name(), ".bake-staging-") {
-		return fmt.Errorf("%s is the leftover of a bake that did not finish (%s): remove that folder, or bake into a new one",
-			out, entries[0].Name())
-	}
 	return fmt.Errorf("%s is not empty (%d entries): the bake writes a new folder", out, len(entries))
+}
+
+// stagingName is the prefix a bake stages under, beside its destination. The destination's own name comes first,
+// so a folder left behind by a crash says which output it belongs to.
+func stagingName(out string) string {
+	return filepath.Base(out) + ".mapart-bake-"
 }
 
 // newStaging creates the private folder a bake writes into before it publishes. It sits beside OutDir rather than
 // inside it, so the destination stays exactly as the caller left it until the finished tree is one rename away,
-// and os.MkdirTemp makes the name exclusive: a folder another run owns is never removed or reused.
+// and os.MkdirTemp makes the name exclusive and private: a folder another run owns is never removed or reused.
 func newStaging(out string) (string, error) {
 	parent := filepath.Dir(out)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return "", err
 	}
-	dir, err := os.MkdirTemp(parent, fmt.Sprintf(".bake-staging-%d-", os.Getpid()))
-	if err != nil {
-		return "", err
+	return os.MkdirTemp(parent, stagingName(out))
+}
+
+// outputMode makes the finished tree readable the way a plain folder is. The staging folder is 0700 for the bake,
+// and the rename would keep that mode on the published folder, which the exporter and the dashboard may read as
+// another user.
+func outputMode(dir string) error {
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		mode := fs.FileMode(0o644)
+		if d.IsDir() {
+			mode = 0o755
+		}
+		return os.Chmod(path, mode)
+	})
+}
+
+// cleanupStaging removes the staging folder unless the bake published it, or failed while publishing: there the
+// tree is the finished bake the error names, and deleting it would make that message a lie.
+func cleanupStaging(staging string, published, keep bool) {
+	if !published && !keep {
+		os.RemoveAll(staging)
 	}
-	// MkdirTemp creates 0700; say it again so a permissive umask cannot widen a folder that only this pid writes.
-	if err := os.Chmod(dir, 0o700); err != nil {
-		os.RemoveAll(dir)
-		return "", err
-	}
-	return dir, nil
 }
 
 // publishStaged moves a finished, already validated tree into place with one rename. The destination is checked
 // again here, after the minutes a bake takes: if it filled up in the meantime nothing is touched and the error
-// names the staging folder. A failed rename leaves both folders as they were, so the command can be retried.
+// names the staging folder. Only a real, empty folder is removed to make room for the rename; a symlink or a file
+// is refused by prepareOut. A failed rename leaves both folders as they were, so the command can be retried.
 func publishStaged(staging, out string) error {
 	if err := prepareOut(out); err != nil {
 		return fmt.Errorf("%w (the finished bake is in %s)", err, staging)
 	}
-	if _, err := os.Stat(out); err == nil {
-		// prepareOut allows an existing empty folder; the rename needs the name itself.
+	if fi, err := os.Lstat(out); err == nil {
+		// prepareOut has refused a symlink, a file and a folder holding anything; what may remain is a real, empty
+		// folder, and the rename needs its name.
+		if !fi.IsDir() || fi.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%s is not an empty folder (the finished bake is in %s)", out, staging)
+		}
 		if err := os.Remove(out); err != nil {
 			return fmt.Errorf("%w (the finished bake is in %s)", err, staging)
 		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("%w (the finished bake is in %s)", err, staging)
+	}
+	if err := outputMode(staging); err != nil {
+		return fmt.Errorf("%w (the finished bake is in %s)", err, staging)
 	}
 	if err := os.Rename(staging, out); err != nil {
 		return fmt.Errorf("%w (the finished bake is in %s)", err, staging)

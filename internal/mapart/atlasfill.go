@@ -95,6 +95,8 @@ func BuildAtlasFill(mapID uint32, bounds MapBounds, art [2]int, tiles []AtlasTil
 			alphaComposite(canvas, scaleRGBA(img, tw, th), dx, dy)
 			continue
 		}
+		// The source window is rounded outward to whole pixels, so the clipped edge keeps the pixels the
+		// unclipped resample would have read there.
 		sub := cropNRGBA(img,
 			float64(x0-dx)/float64(tw), float64(y0-dy)/float64(th),
 			float64(x1-dx)/float64(tw), float64(y1-dy)/float64(th))

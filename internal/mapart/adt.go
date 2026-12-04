@@ -34,6 +34,11 @@ func ParseADT(data []byte) ([]MCNK, error) {
 			IndexY: binary.LittleEndian.Uint32(body[adtMCNKIndexY:]),
 			AreaID: binary.LittleEndian.Uint32(body[adtMCNKAreaID:]),
 		}
+		if m.IndexX >= CellsPerTile || m.IndexY >= CellsPerTile {
+			conflict = fmt.Errorf("cell index (%d, %d) is outside the tile's %d x %d grid",
+				m.IndexX, m.IndexY, CellsPerTile, CellsPerTile)
+			return
+		}
 		key := uint64(m.IndexX)<<32 | uint64(m.IndexY)
 		if area, ok := seen[key]; ok {
 			if area != m.AreaID {

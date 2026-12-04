@@ -418,8 +418,8 @@ func histogramPercentile(hist []int, p float64) float64 {
 // texture that is present but does not decode is an error (corrupt client data, not a gap).
 // maxMinimapSide bounds a texture's dimensions before it is decoded. A 1.12 minimap tile is 256x256 and the BLP
 // decoder accepts up to 8192 a side (256 MiB of RGBA), so one WDT slot that names something else would cost the
-// whole bake's memory rather than one tile's.
-const maxMinimapSide = 1024
+// whole bake's memory rather than one tile's. 512 accepts a doubled tile and caps a map at 1 MiB a picture.
+const maxMinimapSide = 512
 
 func decodeMinimap(src ArtSource, fdid uint32) (*image.NRGBA, bool, error) {
 	raw, err := src.ReadFileDataID(fdid)

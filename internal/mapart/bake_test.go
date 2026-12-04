@@ -5,6 +5,7 @@ import (
 	"image"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -117,36 +118,86 @@ func TestPrepareOutRefusesANonEmptyFolder(t *testing.T) {
 	}
 }
 
-// A bake killed part way leaves only its staging folder; a rerun must name that leftover instead of calling the
-// folder "not empty", and anything else in the folder must still be refused as content the bake did not write.
-func TestPrepareOutNamesAnInterruptedBake(t *testing.T) {
+// A symlinked destination is refused: publishing renames onto the name, which would replace the link itself.
+func TestPrepareOutRefusesASymlink(t *testing.T) {
 	dir := t.TempDir()
-	staging := filepath.Join(dir, ".bake-staging-4180")
+	real := filepath.Join(dir, "real")
+	if err := os.Mkdir(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "art")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("cannot create a symlink here: %v", err)
+	}
+	if err := prepareOut(link); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("prepareOut on a symlinked destination = %v, want a refusal naming the link", err)
+	}
+	if err := publishStaged(filepath.Join(dir, "staged"), link); err == nil {
+		t.Fatal("publishStaged accepted a symlinked destination")
+	}
+	if _, err := os.Lstat(link); err != nil {
+		t.Errorf("the refused publish removed the link: %v", err)
+	}
+}
+
+// The staging folder names the destination it will become, and the published tree is readable as a plain folder
+// would be: the exporter and the dashboard may run as another user.
+func TestPublishedTreeIsReadable(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "art")
+	staging, err := newStaging(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base := filepath.Base(staging); !strings.HasPrefix(base, "art.mapart-bake-") {
+		t.Fatalf("staging folder %q does not name its destination", base)
+	}
 	if err := os.MkdirAll(filepath.Join(staging, "minimap"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(staging, "minimap", "1.png"), []byte("x"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(staging, "maps.json"), []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := prepareOut(dir)
-	if err == nil {
-		t.Fatal("prepareOut accepted the leftover of an interrupted bake")
+	if err := os.WriteFile(filepath.Join(staging, "minimap", "7.png"), []byte("png"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	for _, want := range []string{"did not finish", ".bake-staging-4180", "remove that folder"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("prepareOut error does not name %q: %v", want, err)
+	if err := publishStaged(staging, out); err != nil {
+		t.Fatalf("publishStaged: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		return // Go reports a fixed mode on Windows; the permission bits are meaningful elsewhere
+	}
+	if fi, err := os.Stat(out); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Fatalf("published folder mode = %v (%v), want 0755", fi.Mode().Perm(), err)
+	}
+	if fi, err := os.Stat(filepath.Join(out, "maps.json")); err != nil || fi.Mode().Perm() != 0o644 {
+		t.Fatalf("published file mode = %v (%v), want 0644", fi.Mode().Perm(), err)
+	}
+}
+
+// The staged tree is kept when publishing fails, because the error points the reader at it; any other failure
+// removes it.
+func TestCleanupStaging(t *testing.T) {
+	mk := func(t *testing.T) string {
+		dir := filepath.Join(t.TempDir(), "staged")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
 		}
+		return dir
 	}
-	// A second entry means the folder is the user's, not a leftover: the plain refusal, not the staging hint.
-	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
+	kept := mk(t)
+	cleanupStaging(kept, false, true)
+	if _, err := os.Stat(kept); err != nil {
+		t.Errorf("a publish failure removed the finished bake: %v", err)
 	}
-	err = prepareOut(dir)
-	if err == nil || !strings.Contains(err.Error(), "not empty") {
-		t.Fatalf("prepareOut with a mixed folder = %v, want the plain not-empty refusal", err)
+	gone := mk(t)
+	cleanupStaging(gone, false, false)
+	if _, err := os.Stat(gone); !os.IsNotExist(err) {
+		t.Errorf("a bake that failed before publishing left its staging folder: %v", err)
 	}
-	if strings.Contains(err.Error(), "did not finish") {
-		t.Errorf("a folder with content of its own is not a leftover: %v", err)
+	published := mk(t)
+	cleanupStaging(published, true, false)
+	if _, err := os.Stat(published); err != nil {
+		t.Errorf("the cleanup touched a published tree: %v", err)
 	}
 }
 
@@ -248,6 +299,9 @@ func TestNewStagingIsExclusive(t *testing.T) {
 	defer os.RemoveAll(b)
 	if a == b {
 		t.Fatalf("two bakes got the same staging folder %s", a)
+	}
+	if base := filepath.Base(a); !strings.HasPrefix(base, "art.mapart-bake-") {
+		t.Errorf("staging folder %q does not name the destination it will become", base)
 	}
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
 		t.Errorf("creating staging created the destination: %v", err)

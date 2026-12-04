@@ -106,7 +106,7 @@ func TestMapArtBakeLeavesNoFolderWhenItFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), ".bake-staging-") {
+		if strings.Contains(e.Name(), ".mapart-bake-") {
 			t.Errorf("a failed bake left its staging folder %s behind", e.Name())
 		}
 	}

@@ -47,11 +47,16 @@ func TestBuildMapsDecodesEachMinimapOnce(t *testing.T) {
 	}
 }
 
-// A texture far larger than a minimap tile is refused before it is decoded: the BLP ceiling is 8192 a side.
+// A minimap texture is capped at 512 a side, checked on the BLP header before it is decoded: a doubled tile is
+// accepted, anything larger is refused.
 func TestDecodeMinimapRefusesAnOversizedPicture(t *testing.T) {
-	src := fakeArtSource{11: fakeArtBLP(2048, 2048, color.NRGBA{A: 255})}
-	if _, ok, err := decodeMinimap(src, 11); err == nil || !strings.Contains(err.Error(), "larger than a minimap") {
-		t.Fatalf("decodeMinimap on a 2048x2048 BLP = %v, %v; want a refusal naming the size", ok, err)
+	ok512 := fakeArtSource{11: fakeArtBLP(512, 512, color.NRGBA{A: 255})}
+	if _, ok, err := decodeMinimap(ok512, 11); err != nil || !ok {
+		t.Fatalf("decodeMinimap on a 512x512 BLP = %v, %v; want it decoded", ok, err)
+	}
+	big := fakeArtSource{11: fakeArtBLP(1024, 1024, color.NRGBA{A: 255})}
+	if _, ok, err := decodeMinimap(big, 11); err == nil || !strings.Contains(err.Error(), "larger than a minimap") {
+		t.Fatalf("decodeMinimap on a 1024x1024 BLP = %v, %v; want a refusal naming the size", ok, err)
 	}
 }
 
