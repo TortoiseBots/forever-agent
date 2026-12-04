@@ -101,7 +101,7 @@ A session's `token_file` is read for the RPC bearer token; with no `token_file` 
 
 A step's `on_fail` overrides the file's: `continue` or `stop`. Check steps may carry a `name` used in the transcript. A `check_rpc` has no numeric tolerance: `equals` compares the value as it comes back.
 
-A `capture` sets its variables only when the `expect` matches. An `expect` that fails with `on_fail: continue` unsets its capture targets, so a later filter or step that reads one is an `ERROR` naming the variable and the failed step (exit `15`), rather than a `PASS` on the bot or value captured earlier.
+A `capture` sets its variables only when the `expect` or `wait` matches. An `expect` that fails with `on_fail: continue` unsets its capture targets, so a later filter or step that reads one is an `ERROR` naming the variable and the failed step (exit `15`), rather than a `PASS` on the bot or value captured earlier.
 
 # check
 
