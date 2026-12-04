@@ -240,10 +240,11 @@ const maxReplyWait = 30 * time.Second
 // session's default. The bounds are checked on the milliseconds, before any conversion can overflow.
 //
 // Two floors keep a short timing from changing what a reply means. A quiet window shorter than the session's
-// (defaultQuiet) still ends the reply early, but the session's next run first drains whatever arrives until the
-// default window has passed (command.Options.TailQuiet), so a late line of this reply is never read as the next
-// command's answer or refusal. And wait_ms on a line that prints nothing when it works can only lengthen its silence
-// wait (gmLinePrep, command.Options.SilenceAtLeast): a refusal that comes after a shortened wait would read as success.
+// (defaultQuiet), or a deadline shorter than that window, still ends the reply early, but the session's next run
+// first drains whatever arrives until the reply has been quiet for the normal window (command.Options.TailQuiet), so
+// a late line of this reply is never read as the next command's answer or refusal. And wait_ms on a line that prints
+// nothing when it works can only lengthen its silence wait (gmLinePrep, command.Options.SilenceAtLeast): a refusal
+// that comes after a shortened wait would read as success.
 func replyTiming(quietMS, waitMS int, defaultQuiet time.Duration) (command.Options, error) {
 	opts := command.Options{}
 	if quietMS < 0 || waitMS < 0 {
