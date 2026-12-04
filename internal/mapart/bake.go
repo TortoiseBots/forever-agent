@@ -42,19 +42,19 @@ func Run(ctx context.Context, o Options) error {
 		logf = func(string, ...any) {}
 	}
 	if o.OutDir == "" {
-		return fmt.Errorf("mapart-bake: an output folder is required")
+		return fmt.Errorf("an output folder is required")
 	}
 	if len(o.Maps) == 0 {
-		return fmt.Errorf("mapart-bake: at least one map id is required")
+		return fmt.Errorf("at least one map id is required")
 	}
 	if o.Check {
 		return CheckFolder(o.OutDir, o.Maps)
 	}
 	if o.CASCInstall == "" {
-		return fmt.Errorf("mapart-bake: the CASC install folder is required")
+		return fmt.Errorf("the CASC install folder is required")
 	}
 	if o.DB2Dir == "" {
-		return fmt.Errorf("mapart-bake: the DB2 folder is required")
+		return fmt.Errorf("the DB2 folder is required")
 	}
 	ids := uniqueIDs(o.Maps)
 	if err := prepareOut(o.OutDir); err != nil {
@@ -273,14 +273,14 @@ func readTables(dir string) (tables, error) {
 	}
 	overlayFile, err := db2.Open(filepath.Join(dir, "WorldMapOverlay.db2"))
 	if err != nil {
-		return t, fmt.Errorf("mapart-bake: WorldMapOverlay.db2: %w", err)
+		return t, fmt.Errorf("WorldMapOverlay.db2: %w", err)
 	}
 	overlayTiles, err := db2.Open(filepath.Join(dir, "WorldMapOverlayTile.db2"))
 	if err != nil {
-		return t, fmt.Errorf("mapart-bake: WorldMapOverlayTile.db2: %w", err)
+		return t, fmt.Errorf("WorldMapOverlayTile.db2: %w", err)
 	}
 	if t.overlays, _, err = overlayFile.WorldMapOverlays(overlayTiles); err != nil {
-		return t, fmt.Errorf("mapart-bake: WorldMapOverlay.db2: %w", err)
+		return t, fmt.Errorf("WorldMapOverlay.db2: %w", err)
 	}
 	if t.uiMaps, err = readTable(dir, "UiMap.db2", (*db2.File).UiMapRows); err != nil {
 		return t, err
@@ -297,11 +297,11 @@ func readTables(dir string) (tables, error) {
 func readTable[T any](dir, name string, fn func(*db2.File) ([]T, []string, error)) ([]T, error) {
 	f, err := db2.Open(filepath.Join(dir, name))
 	if err != nil {
-		return nil, fmt.Errorf("mapart-bake: %s: %w", name, err)
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	rows, _, err := fn(f)
 	if err != nil {
-		return nil, fmt.Errorf("mapart-bake: %s: %w", name, err)
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	return rows, nil
 }
@@ -316,7 +316,7 @@ func pickMaps(rows []db2.Map, ids []uint32) ([]db2.Map, error) {
 	for _, id := range ids {
 		r, ok := byID[id]
 		if !ok {
-			return nil, fmt.Errorf("mapart-bake: Map.db2 has no map %d", id)
+			return nil, fmt.Errorf("Map.db2 has no map %d", id)
 		}
 		out = append(out, r)
 	}
@@ -327,17 +327,17 @@ func pickMaps(rows []db2.Map, ids []uint32) ([]db2.Map, error) {
 // area raster (BuildGrid's contract), noted once; a file that reads but does not parse is an error.
 func readGrid(ctx context.Context, store *casc.Storage, row db2.Map, logf func(string, ...any)) (WDT, map[int][]MCNK, error) {
 	if row.WdtFileDataID <= 0 {
-		return WDT{}, nil, fmt.Errorf("mapart-bake: map %d (%s) has no WDT (Map.db2 WdtFileDataID %d)",
+		return WDT{}, nil, fmt.Errorf("map %d (%s) has no WDT (Map.db2 WdtFileDataID %d)",
 			row.ID, row.MapName, row.WdtFileDataID)
 	}
 	fdid := uint32(row.WdtFileDataID)
 	raw, err := store.ReadFileDataID(fdid)
 	if err != nil {
-		return WDT{}, nil, fmt.Errorf("mapart-bake: map %d WDT %d: %w", row.ID, fdid, err)
+		return WDT{}, nil, fmt.Errorf("map %d WDT %d: %w", row.ID, fdid, err)
 	}
 	wdt, err := ParseWDT(fdid, raw)
 	if err != nil {
-		return WDT{}, nil, fmt.Errorf("mapart-bake: map %d: %w", row.ID, err)
+		return WDT{}, nil, fmt.Errorf("map %d: %w", row.ID, err)
 	}
 	tiles := wdt.tilesOf()
 	keys := make([]int, 0, len(tiles))
@@ -358,7 +358,7 @@ func readGrid(ctx context.Context, store *casc.Storage, row db2.Map, logf func(s
 		}
 		mcnks, err := ParseADT(data)
 		if err != nil {
-			return WDT{}, nil, fmt.Errorf("mapart-bake: map %d tile %d ADT %d: %w", row.ID, key, t.ADT, err)
+			return WDT{}, nil, fmt.Errorf("map %d tile %d ADT %d: %w", row.ID, key, t.ADT, err)
 		}
 		adts[key] = mcnks
 	}
@@ -409,16 +409,22 @@ func prepareOut(out string) error {
 		return err
 	}
 	if !fi.IsDir() {
-		return fmt.Errorf("mapart-bake: %s is not a folder", out)
+		return fmt.Errorf("%s is not a folder", out)
 	}
 	entries, err := os.ReadDir(out)
 	if err != nil {
 		return err
 	}
-	if len(entries) > 0 {
-		return fmt.Errorf("mapart-bake: %s is not empty (%d entries): the bake writes a new folder", out, len(entries))
+	if len(entries) == 0 {
+		return nil
 	}
-	return nil
+	// A bake that was interrupted leaves only its staging folder, and a rerun that says "not empty" without
+	// naming it sends the reader hunting: name the leftover, and say what to do with it.
+	if len(entries) == 1 && entries[0].IsDir() && strings.HasPrefix(entries[0].Name(), ".bake-staging-") {
+		return fmt.Errorf("%s is the leftover of a bake that did not finish (%s): remove that folder, or bake into a new one",
+			out, entries[0].Name())
+	}
+	return fmt.Errorf("%s is not empty (%d entries): the bake writes a new folder", out, len(entries))
 }
 
 // stagingDir is the folder a bake writes into before it publishes: inside OutDir, so the publish is a rename on
@@ -525,7 +531,7 @@ func CheckFolder(dir string, ids []uint32) error {
 	}
 
 	if len(problems) > 0 {
-		return fmt.Errorf("mapart-bake: check found %d problems:\n  %s", len(problems), strings.Join(problems, "\n  "))
+		return fmt.Errorf("check found %d problems:\n  %s", len(problems), strings.Join(problems, "\n  "))
 	}
 	return nil
 }

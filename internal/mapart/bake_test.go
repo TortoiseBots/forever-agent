@@ -117,6 +117,39 @@ func TestPrepareOutRefusesANonEmptyFolder(t *testing.T) {
 	}
 }
 
+// A bake killed part way leaves only its staging folder; a rerun must name that leftover instead of calling the
+// folder "not empty", and anything else in the folder must still be refused as content the bake did not write.
+func TestPrepareOutNamesAnInterruptedBake(t *testing.T) {
+	dir := t.TempDir()
+	staging := filepath.Join(dir, ".bake-staging-4180")
+	if err := os.MkdirAll(filepath.Join(staging, "minimap"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staging, "minimap", "1.png"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := prepareOut(dir)
+	if err == nil {
+		t.Fatal("prepareOut accepted the leftover of an interrupted bake")
+	}
+	for _, want := range []string{"did not finish", ".bake-staging-4180", "remove that folder"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("prepareOut error does not name %q: %v", want, err)
+		}
+	}
+	// A second entry means the folder is the user's, not a leftover: the plain refusal, not the staging hint.
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err = prepareOut(dir)
+	if err == nil || !strings.Contains(err.Error(), "not empty") {
+		t.Fatalf("prepareOut with a mixed folder = %v, want the plain not-empty refusal", err)
+	}
+	if strings.Contains(err.Error(), "did not finish") {
+		t.Errorf("a folder with content of its own is not a leftover: %v", err)
+	}
+}
+
 // Publishing renames the staging folder's entries into the output folder and removes the staging folder: every
 // file is in place before the folder looks finished, and no staging name is left behind.
 func TestPublishMovesEveryEntry(t *testing.T) {
