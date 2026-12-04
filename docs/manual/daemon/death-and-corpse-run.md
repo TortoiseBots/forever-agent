@@ -4,7 +4,7 @@ title: Death and the corpse run
 description: "Read the character's death state and drive a corpse run: release the spirit, find the corpse, run back, reclaim it, accept a resurrect, and run the live death checks."
 tags: [daemon, death, corpse, methods]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-01T07:46:23Z }
+generated: { by: forever-agent docs, at: 2026-12-02T12:35:00Z }
 sources:
   - id: serve-death
     resource: internal/forever/world/serve_session_methods.go
@@ -144,7 +144,7 @@ Then it does what a player does: release the spirit, ask the server where the co
 forever-agent forever death-check [--rest host:port] [--rpc host:port] [--ca FILE] --account EMAIL \
     --character NAME [--stay 3s] [--death-wait 5m] \
     [--accept-resurrect [--accept-resurrect-from NAME] [--resurrect-wait 1m]] \
-    [--spirit-healer] [--navmesh DIR [--parent MAP=PARENT[,..]]] [--capture-dir DIR]
+    [--spirit-healer] [--navmesh DIR [--parent MAP=PARENT[,..]]] [--db2 DIR] [--capture-dir DIR]
 ```
 
 | Flag | Default | Meaning |
@@ -156,6 +156,7 @@ forever-agent forever death-check [--rest host:port] [--rpc host:port] [--ca FIL
 | `--resurrect-wait` | `1m` | With `--accept-resurrect`: how long to wait for an offer before falling back to the corpse run. |
 | `--spirit-healer` | off | Release, then walk to the spirit healer at the graveyard and use it instead of the corpse run. |
 | `--navmesh` | none | A Forever mmaps folder: run the corpse run (and the walk to the healer) on a navmesh route instead of a straight line. |
+| `--db2` | none | The server's `dbc/<locale>` folder: places elevators, the tram, boats and zeppelins on their paths (the rows say `position_source`). |
 | `--parent` | none | With `--navmesh`: `MAP=PARENT` instance pairs, comma separated. |
 
 The summary names the phase, how the character came back, the corpse and the announced reclaim delay; each step is

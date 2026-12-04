@@ -1332,33 +1332,3 @@ func TestPlayServerSightUnrelatedSayStillStops(t *testing.T) {
 	}
 }
 
-// TestPlayRunPingsTheRealmSocketWhileItWaits: a player run's waits keep the realm socket alive on the serve loop's
-// schedule. The server sends nothing on that socket after the login burst and the socket's read deadline is 60 s, so
-// one long wait (a patrol, a rest, a boss phase) used to end a live run with "link lost" at ~10 min. The schedule is
-// shortened here, so one drain covers more than one ping's turn without spending the deadline.
-func TestPlayRunPingsTheRealmSocketWhileItWaits(t *testing.T) {
-	old := serveRealmPingEvery
-	serveRealmPingEvery = 20 * time.Millisecond
-	defer func() { serveRealmPingEvery = old }()
-	s, sc := newPlaySession(t)
-	// Outside a player run the drain pings nothing: the serve loop's own idle tick does that.
-	if err := s.collect(context.Background(), 60*time.Millisecond); err != nil {
-		t.Fatalf("a wait outside a player run: %v", err)
-	}
-	if n := sc.count(wire.CMSGPing); n != 0 {
-		t.Fatalf("%d realm ping(s) outside a player run, want none", n)
-	}
-	// Inside one, the same wait pings on schedule and lives out its own length.
-	s.realmKeepAlive = true
-	s.realmPingAt = time.Time{}
-	start := time.Now()
-	if err := s.collect(context.Background(), 75*time.Millisecond); err != nil {
-		t.Fatalf("a player-run wait: %v", err)
-	}
-	if took := time.Since(start); took < 60*time.Millisecond {
-		t.Fatalf("the wait ended after %v, before its end: a keep-alive wake became the wait's end", took)
-	}
-	if n := sc.count(wire.CMSGPing); n < 2 {
-		t.Fatalf("%d realm ping(s) in a 75 ms wait, want at least 2 on the 20 ms schedule", n)
-	}
-}

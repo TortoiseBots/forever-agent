@@ -35,6 +35,7 @@ func foreverRouteWalkCmd(ctx context.Context, args []string, stdout, stderr io.W
 	legsArg := fs.String("legs", "", "legs to walk: 1-based numbers and ranges (1-3), or plan leg names, comma separated; default every leg")
 	gm := fs.Bool("gm", false, "turn GM mode on (`.gm on`) for the walk and off at the end; also lets the entry teleport skip the instance's entrance checks")
 	navmeshDir := fs.String("navmesh", "", "Forever mmaps folder (MMMM.mmap and MMMM_XX_YY.mmtile files); required")
+	db2Dir := fs.String("db2", "", "client db2 folder (the server's dbc/<locale>): places elevators and the tram on their paths")
 	parentArgs := fs.String("parent", "", "instance rule: MAP=PARENT pairs, comma separated (389=1; the pairs are validated)")
 	confirm := fs.String("confirm", world.RouteConfirmGPS, "where a confirmed position comes from: gps (the core .gps command; the server's own stored position) or client (the last movement packet, with a server correction shown as a deviation; no stall test)")
 	leave := fs.String("leave", "tele", "after the last leg: tele (the plan's outside_tele row, when it has one) or none; leaving before GM mode goes off keeps a level-1 character out of the dungeon's packs")
@@ -133,6 +134,7 @@ func foreverRouteWalkCmd(ctx context.Context, args []string, stdout, stderr io.W
 		Deadline:   *timeout,
 		Settle:     *settle,
 		NavmeshDir: *navmeshDir,
+		DB2Dir:     *db2Dir,
 		Parents:    parents,
 		RouteWalk: &world.RouteWalkOptions{
 			Plan:         plan,

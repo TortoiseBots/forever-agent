@@ -1148,11 +1148,11 @@ func (p *playPlayer) UseObject(ctx context.Context, entry uint32, stand driver.V
 	if err := s.linkDead(); err != nil {
 		return dungeonPortErr(err)
 	}
-	matches, _ := s.objectsOfEntry(stand[0], stand[1], stand[2], playUseReach, int32(entry))
+	matches := s.objectsOfEntry(stand[0], stand[1], stand[2], playUseReach, int32(entry))
 	if len(matches) == 0 {
 		return fmt.Errorf("world: no game object of entry %d within %d yd of the stand", entry, playUseReach)
 	}
-	release, err := s.lootTarget(ctx, matches[0])
+	release, err := s.lootTarget(ctx, matches[0].obj)
 	defer release()
 	if err != nil && !errors.Is(err, ErrNoLootWindow) && !errors.Is(err, ErrLootRefused) {
 		return playPortErr(err)
@@ -1213,11 +1213,17 @@ func (p *playPlayer) Objects() []driver.PlayObject {
 	}
 	objs := s.world.GameObjects(x, y, z)
 	out := make([]driver.PlayObject, 0, len(objs))
+	now := s.Now()
 	for _, o := range objs {
+		px, py, pz, known := s.world.PositionKnown(o, now)
+		if !known {
+			// A boat has no position this phase; a plan cannot place a step at 0,0,0.
+			continue
+		}
 		out = append(out, driver.PlayObject{
 			GUID:  o.GUID,
 			Entry: uint32(o.Info.Entry),
-			Pos:   driver.Vec3{o.X, o.Y, o.Z},
+			Pos:   driver.Vec3{px, py, pz},
 			State: playObjectState(o.Info.GOState),
 		})
 	}

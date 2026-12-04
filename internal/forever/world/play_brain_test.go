@@ -375,5 +375,38 @@ func TestPlayCastEndsForAMoveOutCast(t *testing.T) {
 	}
 	if n := f.countCore(wire.CMSGCancelCast); n == 0 {
 		t.Fatal("the cast ended by the move_out rule was not cancelled on the core")
+// TestPlayPresetBrainAtSixteenCastsAtTheFightsMob: the live arm that failed on 2026-12-02 was a level-16 leader with
+// `--brain <class default preset>`, not a rotation file, and the mob's template was one the server's faction data did
+// not name. The preset's own class rotation must still cast at the mob the run fights, through the cast port, on the
+// ticks after the fight's opening delay.
+func TestPlayPresetBrainAtSixteenCastsAtTheFightsMob(t *testing.T) {
+	ctx := context.Background()
+	f, s := portSession(t, 116)
+	f.castSpell = 116
+	s.nowFn = f.Now
+	if o := s.selfObject(); o != nil {
+		o.Info.Class = brain.ClassMage
+		o.Info.Level = 16
+	}
+	if o, ok := s.world.Object(f.target); ok {
+		o.Info.FactionTemplate = 0
+		o.InCombat = false
+	}
+	p := newPlayPlayer(ctx, s)
+	if err := p.useBrain("frost_mage", nil, "run-1"); err != nil {
+		t.Fatalf("useBrain: %v", err)
+	}
+	if err := p.Attack(f.target); err != nil {
+		t.Fatalf("Attack: %v", err)
+	}
+	for i := 0; i < 4 && !f.castSeen; i++ {
+		f.now = f.now.Add(time.Second)
+		if err := p.FightTick(ctx, f.target); err != nil {
+			t.Fatalf("FightTick %d: %v", i, err)
+		}
+	}
+	if !f.castSeen || f.castSpellID != 116 || f.lastCastTarget.Unit != f.target {
+		t.Fatalf("the preset's brain cast %v (spell %d at %s), want Frostbolt 116 at the run's mob %s (events: %s)",
+			f.castSeen, f.castSpellID, f.lastCastTarget.Unit, f.target, brainEventKinds(s))
 	}
 }

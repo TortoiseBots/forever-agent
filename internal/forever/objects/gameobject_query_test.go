@@ -17,7 +17,7 @@ var goQueryGUID = wire.GUID{Low: 0x0A0B0C0D0E0F1011, High: 0xF101121314151617}
 
 // writeGOStats writes one stats block by hand: the fixed fields, the C strings with NUL terminators, the data
 // words, the size, the quest items and the tuning pair.
-func writeGOStats(t *testing.T, w *wire.Buffer, typ, display uint32, names [4]string, quest []int32) {
+func writeGOStats(t *testing.T, w *wire.Buffer, typ, display uint32, names [4]string, data [MaxGameObjectData]int32, quest []int32) {
 	t.Helper()
 	w.WriteI32(int32(typ))
 	w.WriteI32(int32(display))
@@ -31,8 +31,8 @@ func writeGOStats(t *testing.T, w *wire.Buffer, typ, display uint32, names [4]st
 	w.WriteU8(0)
 	w.WriteString("")
 	w.WriteU8(0)
-	for range MaxGameObjectData {
-		w.WriteI32(0)
+	for _, v := range data {
+		w.WriteI32(v)
 	}
 	w.WriteFloat32(1.5)
 	w.WriteU8(uint8(len(quest)))
@@ -64,7 +64,7 @@ func buildGOQuery(t *testing.T, entry uint32, guid wire.GUID, allow bool, stats 
 // four names, its type and its tuning pair.
 func TestGameObjectQueryDoor(t *testing.T) {
 	stats := wire.NewWriter()
-	writeGOStats(t, stats, 0, 1369, [4]string{"Gate", "Porte", "Tor", ""}, []int32{1234})
+	writeGOStats(t, stats, 0, 1369, [4]string{"Gate", "Porte", "Tor", ""}, [MaxGameObjectData]int32{}, []int32{1234})
 	got, err := ParseGameObjectQueryResponse(buildGOQuery(t, 17153, goQueryGUID, true, stats.Bytes()))
 	if err != nil {
 		t.Fatalf("ParseGameObjectQueryResponse: %v", err)
@@ -84,7 +84,7 @@ func TestGameObjectQueryDoor(t *testing.T) {
 // names and no trailing bytes.
 func TestGameObjectQueryChest(t *testing.T) {
 	stats := wire.NewWriter()
-	writeGOStats(t, stats, 3, 271, [4]string{"Chest", "", "", ""}, nil)
+	writeGOStats(t, stats, 3, 271, [4]string{"Chest", "", "", ""}, [MaxGameObjectData]int32{}, nil)
 	got, err := ParseGameObjectQueryResponse(buildGOQuery(t, 123329, goQueryGUID, true, stats.Bytes()))
 	if err != nil {
 		t.Fatalf("ParseGameObjectQueryResponse: %v", err)
@@ -101,11 +101,25 @@ func TestGameObjectQueryChest(t *testing.T) {
 	}
 }
 
+// TestGameObjectQueryTransportData: a type-15 transport's answer keeps the template's data words, which are its
+// taxi path, speed and acceleration (GameObjectData.h:354-368).
+func TestGameObjectQueryTransportData(t *testing.T) {
+	stats := wire.NewWriter()
+	writeGOStats(t, stats, 15, 301, [4]string{"Boat", "", "", ""}, [MaxGameObjectData]int32{7, 10, 10}, nil)
+	got, err := ParseGameObjectQueryResponse(buildGOQuery(t, 20808, goQueryGUID, true, stats.Bytes()))
+	if err != nil {
+		t.Fatalf("ParseGameObjectQueryResponse: %v", err)
+	}
+	if got.Type != 15 || got.Data[0] != 7 || got.Data[1] != 10 || got.Data[2] != 10 {
+		t.Fatalf("the transport template's data: type %d data %v", got.Type, got.Data[:3])
+	}
+}
+
 // TestGameObjectQueryShort: a packet that ends inside the header, inside the stats or with a trailing byte is
 // refused (never a half name in the cache).
 func TestGameObjectQueryShort(t *testing.T) {
 	stats := wire.NewWriter()
-	writeGOStats(t, stats, 3, 271, [4]string{"Chest", "", "", ""}, nil)
+	writeGOStats(t, stats, 3, 271, [4]string{"Chest", "", "", ""}, [MaxGameObjectData]int32{}, nil)
 	full := buildGOQuery(t, 123329, goQueryGUID, true, stats.Bytes())
 	for _, n := range []int{0, 1, 5, len(full) - 10, len(full) - 1} {
 		if _, err := ParseGameObjectQueryResponse(full[:n]); err == nil {

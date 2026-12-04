@@ -1,0 +1,163 @@
+{
+  "id": "paladin-sub-tank-no-warrior",
+  "title": "Retribution paladin with no forced role takes the tank when the party has no warrior and a healer",
+  "group": "tanks-melee",
+  "class": "paladin",
+  "spec": "retribution",
+  "player": {
+    "class": "mage",
+    "level": 40,
+    "talents": {
+      "tree": "frost",
+      "spells": [
+        16757
+      ]
+    },
+    "stance": null,
+    "forced_role": "dps",
+    "auras": [],
+    "items": []
+  },
+  "bot": {
+    "class": "paladin",
+    "spec": "retribution",
+    "role": "none",
+    "level": 40,
+    "gear": "blue",
+    "items": [],
+    "mana_pct": null,
+    "cc_mark": null
+  },
+  "extra_bots": [
+    {
+      "class": "priest",
+      "spec": "holy",
+      "role": "healer",
+      "level": 40,
+      "items": [
+        {
+          "name": "Sweet Nectar",
+          "count": 20
+        }
+      ]
+    }
+  ],
+  "situation": {
+    "kind": "tank_damage",
+    "mobs": {
+      "role": "melee",
+      "count": 1,
+      "level_delta": 0,
+      "refill": true
+    },
+    "hp_band": [
+      35,
+      99
+    ],
+    "floor_pct": 12,
+    "victim": "player",
+    "pull_after_s": 0,
+    "ooc_wait_s": 0,
+    "debuff": null,
+    "max_rescues_per_min": 12
+  },
+  "setup_checks": [
+    "player_level",
+    "player_visible",
+    "player_talents",
+    "player_stance",
+    "player_forced_role",
+    "bot_present",
+    "bot_level",
+    "bot_role",
+    "bot_spec",
+    "bot_items",
+    "grouped",
+    "extra_bots_present",
+    "extra_bots_role",
+    "extra_bots_in_group",
+    "mobs_ready",
+    "config_read"
+  ],
+  "duration_s": 180,
+  "repeats": 3,
+  "min_valid_s": 120,
+  "rules": [
+    {
+      "id": "PAL-SUBTANK-HOLDS",
+      "desc": "The paladin holds the mob: at least 60 percent of the melee mob's damage rows on party members land on the paladin, counted from 10 s into the fight and outside 8 s after a refill. The party has no warrior and the paladin has no forced role, so the module makes it the substitute tank",
+      "source": "TortoiseBotsForever dev 109b63310 forever/src/slice/SliceHybridPolicy.h:103-118 (HasOtherHealer: a member whose forced role is healer, or whose class can heal and whose default role is healer), :120-171 (PickSubstituteTankGuid: no forced tank, no LFG tank and no warrior tank signal; a paladin or druid with forcedRole RoleNone is the candidate when the party has another healer), :173-190 (ResolveGroupRole: the picked substitute returns RoleTank); forever/src/slice/SliceAiFactory.cpp:229-250 (HasTankSignal: Righteous Fury for a paladin, Bear Form for a druid), :257-300 (BuildMemberRoleInfo builds the group from the live members and EffectiveRole passes sPlayerbotAIConfig.substituteTank); forever/conf/aiplayerbot.conf.dist:23-24 (AiPlayerbot.SubstituteTank = 1 by default)",
+      "expect_today": "PASS",
+      "why_expect": "the party is a mage (forced dps), a retribution paladin with no forced role and no Righteous Fury aura, and a Holy priest hire whose forced role is healer; with no warrior in the group PickSubstituteTankGuid returns the paladin and ResolveGroupRole returns RoleTank, so the core's threat and the healer's heals keep the mob on the paladin. The 10 s start skips the pull where the mob opens on the player, and the 8 s after a refill are skipped because a fresh mob opens on the player again. A fight with fewer than 10 counted mob rows is INCONCLUSIVE (min_n 10), never a pass from a short fight. Live arms: with AiPlayerbot.SubstituteTank = 0 there is no substitute and this rule must FAIL; with the default 1 it must PASS",
+      "check": {
+        "metric": "ratio",
+        "where": {
+          "not_within_s_after_mark": {
+            "kind": "refill",
+            "s": 8
+          }
+        },
+        "num": {
+          "kind": "damage",
+          "src": "$mob",
+          "dst": "$bot",
+          "t_from": 10
+        },
+        "den": {
+          "kind": "damage",
+          "src": "$mob",
+          "dst": [
+            "$player",
+            "$bot",
+            "$extra1"
+          ],
+          "t_from": 10
+        }
+      },
+      "pass_if": ">= 0.6",
+      "min_n": 10
+    },
+    {
+      "id": "PAL-SUBTANK-NOT-HEALER-HIT",
+      "desc": "The priest is not the tank: at most 20 percent of the melee mob's damage rows on party members land on the Holy priest hire",
+      "source": "TortoiseBotsForever dev 109b63310 forever/src/slice/SliceHybridPolicy.h:103-118 (HasOtherHealer counts the forced healer), :120-171 (PickSubstituteTankGuid picks the paladin and not the priest as the tank), :173-190 (ResolveGroupRole); ai/playerbot/PlayerbotAI.cpp:4309-4335 (IsTank resolves an unforced role through AiFactory::GetPlayerRoles); forever/src/slice/SliceAiFactory.cpp:379-384 (GetPlayerRoles -> EffectiveRole), :257-300 (BuildMemberRoleInfo/EffectiveRole)",
+      "expect_today": "PASS",
+      "why_expect": "once the paladin is the tank, the healer's rows aim at it and its healing threat stays under the paladin's damage threat; a priest that pulls the mob shows here instead of passing silently. A fight with fewer than 10 mob damage rows is INCONCLUSIVE (min_n 10), never a pass from a short fight. Live BEFORE arm (AiPlayerbot.SubstituteTank = 0): no substitute, so the mob is expected on the player or the priest and this rule may fail",
+      "check": {
+        "metric": "ratio",
+        "num": {
+          "kind": "damage",
+          "src": "$mob",
+          "dst": "$extra1"
+        },
+        "den": {
+          "kind": "damage",
+          "src": "$mob",
+          "dst": [
+            "$player",
+            "$bot",
+            "$extra1"
+          ]
+        }
+      },
+      "pass_if": "<= 0.2",
+      "min_n": 10
+    },
+    {
+      "id": "PAL-SUBTANK-FOUGHT",
+      "desc": "Precondition: the paladin casts on the mob at least 5 times in the fight, so an idle or dead bot cannot pass",
+      "source": "precondition, no bot code: the bot's own casts prove it fought",
+      "expect_today": "PASS",
+      "why_expect": "a retribution paladin in a fight casts Judgement and its seals every few seconds; a repeat with fewer casts shows here instead of passing silently",
+      "check": {
+        "metric": "count",
+        "where": {
+          "kind": "cast",
+          "src": "$bot",
+          "dst": "$mob"
+        }
+      },
+      "pass_if": ">= 5"
+    }
+  ]
+}
