@@ -193,6 +193,66 @@ func TestRunnerExpectWithAnEmptySavedSourceErrors(t *testing.T) {
 	}
 }
 
+// TestRunnerFailedCaptureLeavesTheVarUnset: an expect that times out with on_fail: continue must not leave its
+// capture target at the old value. Step 2 reads the bot step 1 failed to capture; with the file default still in
+// place it would PASS on an event from the old bot. The capture target is unset instead, so the filter fails to
+// compile, naming the variable and the failed step (an ERROR, exit 15).
+func TestRunnerFailedCaptureLeavesTheVarUnset(t *testing.T) {
+	f := parseFile(t, `{"scenario":"t","sessions":{"A":{"rpc":"127.0.0.1:8774"}},"vars":{"bot":"Oldbot"},"steps":[
+		{"do":"expect","session":"A","match":"^(ping)$","capture":{"bot":1},"timeout_s":1},
+		{"do":"expect","session":"A","source":"${bot}","match":"^joined$","timeout_s":1}
+	]}`)
+	a := &fakeCaller{}
+	a.script = func(call int) {
+		if call == 1 {
+			a.add(events.Event{Kind: "guild", Source: "Oldbot", Text: "joined"})
+		}
+	}
+	clk := newFakeClock()
+	res, _ := runWith(t, f, map[string]*fakeCaller{"A": a}, nil, clk)
+	if res.Passed != 0 || res.Failed != 1 || res.Errors != 1 || res.Exit != 15 {
+		t.Fatalf("want the timeout FAIL and the unset ERROR only: %+v", res)
+	}
+	found := false
+	for _, rec := range res.Records {
+		if rec.Status == "PASS" || (rec.T == "check" && strings.Contains(rec.Raw, "PASS")) {
+			t.Fatalf("a check passed: %q", rec.Raw)
+		}
+		if rec.Status == "ERROR" && strings.Contains(rec.Raw, "${bot} is unset") && strings.Contains(rec.Raw, "step 1") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no ERROR naming ${bot} and the failed step: %+v", res.Records)
+	}
+}
+
+// TestRunnerRecordMatchesALiteralDollar: "$$" in a record matcher's match is a literal dollar, so the evidence line
+// is recorded; before the fix it expanded to a bare "$" (RE2's anchor) and could never match.
+func TestRunnerRecordMatchesALiteralDollar(t *testing.T) {
+	f := parseFile(t, `{"scenario":"t","sessions":{"A":{"rpc":"127.0.0.1:8774"}},
+		"record":[{"session":"A","match":"^price: $$5$"}],
+		"steps":[{"do":"mark"}]}`)
+	a := &fakeCaller{}
+	a.script = func(call int) {
+		if call == 1 {
+			a.add(events.Event{Kind: "chat", Source: "Vendor", Text: "buy now"})
+			a.add(events.Event{Kind: "chat", Source: "Vendor", Text: "price: $5"})
+		}
+	}
+	clk := newFakeClock()
+	res, _ := runWith(t, f, map[string]*fakeCaller{"A": a}, nil, clk)
+	var got []string
+	for _, rec := range res.Records {
+		if rec.T == "event" {
+			got = append(got, rec.Raw)
+		}
+	}
+	if res.Errors != 0 || len(got) != 1 || !strings.Contains(got[0], "price: $5") {
+		t.Fatalf("recorded %q, errors %d", got, res.Errors)
+	}
+}
+
 // TestRunnerRecordCompileErrorEndsTheRunAsAnError: a record matcher that fails to compile with the run's vars (here
 // the expansion makes an invalid repeat count) is an ERROR with exit 15, not a result with exit 0 and no transcript.
 func TestRunnerRecordCompileErrorEndsTheRunAsAnError(t *testing.T) {

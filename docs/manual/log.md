@@ -1,5 +1,10 @@
 # Directory Update Log
 
+## 2026-12-04
+
+* **Fix**: A [scenario](testing/scenarios.md) `expect` that fails with `on_fail: continue` now unsets its `capture` targets: a later matcher filter or step that reads one is an `ERROR` naming the variable and the failed step (exit `15`), instead of filtering on the value captured earlier and passing on the wrong bot.
+* **Fix**: `$$` in a [scenario](testing/scenarios.md) matcher's `match` now expands to a literal `\$` (plain-text fields keep `$`), so `"^price: $$5$"` matches `price: $5`; a bare `$` had become RE2's end anchor and the line never matched.
+
 ## 2026-12-03
 
 * **Fix**: A [scenario](testing/scenarios.md) matcher's `source`, `prefix` and `channel` expand `${vars}` as `match` always did: `"source": "${bot}"` compared the text `${bot}` with the event's sender and never matched, though the load check already required the var to be set. A record matcher is compiled once with the run's vars (it was compiled with none, so a var in it silently left every event out of the transcript), and may use only vars known before the first step: file vars and `<session>.character`; any other is refused at load. A `match`, `source`, `prefix` or `channel` with an empty `${var}` is an ERROR: an empty filter means no filter (and `joined ${bot}` with an empty `bot` matches any `joined ...`), so an empty saved var let an `expect` meant for one sender pass on another's event. A record matcher that fails to compile ends the run as an ERROR (exit 15). `$$` in these fields writes a literal `$`, as everywhere else, and `$${x}` no longer counts as a use of `x` at load.

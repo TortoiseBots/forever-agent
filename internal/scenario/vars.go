@@ -10,7 +10,9 @@ import (
 
 // expand replaces ${name} in s with vars. In a match the value is
 // regexp.QuoteMeta'd so a name with a dot cannot match anything; elsewhere it
-// goes in as is. $$ is a literal dollar; a $ not followed by { or $ stays.
+// goes in as is. $$ is a literal dollar: in a regex it writes \$ (a bare $
+// would be RE2's end anchor, so "^price: $$5$" could never match "price: $5"),
+// in plain text a plain $; a $ not followed by { or $ stays.
 func expand(s string, vars map[string]string, regexQuote bool) (string, error) {
 	var b strings.Builder
 	i := 0
@@ -28,7 +30,11 @@ func expand(s string, vars map[string]string, regexQuote bool) (string, error) {
 		}
 		switch s[i+1] {
 		case '$':
-			b.WriteByte('$')
+			if regexQuote {
+				b.WriteString(`\$`)
+			} else {
+				b.WriteByte('$')
+			}
 			i += 2
 		case '{':
 			end := strings.IndexByte(s[i+2:], '}')

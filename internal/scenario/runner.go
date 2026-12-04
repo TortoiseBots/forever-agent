@@ -174,6 +174,7 @@ type run struct {
 	r        *Runner
 	f        *File
 	vars     map[string]string
+	unset    map[string]string // capture targets a failed expect left unset: var name -> the step that failed
 	sess     map[string]*sessState
 	record   []recordMatcher // the file's record matchers, compiled once the sessions are in (compileRecord)
 	order    []string
@@ -217,7 +218,7 @@ func (r *Runner) Run(ctx context.Context, f *File) (*Result, error) {
 			}
 		}
 	}
-	rr := &run{r: r, f: f, vars: map[string]string{}, sess: map[string]*sessState{}, sleep: sleep, now: now}
+	rr := &run{r: r, f: f, vars: map[string]string{}, unset: map[string]string{}, sess: map[string]*sessState{}, sleep: sleep, now: now}
 	for k, v := range f.Vars {
 		rr.vars[k] = v
 	}

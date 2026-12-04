@@ -134,4 +134,12 @@ func TestMatcherDollarDollarIsALiteralDollar(t *testing.T) {
 	if r := refs("a $${x} b ${y}"); len(r) != 1 || r[0] != "y" {
 		t.Fatalf("refs %q", r)
 	}
+	// In a match (a regex) "$$" must be the literal dollar, not RE2's anchor.
+	m, err = Matcher{Kind: "chat", Match: "^price: $$5$"}.compile(map[string]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.matches(events.Event{Kind: "chat", Text: "price: $5"}) {
+		t.Fatal("match \"^price: $$5$\" does not match \"price: $5\"")
+	}
 }
