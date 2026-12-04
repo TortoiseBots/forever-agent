@@ -1143,6 +1143,18 @@ func (f *File) validate() error {
 	for name := range f.Sessions {
 		have[name+".character"] = true
 	}
+	// Record matchers apply from the first step on, so they may use only the
+	// vars known before it: a var a step sets later would be unset for every
+	// event read before that step.
+	for i, m := range f.Record {
+		for _, t := range []string{m.Match, m.Source, m.Prefix, m.Channel} {
+			for _, r := range refs(t) {
+				if !have[r] {
+					return fmt.Errorf("record %d: ${%s} is not known before the first step (a record matcher can use file vars and <session>.character only)", i, r)
+				}
+			}
+		}
+	}
 	checkRefs := func(prefix, s string) error {
 		for _, r := range refs(s) {
 			if !have[r] {
@@ -1201,13 +1213,6 @@ func (f *File) validate() error {
 		}
 		for k := range s.Save {
 			have[k] = true
-		}
-	}
-	for i, m := range f.Record {
-		for _, t := range []string{m.Match, m.Source, m.Prefix, m.Channel} {
-			if err := checkRefs(fmt.Sprintf("record %d", i), t); err != nil {
-				return err
-			}
 		}
 	}
 	// finally sees every var any main step can set.

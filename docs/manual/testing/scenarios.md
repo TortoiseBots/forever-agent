@@ -4,12 +4,14 @@ title: Scenarios
 description: "Write, check and run scenario files: scripted live tests that drive one or more agent sessions and check what came back."
 tags: [testing, scenarios, live, checks]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-24T20:35:15Z }
+generated: { by: forever-agent docs, at: 2026-12-04T01:30:00Z }
 sources:
   - id: scenario-cmd
     resource: cmd/forever-agent/scenario_cmd.go
   - id: scenario-file
     resource: internal/scenario/file.go
+  - id: scenario-vars
+    resource: internal/scenario/vars.go
   - id: scenario-runner
     resource: internal/scenario/runner.go
   - id: scenario-checks
@@ -66,13 +68,13 @@ Unknown keys at any level are refused, as are bad enums, so a typo fails at load
 | `server` | `turtle` | default for sessions and `check_db` steps: `turtle` or `forever` |
 | `sessions` | required | 1-8 sessions, each `{rpc, token_file, server}`; `rpc` must be loopback |
 | `db` | none | `{host, container, schema}` for read-only `check_db` counts (Forever counts name the core's characters schema) |
-| `vars` | empty | placeholders expanded as `${NAME}`; an empty value must be set with `--var` |
+| `vars` | empty | placeholders expanded as `${NAME}` (in commands, params, checks and a matcher's `match`, `source`, `prefix` and `channel`). `$$` writes a literal dollar: `$` in plain text and `\$` in a `match` (a regex, where a bare `$` is the end anchor, so `"match": "^price: $$5$"` matches `price: $5`); an empty value must be set with `--var`. A matcher filter (`match`, `source`, `prefix`, `channel`) whose `${var}` is empty is an error, never a wider or missing filter |
 | `addon_prefix` | empty | default add-on prefix for `addon_send` |
 | `settle_s` | `1` | settle time after each action step (0-60) |
 | `timeout_s` | `10` | default wait of a check (1-3600) |
 | `on_fail` | `continue` | `continue` or `stop` |
 | `max_minutes` | `30` | whole-run cap |
-| `record` | empty | matchers that copy transcript lines, with optional captures |
+| `record` | empty | matchers that copy transcript lines, with optional captures; their `${vars}` may name only file vars and `<session>.character` (they apply from the first step, before any step has saved a var) |
 | `normalise` | empty | regexp rewrite rules applied to the normalised transcript |
 | `steps` | required | 1-500 steps |
 | `finally` | empty | up to 50 steps that always run; checks are not allowed here |
@@ -98,6 +100,8 @@ A session's `token_file` is read for the RPC bearer token; with no `token_file` 
 | `check_rpc` | `session`, `method`, `params`, `path`, `equals`, `match`, `len`, `absent`, `within_s` | poll one RPC call until the value matches or the window ends |
 
 A step's `on_fail` overrides the file's: `continue` or `stop`. Check steps may carry a `name` used in the transcript. A `check_rpc` has no numeric tolerance: `equals` compares the value as it comes back.
+
+A `capture` sets its variables only when the `expect` or `wait` matches. An `expect` that fails with `on_fail: continue` unsets its capture targets, so a later filter or step that reads one is an `ERROR` naming the variable and the failed step (exit `15`), rather than a `PASS` on the bot or value captured earlier.
 
 # check
 
