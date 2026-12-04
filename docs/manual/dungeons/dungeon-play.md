@@ -201,14 +201,21 @@ a raid already together at the entrance records neither. The gather also starts 
 episode, so the first pull's gather runs its own hold (`regroup_hold` with `why: "gather"`) instead of skipping it.
 
 A wipe is recovered with the module's player raise, not with the corpse run: the raid slice has no release or
-corpse-run answer, so once the leader is alive inside again every down bot gets `.bot revive <bot> here` — at most
-four lines a second, a chat command counting like any packet — and each attempt is a `bot_revive` event (the member's
-slot, `ok` or `refused`, and the module's code). An in-combat, requester-dead or teleporting refusal is asked again
-after two seconds and a cooldown after the seconds its reply names; a `here` destination refusal (the codes the raise
-shares with `.bot summon`) is asked once more without `here`, which raises the bot at its corpse for the recovery's own
-follow/summon ladder to bring over. Revive off, a hardcore realm and a battleground leave the bot to the recovery's
-10-minute deadline, which stops the run `wipe-unrecovered` as before. `gm_lines` stays 0: the raise is a player
-command.
+corpse-run answer, so once the leader is alive inside again it first moves to cleared ground — the last cleared plan
+point (a gather's stand, a pull's clear) or regroup point within 120 yd that holds no live hostile within 40 yd, or
+where it already stands when that is clear. With none it waits up to 120 s for the pack to reset or evade and looks
+again, then takes the point farthest from every live hostile. The spot is a `revive_spot` event (`x`, `y`, `z` and
+the nearest hostile's yards) and a summary note `revive spot <x> <y> <z>, nearest hostile <yd>`.
+
+Every down bot then gets `.bot revive <bot> here` at that spot — at most four lines a second, a chat command counting
+like any packet — and each attempt is a `bot_revive` event (the member's slot, `ok` or `refused`, and the module's
+code). An in-combat, requester-dead or teleporting refusal is asked again after two seconds and a cooldown after the
+seconds its reply names; a `here` destination refusal (the codes the raise shares with `.bot summon`) is asked once
+more without `here`, which raises the bot at its corpse for the recovery's own follow/summon ladder to bring over. A
+raised bot is watched for 30 s: one that dies again inside it is raised again at the same spot, at most two extra
+times per wipe, and a third death stops the recovery named `revive loop: <bot> died 3 times`. Revive off, a hardcore
+realm and a battleground leave the bot to the recovery's 10-minute deadline, which stops the run `wipe-unrecovered` as
+before. `gm_lines` stays 0: the raise is a player command.
 
 Everything else is the player run it already was, over the raid's roster: the party gate reads every member, the
 straggler ladder and regroups follow one bot at a time, rest reads the whole group's bars, and the trace names each

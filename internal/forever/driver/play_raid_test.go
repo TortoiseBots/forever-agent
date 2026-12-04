@@ -1042,3 +1042,80 @@ func TestPlayRaidWipeReviveHereRefusedRaisesInPlace(t *testing.T) {
 		t.Fatalf("%s is still down after the in-place raise", bot)
 	}
 }
+
+// TestPlayRaidWipeReviveWalksToASafeSpotFirst: the leader stands in the pack a wipe left alive, so no raise goes out
+// from there: the leader walks back to the last cleared plan point first, and the first `.bot revive` comes after it.
+func TestPlayRaidWipeReviveWalksToASafeSpotFirst(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	spot := Vec3{-50, 0, 0}
+	rig.route.Legs[0].Start = spot
+	rig.fake.SelfPos = Vec3{40, 20, 0} // the pull group's own position: in the pack
+	rig.fake.AddUnit(Unit{GUID: fightGUID(90), Entry: 100, Pos: Vec3{43, 20, 0}})
+	var walkedAt time.Time
+	rig.fake.OnWalk = func(f *PlayFake, to Vec3) {
+		if dist3(to, spot) <= PlayArriveYd {
+			walkedAt = f.Clock.Now()
+		}
+	}
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	lines := playReviveLines(rig.fake)
+	if len(lines) != 19 {
+		t.Fatalf("revive lines = %d; want 19 (one per down bot of the raid)", len(lines))
+	}
+	if walkedAt.IsZero() {
+		t.Fatal("the leader never walked to the safe spot")
+	}
+	if d := dist3(rig.fake.SelfPos, spot); d > PlayArriveYd {
+		t.Fatalf("the leader stands %.1f yd from the safe spot; want it there before the raise", d)
+	}
+	if lines[0].At.Before(walkedAt) {
+		t.Fatalf("the first revive came %v before the walk reached the safe spot", walkedAt.Sub(lines[0].At))
+	}
+	p.rec.Finish(p.now(), p.stopReason, "")
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	evs := events(tf, "revive_spot")
+	if len(evs) != 1 {
+		t.Fatalf("revive_spot events = %d; want one", len(evs))
+	}
+	if near, _ := evs[0].D["nearest"].(float64); near <= reviveSafeYd {
+		t.Fatalf("revive spot nearest hostile = %.1f yd; want it clear of the pack", near)
+	}
+}
+
+// TestPlayRaidWipeReviveRaisesABotThatDiesAgain: a bot that dies 5 s after its raise is raised again, at most two extra
+// times: its third death inside the watch stops the recovery with the loop's named reason.
+func TestPlayRaidWipeReviveRaisesABotThatDiesAgain(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	bot := group.Tanks[0]
+	b := rig.fake.bot(bot)
+	deaths := 0
+	var kill func()
+	kill = func() {
+		deaths++
+		b.Dead, b.Ghost = true, false
+		if deaths < 3 {
+			rig.fake.Clock.After(5*time.Second, kill)
+		}
+	}
+	rig.fake.Clock.After(5*time.Second, kill)
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != "" {
+		t.Fatalf("wipe = %q; want the revive loop to stop the recovery", next)
+	}
+	want := "revive loop: " + p.slot(bot) + " died 3 times"
+	if p.stopReason != want {
+		t.Fatalf("stop = %q; want %q", p.stopReason, want)
+	}
+	if n := len(playReviveLines(rig.fake)); n != 21 {
+		t.Fatalf("revive lines = %d; want 21 (the 19 first raises and two extras)", n)
+	}
+	if n := playCountLines(rig.fake.Actions, ".bot revive "+bot+" here"); n != 3 {
+		t.Fatalf("%s revive lines = %d; want 3 (the first raise and two extras)", bot, n)
+	}
+}

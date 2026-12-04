@@ -294,9 +294,15 @@ func (p *playRun) wipe(ctx context.Context) string {
 	var fallbackAt time.Time
 	if p.cfg.Raid != nil {
 		// The raid slice has no corpse run: the player's own raise is the recovery, one `.bot revive <bot> here` per
-		// down bot, paced, until each is up or the deadline passes.
-		if !p.reviveBots(ctx, p.downBots(), deadline) {
-			return ""
+		// down bot, paced, until each is up or the deadline passes. The leader first walks to cleared ground, because
+		// a raise next to the live pack comes back down at once (#358).
+		if down := p.downBots(); len(down) > 0 {
+			if !p.reviveSafeSpot(ctx, deadline) {
+				return ""
+			}
+			if !p.reviveBots(ctx, down, deadline) {
+				return ""
+			}
 		}
 	} else {
 		for _, name := range p.downBots() {
@@ -337,6 +343,9 @@ func (p *playRun) wipe(ctx context.Context) string {
 		if !fallbackAt.IsZero() && !p.now().Before(fallbackAt) {
 			fallbackAt = time.Time{}
 			if names := p.downBots(); len(names) > 0 {
+				if !p.reviveSafeSpot(ctx, deadline) {
+					return ""
+				}
 				if !p.reviveBots(ctx, names, deadline) {
 					return ""
 				}

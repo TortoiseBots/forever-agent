@@ -367,6 +367,9 @@ type playRun struct {
 	// self is the agent's own position and map, refreshed before every decision that needs them.
 	self    Vec3
 	selfMap uint32
+	// safePoints is the cleared ground a wipe may raise from, newest last: a gather's stand, a pull's clear. The revive
+	// spot is the newest of them that is still clear of live hostiles (#358).
+	safePoints []Vec3
 
 	legIdx int
 	// lastLeg is the leg the run ends on (-1 when --last-leg names no leg of the plan): its end is DONE, and only

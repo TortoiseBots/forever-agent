@@ -149,6 +149,9 @@ func (p *playRun) closePullOnExit(why string, fought bool) {
 	p.skull, p.pullSet, p.pullGone = wire.GUID{}, p.pullSet[:0], p.pullGone[:0]
 	if fought {
 		p.rec.PullEnd(p.now(), 0)
+		// The ground the pack died on is cleared: a later wipe may raise there.
+		p.refreshSelf()
+		p.markSafe(p.self)
 		return
 	}
 	p.rec.PullAbort(p.now(), why)
@@ -1046,6 +1049,8 @@ func (p *playRun) pullApproach(ctx context.Context, g Group) bool {
 		}
 		return p.waitNear(ctx, PlayPullGatherYd, p.lim.FollowAt, p.lim.SummonAt, p.lim.StopAt, "gather")
 	}
+	// The gathered stand is cleared ground: a wipe raises from here (or from the newest of these still clear).
+	p.markSafe(stand)
 	return true
 }
 

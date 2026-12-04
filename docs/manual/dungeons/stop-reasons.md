@@ -4,7 +4,7 @@ title: Stop reasons and verdicts
 description: Every reason a Forever dungeon run, watch or walk can end with, and the verdict each kind of report carries.
 tags: [dungeons, reference, errors, verdicts]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-25T10:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-04T23:30:00Z }
 sources:
   - id: driver-run
     resource: internal/forever/driver/run.go
@@ -18,6 +18,8 @@ sources:
     resource: internal/forever/driver/play_death.go
   - id: play-fight
     resource: internal/forever/driver/play_fight.go
+  - id: play-revive
+    resource: internal/forever/driver/play_revive.go
   - id: route-walk
     resource: internal/forever/world/route_walk.go
   - id: reportcard
@@ -93,6 +95,7 @@ Deaths, wipes and the end:
 | `wipe` | A wipe with the practice switch off. | Turn practice on, or fix the wipe. |
 | `wipe:recover` | The wipe's recovery did not finish within 300 s. | Check the party's way back and the plan's `portal`. |
 | `wipe-unrecovered` | A player run's wipe was not recovered within 10 minutes. | Check the ghost run and the healer. |
+| `revive loop: <bot> died <n> times` | A bot raised by `.bot revive` died again inside the 30 s watch that follows its raise, and two extra raises were spent: the recovery stops instead of raising it into the same pack for ever. `<bot>` is the member's slot (`tank1`, `heal2`, `dps3`), `<n>` the deaths seen after its raises. | Check the `revive_spot` line and the pack left alive around it; the raise went out where a live hostile still stood. |
 | `practice-budget` | The practice revive budget (8) was spent. | Investigate the deaths; the party is not surviving. |
 | `clear` | The plan's work is done. Success. | — |
 | `leave` | The party could not leave and reset the instance within 120 s. | Check the exit and the reset (`--reset`). |
