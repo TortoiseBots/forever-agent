@@ -4,7 +4,7 @@ title: forever dungeon-play
 description: Play one dungeon plan as a real character leading four bots, and read the run's record and its pass or fail verdict.
 tags: [dungeons, play, player, command]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-02T12:35:00Z }
+generated: { by: forever-agent docs, at: 2026-12-05T00:30:00Z }
 sources:
   - id: play-cmd
     resource: cmd/forever-agent/forever_play.go
@@ -66,7 +66,7 @@ role should, and the milestone's rule turns the run and the judge's findings int
 | `LEG_WALK` | Walks each leg in segments of at most 15 yd, staying out of the plan's avoid boxes, holding for a live patrol on the way (20 yd, 120 s, with a stillness test so a static hostile is not waited for forever). Before it leaves the stand a fight ended on, and between every segment, it checks the party ([below](#the-party-gate)). A live unit of a group's patrol counts as that group only when it stands on the patrol's path (10 yd, `PatrolPathYd`; the path is the loop the plan lists, its closing leg included): the same entry 100 yd off the path is another fight's add, not this patrol. A patrol the plan gives no path keeps the entry-only rule. |
 | `PULL` / `FIGHT` | Marks the skull, orders the attack, attacks itself 1.5 s after the tank has the skull, re-orders the tank if the skull breaks to a non-tank, and ends the fight when no living unit on a party member remains. |
 | `REST` / `LOOT` / `STEPS` | Rests between packs, loots the kills, and runs the plan's steps between the packs and the leg's boss. |
-| `DEAD_WAIT` / `WIPE` | A dead character waits for a resurrect offer or a healer's raise; a wipe is recovered (release, ghost run to the portal, the entrance's raise) within 10 minutes. A player-led raid's recovery raises its bots with the module's player command instead of the release and corpse-run whispers ([below](#a-player-led-raid)); a five-bot party whose corpse run leaves a bot down falls back to one `.bot revive` after `PlayReviveFallback` (90 s). |
+| `DEAD_WAIT` / `WIPE` | A dead character waits for a resurrect offer or a healer's raise; a wipe is recovered (release, ghost run to the portal, the entrance's raise) within 10 minutes. A player-led raid's recovery raises its bots with the module's player command instead of the release and corpse-run whispers ([below](#a-player-led-raid)); a five-bot party keeps the release and corpse-run whispers. |
 | `BOSS` | Gathers the party within the pull distance, rests to the bars, marks the boss, kills its `first` entries and then the boss. A player-led raid stops here instead (`raid-boss-reached`). |
 | `DONE` / `LEAVE` | Checks that every boss up to `--last-leg` is dead, disbands if asked, logs the bots out. |
 
@@ -128,7 +128,7 @@ segment of a walk, **and at a pull's gather** (the stand it orders a pull from),
 | The party came back | Walks on (`regroup_join`); the next split starts a fresh gate. |
 | Still behind after those attempts | The walk's own straggler ladder is the last arm: a follow at 30 s, a summon at 90 s, and the `straggler` stop at 150 s, which names every bot still behind and its distance. `regroup_timeout` records a gate whose walk back ran out of time, `regroup_blocked` the step a pack or a patrol refused or that the navmesh has no complete route for (the ladder carries it, the run does not stop on a walk error), and `regroup_giveup` the one whose attempts were spent. |
 | The character dead | The gate's waits stop the run `not-alive`: no wait or walk can put the leader back. This applies everywhere `waitNear` waits, the pull's and the boss's gathers included. |
-| A member dead, ghost or missing | Read on **2** consecutive polls (`PlayRegroupDownPolls`, at different instants; the gate waits one poll to read it again), so a roster row that drops out for one poll is no member down and costs no regroup. Then the run's own regroup (`WIPE`) before any travel: out of combat the healer raises the member (waited `BotRez`, 120 s), and one still down gets the release and corpse-run whispers; a bot still down `PlayReviveFallback` (90 s) after the corpse-run whispers gets one `.bot revive <bot> here`, with the same refusals the raid's recovery reads, and the party is then waited for. The death is counted in the summary and written as a `death` event, wherever it happened: the walks and the waits count deaths too, not only a fight. After the regroup's rest the run goes back to what the death interrupted: the portal wait (`TRAVEL`) while it is still outside the instance, the leg walk inside it (which re-enters the pull or the boss it was gathering for). The walk's own place never moves: a leg resumes at the same via point. |
+| A member dead, ghost or missing | Read on **2** consecutive polls (`PlayRegroupDownPolls`, at different instants; the gate waits one poll to read it again), so a roster row that drops out for one poll is no member down and costs no regroup. Then the run's own regroup (`WIPE`) before any travel: out of combat the healer raises the member (waited `BotRez`, 120 s), and one still down gets the release and corpse-run whispers, and the party is then waited for. The death is counted in the summary and written as a `death` event, wherever it happened: the walks and the waits count deaths too, not only a fight. After the regroup's rest the run goes back to what the death interrupted: the portal wait (`TRAVEL`) while it is still outside the instance, the leg walk inside it (which re-enters the pull or the boss it was gathering for). The walk's own place never moves: a leg resumes at the same via point. |
 | A member down while the pull already has the party | The fight is never overridden: the damage dealers keep their orders, the pack is fought, the pull's record is closed (`pull_end`), and only then does the regroup run (`regroup` after it). A member down after the pull's orders with nothing on the party yet is the regroup's instead, and the pull's record is closed first (`pull_end` with `aborted: regroup`, no row in the summary); the pull re-enters with its own record. The abort also takes the pull's orders back before the recovery: every bot gets one `.bot follow` and the skull and cross marks are cleared (`raid_mark_clear`), so a tank still on its attack order cannot drag the pack into the recovery. A run that stops inside a pull closes the record the same way (`aborted: stop`). |
 | The same place costing regroups | `PlayRegroupLimit` (**2**) regroups of one place, then the run stops `regroup-limit:<key>`, naming it: `group-<id>` for a pack, `boss-<entry>` for a leg's boss, `stranger-<entry>` for a patrol candidate, and outside a pull `walk-<leg>-<via>` (the leg's index and the via point the walk is at, the leg's end counted as the last), `step-<leg>-<step>` for a leg's step, `travel` outside the instance. Every `regroup_down` event carries the same `key`. A stand that keeps killing the party is ground the plan does not mark, and re-entering that pull forever is not a run that can finish. |
 
@@ -201,11 +201,16 @@ a raid already together at the entrance records neither. The gather also starts 
 episode, so the first pull's gather runs its own hold (`regroup_hold` with `why: "gather"`) instead of skipping it.
 
 A wipe is recovered with the module's player raise, not with the corpse run: the raid slice has no release or
-corpse-run answer, so once the leader is alive inside again it first moves to cleared ground — the last cleared plan
-point (a gather's stand, a pull's clear) or regroup point within 120 yd that holds no live hostile within 40 yd, or
-where it already stands when that is clear. With none it waits up to 120 s for the pack to reset or evade and looks
-again, then takes the point farthest from every live hostile. The spot is a `revive_spot` event (`x`, `y`, `z` and
-the nearest hostile's yards) and a summary note `revive spot <x> <y> <z>, nearest hostile <yd>`.
+corpse-run answer, so once the leader is alive inside again it first moves to cleared ground — the newest cleared plan
+point (a gather's stand, a pull's clear), regroup point or the entrance within 120 yd that holds no live hostile within
+40 yd, or where it already stands when that is clear. A point is only walked to when its navmesh route stays 20 yd
+clear of every live hostile after the walk's own first 10 yd (a route through a pack drags it along, so the next point
+is tried), and a leader that dies on the way stops the recovery named `revive walk: leader died`. With no clear point
+it waits up to 120 s for the pack to reset or evade, standing on the farthest point its route can reach without passing
+a pack — even when that point is not yet clear of the 40 yd — and every walk inside the wait is bounded by the same
+120 s. A raise never goes out with a live hostile within 40 yd of the leader: a wait that ends with no clear point
+stops the run `revive: no safe spot (<yd>)` instead. The spot is a `revive_spot` event (`x`, `y`, `z` and the nearest
+hostile's yards) and a summary note `revive spot <x> <y> <z>, nearest hostile <yd>`.
 
 Every down bot then gets `.bot revive <bot> here` at that spot — at most four lines a second, a chat command counting
 like any packet — and each attempt is a `bot_revive` event (the member's slot, `ok` or `refused`, and the module's

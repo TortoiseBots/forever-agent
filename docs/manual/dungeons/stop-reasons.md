@@ -4,7 +4,7 @@ title: Stop reasons and verdicts
 description: Every reason a Forever dungeon run, watch or walk can end with, and the verdict each kind of report carries.
 tags: [dungeons, reference, errors, verdicts]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-04T23:30:00Z }
+generated: { by: forever-agent docs, at: 2026-12-05T00:30:00Z }
 sources:
   - id: driver-run
     resource: internal/forever/driver/run.go
@@ -95,7 +95,9 @@ Deaths, wipes and the end:
 | `wipe` | A wipe with the practice switch off. | Turn practice on, or fix the wipe. |
 | `wipe:recover` | The wipe's recovery did not finish within 300 s. | Check the party's way back and the plan's `portal`. |
 | `wipe-unrecovered` | A player run's wipe was not recovered within 10 minutes. | Check the ghost run and the healer. |
-| `revive loop: <bot> died <n> times` | A bot raised by `.bot revive` died again inside the 30 s watch that follows its raise, and two extra raises were spent: the recovery stops instead of raising it into the same pack for ever. `<bot>` is the member's slot (`tank1`, `heal2`, `dps3`), `<n>` the deaths seen after its raises. | Check the `revive_spot` line and the pack left alive around it; the raise went out where a live hostile still stood. |
+| `revive loop: <bot> died <n> times` | A bot raised by `.bot revive` died again inside the 30 s watch that follows its raise, and two extra raises were spent: the recovery stops instead of raising it into the same pack for ever. `<bot>` is the member's slot (`tank1`, `heal2`, `dps3`), `<n>` the deaths seen after its raises. | Check the `revive_spot` line and the pack left alive around it; a live pack came back to the spot after the raise. |
+| `revive walk: leader died` | The leader died walking to the revive spot, so the recovery stopped rather than raise the bots from the route. | Check what aggroed on the walk; the pack was not cleared. |
+| `revive: no safe spot (<yd>)` | A raid wipe's 120 s wait ended with no ground clear of live hostiles: no point within 40 yd of the leader, none reachable on a route that stays 20 yd clear of a pack, so the raise would have gone out inside the pack. `<yd>` is the nearest live hostile's distance to the leader. | Let the pack reset and retry, or pull it away from the recovery's ground first. |
 | `practice-budget` | The practice revive budget (8) was spent. | Investigate the deaths; the party is not surviving. |
 | `clear` | The plan's work is done. Success. | — |
 | `leave` | The party could not leave and reset the instance within 120 s. | Check the exit and the reset (`--reset`). |

@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pjerra/forever-agent/internal/forever/command/botcmd"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
 	"github.com/pjerra/forever-agent/internal/navmesh"
 	"github.com/pjerra/forever-agent/internal/trace"
@@ -668,100 +667,5 @@ func TestPlayLootErrorRetriesOnceAndContinues(t *testing.T) {
 	}
 	if !lootedFirst {
 		t.Fatalf("looted = %v; want first corpse looted after one retry", rig.fake.Looted)
-	}
-}
-
-// partyWipeState puts a five-bot rig in the state wipe() finds after the release: every bot down where it stands
-// inside the instance, the agent alive. The bots' maps and the agent's are the plan's own.
-func partyWipeState(rig *playRig) {
-	rig.fake.SelfPos, rig.fake.GoldenOwner.SelfMap = rig.route.Entrance, rig.route.Map
-	for _, name := range playBots {
-		b := rig.fake.bot(name)
-		b.Online, b.InParty, b.Dead, b.Ghost = true, true, true, false
-		b.Map = rig.route.Map
-	}
-}
-
-// deafCorpseRun is a module whose one bot does not answer the corpse-run whisper: the party's fallback has to raise
-// it where the whispers cannot.
-type deafCorpseRun struct {
-	*PlayModule
-	deaf string
-}
-
-func (m *deafCorpseRun) Whisper(ctx context.Context, name, word string) error {
-	if strings.EqualFold(name, m.deaf) && word == botcmd.WhisperCorpseRun {
-		// Recorded like any whisper, then dropped: the bot simply does not answer it.
-		if norm, err := botcmd.Whisper(name, word); err == nil {
-			m.PlayModule.f.act("whisper " + norm + ": " + word)
-		}
-		return nil
-	}
-	return m.PlayModule.Whisper(ctx, name, word)
-}
-
-// TestPlayPartyWipeReviveFallback: a party whose corpse run leaves a bot down gets one `.bot revive <bot> here` after
-// the fallback wait; a party every bot comes back from gets no revive line.
-func TestPlayPartyWipeReviveFallback(t *testing.T) {
-	t.Run("down after the corpse run", func(t *testing.T) {
-		rig := newPlayRig(t, nil)
-		partyWipeState(rig)
-		rig.cfg.Out = t.TempDir()
-		rig.cfg.Limits.CorpseWord = time.Second
-		deaf := playBots[3]
-		rig.ports.Owner = &deafCorpseRun{PlayModule: rig.fake.Module, deaf: deaf}
-		p := newPlayRun(rig.route, rig.ports, rig.cfg)
-		if next := p.wipe(context.Background()); next != StateRest {
-			t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
-		}
-		lines := rig.fake.Lines(".bot revive ")
-		if len(lines) != 1 {
-			t.Fatalf("revive lines = %v; want the one bot the corpse run left down", lines)
-		}
-		if want := ".bot revive " + deaf + " here"; lines[0].Line != want {
-			t.Fatalf("revive line = %q; want %q", lines[0].Line, want)
-		}
-		whispers := playWhispers(rig.fake)
-		if len(whispers) < 8 {
-			t.Fatalf("whispers = %d; want the party's release and corpse-run lines kept", len(whispers))
-		}
-		corpseRun := whispers[len(whispers)-1]
-		if want := p.lim.PlayReviveFallback; want != 90*time.Second {
-			t.Fatalf("the party's fallback = %v; want the default 90 s", want)
-		} else if d := lines[0].At.Sub(corpseRun.At); d < want {
-			t.Fatalf("the revive came %v after the corpse-run whisper; want at least the fallback's %v", d, want)
-		}
-		p.rec.Finish(p.now(), p.stopReason, "")
-		tf, err := trace.Read(p.rec.TracePath())
-		if err != nil {
-			t.Fatalf("trace: %v", err)
-		}
-		if n := len(events(tf, "recovered")); n != 1 {
-			t.Fatalf("recovered events = %d; want one", n)
-		}
-	})
-
-	t.Run("up before the fallback", func(t *testing.T) {
-		rig := newPlayRig(t, nil)
-		partyWipeState(rig)
-		rig.cfg.Out = t.TempDir()
-		rig.cfg.Limits.CorpseWord = time.Second
-		p := newPlayRun(rig.route, rig.ports, rig.cfg)
-		if next := p.wipe(context.Background()); next != StateRest {
-			t.Fatalf("wipe = %q; want %s", next, StateRest)
-		}
-		if lines := rig.fake.Lines(".bot revive "); len(lines) != 0 {
-			t.Fatalf("revive lines = %v; want none when the corpse run raised every bot", lines)
-		}
-	})
-}
-
-// TestPlayReviveFallbackLimit: the party's fallback waits 90 s after the corpse-run whisper unless a run shortens it.
-func TestPlayReviveFallbackLimit(t *testing.T) {
-	if got := DefaultPlayLimits().PlayReviveFallback; got != 90*time.Second {
-		t.Fatalf("default revive fallback = %v; want 90 s", got)
-	}
-	if got := (PlayLimits{}).withDefaults().PlayReviveFallback; got != 90*time.Second {
-		t.Fatalf("zero limits' revive fallback = %v; want 90 s", got)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -13,9 +14,9 @@ import (
 )
 
 // The player's own wipe recovery: `.bot revive <bot> here` raises a down bot with full health and mana at once, and
-// brings it over. A raid wipe is recovered with it (the raid slice has no corpse run), and a five-bot party falls back
-// to it when the corpse-run whispers leave a bot down. The command is chat, so the lines are paced like any other
-// packet (#284) and a refusal the module can answer is waited out, not retried in a burst.
+// brings it over. A raid wipe is recovered with it (the raid slice has no corpse run); a five-bot party keeps its own
+// corpse-run recovery. The command is chat, so the lines are paced like any other packet (#284) and a refusal the
+// module can answer is waited out, not retried in a burst.
 
 const (
 	// revivePerSecond caps how many revive lines one recovery sends: a chat command is a packet to the core, and the
@@ -33,6 +34,12 @@ const (
 	// reviveSafeYd is how clear of every live hostile a revive spot must be: the raise brings the bot next to the
 	// leader, so the leader's own ground is the bot's (40 yd).
 	reviveSafeYd = 40.0
+	// reviveRouteYd is how far a candidate's navmesh route must stay from every live hostile: a walk that passes a
+	// live pack drags it along, and the raise that follows is lost (20 yd).
+	reviveRouteYd = 20.0
+	// reviveLeaveYd is the stretch of a walk that is not checked against a pack: a leader standing inside one has to
+	// leave it somehow, and that first stretch is where it stands (10 yd).
+	reviveLeaveYd = 10.0
 	// reviveSpotYd is how far back the recovery walks for a cleared plan point: further than this is not a spot the
 	// wipe recovery walks to (120 yd).
 	reviveSpotYd = 120.0
@@ -215,81 +222,117 @@ func (p *playRun) downNamed(name string) bool {
 	return false
 }
 
-// reviveSafeSpot moves the leader to cleared ground before a raise: the last cleared plan point (the run's own gathered
-// or cleared stands, the plan's walked points, the entrance), or where it already stands, with no live hostile within
-// reviveSafeYd and at most reviveSpotYd away. With no such spot it waits reviveSpotWait for the pack to reset or evade
-// and looks again; after the wait it takes the spot farthest from every live hostile. It records `revive_spot` and
-// reports whether the run may go on.
+// reviveSafeSpot moves the leader to cleared ground before a raise: a point of the run's own gathered or cleared
+// stands, the plan's walked points or the entrance within reviveSpotYd, with no live hostile within reviveSafeYd and
+// whose navmesh route does not pass within reviveRouteYd of one (the leader's own first reviveLeaveYd aside). With no
+// such point it waits reviveSpotWait for the pack to reset or evade, standing on the farthest cleared point its route
+// can reach without passing a pack, even when that point is not yet clear of reviveSafeYd. A raise never goes out with
+// a live hostile inside reviveSafeYd: the deadline stops the recovery with `revive: no safe spot (<yd>)` instead. It
+// records `revive_spot` and reports whether the run may go on.
 func (p *playRun) reviveSafeSpot(ctx context.Context, deadline time.Time) bool {
 	p.refreshSelf()
 	waitUntil := p.now().Add(reviveSpotWait)
 	if deadline.Before(waitUntil) {
 		waitUntil = deadline
 	}
-	best, bestNear := p.self, reviveNearestYd(p.self, p.ports.World.Units())
 	for {
 		p.refreshSelf()
 		units := p.ports.World.Units()
-		if p.selfMap != p.route.Map {
-			// The leader is not on the plan's map: its own ground is the only spot this recovery can raise from.
-			p.reviveSpot(p.self, reviveNearestYd(p.self, units))
-			return true
-		}
-		// Where the leader already stands comes first: a leader clear of every pack needs no walk.
 		if near := reviveNearestYd(p.self, units); near > reviveSafeYd {
+			// Where the leader already stands is the raise's ground: no walk, no wait.
 			p.reviveSpot(p.self, near)
 			return true
 		}
-		for _, at := range p.reviveCandidates() {
-			if dist3(p.self, at) > reviveSpotYd {
-				continue
-			}
-			if _, bad := p.route.InAvoid(at); bad {
-				continue
-			}
-			near := reviveNearestYd(at, units)
-			if near > bestNear {
-				best, bestNear = at, near
-			}
-			if near <= reviveSafeYd {
-				continue
-			}
-			if dist3(p.self, at) > PlayArriveYd && !p.reviveWalk(ctx, at) {
+		if p.selfMap == p.route.Map {
+			// A cleared point the route reaches without passing a live pack: the newest first.
+			for _, g := range p.reviveGrounds(units) {
+				if g.near <= reviveSafeYd {
+					continue
+				}
+				reached, routeClear := p.reviveWalk(ctx, g.at, waitUntil)
 				if p.stopReason != "" || p.stall != "" {
 					return false
 				}
+				if !routeClear || !reached {
+					continue
+				}
+				// The raise is at the leader's side, not at the planned point: read the ground under it again.
 				p.refreshSelf()
-				continue
+				if land := reviveNearestYd(p.self, p.ports.World.Units()); land > reviveSafeYd {
+					p.reviveSpot(p.self, land)
+					return true
+				}
+				break // the pack followed the walk: wait it out below
 			}
-			// The raise is at the leader's side, not at the planned point: read the ground under it again.
-			p.refreshSelf()
-			if land := reviveNearestYd(p.self, p.ports.World.Units()); land > reviveSafeYd {
-				p.reviveSpot(p.self, land)
-				return true
+			if !p.now().Before(waitUntil) {
+				break
 			}
-			units = p.ports.World.Units()
-		}
-		if !p.now().Before(waitUntil) {
+			// The pack resets or evades: wait on the farthest ground the route can reach, never inside the pack.
+			p.reviveBackOff(ctx, waitUntil)
+			if p.stopReason != "" || p.stall != "" {
+				return false
+			}
+		} else if !p.now().Before(waitUntil) {
+			// The leader is not on the plan's map: its own ground is the only spot this recovery can raise from.
 			break
 		}
 		if p.timeUp() {
 			p.stop("time")
 			return false
 		}
-		// The pack resets or evades: look again at the same cleared points.
 		if !p.sleep(ctx, p.lim.Poll) {
 			return false
 		}
 	}
-	// No cleared point stayed clear: the one farthest from a live hostile is what the recovery raises from.
-	if dist3(p.self, best) > PlayArriveYd {
-		if !p.reviveWalk(ctx, best) && (p.stopReason != "" || p.stall != "") {
-			return false
+	// No spot stayed clear of the pack: never raise into it.
+	p.refreshSelf()
+	p.stop(fmt.Sprintf("revive: no safe spot (%.0f yd)", reviveNearestYd(p.self, p.ports.World.Units())))
+	return false
+}
+
+// reviveGround is one point a wipe may raise from, with the distance to the nearest live hostile.
+type reviveGround struct {
+	at   Vec3
+	near float64
+}
+
+// reviveGrounds is the cleared ground a wipe may raise from, in the order reviveCandidates gives it: within
+// reviveSpotYd of the leader and outside the avoid box. The route is checked by the walk, not here.
+func (p *playRun) reviveGrounds(units []Unit) []reviveGround {
+	out := make([]reviveGround, 0, len(p.safePoints)+len(p.route.Legs)+2)
+	for _, at := range p.reviveCandidates() {
+		if dist3(p.self, at) > reviveSpotYd {
+			continue
+		}
+		if _, bad := p.route.InAvoid(at); bad {
+			continue
+		}
+		out = append(out, reviveGround{at: at, near: reviveNearestYd(at, units)})
+	}
+	return out
+}
+
+// reviveBackOff steps the waiting leader back to the farthest cleared point its route can reach without passing a live
+// pack, even while that ground is not yet clear of reviveSafeYd: a wait spent inside the pack is what the raise must
+// not do. A point whose route passes a pack is passed over for the next; every walk is bounded by until.
+func (p *playRun) reviveBackOff(ctx context.Context, until time.Time) {
+	p.refreshSelf()
+	units := p.ports.World.Units()
+	here := reviveNearestYd(p.self, units)
+	grounds := p.reviveGrounds(units)
+	sort.Slice(grounds, func(i, j int) bool { return grounds[i].near > grounds[j].near })
+	for _, g := range grounds {
+		if g.near <= here || dist3(p.self, g.at) <= PlayArriveYd {
+			continue
+		}
+		_, routeClear := p.reviveWalk(ctx, g.at, until)
+		if p.stopReason != "" || p.stall != "" {
+			return
+		}
+		if routeClear {
+			return // the leader stands farther back: the wait goes on from its new ground
 		}
 	}
-	p.refreshSelf()
-	p.reviveSpot(p.self, reviveNearestYd(p.self, p.ports.World.Units()))
-	return p.stopReason == "" && p.stall == ""
 }
 
 // reviveCandidates is the cleared ground a wipe may raise from, newest first: the stands the run gathered or cleared at,
@@ -361,46 +404,81 @@ func reviveNearestYd(at Vec3, units []Unit) float64 {
 	return best
 }
 
-// reviveWalk walks the leader to a cleared point on the recovery's own terms: the navmesh route cut into segments, no
-// party polling (the bots are down) and no pull, a partial route walked to its end and replanned (each try must gain
-// ghostGainYd). false is a walk that could not get there; a stop of the run's or the link's is set then.
-func (p *playRun) reviveWalk(ctx context.Context, to Vec3) bool {
+// reviveWalk walks the leader to a cleared point on the recovery's own terms: the navmesh route is cut into segments,
+// no party polling (the bots are down) and no pull, a partial route walked to its end and replanned (each try must gain
+// ghostGainYd), and every step stays inside until. A route that passes within reviveRouteYd of a live hostile is not
+// walked; a leader that dies on the way stops the recovery named `revive walk: leader died`. It reports whether the
+// leader stands at to, and whether the route was clear at all: a blocked route is the point's, not the leader's, and
+// the recovery tries the next cleared point.
+func (p *playRun) reviveWalk(ctx context.Context, to Vec3, until time.Time) (reached, clear bool) {
 	p.refreshSelf()
 	if dist3(p.self, to) <= PlayArriveYd {
-		return true
+		return true, true
 	}
 	for try := 1; ; try++ {
+		if !p.now().Before(until) {
+			return false, true
+		}
 		p.refreshSelf()
+		if p.ports.Player.Phase() != PhaseAlive {
+			p.stop("revive walk: leader died")
+			return false, true
+		}
 		from, left := p.self, dist3(p.self, to)
 		route, err := p.ports.Walker.Path(from, to)
 		if err != nil {
 			p.playerErr(err, "recover")
-			return false
+			return false, true
 		}
 		if route.Kind == navmesh.RouteNone {
-			return false
+			return false, true
 		}
 		if _, bad := p.route.InAvoidPath(route.Points); bad {
-			return false
+			return false, true
+		}
+		if !reviveRouteClear(route.Points, from, p.ports.World.Units()) {
+			return false, false
 		}
 		for _, seg := range SplitRoute(route.Points, PlaySegmentYd) {
+			if !p.now().Before(until) {
+				return false, true
+			}
 			if err := p.ports.Walker.Walk(ctx, seg); err != nil {
 				if errors.Is(err, ErrLinkLost) {
 					p.linkLost()
 				} else {
 					p.stop("walk")
 				}
-				return false
+				return false, true
+			}
+			if p.ports.Player.Phase() != PhaseAlive {
+				p.stop("revive walk: leader died")
+				return false, true
 			}
 		}
 		p.refreshSelf()
 		if route.Kind == navmesh.RouteComplete {
-			return true
+			return true, true
 		}
 		if left-dist3(p.self, to) < ghostGainYd || try >= ghostTries {
+			return false, true
+		}
+	}
+}
+
+// reviveRouteClear reports whether a route keeps reviveRouteYd away from every live hostile after its own first
+// reviveLeaveYd: the leader standing inside a pack still has to walk out of it, and nothing after that may pass one.
+// The route's own points are read (the navmesh's corners), not the line between them.
+func reviveRouteClear(points []Vec3, from Vec3, units []Unit) bool {
+	for _, at := range points {
+		if dist3(at, from) <= reviveLeaveYd {
+			continue
+		}
+		if reviveNearestYd(at, units) < reviveRouteYd {
 			return false
 		}
 	}
+	return true
 }
 
 // reviveSpot records the ground a raise starts from: `revive_spot` in the trace and the summary's own line, with the

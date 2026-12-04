@@ -109,10 +109,7 @@ type PlayLimits struct {
 	BotRez     time.Duration
 	Recover    time.Duration // one wipe's whole recovery, before the run ends unrecovered
 	CorpseWord time.Duration // between the release whispers and the corpse-run ones
-	// PlayReviveFallback is how long after the corpse-run whispers a bot still down gets one `.bot revive <bot> here`:
-	// the module's player raise covers a wipe the whispers cannot (a party whose corpse run does nothing).
-	PlayReviveFallback time.Duration
-	Loot               time.Duration // the loot of one fight
+	Loot       time.Duration // the loot of one fight
 	// PullReach is the agent's own approach's bound: how long it may spend walking into the position its pull opens
 	// from and waiting for the mob to turn on it, and PullBack how long it may spend bringing it back to the party:
 	// the agent pulls the skull itself when the tank's sight never passes (#88).
@@ -132,37 +129,36 @@ type PlayLimits struct {
 // DefaultPlayLimits is the player run's table of defaults, from the spec's round P2a.
 func DefaultPlayLimits() PlayLimits {
 	return PlayLimits{
-		Poll:               2 * time.Second,
-		Form:               60 * time.Second,
-		Travel:             60 * time.Second,
-		TravelFollow:       20 * time.Second,
-		Enter:              90 * time.Second,
-		BotEnter:           60 * time.Second,
-		SummonWait:         300 * time.Second,
-		SummonArrive:       60 * time.Second,
-		FollowAt:           30 * time.Second,
-		SummonAt:           90 * time.Second,
-		StopAt:             150 * time.Second,
-		Patrol:             120 * time.Second,
-		Pull:               20 * time.Second,
-		FightPoll:          500 * time.Millisecond,
-		FightQuiet:         3 * time.Second,
-		Fight:              600 * time.Second,
-		AgentHit:           1500 * time.Millisecond,
-		TankBreak:          3 * time.Second,
-		Rest:               180 * time.Second,
-		Rez:                30 * time.Second,
-		RezHold:            180 * time.Second,
-		BotRez:             120 * time.Second,
-		Recover:            10 * time.Minute,
-		CorpseWord:         10 * time.Second,
-		PlayReviveFallback: 90 * time.Second,
-		Loot:               10 * time.Second,
-		PullReach:          20 * time.Second,
-		PullBack:           20 * time.Second,
-		TankTake:           3 * time.Second,
-		BossHealMana:       50,
-		BossTankHP:         70,
+		Poll:         2 * time.Second,
+		Form:         60 * time.Second,
+		Travel:       60 * time.Second,
+		TravelFollow: 20 * time.Second,
+		Enter:        90 * time.Second,
+		BotEnter:     60 * time.Second,
+		SummonWait:   300 * time.Second,
+		SummonArrive: 60 * time.Second,
+		FollowAt:     30 * time.Second,
+		SummonAt:     90 * time.Second,
+		StopAt:       150 * time.Second,
+		Patrol:       120 * time.Second,
+		Pull:         20 * time.Second,
+		FightPoll:    500 * time.Millisecond,
+		FightQuiet:   3 * time.Second,
+		Fight:        600 * time.Second,
+		AgentHit:     1500 * time.Millisecond,
+		TankBreak:    3 * time.Second,
+		Rest:         180 * time.Second,
+		Rez:          30 * time.Second,
+		RezHold:      180 * time.Second,
+		BotRez:       120 * time.Second,
+		Recover:      10 * time.Minute,
+		CorpseWord:   10 * time.Second,
+		Loot:         10 * time.Second,
+		PullReach:    20 * time.Second,
+		PullBack:     20 * time.Second,
+		TankTake:     3 * time.Second,
+		BossHealMana: 50,
+		BossTankHP:   70,
 	}
 }
 
@@ -240,9 +236,6 @@ func (l PlayLimits) withDefaults() PlayLimits {
 	}
 	if l.CorpseWord == 0 {
 		l.CorpseWord = d.CorpseWord
-	}
-	if l.PlayReviveFallback == 0 {
-		l.PlayReviveFallback = d.PlayReviveFallback
 	}
 	if l.Loot == 0 {
 		l.Loot = d.Loot

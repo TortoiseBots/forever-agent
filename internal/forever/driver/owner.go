@@ -21,7 +21,7 @@ type Owner interface {
 	Attack(ctx context.Context, bot string) (botcmd.Reply, error)
 	Summon(ctx context.Context, bot string) (botcmd.Reply, error)
 	// Revive raises one dead bot where it stands, with full health and mana, and with here brings it to the run:
-	// the raid slice's only wipe recovery, and the party's fallback once the corpse run has failed.
+	// the raid slice's wipe recovery.
 	Revive(ctx context.Context, bot string, here bool) (botcmd.Reply, error)
 	Who(ctx context.Context) (botcmd.Reply, error)
 	// Whisper says one word of the module's chat grammar A (B-6) to one bot: `release` for a dead bot, `corpse run`
