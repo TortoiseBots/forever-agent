@@ -945,10 +945,11 @@ func (io *playerGearIO) unequip(ctx context.Context, p playerGearPiece) (moved b
 	res, lines, err := io.TB.UnequipItemInstance(tctx, io.Player, p.GUID)
 	cancel()
 	if botCombatRefusal(err, res.Why, strings.Join(lines, " ")) && io.endFight(ctx) == "" {
-		// The fight ended: the unequip is sent once more (one retry).
+		// The fight ended: the unequip is sent once more (one retry). Its
+		// lines are not read again: the refusal test already ran.
 		tctx, cancel = io.ctxOf(ctx)
 		io.expectOwnItemMove(tctx)
-		res, lines, err = io.TB.UnequipItemInstance(tctx, io.Player, p.GUID)
+		res, _, err = io.TB.UnequipItemInstance(tctx, io.Player, p.GUID)
 		cancel()
 	}
 	io.log(map[string]any{"kind": "unequip", "player": io.Player, "item_id": p.Entry,
