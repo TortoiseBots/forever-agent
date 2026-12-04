@@ -1684,6 +1684,9 @@ func (st *serveState) serveTrialUnits(p serveTrialUnitsParams) (ServeTrialUnits,
 		out.GUIDs = append(out.GUIDs, g)
 	}
 	st.gmUnits = set
+	// A new trial's scope ends the previous fight end's reach too: a creature
+	// registered for a fight that already ended is never left killable.
+	st.fightUnits = nil
 	return out, nil
 }
 

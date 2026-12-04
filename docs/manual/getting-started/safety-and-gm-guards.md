@@ -122,7 +122,7 @@ second, narrower list:
 `fight_units` *replaces* the list and answers `{guids}` in registration order, refuses a zero guid and is refused
 without `--allow-gm-units` like `trial_units`; an empty list clears it. **Only `gm_evade` and `gm_kill` accept a
 guid from this list** — every other unit hand still requires `trial_units`, so a world creature registered for the
-fight end can be made to evade or killed and nothing else. The teardown clears the list when the fight end is done.
+fight end can be made to evade or killed and nothing else. The teardown clears the list when the fight end is done, and the next `trial_units` replaces it anyway.
 
 ## Which raw lines are guarded
 

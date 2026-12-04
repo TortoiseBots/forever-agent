@@ -56,6 +56,12 @@ func TestServeFightUnitsOnlyOpenTheFightEnd(t *testing.T) {
 		t.Fatalf("a revoked fight hand sent lines %v and selections %v", after[len(before):], selAfter[len(selBefore):])
 	}
 
+	// A new trial's scope ends the previous fight end's reach, and so does an
+	// explicit empty fight list; both leave nothing to send.
+	a.mustCall(t, "fight_units", map[string]any{"guids": []GUID{creature.GUID}})
+	a.mustCall(t, "trial_units", map[string]any{"guids": []GUID{}})
+	a.mustFail(t, "gm_evade", map[string]any{"guid": creature.GUID}, rpc.CodeForbidden, "not registered")
+
 	// gm_kill is the other hand the list opens; the registration is what
 	// matters, and it goes out after the list is registered again.
 	a.mustCall(t, "fight_units", map[string]any{"guids": []GUID{creature.GUID}})
