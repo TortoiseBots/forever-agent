@@ -486,8 +486,8 @@ func TestArmsWarriorAtSixteenOpensWithAnAbilityAtTheFightTarget(t *testing.T) {
 	g.addUnit(mob(mobA, selfG), 4, 0) // in reach, on the player: the fight opens at once
 	mf.setSwing(mobA)                 // the run's own swing is on, so the brain's action is the ability, not the order
 	d := r.tick(100 * time.Millisecond)
-	if d == nil || d.Result != ResultOK || d.Spell == 0 || d.Target != mobA {
-		t.Fatalf("the first decision was %+v (idle %q), want an ability at the fight's mob", d, r.idle())
+	if d == nil || d.Result != ResultOK || d.Target != mobA || d.Spell != spRend {
+		t.Fatalf("the first decision was %+v (idle %q), want Rend at the fight's mob", d, r.idle())
 	}
 	if c := g.lastCast(t); c.spell != d.Spell || c.target != mobA {
 		t.Fatalf("the cast was %+v, want spell %d at %d", c, d.Spell, mobA)

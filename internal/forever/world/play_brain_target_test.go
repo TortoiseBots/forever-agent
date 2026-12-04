@@ -1,0 +1,311 @@
+package world
+
+// The player run's brain target safety (#353, review of round 3): the run's own kill order is the brain's fight,
+// but only when that unit can be a fight. A friendly player, a neutral critter, an escort NPC and a hostile the
+// party has not engaged are never forced into one, and the brain opens no attack before the tank has pulled.
+// The refusal arm pins the cast port's own loop guard through the brain's ticks.
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/pjerra/forever-agent/internal/brain"
+	"github.com/pjerra/forever-agent/internal/forever/objects"
+	"github.com/pjerra/forever-agent/internal/forever/party"
+	"github.com/pjerra/forever-agent/internal/forever/tables"
+	"github.com/pjerra/forever-agent/internal/forever/wire"
+	neutral "github.com/pjerra/forever-agent/internal/world"
+)
+
+// The faction templates the target-safety tests prime: the character's own group is 1, a mob's enemy group names
+// it, and the friendly, neutral and escort templates do not. Priming the session's record cache keeps every
+// reaction lookup off the wire, so the tests never wait on a DB reply.
+const (
+	brainSelfFaction     int32 = 1
+	brainMobFaction      int32 = 2
+	brainFriendlyFaction int32 = 3
+	brainNeutralFaction  int32 = 4
+	brainEscortFaction   int32 = 5
+)
+
+// primeFaction caches one FactionTemplate record in the shape ParseFactionTemplate reads.
+func primeFaction(t *testing.T, s *session, id int32, faction uint16, factionGroup, friendGroup, enemyGroup uint8) {
+	t.Helper()
+	b := wire.NewWriter()
+	b.WriteU16(faction)
+	b.WriteI32(0)
+	b.WriteU8(factionGroup)
+	b.WriteU8(friendGroup)
+	b.WriteU8(enemyGroup)
+	for range tables.MaxFactionRelations {
+		b.WriteU16(0) // Enemies
+	}
+	for range tables.MaxFactionRelations {
+		b.WriteU16(0) // Friend
+	}
+	s.dbCache().Put(tables.TableFactionTemplate, uint32(id), true, b.Bytes())
+}
+
+// brainUnitSpec is one unit of the test's world, in the fields the brain's reads use.
+type brainUnitSpec struct {
+	guid      wire.GUID
+	typ       uint8
+	x, y, z   float32
+	entry     int32
+	faction   int32
+	npcFlags  uint32
+	target    wire.GUID
+	inCombat  bool
+	class     uint8
+	level     int32
+	health    int64
+	maxHealth int64
+}
+
+// addBrainUnit puts one unit in the model through a real create block, then its values as the server would send
+// them: the reaction, the combat flag, the target and the class.
+func addBrainUnit(t *testing.T, s *session, u brainUnitSpec) {
+	t.Helper()
+	update, err := objects.ParseUpdateObject(fakeUnitCreateBlock(fakePackedGUID(u.guid), 6, u.x, u.y, u.z, 7,
+		u.entry, u.health, u.maxHealth, u.level, u.npcFlags))
+	if err != nil {
+		t.Fatalf("the unit's create block: %v", err)
+	}
+	for i := range update.Blocks {
+		b := &update.Blocks[i]
+		b.ObjectType, b.Info.Type = u.typ, u.typ
+		b.Info.FactionTemplate = u.faction
+		b.Info.NpcFlags = u.npcFlags
+		b.Info.Target = u.target
+		b.Info.Class = u.class
+		b.Info.Level = u.level
+		if u.inCombat {
+			b.Info.Flags |= 0x00080000 // UNIT_FLAG_IN_COMBAT
+		}
+	}
+	s.world.Apply(update, s.Now())
+}
+
+// newBrainTargetSession is the player run's session with the faction answers primed and the character a level-16
+// mage. The run's own mob keeps the live shape (no faction template, no combat flag) so only the run's kill order
+// can name it a fight.
+func newBrainTargetSession(t *testing.T) (*fightWorld, *session) {
+	t.Helper()
+	f, s := portSession(t, 116) // Frostbolt
+	f.castSpell = 116
+	s.nowFn = f.Now
+	if o := s.selfObject(); o != nil {
+		o.Info.Class = brain.ClassMage
+		o.Info.Level = 16
+		o.Info.FactionTemplate = brainSelfFaction
+	}
+	primeFaction(t, s, brainSelfFaction, 100, 1, 0, 0)
+	primeFaction(t, s, brainMobFaction, 200, 2, 0, 1) // hostile: its enemy group names the character's group
+	primeFaction(t, s, brainFriendlyFaction, 300, 1, 1, 0)
+	primeFaction(t, s, brainNeutralFaction, 400, 0, 0, 0)
+	primeFaction(t, s, brainEscortFaction, 300, 1, 1, 0)
+	if o, ok := s.world.Object(f.target); ok {
+		o.Info.FactionTemplate = 0
+		o.InCombat = false
+	}
+	return f, s
+}
+
+// leadPartyWithTank records a party whose only member is a tank that has not engaged anything yet.
+func leadPartyWithTank(s *session, tank wire.GUID) {
+	s.party = party.NewState()
+	s.party.RosterValid = true
+	s.party.InParty = true
+	s.party.SelfGUID = s.self
+	s.party.Members = map[wire.GUID]*party.Member{
+		tank: {GUID: tank, Name: "Tankard", Connected: true, Full: true, Health: 900, MaxHealth: 900, Class: 1},
+	}
+	s.party.Order = []wire.GUID{tank}
+}
+
+// brainRow finds one unit's row in the brain's model.
+func brainRow(g *playBrainGame, guid wire.GUID) (neutral.Unit, bool) {
+	id := g.guids.brain(guid)
+	for _, u := range g.Units() {
+		if u.GUID == id {
+			return u, true
+		}
+	}
+	return neutral.Unit{}, false
+}
+
+// TestPlayBrainUnitsMarkOnlyTheRunsMob: the run's own kill order is the one unit forced into the fight. Every
+// other unit keeps the reaction the server's own data gives it: a friendly player, a neutral critter and an
+// escort NPC stay out, and a hostile the party has not engaged stays out of combat (hostile, but no fight).
+// This is the test that fails if Units marks every unit hostile.
+func TestPlayBrainUnitsMarkOnlyTheRunsMob(t *testing.T) {
+	f, s := newBrainTargetSession(t)
+	friendly := unitGUID(501)
+	critter := unitGUID(502)
+	escort := unitGUID(503)
+	loose := unitGUID(504)
+	addBrainUnit(t, s, brainUnitSpec{guid: friendly, typ: objects.TypePlayer, x: 1003, y: 2000, z: 50,
+		entry: 6, faction: brainFriendlyFaction, class: brain.ClassWarrior, level: 16, health: 900, maxHealth: 900})
+	addBrainUnit(t, s, brainUnitSpec{guid: critter, typ: objects.TypeUnit, x: 1004, y: 2000, z: 50,
+		entry: 6, faction: brainNeutralFaction, level: 1, health: 1, maxHealth: 1})
+	addBrainUnit(t, s, brainUnitSpec{guid: escort, typ: objects.TypeUnit, x: 1005, y: 2000, z: 50,
+		entry: 6, faction: brainEscortFaction, npcFlags: 2, level: 16, health: 500, maxHealth: 500})
+	addBrainUnit(t, s, brainUnitSpec{guid: loose, typ: objects.TypeUnit, x: 1006, y: 2000, z: 50,
+		entry: 6, faction: brainMobFaction, level: 16, health: 500, maxHealth: 500})
+
+	p := newPlayPlayer(context.Background(), s)
+	p.target, p.attacking = f.target, true // the driver's skull, as the fight loop sets it
+	g := newPlayBrainGame(p)
+
+	for _, tc := range []struct {
+		name    string
+		guid    wire.GUID
+		hostile bool
+		combat  bool
+	}{
+		{name: "the run's mob", guid: f.target, hostile: true, combat: true},
+		{name: "a friendly player", guid: friendly},
+		{name: "a neutral critter", guid: critter},
+		{name: "an escort NPC", guid: escort},
+		{name: "a hostile the party has not engaged", guid: loose, hostile: true},
+	} {
+		row, ok := brainRow(g, tc.guid)
+		if !ok {
+			t.Fatalf("%s has no row in the brain's units", tc.name)
+		}
+		if row.Hostile != tc.hostile || row.InCombat != tc.combat {
+			t.Errorf("%s: hostile=%v in_combat=%v, want hostile=%v in_combat=%v (row %+v)",
+				tc.name, row.Hostile, row.InCombat, tc.hostile, tc.combat, row)
+		}
+	}
+}
+
+// TestPlayBrainNeverAttacksAFriendlyNeutralOrEscortSkull: should the driver's kill order ever name a unit that
+// cannot be a fight, the brain must not attack it. The run's skull is the only evidence Units used to have, so
+// these cases are the unsafe marking itself.
+func TestPlayBrainNeverAttacksAFriendlyNeutralOrEscortSkull(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		typ      uint8
+		faction  int32
+		npcFlags uint32
+		class    uint8
+	}{
+		{name: "a friendly player", typ: objects.TypePlayer, faction: brainFriendlyFaction, class: brain.ClassWarrior},
+		{name: "a neutral critter", typ: objects.TypeUnit, faction: brainNeutralFaction},
+		{name: "an escort NPC", typ: objects.TypeUnit, faction: brainEscortFaction, npcFlags: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, s := newBrainTargetSession(t)
+			guid := unitGUID(511)
+			addBrainUnit(t, s, brainUnitSpec{guid: guid, typ: tc.typ, x: 1004, y: 2000, z: 50, entry: 6,
+				faction: tc.faction, npcFlags: tc.npcFlags, class: tc.class, level: 16, health: 500, maxHealth: 500})
+			p := newPlayPlayer(context.Background(), s)
+			rot := registerPortFightRotation(t, s.spellTable())
+			if err := p.useBrain("rot:"+rot.Name, nil, "run-1"); err != nil {
+				t.Fatalf("useBrain: %v", err)
+			}
+			p.target, p.attacking = guid, true // the driver's skull on a unit that is not a fight
+			for range 3 {
+				f.now = f.now.Add(time.Second)
+				p.tickBrain(context.Background(), true)
+			}
+			if f.castCalls != 0 {
+				t.Fatalf("the brain cast %d time(s) (spell %d) at %s: events %s",
+					f.castCalls, f.castSpellID, tc.name, brainEventKinds(s))
+			}
+		})
+	}
+}
+
+// TestPlayBrainDoesNotOpenAFightBeforeTheTankEngages: the leader is not the tank. The pack is hostile but has not
+// turned on the party yet and the leader has only selected one of its units; the brain's rest tick must not open
+// the fight, and a hostile the party has not engaged is not a target.
+func TestPlayBrainDoesNotOpenAFightBeforeTheTankEngages(t *testing.T) {
+	f, s := newBrainTargetSession(t)
+	tank := unitGUID(521)
+	mob := unitGUID(522)
+	leadPartyWithTank(s, tank)
+	addBrainUnit(t, s, brainUnitSpec{guid: tank, typ: objects.TypeUnit, x: 1002, y: 2000, z: 50, entry: 6,
+		faction: brainFriendlyFaction, class: 1, level: 16, health: 900, maxHealth: 900})
+	addBrainUnit(t, s, brainUnitSpec{guid: mob, typ: objects.TypeUnit, x: 1004, y: 2000, z: 50, entry: 6,
+		faction: brainMobFaction, level: 16, health: 500, maxHealth: 500})
+	s.serveRT.target = mob // the leader's selection, not a skull
+
+	p := newPlayPlayer(context.Background(), s)
+	rot := registerPortFightRotation(t, s.spellTable())
+	if err := p.useBrain("rot:"+rot.Name, nil, "run-1"); err != nil {
+		t.Fatalf("useBrain: %v", err)
+	}
+	for range 5 {
+		f.now = f.now.Add(time.Second)
+		p.tickBrain(context.Background(), false)
+	}
+	if f.castCalls != 0 {
+		t.Fatalf("the brain opened the fight before the tank pulled: %d cast(s) (spell %d): events %s",
+			f.castCalls, f.castSpellID, brainEventKinds(s))
+	}
+}
+
+// TestPlayBrainAttacksTheMobTheTankIsFighting: once the fight is on, the hostile the tank holds is a target. Its
+// template is unknown and no combat flag has reached the run (the live ForeverCore shape), so only the run's own
+// kill order can name it the fight.
+func TestPlayBrainAttacksTheMobTheTankIsFighting(t *testing.T) {
+	f, s := newBrainTargetSession(t)
+	tank := unitGUID(531)
+	leadPartyWithTank(s, tank)
+	addBrainUnit(t, s, brainUnitSpec{guid: tank, typ: objects.TypeUnit, x: 1002, y: 2000, z: 50, entry: 6,
+		faction: brainFriendlyFaction, target: f.target, class: 1, level: 16, health: 900, maxHealth: 900})
+
+	p := newPlayPlayer(context.Background(), s)
+	rot := registerPortFightRotation(t, s.spellTable())
+	if err := p.useBrain("rot:"+rot.Name, nil, "run-1"); err != nil {
+		t.Fatalf("useBrain: %v", err)
+	}
+	if err := p.Attack(f.target); err != nil {
+		t.Fatalf("Attack: %v", err)
+	}
+	for i := 0; i < 4 && !f.castSeen; i++ {
+		f.now = f.now.Add(time.Second)
+		if err := p.FightTick(context.Background(), f.target); err != nil {
+			t.Fatalf("FightTick %d: %v", i, err)
+		}
+	}
+	if !f.castSeen || f.castSpellID != 116 || f.lastCastTarget.Unit != f.target {
+		t.Fatalf("the brain cast %v (spell %d at %s), want Frostbolt 116 at the tank's mob %s (events: %s)",
+			f.castSeen, f.castSpellID, f.lastCastTarget.Unit, f.target, brainEventKinds(s))
+	}
+}
+
+// TestPlayBrainDoesNotLoopARefusedCast: a cast the server refuses (out of range, no line of sight) is not retried
+// past the cast port's own loop guard, however many fight ticks run. The first attempt is the tick's, the sixth
+// is held.
+func TestPlayBrainDoesNotLoopARefusedCast(t *testing.T) {
+	f, s := newBrainTargetSession(t)
+	p := newPlayPlayer(context.Background(), s)
+	rot := registerPortFightRotation(t, s.spellTable())
+	if err := p.useBrain("rot:"+rot.Name, nil, "run-1"); err != nil {
+		t.Fatalf("useBrain: %v", err)
+	}
+	if err := p.Attack(f.target); err != nil {
+		t.Fatalf("Attack: %v", err)
+	}
+	calls := map[uint32]int{}
+	p.castPort = func(context.Context, uint32, wire.GUID) (string, error) {
+		calls[116]++
+		return "out_of_range", nil
+	}
+	for i := 0; i < 20; i++ {
+		f.now = f.now.Add(time.Second)
+		if err := p.FightTick(context.Background(), f.target); err != nil {
+			t.Fatalf("FightTick %d: %v", i, err)
+		}
+	}
+	if calls[116] == 0 {
+		t.Fatal("the brain never tried the cast, so the guard was not exercised")
+	}
+	if calls[116] > playCastRefusalLimit {
+		t.Fatalf("%d refused casts of spell 116, want at most the port's %d", calls[116], playCastRefusalLimit)
+	}
+}

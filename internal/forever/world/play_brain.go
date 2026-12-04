@@ -234,7 +234,9 @@ func (g *playBrainGame) Selected() neutral.GUID {
 // authoritative, so the mob the leader swings at is hostile to it and in combat with the party even when the
 // snapshot cannot prove either (a server whose faction data answers nothing for the mob's template, a combat flag
 // no packet has set yet). Without this the brain saw no fight at all on live ForeverCore and cast only its self
-// buffs. Every other unit keeps the reaction the server's own data gives it.
+// buffs. Every other unit keeps the reaction the server's own data gives it, and the kill order cannot force a
+// unit that is not a fight: a player, an interactive NPC (an escort, questgiver or vendor) or one the server
+// calls friendly or neutral stays out.
 func (g *playBrainGame) Units() []neutral.Unit {
 	out := g.brainGame.Units()
 	if !g.p.attacking || g.p.target.IsZero() {
@@ -242,13 +244,32 @@ func (g *playBrainGame) Units() []neutral.Unit {
 	}
 	id := g.guids.brain(g.p.target)
 	for i := range out {
-		if out[i].GUID == id {
+		if out[i].GUID != id {
+			continue
+		}
+		if g.mayBeTheFight(out[i]) {
 			out[i].Hostile = true
 			out[i].InCombat = true
-			break
 		}
+		break
 	}
 	return out
+}
+
+// mayBeTheFight says whether the run's own target can be forced into the fight. A dead unit, a player, an
+// interactive NPC and a unit the server's faction data calls friendly or neutral cannot. A unit whose reaction
+// the server does not name can: that is the live ForeverCore shape (empty faction data) where the run's own kill
+// order is the only evidence there is.
+func (g *playBrainGame) mayBeTheFight(u neutral.Unit) bool {
+	if u.Dead || (u.Health == 0 && u.MaxHealth > 0) || u.Type == "player" || u.NPCFlags != 0 {
+		return false
+	}
+	if u.Faction == 0 {
+		return true
+	}
+	reactions := g.p.s.reactionsFor([]int32{int32(u.Faction)})
+	hostile, known := reactions[int32(u.Faction)]
+	return !known || hostile
 }
 
 // Focus is the driver's kill order: ValFight takes this unit before the tank's target, a mob on the player or the
