@@ -261,6 +261,10 @@ type serveChatLogParams struct {
 
 type serveGMTextParams struct {
 	Text string `json:"text"`
+	// QuietMS ends the reply after this long without a new line (default 1500); WaitMS is the line's deadline, and
+	// for a line that prints nothing when it works, how long silence must last (default 3000). Both at most 30000.
+	QuietMS int `json:"quiet_ms,omitempty"`
+	WaitMS  int `json:"wait_ms,omitempty"`
 }
 
 type serveNameParams struct {
@@ -401,6 +405,8 @@ type serveBotParams struct {
 	// inventory dump); 0 keeps the command default, and the collector's own
 	// bound still applies.
 	MaxLines int `json:"max_lines,omitempty"`
+	// QuietMS ends a tokenless reply after this long without a new line (default 1500, at most 30000).
+	QuietMS int `json:"quiet_ms,omitempty"`
 }
 
 // serveAssistantParams is the assistant method's input: the member and whether to clear the flag instead of setting
@@ -710,7 +716,11 @@ func registerServeMethods(srv *rpc.Server, st *serveState) {
 		if err := s.serveGMUnitLine("gm", p.Text); err != nil {
 			return ServeCommand{}, err
 		}
-		return s.serveGMResult(ctx, p.Text)
+		base, err := replyTiming(p.QuietMS, p.WaitMS, s.defaultCommandQuiet())
+		if err != nil {
+			return ServeCommand{}, err
+		}
+		return s.serveGMResultWith(ctx, p.Text, base)
 	}))
 	srv.Register("gm_revive", serveCallTyped(st, func(s *session, ctx context.Context, p serveNameParams) (ServeCommand, error) {
 		name, err := chat.NormaliseName(p.Name)
@@ -744,7 +754,7 @@ func registerServeMethods(srv *rpc.Server, st *serveState) {
 				return ServeCommand{}, err
 			}
 		}
-		rep, err := s.serveBot(ctx, p.Line, time.Duration(p.WaitMS)*time.Millisecond, p.MaxLines)
+		rep, err := s.serveBot(ctx, p.Line, p.WaitMS, p.MaxLines, p.QuietMS)
 		if err != nil {
 			return ServeCommand{}, err
 		}
@@ -1158,7 +1168,12 @@ func (s *session) attackFor(ctx context.Context, guid wire.GUID, d time.Duration
 }
 
 func (s *session) serveGMResult(ctx context.Context, text string) (ServeCommand, error) {
-	out, err := s.serveGMLine(ctx, text)
+	return s.serveGMResultWith(ctx, text, command.Options{})
+}
+
+// serveGMResultWith is serveGMResult with the caller's reply timing (see serveGMWith).
+func (s *session) serveGMResultWith(ctx context.Context, text string, base command.Options) (ServeCommand, error) {
+	out, err := s.serveGMLineWith(ctx, text, base)
 	if err != nil {
 		return ServeCommand{}, err
 	}
@@ -1174,7 +1189,12 @@ func (s *session) serveGMResult(ctx context.Context, text string) (ServeCommand,
 // serveGMLine runs one line through the GM path and answers what the server said, without waiting for a fall the line
 // may have started.
 func (s *session) serveGMLine(ctx context.Context, text string) (ServeCommand, error) {
-	rep, err := s.serveGM(ctx, text)
+	return s.serveGMLineWith(ctx, text, command.Options{})
+}
+
+// serveGMLineWith is serveGMLine with the caller's reply timing.
+func (s *session) serveGMLineWith(ctx context.Context, text string, base command.Options) (ServeCommand, error) {
+	rep, err := s.serveGMWith(ctx, text, base)
 	if err != nil {
 		return ServeCommand{}, err
 	}

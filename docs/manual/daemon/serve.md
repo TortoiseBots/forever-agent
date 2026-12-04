@@ -4,7 +4,7 @@ title: forever serve
 description: Run the agent as a session daemon so other programs can drive one logged-in character over a local JSON-RPC socket.
 tags: [daemon, serve, session, rpc, login]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-01T12:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-03T01:21:19Z }
 sources:
   - id: serve-cmd
     resource: cmd/forever-agent/forever_serve.go
@@ -12,6 +12,8 @@ sources:
     resource: cmd/forever-agent/forever_chat.go
   - id: serve-world
     resource: internal/forever/world/serve.go
+  - id: serve-keepalive
+    resource: internal/forever/world/serve_idle.go
   - id: serve-record
     resource: internal/forever/world/serve_record.go
   - id: serve-create
@@ -71,6 +73,7 @@ them. The password comes from `--password-file`, the settings file's `password_f
 | `--token-file FILE` | `rpc-<port>.token` in `--dir`, else the working directory | Where the bearer token file is written. |
 | `--no-auth` | off | Serve without a bearer token. Loopback, `Host` and `Origin` checks still apply. |
 | `--navmesh DIR` | — | Folder of the server's mmaps files. Enables `path_to`, `walk_path` and `walk_ray`, and is needed by follow. |
+| `--db2 DIR` | — | The server's `dbc/<locale>` folder (its `TransportAnimation.db2`, `TransportRotation.db2`, `TaxiPath.db2` and `TaxiPathNode.db2`): places elevators and the tram on their animation paths, and boats and zeppelins on their taxi paths once their template's query answer has arrived. Without it elevators keep the position their create block sent (`position_source: "stationary"`) and boats report `unknown`. |
 | `--parent MAP=PARENT` | — | An instance map whose missing tiles come from a parent map. Repeatable. |
 | `--plans-dir DIR` | `dungeons` | Folder `map_snapshot` reads a plan from. |
 | `--disconnect-grace DURATION` | `30s` | How long the RPC stays up after the reconnect budget is spent, so `status` can report why. `0` to `10m`; `0` means the default 30 s. |
@@ -102,7 +105,15 @@ so the shared login rate is spent twice.
    serve's pid recorded), then renews it every 5 minutes. An expired lease is refused unless `--force`
    (exit `15`).
 5. Logs in through the login server, selects a build, enters the world with `--character` and keeps the link
-   alive (realm pings, name queries for players coming into view).
+   alive (realm pings, name queries for players coming into view). The realm ping is every long-running
+   session's, one-shot runs included: each read of the realm socket gets a 60 s deadline, and once login is over
+   the server sends nothing more on that socket (its time syncs go on the instance socket), so a session that
+   stays quiet loses its own read. A run that waits (a cast, a walk, an `act` wait) pings every 30 s, the real
+   client's schedule (the core drops a socket that pings faster than every 27 s), and the server's `SMSG_PONG`
+   is the traffic that keeps the next read inside the deadline; the first wait pings at once. The ping is not
+   what resets the server's own 60 s session idle timer (the ping opcode does not; the time-sync answer on the
+   instance socket does), and no ping goes out while the session is busy outside a wait, so a call that runs
+   longer than the read deadline there (a long model call) can still lose the link.
 6. Serves `POST /rpc` until Ctrl-C, SIGTERM, the `logout` method, a successful `teardown`, a lost link
    whose reconnect budget ran out, or a lease renewal that found the slot taken by another holder (exit `13`).
 

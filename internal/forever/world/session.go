@@ -74,9 +74,13 @@ type Options struct {
 	// Parents is the server's instance rule for the navmesh walk (walk-check --parent MAP=PARENT): an instance
 	// map's missing tile comes from that one parent map's tile file (MMapManager.cpp:349-357).
 	Parents map[uint32]uint32
-	ToX     float32
-	ToY     float32
-	ToZ     float32
+	// DB2Dir is the server's dbc/<locale> folder (--db2): TransportAnimation.db2 and TransportRotation.db2 place
+	// elevators and the tram on their paths. Empty (or a file this client cannot read) leaves them on the
+	// stationary position the create block sent; the session logs that once.
+	DB2Dir string
+	ToX    float32
+	ToY    float32
+	ToZ    float32
 	// FightCheck runs round 4's fight (forever fight-check): settle, choose a target (Entry when set), attack it for
 	// FightFor, cast the known spells the plan picks, report, log out.
 	FightCheck bool
@@ -644,7 +648,8 @@ type session struct {
 	nameAsks map[wire.GUID]nameAsk
 	// nameAskLast is when the last name query of a dungeon port went out (dungeonNameAskGap).
 	nameAskLast time.Time
-	// realmPingAt is when a serving session next pings the realm socket (serveRealmPing).
+	// realmPingAt is when the session next pings the realm socket (keepAlivePing; the serve idle tick and every
+	// session wait call it).
 	realmPingAt time.Time
 	// realmKeepAlive makes a run's own waits ping the realm socket on the serve loop's schedule (drain): a player run
 	// is not the serve loop, and without this the socket carries nothing outside the login burst and ends the run at
@@ -857,6 +862,20 @@ func newSession(opts Options, report *Report, ctx context.Context) *session {
 	s.loot = newLootWatch()
 	s.inv = items.NewTracker()
 	s.world = objects.NewWorld(0)
+	if opts.DB2Dir != "" {
+		if table, err := objects.LoadTransportTable(opts.DB2Dir); err != nil {
+			s.opts.logf("world: --db2 %s: %v; elevators keep their stationary position", opts.DB2Dir, err)
+		} else {
+			s.world.SetTransportTable(table)
+			s.opts.logf("world: %d transport animation entr(y/ies) loaded from %s", table.Len(), opts.DB2Dir)
+		}
+		if paths, err := objects.LoadTaxiPathTable(opts.DB2Dir); err != nil {
+			s.opts.logf("world: --db2 %s: %v; boats and zeppelins keep an unknown position", opts.DB2Dir, err)
+		} else {
+			s.world.SetTaxiPaths(paths)
+			s.opts.logf("world: %d taxi path(s) loaded from %s", paths.Len(), opts.DB2Dir)
+		}
+	}
 	s.chat = chat.NewLog(0)
 	s.party = party.NewState()
 	s.combat = &CombatLog{}
@@ -1732,7 +1751,15 @@ func (s *session) queryNames(ctx context.Context) {
 func (s *session) queryGameObjects(ctx context.Context, entries []int32) {
 	objs := s.world.GameObjects(s.report.WalkClientPos[0], s.report.WalkClientPos[1], s.report.WalkClientPos[2])
 	guidOf := make(map[int32]wire.GUID, len(objs))
+	now := s.Now()
 	for _, o := range objs {
+		if _, _, _, known := s.world.PositionKnown(o, now); !known {
+			// An unplaced transport's position is unknown, so its GUID must not stand for the entry at 0,0,0 (a boat
+			// without db2 data or without its template's query answer). The query names the entry and the answer
+			// caches its name, so the boat loses nothing: guidOf[e] stays zero for an entry no placed object of it
+			// stands in for.
+			continue
+		}
 		if _, ok := guidOf[o.Info.Entry]; !ok {
 			guidOf[o.Info.Entry] = o.GUID
 		}
@@ -2358,6 +2385,17 @@ func (s *session) handle(ctx context.Context, ev event) error {
 		s.world.ApplyTeleport(t, s.transport().Now())
 		s.cancelKnockback(t.MoverGUID)
 		if t.MoverGUID == s.self {
+			// The graveyard teleport carries TransportGUID as an *engaged* empty GUID: RepopAtGraveyard passes
+			// ObjectGuid::Empty into the Optional (Player.cpp:5254-5259), so the bit is set while the GUID is
+			// empty. An empty transport is no transport (the capture's release teleport is exactly this shape).
+			if (t.Transport != nil && !t.Transport.IsZero()) || t.HasVehicle {
+				// A transport teleport's position is the deck offset, not a world point, so it must not be stated as
+				// one: that would clear z_unknown and confirm a pending landing at the wrong height. An ack would
+				// tell the server the client is standing on the transport's seat, which this round cannot model:
+				// report it and end the walk instead of sending an ack the client cannot honour.
+				s.opts.logf("world: teleport onto a transport: not handled (transport %v, vehicle %v)", t.Transport != nil, t.HasVehicle)
+				return fmt.Errorf("world: teleport onto a transport: not handled (transport %v, vehicle %v)", t.Transport != nil, t.HasVehicle)
+			}
 			s.endFall()
 			s.selfTeleports++
 			s.clearSummonOffer()
@@ -2368,15 +2406,6 @@ func (s *session) handle(ctx context.Context, ev event) error {
 				// for the rest of the session).
 				s.taxiFlight.pending = false
 				s.opts.logf("world: a teleport of the character ends the flight whose landing was not seen")
-			}
-			// The graveyard teleport carries TransportGUID as an *engaged* empty GUID: RepopAtGraveyard passes
-			// ObjectGuid::Empty into the Optional (Player.cpp:5254-5259), so the bit is set while the GUID is
-			// empty. An empty transport is no transport (the capture's release teleport is exactly this shape).
-			if (t.Transport != nil && !t.Transport.IsZero()) || t.HasVehicle {
-				// An ack would tell the server the client is standing on the transport's seat, which this round
-				// cannot model: report it and end the walk instead of sending an ack the client cannot honour.
-				s.opts.logf("world: teleport onto a transport: not handled (transport %v, vehicle %v)", t.Transport != nil, t.HasVehicle)
-				return fmt.Errorf("world: teleport onto a transport: not handled (transport %v, vehicle %v)", t.Transport != nil, t.HasVehicle)
 			}
 			// The server waits for CMSG_MOVE_TELEPORT_ACK before it accepts movement from the new position
 			// (MovementHandler.cpp:424-480 reads it on the instance socket). Apply the destination, the facing and
@@ -3283,6 +3312,14 @@ func (s *session) nextCtx(ctx context.Context, what string, timeout time.Duratio
 func (s *session) nextExceptCtx(ctx context.Context, what string, timeout time.Duration, ignore int) (event, error) {
 	end := time.Now().Add(timeout)
 	for {
+		// The realm socket's keep-alive is every session's, not only the serving daemon's: a run that waits sends
+		// nothing on that socket, and its own 60 s read deadline (worldconn frames.go) ends the reader when no
+		// packet arrives for that long. The ping's value is the SMSG_PONG it draws: the core's CMSG_PING handler
+		// never resets its idle timer, so it is our read deadline the pong keeps fed. It is checked before a queued
+		// packet is handed back too: a busy session's queue can stay populated for long stretches, and a wait that
+		// never reaches the code below would then starve the ping. A wait that spans the ping's turn wakes for it
+		// below, so a long cast, walk or stay wait does not skip it either.
+		s.keepAlivePing()
 		// A packet the readers already delivered is handled before the link's death: it arrived first, and the
 		// logout's response may sit in the queue when the server closes that socket.
 		select {
@@ -3330,6 +3367,11 @@ func (s *session) nextExceptCtx(ctx context.Context, what string, timeout time.D
 				remaining = left
 			}
 		}
+		pingWake := false
+		if d := time.Until(s.realmPingAt); d > 0 && d < remaining {
+			remaining = d
+			pingWake = true
+		}
 		if remaining <= 0 {
 			if err := s.mapChangeTimedOut(); err != nil {
 				return event{}, err
@@ -3367,6 +3409,11 @@ func (s *session) nextExceptCtx(ctx context.Context, what string, timeout time.D
 			if silent {
 				s.markStale(silentSide(ignore))
 				return event{}, s.silenceLost(ignore)
+			}
+			// The keep-alive's turn is not this wait's end: it is sent at the top of the next pass, and the wait
+			// goes on for its own deadline.
+			if pingWake && time.Now().Before(end) {
+				continue
 			}
 			// The timer may have been shortened by the map change's own deadline: that ended the run, and it must
 			// not look like this wait's own timeout to a caller that treats one as the end of a stay.

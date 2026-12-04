@@ -40,6 +40,10 @@ const (
 	MaxCollectedLines = 256
 	MaxCollectedBytes = 64 << 10
 	MaxTokenLength    = 32
+	// MaxDrain bounds one drain: a tail that never goes quiet must not hold every later command. A drain that
+	// reaches it fails the run that would have sent next (ErrDrainTimeout), keeping the last line's cutoff for the
+	// run after that.
+	MaxDrain = 30 * time.Second
 )
 
 // Errors Run returns for the core's refusals and for an unusable reply.
@@ -61,6 +65,9 @@ var (
 	ErrIncomplete = errors.New("command: the reply ended without its end line")
 	// ErrReplyTooLong is a reply past MaxCollectedLines/MaxCollectedBytes/MaxLineBytes.
 	ErrReplyTooLong = errors.New("command: the reply exceeded the collector's bounds")
+	// ErrDrainTimeout is a run that could not be sent because an earlier reply's tail was still arriving at MaxDrain.
+	// Nothing went out; a later run tries the drain again.
+	ErrDrainTimeout = errors.New("command: the earlier reply's tail was still arriving after the drain cap; nothing was sent")
 )
 
 // RefusalError carries the line that made Run classify a refusal.
@@ -118,6 +125,15 @@ type Options struct {
 	// still be on its way: with no line, the run lasts to Deadline (or to Confirm) and that is the success; a line
 	// ends it at the quiet window as any reply does, and the caller reads the line as what it is, a refusal.
 	Silent bool
+	// SilenceAtLeast is a caller's longer silence for a Silent line: the line's own refusal window still applies,
+	// and a value above it lengthens the wait (the serve gm method's wait_ms). A shorter value never shortens it:
+	// a refusal that comes after a shortened window would otherwise read as success.
+	SilenceAtLeast time.Duration
+	// TailQuiet is how long after this run's last line a late line of its reply may still arrive. A caller sets it
+	// when a short Quiet or a short Deadline ends the reply before the normal quiet window would have, and the next
+	// run on the same Session then reads and drops the lines that arrive until then, so a late line of this reply is
+	// never taken for the next one's.
+	TailQuiet time.Duration
 	// Confirm, when set on a tokenless run, is asked each time the pump looks: true ends the run at once as
 	// confirmed (End "confirmed"), the effect having been seen by the caller itself.
 	Confirm func() bool
@@ -249,6 +265,12 @@ type Session struct {
 	hold      chan struct{}
 	conn      Transport
 	tailUntil time.Time // no untagged line of an earlier run can still arrive before this
+	// drainUntil: an earlier run ended early on a caller's short quiet window or deadline (Options.TailQuiet); the
+	// next run reads and drops the lines that arrive before this, then sends.
+	drainUntil time.Time
+	// drainQuiet is that earlier run's TailQuiet: every line the drain reads restarts the window at drainUntil =
+	// that line + drainQuiet, so a multi-line reply is not cut off while it is still arriving.
+	drainQuiet time.Duration
 	// sleep waits for the tail window; nil means a real timer. Tests drive it with their clock.
 	sleep func(time.Duration)
 }
@@ -305,6 +327,9 @@ func (s *Session) runLocked(ctx context.Context, line string, opts Options) (*Re
 	if err := opts.normalise(); err != nil {
 		return nil, err
 	}
+	if err := s.drainTail(ctx, opts); err != nil {
+		return nil, err
+	}
 	if opts.Token != "" {
 		if err := s.awaitTail(ctx, opts); err != nil {
 			return nil, err
@@ -338,9 +363,87 @@ func (s *Session) awaitTail(ctx context.Context, opts Options) error {
 	}
 }
 
+// drainTail reads and drops the lines that arrive before an earlier run's drain window ends (Options.TailQuiet): they
+// are that run's late reply, and the line this run is about to send must not collect them. The caller holds the
+// channel. The session still sees and logs every line; only this run's collector never gets them.
+//
+// The window is a quiet window of the lines the next run's collector could take (replyCandidate): each such line
+// restarts it at that line + the earlier run's TailQuiet, so a multi-line reply that is still arriving is drained
+// whole rather than cut at a fixed cutoff. Another player's, the party's or the world's chat does not restart it: on a
+// busy server that traffic would otherwise hold the channel to the cap. MaxDrain bounds the total wait; a drain that
+// reaches it fails this run before it sends (ErrDrainTimeout) and keeps the last line's cutoff for the run after it,
+// as an interrupted drain does.
+func (s *Session) drainTail(ctx context.Context, opts Options) error {
+	until := s.drainUntil
+	if until.IsZero() || !opts.Now().Before(until) {
+		s.drainUntil = time.Time{}
+		s.drainQuiet = 0
+		return ctx.Err()
+	}
+	quiet := s.drainQuiet
+	if quiet <= 0 {
+		quiet = DefaultQuiet
+	}
+	cutoff := until
+	hardStop := opts.Now().Add(MaxDrain)
+	feed := func(line chat.Line) {
+		if !replyCandidate(line) {
+			return
+		}
+		if next := opts.Now().Add(quiet); next.After(cutoff) {
+			cutoff = next
+		}
+	}
+	err := s.conn.Pump(ctx, feed, func() bool {
+		now := opts.Now()
+		return !now.Before(cutoff) || !now.Before(hardStop)
+	})
+	now := opts.Now()
+	if !now.Before(cutoff) {
+		s.drainUntil = time.Time{}
+		s.drainQuiet = 0
+		return err
+	}
+	// Interrupted (the link died, the caller went away, or the cap was reached): keep the cutoff a late line moved,
+	// so the next run drains the rest instead of sending into it.
+	s.drainUntil = cutoff
+	s.drainQuiet = quiet
+	if !now.Before(hardStop) {
+		return ErrDrainTimeout
+	}
+	return err
+}
+
+// replyIsOver reports a reply that nothing more can follow: a tokened run's own end marker, a line said aloud as chat
+// (echo), a confirmed effect (teleport), and a silent line whose whole refusal window passed with nothing said.
+func replyIsOver(rep *Reply, opts Options) bool {
+	switch {
+	case rep.End == "echo", rep.End == "confirmed":
+		return true
+	case opts.Token != "" && rep.Complete:
+		return true
+	case opts.Silent && rep.End == "deadline" && len(rep.Raw) == 0:
+		return true
+	}
+	return false
+}
+
 // noteTail records where this run's untagged lines can still arrive: the same rule Run applies to its own reply, so a
 // run that follows it on this channel (queued or ExclusiveRun) can wait the tail out.
 func (s *Session) noteTail(rep *Reply, opts Options) {
+	s.drainUntil = time.Time{}
+	s.drainQuiet = 0
+	if opts.TailQuiet > 0 && rep != nil && !replyIsOver(rep, opts) {
+		// The reply ended before the normal quiet window passed (the caller's short quiet window, or a deadline
+		// shorter than that window): a line of it may still come within the normal window, so the next run drains
+		// until then. A run that never sent (no reply) leaves nothing.
+		last := rep.LastAt
+		if last.IsZero() {
+			last = opts.Now()
+		}
+		s.drainUntil = last.Add(opts.TailQuiet)
+		s.drainQuiet = opts.TailQuiet
+	}
 	terminated := false
 	if rep != nil {
 		switch rep.End {
@@ -383,6 +486,18 @@ func (s *Session) ExclusiveRun(ctx context.Context, opts Options, fn func() (*Re
 		return nil, err
 	}
 	defer s.release()
+	// No drain pump here: ExclusiveRun's caller (the run preflight) is not on the goroutine that owns the
+	// connection's packet loop, so it must not read packets. drainTail's moving cutoff is driven by the lines a pump
+	// reads; without one, the wait can only be the fixed window noteTail computed (the earlier run's last line + its
+	// TailQuiet). That is safe here: the session's own loop still handles and logs every line while this wait runs,
+	// and fn's tap opens only at its own send in the same queued call, so no line the wait sees reaches fn; a line
+	// that arrives after it is the unsolicited tokenless traffic the preflight already documents it cannot exclude,
+	// and waiting longer would not bound that. drainTail narrows the same window wherever its caller can pump.
+	if s.drainUntil.After(s.tailUntil) {
+		s.tailUntil = s.drainUntil
+	}
+	s.drainUntil = time.Time{}
+	s.drainQuiet = 0
 	if err := s.awaitTail(ctx, opts); err != nil {
 		return nil, err
 	}
@@ -653,6 +768,12 @@ func newCollector(line string, o Options) *collector {
 	return &collector{line: line, o: o, token: o.Token != "", start: now, deadline: now.Add(o.Deadline)}
 }
 
+// replyCandidate reports whether Feed reads a line as a reply: only the server's system text is one. Another player's
+// say, party, guild or world chat is not a reply, and this character's own say line only proves the command fell
+// through as chat (the echo), which ends a run rather than being collected. drainTail restarts its window on this same
+// rule, so ordinary chat cannot stretch a drain.
+func replyCandidate(line chat.Line) bool { return line.Type == chat.TypeSystem }
+
 // Feed takes one chat line. Only system text is a reply candidate; this character's own say line that is a
 // command is the core's fall-through refusal. The echo is checked after the first collected line too: a
 // notification, a late MOTD or an announcement can arrive first, and the say echo is the only proof that the
@@ -678,7 +799,7 @@ func (c *collector) Feed(line chat.Line) {
 			return
 		}
 	}
-	if line.Type != chat.TypeSystem {
+	if !replyCandidate(line) {
 		return
 	}
 	raw := line.Text

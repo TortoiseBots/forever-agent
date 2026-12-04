@@ -3,7 +3,7 @@
   "name": "scarlet_library",
   "kind": "dungeon",
   "status": "draft (not mapped, not live-checked)",
-  "forever_status": "refused (2026-11-25: the boss's 61983 has no ForeverCore map-189 spawn, 6 units of 4540 stand 24.4-41.7 yd from any core spawn of the entry and 5 of 47 exported segments are server NOPATH)",
+  "forever_status": "exported (2026-12-02: the Turtle boss 61983 is dropped and the 5 surplus 4540 rows the wing has no monk spawn for are gone; all 77 exported unit rows take a ForeverCore map-189 spawn of their entry (0 missing); plan-export --forever --report writes 3 legs, 49 steps without a navmesh (40 pull, 7 move, 2 boss), 73 pack units, 77 unit rows and 2 boss rows and refuses no field; plan-check --forever reports 82 points with 0 issues and 0 walk hops failing the client's own route (32 planned, 3 exempt); plan-scout --forever reports 2 ok, 47 warn and 41 fail of 90 steps; plan-probe --forever reports 2 bad segments and 0 missing units (both the upper-floor pulls at 264.6 -386.7 z 20.2 and 265.0 -379.0 z 20.1, where the tiles' floor is the roof level at 29.8/29.3 while the 4291/4540/4299 units stand on their ForeverCore spawns at 20.08-20.49 and plan-check's walk completes); the Karrz import round added kill_first 4291 4292 4303 6490 4289 4297 and fleers 4283 4286 4287 4288 4289 4290 4291 4292 4294 4296 4297 4298 4299 4300 4301 4302 4306 6490; 4540 is left out because the census says it does not flee)",
   "map": 189,
   "entrance": {"x": 253.672, "y": -206.624, "z": 18.6773},
   "entrance_trigger": 614,
@@ -24,9 +24,10 @@
     "rogue:dps",
     "hunter:dps"
   ],
+  "fleers": [4283, 4286, 4287, 4288, 4289, 4290, 4291, 4292, 4294, 4296, 4297, 4298, 4299, 4300, 4301, 4302, 4306, 6490],
   "cc_priority": [4299, 4296],
   "cc_always": [4299],
-  "kill_first": [4291],
+  "kill_first": [4291, 4292, 4303, 6490, 4289, 4297],
   "notes": [
     "DRAFT: a skeleton from the world database export of map 189 (tools/dungeongen, spec tools/dungeongen/plans.json). The boss order is the usual clear order, the packs are the spawn clusters nearest each boss; walls, doors, stairs and events are unknown to it. Not mapped, not live-checked: do the GM-invisible mapping walk and correct the route before the first run (AUTO-IMPROVE step 0); dungeon_run refuses it without allow_draft.",
     "A wait_for on a door a lever or key opens needs timeout_s 60 (the default): a linked door can open 30 s after the use.",
@@ -34,8 +35,10 @@
     "Needs: Brother Wystan (61983) is a Turtle addition: EventAI, spell list 180317 (Fireball 8402); he patrols (movement_type 2), the boss step meets him on his path",
     "One of four wings of map 189.",
     "Pack census 2026-10-22 (no GM walk: tools/dungeongen/testdata/map189 + sql/base): 86 library spawns (81 trash 33-36 elite, 3 bosses, Brother Wystan patrols his beat x 209.5-232.0 on the upper floor; the Monk 2583271 patrols 220.8 -386.7 to 220.9 -338.5 on and off the upper floor; the Chaplain 40098 patrols 265 -379 to 221.1 -329; the Beastmaster 40068 and his Hound 40070 patrol x 201.2 -232.9 to 201.4 -288; the Gallants 40047 and 40082 patrol the east hall; tracking-hound packs are creature_groups of the Beastmasters and of Loksey). Flees at 15% HP (EventAI): 4287 4288 4291 4296 4299. Casters: 4291 Diviner (Fireball 9053) and 4296 Adept (Heal 6063); the 4299 Chaplain heals (Power Word: Shield 6066, Renew 8362). Wystan's Fireball 8402 casts with a bar (interruptFlags 15, preventionType 1): boss.tactics.interrupt.",
+    "Fleer census: the 2026-10-23 cathedral census of the shared map-189 Scarlet entries says the Monk 4540 does not flee, so it stays out of fleers (the source's Flees flag is not used for it).",
     "Fix round 2026-10-22: Loksey's three Tracking Hounds (creature_groups leader 40088: 40089 40090 40091, at 120.9-123.8 -257.7..-261.4, 3 yd from him) were the pull group at his cage and Wystan's two camp Monks (2583275 2583276 at 208.4 210.9 -404.9..-407.3, 3-4 yd from his spawn point) were a pull group by themselves: both folded into their boss step as boss.first. The patrols named above were added to their pull groups (lg1 group of the 220.82 Monk, lg1 group of the Chaplain 265 -379). Arcanist Doan's two hall packs (40119 40120 and 40121 40122 40123) get radius 9: they are 8 yd apart in one 15 yd chain of 8, Doan stands 25.7 yd from the first stand and his spawn 40124 wanders his room at x 142-148 (4 s waits). The 9 run-leader hop notices and the 220 yd detour at the Diviner pair (216.5 -418.5) stay from plan-check (the walk settles them).",
-    "Forever check (2026-11-25, issue #223 batch 2, ForeverCore world DB, tools/dungeongen/export-forever.sh map 189: 369 normal spawns): plan-export --forever writes 3 legs, 48 steps, 42 pulls, 3 moves, 85 units and 3 boss rows and refuses no field. plan-probe --forever on the Forever map-189 tiles reports 7 of the 85 units with no core spawn of their entry within the row's radius and 5 of 47 segments that do not walk (all server NOPATH); plan-check --forever fails 4 of 84 points (off the mesh) with 13 findings (9 edge, 2 short hop, 1 hop_len, 1 patrol) and 40 joiners; trash-check reports 41 danger, 4 own and 1 patrol segment of 47. The boss's 61983 (Brother Wystan) has no map-189 spawn in the core, and 6 units of 4540 (Scarlet Monk) stand 24.4-41.7 yd from any core spawn of that entry, so the plan is refused for Forever rather than trimmed for it."
+    "Forever check (2026-12-02, Karrz import batch 1, ForeverCore map-189 export: 369 normal spawns; v16 tiles): plan-export --forever --report writes 3 legs, 49 steps (40 pull, 7 move, 2 boss), 73 pack units, 77 unit rows and 2 boss rows and refuses no field; with the v16 tiles the run-leader rows are 90 steps (40 pull, 48 move, 2 boss). plan-check --forever: 82 points, 0 issues, 32 walk hops planned (3 exempt inside the arrival radius) and 0 walk points the run's own walk cannot complete; 1 warning and 111 lint findings (34 fail the check: edge 47, short hop 24, patrol 1, hop_len 1, joiners 38). plan-probe --forever on those rows: 89 segments, 78 ok, 9 warn, 2 bad (both the upper-floor pulls at 264.6 -386.7 z 20.2 and 265.0 -379.0 z 20.1, where the tiles' floor is the roof level at 29.8/29.3 while the 4291/4540/4299 units stand on their ForeverCore spawns at 20.08-20.49 and plan-check's walk completes), and all 77 unit rows match a ForeverCore spawn of their entry (0 missing). plan-scout --forever: 90 steps, 2 ok, 47 warn, 41 fail. The Turtle boss 61983 (Brother Wystan) is gone: the core has no map-189 spawn of him and the leg keeps its real pulls. The 5 rows of 4540 that stood in the upper library where the map has no Monk spawn (22 rows against the wing's 17 spawns, all already held by the rows that match exactly) leave their groups; groups 8 and 9 emptied and went. Four computed stands that failed the walk now have approach points on the mesh.",
+    "Tactics lists derived from Karrz's ForeverCore forever-bots (DungeonTacticsData_sm.cpp, commit b441bf74e0), GPL-2.0, used with permission. His route rows were walked and judged; no route point was used (every leg keeps our own walk)."
   ],
   "legs": [
     {
@@ -115,6 +118,9 @@
           "entries": [4287],
           "positions": [
             {"x": 174.665, "y": -312.681, "z": 18.6126}
+          ],
+          "approach": [
+            {"x": 180.5, "y": -311, "z": 18.6}
           ]
         },
         {
@@ -155,6 +161,9 @@
           "positions": [
             {"x": 267.888, "y": -233.814, "z": 18.614},
             {"x": 271.381, "y": -233.791, "z": 18.614}
+          ],
+          "approach": [
+            {"x": 250, "y": -230, "z": 18.6}
           ]
         }
       ],
@@ -162,7 +171,10 @@
         "entry": 3974,
         "position": {"x": 119.938, "y": -260.869, "z": 18.6299},
         "first": [4304]
-      }
+      },
+      "notes": [
+        "walk: ours"
+      ]
     },
     {
       "name": "brother_wystan",
@@ -218,42 +230,20 @@
           ]
         },
         {
-          "entries": [4540, 4540, 4291, 4299],
+          "entries": [4291, 4299],
           "positions": [
-            {"x": 223.27, "y": -338.545, "z": 18.5335},
-            {"x": 218.595, "y": -338.548, "z": 18.5348},
             {"x": 211.785, "y": -326.959, "z": 18.5334},
             {"x": 211.974, "y": -332.415, "z": 18.5356}
           ]
-        },
-        {
-          "entries": [4540, 4540],
-          "positions": [
-            {"x": 230.638, "y": -375.109, "z": 23.8613},
-            {"x": 234.038, "y": -380.116, "z": 23.8826}
-          ]
-        },
-        {
-          "entries": [4540],
-          "positions": [
-            {"x": 220.82, "y": -386.671, "z": 23.8437}
-          ],
-          "patrol": {
-            "entries": [4540],
-            "path": [
-              {"x": 220.82, "y": -386.671, "z": 23.8437},
-              {"x": 220.9, "y": -338.5, "z": 18.5}
-            ],
-            "period_s": 38.5,
-            "period_estimate": true,
-            "source": "creature_movement of spawn 2583271 (Scarlet Monk, 2 points, 96.3 yd at 2.5 yd/s: the beat runs from the upper library's y -386.7 down to the floor's y -338.5 and back); the plan check warns for the estimate"
-          }
         },
         {
           "entries": [4291, 4540],
           "positions": [
             {"x": 216.476, "y": -418.544, "z": 18.6147},
             {"x": 215.304, "y": -421.982, "z": 18.6203}
+          ],
+          "approach": [
+            {"x": 216.5, "y": -418.5, "z": 18.6}
           ]
         },
         {
@@ -345,6 +335,9 @@
             {"x": 184.504, "y": -414.299, "z": 18.9364},
             {"x": 181.98, "y": -413.51, "z": 18.9406},
             {"x": 182.002, "y": -416.543, "z": 18.9408}
+          ],
+          "approach": [
+            {"x": 184.5, "y": -414.3, "z": 18.9}
           ]
         },
         {
@@ -354,16 +347,9 @@
           ]
         }
       ],
-      "boss": {
-        "entry": 61983,
-        "position": {"x": 209.491, "y": -401.61, "z": 23.8661},
-        "first": [4540],
-        "tactics": {
-          "interrupt": [
-            "Fireball"
-          ]
-        }
-      }
+      "notes": [
+        "walk: ours"
+      ]
     },
     {
       "name": "arcanist_doan",
@@ -390,7 +376,10 @@
       "boss": {
         "entry": 6487,
         "position": {"x": 148.32, "y": -428.692, "z": 18.4864}
-      }
+      },
+      "notes": [
+        "walk: ours"
+      ]
     }
   ]
 }

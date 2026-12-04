@@ -33,7 +33,7 @@ import (
 const playMilestoneWipes = 2
 
 func foreverDungeonPlayCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	const usage = "usage: forever-agent forever dungeon-play --plan FILE (--bots TANK,HEALER,DPS,DPS | --tanks NAMES --healers NAMES --dps NAMES [--layout FILE]) [--rest host:port --rpc host:port --ca FILE --account EMAIL] --character NAME [--max-minutes N] [--max-wipes N] [--last-leg NAME] [--disband] [--brain PRESET|ROTATION] [--out DIR] [--map] [--min-active SEC] [--navmesh DIR] [--dry] [--no-preflight | --preflight-only] [--serve-dir DIR] [--export FILE] [--soap-user NAME --soap-password-file FILE]"
+	const usage = "usage: forever-agent forever dungeon-play --plan FILE (--bots TANK,HEALER,DPS,DPS | --tanks NAMES --healers NAMES --dps NAMES [--layout FILE]) [--rest host:port --rpc host:port --ca FILE --account EMAIL] --character NAME [--max-minutes N] [--max-wipes N] [--last-leg NAME] [--disband] [--brain PRESET|ROTATION] [--out DIR] [--map] [--min-active SEC] [--navmesh DIR] [--db2 DIR] [--dry] [--no-preflight | --preflight-only] [--serve-dir DIR] [--export FILE] [--soap-user NAME --soap-password-file FILE]"
 	fs := flag.NewFlagSet("forever dungeon-play", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var common foreverCommon
@@ -55,6 +55,7 @@ func foreverDungeonPlayCmd(ctx context.Context, args []string, stdout, stderr io
 	minActive := fs.Float64("min-active", 30, "seconds a bot must be alive and in combat in the frames to be judged by the spell judge")
 	navmeshDir := fs.String("navmesh", "", "mmaps folder for the live walker (the dry walker is a straight line)")
 	brainOpt := fs.String("brain", "", "play the leader's own fights with the class brain: a preset name (frost_mage, arms_warrior, holy_priest, ...) or a rotation file name (played on the preset that carries it or whose class list it replaces); the plan's interrupt and dispel rows are the brain's")
+	db2Dir := fs.String("db2", "", "client db2 folder (the server's dbc/<locale>): places elevators and the tram on their paths")
 	dry := fs.Bool("dry", false, "run the whole machine against the scripted world (no network)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage

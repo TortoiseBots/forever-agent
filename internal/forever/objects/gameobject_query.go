@@ -38,6 +38,9 @@ type GameObjectName struct {
 	ContentTuningID int32
 	RequiredLevel   int32
 	QuestItems      []int32
+	// Data is the template's 35 data words (GameObjectTemplateData::raw.data). A type-15 transport's game object
+	// template keeps its taxi path, speed and acceleration in the first three (GameObjectData.h:354-368).
+	Data [MaxGameObjectData]int32
 }
 
 // GOName returns the default-locale name.
@@ -111,7 +114,7 @@ func readGameObjectStats(b *wire.Buffer, out *GameObjectName) error {
 	for i := range MaxGameObjectData {
 		data[i] = b.ReadI32()
 	}
-	_ = data
+	out.Data = data
 	out.Size = b.ReadFloat32()
 	n := int(b.ReadU8())
 	if n < 0 || n > maxDynamicSize {

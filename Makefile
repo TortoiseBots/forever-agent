@@ -19,6 +19,7 @@ test: fmt-check vet nocgo tools-test
 # too, so a rule change cannot merge without its tests.
 tools-test:
 	python3 -m unittest tools/test_label_issue.py tools/test_sync_labels.py tools/test_workflows.py
+	python3 tools/mapart/test_export_mapart.py
 
 fmt:
 	$(GOFMT) -w .

@@ -32,6 +32,7 @@ func foreverDeathCheckCmd(ctx context.Context, args []string, stdout, stderr io.
 	resurrectWait := fs.Duration("resurrect-wait", time.Minute, "how long --accept-resurrect waits for an offer before falling back to the corpse run")
 	spiritHealer := fs.Bool("spirit-healer", false, "use the spirit healer at the graveyard instead of the corpse run")
 	navmeshDir := fs.String("navmesh", "", "Forever mmaps folder: run the corpse run (and the walk to the healer) on a navmesh route instead of a straight line")
+	db2Dir := fs.String("db2", "", "client db2 folder (the server's dbc/<locale>): places elevators and the tram on their paths")
 	parentArgs := fs.String("parent", "", "instance rule for the navmesh route: MAP=PARENT pairs, comma separated (with --navmesh; the pairs are validated)")
 	captureDir := fs.String("capture-dir", "", "debug: write every packet the death, combat, chat and party handlers see into a new run directory under this path (a scratch folder OUTSIDE the repository)")
 	if err := fs.Parse(args); err != nil {
@@ -89,6 +90,7 @@ func foreverDeathCheckCmd(ctx context.Context, args []string, stdout, stderr io.
 		DeathWait:           *deathWait,
 		ResurrectWait:       *resurrectWait,
 		NavmeshDir:          *navmeshDir,
+		DB2Dir:              *db2Dir,
 		Parents:             parents,
 		CaptureDir:          *captureDir,
 		Settle:              *stay,
