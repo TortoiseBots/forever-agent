@@ -1,5 +1,9 @@
 # Directory Update Log
 
+## 2026-12-05
+
+* **Fix**: A player-led run's `--brain` never treats the driver's target as the fight when it cannot be one: a player, an interactive NPC (an escort, a questgiver, a vendor) or a unit the server's faction data calls friendly or neutral is left out, while a mob whose template the server's data does not name still becomes the fight from the run's own skull. [forever dungeon-play](dungeons/dungeon-play.md#the-leaders-class-brain---brain).
+
 ## 2026-12-04
 
 * **Fix**: The serve `gm` and `bot` reply timing never leaves a waited reply's late line for the next command: a `wait_ms` under the default quiet window (with no `quiet_ms`) now arms the same drain a short `quiet_ms` does, the drain restarts its quiet timer on each late system line (ordinary chat does not) so a reply that spans more than one window is dropped whole, and a tail still arriving after 30 s fails the next command with the drain-cap error instead of sending into it. [Method index](daemon/method-index.md), [Scenarios](testing/scenarios.md).

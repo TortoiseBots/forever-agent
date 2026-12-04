@@ -145,7 +145,9 @@ is not a class default (`fire_mage`, `tank_warrior`) plays as it is, and `rot:` 
   selection or a mob on the player, and an empty target (outside the run's fight) is no fight at all, so the REST tick
   starts nothing. The run's own target is the fight even when the model cannot prove it hostile or in combat (a server
   whose faction data answers nothing for the mob's template, a combat flag no packet has set yet): the leader is
-  swinging at it, so the class rules run on it. An action that names its own unit keeps it — an interrupt names the
+  swinging at it, so the class rules run on it. A player, an interactive NPC (an escort, a questgiver, a vendor) or a
+  unit the server's own faction data calls friendly or neutral is never forced into that fight, even if the driver's
+  target named it. An action that names its own unit keeps it — an interrupt names the
   caster, a heal its ally, and a rotation row written for `melee_mob` names the mob on the leader. A rotation row's
   spell must be in the character's spellbook, at any rank it has learned: a spell the character never trained is
   simply an entry that cannot run.
