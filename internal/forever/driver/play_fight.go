@@ -558,7 +558,7 @@ func (p *playRun) sightStand(skull Vec3) (Vec3, bool) {
 		return Vec3{}, false
 	}
 	p.refreshSelf()
-	route, err := p.ports.Walker.Path(p.self, skull)
+	route, err := p.walkPlan(p.self, skull)
 	if err != nil || len(route.Points) < 2 {
 		return Vec3{}, false
 	}
@@ -749,7 +749,7 @@ func (p *playRun) tankSightStand(ctx context.Context, group int, u Unit, budget 
 	if at, ok := p.tankPos(); ok {
 		from = at
 	}
-	route, err := p.ports.Walker.Path(from, u.Pos)
+	route, err := p.walkPlan(from, u.Pos)
 	if err != nil || route.Kind != navmesh.RouteComplete || len(route.Points) < 2 {
 		// The module answered and says the tank cannot see it, and the mesh has no complete path to walk: the pull
 		// goes on as it stands (the module is the judge).
@@ -1477,7 +1477,7 @@ func (p *playRun) refusalStand(skull Vec3) Vec3 {
 		return from
 	}
 	step := math.Min(PlayPullStepYd, d-PlaySightTouchYd)
-	if route, err := p.ports.Walker.Path(from, skull); err == nil && len(route.Points) >= 2 {
+	if route, err := p.walkPlan(from, skull); err == nil && len(route.Points) >= 2 {
 		return alongPath(route.Points, step, skull, PlaySightTouchYd)
 	}
 	f := step / d
@@ -2084,7 +2084,7 @@ func (p *playRun) agentWalkTo(ctx context.Context, to Vec3, deadline time.Time) 
 	if dist3(p.self, to) <= PlayArriveYd {
 		return
 	}
-	route, err := p.ports.Walker.Path(p.self, to)
+	route, err := p.walkPlan(p.self, to)
 	if err != nil {
 		if errors.Is(err, ErrLinkLost) {
 			p.linkLost()
@@ -2172,7 +2172,7 @@ func (p *playRun) agentApproachPoint(group int, at Vec3) (Vec3, []Vec3, string, 
 		p.approachBase = map[wire.GUID]float64{}
 	}
 	stop := PlayAgentReachYd - PlayAgentPullMarginYd
-	route, err := p.ports.Walker.Path(p.self, at)
+	route, err := p.walkPlan(p.self, at)
 	if err != nil || route.Kind != navmesh.RouteComplete || len(route.Points) < 2 {
 		return Vec3{}, nil, "path", Unit{}, 0, false
 	}

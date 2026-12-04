@@ -255,7 +255,7 @@ func (p *playRun) ghostWalk(ctx context.Context, to Vec3) bool {
 	for try := 1; ; try++ {
 		from := p.self
 		left := dist3(from, to)
-		route, err := p.ports.Walker.Path(from, to)
+		route, err := p.walkPlan(from, to)
 		if err != nil {
 			p.playerErr(err, "recover")
 			return false
@@ -292,7 +292,7 @@ func (p *playRun) walkAliveOutside(ctx context.Context, to Vec3) bool {
 	for try := 1; ; try++ {
 		from := p.self
 		left := dist3(from, to)
-		route, err := p.ports.Walker.Path(from, to)
+		route, err := p.walkPlan(from, to)
 		if err != nil {
 			p.playerErr(err, "recover")
 			return false

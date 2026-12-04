@@ -1151,7 +1151,7 @@ func (p *playRun) walkToWithin(ctx context.Context, to Vec3, arrive float64, dir
 	}
 	for range 3 {
 		p.refreshSelf()
-		route, err := p.ports.Walker.Path(p.self, to)
+		route, err := p.walkPlan(p.self, to)
 		if err != nil {
 			if errors.Is(err, ErrLinkLost) {
 				p.linkLost()
@@ -1175,6 +1175,28 @@ func (p *playRun) walkToWithin(ctx context.Context, to Vec3, arrive float64, dir
 	}
 	p.stop("walk:mapchange")
 	return false
+}
+
+// walkPlan plans a walk on the walker and records a goal the walker had to snap to the navmesh, so the trace names
+// the point the walk really goes to ("goal snapped <d> yd") instead of the asked one. The walker moves a goal within
+// 4 yd round and 6 yd up or down, so a stand a little off the floor is walked to rather than ending the run walk:none.
+func (p *playRun) walkPlan(from, to Vec3) (navmesh.Route, error) {
+	route, err := p.ports.Walker.Path(from, to)
+	if err == nil && route.GoalSnapped > 0 {
+		at := route.End
+		if n := len(route.Points); n > 0 {
+			at = route.Points[n-1]
+		}
+		p.rec.Event(p.now(), "goal_snapped", map[string]any{
+			"text":   fmt.Sprintf("goal snapped %.1f yd", route.GoalSnapped),
+			"yd":     route.GoalSnapped,
+			"from_x": from[0], "from_y": from[1], "from_z": from[2],
+			"to_x": to[0], "to_y": to[1], "to_z": to[2],
+			"at_x": at[0], "at_y": at[1], "at_z": at[2],
+			"leg": p.legName(),
+		})
+	}
+	return route, err
 }
 
 // walkPartial records a route the mesh could not complete: the walk stops at "walk:partial" as before, and the event
@@ -1592,7 +1614,7 @@ func (p *playRun) endHold(u Unit, moved bool) walkEnd {
 // reachable says whether the navmesh walks from where the agent stands to pos. It is the pull's own stand: a unit
 // the party cannot walk to is not pulled for (a link lost is the run's).
 func (p *playRun) reachable(to Vec3) bool {
-	route, err := p.ports.Walker.Path(p.self, to)
+	route, err := p.walkPlan(p.self, to)
 	if err != nil {
 		if errors.Is(err, ErrLinkLost) {
 			p.linkLost()

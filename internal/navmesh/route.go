@@ -38,6 +38,9 @@ type Route struct {
 	// StartDistance/EndDistance are the asked points' 3-D distance to the mesh (0 when none).
 	StartDistance float32 `json:"start_distance"`
 	EndDistance   float32 `json:"end_distance"`
+	// GoalSnapped is how far a runtime walk's goal was moved to the nearest walkable point (PathToSnapped);
+	// 0 when the asked goal was on the mesh.
+	GoalSnapped float32 `json:"goal_snapped,omitempty"`
 }
 
 // PathTo plans a walking route from one point to another on a map with this planner's format and the
@@ -51,6 +54,19 @@ func (p *Planner) PathTo(mapID uint32, from, to Vec3) (Route, error) {
 // PathToFilter is PathTo with an explicit Detour filter. Format.ServerPlayerFilter reproduces
 // PathGenerator::CreateFilter for a player-like walker: everything walkable included, nothing excluded.
 func (p *Planner) PathToFilter(mapID uint32, from, to Vec3, f Filter) (Route, error) {
+	return p.pathTo(mapID, from, to, f, false)
+}
+
+// PathToSnapped is PathTo for a runtime walk: a goal that is not on the navmesh is first moved to the
+// walkable point nearest it, within 4 yd round and 6 yd up or down (the point's own floor, within 1 yd,
+// is tried before the whole height), and the route is planned to that point; GoalSnapped is the distance
+// moved. A goal with no walkable polygon inside the box keeps PathTo's answer (Kind none).
+func (p *Planner) PathToSnapped(mapID uint32, from, to Vec3) (Route, error) {
+	return p.pathTo(mapID, from, to, p.format.WalkFilter(), true)
+}
+
+// pathTo is PathTo and PathToSnapped's shared walk: snap asks makeRoute to move an off-mesh goal.
+func (p *Planner) pathTo(mapID uint32, from, to Vec3, f Filter, snap bool) (Route, error) {
 	if p.dir == "" {
 		return Route{}, errors.New(`navmesh: no tiles folder; set "mmaps_dir" in the settings file`)
 	}
@@ -81,7 +97,7 @@ func (p *Planner) PathToFilter(mapID uint32, from, to Vec3, f Filter) (Route, er
 			p.mu.Unlock()
 			return Route{}, err
 		}
-		route = makeRoute(p.format, m.eng, from, to, f)
+		route = makeRoute(p.format, m.eng, from, to, f, snap)
 		p.mu.Unlock()
 		if route.Kind == RouteComplete || len(names) <= smallMap {
 			break
@@ -90,9 +106,19 @@ func (p *Planner) PathToFilter(mapID uint32, from, to Vec3, f Filter) (Route, er
 	return route, nil
 }
 
-// makeRoute asks Detour and fills the Route. The caller holds the planner lock.
-func makeRoute(f Format, eng *engine, from, to Vec3, filter Filter) Route {
+// makeRoute asks Detour and fills the Route. The caller holds the planner lock. With snap, a goal that
+// Detour's own lookup cannot place on the mesh is moved first (see snapGoal) and the route planned to it.
+func makeRoute(f Format, eng *engine, from, to Vec3, filter Filter, snap bool) Route {
+	asked := to
 	kind, corners, start, end, flags, sdist, edist, rc := eng.route(from, to, filter.Include, filter.Exclude)
+	snapped := float32(0)
+	if rc == -2 && snap {
+		if goal, ok := snapGoal(eng, asked, filter); ok {
+			to = goal
+			snapped = dist3D(asked, goal)
+			kind, corners, start, end, flags, sdist, edist, rc = eng.route(from, to, filter.Include, filter.Exclude)
+		}
+	}
 	t := f.Terrain()
 	r := Route{
 		Kind:          RouteNone,
@@ -104,13 +130,14 @@ func makeRoute(f Format, eng *engine, from, to Vec3, filter Filter) Route {
 		End:           end,
 		StartDistance: sdist,
 		EndDistance:   edist,
+		GoalSnapped:   snapped,
 	}
 	switch rc {
 	case -1:
 		r.Reason = fmt.Sprintf("start %s is not on the navmesh (no walkable polygon within the server's 3 x 5 x 3 yd box, nor 3 x 50 x 3)", fmtVec(from))
 		return r
 	case -2:
-		r.Reason = fmt.Sprintf("goal %s is not on the navmesh (no walkable polygon within the server's 3 x 5 x 3 yd box, nor 3 x 50 x 3)", fmtVec(to))
+		r.Reason = fmt.Sprintf("goal %s is not on the navmesh (no walkable polygon within the server's 3 x 5 x 3 yd box, nor 3 x 50 x 3)", fmtVec(asked))
 		return r
 	case 0:
 	default:
@@ -148,6 +175,21 @@ func makeRoute(f Format, eng *engine, from, to Vec3, filter Filter) Route {
 		r.Length += dist3D(r.Points[i-1], r.Points[i])
 	}
 	return r
+}
+
+// snapGoal is where a runtime walk's off-mesh goal is moved to: the walkable point nearest pt within 4 yd
+// round and 1 yd up or down (the point's own floor), else within 4 yd round and 6 yd up or down. ok is false
+// when neither box holds a walkable point inside that reach (Detour's box is square: a point at a corner is
+// farther than 4 yd round and is not taken).
+func snapGoal(eng *engine, pt Vec3, f Filter) (Vec3, bool) {
+	if out, ok := eng.nearest(pt, Vec3{4, 4, 1}, f.Include, f.Exclude); ok && dist2D(pt, out) <= 4 {
+		return out, true
+	}
+	out, ok := eng.nearest(pt, Vec3{4, 4, 6}, f.Include, f.Exclude)
+	if !ok || dist2D(pt, out) > 4 {
+		return Vec3{}, false
+	}
+	return out, true
 }
 
 // densify inserts the floor samples of every long leg between the corners, in order.

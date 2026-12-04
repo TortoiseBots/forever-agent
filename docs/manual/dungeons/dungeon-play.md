@@ -110,6 +110,17 @@ A player run follows the plan inside the fight:
 A plan boss killed as an add in another fight is recorded killed when a fight's view shows it dead, so the run neither
 pulls it again nor fails `bosses-alive` on it.
 
+## The walk's goal
+
+A walk is planned on the navmesh to one goal: a leg's `to`, a via point, a pull group's `approach` or the stand the
+run computes, a step's stand, or the portal. A goal the server's own polygon lookup cannot place (no walkable polygon
+within 3 yd round and 50 yd up or down, the boxes `PathGenerator::GetPolyByLocation` tries) is first moved to the
+nearest walkable point within **4 yd** round and **6 yd** up or down, the goal's own floor (within 1 yd) tried before
+the whole height: a stand a little over a hole is walked to instead of ending the run. The trace records the move as a
+`goal_snapped` event — `text` `goal snapped <d> yd`, `yd`, `to_x/y/z` (the asked point), `at_x/y/z` (the point walked
+to) and `leg`. A goal with no walkable floor inside that box keeps the old answer, and the run stops
+`walk`/`walk:<kind>` ([stop reasons](stop-reasons.md)).
+
 ## A roaming boss
 
 A boss whose plan block carries a `patrol` walks a beat (Wailing Caverns' Kresh walks the river and back): the run

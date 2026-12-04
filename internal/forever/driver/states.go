@@ -683,6 +683,30 @@ func (r *Run) legWalk(ctx context.Context) string {
 	}
 }
 
+// walkPath plans one walk and records a goal the walker had to snap to the navmesh ("goal snapped <d> yd"), as a
+// player run records it (playRun.walkPlan).
+func (r *Run) walkPath(from, to Vec3) (navmesh.Route, error) {
+	route, err := r.walk.Path(from, to)
+	if err == nil && route.GoalSnapped > 0 {
+		at := route.End
+		if n := len(route.Points); n > 0 {
+			at = route.Points[n-1]
+		}
+		d := map[string]any{
+			"text":   fmt.Sprintf("goal snapped %.1f yd", route.GoalSnapped),
+			"yd":     route.GoalSnapped,
+			"from_x": from[0], "from_y": from[1], "from_z": from[2],
+			"to_x": to[0], "to_y": to[1], "to_z": to[2],
+			"at_x": at[0], "at_y": at[1], "at_z": at[2],
+		}
+		if leg := r.leg(); leg != nil {
+			d["leg"] = leg.Name
+		}
+		r.rec.Event(r.now(), "goal_snapped", d)
+	}
+	return route, err
+}
+
 // walkTo plans one walk and cuts it into segments. Between segments the driver polls the party and looks for a
 // hostile of an uncleared group near the way; the next group found on the way becomes the next pull, any other group
 // holds the walk for a while and then stops it (its patrols do not move out of the way in time). A failed poll stops
@@ -696,7 +720,7 @@ func (r *Run) walkTo(ctx context.Context, to Vec3, target int, checkHazard bool)
 			return walkStop
 		}
 		r.refreshSelf()
-		route, err := r.walk.Path(r.pos, to)
+		route, err := r.walkPath(r.pos, to)
 		if err != nil {
 			r.stop("walk")
 			r.stopWalk()
