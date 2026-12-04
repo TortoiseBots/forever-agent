@@ -1,5 +1,13 @@
 # Directory Update Log
 
+## 2026-12-04
+
+* **Fix**: The trial bench's teardown in [trials](testing/trials.md) ends the bench's own fight before its first gear move: every summon a repeat teardown did not prove gone is killed through the GM guard, then each bench character's unit row is polled until it reads out of combat (up to 30 s, ledgered as a `combat_settle` row), so a leftover summon no longer keeps a character fighting while its kit removal is refused `cannot-unequip`. A fight that outlasts the wait keeps the gear step's own rule: the bounded wait, `.combatstop`, then the character is marked and its journal kept for the next setup.
+
+* **Fix**: A hire counts as in the arena at 12 yd in [trials](testing/trials.md), not 10: the teleport lands a character a little off the point it names (the live 2026-12-03 smoke found the druid hire at 10.9-11.3 yd), so a trial no longer ends `INVALID` with a hire that does stand in the arena and its geometry is unchanged.
+
+* **Fix**: The trial's pre-pull idle (`pull_after_s`, or `ooc_wait_s` when that is 0) in [trials](testing/trials.md) runs before the summons are made and writes a `prepull_wait` mark: a hire attacks a hostile summon the moment it appears, and an idle spent after the summon let the bot kill it before the pull (the live 2026-12-03 smoke's zero-rage trial then scored a refill mob instead of its own summon).
+
 ## 2026-12-03
 
 * **Fix**: The trial bench's combat wait before a gear step in [trials](testing/trials.md) no longer runs inside the step's own 20 s timeout: the wait, the `.combatstop` and its proof read have a bounded context of their own and the gear step is sent on a fresh one, so a bench character that fights for the whole 60 s wait is ended and its gear put back instead of the step failing on an expired context. A character whose fight cannot be ended is marked, and its later steps in the same setup or teardown fail at once with the journal kept instead of waiting about 65 s each. The guard names a bench character for `.combatstop` only; every other GM hand keeps its own scope.

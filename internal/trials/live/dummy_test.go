@@ -456,6 +456,38 @@ func TestBringHireTeleportsEachByNameAndProvesArrivalByGUID(t *testing.T) {
 	}
 }
 
+// TestHireArenaRadiusToleratesTheTeleportLandingError: the teleport lands a
+// hire slightly off the point it names. Smoke 5 (2026-12-03) found the druid
+// hire at 10.9-11.3 yd on tank-bear-growl-maul and tank-bear-hold-single, so a
+// hire inside hireArenaRadius is in the arena; one beyond it is not.
+func TestHireArenaRadiusToleratesTheTeleportLandingError(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		dist        float64
+		wantArrived bool
+	}{
+		{"11.3 yd, smoke 5's worst landing", 11.3, true},
+		{"beyond the radius", hireArenaRadius + 0.5, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, d := hireHarness(t, c.dist, 3)
+			h.sit.Now = jumpClock(20 * time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			why := d.bringHire(ctx, "Bmage")
+			if c.wantArrived {
+				if why != "" {
+					t.Fatalf("a hire %.1f yd from the arena is in it (radius %.0f): %s", c.dist, hireArenaRadius, why)
+				}
+				return
+			}
+			if why == "" {
+				t.Fatalf("a hire %.1f yd from the arena must not be proved in it (radius %.0f)", c.dist, hireArenaRadius)
+			}
+		})
+	}
+}
+
 // TestAHireThatNeverArrivesStopsTheRun: a refused teleport whose come order did not bring the hire (or an extra that
 // stays away) ends the repeat INVALID, cleanly, instead of fighting without it; the come order goes to the hire whose
 // teleport failed, extras included.
@@ -484,7 +516,7 @@ func TestAHireThatNeverArrivesStopsTheRun(t *testing.T) {
 }
 
 // Item (5) of #278 and Forever #302: if `.tb tele` returned OK yet the hire has
-// not arrived within 10 yd after 15 s, bringHires retries ONCE with
+// not arrived within hireArenaRadius after 15 s, bringHires retries ONCE with
 // `.tb tele <hire> to <player>` (the form that lands it next to the player);
 // if still away at timeout, the failure reports whether the hire was seen at
 // distance or absent.
@@ -562,7 +594,7 @@ func TestBringHireRetriesTeleOnceWhenUnarrivedAndReportsDistance(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		why := d.bringHire(ctx, "Bmage")
-		if !strings.Contains(why, "hire Bmage is not within 10 yd of the arena") || !strings.Contains(why, "last seen at 22.5 yd") {
+		if !strings.Contains(why, "hire Bmage is not within 12 yd of the arena") || !strings.Contains(why, "last seen at 22.5 yd") {
 			t.Fatalf("unexpected stop reason: %q", why)
 		}
 	})

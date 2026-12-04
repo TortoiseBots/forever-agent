@@ -285,6 +285,22 @@ func (t *tankRun) run(ctx context.Context) (map[string]any, error) {
 	if t.resetCooldown {
 		t.resetHireCooldowns(ctx)
 	}
+	// The pre-pull idle (pull_after_s, else ooc_wait_s) runs BEFORE the summon.
+	// A summon lands next to the party and the hire's own AI attacks it at
+	// once, so a wait that runs after the summon is spent on a fight the trial
+	// never meant to score: smoke 5 (2026-12-03, tank-warrior-zero-rage-opening)
+	// had the 20 s idle let the bot kill the summon, the pull then found no
+	// target, and the scored fight started on a refill mob. The idle belongs to
+	// the time when there is no mob yet (rage decay, a pre-pull form or a
+	// drink).
+	wait, _ := numOpt(t.sitOpts, "pull_after_s")
+	if wait == 0 {
+		wait, _ = numOpt(t.sitOpts, "ooc_wait_s")
+	}
+	if wait > 0 {
+		t.r.Marks.Add(map[string]any{"kind": "prepull_wait", "s": wait})
+		sleepCtx(ctx, time.Duration(wait*float64(time.Second)))
+	}
 	if t.count > 0 {
 		made := t.summon(ctx, t.role, t.count)
 		if len(made) == 0 && t.strangerWhy != "" {
@@ -299,7 +315,7 @@ func (t *tankRun) run(ctx context.Context) (map[string]any, error) {
 		}
 	}
 	window := [2]int{t.levelLo, t.levelHi}
-	// The summons are proved where they stand, before the pull and its wait:
+	// The summons are proved where they stand, before the pull:
 	// a summon this trial's own bots kill while the pull is set up was alive
 	// and of the entry when it was made, and one read after the pull then
 	// named none (AFTER-13 trial 2: 0/1 alive in the window and no combat,
@@ -315,18 +331,12 @@ func (t *tankRun) run(ctx context.Context) (map[string]any, error) {
 		}
 	}
 
-	wait, _ := numOpt(t.sitOpts, "pull_after_s")
-	if wait == 0 {
-		wait, _ = numOpt(t.sitOpts, "ooc_wait_s")
-	}
-
 	// The pull: target and fight every summon once. The serve's attack call
 	// blocks the session for its for_ms, so it is kept short; the mob keeps
 	// fighting on its own once contact is made (the bench measures the
-	// healer's answer, not the player's swings).
-	if wait > 0 {
-		sleepCtx(ctx, time.Duration(wait*float64(time.Second)))
-	}
+	// healer's answer, not the player's swings). The pre-pull idle already ran
+	// before the summon.
+
 	// The tested debuff is not a setup aura: a copy left by an earlier repeat
 	// is already up at the pull, and a second `.aura` only refreshes it (a
 	// fresh `aura_refreshed` row with the reset duration, not an

@@ -130,7 +130,16 @@ func hireTargets(r *Repeat) []hireTarget {
 
 const hireRetriedAfter = 15 * time.Second
 
-// bringHires puts every hire of the repeat in the arena and proves each within 10 yards. Each hire is teleported by
+// hireArenaRadius is how near the arena point a hire's arrival is proved, in
+// yards. The teleport lands the character a little off the point it names:
+// smoke 5 (2026-12-03) found the druid hire at 10.9-11.3 yd on rows
+// tank-bear-growl-maul and tank-bear-hold-single, so the old 10 yd proof
+// called a hire that stood in the arena INVALID. 12 yd keeps the trial's
+// geometry: a hire this near still follows the party and walks into the
+// mobs' melee on the player.
+const hireArenaRadius = 12.0
+
+// bringHires puts every hire of the repeat in the arena and proves each within hireArenaRadius yards. Each hire is teleported by
 // name: `.tb tele party` with no leader is refused ambiguous-party as soon as the sender's character leads or
 // commands more than one party (live dummy bench), and a name-less party teleport would also move bots that are not
 // this trial's. A hire whose teleport was refused is asked to come. Arrival is read by the hire's guid first (a
@@ -154,7 +163,7 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 			// Hold the hire where the teleport put it. The module's teleport
 			// only starts the move; the bot's own AI is otherwise free to
 			// follow its master or walk back to its own spot, and the units
-			// read then never sees it within 10 yd (AFTER-13 trials 1, 20, 21:
+			// read then never sees it within hireArenaRadius (AFTER-13 trials 1, 20, 21:
 			// the hire's own state stood 0.06 yd from the arena while the
 			// client's unit model still named 86 yd).
 			held[h.name] = holdHire(ctx, tb, r, sit, h.name)
@@ -189,7 +198,7 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 			if u, ok := findHire(units, h); ok {
 				lastDist[h.name] = u.Distance
 				seenDist[h.name] = true
-				if u.Distance <= 10 {
+				if u.Distance <= hireArenaRadius {
 					inArena[h.name] = true
 					unitsIn[h.name] = u.Distance
 				}
@@ -220,7 +229,7 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 				if inArena[h.name] || !curSeen[h.name] || !held[h.name] {
 					continue
 				}
-				if d, ok := curDist[h.name]; ok && d <= 10 {
+				if d, ok := curDist[h.name]; ok && d <= hireArenaRadius {
 					inArena[h.name] = true
 				}
 			}
@@ -229,7 +238,7 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 			// naming 86 yd while the server held the hire 0.06 yd away), and
 			// the reverse — a near row that outlives the hire — would start
 			// the trial without it. A hire whose own state is readable this
-			// pass and contradicts the arena (farther than 10 yd, or another
+			// pass and contradicts the arena (farther than hireArenaRadius, or another
 			// map) is not in the arena for this pass, whether or not another
 			// hire needed the state proof. An unreadable state proves no
 			// contradiction, so the unit row still stands for that hire.
@@ -238,7 +247,7 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 					delete(inArena, h.name)
 					continue
 				}
-				if d, ok := curDist[h.name]; curSeen[h.name] && ok && d > 10 {
+				if d, ok := curDist[h.name]; curSeen[h.name] && ok && d > hireArenaRadius {
 					delete(inArena, h.name)
 				}
 			}
@@ -265,7 +274,7 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 				if inArena[h.name] {
 					continue
 				}
-				why := fmt.Sprintf("hire %s is not within 10 yd of the arena", h.name)
+				why := fmt.Sprintf("hire %s is not within %.0f yd of the arena", h.name, hireArenaRadius)
 				wrongTo, freshMap := curWrong[h.name]
 				lastTo, lastReadable := lastStateMap[h.name], lastStateSeen[h.name]
 				switch {
@@ -298,7 +307,7 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 				return why
 			}
 		}
-		// If the position teleport did not bring the hire within 10 yd after
+		// If the position teleport did not bring the hire within hireArenaRadius after
 		// hireRetriedAfter, retry once with the form that lands it next to the
 		// player: the position form only answers status=started, and the bot's
 		// own AI is free to walk or run it off again. The INVALID reason then
@@ -310,7 +319,7 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 				}
 				retried[h.name] = true
 				if r.Player == "" {
-					sit.logf("hire %s not within 10 yd after %s; no player name to teleport it to, retrying the position form", h.name, hireRetriedAfter)
+					sit.logf("hire %s not within %.0f yd after %s; no player name to teleport it to, retrying the position form", h.name, hireArenaRadius, hireRetriedAfter)
 					if _, terr := tb.Tele(ctx, h.name, uint32(a.Map), a.X, a.Y, a.Z); terr != nil {
 						refused[h.name] = terr
 						_, _ = tb.Come(ctx, h.name)
@@ -320,7 +329,7 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 					}
 					continue
 				}
-				sit.logf("hire %s not within 10 yd after %s; retrying with a teleport to %s", h.name, hireRetriedAfter, r.Player)
+				sit.logf("hire %s not within %.0f yd after %s; retrying with a teleport to %s", h.name, hireArenaRadius, hireRetriedAfter, r.Player)
 				_, terr := tb.TeleTo(ctx, h.name, r.Player)
 				r.Marks.Add(map[string]any{"kind": "hire_retry", "bot": h.name, "form": "to_player", "error": errText(terr)})
 				if terr != nil {
@@ -340,7 +349,7 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 // whether the module accepted the order. The module's own order is the only
 // way to stop the bot's AI: without it the bot follows its master or walks
 // back to its own spot, and the client's unit model then never has it within
-// 10 yd of the arena. The order's answer is not a position proof (the reads
+// hireArenaRadius of the arena. The order's answer is not a position proof (the reads
 // below are); a refused order is logged and marked, and the hire's arrival is
 // then only provable from the unit list, never from a single state sample it
 // is free to leave.

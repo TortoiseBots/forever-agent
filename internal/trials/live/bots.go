@@ -1303,6 +1303,9 @@ func (p *Provisioner) combatCtx(ctx context.Context) (context.Context, context.C
 	if w := p.combatWaitOf(); w > wait {
 		wait = w
 	}
+	if w := p.teardownCombatWaitOf(); w > wait {
+		wait = w
+	}
 	cctx, cancel := context.WithTimeout(base, wait+p.combatProofOf()+2*p.timeoutOf())
 	return cctx, func() { cancel(); baseCancel() }
 }
@@ -1409,6 +1412,50 @@ func (p *Provisioner) endBenchCombat(ctx context.Context, name, guid string) str
 		return "still in combat after .combatstop"
 	}
 	return ""
+}
+
+// teardownCombatWaitOf bounds the trial teardown's wait for a fight to end: the
+// teardownCombatWait constant, or CombatWait when a test sets it.
+func (p *Provisioner) teardownCombatWaitOf() time.Duration {
+	if p.CombatWait > 0 {
+		return p.CombatWait
+	}
+	return teardownCombatWait
+}
+
+// teardownCombatWait bounds the trial teardown's wait for a bench character to
+// leave the fight the bench itself started, once the trial's own summons are
+// killed (smoke 5, 2026-12-03: tank-warrior-two-bot-tanks was still in combat
+// at the kit removal, which the module refuses while the character fights).
+const teardownCombatWait = 30 * time.Second
+
+// settleBenchCombat is the trial teardown's fight end before any gear move. The
+// runner kills the trial's own summons first (they are the bench's units); this
+// polls the character's own unit row until it reads out of combat for at most
+// teardownCombatWait. "" means the row reads out of combat, or no row can be
+// read (no proof of a fight: the gear step's own rule decides). A fight that
+// outlasts the bound is only reported here: the gear step keeps today's rule on
+// it (its own 60 s wait, one `.combatstop`, then the mark and the kept journal),
+// so a fight that ends a little later still gets its kit back.
+func (p *Provisioner) settleBenchCombat(ctx context.Context, name string) string {
+	if p.Client == nil {
+		return ""
+	}
+	if ic := p.stuckErr(name); ic != nil {
+		return ic.Error()
+	}
+	cctx, cancel := p.combatCtx(ctx)
+	defer cancel()
+	guid := p.benchGUIDOf(cctx, name)
+	if guid == "" {
+		return ""
+	}
+	inCombat, readable := p.waitBenchOutOfCombat(cctx, guid, p.teardownCombatWaitOf())
+	if !readable || !inCombat {
+		return ""
+	}
+	return fmt.Sprintf("%s is still in combat after the trial's summons were killed and a %.0f s wait; the gear step's own wait and .combatstop follow",
+		name, p.teardownCombatWaitOf().Seconds())
 }
 
 // markStuck records that name's fight could not be ended and returns the

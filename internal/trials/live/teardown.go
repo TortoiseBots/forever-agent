@@ -251,6 +251,53 @@ func (r *Runner) repeatTeardown(ctx context.Context, rep *Repeat) []map[string]a
 	return rows
 }
 
+// killTeardownSummons kills every ledgered summon of the trial a repeat
+// teardown did not prove gone, through the guard's gm_kill hand (the command
+// the repeat teardown uses). It runs before the trial teardown touches a bench
+// character's kit: a summon left alive keeps its target fighting, and the
+// module refuses a removal on a character in combat (smoke 5, 2026-12-03). It
+// never claims a kill it did not verify: a summon still alive or unreadable
+// after the attempts is left to the character's own fight wait.
+func (r *Runner) killTeardownSummons(ctx context.Context, rep *Repeat) {
+	if rep == nil || rep.Client == nil || rep.Guard == nil || r.dry() {
+		return
+	}
+	only := r.repeatMobs(rep)
+	if len(only) == 0 {
+		return
+	}
+	states, err := r.summonStates(ctx, rep.Client, only)
+	if err != nil {
+		return
+	}
+	for range 2 {
+		var pending []string
+		for _, g := range only {
+			if states[normGUIDOf(g)] == "alive" {
+				pending = append(pending, normGUIDOf(g))
+			}
+		}
+		if len(pending) == 0 {
+			return
+		}
+		sent := false
+		for _, g := range pending {
+			if err := rep.Guard.Kill(ctx, g); err != nil {
+				r.logf("%s: gm_kill %s at the trial teardown: %v", rep.TrialID, g, err)
+				continue
+			}
+			sent = true
+		}
+		if !sent {
+			return
+		}
+		sleepCtx(ctx, 1500*time.Millisecond)
+		if states, err = r.summonStates(ctx, rep.Client, only); err != nil {
+			return
+		}
+	}
+}
+
 // summonStates maps guid -> alive|dead|gone|unknown. A read failure is the
 // caller's UNKNOWN, never "gone".
 func (r *Runner) summonStates(ctx context.Context, client *Client, guids []string) (map[string]string, error) {
@@ -752,6 +799,16 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 	// session holds the character now, so a replacement login that appeared
 	// after acquisition would be mutated before the release loop's own check
 	// (sessions.go; the same gate decides both).
+	//
+	// The bench's own fight ends before any kit move: every summon a repeat
+	// teardown did not prove gone is killed (the trial's summons are the
+	// bench's units), then each character is polled out of combat for a
+	// bounded wait. The module refuses every removal on a character in combat,
+	// and smoke 5 (2026-12-03) ended tank-warrior-two-bot-tanks INVALID on
+	// exactly that.
+	summonsCtx, cancelSummons := r.teardownCtx(ctx)
+	r.killTeardownSummons(summonsCtx, rep)
+	cancelSummons()
 	for _, h := range hires {
 		clearCtx, cancelClear := r.teardownCtx(ctx)
 		if owned, why := prov.benchOwned(clearCtx, h.name); !owned {
@@ -781,6 +838,20 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 			continue
 		}
 		cancelRevive()
+		// The trial's summons are dead; wait (bounded, teardownCombatWait) for
+		// the character's own unit row to read out of combat before its kit is
+		// touched. A fight that outlasts the wait is only reported here: the
+		// gear step's own rule on it (its 60 s wait, one `.combatstop`, then
+		// the mark and the kept journal) still decides.
+		settleCtx, cancelSettle := r.teardownCtx(ctx)
+		settleWhy := prov.settleBenchCombat(settleCtx, h.name)
+		cancelSettle()
+		settleEv := "out of combat before the kit"
+		if settleWhy != "" {
+			settleEv = settleWhy
+		}
+		rep.Ledger.Add(map[string]any{"kind": "combat_settle", "bot": h.name,
+			"ok": settleWhy == "", "evidence": settleEv})
 		clearCtx, cancelClear = r.teardownCtx(ctx)
 		clearEv, cleared := prov.ClearGiven(clearCtx, h.name)
 		cancelClear()
