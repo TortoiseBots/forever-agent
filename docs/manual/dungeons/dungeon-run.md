@@ -47,7 +47,7 @@ The run is a state machine over the plan. Each state does one thing and returns 
 | `TRAVEL` | Teleports the commander (its GM teleport, else its own move) and the party to the plan's portal on the outer map, orders the follow, and waits until every member stands there. |
 | `ENTER` | Takes the party in: `tele` (the default) has the module bring the party in and then moves the commander to the tank; `portal` walks the commander into the entrance trigger; `none` expects the party placed. |
 | `LEG_WALK` | Walks each leg's `via` points and `to` on the navmesh, keeping out of the avoid boxes, through the direct and exact waypoints, and the holds. |
-| `PICK` / `POSITION` / `PULL` | Picks the next pack, walks to where the party fights it, sends the pull and waits for the tank's aggro. |
+| `PICK` / `POSITION` / `PULL` | Picks the next pack, walks to where the party fights it, sends the pull and waits for the tank's aggro. A patrol's own pull (a `stand_pull` group with its `patrol`) holds at the stand until the patrol comes within the group's radius, then pulls it there; a patrol that does not come within the patrol budget is skipped with the note `patrol not met: <entry> after 120 s` and the run goes on. |
 | `FIGHT` | Runs the fight: kill order, crowd control, runners, patrols that come by, adds, a long-fight note, a fight cap. |
 | `REST` | Waits out the rest gates between packs. |
 | `DEAD_WAIT` / `WIPE` | Waits for a dead member, then for a wipe's recovery; the practice revives are the last resort. |

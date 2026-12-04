@@ -3,7 +3,7 @@
   "name": "shadowfang_keep",
   "kind": "dungeon",
   "status": "mapped",
-  "forever_status": "exported (2026-12-02, courtyard-door fix round: the courtyard_door leg opens the Courtyard Door 18895 itself with a use_object (an open row: type 0, lock id 0, spawn state ready) instead of a gossip on a prisoner, so the plan works for either team and neither NPC is needed, and the plan carries no team; its stand is on the landing 3 yd south of the door (the party's side), so the module walks there before the open instead of using the door from the leg's to 42 yd away; every one of the 140 exported unit rows takes a ForeverCore map-33 spawn of its entry under the module's plan match (132 matched within 5 yd, 8 near within 15, 0 missing, 0 optional; all 73 steps with rows are the module's ok), plan-check --forever with the map-33 v16 tiles reports 179 points with 0 issues, 88 walk hops planned from the entrance with the client's own route (7 exempt: 3 check_skip, 4 within the arrival radius), 0 walk points the run's walk cannot complete, 281 lint findings (65 fail) and 17 warnings, and plan-export --forever writes 11 legs, 125 steps without a navmesh (65 pull, 48 move, 8 boss) and 210 with the tiles, 140 unit rows and 8 boss rows; plan-scout --forever: 210 steps, 29 ok, 106 warn, 75 fail)",
+  "forever_status": "exported (2026-12-05, Ragetooth patrol round: the 2026-12-03 live run paused at tower_lower with `pack not cleared: 3859 … is 21.3 yd out and did not come within 60 s`; the step-75 pack's 3859 row stood 15.0 yd from ForeverCore waypoint spawn 20016243, inside the pack's 16.5 yd exported row radius, so the run leader's clear check owned the patroller. The step-75 pack (3863 + 2110 at -150.907 2182.17) no longer lists 3859: the patrol has its own stand pull right after it, at -140.571 2182.13 110.551 (the first point of spawn 20016243's 46 s loop; radius 20, clear_yd 20), and the run leader holds at the stand until the patrol comes within the row and pulls it there; the agent's driver waits the 120 s patrol budget and skips it with `patrol not met: 3859 after 120 s` if it does not come. The stand is 15.2 yd or more from the point of every pack the run has not pulled yet. The four 3859 waypoint loops of the 2026-12-04 round keep their patrol blocks. Earlier rounds: 2026-12-02, courtyard-door fix — the courtyard_door leg opens the Courtyard Door 18895 itself with a use_object (an open row: type 0, lock id 0, spawn state ready) instead of a gossip on a prisoner, so the plan works for either team and neither NPC is needed, and the plan carries no team; its stand is on the landing 3 yd south of the door (the party's side), so the module walks there before the open instead of using the door from the leg's to 42 yd away. plan-export --forever writes 11 legs, 126 steps without a navmesh (65 pull, 49 move, 8 boss), 143 unit rows and 8 boss rows; every one of the 143 exported unit rows takes a ForeverCore map-33 spawn of its entry under the module's plan match (134 matched within 5 yd, 9 near within 15, 0 missing, 0 optional; all 73 steps with rows are the module's ok). The plan-check and plan-scout numbers are the 2026-12-02 export's and were not re-cut after the 2026-12-04/05 plan edits: plan-check --forever with the map-33 v16 tiles reports 179 points with 0 issues, 88 walk hops planned from the entrance with the client's own route (7 exempt: 3 check_skip, 4 within the arrival radius), 0 walk points the run's walk cannot complete, 281 lint findings (65 fail) and 17 warnings; plan-scout --forever: 210 steps, 29 ok, 106 warn, 75 fail)",
   "map": 33,
   "entrance": {"x": -228.191, "y": 2111.41, "z": 76.8904},
   "entrance_trigger": 145,
@@ -575,24 +575,10 @@
           ]
         },
         {
-          "entries": [3863, 3859, 2110],
+          "entries": [3863, 2110],
           "positions": [
             {"x": -150.907, "y": 2182.17, "z": 99.9595},
-            {"x": -149.101, "y": 2174.34, "z": 99.9595},
             {"x": -154.571, "y": 2184.39, "z": 99.9595}
-          ]
-        },
-        {
-          "entries": [3859, 2529],
-          "positions": [
-            {"x": -143.452, "y": 2162.7, "z": 94.1247},
-            {"x": -134.141, "y": 2163.83, "z": 94.1253}
-          ]
-        },
-        {
-          "entries": [3863],
-          "positions": [
-            {"x": -129.732, "y": 2176.27, "z": 94.1285}
           ]
         },
         {
@@ -600,6 +586,7 @@
           "positions": [
             {"x": -140.88, "y": 2182.66, "z": 110.256}
           ],
+          "radius": 20,
           "patrol": {
             "entries": [3859],
             "path": [
@@ -621,7 +608,25 @@
             "period_s": 46,
             "period_estimate": true,
             "source": "creature_movement of spawn 20016243 (entry 3859); period_s estimated from the path at 2.5 yd/s"
-          }
+          },
+          "approach": [
+            {"x": -140.571, "y": 2182.13, "z": 110.551}
+          ],
+          "stand_pull": true,
+          "clear_yd": 20
+        },
+        {
+          "entries": [3859, 2529],
+          "positions": [
+            {"x": -143.452, "y": 2162.7, "z": 94.1247},
+            {"x": -134.141, "y": 2163.83, "z": 94.1253}
+          ]
+        },
+        {
+          "entries": [3863],
+          "positions": [
+            {"x": -129.732, "y": 2176.27, "z": 94.1285}
+          ]
         },
         {
           "entries": [2529, 3863, 3863],
@@ -643,7 +648,8 @@
         }
       ],
       "notes": [
-        "Forever round 2026-12-01: the tower's lower packs (the A and B mesh components of the tower stair) are their own leg so the run pulls them before the two stair seams are crossed in the fenrus leg's via."
+        "Forever round 2026-12-01: the tower's lower packs (the A and B mesh components of the tower stair) are their own leg so the run pulls them before the two stair seams are crossed in the fenrus leg's via.",
+        "Fix round 2026-12-04: the step-75 pack (3863 + 2110 at -150.907 2182.17) no longer lists 3859. Its 3859 row stood 15.0 yd from ForeverCore spawn 20016243, inside the pack's 16.5 yd exported row radius, so the run leader's pack clear check owned that patroller and the 2026-12-03 live run paused there with `pack not cleared: 3859 … did not come within 60 s`. The patrol has its own pull right after the pack: a stand_pull at -140.571 2182.13 110.551, the first point of spawn 20016243's 46 s loop (positions -140.88 2182.66 110.256, radius 20, clear_yd 20). The party walks to the stand, waits for the patrol to come within the group's 20 yd, and pulls it there; the pull row is a stand pull, so the run leader holds at the stand for it. The stand is on the loop and its distance to every pack the run has not pulled yet (the pack's point, i.e. the row centre) is 15 yd or more: tower_lower's 2529/3863 group 15.2, 3863 20.5, 3859/2529 25.1, the upper 3859/3863/2529 36.4; fenrus 31.6 and 41.5; nandos 38.0, 39.0 and 48.9; arugal 65.5-79.4. The nearest member of any of them is 13.1 yd (the 2529/3863 group), the largest clearance from the members on the loop: no point of the loop is farther. A patrol that does not come in the patrol budget is a note (`patrol not met: 3859 after 120 s`), never a pause."
       ]
     },
     {

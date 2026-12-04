@@ -165,7 +165,13 @@ type Group struct {
 	MemberRadius float32
 	Approach     []Vec3
 	Patrol       *Patrol
-	Centre       Vec3
+	// StandPull is the plan's stand_pull on a group that declares its own patrol (a patrol's own pull): position holds
+	// the party at the group's stand until a unit of the group comes within the group's radius (the patrol walking its
+	// loop) and pulls it there. A patrol that does not come within the patrol budget skips the group with the note
+	// "patrol not met: <entry> after N s"; it is never a pause. False for every other group: a stand pull without a
+	// patrol is refused by the route.
+	StandPull bool
+	Centre    Vec3
 }
 
 // RadiusYd is the group's radius in yards, the plan's or the driver's default.
@@ -501,14 +507,20 @@ func newRoute(p *dungeon.Plan, mode routeMode, lastLeg string) (*Route, error) {
 			if pg.NeedsWalk {
 				refuse(gwhere, "needs_walk", "the pack's positions are not on the walkable map data")
 			}
+			// A patrol's own pull: the plan's stand_pull on the group that declares the patrol's loop. The party holds
+			// at the stand for the patrol and pulls it there (position); any other stand pull is a field this round
+			// does not run.
+			patrolPull := mode == modeRun && pg.Patrol != nil
 			if pg.StandPull {
-				if mode == modePlayRaid {
+				switch {
+				case mode == modePlayRaid:
 					standPullGroups++
-				} else {
+				case patrolPull:
+				default:
 					refuse(gwhere, "stand_pull", "a timed stand pull is not run by this round")
 				}
 			}
-			if pg.ClearYd != 0 && mode != modePlayRaid {
+			if pg.ClearYd != 0 && mode != modePlayRaid && !patrolPull {
 				refuse(gwhere, "clear_yd", "a timed stand pull is not run by this round")
 			}
 			if pg.MaxBodies != 0 {
@@ -530,7 +542,7 @@ func newRoute(p *dungeon.Plan, mode routeMode, lastLeg string) (*Route, error) {
 			if len(entries) == 0 {
 				continue
 			}
-			g := Group{ID: nextID, Leg: i, Index: j, Entries: entries, Radius: pg.Radius, MemberRadius: pg.MemberRadius}
+			g := Group{ID: nextID, Leg: i, Index: j, Entries: entries, Radius: pg.Radius, MemberRadius: pg.MemberRadius, StandPull: patrolPull}
 			nextID++
 			for _, pos := range pg.Positions {
 				g.Positions = append(g.Positions, vec(pos))

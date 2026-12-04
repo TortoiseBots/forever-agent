@@ -173,7 +173,11 @@ the entry-only rule: `entries`, `path`, `period_s`, `period_estimate`,
 key, and every other reader keeps `entries`). A patrol's unit is told from a pack member by its entry and its place.
 A unit any pull group claims by entry and position is that group's member, never another group's patrol: a long loop
 that passes within 10 yd of another pack's unit of its entry does not pull that pack early, and a patrol unit that
-stands inside its own pack's radius is a member there.
+stands inside its own pack's radius is a member there. A `stand_pull` group that also carries a `patrol` is the
+patrol's own pull: the party walks to the group's last `approach` point (its stand, on the loop) and holds there until
+a unit of the group comes within the group's `radius`, then pulls it at the stand. The run leader's exported row is a
+stand pull (the move row before it is the stand); the agent's driver waits up to its patrol budget (120 s) and skips
+the group with the note `patrol not met: <entry> after 120 s` when the patrol does not come, never pausing.
 
 A pull group's members should stand within about 20 yd of each other (`PackSpreadYd`): the world data's
 `creature_groups` that aggro together (or a `creature_linking` aggro edge) is what links a pack, and a wide plan group
