@@ -2,6 +2,12 @@
 
 ## 2026-12-04
 
+* **Fix**: The trial bench's teardown in [trials](testing/trials.md) ends every fight a bench character is still in, not only the ones a summoned mob keeps alive: a creature the unit rows prove to be fighting a character (a world mob that wandered into the arena, or the creature a fighting character targets) is made to leave the fight with the serve's `gm_evade` (or killed with `gm_kill` when the evade cannot be proved) and ledgered as a `fight_end` row, before the player's gear and the hires' kits are touched. Smoke 6 (2026-12-04) left Bnwar in combat for minutes on a Shadowmaw Panther the ledger never named, and `.combatstop` cannot end a fight a live mob restarts.
+
+* **Fix**: The trial bench's kit and gear bookkeeping in [trials](testing/trials.md) accepts the bot's own item-push poll: a slot that already holds the record's displaced instance again after the bench's copy left it, and a displaced piece (or a setup kit copy) whose `.tb equip` answers `not-in-bags` while a fresh gear read shows that instance worn, are restored and their records cleared, matched by item entry and instance. Smoke 6 (2026-12-04) left rows 1, 3 and 8 `INVALID` with the worn gear already reading as before the trial.
+
+* **Fix**: A [trials](testing/trials.md) sweep stops when a teardown leaves a character dirty, naming the characters and the unrestored journal: no later trial starts, on that character or another, while the bench still owes items or a gear move. Smoke 6 (2026-12-04) ran row 8 while Bnwar's kit was still worn.
+
 * **Fix**: The trial bench's teardown in [trials](testing/trials.md) ends the bench's own fight before its first gear move: every summon a repeat teardown did not prove gone is killed through the GM guard, then each bench character's unit row is polled until it reads out of combat (up to 30 s, ledgered as a `combat_settle` row), so a leftover summon no longer keeps a character fighting while its kit removal is refused `cannot-unequip`. A fight that outlasts the wait keeps the gear step's own rule: the bounded wait, `.combatstop`, then the character is marked and its journal kept for the next setup.
 
 * **Fix**: A hire counts as in the arena at 12 yd in [trials](testing/trials.md), not 10: the teleport lands a character a little off the point it names (the live 2026-12-03 smoke found the druid hire at 10.9-11.3 yd), so a trial no longer ends `INVALID` with a hire that does stand in the arena and its geometry is unchanged.

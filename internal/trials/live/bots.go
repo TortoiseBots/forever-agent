@@ -1130,13 +1130,47 @@ func (p *Provisioner) equipBench(ctx context.Context, name, guid string) (tbcmd.
 		return tbcmd.EquipReport{}, p.markStuck(name, why, nil)
 	}
 	eres, err := p.equipBenchRaised(ctx, name, guid)
-	if !botCombatRefusal(err, eres.Why) {
+	if botCombatRefusal(err, eres.Why) {
+		if why := p.endBenchFight(ctx, name); why != "" {
+			return eres, p.markStuck(name, why, err)
+		}
+		eres, err = p.equipBenchRaised(ctx, name, guid)
+	}
+	return p.equipAlreadyWorn(ctx, name, guid, eres, err)
+}
+
+// equipAlreadyWorn turns a refused or unanswered equip into the proven state
+// "already worn" when a fresh gear read shows that exact instance on the body.
+// The bot's own item-push poll wears a bag copy by itself, and the equip runs
+// after the combat wait (up to 60 s), so the copy the caller read in the bags
+// can be on the character before the command is sent: the module then answers
+// not-in-bags and the goal of the call, the instance worn, already holds.
+// Only a read of the named instance proves it; a dead or fighting character
+// keeps its own answer (nothing is claimed on it).
+func (p *Provisioner) equipAlreadyWorn(ctx context.Context, name, guid string, eres tbcmd.EquipReport, err error) (tbcmd.EquipReport, error) {
+	if err == nil && eres.Result == "equipped" {
+		return eres, nil
+	}
+	if _, ok := asBotNotRaised(err); ok {
 		return eres, err
 	}
-	if why := p.endBenchFight(ctx, name); why != "" {
-		return eres, p.markStuck(name, why, err)
+	if _, ok := asBotInCombat(err); ok {
+		return eres, err
 	}
-	return p.equipBenchRaised(ctx, name, guid)
+	slots, serr := p.gearSlots(ctx, name)
+	if serr != nil {
+		return eres, err
+	}
+	slot, worn := wornSlotByGUID(slots, guid)
+	if !worn {
+		return eres, err
+	}
+	if p.Ledger != nil {
+		p.Ledger.Add(map[string]any{"kind": "equip_already_worn", "bot": name, "item_guid": guid,
+			"slot": slot, "answer": eres.Result, "why": eres.Why, "error": errText(err)})
+	}
+	return tbcmd.EquipReport{Bot: name, GUID: guid, HasGUID: true, Result: "equipped",
+		Worn: guid, HasWorn: true, Slot: slot, HasSlot: true}, nil
 }
 
 // equipBenchRaised is one equip with the dead rule: an answer that refuses the

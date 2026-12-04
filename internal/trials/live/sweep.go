@@ -391,30 +391,13 @@ func RunSweep(ctx context.Context, base string, plan []SweepTrial, repeats int,
 					logf("trials sweep: " + st.ID + ": score: " + serr.Error())
 					rows = append(rows, SweepRow{Trial: st, Verdict: "INVALID", Reason: trimLen(serr.Error(), 200),
 						Teardown: "not proven: " + trimLen(err.Error(), 200), Card: card})
-					if td.Gear {
-						// The character's own gear is not back: a later trial
-						// on it would fight on the wrong gear.
-						stopped = "gear of " + st.ID + " not restored"
-					} else if len(td.Blocked) == 0 {
-						// The score failed, but the teardown result still
-						// stands: nothing was named, so no later trial may
-						// start on a slot this teardown left dirty.
-						stopped = "teardown of " + st.ID + " not proven"
-					}
+					stopped = sweepStopAfter(st.ID, td)
 					continue
 				}
 				verdict, reason := TrialResult(dir, st.ID)
 				rows = append(rows, SweepRow{Trial: st, Verdict: verdict, Reason: reason,
 					Teardown: "not proven: " + trimLen(err.Error(), 200), Card: card})
-				if td.Gear {
-					// The trial's verdict is INVALID and no later trial may
-					// start on a character whose own gear is not back.
-					stopped = "gear of " + st.ID + " not restored"
-				} else if len(td.Blocked) == 0 {
-					// Nothing was named, so no later trial can be told to
-					// skip: stop rather than start one on a dirty slot.
-					stopped = "teardown of " + st.ID + " not proven"
-				}
+				stopped = sweepStopAfter(st.ID, td)
 				continue
 			}
 			logf("trials sweep: " + st.ID + ": " + err.Error())
@@ -431,11 +414,6 @@ func RunSweep(ctx context.Context, base string, plan []SweepTrial, repeats int,
 				row.Teardown = "not proven: " + trimLen(err.Error(), 200)
 			}
 			rows = append(rows, row)
-			if row.Teardown != "" && !errors.As(err, &d) && !errors.As(err, &ug) && !errors.As(err, &lc) && len(td.Blocked) > 0 && !td.Gear {
-				// The dirty characters are blocked for their next trials
-				// (blocked above), so the trials using another one still run.
-				continue
-			}
 			switch {
 			case errors.As(err, &lc):
 				// A character's bags hold items the clear could not prove
@@ -449,7 +427,7 @@ func RunSweep(ctx context.Context, base string, plan []SweepTrial, repeats int,
 				// problem): the grant is what stops the sweep.
 				stopped = "an item grant of " + st.ID + " could not be recorded"
 			case errors.As(err, &td):
-				stopped = "teardown of " + st.ID + " not proven"
+				stopped = sweepStopAfter(st.ID, td)
 			case ctx.Err() != nil:
 				stopped = "interrupted"
 			}
@@ -464,6 +442,34 @@ func RunSweep(ctx context.Context, base string, plan []SweepTrial, repeats int,
 		rows = append(rows, SweepRow{Trial: st, Verdict: verdict, Reason: reason, Card: card})
 	}
 	return rows
+}
+
+// sweepStopAfter is the line an unproven teardown leaves the sweep with. A
+// trial NEVER starts while the previous trial left a character's journal
+// unrestored: the blocked character's kit or items are still on it, and a
+// later trial on another character still starts on a bench that owes the
+// server those items (smoke 6, 2026-12-04: row 8 ran while Bnwar's kit was
+// still worn). An empty line means the teardown named nothing the sweep must
+// stop for.
+func sweepStopAfter(trialID string, td *TeardownUnproven) string {
+	if td == nil {
+		return ""
+	}
+	if td.Gear {
+		// The character's own gear is not back: a later trial on it would
+		// fight on the wrong gear.
+		return "gear of " + trialID + " not restored"
+	}
+	if len(td.Blocked) > 0 {
+		names := make([]string, 0, len(td.Blocked))
+		for name := range td.Blocked {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		return "teardown of " + trialID + " left " + strings.Join(names, ", ") + " dirty (" +
+			td.Blocked[names[0]] + "); no later trial starts while a journal is unrestored"
+	}
+	return "teardown of " + trialID + " not proven"
 }
 
 // SweepCounts tallies the rows by verdict.

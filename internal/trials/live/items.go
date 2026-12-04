@@ -2707,6 +2707,16 @@ func gearSlotKey(s tbcmd.GearSlot) string {
 	return ""
 }
 
+// sameDisplacedPiece reports that a worn slot is the piece a journal record
+// names: the same instance, whichever spelling either side uses (the module's
+// decimal counter and the full GUID text are one instance through
+// instanceKey). An instance is what identifies a piece; the entry the read
+// shows belongs to that instance and cannot make another copy match.
+func sameDisplacedPiece(s tbcmd.GearSlot, guid string) bool {
+	key := instanceKey(guid)
+	return key != "" && instanceKey(s.GUID) == key
+}
+
 // gearSlotDiff lists the slots whose worn piece differs between the trial's
 // pre-trial read and now, in slot order.
 func gearSlotDiff(before, now map[int]tbcmd.GearSlot) []int {
@@ -3271,9 +3281,28 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 				}
 				if destSlot >= 0 {
 					if s, occupied := after[destSlot]; occupied && strings.TrimSpace(s.GUID) != "" {
-						fail("item %d: slot %d now holds instance %s, which this record never moved; nothing is put back",
-							g.Item, destSlot, s.GUID)
-						continue
+						// The bench's copy is gone and something is worn in the
+						// slot again: the bot's item-push poll re-wears the
+						// hire's own piece the moment the slot frees (smoke 6,
+						// 2026-12-04, row 1: slot 4 held instance 18820, the
+						// hire's own robe, again). When the slot holds the
+						// record's displaced instance, or the pre-give instance
+						// of that slot, the own piece is back: the put-back
+						// below proves it worn and clears the record. Any other
+						// occupant is an unrelated replacement, kept for a
+						// human.
+						own := displaced
+						if own == "" {
+							own = gearBeforeAt(g.GearBefore, destSlot)
+						}
+						if !sameDisplacedPiece(s, own) {
+							fail("item %d: slot %d now holds instance %s, which this record never moved; nothing is put back",
+								g.Item, destSlot, s.GUID)
+							continue
+						}
+						if displaced == "" {
+							displaced = own
+						}
 					}
 				}
 				slots = after

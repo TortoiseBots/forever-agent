@@ -375,6 +375,14 @@ func (c *Client) GMKill(ctx context.Context, guid string) error {
 	return c.call(ctx, "gm_kill", map[string]any{"guid": guid}, nil, 15*time.Second)
 }
 
+// GMEvade makes one creature leave combat, walk home and reset with the
+// serve's gm_evade hand (`.npc evade` on the selected unit). The serve proves
+// the creature's in-combat flag cleared and refuses a creature that is still
+// fighting afterwards.
+func (c *Client) GMEvade(ctx context.Context, guid string) error {
+	return c.call(ctx, "gm_evade", map[string]any{"guid": guid}, nil, 20*time.Second)
+}
+
 // GMSetHP sets one unit's health through the serve's select-then-`.modify hp`
 // hand. The core sets current AND maximum health to hp.
 func (c *Client) GMSetHP(ctx context.Context, guid string, hp int) error {

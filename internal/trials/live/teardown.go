@@ -356,6 +356,170 @@ func anyInCombat(ctx context.Context, client *Client) bool {
 	return false
 }
 
+// endTeardownFight ends every fight a bench character is still in once the
+// trial's own summons are dead. The units that keep such a fight alive are the
+// ones the bench never summoned: a world mob that wandered into the arena and
+// was attacked (or attacked the bench). Smoke 6 (2026-12-04, zero-rage
+// opening) left Bnwar in combat for minutes on a Shadowmaw Panther that
+// wandered in, and `.combatstop` cannot end a fight a live mob restarts the
+// moment the character leaves it.
+//
+// The attackers are read from the unit rows, never assumed: a creature whose
+// target is a bench character, and the creature a fighting bench character
+// targets. Each is named to the guard as a fight creature (never as a trial
+// unit the other hands may touch), made to evade with gm_evade and, when the
+// evade cannot be proved, killed with gm_kill. Nothing is claimed on a read
+// that fails: the gear steps' own fight rule still decides, exactly as before.
+func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provisioner, hires []hireTarget) {
+	if rep == nil || rep.Client == nil || rep.Guard == nil || r.dry() {
+		return
+	}
+	units, err := rep.Client.Units(ctx, 60)
+	if err != nil {
+		rep.Ledger.Add(map[string]any{"kind": "fight_end", "ok": false,
+			"evidence": "the unit read failed, so no attacker can be named: " + trimReason(err.Error())})
+		return
+	}
+	byGUID := map[string]Unit{}
+	for _, u := range units {
+		if g := normGUIDOf(u.GUID); g != "" {
+			byGUID[g] = u
+		}
+	}
+	// `units` never lists the session's own character: its row comes from the
+	// status read, and its target can be the creature it fights.
+	if st, serr := rep.Client.StatusOf(ctx); serr == nil {
+		if g := normGUIDOf(st.GUID); g != "" {
+			if _, ok := byGUID[g]; !ok {
+				byGUID[g] = Unit{GUID: st.GUID, Type: "player", InCombat: st.InCombat, Target: st.Target}
+			}
+		}
+	}
+	bench := map[string]bool{}
+	addBench := func(g string) {
+		if v := normGUIDOf(g); v != "" {
+			bench[v] = true
+		}
+	}
+	addBench(rep.Guids.Player)
+	addBench(rep.Guids.Bot)
+	addBench(rep.Guids.Pet)
+	for _, e := range rep.Guids.Extras {
+		addBench(e)
+	}
+	for _, h := range hires {
+		addBench(h.guid)
+		if normGUIDOf(h.guid) == "" && prov != nil {
+			addBench(prov.benchGUIDOf(ctx, h.name))
+		}
+	}
+	// A creature still fighting: its own target is a bench character, or a
+	// fighting bench character targets it. Players, pets, dead units and the
+	// trial's own scope are never fight targets here.
+	attackers := []string{}
+	seen := map[string]bool{}
+	add := func(g string) {
+		v := normGUIDOf(g)
+		if v == "" || bench[v] || seen[v] {
+			return
+		}
+		if u, ok := byGUID[v]; ok {
+			if u.Dead || strings.EqualFold(u.Type, "player") || strings.EqualFold(u.Type, "activeplayer") {
+				return
+			}
+		}
+		seen[v] = true
+		attackers = append(attackers, v)
+	}
+	for _, u := range units {
+		if bench[normGUIDOf(u.GUID)] || u.Dead {
+			continue
+		}
+		if strings.EqualFold(u.Type, "player") || strings.EqualFold(u.Type, "activeplayer") {
+			continue
+		}
+		if bench[normGUIDOf(u.Target)] {
+			add(u.GUID)
+		}
+	}
+	for b := range bench {
+		u, ok := byGUID[b]
+		if !ok || !u.InCombat {
+			continue
+		}
+		if t, ok := byGUID[normGUIDOf(u.Target)]; ok && !bench[normGUIDOf(t.GUID)] {
+			add(t.GUID)
+		}
+	}
+	if len(attackers) == 0 {
+		return
+	}
+	// Each evade waits the serve's own settle; keep the whole step bounded so
+	// the teardown's gear work still has its window.
+	const maxFights = 4
+	done := 0
+	for _, g := range attackers {
+		if done >= maxFights || ctx.Err() != nil {
+			break
+		}
+		done++
+		u := byGUID[g]
+		what := fmt.Sprintf("%s (entry %d)", u.Name, u.Entry)
+		rep.Guard.AddFightCreature(g)
+		verr := rep.Guard.EvadeFightCreature(ctx, g)
+		action := "evade"
+		if verr != nil {
+			action = "kill"
+			verr = rep.Guard.KillFightCreature(ctx, g)
+		}
+		ev := what + " made to " + action
+		if verr != nil {
+			ev = what + ": evade and kill both failed: " + trimReason(verr.Error())
+		} else if action == "kill" {
+			ev += " (the evade was not proved)"
+		}
+		rep.Ledger.Add(map[string]any{"kind": "fight_end", "guid": g, "entry": u.Entry,
+			"action": action, "ok": verr == nil, "evidence": ev})
+	}
+	// A read taken after the evades proves the end, never the call's return.
+	for b := range bench {
+		u, ok := byGUID[b]
+		if !ok || !u.InCombat {
+			continue
+		}
+		ended, readable := r.waitOutOfCombat(ctx, rep.Client, b, 12*time.Second)
+		ev := "out of combat after the attackers left"
+		if !readable {
+			ev = "the unit row cannot be read after the fight end, so the end is not proved"
+		} else if !ended {
+			ev = "still in combat after the attackers left; the gear step's own wait and .combatstop follow"
+		}
+		rep.Ledger.Add(map[string]any{"kind": "fight_settle", "guid": b, "ok": readable && !ended, "evidence": ev})
+	}
+}
+
+// waitOutOfCombat polls one unit row until it reads out of combat or wait is
+// spent. (true, true) means it read out of combat, (false, true) that it still
+// fights, (false, false) that no row could be read.
+func (r *Runner) waitOutOfCombat(ctx context.Context, client *Client, guid string, wait time.Duration) (bool, bool) {
+	deadline := time.Now().Add(wait)
+	for {
+		tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		u, err := client.Unit(tctx, guid)
+		cancel()
+		if err != nil {
+			return false, false
+		}
+		if !u.InCombat {
+			return true, true
+		}
+		if !time.Now().Before(deadline) || ctx.Err() != nil {
+			return false, true
+		}
+		sleepCtx(ctx, 500*time.Millisecond)
+	}
+}
+
 // healFull refills the player (gm_set_hp with the character's own maximum,
 // the only value that leaves the maximum alone), the hire and the extras (the
 // module's hurt command at 100 percent, by name). Every unit is then read
@@ -706,6 +870,20 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 	if prov.Account == "" {
 		prov.Account = r.Account
 	}
+	// The bench's own fight ends before ANY gear move, the player's included:
+	// every summon a repeat teardown did not prove gone is killed (the trial's
+	// summons are the bench's units), then every creature still fighting a
+	// bench character is made to leave the fight. The module refuses every
+	// removal on a character in combat, and a world mob that wandered into the
+	// arena (smoke 6, 2026-12-04) is not in the ledger: killing only the
+	// summons left Bnwar in combat for minutes, and `.combatstop` cannot end a
+	// fight a live mob restarts.
+	summonsCtx, cancelSummons := r.teardownCtx(ctx)
+	r.killTeardownSummons(summonsCtx, rep)
+	cancelSummons()
+	fightCtx, cancelFight := r.teardownCtx(ctx)
+	r.endTeardownFight(fightCtx, rep, prov, hires)
+	cancelFight()
 	// The player's own gear goes back, and the kit copies the bench gave are
 	// removed, FIRST: the undo list is the trial's own record (playergear.go),
 	// and the session that answers `.tb gear <player> show` is the bench's own
@@ -800,15 +978,12 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 	// after acquisition would be mutated before the release loop's own check
 	// (sessions.go; the same gate decides both).
 	//
-	// The bench's own fight ends before any kit move: every summon a repeat
-	// teardown did not prove gone is killed (the trial's summons are the
-	// bench's units), then each character is polled out of combat for a
-	// bounded wait. The module refuses every removal on a character in combat,
-	// and smoke 5 (2026-12-03) ended tank-warrior-two-bot-tanks INVALID on
-	// exactly that.
-	summonsCtx, cancelSummons := r.teardownCtx(ctx)
-	r.killTeardownSummons(summonsCtx, rep)
-	cancelSummons()
+	// The bench's own fight already ended above, before the player's record;
+	// each character is polled out of combat again here (bounded) because the
+	// player's gear work gave a leftover attacker time to resume. A fight that
+	// outlasts the wait is only reported here: the gear step's own rule on it
+	// (its 60 s wait, one `.combatstop`, then the mark and the kept journal)
+	// still decides.
 	for _, h := range hires {
 		clearCtx, cancelClear := r.teardownCtx(ctx)
 		if owned, why := prov.benchOwned(clearCtx, h.name); !owned {

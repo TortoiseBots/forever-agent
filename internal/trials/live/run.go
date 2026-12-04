@@ -655,9 +655,10 @@ func invalidateTrialVerdicts(doc map[string]any, reason string) {
 type TeardownUnproven struct {
 	Trial    string
 	Problems []string
-	// Blocked names the characters this teardown left dirty (name -> why);
-	// a sweep keeps the trial's verdict and runs on, skipping the trials
-	// that would use one of them.
+	// Blocked names the characters this teardown left dirty (name -> why).
+	// The trial keeps its verdict; the sweep stops instead of starting a
+	// later trial while that character's journal still owes items or a gear
+	// move, whatever character the later trial would use.
 	Blocked map[string]string
 	// Gear is set when a character's own pre-trial gear could not be proved
 	// back after the restore: the trial's verdict is INVALID (its reason names

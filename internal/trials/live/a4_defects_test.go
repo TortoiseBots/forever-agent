@@ -253,6 +253,17 @@ type bagModel struct {
 	// runs `equip upgrades`): the old unequip-then-remove path then finds no
 	// bag unit, while `.tb removeitem ... guid` destroys the worn instance.
 	reEquipAfterUnequip bool
+	// afterRemoveWorn runs right after a worn instance is destroyed by
+	// `.tb removeitem ... guid`, with the item the removed copy was: a test
+	// models the bot's item-push poll wearing the hire's own piece into the
+	// slot the removal freed (smoke 6, 2026-12-04, row 1). The model's mutex
+	// is held, so the callback uses the model's own helpers.
+	afterRemoveWorn func(item uint32)
+	// pollWearsOnEquip makes `.tb equip ... guid` wear that instance before
+	// the command acts, the way the module's item-push poll can between the
+	// caller's gear read and the equip: the command then answers not-in-bags
+	// and the caller must prove the piece by a fresh gear read.
+	pollWearsOnEquip bool
 	// unknownRemoveItemGuid answers the guid form with the module's typed
 	// error record (it read the word "guid" as the item id), the answer of a
 	// module without the instance form.
@@ -779,6 +790,9 @@ func (b *bagModel) answer(line string) []string {
 			if it.worn {
 				from = "worn"
 				delete(b.worn, it.slot)
+				if b.afterRemoveWorn != nil {
+					b.afterRemoveWorn(it.item)
+				}
 			} else {
 				b.inv[it.item] -= it.count
 				if b.inv[it.item] <= 0 {
@@ -843,6 +857,9 @@ func (b *bagModel) answer(line string) []string {
 			return []string{"equip-begin #T", fmt.Sprintf("equip bot=%s guid=%s result=refused why=EQUIP_ERR_NOT_IN_COMBAT #T", f[2], f[4]), fmt.Sprintf("equip-end bot=%s count=1 records=1 #T", f[2])}
 		}
 		if len(f) == 5 && f[3] == "guid" {
+			if b.pollWearsOnEquip {
+				b.wearBagCopyLocked(f[4])
+			}
 			return b.equipGUIDLocked(f[2], f[4])
 		}
 		id, ok1 := num(3)

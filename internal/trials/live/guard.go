@@ -141,6 +141,10 @@ const (
 	TargetSelf   GuardTarget = "self"
 	TargetHire   GuardTarget = "hire"
 	TargetSummon GuardTarget = "summon"
+	// TargetFight is a creature the teardown proved to be fighting a bench
+	// character (a world mob that wandered into the arena). Only the fight
+	// end's evade/kill hands accept it; every other hand refuses it.
+	TargetFight GuardTarget = "fight"
 )
 
 // Guard is the only path for GM text: Send renders a closed template after
@@ -160,6 +164,7 @@ type Guard struct {
 	hire     string
 	extras   []string
 	bench    []string
+	fight    []string
 	summons  func() []string
 	mu       sync.Mutex
 	lastUnit string
@@ -299,6 +304,51 @@ func (g *Guard) isBench(guid string) bool {
 	return false
 }
 
+// AddFightCreature names a creature the trial teardown proved to be fighting a
+// bench character, so the fight end may make it leave combat. The creature is
+// not a trial unit: it is only in the GM-unit allowlist the serve is told, and
+// only the fight end's gm_evade/gm_kill accept this class (where returns
+// TargetFight for it, which no other hand asks for). An empty guid, a guid
+// already named and any guid in the trial's own scope change nothing.
+func (g *Guard) AddFightCreature(guid string) {
+	v := normGUIDOf(guid)
+	if v == "" {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if v == g.playerGUID || v == g.hire {
+		return
+	}
+	for _, e := range g.extras {
+		if e == v {
+			return
+		}
+	}
+	for _, e := range g.bench {
+		if e == v {
+			return
+		}
+	}
+	for _, e := range g.fight {
+		if e == v {
+			return
+		}
+	}
+	g.fight = append(g.fight, v)
+}
+
+// isFight reports whether guid was named through AddFightCreature. The caller
+// holds the mutex.
+func (g *Guard) isFightLocked(guid string) bool {
+	for _, e := range g.fight {
+		if e == guid {
+			return true
+		}
+	}
+	return false
+}
+
 // normGUIDOf is the one guid normaliser of the bench: see canonGUID.
 func normGUIDOf(s string) string { return canonGUID(s) }
 
@@ -388,6 +438,7 @@ func (g *Guard) scope() []string {
 	g.mu.Lock()
 	player, hire := g.playerGUID, g.hire
 	extras := append(append([]string(nil), g.extras...), g.bench...)
+	extras = append(extras, g.fight...)
 	g.mu.Unlock()
 	seen := map[string]bool{}
 	var out []string
@@ -550,6 +601,9 @@ func (g *Guard) where(guid string) GuardTarget {
 			}
 		}
 	}
+	if g.isFightLocked(v) {
+		return TargetFight
+	}
 	return ""
 }
 
@@ -585,6 +639,26 @@ func (g *Guard) hand(ctx context.Context, kind, guid string, want GuardTarget, c
 // the repeat did not summon is refused before anything is sent.
 func (g *Guard) Kill(ctx context.Context, guid string) error {
 	return g.hand(ctx, "gm_kill", guid, TargetSummon, func() error {
+		return g.client.GMKill(ctx, normGUIDOf(guid))
+	})
+}
+
+// EvadeFightCreature makes one creature a bench character is fighting leave
+// combat, walk home and reset (the serve's gm_evade hand, `.npc evade`). Only
+// a guid the teardown named through AddFightCreature is accepted: a fight
+// against a world mob cannot be ended by `.combatstop`, the mob keeps
+// restarting it.
+func (g *Guard) EvadeFightCreature(ctx context.Context, guid string) error {
+	return g.hand(ctx, "gm_evade", guid, TargetFight, func() error {
+		return g.client.GMEvade(ctx, normGUIDOf(guid))
+	})
+}
+
+// KillFightCreature kills one creature a bench character is fighting with the
+// serve's gm_kill hand: the fallback when the creature cannot be made to
+// evade. Only a guid named through AddFightCreature is accepted.
+func (g *Guard) KillFightCreature(ctx context.Context, guid string) error {
+	return g.hand(ctx, "gm_kill", guid, TargetFight, func() error {
 		return g.client.GMKill(ctx, normGUIDOf(guid))
 	})
 }
