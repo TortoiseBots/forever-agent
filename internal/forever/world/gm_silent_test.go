@@ -32,6 +32,12 @@ func TestClassifyGMLine(t *testing.T) {
 		{".modify hp 100", gmReplies, false, false, 0}, // it prints
 		{".npc add temp 2734", gmSilent, false, false, 0},
 		{".npc evade", gmSilent, false, false, 0},
+		{`.guild create Bob "Test Guild"`, gmSilent, false, false, 0},
+		{`.guild delete "Test Guild"`, gmSilent, false, false, 0},
+		{`.guild invite Bob "Test Guild"`, gmSilent, false, false, 0},
+		{".guild uninvite Bob", gmSilent, false, false, 0},
+		{`.guild rename "Old" "New"`, gmReplies, false, false, 0}, // it prints
+		{".guild info", gmReplies, false, false, 0},
 		{".gps", gmReplies, false, false, 0},
 		{".additem 36 1", gmReplies, false, false, 0},
 		{".instance unbind all", gmReplies, false, false, 0},
