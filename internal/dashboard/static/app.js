@@ -2,7 +2,7 @@
 // Live dashboard page. Everything from the agents is put in the page with textContent, never as markup; the only markup
 // inserted is the plan drawing, which the server builds with escaped text.
 const SVGNS = "http://www.w3.org/2000/svg";
-const MV = window.MapView, PT = window.PlainText, ML = window.MapLayers, PS = window.PictureSlots, UI = window.UnitInfo, MP = window.MapPaths, PD = window.PathDraw, PV = window.PlanView, RE = window.RouteEdit, RR = window.RealRoute; // planview.js (the plan view and its leg switches), view.js (zoom and pan math), text.js (plain wording), layers.js (what a map can draw), picslots.js (the map picture slots), unitinfo.js (what a unit is doing, the hover box, events, progress)
+const MV = window.MapView, PT = window.PlainText, ML = window.MapLayers, PS = window.PictureSlots, UI = window.UnitInfo, MP = window.MapPaths, PD = window.PathDraw, PV = window.PlanView, RE = window.RouteEdit, RR = window.RealRoute, MD = window.MapDraw; // planview.js (the plan view and its leg switches), view.js (zoom and pan math), text.js (plain wording), layers.js (what a map can draw), picslots.js (the map picture slots), unitinfo.js (what a unit is doing, the hover box, events, progress), mapdraw.js (which art a style and a zoom draw, where a zone's name goes, and the frame that holds both continents)
 const RF = window.RefreshRate; // refresh.js (the refresh-rate picker: how often the page polls)
 const CTL = window.CTL; // controls.js (the run controls' buttons and control log; there only when the dashboard was started with --control)
 const $ = (id) => document.getElementById(id);
@@ -10,10 +10,18 @@ const cards = new Map(); // id -> {el, parts, geo}
 const plans = new Map(); // name -> geometry | "loading" | null
 const minimaps = new Map(); // map id -> [picture slot] | "loading" | null (no minimap folder; looked for again after a while)
 const minimapMiss = new Map(); // map id -> when it was found to have no image
+const mapArts = new Map(); // map id -> {map, name, layers} | "loading" | null (no map art folder; looked for again after a while)
+const mapArtMiss = new Map(); // map id -> when it was found to have no map art
 let view = "grid", activeTab = null, last = null;
 let dim = 30, followPref = true; // dim: percent the game map is darkened under the drawing; followPref: follow the party (per browser)
 try { view = localStorage.getItem("view") === "tabs" ? "tabs" : "grid"; } catch (e) { /* storage may be blocked */ }
 try { const d = parseInt(localStorage.getItem("mapdim"), 10); if (d >= 0 && d <= 80) dim = d; followPref = localStorage.getItem("mapfollow") !== "off"; } catch (e) { /* ignore */ }
+// The map's style (Terrain | Atlas), one choice for every map, saved per browser. Terrain is the default: the client's own
+// terrain tiles, the view the owner judges every screenshot against. Art style, not the layer sliders' styleState below.
+let artStyle = MD.DEFAULT_STYLE;
+try { artStyle = MD.styleOf(localStorage.getItem("mapstyle")); } catch (e) { /* storage may be blocked */ }
+// The two-continents frame and the zone layer: the maps' own data, asked for once and shared by every card.
+let worldData = null, worldAsked = false, worldMiss = 0, zonesData = null, shapesData = null, zonesAsked = false, zonesMiss = 0;
 const GROUP_COLORS = ["#ff6ec7", "#7dd3fc", "#a3e635", "#f0abfc", "#fdba74", "#5eead4"]; // a trail and dots colour per group (per agent)
 let hiddenGroups = new Set();
 try { hiddenGroups = new Set(JSON.parse(localStorage.getItem("grouphide") || "[]")); } catch (e) { /* ignore */ }
@@ -26,6 +34,7 @@ let styleState = ML.styleDefaults();
 try { styleState = ML.loadStyle(window.localStorage); } catch (e) { /* storage may be blocked */ }
 const ghosts = new Map(), heats = new Map(); // "<plan>|<run>" / plan -> {at, loading, data}: the best earlier run and the death places, from the server
 const GHOST_TTL_MS = 300000, LIVE_EVERY_MS = 3000;
+const ART_ASK_AGAIN_MS = (typeof PS !== "undefined" && PS.ASK_AGAIN_MS) || 30000; // a map with no map art answer is asked again after this long: a dashboard can gain the folder
 const store = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } };
 const namesOf = (c) => { const g = plans.get(planKeyOf(c)); return g && g.names ? g.names : {}; };
 // The plan view (#/plan/<name>): the plan with no run. route says which page is shown; planList is /api/plans (the plan files the dashboard can draw);
@@ -183,7 +192,8 @@ function scheduleRender() { if (renderQueued) return; renderQueued = requestAnim
 
 function makeCard(c) {
   const parts = {}, rec = { geo: null, card: c, svg: null, layerName: null, layerApplied: null, pick: null,
-    v: null, goal: null, fit: null, mode: "fit", followOn: followPref, paused: false, following: false, followScale: null, raf: 0, geoName: null, viewLoaded: null, avail: null };
+    v: null, goal: null, fit: null, mode: "fit", followOn: followPref, paused: false, following: false, followScale: null, raf: 0, geoName: null, viewLoaded: null, avail: null,
+    world: false, viewMap: null, geoMap: null, hoverZone: null, boundsOv: null };
   parts.head = h("div", { class: "chead" });
   parts.controls = h("div", { class: "controls", hidden: true }); // the run controls' box (controls.js): a Forever card's live map, and its controls unless read-only
   parts.stage = h("div", { class: "stage" });
@@ -194,6 +204,10 @@ function makeCard(c) {
   parts.bIn = btn("+", "Zoom in", () => zoomCenter(rec, 1.6));
   parts.bOut = btn("\u2212", "Zoom out", () => zoomCenter(rec, 1 / 1.6));
   parts.bFit = btn("Fit", "Show the whole map and the plan", () => fitView(rec));
+  // The style of the art under the drawing: the client's own terrain tiles, or the hand-drawn atlas. One choice for every map.
+  parts.bTerrain = btn("Terrain", "Terrain: the client's own terrain tiles", () => setArtStyle("terrain"), "astyle");
+  parts.bAtlas = btn("Atlas", "Atlas: the hand-drawn world map", () => setArtStyle("atlas"), "astyle");
+  parts.artseg = h("div", { class: "seg mseg", role: "group", "aria-label": "map style" }, parts.bTerrain, parts.bAtlas);
   parts.bFollow = btn("Follow party", "Keep the party in the middle of the map while a run is live. Dragging the map pauses this.", () => toggleFollow(rec), "follow");
   parts.chip = btn("Following paused, click to resume", "Follow the party again", () => toggleFollow(rec), "chip");
   parts.chip.hidden = true;
@@ -220,13 +234,14 @@ function makeCard(c) {
   parts.layersBox = h("details", { class: "layers" }, h("summary", { class: "mb", title: "Choose what is drawn on the map (one choice for all maps)", text: "Layers" }),
     h("div", { class: "lpanel" }, h("p", { class: "lnote", text: "One choice for all maps. A greyed layer has no data on this map now." }), ...lbody, legendBox, dimRow, resetBtn));
   parts.groups = h("span", { class: "groups", title: "Show or hide the walked path and the dots of each group on this map" });
-  parts.bar = h("div", { class: "mapbar" }, parts.bIn, parts.bOut, parts.bFit, parts.bFollow, parts.chip, parts.groups, h("span", { class: "spacer" }), parts.layersBox);
+  parts.bar = h("div", { class: "mapbar" }, parts.bIn, parts.bOut, parts.bFit, parts.artseg, parts.bFollow, parts.chip, parts.groups, h("span", { class: "spacer" }), parts.layersBox);
   parts.scale = h("div", { class: "scalebar", hidden: true }, h("i"), h("span"));
   parts.runinfo = h("div", { class: "runinfo", hidden: true });
   parts.feed = h("div", { class: "evfeed", hidden: true, "aria-label": "events of the run" });
   parts.tip = h("div", { class: "unittip", hidden: true, role: "tooltip" });
+  parts.ztip = h("div", { class: "zonetip", hidden: true, role: "tooltip" }); // the zone under the cursor, named
   parts.rlegend = h("div", { class: "rlegend", hidden: true });
-  parts.map.append(parts.bar, parts.runinfo, parts.stage, parts.scale, parts.feed, parts.tip, parts.rlegend);
+  parts.map.append(parts.bar, parts.runinfo, parts.stage, parts.scale, parts.feed, parts.tip, parts.ztip, parts.rlegend);
   const swatches = [["dot", "#2f80ff", "tank"], ["dot", "#22c55e", "healer"], ["dot", "#ff9f1c", "damage"], ["dot", "#c084fc", "commander"], ["dot", "#ff3b3b", "hostile creature"],
     ["dot", "#9aa3b2", "neutral"], ["ring", "#ffd400", "pack to pull"], ["dia", "#ff2fd6", "boss"], ["sq", "#ffffff", "door or object"], ["line", "#00e5ff", "planned route"], ["dash", "#00e5ff", "route still to do"],
     ["trail", "#ff6ec7", "path walked (fades with age)"], ["arrow", "#ffffff", "next stop"]];
@@ -244,6 +259,7 @@ function makeCard(c) {
   if (window.ResizeObserver) new ResizeObserver(() => { if (rec.svg && computeView(rec)) applyViewBox(rec); }).observe(parts.stage);
   updateFollowUi(rec);
   paintLayerUi(rec);
+  paintArtStyle();
   return rec;
 }
 
@@ -289,6 +305,234 @@ function ensureMinimap(id) {
     .then((ls) => { minimaps.set(id, Array.isArray(ls) ? ls : null); minimapMiss.set(id, Date.now()); if (last) render(last); })
     .catch(() => { minimaps.set(id, null); minimapMiss.set(id, Date.now()); });
   return "loading";
+}
+
+// The optional map art of a map: a second, multi-resolution backdrop of tiles (GET /api/mapart/<map>). A dashboard started
+// without the art folder answers 404, and the page simply draws nothing. Like the picture slots, an answer with no art is
+// looked at again after a while, so a dashboard that gains the folder picks it up without a reload.
+function ensureMapArt(id) {
+  if (id == null) return undefined;
+  const have = mapArts.get(id);
+  if (have === "loading") return have;
+  if (mapArts.has(id) && (have || Date.now() - (mapArtMiss.get(id) || 0) <= ART_ASK_AGAIN_MS)) return have;
+  mapArts.set(id, "loading");
+  fetch("/api/mapart/" + encodeURIComponent(id), { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => { mapArts.set(id, d && Array.isArray(d.layers) ? d : null); mapArtMiss.set(id, Date.now()); if (last) render(last); })
+    .catch(() => { mapArts.set(id, null); mapArtMiss.set(id, Date.now()); });
+  return "loading";
+}
+
+// ---- the two-continents frame and the zone layer ----
+// Both are data of the map folder (--map-art), shared by every card: `world` is the one parchment both continents are
+// drawn on, `zones` the 60 boxes that name a zone, `zone-shapes` the cell raster a mouse hits. A dashboard without the
+// folder answers 404, the page draws none of it, and the answer is asked again after ART_ASK_AGAIN_MS so a dashboard
+// that gains the folder needs no reload.
+function ensureWorld() {
+  if (worldData) return worldData;
+  if (worldAsked && Date.now() - worldMiss <= ART_ASK_AGAIN_MS) return null;
+  worldAsked = true;
+  worldMiss = Date.now(); // the throttle runs from the attempt, so a hanging answer cannot re-ask on every render
+  getJSON("/api/mapdata/world").then((d) => {
+    if (d && Array.isArray(d.continents) && d.continents.length) { worldData = d; if (last) render(last); }
+  }).catch(() => { /* a miss is retried after ART_ASK_AGAIN_MS */ });
+  return null;
+}
+function ensureZones() {
+  if (zonesData && shapesData) return;
+  if (zonesAsked && Date.now() - zonesMiss <= ART_ASK_AGAIN_MS) return;
+  zonesAsked = true;
+  zonesMiss = Date.now();
+  getJSON("/api/mapdata/zones").then((d) => { if (d && Array.isArray(d.zones)) { zonesData = d.zones; if (last) render(last); } }).catch(() => { /* retried after ART_ASK_AGAIN_MS */ });
+  getJSON("/api/mapdata/zone-shapes").then((d) => { if (d && d.maps) { shapesData = d; if (last) render(last); } }).catch(() => { /* retried after ART_ASK_AGAIN_MS */ });
+}
+
+// The world frame's size in parchment pixels.
+function worldWH() { return { w: worldData ? +worldData.w : 1002, h: worldData ? +worldData.h : 668 }; }
+function cardFrame(rec) { return MD.frameOf(worldData, rec.geo ? rec.geo.map : null); }
+
+// The plan is drawn in the drawing plane's yards; the world frame is drawn in parchment pixels. In the world frame the plan
+// goes through its own continent's UiMap frame, so it lands on the right landmass, and every marker keeps its pixel size.
+function worldMatrix(rec) {
+  const fr = cardFrame(rec);
+  if (!fr || !worldData) return null;
+  const { w: W, h: H } = worldWH(), f = fr.frame;
+  const b = (f[6] - f[4]) * W / (f[3] - f[1]), d = (f[7] - f[5]) * H / (f[2] - f[0]);
+  return "matrix(" + [b, 0, 0, d, f[4] * W + f[3] * b, f[5] * H + f[2] * d].map((n) => n.toFixed(6)).join(" ") + ")";
+}
+function markerScale(rec) {
+  if (!rec.world) return (MARKER_PX / rec.v.scale).toFixed(5);
+  const fr = cardFrame(rec);
+  if (!fr || !worldData) return (MARKER_PX / rec.v.scale).toFixed(5);
+  const { w: W } = worldWH(), f = fr.frame;
+  const b = (f[6] - f[4]) * W / (f[3] - f[1]); // parchment px per plane yard
+  return (MARKER_PX / (b * rec.v.scale)).toFixed(5);
+}
+// The continent's own plane rectangle, from its UiMap frame: what a continent view fits when its plan is elsewhere.
+function planeBounds(fr) {
+  if (!fr || !worldData) return null;
+  const { w: W, h: H } = worldWH(), b = MD.frameBox(fr, W, H);
+  const a = MD.frameToPlane(fr, b.x0, b.y0, W, H), c = MD.frameToPlane(fr, b.x1, b.y1, W, H);
+  return { x: Math.min(a.x, c.x), y: Math.min(a.y, c.y), w: Math.abs(c.x - a.x), h: Math.abs(c.y - a.y) };
+}
+// The plan's groups only belong on their own continent's view; the world frame puts them through the frame instead.
+function applyPlanSpace(rec) {
+  const svg = rec.svg;
+  if (!svg || !rec.geo) return;
+  const show = rec.world || rec.viewMap == null || rec.viewMap === rec.geo.map;
+  const m = rec.world ? worldMatrix(rec) : null;
+  for (const sel of ["g.static", "g.realg", "g.dyn", "g.editg"]) {
+    const g = svg.querySelector(sel);
+    if (!g) continue;
+    g.style.display = show ? "" : "none";
+    if (m) g.setAttribute("transform", m); else g.removeAttribute("transform");
+  }
+}
+
+// The world frame's picture: the client's parchment with both continents on it (Atlas), or each continent's own terrain
+// crop placed through its UiMap frame (Terrain). Both are placed in parchment pixels, so they share the viewBox with the
+// plan's frame and with the mouse.
+function drawWorldArt(rec, svg) {
+  const key = rec.world ? "w|" + artStyle + "|" + (worldData ? "y" : "n") : "";
+  if (svg.dataset.world === key) return;
+  svg.dataset.world = key;
+  svg.querySelectorAll("image.worldbg").forEach((e) => e.remove());
+  if (!rec.world || !worldData) return;
+  const { w: W, h: H } = worldWH();
+  let at = svg.firstChild; // above the picture slot, under the art and the drawing
+  while (at && at.nodeType === 1 && at.tagName === "image" && at.classList.contains("bg")) at = at.nextSibling;
+  const frag = document.createDocumentFragment();
+  const conts = worldData.continents || [];
+  if (artStyle === "atlas") {
+    const first = conts.length ? conts[0].map : 0;
+    if (worldData.atlas) frag.append(s("image", { class: "worldbg", href: "/mapart/" + first + "/" + worldData.atlas, x: 0, y: 0, width: W, height: H, preserveAspectRatio: "none" }));
+  } else {
+    for (const c of conts) {
+      if (!c.terrain) continue;
+      // The picture is the continent's land Crop; its own plane rectangle goes through the continent's frame, so the
+      // terrain lands where the map says its land is, at the crop's own shape (not stretched over the whole assignment).
+      const pl = Array.isArray(c.plane) && c.plane.length === 4 ? c.plane : null;
+      let q0, q1;
+      if (pl) { q0 = MD.planeToFrame(c, pl[0], pl[1], W, H); q1 = MD.planeToFrame(c, pl[0] + pl[2], pl[1] + pl[3], W, H); }
+      else { const b = MD.frameBox(c, W, H); q0 = { u: b.x0, v: b.y0 }; q1 = { u: b.x1, v: b.y1 }; }
+      const x0 = Math.min(q0.u, q1.u), y0 = Math.min(q0.v, q1.v);
+      frag.append(s("image", { class: "worldbg", href: "/mapart/" + c.map + "/" + c.terrain, x: x0, y: y0, width: Math.abs(q1.u - q0.u), height: Math.abs(q1.v - q0.v), preserveAspectRatio: "none" }));
+    }
+  }
+  svg.insertBefore(frag, at);
+}
+
+// Zone names and the hovered zone. A box names a zone at the zone's own centre; the shape raster is what the mouse hits
+// (a rectangle is never a hover, and never a highlight). Labels are dropped, never moved, when they would overlap.
+const zoneMeasure = (() => { const c = document.createElement("canvas").getContext("2d"); c.font = "600 11px Segoe UI, sans-serif"; return (t) => c.measureText(t).width; })();
+function zoneProj(rec, mapId) { // world yards -> the view's own units: plane yards on a continent, parchment pixels in the world frame
+  if (!rec.world) return (x, y) => ({ x: -y, y: -x });
+  const fr = MD.frameOf(worldData, mapId);
+  if (!fr) return null;
+  const { w: W, h: H } = worldWH();
+  return (x, y) => { const p = MD.planeToFrame(fr, -y, -x, W, H); return { x: p.u, y: p.v }; };
+}
+function drawZones(rec, svg) {
+  const g = svg.querySelector("g.zones");
+  const { pw, ph } = panelSize(rec);
+  if (!g) return;
+  if (!rec.v || pw < 20 || !zonesData) { if (g.dataset.k !== "off") { g.replaceChildren(); g.dataset.k = "off"; } return; }
+  const v = rec.v, hz = rec.hoverZone;
+  const list = rec.world
+    ? zonesData.filter((z) => !!MD.frameOf(worldData, z.map))
+    : zonesData.filter((z) => (z.map | 0) === (rec.viewMap | 0));
+  // The label rules are pixel rules (52x20 on screen, a collision in pixels), so the boxes are panel pixels; a label is
+  // PLACED in the view's own units, which is what the viewBox runs in.
+  const boxes = new Map();
+  const boxOf = (z) => {
+    if (boxes.has(z)) return boxes.get(z);
+    const p = zoneProj(rec, z.map);
+    let q = null;
+    if (p) {
+      const a = p(z.xN, z.y0), b = p(z.xS, z.y1);
+      const A = MV.toPanel(v, pw, ph, a.x, a.y), B = MV.toPanel(v, pw, ph, b.x, b.y);
+      q = { x0: Math.min(A.x, B.x), x1: Math.max(A.x, B.x), y0: Math.min(A.y, B.y), y1: Math.max(A.y, B.y) };
+    }
+    boxes.set(z, q);
+    return q;
+  };
+  const labels = MD.zoneLabels(list, boxOf, pw, ph, zoneMeasure);
+  const key = [rec.world ? "w" : "m", rec.viewMap, v.cx.toFixed(1), v.cy.toFixed(1), v.scale.toFixed(5), labels.map((l) => l.zone.id).join(","), hz ? hz.map + ":" + hz.id : "-"].join("|");
+  if (g.dataset.k === key) return;
+  g.dataset.k = key;
+  const k = 1 / v.scale; // the labels are built in pixels around their own origin
+  const frag = document.createDocumentFragment();
+  for (const L of labels) {
+    const ax = v.cx + (L.x - pw / 2) / v.scale, ay = v.cy + (L.y - ph / 2) / v.scale; // panel px -> the view's units
+    const el = s("g", { class: "zl", transform: "translate(" + ax.toFixed(1) + " " + ay.toFixed(1) + ") scale(" + k.toFixed(5) + ")" });
+    const w = L.w + 12;
+    el.append(s("rect", { class: "lbg", x: (-w / 2).toFixed(1), y: -9, width: w.toFixed(1), height: 18, rx: 3 }),
+      s("text", { class: "lt", x: 0, y: 4 }, L.zone.name));
+    frag.append(el);
+  }
+  if (hz && shapesData) {
+    const S = shapesData.maps[String(hz.map | 0)], sh = S && S.zones && S.zones[String(hz.id)];
+    const p = sh && Array.isArray(sh.rings) && sh.rings.length ? zoneProj(rec, hz.map) : null;
+    if (p) frag.append(s("path", { class: "zonehl", d: MD.ringsPath(sh.rings, p) }));
+  }
+  g.replaceChildren(frag);
+}
+// The zone under a panel point, in whichever space the view runs. One cell holds one UiMap, and the world frame asks each
+// continent whose box holds the point, so a hover can never resolve to the other continent's zone.
+function zoneAtPanel(rec, px, py) {
+  if (!shapesData || !rec.v || !zonesData) return null;
+  const { pw, ph } = panelSize(rec);
+  const q = MV.toWorld(rec.v, pw, ph, px, py);
+  let id = null, mapId = null;
+  if (rec.world) {
+    if (!worldData) return null;
+    const { w: W, h: H } = worldWH();
+    for (const c of worldData.continents || []) {
+      const b = MD.frameBox(c, W, H);
+      if (q.x < b.x0 || q.x > b.x1 || q.y < b.y0 || q.y > b.y1) continue;
+      const p = MD.frameToPlane(c, q.x, q.y, W, H);
+      id = MD.zoneAt(shapesData, c.map, -p.y, -p.x);
+      if (id) { mapId = +c.map; break; }
+    }
+  } else {
+    id = MD.zoneAt(shapesData, rec.viewMap, -q.y, -q.x);
+    mapId = rec.viewMap;
+  }
+  if (!id) return null;
+  return zonesData.find((z) => +z.id === +id && (z.map | 0) === (mapId | 0)) || null;
+}
+// The zone an agent's own character stands in, for the card's header. Read from its game position on its own map.
+function playerZone(c) {
+  if (!zonesData || !shapesData || !c.pos || c.map == null) return "";
+  const id = MD.zoneAt(shapesData, c.map, c.pos.x, c.pos.y);
+  if (!id) return "";
+  const z = zonesData.find((x) => +x.id === +id && (x.map | 0) === (c.map | 0));
+  return z ? z.name : "";
+}
+
+// The art of the current view: the tiles of every layer whose style and max_ypp allow this zoom (0 or absent: always),
+// culled to the tiles that touch the view rect and drawn in MapDraw's order (a base, then the detail over it, then a
+// capital's floor plan). They go over the coarse picture (image.bg) and under the drawing (grid, static, plan); only the
+// tiles on screen are in the DOM. The key makes a render that changes neither the map, the style, the layers nor the
+// visible tiles a no-op.
+function drawArt(rec, svg) {
+  const geo = rec.geo, d = rec.world ? null : ensureMapArt(rec.viewMap != null ? rec.viewMap : (geo ? geo.map : null));
+  const { pw, ph } = panelSize(rec), v = rec.v, box = v && pw >= 20 && ph >= 20 ? MV.viewBox(v, pw, ph) : null;
+  const layers = d && d !== "loading" ? d.layers : null;
+  const want = [], key = [rec.world ? "w" : "", geo ? geo.map : "", rec.viewMap, d ? "y" : "n", artStyle];
+  if (layers && box && !rec.world) {
+    for (const hit of MD.tilesIn(layers, artStyle, 1 / v.scale, box)) { want.push(hit.tile); key.push(hit.layer.id + ":" + hit.tile.url); }
+  }
+  const sig = key.join("|");
+  if (svg.dataset.art === sig) return;
+  svg.dataset.art = sig;
+  svg.querySelectorAll("image.art").forEach((e) => e.remove());
+  if (!want.length) return;
+  let at = svg.firstChild; // after the coarse picture, before the drawing
+  while (at && at.nodeType === 1 && at.tagName === "image" && at.classList.contains("bg")) at = at.nextSibling;
+  const frag = document.createDocumentFragment();
+  for (const t of want) frag.append(s("image", { class: "art", href: t.url, x: t.x, y: t.y, width: t.w, height: t.h, preserveAspectRatio: "none" }));
+  svg.insertBefore(frag, at);
 }
 
 const getJSON = (url) => fetch(url, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
@@ -340,6 +584,7 @@ function applyLayer(rec, svg, geo) {
   rec.parts.picWhy.textContent = plan.reason;
   rec.parts.picWhy.hidden = !plan.reason;
   rec.pick = plan.pick || null;
+  drawArt(rec, svg);
   const key = plan.pick ? plan.pick.url : "";
   if (rec.layerApplied === key) { if (plan.pick) sel.value = plan.pick.label; return; }
   rec.layerApplied = key;
@@ -399,6 +644,10 @@ function renderHead(c, rec) {
   if (!c.online) kids.push(h("span", { class: "pill failed", text: "offline" }), h("span", { class: "muted", text: c.error || "" }));
   else {
     kids.push(h("span", { class: "sum", title: "dungeon \u00b7 group (character) \u00b7 time \u00b7 deaths \u00b7 where", text: PT.summaryLine(c) || "no run yet" }));
+    // The zone the character stands in, in the header: at a close zoom the zone under you fills the map and its own
+    // centre — where the canvas label sits — is off screen.
+    const zn = playerZone(c);
+    if (zn) kids.push(h("span", { class: "zone", title: "The zone the character stands in", text: "\u00b7 in " + zn }));
     kids.push(h("span", { class: "pill " + r.state, text: PT.phaseWord(c) }));
     if (r.state === "running") kids.push(h("span", { class: "pill " + c.stall.level, title: "Time since the run last made progress. Yellow after 2 minutes, red after 5.", text: PT.stallText(c.stall) }));
   }
@@ -477,7 +726,10 @@ function partyPoints(c) {
 }
 
 function saveView(rec) {
-  if (!rec.geo || !rec.v) return;
+  if (!rec.geo || !rec.v || rec.world) return; // the world frame's camera is not a map view: never saved over one
+  // Browsing another continent draws that continent's frame while rec.geo is still the plan's map: its camera is not the
+  // plan's view either, so storing it under the plan map's key would open the plan off-screen on the next reload.
+  if (rec.viewMap != null && (rec.geo.map | 0) !== (rec.viewMap | 0)) return;
   store("mapview:" + rec.geo.map, JSON.stringify({ mode: rec.mode, cx: rec.v.cx, cy: rec.v.cy, scale: rec.v.scale, fs: rec.followScale }));
 }
 function loadView(rec) {
@@ -493,11 +745,22 @@ function loadView(rec) {
 function computeView(rec) {
   const geo = rec.geo, c = rec.card, { pw, ph } = panelSize(rec);
   if (!geo || !c || pw < 20 || ph < 20) return false;
-  const b = rec.boundsOv || geo.bounds || geo.view_box;
+  // Three frames share this one function: the two-continent parchment, a continent that is not the plan's own (a zoom-in
+  // from the world view landed there), and the plan's map.
+  let b;
+  if (rec.world && worldData) { const { w: WW, h: WH } = worldWH(); b = [0, 0, WW, WH]; }
+  else if (rec.viewMap != null && (geo.map | 0) !== (rec.viewMap | 0)) {
+    const pb = planeBounds(MD.frameOf(worldData, rec.viewMap));
+    b = pb ? [pb.x, pb.y, pb.w, pb.h] : (rec.boundsOv || geo.bounds || geo.view_box);
+  } else b = rec.boundsOv || geo.bounds || geo.view_box;
   const rects = [{ x: b[0], y: b[1], w: b[2], h: b[3] }];
-  if (rec.pick) rects.push({ x: rec.pick.x, y: rec.pick.y, w: rec.pick.w, h: rec.pick.h });
+  // A picture of a bigger place is a backdrop, never the subject: the world map slot of a continent must not zoom the
+  // plan out to a speck. A picture no larger than the plan still takes part in the fit, as before.
+  if (rec.pick && !rec.world && rec.pick.w * rec.pick.h <= Math.max(1, b[2] * b[3]) * 1.05) rects.push({ x: rec.pick.x, y: rec.pick.y, w: rec.pick.w, h: rec.pick.h });
   rec.fit = MV.fit(MV.union(rects), pw, ph, 16);
-  const pts = partyPoints(c);
+  let pts = partyPoints(c);
+  const fr = rec.world ? cardFrame(rec) : null;
+  if (fr) { const { w: WW, h: HH } = worldWH(); pts = pts.map((p) => { const q = MD.planeToFrame(fr, p.x, p.y, WW, HH); return { x: q.u, y: q.v }; }); }
   rec.following = !!(rec.followOn && !rec.paused && pts.length && c.run.state === "running");
   if (rec.following) {
     const ce = MV.centroid(pts);
@@ -508,7 +771,8 @@ function computeView(rec) {
   } else if (rec.mode === "fit" || !rec.v) {
     rec.v = rec.fit; rec.goal = null;
   } else {
-    rec.v = { cx: rec.v.cx, cy: rec.v.cy, scale: MV.clampScale(rec.v.scale, rec.fit.scale) };
+    const r = scaleRange(rec);
+    rec.v = { cx: rec.v.cx, cy: rec.v.cy, scale: Math.min(r.max, Math.max(r.min, rec.v.scale)) };
   }
   updateFollowUi(rec);
   return true;
@@ -527,23 +791,78 @@ function startAnim(rec) {
   rec.raf = requestAnimationFrame(step);
 }
 
-// Put the view on the svg and size the markers: every .mk group sits at its drawing point at 1/scale yards per pixel.
+// Put the view on the svg and size the markers: every .mk group sits at its drawing point at 1/scale units per pixel.
 function applyViewBox(rec) {
   const { pw, ph } = panelSize(rec);
   if (!rec.svg || !rec.v || pw < 20) return;
   rec.svg.setAttribute("viewBox", MV.viewBox(rec.v, pw, ph).map((n) => n.toFixed(3)).join(" "));
-  rec.svg.classList.toggle("zoomed", !!rec.fit && rec.v.scale >= rec.fit.scale * 2.5);
-  const k = (MARKER_PX / rec.v.scale).toFixed(5);
+  rec.svg.classList.toggle("world", !!rec.world);
+  rec.svg.classList.toggle("zoomed", !!rec.fit && !rec.world && rec.v.scale >= rec.fit.scale * 2.5);
+  const k = markerScale(rec);
   rec.svg.querySelectorAll(".mk").forEach((g) => { g.setAttribute("transform", "translate(" + g.dataset.x + " " + g.dataset.y + ") scale(" + k + ")" + (g.dataset.hd ? " rotate(" + g.dataset.hd + ")" : "")); });
+  applyPlanSpace(rec);
   drawGrid(rec, pw, ph);
   drawScale(rec);
+  drawArt(rec, rec.svg);
+  drawWorldArt(rec, rec.svg);
+  drawZones(rec, rec.svg);
+}
+
+// The zoom limits: never further out than the hand-off to the world frame (a map with a UiMap frame may be left that way),
+// and 60x the fitted view in.
+function scaleRange(rec) {
+  const fit = rec.fit ? rec.fit.scale : 1;
+  const canWorld = rec.world || !!(worldData && MD.frameOf(worldData, rec.geo && rec.geo.map));
+  const min = canWorld ? Math.min(fit * MV.MIN_REL, 1 / (MD.WORLD_YPP * 2)) : fit * MV.MIN_REL;
+  return { min, max: fit * MV.MAX_REL };
+}
+// Zoom by factor keeping the drawing point under panel pixel (px, py) where it is. The same rule as MV.zoomAt, with this
+// card's own limits: the floor has to reach the world hand-off, or a small plan could never zoom out to the continents.
+function zoomAtView(rec, factor, px, py, pw, ph) {
+  const r = scaleRange(rec);
+  const scale = Math.min(r.max, Math.max(r.min, rec.v.scale * factor));
+  const p = MV.toWorld(rec.v, pw, ph, px, py);
+  return { cx: p.x - (px - pw / 2) / scale, cy: p.y - (py - ph / 2) / scale, scale };
+}
+
+// The hand-off at MapDraw.WORLD_YPP, both ways. Out of a continent at the panel's centre into the two-continent frame (the
+// owner asked for exactly that: "go back to show both like the starting point"), and in past the same zoom onto the
+// continent under the cursor, at the same yards per pixel, so the terrain takes over from the drawing without a jump.
+function handoff(rec, px, py) {
+  const { pw, ph } = panelSize(rec);
+  if (!rec.v || !worldData || pw < 20) return false;
+  const { w: W } = worldWH();
+  if (!rec.world) {
+    const fr = MD.frameOf(worldData, rec.geo && rec.geo.map);
+    if (!fr || 1 / rec.v.scale <= MD.WORLD_YPP) return false;
+    rec.world = true; rec.mode = "fit"; rec.goal = null; rec.followScale = null;
+    const fb = rec.parts.bFollow;
+    if (fb) fb.classList.remove("on");
+    computeView(rec);
+    applyViewBox(rec);
+    return true;
+  }
+  const c = MV.toWorld(rec.v, pw, ph, px == null ? pw / 2 : px, py == null ? ph / 2 : py);
+  const under = MD.frameNearest(worldData, c.x, c.y, W, worldWH().h);
+  if (!under) return false;
+  const ydpx = MD.worldYdPerPx(under, W) / rec.v.scale;
+  if (ydpx > MD.WORLD_YPP) return false;
+  const p = MD.frameClamp(under, c.x, c.y, W, worldWH().h);
+  const q = MD.frameToPlane(under, p.u, p.v, W, worldWH().h);
+  rec.world = false; rec.viewMap = +under.map; rec.mode = "free"; rec.goal = null; rec.followScale = null;
+  rec.v = { cx: q.x, cy: q.y, scale: 1 / Math.max(0.05, ydpx) };
+  computeView(rec);
+  rec.mode = "free";
+  rec.v = { cx: q.x, cy: q.y, scale: Math.min(scaleRange(rec).max, Math.max(scaleRange(rec).min, 1 / Math.max(0.05, ydpx))) };
+  applyViewBox(rec);
+  return true;
 }
 
 // The grid layer: lines about 80 px apart across the view, rebuilt as the view moves (only while the layer is on).
 function drawGrid(rec, pw, ph) {
   const g = rec.svg.querySelector("g.gridg");
   if (!g) return;
-  if (!layerState.grid) { if (g.firstChild) g.replaceChildren(); g.dataset.k = ""; return; }
+  if (!layerState.grid || rec.world) { if (g.firstChild) g.replaceChildren(); g.dataset.k = ""; return; }
   const box = MV.viewBox(rec.v, pw, ph), step = ML.gridStep(rec.v.scale), gl = ML.gridLines(box, step);
   const key = [step, gl.xs[0], gl.xs.length, gl.ys[0], gl.ys.length].join("|");
   if (g.dataset.k === key) return;
@@ -554,12 +873,18 @@ function drawGrid(rec, pw, ph) {
   g.replaceChildren(...lines);
 }
 
-// The distance scale bar (a piece of the card, not of the svg): the longest round number of yards under 110 px.
+// The distance scale bar (a piece of the card, not of the svg): the longest round number of yards under 110 px. The world
+// frame runs in parchment pixels, so its scale is turned back into pixels per yard first.
 function drawScale(rec) {
   const sc = rec.parts.scale;
   sc.hidden = !layerState.scale || !rec.v;
   if (sc.hidden) return;
-  const sb = ML.scaleBar(rec.v.scale, 110);
+  let pxPerYard = rec.v.scale;
+  if (rec.world && worldData) {
+    const fr = cardFrame(rec), { w: W } = worldWH();
+    if (fr) pxPerYard = rec.v.scale / MD.worldYdPerPx(fr, W);
+  }
+  const sb = ML.scaleBar(pxPerYard, 110);
   sc.firstChild.style.width = sb.px.toFixed(0) + "px";
   sc.lastChild.textContent = sb.yd >= 1000 ? sb.yd / 1000 + " km" : sb.yd + " yd";
 }
@@ -580,6 +905,23 @@ function paintLayerUi(rec) {
   paintStyleUi(rec);
 }
 function syncLayers() { for (const rec of cards.values()) { paintLayerUi(rec); applyLayers(rec); if (rec.svg) applyViewBox(rec); } if (last) render(last); }
+
+// The Terrain | Atlas buttons follow the one saved choice, on every card.
+function paintArtStyle() {
+  for (const rec of cards.values()) {
+    if (!rec.parts.bTerrain) continue;
+    rec.parts.bTerrain.classList.toggle("on", artStyle === "terrain");
+    rec.parts.bAtlas.classList.toggle("on", artStyle === "atlas");
+  }
+}
+function setArtStyle(s) {
+  const next = MD.styleOf(s);
+  if (next === artStyle) return;
+  artStyle = next;
+  store("mapstyle", artStyle);
+  paintArtStyle();
+  for (const rec of cards.values()) if (rec.svg) applyViewBox(rec);
+}
 
 function applyDim(rec) { if (rec.svg) rec.svg.style.setProperty("--bright", String(1 - dim / 100)); }
 
@@ -618,13 +960,15 @@ function zoomAround(rec, factor, px, py) {
   if (!rec.v || !rec.fit || pw < 20) return;
   if (rec.following) {
     // the party stays in the middle: only the zoom changes
-    rec.followScale = MV.clampScale(rec.v.scale * factor, rec.fit.scale);
+    const r = scaleRange(rec);
+    rec.followScale = Math.min(r.max, Math.max(r.min, rec.v.scale * factor));
     computeView(rec);
     saveView(rec);
     return;
   }
   rec.goal = null; rec.mode = "free";
-  rec.v = MV.zoomAt(rec.v, factor, pw, ph, px, py, rec.fit.scale);
+  rec.v = zoomAtView(rec, factor, px, py, pw, ph);
+  if (handoff(rec, px, py)) return; // crossed the world hand-off: the frame changed, and it has drawn itself
   applyViewBox(rec); saveView(rec);
 }
 function zoomCenter(rec, factor) { const { pw, ph } = panelSize(rec); zoomAround(rec, factor, pw / 2, ph / 2); }
@@ -678,7 +1022,7 @@ function ensureSvg(rec, geo) {
   const svg = s("svg", { preserveAspectRatio: "xMidYMid meet", role: "img", "aria-label": "map of the run: route, packs, bosses and the party" });
   const stat = s("g", { class: "static" });
   stat.innerHTML = geo.svg; // built by the server from the plan file, text escaped
-  svg.append(s("g", { class: "gridg" }), stat, s("g", { class: "realg" }), s("g", { class: "dyn" }), s("g", { class: "editg" }));
+  svg.append(s("g", { class: "gridg" }), s("g", { class: "zones" }), stat, s("g", { class: "realg" }), s("g", { class: "dyn" }), s("g", { class: "editg" }));
   rec.parts.stage.replaceChildren(svg);
   rec.svg = svg; rec.geoName = geo.plan; rec.geoSha = sha; rec.layerApplied = null; rec.geo = geo;
   if (!rec.viewLoaded) { rec.viewLoaded = true; loadView(rec); }
@@ -777,6 +1121,25 @@ function renderFeed(rec, c) {
 
 function hideTip(rec) { rec.tipKey = null; rec.parts.tip.hidden = true; }
 
+// The name of the zone under the pointer, in a small box beside it. The zone itself comes from the shape raster (one
+// UiMap per 33.3-yard cell), so a neighbour can no longer claim the cells it does not own.
+function showZoneTip(rec, hz, clientX, clientY) {
+  const tip = rec.parts.ztip;
+  if (!tip) return;
+  if (!hz) { tip.hidden = true; return; }
+  if (tip.textContent !== hz.name) tip.textContent = hz.name;
+  const r = rec.parts.map.getBoundingClientRect(), w = tip.offsetWidth, hh = tip.offsetHeight;
+  let x = clientX - r.left + 14, y = clientY - r.top + 14;
+  if (x + w > r.width - 6) x = Math.max(6, clientX - r.left - w - 14);
+  if (y + hh > r.height - 6) y = Math.max(6, clientY - r.top - hh - 14);
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+  tip.hidden = false;
+}
+function hideZoneTip(rec) {
+  rec.hoverZone = null;
+  if (rec.parts.ztip) rec.parts.ztip.hidden = true;
+}
+
 // Fill the box with the unit (textContent only) and put it near the pointer inside the map panel.
 function showTip(rec, key, clientX, clientY) {
   const u = rec.units && rec.units.get(key);
@@ -811,9 +1174,26 @@ function attachHover(rec, svg) {
   svg.addEventListener("pointerdown", (e) => { down = { x: e.clientX, y: e.clientY, id: e.pointerId }; });
   svg.addEventListener("pointermove", (e) => {
     if (e.pointerType !== "mouse" || e.buttons || raf) return;
-    raf = requestAnimationFrame(() => { raf = 0; const k = unitKeyAt(e); if (k) showTip(rec, k, e.clientX, e.clientY); else hideTip(rec); });
+    raf = requestAnimationFrame(() => {
+      raf = 0;
+      const k = unitKeyAt(e);
+      if (k) showTip(rec, k, e.clientX, e.clientY); else hideTip(rec);
+      // the zone under the pointer, from the shape raster: a cell lookup, never a rectangle
+      const r = svg.getBoundingClientRect();
+      const hz = zoneAtPanel(rec, e.clientX - r.left, e.clientY - r.top);
+      const had = rec.hoverZone;
+      if ((hz && hz.id) !== (had && had.id)) {
+        rec.hoverZone = hz;
+        if (rec.svg) drawZones(rec, rec.svg);
+      }
+      if (k) showZoneTip(rec, null, e.clientX, e.clientY); else showZoneTip(rec, rec.hoverZone, e.clientX, e.clientY);
+    });
   });
-  svg.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") hideTip(rec); });
+  svg.addEventListener("pointerleave", (e) => {
+    if (e.pointerType !== "mouse") return;
+    hideTip(rec); hideZoneTip(rec);
+    if (rec.svg) drawZones(rec, rec.svg);
+  });
   svg.addEventListener("pointerup", (e) => {
     if (e.pointerType === "mouse" || !down || down.id !== e.pointerId) return;
     const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
@@ -837,6 +1217,10 @@ function renderMap(c, rec) {
   rec.parts.bar.hidden = false;
   const svg = ensureSvg(rec, geo);
   rec.geo = geo;
+  // A new plan may stand on another continent: start its map view on its own map, and ask for the world frame and the zone
+  // layer once (both are optional: a dashboard without --map-art simply draws neither).
+  if (rec.geoMap !== geo.map) { rec.geoMap = geo.map; rec.viewMap = geo.map; rec.world = false; }
+  ensureWorld(); ensureZones();
   applyLayer(rec, svg, geo);
   computeView(rec);
   const run = c.run, names = namesOf(c);

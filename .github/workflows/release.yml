@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   release:
-    if: github.actor == 'Sagiroth'
+    if: contains(fromJSON('["Sagiroth","pjerra"]'), github.actor)
     permissions:
       contents: write
     uses: TortoiseBots/gh-workflows/.github/workflows/release.yml@main

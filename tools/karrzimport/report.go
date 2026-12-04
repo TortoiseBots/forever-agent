@@ -107,7 +107,7 @@ func markdownReport(r *report) []byte {
 	fmt.Fprintf(&b, "\n## Legs\n\n| leg | name | walk | crumbs used | our hops | his hops |\n|---|---|---|---|---|---|\n")
 	for _, l := range r.Legs {
 		fmt.Fprintf(&b, "| %d | %s | %s | %s | %s | %s |\n", l.Index, l.Name, l.Source,
-			crumbText(l.CrumbSeqs), hopText(l.OurPlanned, l.OurOK, l.OurIssue), hopText(l.HisPlanned, l.HisOK, l.HisIssue))
+			crumbText(l.CrumbSeqs, l.CrumbNote), hopText(l.OurPlanned, l.OurOK, l.OurIssue), hopText(l.HisPlanned, l.HisOK, l.HisIssue))
 	}
 	for _, l := range r.Legs {
 		if l.Reason != "" {
@@ -199,11 +199,16 @@ func markdownReport(r *report) []byte {
 	return b.Bytes()
 }
 
-func crumbText(seqs []int) string {
-	if len(seqs) == 0 {
-		return "-"
+// crumbText names the crumbs a leg's walk carries: the exact ids this run wrote, or the endpoints an earlier import's
+// note names (a retained leg has no exact ids to count).
+func crumbText(seqs []int, note string) string {
+	if len(seqs) > 0 {
+		return fmt.Sprintf("%d (seq %d-%d)", len(seqs), seqs[0], seqs[len(seqs)-1])
 	}
-	return fmt.Sprintf("%d (seq %d-%d)", len(seqs), seqs[0], seqs[len(seqs)-1])
+	if note != "" {
+		return "earlier import (" + note + ")"
+	}
+	return "-"
 }
 
 func hopText(planned int, ok bool, issue string) string {

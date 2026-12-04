@@ -444,6 +444,98 @@ func TestTacticsMergeOrderAndSkips(t *testing.T) {
 	}
 }
 
+func TestTacticsMergeCensusSaysDoesNotFleeWins(t *testing.T) {
+	dir := t.TempDir()
+	cpp := filepath.Join(dir, "tactics.cpp")
+	src := `constexpr MobTactic kMobs_t[] = {
+    { 101, "Census Fleer", 30, 30, 1, 7, 1, 2, Mob::Flees, 15, Cc::None, 1, 0x0u, 0x0u, nullptr, 0, nullptr, 0, "" },
+    { 102, "Census Monk", 30, 30, 1, 7, 1, 2, Mob::Flees, 15, Cc::None, 1, 0x0u, 0x0u, nullptr, 0, nullptr, 0, "" },
+    { 103, "Census Fleer Two", 30, 30, 1, 7, 1, 2, Mob::Flees, 15, Cc::None, 1, 0x0u, 0x0u, nullptr, 0, nullptr, 0, "" },
+    { 104, "Source Fleer", 30, 30, 1, 7, 1, 2, Mob::Flees, 15, Cc::None, 1, 0x0u, 0x0u, nullptr, 0, nullptr, 0, "" },
+};`
+	if err := os.WriteFile(cpp, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},
+		"notes":["Census: 101 does not flee. 102 103 do not flee."],"legs":[
+		{"name":"a","to":{"x":100,"y":0,"z":0},"pull_groups":[{"entries":[1],"positions":[{"x":1,"y":0,"z":0}]}]}]}`)
+	tf, err := parseTacticsFile(cpp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := mergeTactics(p, tf, nil)
+	if want := []uint32{104}; !reflect.DeepEqual(p.Fleers, want) {
+		t.Fatalf("fleers %v, want %v: the census says 101, 102 and 103 do not flee", p.Fleers, want)
+	}
+	kept := map[uint32]string{}
+	for _, s := range out.Skipped {
+		if s.List == "fleers" {
+			kept[s.Entry] = s.Reason
+		}
+	}
+	for _, e := range []uint32{101, 102, 103} {
+		if !strings.Contains(kept[e], "census says it does not flee") {
+			t.Errorf("entry %d: skipped %q, want the census conflict named", e, kept[e])
+		}
+	}
+}
+
+func TestCensusNonFleersReadsTheEntriesBeforeThePhrase(t *testing.T) {
+	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},
+		"notes":["Fleers: 4294 4298 4299 4300 4301 4302 (EventAI 47); 4295 4303 4540 do not flee."],"legs":[
+		{"name":"a","to":{"x":100,"y":0,"z":0},"pull_groups":[{"entries":[1],"positions":[{"x":1,"y":0,"z":0}]}]}]}`)
+	got := censusNonFleers(p)
+	for _, e := range []uint32{4295, 4303, 4540} {
+		if !got[e] {
+			t.Errorf("entry %d not read as a non-fleer: %v", e, got)
+		}
+	}
+	for _, e := range []uint32{4294, 4298, 4299, 4300, 4301, 4302, 47} {
+		if got[e] {
+			t.Errorf("entry %d read as a non-fleer: %v", e, got)
+		}
+	}
+}
+
+func TestCheckedInScarletPlansKeepTheCensusNonFleerOut(t *testing.T) {
+	dir := t.TempDir()
+	cpp := filepath.Join(dir, "tactics.cpp")
+	src := `constexpr MobTactic kMobs_t[] = {
+    { 4540, "Scarlet Monk", 35, 36, 1, 7, 1, 26, Mob::Flees | Mob::Scripted, 15, Cc::Polymorph, 1, 0x0u, 0x0u, nullptr, 0, nullptr, 0, "" },
+};`
+	if err := os.WriteFile(cpp, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tf, err := parseTacticsFile(cpp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"scarlet_cathedral", "scarlet_library", "scarlet_armory"} {
+		t.Run(name, func(t *testing.T) {
+			p, err := dungeon.Load("../../dungeons/" + name + ".json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := mergeTactics(p, tf, nil)
+			if containsEntry(p.Fleers, 4540) {
+				t.Errorf("4540 was re-added to fleers: %v", p.Fleers)
+			}
+			found := false
+			for _, s := range out.Skipped {
+				if s.Entry == 4540 && s.List == "fleers" {
+					found = true
+					if !strings.Contains(s.Reason, "census") {
+						t.Errorf("skip reason %q, want the census conflict named", s.Reason)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("4540 was not skipped: %+v", out.Skipped)
+			}
+		})
+	}
+}
+
 func TestTacticsMergeNotFightAddsAndNoSpawnSkip(t *testing.T) {
 	p := parseTestPlan(t, `{"version":1,"name":"t","map":33,"entrance":{"x":0,"y":0,"z":0},"legs":[
 		{"name":"a","to":{"x":100,"y":0,"z":0},"boss":{"entry":4274,"position":{"x":100,"y":0,"z":0}}}]}`)
@@ -471,15 +563,15 @@ func TestTacticsMergeNotFightAddsAndNoSpawnSkip(t *testing.T) {
 func TestProvenanceReplacesAndStaysSingle(t *testing.T) {
 	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
 		{"name":"a","to":{"x":100,"y":0,"z":0},"pull_groups":[{"entries":[1],"positions":[{"x":99,"y":0,"z":0}]}]}]}`)
-	first := setProvenance(p, []string{"route points", "tactics lists"}, []string{"a.sql", "b.cpp"}, "abc123")
+	first := setProvenance(p, []string{"route points", "tactics lists"}, []string{"a.sql", "b.cpp"}, "abc123", false)
 	if !first.Added || len(p.Notes) != 1 || !strings.Contains(p.Notes[0], "abc123") {
 		t.Fatalf("first note %v", p.Notes)
 	}
-	second := setProvenance(p, []string{"route points", "tactics lists"}, []string{"a.sql", "b.cpp"}, "abc123")
+	second := setProvenance(p, []string{"route points", "tactics lists"}, []string{"a.sql", "b.cpp"}, "abc123", false)
 	if len(p.Notes) != 1 || second.Added || second.Changed {
 		t.Fatalf("second run changed the note: %v %+v", p.Notes, second)
 	}
-	setProvenance(p, []string{"route points", "tactics lists"}, []string{"a.sql"}, "def456")
+	setProvenance(p, []string{"route points", "tactics lists"}, []string{"a.sql"}, "def456", false)
 	if len(p.Notes) != 1 || !strings.Contains(p.Notes[0], "def456") {
 		t.Fatalf("replacement %v", p.Notes)
 	}
@@ -487,6 +579,144 @@ func TestProvenanceReplacesAndStaysSingle(t *testing.T) {
 	setLegWalkNote(&p.Legs[0], "walk: ours")
 	if len(p.Legs[0].Notes) != 1 {
 		t.Fatalf("leg notes %v", p.Legs[0].Notes)
+	}
+}
+
+func TestProvenanceSaysWhenNoRoutePointWasUsed(t *testing.T) {
+	c := &config{tacticsPath: "DungeonTacticsData_sm.cpp", mmapsDir: "tiles", sourceCommit: "abc123"}
+	note, ok := provenanceText(c, []legReport{{Source: "ours"}}, false, "")
+	if !ok {
+		t.Fatal("a run with --tactics derived nothing")
+	}
+	if strings.Contains(note, "Route points") {
+		t.Fatalf("note %q claims route points a run did not take", note)
+	}
+	if !strings.Contains(note, "no route point was used (every leg keeps our own walk)") {
+		t.Fatalf("note %q, want it to say the route was judged and not used", note)
+	}
+	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"a","to":{"x":100,"y":0,"z":0},"pull_groups":[{"entries":[1],"positions":[{"x":99,"y":0,"z":0}]}]}]}`)
+	rep := setProvenanceNote(p, note)
+	if len(p.Notes) != 1 || p.Notes[0] != rep.Note {
+		t.Fatalf("notes %v", p.Notes)
+	}
+}
+
+func TestRoutePointsTakenOnlyFromACrumbLeg(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		legs []legReport
+		want bool
+	}{
+		{"none", []legReport{{Source: "ours"}, {Source: "ours (Karrz crumbs do not walk)"}}, false},
+		{"one", []legReport{{Source: "ours"}, {Source: "Karrz routes_a.sql seq 2-4", Replaced: true}}, true},
+		{"carried", []legReport{{Source: "Karrz routes_a.sql seq 2-4"}}, false},
+		{"unchecked", []legReport{{Source: "unchecked"}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := routePointsTaken(tc.legs); got != tc.want {
+				t.Fatalf("routePointsTaken(%+v) = %v, want %v", tc.legs, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestProvenanceKeepsRouteCreditForRetainedCrumbs(t *testing.T) {
+	old := "Route points and tactics lists derived from Karrz's ForeverCore forever-bots (old_routes.sql, old_tactics.cpp, commit abc123), GPL-2.0, used with permission."
+	c := &config{routeFiles: []string{"new_routes.sql"}, tacticsPath: "new_tactics.cpp", mmapsDir: "tiles", sourceCommit: "def456"}
+	note, ok := provenanceText(c, []legReport{{Source: "Karrz old_routes.sql seq 0-1"}}, true, old)
+	if !ok {
+		t.Fatal("a run with --tactics derived nothing")
+	}
+	for _, want := range []string{
+		"Tactics lists derived from Karrz's ForeverCore forever-bots (new_tactics.cpp, commit def456)",
+		"Route points derived from Karrz's ForeverCore forever-bots (old_routes.sql, old_tactics.cpp, commit abc123), GPL-2.0, used with permission (retained from an earlier import).",
+	} {
+		if !strings.Contains(note, want) {
+			t.Errorf("note %q, want %q", note, want)
+		}
+	}
+	if strings.Contains(note, "no route point was used") {
+		t.Errorf("note %q says a retained point was not used", note)
+	}
+	if strings.Contains(note, "new_routes.sql") {
+		t.Errorf("note %q credits the new route for points it did not write", note)
+	}
+	// With no crumb in the plan and none written now, the note says the route was judged and not used.
+	note, _ = provenanceText(c, []legReport{{Source: "ours"}}, false, "")
+	if !strings.Contains(note, "no route point was used") {
+		t.Errorf("note %q, want the judged-unused route named", note)
+	}
+}
+
+func TestProvenanceKeepsRetainedCreditWhenAnotherLegIsReplaced(t *testing.T) {
+	old := "Route points derived from Karrz's ForeverCore forever-bots (old_routes.sql, commit abc123), GPL-2.0, used with permission."
+	c := &config{routeFiles: []string{"new_routes.sql"}, tacticsPath: "new_tactics.cpp", mmapsDir: "tiles", sourceCommit: "def456"}
+	legs := []legReport{
+		{Source: "Karrz old_routes.sql seq 0-1"},
+		{Source: "Karrz new_routes.sql seq 2-3", Replaced: true},
+	}
+	note, ok := provenanceText(c, legs, true, old)
+	if !ok {
+		t.Fatal("a run with --tactics and a replaced leg derived nothing")
+	}
+	for _, want := range []string{
+		"Route points derived from Karrz's ForeverCore forever-bots (old_routes.sql, commit abc123), GPL-2.0, used with permission (retained from an earlier import).",
+		"Route points and tactics lists derived from Karrz's ForeverCore forever-bots (new_routes.sql, new_tactics.cpp, commit def456)",
+	} {
+		if !strings.Contains(note, want) {
+			t.Errorf("note %q, want %q", note, want)
+		}
+	}
+	if strings.Contains(note, "no route point was used") {
+		t.Errorf("note %q says a point was not used", note)
+	}
+}
+
+func TestCrumbNoteSpanDoesNotExpandSparseSeqs(t *testing.T) {
+	got := crumbNoteSpan("walk: Karrz routes.sql seq 5-999999999")
+	if got != "seq 5-999999999" {
+		t.Fatalf("span %q, want the endpoints only", got)
+	}
+	if text := crumbText(nil, got); text != "earlier import (seq 5-999999999)" {
+		t.Fatalf("crumb text %q", text)
+	}
+	for _, note := range []string{"walk: ours", "walk: Karrz routes.sql", "walk: Karrz routes.sql seq a-b", "walk: Karrz routes.sql seq 1-"} {
+		if got := crumbNoteSpan(note); got != "" {
+			t.Errorf("note %q: span %q, want none", note, got)
+		}
+	}
+}
+
+// TestRerunKeepsTheCrumbNote is the rerun the provenance rule protects: the leg already carries imported via points
+// and its walk note names them; a rerun whose route selection no longer matches the candidate must keep both the via
+// and the note, so the credit never depends on the latest walk verdict.
+func TestRerunKeepsTheCrumbNote(t *testing.T) {
+	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"a","to":{"x":100,"y":0,"z":0},"via":[{"x":30,"y":0,"z":0}],
+		 "notes":["walk: Karrz routes_a.sql seq 0-1"],
+		 "pull_groups":[{"entries":[1],"positions":[{"x":1,"y":0,"z":0}]}]}]}`)
+	old := "Route points derived from Karrz's ForeverCore forever-bots (routes_a.sql, commit old), GPL-2.0, used with permission."
+	for rerun := 1; rerun <= 2; rerun++ {
+		prior := planRouteWalkNote(p)
+		if !prior {
+			t.Fatalf("rerun %d: the plan's crumb note was not read", rerun)
+		}
+		rep := &report{}
+		legWalk(p, testChain(), fakeWalker{}, 189, rep, nil)
+		if len(p.Legs[0].Via) != 1 || p.Legs[0].Via[0].X != 30 {
+			t.Fatalf("rerun %d: the imported via was dropped: %+v", rerun, p.Legs[0].Via)
+		}
+		if got := legWalkNote(&p.Legs[0]); got != "walk: Karrz routes_a.sql seq 0-1" {
+			t.Fatalf("rerun %d: note %q, want the crumb source kept", rerun, got)
+		}
+		if lr := rep.Legs[0]; len(lr.CrumbSeqs) != 0 || lr.CrumbNote != "seq 0-1" {
+			t.Fatalf("rerun %d: leg report %+v, want the retained span and no rebuilt ids", rerun, lr)
+		}
+		note, ok := provenanceText(&config{routeFiles: []string{"other.sql"}, mmapsDir: "tiles", sourceCommit: "new"}, rep.Legs, prior, old)
+		if !ok || strings.Contains(note, "no route point was used") || !strings.Contains(note, "routes_a.sql, commit old") {
+			t.Fatalf("rerun %d: note %q, want the earlier route credit kept", rerun, note)
+		}
 	}
 }
 
@@ -629,6 +859,37 @@ func TestSpawnAuditMapsTheReanchorDistanceToo(t *testing.T) {
 	}
 	if len(audit.report.Reanchor) != 1 || audit.report.Reanchor[0].Entry != 11372 || audit.report.Reanchor[0].Yd < 69 {
 		t.Fatalf("re-anchor rows %+v, want the plan entry 11372 at 70 yd from its forever spawn", audit.report.Reanchor)
+	}
+}
+
+func TestSpawnAuditFirstAddUsesTheWiderReaderBand(t *testing.T) {
+	js := `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
+		{"name":"a","to":{"x":100,"y":0,"z":0},"boss":{"entry":1,"position":{"x":100,"y":0,"z":0},"first":[2]}}]}`
+	// A first add's row stands at the boss's point and carries no point of its own: the reader searches wider there,
+	// so 16 yd (past the plan match's 15) is not a hand row while 40 yd is.
+	for _, tc := range []struct {
+		name   string
+		addX   float32
+		wanted bool
+	}{
+		{"inside the band", 116, false},
+		{"past the band", 140, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := parseTestPlan(t, js)
+			w := &worldspawn.World{Spawns: []worldspawn.Spawn{
+				{Entry: 1, Pos: dungeon.Point{X: 100}}, {Entry: 2, Pos: dungeon.Point{X: tc.addX}}}}
+			audit := auditSpawns(p, w, nil)
+			found := false
+			for _, r := range audit.report.Reanchor {
+				if r.Entry == 2 && r.Part == "boss first add" {
+					found = true
+				}
+			}
+			if found != tc.wanted {
+				t.Fatalf("re-anchor rows %+v, want the first add listed: %v", audit.report.Reanchor, tc.wanted)
+			}
+		})
 	}
 }
 
@@ -987,8 +1248,8 @@ func TestRunRefusesWhenTheHopCheckCannotAnswer(t *testing.T) {
 func TestProvenanceReplacesTheOtherSubjectsVariant(t *testing.T) {
 	p := parseTestPlan(t, `{"version":1,"name":"t","map":189,"entrance":{"x":0,"y":0,"z":0},"legs":[
 		{"name":"a","to":{"x":100,"y":0,"z":0},"pull_groups":[{"entries":[1],"positions":[{"x":99,"y":0,"z":0}]}]}]}`)
-	setProvenance(p, []string{"route points", "tactics lists"}, []string{"a.sql"}, "abc123")
-	rep := setProvenance(p, []string{"tactics lists"}, []string{"b.cpp"}, "def456")
+	setProvenance(p, []string{"route points", "tactics lists"}, []string{"a.sql"}, "abc123", false)
+	rep := setProvenance(p, []string{"tactics lists"}, []string{"b.cpp"}, "def456", false)
 	if len(p.Notes) != 1 || !strings.HasPrefix(p.Notes[0], "Tactics lists derived from ") {
 		t.Fatalf("notes %v, want one tactics-only note", p.Notes)
 	}

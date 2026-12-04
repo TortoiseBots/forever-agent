@@ -1,0 +1,157 @@
+-- Dungeon plan rows for a server module that runs dungeon plans, exported by forever-agent (plan-export --forever).
+-- The plan file is the single source: edit it there and export again; no row here is set by hand.
+-- A pack is named by creature entry and position; the rows carry no spawn id.
+-- An object row (open, open_proof, use_on, loot, wait_object, wait_clear) names the entry this server uses for the object:
+-- the plan's alt_entries value for it where the plan carries one, the plan's own entry otherwise.
+-- Idempotent: one transaction per plan deletes the plan's own rows from the four plan tables child first, then
+-- inserts the plan's rows parent first and upserts its boss rows by map and entry. The boss table is shared by
+-- every plan on the map, so the export never deletes from it; a boss row's name is only set from a value the plan
+-- carries, never cleared.
+--
+-- Tables: ai_dungeon_plan, ai_dungeon_leg, ai_dungeon_step, ai_dungeon_step_unit, ai_dungeon_boss.
+
+-- scarlet_library: map 189, 3 legs, 49 steps, 40 pull groups, 77 unit rows
+START TRANSACTION;
+DELETE FROM `ai_dungeon_step_unit` WHERE `plan` = 'scarlet_library';
+DELETE FROM `ai_dungeon_step` WHERE `plan` = 'scarlet_library';
+DELETE FROM `ai_dungeon_leg` WHERE `plan` = 'scarlet_library';
+DELETE FROM `ai_dungeon_plan` WHERE `plan` = 'scarlet_library';
+INSERT INTO `ai_dungeon_plan` (`plan`, `map`, `cc_priority`, `cc_always`, `kill_first`, `source`, `comment`) VALUES
+('scarlet_library', 189, '4299,4296', '4299', '4291,4292,4303,6490,4289,4297', 'forever-agent TESTREV dungeons/scarlet_library.json', 'plan v1, draft (not mapped, not live-checked)');
+INSERT INTO `ai_dungeon_leg` (`plan`, `leg`, `name`, `comment`) VALUES
+('scarlet_library', 0, 'houndmaster_loksey', ''),
+('scarlet_library', 1, 'brother_wystan', ''),
+('scarlet_library', 2, 'arcanist_doan', '');
+INSERT INTO `ai_dungeon_step` (`plan`, `leg`, `seq`, `kind`, `entry`, `x`, `y`, `z`, `radius`, `item`, `param`, `flags`, `timeout_s`, `entries`, `comment`) VALUES
+('scarlet_library', 0, 0, 'move', 0, 240.840, -229.627, 18.614, 0.000, 0, 0, 0, 0, '', 'to'),
+('scarlet_library', 0, 1, 'pull', 0, 240.880, -231.540, 18.610, 12.000, 0, 0, 0, 0, '4287', 'pull group 0'),
+('scarlet_library', 0, 2, 'pull', 0, 218.380, -226.360, 18.610, 12.000, 0, 0, 0, 0, '4287,4296', 'pull group 1'),
+('scarlet_library', 0, 3, 'pull', 0, 201.140, -231.660, 18.530, 11.300, 0, 0, 0, 0, '4304,4288', 'pull group 2'),
+('scarlet_library', 0, 4, 'pull', 0, 201.000, -231.960, 18.530, 10.000, 0, 0, 0, 0, '4296', 'pull group 3'),
+('scarlet_library', 0, 5, 'pull', 0, 193.480, -228.070, 18.610, 11.500, 0, 0, 0, 0, '4287,4296', 'pull group 4'),
+('scarlet_library', 0, 6, 'pull', 0, 188.110, -258.540, 18.750, 11.300, 0, 0, 0, 0, '4304,4288', 'pull group 5'),
+('scarlet_library', 0, 7, 'pull', 0, 182.410, -274.640, 18.790, 11.500, 0, 0, 0, 0, '4288,4304', 'pull group 6'),
+('scarlet_library', 0, 8, 'pull', 0, 182.790, -289.650, 19.280, 10.000, 0, 0, 0, 0, '4287', 'pull group 7'),
+('scarlet_library', 0, 9, 'pull', 0, 199.240, -287.590, 19.200, 10.000, 0, 0, 0, 0, '4287', 'pull group 8'),
+('scarlet_library', 0, 10, 'pull', 0, 196.280, -306.490, 18.610, 11.600, 0, 0, 0, 0, '4287', 'pull group 9'),
+('scarlet_library', 0, 11, 'move', 0, 180.500, -311.000, 18.600, 0.000, 0, 0, 0, 0, '', 'pull group 10 approach'),
+('scarlet_library', 0, 12, 'pull', 0, 174.660, -312.680, 18.610, 10.000, 0, 0, 0, 0, '4287', 'pull group 10'),
+('scarlet_library', 0, 13, 'pull', 0, 155.750, -285.670, 19.200, 10.000, 0, 0, 0, 0, '4287', 'pull group 11'),
+('scarlet_library', 0, 14, 'pull', 0, 153.940, -268.830, 19.280, 10.000, 0, 0, 0, 0, '4287', 'pull group 12'),
+('scarlet_library', 0, 15, 'pull', 0, 167.610, -268.100, 18.660, 10.900, 0, 0, 0, 0, '4288,4304', 'pull group 13'),
+('scarlet_library', 0, 16, 'pull', 0, 203.700, -268.730, 19.280, 10.000, 0, 0, 0, 0, '4287', 'pull group 14'),
+('scarlet_library', 0, 17, 'pull', 0, 220.760, -286.880, 19.280, 12.900, 0, 0, 0, 0, '4287,4296', 'pull group 15'),
+('scarlet_library', 0, 18, 'move', 0, 250.000, -230.000, 18.600, 0.000, 0, 0, 0, 0, '', 'pull group 16 approach'),
+('scarlet_library', 0, 19, 'pull', 0, 269.630, -233.800, 18.610, 11.800, 0, 0, 0, 0, '4287', 'pull group 16'),
+('scarlet_library', 0, 20, 'boss', 3974, 119.938, -260.869, 18.630, 0.000, 0, 0, 0, 0, '4304', 'boss'),
+('scarlet_library', 1, 0, 'move', 0, 211.489, -312.366, 18.613, 0.000, 0, 0, 0, 0, '', 'to'),
+('scarlet_library', 1, 1, 'pull', 0, 211.490, -312.370, 18.610, 10.000, 0, 0, 0, 0, '4287', 'pull group 0'),
+('scarlet_library', 1, 2, 'pull', 0, 228.850, -307.320, 18.610, 12.800, 0, 0, 0, 0, '4287', 'pull group 1'),
+('scarlet_library', 1, 3, 'pull', 0, 243.610, -303.310, 20.160, 13.600, 0, 0, 0, 0, '4299,4540', 'pull group 2'),
+('scarlet_library', 1, 4, 'pull', 0, 265.460, -306.140, 20.130, 16.300, 0, 0, 0, 0, '4540,4291', 'pull group 3'),
+('scarlet_library', 1, 5, 'pull', 0, 272.490, -328.860, 18.620, 12.300, 0, 0, 0, 0, '4540,4299', 'pull group 4'),
+('scarlet_library', 1, 6, 'pull', 0, 250.930, -333.900, 18.620, 13.300, 0, 0, 0, 0, '4291', 'pull group 5'),
+('scarlet_library', 1, 7, 'pull', 0, 232.170, -325.760, 18.620, 10.000, 0, 0, 0, 0, '4291', 'pull group 6'),
+('scarlet_library', 1, 8, 'pull', 0, 211.880, -329.690, 18.530, 12.800, 0, 0, 0, 0, '4291,4299', 'pull group 7'),
+('scarlet_library', 1, 9, 'move', 0, 216.500, -418.500, 18.600, 0.000, 0, 0, 0, 0, '', 'pull group 8 approach'),
+('scarlet_library', 1, 10, 'pull', 0, 215.890, -420.260, 18.620, 11.900, 0, 0, 0, 0, '4291,4540', 'pull group 8'),
+('scarlet_library', 1, 11, 'pull', 0, 231.850, -429.120, 18.620, 13.700, 0, 0, 0, 0, '4291', 'pull group 9'),
+('scarlet_library', 1, 12, 'pull', 0, 253.050, -432.900, 18.620, 10.000, 0, 0, 0, 0, '4291', 'pull group 10'),
+('scarlet_library', 1, 13, 'pull', 0, 265.020, -428.940, 18.530, 10.000, 0, 0, 0, 0, '4540', 'pull group 11'),
+('scarlet_library', 1, 14, 'pull', 0, 270.070, -435.690, 18.620, 10.000, 0, 0, 0, 0, '4291', 'pull group 12'),
+('scarlet_library', 1, 15, 'pull', 0, 278.460, -408.000, 20.490, 12.400, 0, 0, 0, 0, '4291,4540', 'pull group 13'),
+('scarlet_library', 1, 16, 'pull', 0, 254.050, -407.710, 20.490, 13.200, 0, 0, 0, 0, '4540,4299', 'pull group 14'),
+('scarlet_library', 1, 17, 'pull', 0, 264.570, -386.730, 20.160, 11.400, 0, 0, 0, 0, '4291,4540', 'pull group 15'),
+('scarlet_library', 1, 18, 'pull', 0, 265.030, -379.050, 20.080, 10.000, 0, 0, 0, 0, '4299', 'pull group 16'),
+('scarlet_library', 1, 19, 'pull', 0, 278.760, -371.620, 20.490, 12.200, 0, 0, 0, 0, '4299,4291', 'pull group 17'),
+('scarlet_library', 1, 20, 'pull', 0, 252.600, -365.340, 20.480, 11.900, 0, 0, 0, 0, '4291,4540', 'pull group 18'),
+('scarlet_library', 1, 21, 'move', 0, 184.500, -414.300, 18.900, 0.000, 0, 0, 0, 0, '', 'pull group 19 approach'),
+('scarlet_library', 1, 22, 'pull', 0, 182.830, -414.780, 18.940, 12.000, 0, 0, 0, 0, '4540,4291', 'pull group 19'),
+('scarlet_library', 1, 23, 'pull', 0, 197.230, -432.250, 18.530, 10.000, 0, 0, 0, 0, '4540', 'pull group 20'),
+('scarlet_library', 2, 0, 'move', 0, 173.965, -427.500, 18.616, 0.000, 0, 0, 0, 0, '', 'to'),
+('scarlet_library', 2, 1, 'pull', 0, 173.970, -429.180, 18.620, 9.000, 0, 0, 0, 0, '4540', 'pull group 0'),
+('scarlet_library', 2, 2, 'pull', 0, 181.140, -443.630, 18.940, 9.000, 0, 0, 0, 0, '4291,4540,4299', 'pull group 1'),
+('scarlet_library', 2, 3, 'boss', 6487, 148.320, -428.692, 18.486, 0.000, 0, 0, 0, 0, '', 'boss');
+INSERT INTO `ai_dungeon_step_unit` (`plan`, `leg`, `seq`, `idx`, `entry`, `x`, `y`, `z`, `role`, `comment`) VALUES
+('scarlet_library', 0, 1, 0, 4287, 240.840, -229.627, 18.614, 'pack', ''),
+('scarlet_library', 0, 1, 1, 4287, 240.929, -233.450, 18.614, 'pack', ''),
+('scarlet_library', 0, 2, 0, 4287, 223.340, -229.759, 18.614, 'pack', ''),
+('scarlet_library', 0, 2, 1, 4296, 221.084, -226.658, 18.614, 'pack', ''),
+('scarlet_library', 0, 2, 2, 4287, 210.710, -222.668, 18.614, 'pack', ''),
+('scarlet_library', 0, 3, 0, 4304, 201.061, -230.432, 18.531, 'pack', ''),
+('scarlet_library', 0, 3, 1, 4288, 201.223, -232.896, 18.531, 'pack', ''),
+('scarlet_library', 0, 4, 0, 4296, 201.003, -231.957, 18.531, 'pack', ''),
+('scarlet_library', 0, 5, 0, 4287, 194.217, -229.353, 18.614, 'pack', ''),
+('scarlet_library', 0, 5, 1, 4296, 192.738, -226.783, 18.614, 'pack', ''),
+('scarlet_library', 0, 6, 0, 4304, 187.050, -257.972, 18.674, 'pack', ''),
+('scarlet_library', 0, 6, 1, 4288, 189.179, -259.118, 18.824, 'pack', ''),
+('scarlet_library', 0, 7, 0, 4288, 181.396, -273.576, 18.678, 'pack', ''),
+('scarlet_library', 0, 7, 1, 4304, 183.415, -275.710, 18.894, 'pack', ''),
+('scarlet_library', 0, 8, 0, 4287, 182.787, -289.654, 19.284, 'pack', ''),
+('scarlet_library', 0, 9, 0, 4287, 199.244, -287.587, 19.201, 'pack', ''),
+('scarlet_library', 0, 10, 0, 4287, 195.120, -305.447, 18.613, 'pack', ''),
+('scarlet_library', 0, 10, 1, 4287, 197.446, -307.527, 18.613, 'pack', ''),
+('scarlet_library', 0, 12, 0, 4287, 174.665, -312.681, 18.613, 'pack', ''),
+('scarlet_library', 0, 13, 0, 4287, 155.754, -285.667, 19.201, 'pack', ''),
+('scarlet_library', 0, 14, 0, 4287, 153.936, -268.826, 19.284, 'pack', ''),
+('scarlet_library', 0, 15, 0, 4288, 167.109, -267.366, 18.625, 'pack', ''),
+('scarlet_library', 0, 15, 1, 4304, 168.105, -268.833, 18.700, 'pack', ''),
+('scarlet_library', 0, 16, 0, 4287, 203.703, -268.734, 19.284, 'pack', ''),
+('scarlet_library', 0, 17, 0, 4287, 218.136, -286.012, 19.283, 'pack', ''),
+('scarlet_library', 0, 17, 1, 4287, 220.711, -288.573, 19.283, 'pack', ''),
+('scarlet_library', 0, 17, 2, 4296, 223.447, -286.047, 19.283, 'pack', ''),
+('scarlet_library', 0, 19, 0, 4287, 267.888, -233.814, 18.614, 'pack', ''),
+('scarlet_library', 0, 19, 1, 4287, 271.381, -233.791, 18.614, 'pack', ''),
+('scarlet_library', 0, 20, 0, 3974, 119.938, -260.869, 18.630, 'boss', ''),
+('scarlet_library', 0, 20, 1, 4304, 119.938, -260.869, 18.630, 'first', ''),
+('scarlet_library', 1, 1, 0, 4287, 211.489, -312.366, 18.613, 'pack', ''),
+('scarlet_library', 1, 2, 0, 4287, 228.658, -310.084, 18.613, 'pack', ''),
+('scarlet_library', 1, 2, 1, 4287, 229.038, -304.547, 18.613, 'pack', ''),
+('scarlet_library', 1, 3, 0, 4299, 240.758, -301.743, 20.161, 'pack', ''),
+('scarlet_library', 1, 3, 1, 4540, 243.046, -303.767, 20.161, 'pack', ''),
+('scarlet_library', 1, 3, 2, 4299, 247.023, -304.425, 20.161, 'pack', ''),
+('scarlet_library', 1, 4, 0, 4540, 263.371, -302.978, 20.161, 'pack', ''),
+('scarlet_library', 1, 4, 1, 4540, 265.073, -312.405, 20.079, 'pack', ''),
+('scarlet_library', 1, 4, 2, 4291, 267.932, -303.047, 20.161, 'pack', ''),
+('scarlet_library', 1, 5, 0, 4540, 272.412, -326.647, 18.617, 'pack', ''),
+('scarlet_library', 1, 5, 1, 4299, 272.568, -331.080, 18.617, 'pack', ''),
+('scarlet_library', 1, 6, 0, 4291, 253.912, -332.617, 18.617, 'pack', ''),
+('scarlet_library', 1, 6, 1, 4291, 247.954, -335.179, 18.617, 'pack', ''),
+('scarlet_library', 1, 7, 0, 4291, 232.174, -325.762, 18.617, 'pack', ''),
+('scarlet_library', 1, 8, 0, 4291, 211.785, -326.959, 18.533, 'pack', ''),
+('scarlet_library', 1, 8, 1, 4299, 211.974, -332.415, 18.536, 'pack', ''),
+('scarlet_library', 1, 10, 0, 4291, 216.476, -418.544, 18.615, 'pack', ''),
+('scarlet_library', 1, 10, 1, 4540, 215.304, -421.982, 18.620, 'pack', ''),
+('scarlet_library', 1, 11, 0, 4291, 231.985, -425.421, 18.615, 'pack', ''),
+('scarlet_library', 1, 11, 1, 4291, 231.714, -432.810, 18.616, 'pack', ''),
+('scarlet_library', 1, 12, 0, 4291, 253.050, -432.902, 18.618, 'pack', ''),
+('scarlet_library', 1, 13, 0, 4540, 265.016, -428.936, 18.535, 'pack', ''),
+('scarlet_library', 1, 14, 0, 4291, 270.066, -435.688, 18.620, 'pack', ''),
+('scarlet_library', 1, 15, 0, 4291, 277.415, -410.155, 20.495, 'pack', ''),
+('scarlet_library', 1, 15, 1, 4540, 279.506, -405.837, 20.487, 'pack', ''),
+('scarlet_library', 1, 16, 0, 4540, 256.803, -409.171, 20.494, 'pack', ''),
+('scarlet_library', 1, 16, 1, 4299, 253.815, -405.001, 20.486, 'pack', ''),
+('scarlet_library', 1, 16, 2, 4540, 251.522, -408.955, 20.493, 'pack', ''),
+('scarlet_library', 1, 17, 0, 4291, 263.192, -386.943, 20.160, 'pack', ''),
+('scarlet_library', 1, 17, 1, 4540, 265.949, -386.511, 20.161, 'pack', ''),
+('scarlet_library', 1, 18, 0, 4299, 265.031, -379.047, 20.078, 'pack', ''),
+('scarlet_library', 1, 18, 1, 4299, 265.000, -379.000, 20.100, 'patrol', ''),
+('scarlet_library', 1, 19, 0, 4299, 277.677, -373.477, 20.493, 'pack', ''),
+('scarlet_library', 1, 19, 1, 4291, 279.837, -369.762, 20.487, 'pack', ''),
+('scarlet_library', 1, 20, 0, 4291, 253.363, -367.029, 20.482, 'pack', ''),
+('scarlet_library', 1, 20, 1, 4540, 251.835, -363.646, 20.478, 'pack', ''),
+('scarlet_library', 1, 22, 0, 4540, 184.504, -414.299, 18.936, 'pack', ''),
+('scarlet_library', 1, 22, 1, 4291, 181.980, -413.510, 18.941, 'pack', ''),
+('scarlet_library', 1, 22, 2, 4540, 182.002, -416.543, 18.941, 'pack', ''),
+('scarlet_library', 1, 23, 0, 4540, 197.231, -432.247, 18.532, 'pack', ''),
+('scarlet_library', 2, 1, 0, 4540, 173.965, -427.500, 18.616, 'pack', ''),
+('scarlet_library', 2, 1, 1, 4540, 173.977, -430.870, 18.616, 'pack', ''),
+('scarlet_library', 2, 2, 0, 4291, 180.105, -442.338, 18.944, 'pack', ''),
+('scarlet_library', 2, 2, 1, 4540, 183.061, -443.497, 18.939, 'pack', ''),
+('scarlet_library', 2, 2, 2, 4299, 180.243, -445.043, 18.943, 'pack', ''),
+('scarlet_library', 2, 3, 0, 6487, 148.320, -428.692, 18.486, 'boss', '');
+INSERT INTO `ai_dungeon_boss` (`map`, `entry`, `name`) VALUES
+(189, 3974, ''),
+(189, 6487, '')
+ON DUPLICATE KEY UPDATE `name` = IF(VALUES(`name`) <> '', VALUES(`name`), `name`);
+COMMIT;
