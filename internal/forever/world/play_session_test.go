@@ -1331,4 +1331,3 @@ func TestPlayServerSightUnrelatedSayStillStops(t *testing.T) {
 		t.Fatalf("%d say line(s) sent; want none after the guard stopped the channel", n)
 	}
 }
-
