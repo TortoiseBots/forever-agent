@@ -4,8 +4,10 @@ title: Safety and GM guards
 description: The rules for testing on a server, the game-master hands and the boundaries that keep them off other players, and the console and capture limits.
 tags: [getting-started, safety, gm, guards, testing]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-24T20:31:22Z }
+generated: { by: forever-agent docs, at: 2026-12-03T18:00:00Z }
 sources:
+  - id: gm-silent
+    resource: internal/forever/world/gm_silent.go
   - id: agents
     resource: AGENTS.md
   - id: serve
@@ -77,6 +79,12 @@ is sent:
 ```json
 {"code": -32006, "message": "gm: 0x00000000000000000000000000000007 is not registered for the trial"}
 ```
+
+Some core commands print nothing when they work and a line only when they refuse: the teleports (`.go ...`,
+`.tele <place>`), `.aura`, `.unaura`, `.revive`, `.respawn`, `.die`, `.damage`, `.cast`, `.levelup`, `.learn`,
+`.npc add temp`, `.npc evade`, and `.guild create`, `.guild delete`, `.guild invite`, `.guild uninvite`. For these the
+`gm` method waits a short window (3 s) for a refusal; silence is the success (an answer with no lines), and any line
+the server sends is the error. A teleport also waits for the character's arrival.
 
 # The unit allowlist
 

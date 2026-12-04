@@ -3,6 +3,7 @@ package scenario
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -150,37 +151,31 @@ func (rr *run) drainForever(ctx context.Context, step int, name string, st *sess
 	return nil
 }
 
-// matchable reports whether a matcher applies to the event for recording.
-// The caller filters by session; the matcher's Session field is ignored here.
-func matchable(m Matcher, e events.Event) bool {
-	c, err := m.compile(nil)
-	if err != nil {
-		return false
+// compileRecord compiles the file's record matchers once, with the run's vars.
+// The loader allows only vars known before the first step (file vars and
+// <session>.character), so they are all set here; a failure (an unset or
+// empty var) is reported, never turned into a silent non-match that would
+// leave the evidence out of the transcript.
+func (rr *run) compileRecord() bool {
+	rr.record = rr.record[:0]
+	ok := true
+	for i, m := range rr.f.Record {
+		c, err := m.compile(rr.vars)
+		if err != nil {
+			rr.errorf(0, fmt.Sprintf("record %d", i), "%v", err)
+			ok = false
+			continue
+		}
+		rr.record = append(rr.record, recordMatcher{session: m.Session, m: c})
 	}
-	// A record matcher's match is optional; an empty regexp matches all.
-	if m.Match == "" {
-		kindOK := m.Kind == "" || e.Kind == m.Kind
-		if !kindOK {
-			return false
-		}
-		if m.Prefix != "" {
-			p, _ := e.Data["prefix"].(string)
-			if e.Kind != events.KindAddon || p != m.Prefix {
-				return false
-			}
-		}
-		if m.Channel != "" {
-			typ, _ := e.Data["type"].(string)
-			if typ != m.Channel {
-				return false
-			}
-		}
-		if m.Source != "" && !strings.EqualFold(e.Source, m.Source) {
-			return false
-		}
-		return true
-	}
-	return c.matches(e)
+	return ok
+}
+
+// recordMatcher is a compiled record matcher; session "" means every session.
+// A record matcher's match is optional: with none, its filters alone decide.
+type recordMatcher struct {
+	session string
+	m       *matcher
 }
 
 // writeRecorded writes every new event matching any record matcher (or an
@@ -200,13 +195,10 @@ func (rr *run) writeRecordedExtra(step int, extra map[uint64]bool) {
 			}
 			matched := extra != nil && extra[e.Seq]
 			if !matched {
-				for _, m := range rr.f.Record {
-					mm := m
-					if mm.Session == "" || mm.Session == name {
-						if matchable(mm, *e) {
-							matched = true
-							break
-						}
+				for _, rm := range rr.record {
+					if (rm.session == "" || rm.session == name) && rm.m.matches(*e) {
+						matched = true
+						break
 					}
 				}
 			}
@@ -310,6 +302,21 @@ func (rr *run) openSession(s *Step, n int) (*sessState, bool) {
 }
 
 // callTimeout resolves a step's RPC timeout: step value, else 60 s.
+// errTurtleReplyTiming refuses quiet_ms and wait_ms on a Turtle session: its gm method has no such parameters.
+var errTurtleReplyTiming = errors.New("quiet_ms and wait_ms need a Forever session")
+
+// replyParams is a gm or bot call's params: the line under its key, and the step's reply timing when it set one.
+func replyParams(s *Step, key, line string) map[string]any {
+	p := map[string]any{key: line}
+	if s.QuietMS > 0 {
+		p["quiet_ms"] = s.QuietMS
+	}
+	if s.WaitMS > 0 {
+		p["wait_ms"] = s.WaitMS
+	}
+	return p
+}
+
 func callTimeout(s *Step) time.Duration {
 	if s.TimeoutS > 0 {
 		return time.Duration(s.TimeoutS * float64(time.Second))
@@ -343,7 +350,9 @@ func (rr *run) doGM(ctx context.Context, s *Step, n int, inFinally bool) bool {
 	// method the serve side does not port is an ERROR naming it.
 	var gmErr error
 	if rr.isForever(s.Session) {
-		_, gmErr = rr.callForever(ctx, st, "gm", map[string]any{"text": text}, callTimeout(s))
+		_, gmErr = rr.callForever(ctx, st, "gm", replyParams(s, "text", text), callTimeout(s))
+	} else if s.QuietMS > 0 || s.WaitMS > 0 {
+		gmErr = errTurtleReplyTiming
 	} else {
 		_, gmErr = st.caller.Call(ctx, "gm", map[string]any{"text": text}, callTimeout(s))
 	}
@@ -473,9 +482,15 @@ func (rr *run) doBot(ctx context.Context, s *Step, n int, inFinally bool) bool {
 	if rr.isForever(s.Session) {
 		// Serve's bot takes the module line itself (its prefix guard still applies); not-ported is an ERROR
 		// naming the method.
-		if _, err := rr.callForever(ctx, st2, "bot", map[string]any{"line": line}, callTimeout(s)); err != nil {
+		if _, err := rr.callForever(ctx, st2, "bot", replyParams(s, "line", line), callTimeout(s)); err != nil {
 			return rr.foreverCallError(ctx, s, n, inFinally, "bot", err)
 		}
+	} else if s.QuietMS > 0 || s.WaitMS > 0 {
+		rr.errorf(n, fmt.Sprintf("step %d (%s)", n, s.Do), "%v", errTurtleReplyTiming)
+		if !inFinally {
+			rr.skipRest(n + 1)
+		}
+		return false
 	} else if _, err := st2.caller.Call(ctx, "gm", map[string]any{"text": line}, callTimeout(s)); err != nil {
 		rr.errorf(n, fmt.Sprintf("step %d (%s)", n, s.Do), "gm: %v", rpcText(err))
 		if !inFinally {
@@ -635,6 +650,7 @@ func (rr *run) doRPC(ctx context.Context, s *Step, n int, inFinally bool) bool {
 				return false
 			}
 			rr.vars[k] = render(v)
+			delete(rr.unset, k)
 		}
 	}
 	if inFinally {
@@ -701,7 +717,13 @@ func (rr *run) doSleep(ctx context.Context, s *Step, n int) bool {
 // checkErr maps an unset var at run time to an ERROR.
 func (rr *run) checkErr(n int, s *Step, err error) bool {
 	if strings.Contains(err.Error(), "is not set") {
-		for _, r := range refs(s.Text + s.Command + s.Match) {
+		tmpl := s.Text + s.Command + s.Match + s.Source + s.Prefix + s.Channel + s.To
+		if uerr := rr.unsetRef(tmpl); uerr != nil {
+			rr.errorf(n, fmt.Sprintf("step %d (%s)", n, s.Do), "%v", uerr)
+			rr.skipRest(n + 1)
+			return false
+		}
+		for _, r := range refs(tmpl) {
 			if _, ok := rr.vars[r]; !ok {
 				rr.errorf(n, fmt.Sprintf("step %d (%s)", n, s.Do), "${%s} is not set", r)
 				rr.skipRest(n + 1)

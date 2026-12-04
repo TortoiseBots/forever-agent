@@ -34,7 +34,7 @@ func TestExpandParamsSendsNumericVarsAsNumbers(t *testing.T) {
 
 // TestExpandQuotesValuesInMatch pins that a var value is regex-quoted inside a
 // match (a name with a dot must not match anything) and verbatim elsewhere,
-// and that $$ is a literal dollar.
+// and that $$ is a literal dollar: \$ in a regex, $ in plain text.
 func TestExpandQuotesValuesInMatch(t *testing.T) {
 	vars := map[string]string{"a": "a.b", "gid": "7"}
 	got, err := expand("x${a}y", vars, true)
@@ -57,5 +57,24 @@ func TestExpandQuotesValuesInMatch(t *testing.T) {
 	}
 	if _, err := expand("${missing}", vars, false); err == nil {
 		t.Fatal("unset var expanded")
+	}
+}
+
+// TestExpandDollarDollarInARegexIsALiteralDollar pins the fix: a bare "$" is
+// RE2's end anchor, so "$$" in a match must become "\$", not "$".
+func TestExpandDollarDollarInARegexIsALiteralDollar(t *testing.T) {
+	got, err := expand("^price: $$5$", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != `^price: \$5$` {
+		t.Fatalf("got %q", got)
+	}
+	if !regexp.MustCompile(got).MatchString("price: $5") {
+		t.Fatalf("%q does not match the literal dollar line", got)
+	}
+	// A lone "$" not followed by "{" or "$" is still RE2's anchor.
+	if got, _ := expand("^done$", nil, true); got != "^done$" {
+		t.Fatalf("anchors changed: %q", got)
 	}
 }

@@ -42,9 +42,36 @@ func (rr *run) timeoutOf(s *Step) float64 {
 	return rr.f.TimeoutS
 }
 
+// unsetRef reports the first ${var} in tmpl that a failed expect left unset.
+// The reason names the failed step, so a dependent filter that reads a capture
+// the run never made fails to compile instead of matching on the old value.
+func (rr *run) unsetRef(tmpl ...string) error {
+	for _, t := range tmpl {
+		for _, r := range refs(t) {
+			if why, ok := rr.unset[r]; ok {
+				return fmt.Errorf("scenario: ${%s} is unset: %s without capturing it", r, why)
+			}
+		}
+	}
+	return nil
+}
+
+// clearCaptures marks a failed expect's capture targets unset when the run
+// continues (on_fail: continue): a stale value would let a later source or
+// match filter on the bot the previous capture named.
+func (rr *run) clearCaptures(s *Step, n int, desc string) {
+	for k := range s.Capture {
+		delete(rr.vars, k)
+		rr.unset[k] = fmt.Sprintf("step %d (%s) failed", n, desc)
+	}
+}
+
 // compileStep compiles a step's matcher with vars expanded (match
 // regex-quoted) and the addon default prefix applied.
 func (rr *run) compileStep(s *Step) (*matcher, error) {
+	if err := rr.unsetRef(s.Match, s.Source, s.Prefix, s.Channel); err != nil {
+		return nil, err
+	}
 	m := s.Matcher
 	if m.Prefix == "" && m.Kind == "addon" {
 		m.Prefix = rr.f.AddonPrefix
@@ -171,6 +198,7 @@ func (rr *run) doExpect(ctx context.Context, s *Step, n int) bool {
 				rr.skipRest(n + 1)
 				return false
 			}
+			rr.clearCaptures(s, n, desc)
 			return true
 		}
 		if ferr := rr.fetch(ctx, st, waitMSLeft(deadline.Sub(rr.now()))); ferr != nil {
@@ -206,6 +234,7 @@ func (rr *run) applyCapture(s *Step, e *events.Event) {
 	for k, grp := range s.Capture {
 		if grp < len(subs) {
 			rr.vars[k] = subs[grp]
+			delete(rr.unset, k)
 		}
 	}
 }
@@ -569,6 +598,11 @@ func (rr *run) doCheckRPC(ctx context.Context, s *Step, n int) bool {
 			pass = string(gb2) == string(wb2)
 			reason = fmt.Sprintf("got %s", cut(string(redactJSON(gb, rr.tokens())), 200))
 		case s.HasRe:
+			if uerr := rr.unsetRef(s.MatchRe); uerr != nil {
+				rr.errorf(n, desc, "%v", uerr)
+				rr.skipRest(n + 1)
+				return false
+			}
 			pat, perr := expand(s.MatchRe, rr.vars, true)
 			if perr != nil {
 				rr.errorf(n, desc, "%v", perr)
