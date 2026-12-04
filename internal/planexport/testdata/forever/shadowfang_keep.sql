@@ -10,7 +10,7 @@
 --
 -- Tables: ai_dungeon_plan, ai_dungeon_leg, ai_dungeon_step, ai_dungeon_step_unit, ai_dungeon_boss.
 
--- shadowfang_keep: map 33, 11 legs, 125 steps, 65 pull groups, 140 unit rows
+-- shadowfang_keep: map 33, 11 legs, 125 steps, 65 pull groups, 144 unit rows
 START TRANSACTION;
 DELETE FROM `ai_dungeon_step_unit` WHERE `plan` = 'shadowfang_keep';
 DELETE FROM `ai_dungeon_step` WHERE `plan` = 'shadowfang_keep';
@@ -265,6 +265,7 @@ INSERT INTO `ai_dungeon_step_unit` (`plan`, `leg`, `seq`, `idx`, `entry`, `x`, `
 ('shadowfang_keep', 6, 8, 2, 3868, -242.750, 2134.470, 100.112, 'first', ''),
 ('shadowfang_keep', 7, 1, 0, 3873, -182.666, 2164.290, 97.473, 'pack', ''),
 ('shadowfang_keep', 7, 2, 0, 3859, -181.106, 2172.010, 97.473, 'pack', ''),
+('shadowfang_keep', 7, 2, 1, 3859, -181.126, 2173.630, 97.390, 'patrol', ''),
 ('shadowfang_keep', 7, 3, 0, 3859, -169.686, 2171.700, 94.046, 'pack', ''),
 ('shadowfang_keep', 7, 4, 0, 2110, -179.144, 2184.820, 97.265, 'pack', ''),
 ('shadowfang_keep', 7, 5, 0, 3863, -150.907, 2182.170, 99.960, 'pack', ''),
@@ -274,6 +275,7 @@ INSERT INTO `ai_dungeon_step_unit` (`plan`, `leg`, `seq`, `idx`, `entry`, `x`, `
 ('shadowfang_keep', 7, 6, 1, 2529, -134.141, 2163.830, 94.125, 'pack', ''),
 ('shadowfang_keep', 7, 7, 0, 3863, -129.732, 2176.270, 94.129, 'pack', ''),
 ('shadowfang_keep', 7, 8, 0, 3859, -140.880, 2182.660, 110.256, 'pack', ''),
+('shadowfang_keep', 7, 8, 1, 3859, -140.571, 2182.130, 110.551, 'patrol', ''),
 ('shadowfang_keep', 7, 9, 0, 2529, -128.054, 2179.050, 112.778, 'pack', ''),
 ('shadowfang_keep', 7, 9, 1, 3863, -128.064, 2186.770, 113.215, 'pack', ''),
 ('shadowfang_keep', 7, 9, 2, 3863, -120.756, 2183.020, 113.215, 'pack', ''),
@@ -284,8 +286,10 @@ INSERT INTO `ai_dungeon_step_unit` (`plan`, `leg`, `seq`, `idx`, `entry`, `x`, `
 ('shadowfang_keep', 7, 10, 4, 2529, -107.516, 2153.470, 101.603, 'pack', ''),
 ('shadowfang_keep', 8, 18, 0, 2529, -172.131, 2180.100, 109.786, 'pack', ''),
 ('shadowfang_keep', 8, 20, 0, 3859, -181.282, 2189.590, 113.500, 'pack', ''),
+('shadowfang_keep', 8, 20, 1, 3859, -181.565, 2187.300, 113.853, 'patrol', ''),
 ('shadowfang_keep', 8, 22, 0, 4274, -135.609, 2168.660, 128.779, 'boss', ''),
 ('shadowfang_keep', 9, 8, 0, 3859, -164.462, 2192.410, 138.287, 'pack', ''),
+('shadowfang_keep', 9, 8, 1, 3859, -170.940, 2182.830, 138.697, 'patrol', ''),
 ('shadowfang_keep', 9, 9, 0, 2529, -121.846, 2162.590, 138.697, 'pack', ''),
 ('shadowfang_keep', 9, 10, 0, 2110, -126.499, 2153.870, 155.678, 'pack', ''),
 ('shadowfang_keep', 9, 10, 1, 3861, -127.630, 2153.280, 155.762, 'pack', ''),

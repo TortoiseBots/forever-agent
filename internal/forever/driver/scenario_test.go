@@ -266,6 +266,45 @@ func TestScenarioPatrol(t *testing.T) {
 	}
 }
 
+// TestScenarioPatrolNeverComesKeepsThePause: a patrol member 21 yd from the pack centre that never comes is not
+// pulled as if it were a static pack member and does not fail the pack: the run waits the patrol budget and stops
+// with the patrol reason (the plan gives a patrol its own pull; a patrol that does not come keeps the pause).
+func TestScenarioPatrolNeverComesKeepsThePause(t *testing.T) {
+	js := `{
+	 "version": 1, "name": "scenario", "map": 389,
+	 "entrance": {"x": 0, "y": 0, "z": 0},
+	 "level_band": [13, 18],
+	 "legs": [{
+	   "name": "one",
+	   "to": {"x": 0, "y": 40, "z": 0},
+	   "pull_groups": [{
+	     "entries": [100],
+	     "positions": [{"x": 0, "y": 100, "z": 0}],
+	     "radius": 10,
+	     "patrol": {"entries": [300], "path": [{"x": 0, "y": 121, "z": 0}, {"x": 0, "y": 200, "z": 0}], "period_s": 20}
+	   }]
+	 }]
+	}`
+	cfg := scenarioConfig("none")
+	route := testRoute(t, js)
+	f := NewFakeWith(route, cfg, true)
+	run := New(cfg, route, f, f, f, f.Clock)
+	if f.UnitGUID(300) == "" {
+		t.Fatal("the patrol unit was not spawned")
+	}
+	res := play(t, run)
+	if res.Stop != "patrol" {
+		t.Fatalf("stop = %q, want patrol (the pause a patrol that stays away keeps)", res.Stop)
+	}
+	if _, ok := pullOrder(res, 1); ok {
+		t.Fatal("a pull went out while the patrol stood away: the pack must wait for its patrol")
+	}
+	// The wait is the patrol budget (120 s), not an immediate stop.
+	if elapsed := f.Clock.Now().Sub(f.Start); elapsed < 120*time.Second {
+		t.Fatalf("the run stopped after %.0fs, before the patrol budget", elapsed.Seconds())
+	}
+}
+
 // TestScenarioDeathAndResurrection: a dps dies in the fight, the priest raises it at 20 s, no revive order is sent.
 func TestScenarioDeathAndResurrection(t *testing.T) {
 	run, f := newScenario(t, oneGroupPlan(), scenarioConfig("none"))
