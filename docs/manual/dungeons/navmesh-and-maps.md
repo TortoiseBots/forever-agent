@@ -408,11 +408,17 @@ assignment and `world.crop` is the land box of the base picture at the 0.5/99.5 
 hole that the painted art encloses is repainted from `world_<id>.png`, feathered at the edge; open sea stays
 transparent. A client atlas that is fully opaque leaves the file fully transparent, which is valid.
 
-The bake writes into `<folder>/.bake-staging-<pid>` and renames the folder's entries into `<folder>` only after
-every phase has run, so a failed bake does not pass for a finished folder; the error names the staging folder
-when a publish stops part way. It ends by running the same check `--check` runs (base pictures at their `art`
+The bake writes into a private staging folder beside `--out` (created with `os.MkdirTemp`, so the name is
+exclusive and another run's folder is never reused or removed), and `<folder>` itself stays absent or empty until
+the end. Before publishing it holds the staged tree to the same check `--check` runs (base pictures at their `art`
 size, every `maps.json` tile file, every atlas and city picture, `zone/947_full.png`, and `zone_shapes.json`'s
-maps 0 and 1 when either was baked), so a bake that exits 0 has everything the exporter reads.
+maps 0 and 1 when either was baked), then moves the finished tree into place with one directory rename, after
+checking the destination once more. A bake that fails leaves `--out` exactly as it was and names its staging
+folder, so the same command can simply be run again; a bake that exits 0 has everything the exporter reads.
+
+`--maps` is meant for the continents. A map that is not on the world map (an instance) has no atlas art, so the
+bake refuses it with `map <id> has no atlas tiles` and leaves `--out` empty. Sea trim in `zone_shapes.json` stays
+off unless a `mobs*.json` dump is present: the shapes then carry the raw raster, with no coastal trim.
 
 The pictures come from the game client and stay local: nothing from the install or the DB2 is written to the
 repository.

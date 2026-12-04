@@ -150,11 +150,23 @@ func TestPrepareOutNamesAnInterruptedBake(t *testing.T) {
 	}
 }
 
-// Publishing renames the staging folder's entries into the output folder and removes the staging folder: every
-// file is in place before the folder looks finished, and no staging name is left behind.
-func TestPublishMovesEveryEntry(t *testing.T) {
-	out := t.TempDir()
-	staging := stagingDir(out)
+// Publishing is one rename of the finished tree: the destination appears whole, and no staging name is left.
+func TestPublishStagedMovesTheWholeTree(t *testing.T) {
+	parent := t.TempDir()
+	out := filepath.Join(parent, "art")
+	if err := os.Mkdir(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	staging, err := newStaging(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(staging) != parent {
+		t.Fatalf("staging %s is not beside %s", staging, out)
+	}
+	if strings.HasPrefix(staging, out+string(os.PathSeparator)) {
+		t.Fatalf("staging %s is inside the destination", staging)
+	}
 	if err := os.MkdirAll(filepath.Join(staging, "minimap"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -164,8 +176,8 @@ func TestPublishMovesEveryEntry(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(staging, "minimap", "7.png"), []byte("png"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := publish(staging, out); err != nil {
-		t.Fatalf("publish: %v", err)
+	if err := publishStaged(staging, out); err != nil {
+		t.Fatalf("publishStaged: %v", err)
 	}
 	for _, name := range []string{"maps.json", "minimap/7.png"} {
 		if _, err := os.Stat(filepath.Join(out, name)); err != nil {
@@ -174,6 +186,71 @@ func TestPublishMovesEveryEntry(t *testing.T) {
 	}
 	if _, err := os.Stat(staging); !os.IsNotExist(err) {
 		t.Errorf("staging folder %s is still there", staging)
+	}
+}
+
+// A destination that filled up while the bake ran is refused: nothing moves, the staged tree is still named in
+// the error, and the same command succeeds once the destination is empty again.
+func TestPublishStagedLeavesBothFoldersForARetry(t *testing.T) {
+	parent := t.TempDir()
+	out := filepath.Join(parent, "art")
+	if err := os.Mkdir(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	staging, err := newStaging(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(staging)
+	keep := filepath.Join(out, "keep.txt")
+	if err := os.WriteFile(keep, []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staging, "maps.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err = publishStaged(staging, out)
+	if err == nil {
+		t.Fatal("publishStaged published into a destination that filled up")
+	}
+	if !strings.Contains(err.Error(), staging) {
+		t.Errorf("the error does not name the staged tree: %v", err)
+	}
+	if _, statErr := os.Stat(keep); statErr != nil {
+		t.Errorf("the destination changed: %v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(staging, "maps.json")); statErr != nil {
+		t.Errorf("the staged tree is gone: %v", statErr)
+	}
+	if err := os.Remove(keep); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishStaged(staging, out); err != nil {
+		t.Fatalf("the retry failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(out, "maps.json")); err != nil {
+		t.Errorf("the retry did not publish: %v", err)
+	}
+}
+
+// Two bakes never share a staging folder, and creating one does not create the destination.
+func TestNewStagingIsExclusive(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "art")
+	a, err := newStaging(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(a)
+	b, err := newStaging(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(b)
+	if a == b {
+		t.Fatalf("two bakes got the same staging folder %s", a)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Errorf("creating staging created the destination: %v", err)
 	}
 }
 

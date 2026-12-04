@@ -82,8 +82,23 @@ func BuildAtlasFill(mapID uint32, bounds MapBounds, art [2]int, tiles []AtlasTil
 		}
 		tw := max(1, int(math.Round(u1-u0)))
 		th := max(1, int(math.Round(v1-v0)))
-		alphaComposite(canvas, scaleRGBA(img, tw, th), int(math.Round(u0)), int(math.Round(v0)))
 		stats.Tiles++
+		// Clip to the canvas before resampling: a tile that hangs off the frame must not pay for a full-size scale
+		// of a picture the canvas will drop, and only the visible part is resampled.
+		dx, dy := int(math.Round(u0)), int(math.Round(v0))
+		x0, y0 := max(0, dx), max(0, dy)
+		x1, y1 := min(w, dx+tw), min(h, dy+th)
+		if x0 >= x1 || y0 >= y1 {
+			continue
+		}
+		if x0 == dx && y0 == dy && x1 == dx+tw && y1 == dy+th {
+			alphaComposite(canvas, scaleRGBA(img, tw, th), dx, dy)
+			continue
+		}
+		sub := cropNRGBA(img,
+			float64(x0-dx)/float64(tw), float64(y0-dy)/float64(th),
+			float64(x1-dx)/float64(tw), float64(y1-dy)/float64(th))
+		alphaComposite(canvas, scaleRGBA(sub, x1-x0, y1-y0), x0, y0)
 	}
 
 	cover := make([]bool, w*h)

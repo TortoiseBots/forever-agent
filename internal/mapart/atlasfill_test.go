@@ -22,6 +22,50 @@ func notchTile(w, h int, notch image.Rectangle) *image.NRGBA {
 	return img
 }
 
+// A tile larger than the frame is clipped before it is resampled: the visible part paints the whole canvas, and
+// the tile's off-frame half costs nothing.
+func TestBuildAtlasFillClipsToTheCanvas(t *testing.T) {
+	bounds := MapBounds{XN: 50, XS: 0, Y0: 0, Y1: 50}
+	art := [2]int{40, 80}
+	// The tile is twice the frame in both axes, so its destination rect hangs off the right and bottom edges.
+	tiles := []AtlasTile{{I: 7, J: 0, Map: 0, W: ArtRect{XN: 100, XS: 0, Y0: 0, Y1: 100}}}
+	images := map[uint32]*image.NRGBA{7: notchTile(100, 100, image.Rect(0, 0, 0, 0))}
+
+	out, stats, err := BuildAtlasFill(0, bounds, art, tiles, images, nil, AtlasFillOptions{})
+	if err != nil {
+		t.Fatalf("BuildAtlasFill: %v", err)
+	}
+	if stats.Tiles != 1 {
+		t.Fatalf("tiles = %d, want 1", stats.Tiles)
+	}
+	// The visible half covers the frame, so the coverage the hole mask sees is the whole canvas. The returned
+	// picture is the fill overlay, which stays transparent when no hole is enclosed.
+	if stats.Coverage < 0.999 {
+		t.Errorf("coverage = %.3f, want the frame fully covered by the clipped part", stats.Coverage)
+	}
+	if p := out.NRGBAAt(0, 0); p.A != 0 {
+		t.Errorf("the fill overlay carries alpha at (0,0): %v", p)
+	}
+}
+
+// A tile entirely outside the frame is counted and paints nothing.
+func TestBuildAtlasFillSkipsATileOutsideTheFrame(t *testing.T) {
+	bounds := MapBounds{XN: 50, XS: 0, Y0: 0, Y1: 50}
+	art := [2]int{40, 80}
+	tiles := []AtlasTile{{I: 7, J: 0, Map: 0, W: ArtRect{XN: 200, XS: 150, Y0: 0, Y1: 100}}}
+	images := map[uint32]*image.NRGBA{7: notchTile(100, 100, image.Rect(0, 0, 0, 0))}
+	out, stats, err := BuildAtlasFill(0, bounds, art, tiles, images, nil, AtlasFillOptions{})
+	if err != nil {
+		t.Fatalf("BuildAtlasFill: %v", err)
+	}
+	if stats.Tiles != 1 || stats.Coverage != 0 {
+		t.Fatalf("tiles = %d, coverage = %.3f; want 1 tile and no paint", stats.Tiles, stats.Coverage)
+	}
+	if p := out.NRGBAAt(0, 0); p.A != 0 {
+		t.Errorf("an off-frame tile painted the fill overlay at (0,0): %v", p)
+	}
+}
+
 // TestBuildAtlasFillFillsOnlyTheEnclosedHole is the contract test: four 2x2 tiles with their inner corners cut
 // out leave one hole in the middle, and only that hole is painted from the base picture. The frame's own edges
 // are painted by the tiles, so nothing outside the hole may carry alpha.

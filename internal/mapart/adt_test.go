@@ -7,6 +7,24 @@ import (
 	"testing"
 )
 
+// One cell, one record: a duplicate MCNK that agrees is kept once, and one that disagrees is refused, because no
+// placement can honour both.
+func TestParseADTKeepsOneRecordPerCell(t *testing.T) {
+	data := append(chunk("MVER", []byte{18, 0, 0, 0}), mcnk(3, 4, 12)...)
+	data = append(data, mcnk(3, 4, 12)...) // the same cell again, same area
+	got, err := ParseADT(data)
+	if err != nil {
+		t.Fatalf("ParseADT: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("ParseADT kept %d records for one cell, want 1", len(got))
+	}
+	data = append(data, mcnk(3, 4, 13)...) // the same cell, a different area
+	if _, err := ParseADT(data); err == nil || !strings.Contains(err.Error(), "named twice") {
+		t.Fatalf("ParseADT with a conflicting duplicate = %v, want a refusal", err)
+	}
+}
+
 // mcnk builds an ADT MCNK chunk: the 0x80-byte header of this client's layout, with IndexX at 0x04, IndexY at
 // 0x08 and areaid at 0x34.
 func mcnk(ix, iy, area uint32) []byte {

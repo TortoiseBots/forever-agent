@@ -86,6 +86,32 @@ func TestMapArtBakeRefusesANonEmptyOut(t *testing.T) {
 	}
 }
 
+// A bake that fails leaves the destination exactly as it was — absent here — so the same command can be run
+// again: the staging folder lives beside --out and only a finished, validated tree is renamed into place.
+func TestMapArtBakeLeavesNoFolderWhenItFails(t *testing.T) {
+	cascDir, db2Dir := mapartBakeInstall(t)
+	out := filepath.Join(t.TempDir(), "art")
+	for i := 1; i <= 2; i++ { // twice: a failed run must not block its own retry
+		code, _, stderr := runMapartBake(t, "--casc", cascDir, "--db2", db2Dir, "--out", out, "--maps", "0")
+		if code == exitOK {
+			t.Fatalf("a bake against a placeholder Map.db2 succeeded (stderr %q)", stderr)
+		}
+		if _, err := os.Stat(out); !os.IsNotExist(err) {
+			t.Fatalf("run %d left %s behind: %v", i, out, err)
+		}
+	}
+	// The staging folder is beside the destination, and it is gone as well.
+	entries, err := os.ReadDir(filepath.Dir(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".bake-staging-") {
+			t.Errorf("a failed bake left its staging folder %s behind", e.Name())
+		}
+	}
+}
+
 // --check reads a finished folder and writes nothing, without a client or DB2 folder: it is the verification
 // half of the bake, and the exporter's own inputs are the rule.
 func TestMapArtBakeCheckReadsAndWritesNothing(t *testing.T) {

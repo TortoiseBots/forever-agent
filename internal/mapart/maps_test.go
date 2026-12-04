@@ -2,14 +2,58 @@ package mapart
 
 import (
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/pjerra/forever-agent/internal/db2"
 )
+
+// countingArtSource counts reads per FileDataID, so a test can see how often one picture was decoded.
+type countingArtSource struct {
+	files map[uint32][]byte
+	reads map[uint32]int
+}
+
+func (c *countingArtSource) ReadFileDataID(id uint32) ([]byte, error) {
+	c.reads[id]++
+	b, ok := c.files[id]
+	if !ok {
+		return nil, errors.New("not installed")
+	}
+	return b, nil
+}
+
+// A WDT that names one minimap picture for two tiles reads and decodes it once.
+func TestBuildMapsDecodesEachMinimapOnce(t *testing.T) {
+	src := &countingArtSource{
+		files: map[uint32][]byte{11: fakeArtBLP(8, 8, color.NRGBA{R: 255, A: 255})},
+		reads: map[uint32]int{},
+	}
+	wdt := testWDT(t, map[int][2]uint32{
+		0*Tiles + 0: {100, 11},
+		0*Tiles + 1: {101, 11}, // the same picture, a second tile
+	})
+	rows := []db2.Map{{ID: 7, MapName: "Synthetic", WdtFileDataID: 500}}
+	if _, err := BuildMaps(rows, map[uint32]WDT{7: wdt}, nil, src, nil); err != nil {
+		t.Fatalf("BuildMaps: %v", err)
+	}
+	if got := src.reads[11]; got != 1 {
+		t.Fatalf("the shared minimap was read %d times, want 1", got)
+	}
+}
+
+// A texture far larger than a minimap tile is refused before it is decoded: the BLP ceiling is 8192 a side.
+func TestDecodeMinimapRefusesAnOversizedPicture(t *testing.T) {
+	src := fakeArtSource{11: fakeArtBLP(2048, 2048, color.NRGBA{A: 255})}
+	if _, ok, err := decodeMinimap(src, 11); err == nil || !strings.Contains(err.Error(), "larger than a minimap") {
+		t.Fatalf("decodeMinimap on a 2048x2048 BLP = %v, %v; want a refusal naming the size", ok, err)
+	}
+}
 
 // testWDT builds a WDT whose MAID names one terrain and one minimap FileDataID per tile key (key = row*64+col).
 func testWDT(t *testing.T, tiles map[int][2]uint32) WDT {

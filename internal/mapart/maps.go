@@ -172,6 +172,9 @@ func buildMapEntry(row db2.Map, wdt WDT, assigns []db2.UiMapAssignment, src ArtS
 
 	rects := make([]MapTile, 0, len(keys))
 	imgs := make([]*image.NRGBA, 0, len(keys))
+	// One decode per distinct FileDataID: a WDT may name one picture for several tiles, and the same pixels must
+	// not be decoded (or held) once per reference.
+	cache := make(map[uint32]*image.NRGBA, len(keys))
 	for _, key := range keys {
 		t := tiles[key]
 		if t.Minimap == 0 {
@@ -179,15 +182,20 @@ func buildMapEntry(row db2.Map, wdt WDT, assigns []db2.UiMapAssignment, src ArtS
 				row.ID, key, t.Row, t.Col))
 			continue
 		}
-		img, ok, err := decodeMinimap(src, t.Minimap)
-		if err != nil {
-			return MapEntry{}, nil, notes, fmt.Errorf("map %d tile %d (row %d col %d): minimap FileDataID %d: %w",
-				row.ID, key, t.Row, t.Col, t.Minimap, err)
-		}
+		img, ok := cache[t.Minimap]
 		if !ok {
-			notes = append(notes, fmt.Sprintf("map %d tile %d (row %d col %d): minimap FileDataID %d is not installed; skipped",
-				row.ID, key, t.Row, t.Col, t.Minimap))
-			continue
+			var err error
+			img, ok, err = decodeMinimap(src, t.Minimap)
+			if err != nil {
+				return MapEntry{}, nil, notes, fmt.Errorf("map %d tile %d (row %d col %d): minimap FileDataID %d: %w",
+					row.ID, key, t.Row, t.Col, t.Minimap, err)
+			}
+			if !ok {
+				notes = append(notes, fmt.Sprintf("map %d tile %d (row %d col %d): minimap FileDataID %d is not installed; skipped",
+					row.ID, key, t.Row, t.Col, t.Minimap))
+				continue
+			}
+			cache[t.Minimap] = img
 		}
 		xn, xs, y0, y1 := mapTileRect(t)
 		dup := written[t.Minimap]
@@ -408,10 +416,23 @@ func histogramPercentile(hist []int, p float64) float64 {
 
 // decodeMinimap reads and decodes one minimap texture. ok is false for a texture the install does not hold; a
 // texture that is present but does not decode is an error (corrupt client data, not a gap).
+// maxMinimapSide bounds a texture's dimensions before it is decoded. A 1.12 minimap tile is 256x256 and the BLP
+// decoder accepts up to 8192 a side (256 MiB of RGBA), so one WDT slot that names something else would cost the
+// whole bake's memory rather than one tile's.
+const maxMinimapSide = 1024
+
 func decodeMinimap(src ArtSource, fdid uint32) (*image.NRGBA, bool, error) {
 	raw, err := src.ReadFileDataID(fdid)
 	if err != nil {
 		return nil, false, nil
+	}
+	w, h, err := blp.Size(raw)
+	if err != nil {
+		return nil, false, fmt.Errorf("does not decode as a BLP: %w", err)
+	}
+	if w > maxMinimapSide || h > maxMinimapSide {
+		return nil, false, fmt.Errorf("is %dx%d, larger than a minimap tile may be (%d a side); not decoded",
+			w, h, maxMinimapSide)
 	}
 	img, derr := blp.Decode(raw)
 	if derr != nil {
@@ -474,6 +495,25 @@ func alphaComposite(dst *image.NRGBA, src *image.NRGBA, ax, ay int) {
 // shrinking (the minimap tiles are 512 px and land at 30-60 px on a 2048 px base, so a box filter is both right
 // and cheap), bilinear when growing. bake_maps.py uses PIL's LANCZOS; the box filter is the same idea without
 // the ringing, and the exporter holds no size or content rule on this picture.
+// cropNRGBA returns the fractional sub-rectangle (fx0, fy0)-(fx1, fy1) of src, rounded outward to whole pixels:
+// the source window a destination cell clipped to the canvas actually covers.
+func cropNRGBA(src *image.NRGBA, fx0, fy0, fx1, fy1 float64) *image.NRGBA {
+	sb := src.Bounds()
+	sw, sh := sb.Dx(), sb.Dy()
+	if sw == 0 || sh == 0 {
+		return image.NewNRGBA(image.Rect(0, 0, 1, 1))
+	}
+	x0 := min(max(int(math.Floor(fx0*float64(sw))), 0), sw-1)
+	y0 := min(max(int(math.Floor(fy0*float64(sh))), 0), sh-1)
+	x1 := min(max(int(math.Ceil(fx1*float64(sw))), x0+1), sw)
+	y1 := min(max(int(math.Ceil(fy1*float64(sh))), y0+1), sh)
+	dst := image.NewNRGBA(image.Rect(0, 0, x1-x0, y1-y0))
+	for y := y0; y < y1; y++ {
+		copy(dst.Pix[(y-y0)*dst.Stride:], src.Pix[y*src.Stride+x0*4:y*src.Stride+x1*4])
+	}
+	return dst
+}
+
 func scaleRGBA(src *image.NRGBA, w, h int) *image.NRGBA {
 	if w <= 0 || h <= 0 {
 		return image.NewNRGBA(image.Rect(0, 0, 0, 0))

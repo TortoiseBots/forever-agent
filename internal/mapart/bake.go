@@ -86,27 +86,18 @@ func Run(ctx context.Context, o Options) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		wdt, adts, err := readGrid(ctx, store, row, logf)
-		if err != nil {
-			return err
-		}
-		grid, err := BuildGrid(row.ID, wdt, adts)
+		wdt, grid, adtsRead, err := readGrid(ctx, store, row, logf)
 		if err != nil {
 			return err
 		}
 		wdts[row.ID] = wdt
 		grids = append(grids, grid)
 		logf("map %d (%s): WDT %d, %d tiles, %d ADTs read", row.ID, row.MapName, row.WdtFileDataID,
-			len(wdt.tilesOf()), len(adts))
+			len(wdt.tilesOf()), adtsRead)
 	}
 
-	staging := stagingDir(o.OutDir)
-	// A killed run of this pid cannot have left anything (pids are not reused that fast), but a folder that is
-	// already there would mix two bakes: start from an empty one.
-	if err := os.RemoveAll(staging); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(staging, 0o755); err != nil {
+	staging, err := newStaging(o.OutDir)
+	if err != nil {
 		return err
 	}
 	published := false
@@ -235,12 +226,18 @@ func Run(ctx context.Context, o Options) error {
 			entry.ID, stats.Tiles, 100*stats.Coverage, stats.HolePx, stats.FillPx)
 	}
 
-	if err := publish(staging, o.OutDir); err != nil {
+	// The finished tree is held to the exporter's inputs while it is still staging: a gap fails here, with --out
+	// untouched, so the same command can simply be run again.
+	if err := CheckFolder(staging, ids); err != nil {
+		return fmt.Errorf("%s", strings.ReplaceAll(err.Error(), staging+string(os.PathSeparator),
+			o.OutDir+string(os.PathSeparator)))
+	}
+	if err := publishStaged(staging, o.OutDir); err != nil {
 		return err
 	}
 	published = true
 	logf("wrote %s", o.OutDir)
-	return CheckFolder(o.OutDir, ids)
+	return nil
 }
 
 // tables are the DB2 rows one bake reads once and shares.
@@ -325,19 +322,23 @@ func pickMaps(rows []db2.Map, ids []uint32) ([]db2.Map, error) {
 
 // readGrid reads one map's WDT and every ADT its MAID names. An ADT the install does not hold is a hole in the
 // area raster (BuildGrid's contract), noted once; a file that reads but does not parse is an error.
-func readGrid(ctx context.Context, store *casc.Storage, row db2.Map, logf func(string, ...any)) (WDT, map[int][]MCNK, error) {
+func readGrid(ctx context.Context, store *casc.Storage, row db2.Map, logf func(string, ...any)) (WDT, *MapGrid, int, error) {
 	if row.WdtFileDataID <= 0 {
-		return WDT{}, nil, fmt.Errorf("map %d (%s) has no WDT (Map.db2 WdtFileDataID %d)",
+		return WDT{}, nil, 0, fmt.Errorf("map %d (%s) has no WDT (Map.db2 WdtFileDataID %d)",
 			row.ID, row.MapName, row.WdtFileDataID)
 	}
 	fdid := uint32(row.WdtFileDataID)
 	raw, err := store.ReadFileDataID(fdid)
 	if err != nil {
-		return WDT{}, nil, fmt.Errorf("map %d WDT %d: %w", row.ID, fdid, err)
+		return WDT{}, nil, 0, fmt.Errorf("map %d WDT %d: %w", row.ID, fdid, err)
 	}
 	wdt, err := ParseWDT(fdid, raw)
 	if err != nil {
-		return WDT{}, nil, fmt.Errorf("map %d: %w", row.ID, err)
+		return WDT{}, nil, 0, fmt.Errorf("map %d: %w", row.ID, err)
+	}
+	grid, err := newGrid(row.ID, wdt)
+	if err != nil {
+		return WDT{}, nil, 0, err
 	}
 	tiles := wdt.tilesOf()
 	keys := make([]int, 0, len(tiles))
@@ -345,10 +346,10 @@ func readGrid(ctx context.Context, store *casc.Storage, row db2.Map, logf func(s
 		keys = append(keys, key)
 	}
 	sort.Ints(keys)
-	adts := make(map[int][]MCNK, len(keys))
+	read := 0
 	for _, key := range keys {
 		if err := ctx.Err(); err != nil {
-			return WDT{}, nil, err
+			return WDT{}, nil, 0, err
 		}
 		t := tiles[key]
 		data, err := store.ReadFileDataID(t.ADT)
@@ -358,11 +359,16 @@ func readGrid(ctx context.Context, store *casc.Storage, row db2.Map, logf func(s
 		}
 		mcnks, err := ParseADT(data)
 		if err != nil {
-			return WDT{}, nil, fmt.Errorf("map %d tile %d ADT %d: %w", row.ID, key, t.ADT, err)
+			return WDT{}, nil, 0, fmt.Errorf("map %d tile %d ADT %d: %w", row.ID, key, t.ADT, err)
 		}
-		adts[key] = mcnks
+		// Place the tile as it is read: this slice is the only copy of its cells and it goes out of scope here,
+		// so a 700-ADT map never holds its whole MCNK set.
+		if err := grid.addTile(key, mcnks); err != nil {
+			return WDT{}, nil, 0, err
+		}
+		read++
 	}
-	return wdt, adts, nil
+	return wdt, grid, read, nil
 }
 
 // uiMapNames is UiMap id -> name, for city.json's optional name.
@@ -418,8 +424,8 @@ func prepareOut(out string) error {
 	if len(entries) == 0 {
 		return nil
 	}
-	// A bake that was interrupted leaves only its staging folder, and a rerun that says "not empty" without
-	// naming it sends the reader hunting: name the leftover, and say what to do with it.
+	// An older build of this command staged inside the destination, so its interrupted run left a
+	// .bake-staging-<pid> folder there. Name it rather than leaving the reader to find it.
 	if len(entries) == 1 && entries[0].IsDir() && strings.HasPrefix(entries[0].Name(), ".bake-staging-") {
 		return fmt.Errorf("%s is the leftover of a bake that did not finish (%s): remove that folder, or bake into a new one",
 			out, entries[0].Name())
@@ -427,26 +433,43 @@ func prepareOut(out string) error {
 	return fmt.Errorf("%s is not empty (%d entries): the bake writes a new folder", out, len(entries))
 }
 
-// stagingDir is the folder a bake writes into before it publishes: inside OutDir, so the publish is a rename on
-// one volume and a half-written bake never shows up as the folder itself.
-func stagingDir(out string) string {
-	return filepath.Join(out, fmt.Sprintf(".bake-staging-%d", os.Getpid()))
+// newStaging creates the private folder a bake writes into before it publishes. It sits beside OutDir rather than
+// inside it, so the destination stays exactly as the caller left it until the finished tree is one rename away,
+// and os.MkdirTemp makes the name exclusive: a folder another run owns is never removed or reused.
+func newStaging(out string) (string, error) {
+	parent := filepath.Dir(out)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(parent, fmt.Sprintf(".bake-staging-%d-", os.Getpid()))
+	if err != nil {
+		return "", err
+	}
+	// MkdirTemp creates 0700; say it again so a permissive umask cannot widen a folder that only this pid writes.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		os.RemoveAll(dir)
+		return "", err
+	}
+	return dir, nil
 }
 
-// publish renames every top-level entry of staging into out and then removes staging. The entries are the
-// bake's own names, so a publish cannot touch a file it did not write; a failure part way leaves the already
-// published entries, the rest still under staging, and an error naming that folder.
-func publish(staging, out string) error {
-	entries, err := os.ReadDir(staging)
-	if err != nil {
-		return err
+// publishStaged moves a finished, already validated tree into place with one rename. The destination is checked
+// again here, after the minutes a bake takes: if it filled up in the meantime nothing is touched and the error
+// names the staging folder. A failed rename leaves both folders as they were, so the command can be retried.
+func publishStaged(staging, out string) error {
+	if err := prepareOut(out); err != nil {
+		return fmt.Errorf("%w (the finished bake is in %s)", err, staging)
 	}
-	for _, e := range entries {
-		if err := os.Rename(filepath.Join(staging, e.Name()), filepath.Join(out, e.Name())); err != nil {
-			return fmt.Errorf("%w (the rest of the bake is in %s)", err, staging)
+	if _, err := os.Stat(out); err == nil {
+		// prepareOut allows an existing empty folder; the rename needs the name itself.
+		if err := os.Remove(out); err != nil {
+			return fmt.Errorf("%w (the finished bake is in %s)", err, staging)
 		}
 	}
-	return os.Remove(staging)
+	if err := os.Rename(staging, out); err != nil {
+		return fmt.Errorf("%w (the finished bake is in %s)", err, staging)
+	}
+	return nil
 }
 
 // CheckFolder re-reads a finished folder and holds it to the exporter's inputs: every map has a maps.json entry
