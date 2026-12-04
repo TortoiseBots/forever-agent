@@ -46,6 +46,14 @@ type Object struct {
 	// Name is filled by the name lookups; EntryName belongs to Info.Entry (shared by all objects of that entry).
 	Name string
 
+	// Transport is the transport this object stands on (MovementInfo::TransportInfo from its create block's
+	// movement block or a later SMSG_MOVE_UPDATE), nil when it stands on the ground. Its XYZO are the offset in the
+	// transport's own frame.
+	Transport *TransportInfo
+	// TransportState is set while the object is itself a transport (a game object of type 11 or 15): its kind and,
+	// for an elevator, the animation anchor its position follows.
+	TransportState *TransportState
+
 	// Combat state (round 4): who this unit attacks and who attacks it (SMSG_ATTACK_START/STOP), the in-combat
 	// flag, death (health zero in the values or an attack stop that says so), the auras by slot and the cast in
 	// progress. Auras and Cast are written under the model's lock and read through Combat, which copies them.
@@ -65,9 +73,16 @@ type Object struct {
 }
 
 // Position returns the object's position, following the spline when it is moving and now is inside it (linear
-// interpolation; see MonsterMove.PositionAt).
+// interpolation; see MonsterMove.PositionAt), or the transport's path when the object is itself a placed transport
+// (a lift on its animation, a boat or zeppelin on its rebuilt path). A spline with a TransportGUID is transport-local
+// (MonsterMove.Local) and never gives a world position.
 func (o *Object) Position(now time.Time) (x, y, z float32) {
-	if o.Spline != nil && !o.SplineAt.IsZero() {
+	if s := o.TransportState; s != nil {
+		if x, y, z, ok := s.PositionAt(now); ok {
+			return x, y, z
+		}
+	}
+	if o.Spline != nil && !o.SplineAt.IsZero() && !o.Spline.Local {
 		elapsed := now.Sub(o.SplineAt)
 		if elapsed > 0 {
 			ms := uint32(elapsed.Milliseconds())
@@ -129,6 +144,39 @@ type World struct {
 	encounters []EncounterEvent
 	ended      map[uint32]time.Time
 	open       map[uint32]bool
+	// transports is the client's elevator animation data (--db2), shared and never mutated after SetTransportTable;
+	// nil without it, and elevators then keep their stationary position.
+	transports *TransportTable
+	// taxiPaths is the client's taxi path data (--db2), shared and never mutated after SetTaxiPaths; nil without it,
+	// and boats and zeppelins then keep an unknown position.
+	taxiPaths *TaxiPathTable
+	// shipTemplates caches built boat paths by the game object template's taxi path, speed and acceleration. A
+	// template is independent of the map it is read on, so ResetForMap keeps the cache.
+	shipTemplates map[shipPathKey]*TransportTemplate
+}
+
+// shipPathKey names one built ship path: the template's taxi path, speed and acceleration (its data words 0-2).
+type shipPathKey struct {
+	taxiPath uint32
+	speed    uint32
+	accel    uint32
+}
+
+// SetTransportTable installs the client's elevator animation data. The table is read-only after this call; the
+// session loads it once from the server's dbc folder. Call it before the first update is applied.
+func (w *World) SetTransportTable(t *TransportTable) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.transports = t
+}
+
+// SetTaxiPaths installs the client's taxi path data (a boat's path among the taxi paths). The table is read-only
+// after this call; the session loads it once from the server's dbc folder. Call it before the first update is
+// applied.
+func (w *World) SetTaxiPaths(t *TaxiPathTable) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.taxiPaths = t
 }
 
 // orderEntry is one touch of an object, for eviction. An entry whose seq is not the object's current seq is stale.
@@ -160,6 +208,7 @@ func NewWorld(mapID uint32) *World {
 		unparsed:       make(map[string]int),
 		unparsedDetail: make(map[string]string),
 		threat:         make(map[wire.GUID]*ThreatMob),
+		shipTemplates:  make(map[shipPathKey]*TransportTemplate),
 	}
 }
 
@@ -336,7 +385,8 @@ func (w *World) Apply(u *Update, received time.Time) {
 				if mv.Spline != nil {
 					// The packet's position is the spline's start *now*; the elapsed part is already behind it.
 					// Interpolate from here for the remaining duration, not from elapsed 0 (that would count the
-					// progress twice).
+					// progress twice). A mover with a transport has transport-local spline points: the create block
+					// carries no TransportGUID of its own, so the movement block's transport marks it.
 					elapsed := uint32(0)
 					if mv.Spline.Elapsed > 0 {
 						elapsed = uint32(mv.Spline.Elapsed)
@@ -345,12 +395,18 @@ func (w *World) Apply(u *Update, received time.Time) {
 					if mv.Spline.Duration > elapsed {
 						remaining = mv.Spline.Duration - elapsed
 					}
-					o.Spline = &MonsterMove{
+					spline := &MonsterMove{
 						MoverGUID: b.GUID,
 						StartX:    mv.X, StartY: mv.Y, StartZ: mv.Z,
 						DestX: mv.Spline.DestX, DestY: mv.Spline.DestY, DestZ: mv.Spline.DestZ,
 						MoveTime: remaining,
 					}
+					if mv.Transport != nil && !mv.Transport.GUID.IsZero() {
+						spline.Local = true
+						spline.TransportGUID = mv.Transport.GUID
+						spline.StartX, spline.StartY, spline.StartZ = mv.Transport.X, mv.Transport.Y, mv.Transport.Z
+					}
+					o.Spline = spline
 					o.SplineAt = received
 				} else {
 					o.Spline = nil
@@ -359,8 +415,196 @@ func (w *World) Apply(u *Update, received time.Time) {
 				o.X, o.Y, o.Z, o.O = mv.StationaryPosition[0], mv.StationaryPosition[1], mv.StationaryPosition[2], mv.StationaryPosition[3]
 				o.Positioned = true
 			}
+			// The create is authoritative about what the object stands on: a movement block with no transport
+			// clears it (the movement block and the MovementTransport block carry the same MovementInfo::transport).
+			if mv.MovementUpdate || mv.MovementTransport {
+				o.Transport = mv.Transport
+			}
+		}
+		w.syncTransportLocked(o, b, received)
+	}
+}
+
+// syncTransportLocked keeps Object.TransportState in step with a block that carried game object values: a type-11
+// (elevator, tram) or type-15 (boat) object gets the state its create and values blocks describe, and the runtime
+// anchors survive a values update (the world replaces the state, never mutates it, so a snapshot keeps its view).
+func (w *World) syncTransportLocked(o *Object, b *WorldFragment, received time.Time) {
+	if b.Unparsed != ReasonNone {
+		return
+	}
+	// A boat's stop bit and an elevator's direction bit are ObjectData::DynamicFlags: a values update that changes
+	// only that field still moves the transport state.
+	if !b.Info.HasGameObject && !(o.TransportState != nil && b.Info.f.DynamicFlags) {
+		return
+	}
+	if o.Info.GOType != goTypeTransport && o.Info.GOType != goTypeMapObjTransport {
+		o.TransportState = nil
+		return
+	}
+	kind := TransportElevator
+	if o.Info.GOType == goTypeMapObjTransport {
+		kind = TransportMap
+	}
+	prev := o.TransportState
+	st := &TransportState{
+		Kind: kind, Entry: o.Info.Entry, State: o.Info.GOState,
+		Quat: o.Info.GOParentRotation, LevelMS: o.Info.GOLevel,
+		Inverted:   o.Info.DynamicFlags&goDynFlagInvertedMovement != 0,
+		Stationary: [3]float32{o.X, o.Y, o.Z},
+	}
+	if kind == TransportElevator {
+		st.Anim = w.transports.Get(o.Info.Entry)
+	} else {
+		st.Path = w.shipPathLocked(o.Info.Entry)
+	}
+	if mv := b.Movement; mv != nil {
+		st.PathProgress, st.PauseTimes = mv.PathProgress, mv.PauseTimes
+		st.TimeOffset, st.ServerTime, st.HasServerTime, st.Stopped = mv.TimeOffset, mv.ServerTimeValue, mv.ServerTime, mv.IsStopped
+	}
+	// A values update never carries the create-only fields (PathProgress, PauseTimes, the boat block); the object's
+	// runtime anchors and those fields come from the state the create left.
+	// The deadline's presence (a game time of 0 is still a deadline) comes from the block; a carried state keeps
+	// what its create knew.
+	st.levelKnown = b.Info.f.GOLevel
+	carry := b.Values && prev != nil && prev.Kind == kind && prev.Entry == st.Entry
+	if carry {
+		st.levelKnown = st.levelKnown || prev.levelKnown
+		st.PathProgress, st.PauseTimes = prev.PathProgress, prev.PauseTimes
+		st.TimeOffset, st.ServerTime, st.HasServerTime = prev.TimeOffset, prev.ServerTime, prev.HasServerTime
+		if kind == TransportMap {
+			// The stop bit is ObjectData::DynamicFlags (GO_DYNFLAG_LO_STOPPED), which a values update carries; the
+			// create's GameObject block says the same thing (Transport::IsStopped).
+			st.Stopped = o.Info.DynamicFlags&goDynFlagStopped != 0
+		} else {
+			st.Stopped = prev.Stopped
+		}
+		st.Stationary = prev.Stationary
+		st.AnchorAt = prev.AnchorAt
+		st.pathUnknown = prev.pathUnknown
+		st.freeBase, st.hasFreeBase = prev.freeBase, prev.hasFreeBase
+		st.moving, st.fromMS, st.toMS, st.durMS = prev.moving, prev.fromMS, prev.toMS, prev.durMS
+		st.resting, st.restMS = prev.resting, prev.restMS
+		if kind == TransportMap && prev.Stopped != st.Stopped {
+			// A stop or a restart after the create: its TimeOffset no longer anchors the phase, and no update carries
+			// a new one, so path_ms is unknown until the next create.
+			st.pathUnknown = true
+		}
+		if prev.State != st.State {
+			// Transport::OnStateChanged (GameObject.cpp:252-300): a move from where the transport is to the new
+			// state's stop frame, lasting |progress - target| milliseconds.
+			st.startMove(prev.ProgressMS(received), received)
+		}
+	} else {
+		st.anchorCreate(received)
+	}
+	o.TransportState = st
+}
+
+// transportOffsetLocked is the passenger's offset in its transport's frame: the movement info's XYZO, or a
+// transport-local monster move's interpolated point while that spline is the newest thing the server said about the
+// mover (its points are local, so a creature walking across a deck follows them and keeps the terminal point until a
+// later movement packet replaces it).
+func (w *World) transportOffsetLocked(o *Object, tr *TransportInfo, now time.Time) [3]float32 {
+	offset := [3]float32{tr.X, tr.Y, tr.Z}
+	if o.Spline == nil || !o.Spline.Local || o.Spline.TransportGUID != tr.GUID || o.SplineAt.IsZero() {
+		return offset
+	}
+	elapsed := now.Sub(o.SplineAt)
+	if elapsed < 0 {
+		return offset
+	}
+	ms := uint32(elapsed.Milliseconds())
+	if ms > o.Spline.MoveTime {
+		ms = o.Spline.MoveTime
+	}
+	offset[0], offset[1], offset[2] = o.Spline.PositionAt(ms)
+	return offset
+}
+
+// PositionOf is an object's world position at now. A unit standing on a placed elevator gets its offset rotated by
+// the elevator's orientation and added to the elevator's animated position (Position::RelocateOffset, Position.cpp:
+// 34-40); any other passenger keeps the last world position the server sent, and every other object its own
+// position. It reads the model under its lock, so a live object and the transport it names are seen consistently.
+func (w *World) PositionOf(o *Object, now time.Time) (x, y, z float32) {
+	x, y, z, _ = w.PositionAndOffset(o, now)
+	return x, y, z
+}
+
+// PositionKnown is PositionOf for a caller that must not report 0,0,0 as a place: ok is false when the object is a
+// transport whose position this map cannot know (an unplaced boat, whose create's stationary position is 0,0,0 and
+// never its place; a boat whose path leg is on another map; or an elevator with neither animation data nor a
+// stationary position). Every other object has a position, a real (0,0,0) included.
+func (w *World) PositionKnown(o *Object, now time.Time) (x, y, z float32, ok bool) {
+	w.mu.RLock()
+	known := w.positionKnownLocked(o, now)
+	w.mu.RUnlock()
+	if !known {
+		return 0, 0, 0, false
+	}
+	x, y, z = w.PositionOf(o, now)
+	return x, y, z, true
+}
+
+// positionKnownLocked is PositionKnown's judgement, for callers that already hold w.mu.
+func (w *World) positionKnownLocked(o *Object, now time.Time) bool {
+	st := o.TransportState
+	if st == nil {
+		return true
+	}
+	if st.Kind == TransportMap {
+		_, _, _, _, mapID, ok := st.PathPositionAt(now)
+		return ok && mapID == w.mapID
+	}
+	return st.PositionSource(o.Positioned) != "unknown"
+}
+
+// transportPoseLocked is a placed transport's world pose at now, but only while it is on this world's map: a ship's
+// path leg on another map is not a place this model can put a passenger, a frame or a teleport at. hasFacing is true
+// for a ship (its path gives the facing); an elevator's facing stays its object's own. The caller holds w.mu.
+func (w *World) transportPoseLocked(st *TransportState, now time.Time) (x, y, z, facing float32, hasFacing, ok bool) {
+	if st == nil {
+		return 0, 0, 0, 0, false, false
+	}
+	if st.Kind == TransportMap {
+		tx, ty, tz, to, mapID, pathOK := st.PathPositionAt(now)
+		if !pathOK || mapID != w.mapID {
+			return 0, 0, 0, 0, false, false
+		}
+		return tx, ty, tz, to, true, true
+	}
+	if tx, ty, tz, positionOK := st.PositionAt(now); positionOK {
+		return tx, ty, tz, 0, false, true
+	}
+	return 0, 0, 0, 0, false, false
+}
+
+// PositionAndOffset is PositionOf and the offset that produced the position: the movement info's XYZO, or a
+// transport-local spline's interpolated point while that spline is the newest thing the server said. A row that
+// reports both must use these together, so its transport.x/y/z and its world x/y/z describe the same instant.
+func (w *World) PositionAndOffset(o *Object, now time.Time) (x, y, z float32, offset *TransportInfo) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	tr := o.Transport
+	if tr == nil || tr.GUID.IsZero() {
+		x, y, z = o.Position(now)
+		return x, y, z, nil
+	}
+	// The local offset needs no parent placement: a deck walk is reported even while the boat's (or an unplaced
+	// lift's) world position is unknown.
+	off := w.transportOffsetLocked(o, tr, now)
+	effective := *tr
+	effective.X, effective.Y, effective.Z = off[0], off[1], off[2]
+	if t := w.objects[tr.GUID]; t != nil {
+		if tx, ty, tz, facing, hasFacing, ok := w.transportPoseLocked(t.TransportState, now); ok {
+			if !hasFacing {
+				facing = t.O
+			}
+			x, y, z = rotateOffset(tx, ty, tz, facing, off)
+			return x, y, z, &effective
 		}
 	}
+	x, y, z = o.Position(now)
+	return x, y, z, &effective
 }
 
 // unparsedKind is the summary's type half of one skipped values block: the 15 object types TypeName names, "values
@@ -693,6 +937,12 @@ func mergeInfo(dst *Info, src Info) {
 	if f.GOFaction {
 		dst.GOFaction = src.GOFaction
 	}
+	if f.GOParentRotation {
+		dst.GOParentRotation = src.GOParentRotation
+	}
+	if f.GOLevel {
+		dst.GOLevel = src.GOLevel
+	}
 	if src.HasCorpse {
 		dst.HasCorpse = true
 	}
@@ -799,6 +1049,18 @@ func (w *World) ApplyMonsterMove(m *MonsterMove, received time.Time) {
 	}
 	w.updated++
 	w.touchLocked(o, received)
+	if m.Local {
+		// The points are transport-local (the mover's path on its transport), not world coordinates: keep the last
+		// world position the server sent and store the spline marked local. The spline also names the ride: its start
+		// is the mover's offset at send, so a new ride needs no separate movement block.
+		o.Transport = &TransportInfo{GUID: m.TransportGUID, X: m.StartX, Y: m.StartY, Z: m.StartZ}
+		o.Spline = m
+		o.SplineAt = received.Add(-time.Duration(m.Elapsed) * time.Millisecond)
+		return
+	}
+	// A world-space spline is a mover off its transport (the server marks a mover that stays aboard with the
+	// transport GUID).
+	o.Transport = nil
 	o.X, o.Y, o.Z = m.StartX, m.StartY, m.StartZ
 	o.Positioned = true
 	o.Spline = m
@@ -819,6 +1081,7 @@ func (w *World) ApplyMoveUpdate(mi MovementInfo, speeds map[string]float32, rece
 	w.touchLocked(o, received)
 	o.X, o.Y, o.Z, o.O = mi.X, mi.Y, mi.Z, mi.O
 	o.Positioned = true
+	o.Transport = mi.Transport
 	o.Flags = mi.Flags
 	o.Spline = nil
 	if speeds != nil {
@@ -842,9 +1105,44 @@ func (w *World) ApplyTeleport(t MoveTeleport, received time.Time) {
 	}
 	w.updated++
 	w.touchLocked(o, received)
-	o.X, o.Y, o.Z, o.O = t.X, t.Y, t.Z, t.O
-	o.Positioned = true
 	o.Spline = nil
+	// The teleport decides the ride too: no transport GUID leaves the old one (a graveyard teleport, a summon on the
+	// ground), and a transport GUID is the destination's transport.
+	if t.Transport == nil || t.Transport.IsZero() {
+		o.X, o.Y, o.Z, o.O = t.X, t.Y, t.Z, t.O
+		o.Positioned = true
+		o.Transport = nil
+		return
+	}
+	// A transport teleport's position is the destination's offset in the transport's frame, never a world point:
+	// Unit::SendTeleportPacket writes TeleportLocation::Location, which Player::TeleportTo sets to the deck offset
+	// for a transport (Player.cpp:1425-1434), and the client adds it to the transport's placed position
+	// (Position::RelocateOffset, Position.cpp:34-40). The previous world position therefore stays until a placed
+	// transport (an elevator on its animation path, a boat on its rebuilt path) can give the new one; an unplaced
+	// transport's is unknown.
+	offset := [3]float32{t.X, t.Y, t.Z}
+	o.Transport = &TransportInfo{GUID: *t.Transport, X: t.X, Y: t.Y, Z: t.Z, O: t.O}
+	if tr := w.objects[*t.Transport]; tr != nil {
+		if tx, ty, tz, facing, hasFacing, ok := w.transportPoseLocked(tr.TransportState, received); ok {
+			if !hasFacing {
+				facing = tr.O
+			}
+			o.X, o.Y, o.Z = rotateOffset(tx, ty, tz, facing, offset)
+			o.O = facing + t.O
+			o.Positioned = true
+		}
+	}
+}
+
+// TransportOf returns the transport the object stands on, if any.
+func (w *World) TransportOf(guid wire.GUID) (TransportInfo, bool) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	o, ok := w.objects[guid]
+	if !ok || o.Transport == nil || o.Transport.GUID.IsZero() {
+		return TransportInfo{}, false
+	}
+	return *o.Transport, true
 }
 
 // SetName caches a player's name by GUID.
@@ -960,6 +1258,51 @@ func (w *World) SetGameObjectName(g GameObjectName) {
 		return // the cache is full: a new entry is dropped, an existing one still updates
 	}
 	w.goNames[int32(g.Entry)] = g
+	if !g.Found || g.Type != uint32(goTypeMapObjTransport) {
+		return
+	}
+	// A boat or zeppelin's create usually arrives before its template's query answer: give the states already built
+	// the path the answer just made possible, keeping their anchors (the world replaces a state, never mutates it).
+	path := w.shipPathLocked(int32(g.Entry))
+	if path == nil {
+		return
+	}
+	for _, o := range w.objects {
+		st := o.TransportState
+		if st == nil || st.Kind != TransportMap || st.Entry != int32(g.Entry) || st.Path != nil {
+			continue
+		}
+		placed := *st
+		placed.Path = path
+		o.TransportState = &placed
+	}
+}
+
+// shipPathLocked is a boat's or zeppelin's built path: the game object template's taxi path, speed and acceleration
+// (the query answer's data words 0-2) over the client's TaxiPathNode rows. nil when any piece is missing. The caller
+// holds w.mu.
+func (w *World) shipPathLocked(entry int32) *TransportTemplate {
+	tmpl, ok := w.goNames[entry]
+	if !ok || !tmpl.Found || tmpl.Type != uint32(goTypeMapObjTransport) {
+		return nil
+	}
+	if tmpl.Data[0] <= 0 || tmpl.Data[1] <= 0 || tmpl.Data[2] <= 0 {
+		return nil
+	}
+	key := shipPathKey{taxiPath: uint32(tmpl.Data[0]), speed: uint32(tmpl.Data[1]), accel: uint32(tmpl.Data[2])}
+	if path, ok := w.shipTemplates[key]; ok {
+		return path
+	}
+	nodes := w.taxiPaths.Get(key.taxiPath)
+	if len(nodes) == 0 {
+		return nil
+	}
+	path := BuildTransportPath(nodes, key.speed, key.accel)
+	if path == nil {
+		return nil
+	}
+	w.shipTemplates[key] = path
+	return path
 }
 
 // GameObjectName returns the cached query answer for an entry, or false.

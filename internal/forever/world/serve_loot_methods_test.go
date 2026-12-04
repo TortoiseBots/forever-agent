@@ -836,7 +836,7 @@ func TestServeGameObjectsRows(t *testing.T) {
 		t.Fatalf("not sorted by distance: %+v", rows)
 	}
 	c := rows[0]
-	if c.Entry != 2842 || c.Type != 3 || c.TypeName != "chest" || c.State != 1 || c.X != 2 || c.Distance != 2 || c.Distance2D != 2 {
+	if c.Entry != 2842 || c.Type != 3 || c.TypeName != "chest" || c.State != 1 || c.X == nil || *c.X != 2 || c.Distance != 2 || c.Distance2D != 2 {
 		t.Fatalf("chest row %+v", c)
 	}
 	if rows[1].TypeName != "door" || rows[1].State != 0 {

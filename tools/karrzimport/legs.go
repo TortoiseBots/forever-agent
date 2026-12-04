@@ -15,6 +15,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/pjerra/forever-agent/internal/dungeon"
@@ -364,12 +365,15 @@ func navVec(p dungeon.Point) navmesh.Vec3 { return navmesh.Vec3{p.X, p.Y, p.Z} }
 
 func pointOfVec(v navmesh.Vec3) dungeon.Point { return dungeon.Point{X: v[0], Y: v[1], Z: v[2]} }
 
-// legReport is one leg's walk result.
+// legReport is one leg's walk result. Replaced says this run wrote the leg's via from the source's crumbs (a leg
+// that already carried a crumb note keeps it but was not replaced).
 type legReport struct {
 	Index      int
 	Name       string
 	Source     string
 	CrumbSeqs  []int
+	CrumbNote  string // the seq span a retained crumb note names; CrumbSeqs is empty because this run wrote none
+	Replaced   bool
 	OurPlanned int
 	OurOK      bool
 	OurIssue   string
@@ -407,15 +411,14 @@ func legWalk(p *dungeon.Plan, ch *chain, w walkRouter, mapID uint32, rep *report
 		}
 		cand, why := ch.findCandidate(start, l.To)
 		if ok {
-			// The leg walks. If it is already the conversion's own output (its plain points are exactly the
-			// candidate's crumbs and its walk note says so), keep that note: a second run must change nothing.
-			if cand != nil && viaHasCrumbs(l.Via, ch, cand) {
-				if prev := legWalkNote(l); strings.HasPrefix(prev, "walk: Karrz ") {
-					lr.Source = strings.TrimPrefix(prev, "walk: ")
-					lr.CrumbSeqs = cand.seqs(ch)
-					rep.Legs = append(rep.Legs, lr)
-					continue
-				}
+			// The leg walks. A leg that already names the source's crumbs keeps that note: its via is unchanged, so
+			// this run judged the walk, it did not replace the points, and the credit must survive later reruns whose
+			// route selection no longer matches the candidate.
+			if prev := legWalkNote(l); strings.HasPrefix(prev, "walk: Karrz ") {
+				lr.Source = strings.TrimPrefix(prev, "walk: ")
+				lr.CrumbNote = crumbNoteSpan(prev)
+				rep.Legs = append(rep.Legs, lr)
+				continue
 			}
 			lr.Source = "ours"
 			setLegWalkNote(l, "walk: ours")
@@ -476,6 +479,7 @@ func legWalk(p *dungeon.Plan, ch *chain, w walkRouter, mapID uint32, rep *report
 		l.Via = via
 		first, last := ch.crumbs[cand.idx[0]], ch.crumbs[cand.idx[len(cand.idx)-1]]
 		lr.CrumbSeqs = cand.seqs(ch)
+		lr.Replaced = true
 		lr.Source = fmt.Sprintf("Karrz %s seq %d-%d", first.File, first.Seq, last.Seq)
 		setLegWalkNote(l, "walk: "+lr.Source)
 		rep.Legs = append(rep.Legs, lr)
@@ -492,30 +496,25 @@ func legWalkNote(l *dungeon.Leg) string {
 	return ""
 }
 
-// viaHasCrumbs says the leg's plain via points are exactly the candidate's crumbs, in order: the leg already carries
-// the conversion's walk, with any special waypoint of ours still in place around them.
-func viaHasCrumbs(via []dungeon.Waypoint, ch *chain, cand *candidate) bool {
-	var plain []dungeon.Point
-	for i, w := range via {
-		if isSpecial(w) {
-			continue
-		}
-		// The ordinary waypoint a direct step launches from is ours, not a crumb: the swap kept it, and a rerun must
-		// recognize its own output.
-		if i+1 < len(via) && via[i+1].Direct && !via[i+1].GMCross {
-			continue
-		}
-		plain = append(plain, w.Point)
+// crumbNoteSpan reads the seq endpoints a retained crumb note names ("walk: Karrz <file> seq A-B"), for the report. It
+// never rebuilds the sequence ids: a route may number its rows sparsely, so the endpoints stand for the walk.
+func crumbNoteSpan(note string) string {
+	i := strings.LastIndex(note, " seq ")
+	if i < 0 {
+		return ""
 	}
-	if len(plain) != len(cand.idx) {
-		return false
+	span := note[i+len(" seq "):]
+	from, to, ok := strings.Cut(span, "-")
+	if !ok {
+		return ""
 	}
-	for k, i := range cand.idx {
-		if !nearPoint(plain[k], ch.crumbs[i].P) {
-			return false
-		}
+	if _, err := strconv.Atoi(from); err != nil {
+		return ""
 	}
-	return true
+	if _, err := strconv.Atoi(to); err != nil {
+		return ""
+	}
+	return "seq " + from + "-" + to
 }
 
 // foldedKept refuses a swapped via that lost a point the spawn audit folded into the leg, or reordered them: those

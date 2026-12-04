@@ -6,6 +6,7 @@ package world
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -728,5 +729,58 @@ func TestKnockBackPacketsAreGatedMapContent(t *testing.T) {
 				t.Fatal("a dropped packet started a flight")
 			}
 		})
+	}
+}
+
+// transportTeleportPacket is SMSG_MOVE_TELEPORT with the transport bit set and the transport GUID: the position is
+// then the deck offset in that transport's frame (Player::TeleportTo writes TeleportLocation::Location).
+func transportTeleportPacket(guid wire.GUID, seq uint32, x, y, z float32, transport wire.GUID) []byte {
+	b := wire.NewWriter()
+	wire.WritePackedGUID(b, guid)
+	b.WriteU32(seq)
+	b.WriteFloat32(x)
+	b.WriteFloat32(y)
+	b.WriteFloat32(z)
+	b.WriteFloat32(0) // facing
+	b.WriteBit(true)  // transport
+	b.WriteBit(false) // vehicle
+	b.WriteBit(false) // preload world
+	b.FlushBits()
+	wire.WritePackedGUID(b, transport)
+	return b.Bytes()
+}
+
+// TestTransportTeleportDoesNotConfirmALanding: a transport teleport carries a deck offset, not a world point. The
+// refused teleport must not settle the height or confirm a pending self landing at the deck's coordinates.
+func TestTransportTeleportDoesNotConfirmALanding(t *testing.T) {
+	s, rec := newTransferSession()
+	t0 := time.Unix(4600, 0)
+	rec.now = t0
+	s.self, s.mover.GUID = knockUnit, knockUnit
+	s.mover.X, s.mover.Y, s.mover.Z = 1000, 2000, 50
+	mustFeed(t, s, sideInstance, wire.SMSGMoveKnockBack, knockPacket(s.self, 8, 1, 0, 12.5, -9.5))
+	rec.now = t0.Add(1100 * time.Millisecond)
+	if err := s.flightTick(rec.now); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(knockRows(s)); got != 1 {
+		t.Fatalf("%d row(s) at the landing, want the takeoff only", got)
+	}
+	if s.landing == nil {
+		t.Fatal("no landing is pending, so the regression cannot be observed")
+	}
+	transport := wire.GUID{Low: 0x52, High: 0xF110000000000000}
+	err := feed(t, s, sideInstance, wire.SMSGMoveTeleport, transportTeleportPacket(s.self, 9, 1, 2, 3, transport))
+	if err == nil || !strings.Contains(err.Error(), "teleport onto a transport") {
+		t.Fatalf("the transport teleport was not refused: %v", err)
+	}
+	if got := len(knockRows(s)); got != 1 {
+		t.Fatalf("the deck offset confirmed a landing: %d row(s)", got)
+	}
+	if !s.zUnknown {
+		t.Fatal("the deck offset settled the height")
+	}
+	if s.landing == nil {
+		t.Fatal("the pending landing was dropped")
 	}
 }

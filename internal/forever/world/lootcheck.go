@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/pjerra/forever-agent/internal/forever/loot"
@@ -140,6 +141,7 @@ func (s *session) lootCandidates(x, y, z, reach float32, entry int32) []lootCand
 		}
 		add(o, "loot")
 	}
+	now := s.Now()
 	for _, o := range s.world.GameObjects(x, y, z) {
 		if entry != 0 {
 			if o.Info.Entry != entry {
@@ -149,7 +151,14 @@ func (s *session) lootCandidates(x, y, z, reach float32, entry int32) []lootCand
 			// Without an entry the run looks for what gives loot: a chest (GAMEOBJECT_TYPE_CHEST, SharedDefines.h).
 			continue
 		}
-		add(o, "open")
+		gx, gy, gz, known := s.world.PositionKnown(o, now)
+		if !known {
+			// A boat has no position this phase; 0,0,0 is not a place to open a chest at.
+			continue
+		}
+		if d := objects.Distance(x, y, z, gx, gy, gz); d <= reach {
+			out = append(out, lootCandidate{obj: o, dist: d, kind: "open"})
+		}
 	}
 	if entry != 0 {
 		for _, o := range s.world.Units(x, y, z) {
@@ -176,11 +185,19 @@ const objectAtRange float32 = 2
 // candidates are reported by position and distance only, and the caller picks one with --at.
 var ErrAmbiguousObject = errors.New("world: several game objects of the entry stand in range")
 
+// objectMatch is a game object of one entry with the world point that placed it. A transport's animated position
+// differs from its spawn fields, so the reach filter, --at and the ambiguity report must all use this one point.
+type objectMatch struct {
+	obj     *objects.Object
+	x, y, z float32
+	dist    float32
+}
+
 // objectCandidates names the objects of an ambiguity by where they stand and how far they are, with no identifier.
-func objectCandidates(matches []*objects.Object, dists []float32) []ObjectUseCandidate {
+func objectCandidates(matches []objectMatch) []ObjectUseCandidate {
 	out := make([]ObjectUseCandidate, 0, len(matches))
-	for i, o := range matches {
-		out = append(out, ObjectUseCandidate{X: o.X, Y: o.Y, Z: o.Z, Distance: dists[i]})
+	for _, m := range matches {
+		out = append(out, ObjectUseCandidate{X: m.x, Y: m.y, Z: m.z, Distance: m.dist})
 	}
 	return out
 }
@@ -188,7 +205,7 @@ func objectCandidates(matches []*objects.Object, dists []float32) []ObjectUseCan
 // chooseObject picks the one object among matches: --at names the nearest to that point within the tolerance, one
 // match is the one, and several matches without --at are ErrAmbiguousObject, because a use sent to the wrong object
 // opens someone else's door or loots someone else's chest.
-func (s *session) chooseObject(matches []*objects.Object, dists []float32, entry int32) (int, error) {
+func (s *session) chooseObject(matches []objectMatch, entry int32) (int, error) {
 	if len(matches) == 1 {
 		return 0, nil
 	}
@@ -204,8 +221,8 @@ func (s *session) chooseObject(matches []*objects.Object, dists []float32, entry
 	}
 	idx := -1
 	var near float32
-	for i, o := range matches {
-		d := objects.Distance(s.opts.AtX, s.opts.AtY, s.opts.AtZ, o.X, o.Y, o.Z)
+	for i, m := range matches {
+		d := objects.Distance(s.opts.AtX, s.opts.AtY, s.opts.AtZ, m.x, m.y, m.z)
 		if d > tol {
 			continue
 		}
@@ -220,23 +237,33 @@ func (s *session) chooseObject(matches []*objects.Object, dists []float32, entry
 	return idx, nil
 }
 
-// objectsOfEntry lists the game objects of one entry within reach of (x, y, z), nearest first, with their
-// distances. The world's list is already nearest first, so the first object past reach ends the walk.
-func (s *session) objectsOfEntry(x, y, z, reach float32, entry int32) ([]*objects.Object, []float32) {
-	var matches []*objects.Object
-	var dists []float32
+// objectsOfEntry lists the game objects of one entry within reach of (x, y, z), nearest first, with the world point
+// that placed each and its distance. A transport whose position is unknown (an unplaced boat) is left out: its deck
+// is not at 0,0,0.
+func (s *session) objectsOfEntry(x, y, z, reach float32, entry int32) []objectMatch {
+	var out []objectMatch
+	now := s.Now()
 	for _, o := range s.world.GameObjects(x, y, z) {
 		if o.Info.Entry != entry {
 			continue
 		}
-		d := objects.Distance(x, y, z, o.X, o.Y, o.Z)
-		if d > reach {
-			break
+		gx, gy, gz, known := s.world.PositionKnown(o, now)
+		if !known {
+			continue
 		}
-		matches = append(matches, o)
-		dists = append(dists, d)
+		d := objects.Distance(x, y, z, gx, gy, gz)
+		if d > reach {
+			continue
+		}
+		out = append(out, objectMatch{obj: o, x: gx, y: gy, z: gz, dist: d})
 	}
-	return matches, dists
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].dist != out[j].dist {
+			return out[i].dist < out[j].dist
+		}
+		return out[i].obj.GUID.Low < out[j].obj.GUID.Low
+	})
+	return out
 }
 
 func sortCandidates(c []lootCandidate) {
@@ -293,15 +320,15 @@ func (s *session) lootCheck(ctx context.Context) error {
 	// A game object is only opened when the choice is unambiguous: several objects of its entry in range are a
 	// guess at whose chest this is, the same refusal object-use makes, unless --at names one.
 	if target.obj.Info.HasGameObject || target.obj.Type == objects.TypeGameObject {
-		matches, dists := s.objectsOfEntry(x, y, z, reach, target.obj.Info.Entry)
-		idx, cerr := s.chooseObject(matches, dists, target.obj.Info.Entry)
+		matches := s.objectsOfEntry(x, y, z, reach, target.obj.Info.Entry)
+		idx, cerr := s.chooseObject(matches, target.obj.Info.Entry)
 		if cerr != nil {
 			if !errors.Is(cerr, ErrAmbiguousObject) {
 				return cerr
 			}
 			r := &s.report.Loot
 			r.Ambiguous = true
-			r.Candidates = objectCandidates(matches, dists)
+			r.Candidates = objectCandidates(matches)
 			s.opts.logf("loot-check: %d game objects with entry %d within %.0f yd; refusing to guess which one",
 				len(matches), target.obj.Info.Entry, reach)
 			for _, c := range r.Candidates {
@@ -313,9 +340,9 @@ func (s *session) lootCheck(ctx context.Context) error {
 		if len(matches) > 1 {
 			s.opts.logf("loot-check: %d game objects with entry %d within %.0f yd; --at (%.2f, %.2f, %.2f) picks the one at %.2f, %.2f, %.2f",
 				len(matches), target.obj.Info.Entry, reach, s.opts.AtX, s.opts.AtY, s.opts.AtZ,
-				matches[idx].X, matches[idx].Y, matches[idx].Z)
+				matches[idx].x, matches[idx].y, matches[idx].z)
 		}
-		target = lootCandidate{obj: matches[idx], dist: dists[idx], kind: target.kind}
+		target = lootCandidate{obj: matches[idx].obj, dist: matches[idx].dist, kind: target.kind}
 	}
 
 	if target.kind == "kill" {
@@ -434,14 +461,14 @@ func (s *session) objectUse(ctx context.Context) error {
 		reach = 40
 	}
 	x, y, z := s.MoverX(), s.MoverY(), s.MoverZ()
-	matches, dists := s.objectsOfEntry(x, y, z, reach, s.opts.Entry)
+	matches := s.objectsOfEntry(x, y, z, reach, s.opts.Entry)
 	rep := &s.report.ObjectUse
 	rep.Entry = s.opts.Entry
 	if len(matches) == 0 {
 		s.opts.logf("object-use: no game object with entry %d within %.0f yd", s.opts.Entry, reach)
 		return nil
 	}
-	idx, err := s.chooseObject(matches, dists, s.opts.Entry)
+	idx, err := s.chooseObject(matches, s.opts.Entry)
 	if err != nil {
 		if !errors.Is(err, ErrAmbiguousObject) {
 			return err
@@ -450,7 +477,7 @@ func (s *session) objectUse(ctx context.Context) error {
 		// opens someone else's door (or loots someone else's chest). Refuse, name each by where it stands, and end
 		// non-zero, so a script can tell a refusal from a use.
 		rep.Ambiguous = true
-		rep.Candidates = objectCandidates(matches, dists)
+		rep.Candidates = objectCandidates(matches)
 		s.opts.logf("object-use: %d game objects with entry %d within %.0f yd; refusing to guess which one",
 			len(matches), s.opts.Entry, reach)
 		for _, c := range rep.Candidates {
@@ -462,9 +489,9 @@ func (s *session) objectUse(ctx context.Context) error {
 	if len(matches) > 1 {
 		s.opts.logf("object-use: %d game objects with entry %d within %.0f yd; --at (%.2f, %.2f, %.2f) picks the one at %.2f, %.2f, %.2f",
 			len(matches), s.opts.Entry, reach, s.opts.AtX, s.opts.AtY, s.opts.AtZ,
-			matches[idx].X, matches[idx].Y, matches[idx].Z)
+			matches[idx].x, matches[idx].y, matches[idx].z)
 	}
-	target, dist := matches[idx], dists[idx]
+	target, dist := matches[idx].obj, matches[idx].dist
 	rep.Found = true
 	rep.Name = s.world.Name(target)
 	rep.Distance = dist

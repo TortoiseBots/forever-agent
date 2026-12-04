@@ -279,6 +279,51 @@ type tacticsSkip struct {
 	Reason string
 }
 
+// censusNonFleers reads the plan's own census notes for the entries they say do not flee. The plan's census is the
+// owner's count of the wing and wins over the source's Flees flag: a source row that says Flees for an entry the
+// census says does not flee is a conflict, and the tool keeps ours.
+//
+// The wording it reads is the census line's own: the entries immediately before "does not flee" or "do not flee"
+// (4295 4303 4540 do not flee), back to the previous punctuation.
+func censusNonFleers(p *dungeon.Plan) map[uint32]bool {
+	out := map[uint32]bool{}
+	digit := func(c byte) bool { return c >= '0' && c <= '9' }
+	for _, n := range p.Notes {
+		low := strings.ToLower(n)
+		for _, phrase := range []string{"does not flee", "do not flee"} {
+			for off := 0; ; {
+				i := strings.Index(low[off:], phrase)
+				if i < 0 {
+					break
+				}
+				i += off
+				j := i
+				for j > 0 && (low[j-1] == ' ' || low[j-1] == '\t') {
+					j--
+				}
+				for j > 0 && digit(low[j-1]) {
+					k := j
+					for k > 0 && digit(low[k-1]) {
+						k--
+					}
+					if e, err := strconv.ParseUint(low[k:j], 10, 32); err == nil {
+						out[uint32(e)] = true
+					}
+					j = k
+					for j > 0 && (low[j-1] == ' ' || low[j-1] == '\t') {
+						j--
+					}
+				}
+				off = i + len(phrase)
+				if off >= len(low) {
+					break
+				}
+			}
+		}
+	}
+	return out
+}
+
 // mergeTactics appends the plan-wide lists and each boss's summon kill_first. Existing entries keep their place, new
 // ones are appended once, and an entry with no spawn on the map is skipped (a summoned entry excepted: it has none by
 // definition).
@@ -337,7 +382,15 @@ func mergeTactics(p *dungeon.Plan, t *tacticsFile, spawns *spawnIndex) tacticsMe
 		}
 		return ""
 	}, &out.Skipped)
-	out.Fleers = appendMissing(&p.Fleers, fleers, "fleers", spawned, nil, &out.Skipped)
+	// A census that says an entry does not flee is the plan's own decision, like a list entry: the source's Flees
+	// flag does not override it.
+	nonFleers := censusNonFleers(p)
+	out.Fleers = appendMissing(&p.Fleers, fleers, "fleers", spawned, func(e uint32) string {
+		if nonFleers[e] {
+			return "conflict: kept ours (the plan's census says it does not flee)"
+		}
+		return ""
+	}, &out.Skipped)
 
 	for li := range p.Legs {
 		b := p.Legs[li].Boss

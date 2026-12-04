@@ -198,6 +198,18 @@ type Status struct {
 	ReconnectLimit   int            `json:"reconnect_limit,omitempty"`
 	Locale           string         `json:"locale"`
 	Addon            string         `json:"addon"`
+	// Transport is the transport the character's own object stands on; nil on the ground.
+	Transport *Transport `json:"transport,omitempty"`
+}
+
+// Transport is what a unit stands on: the transport's guid and the unit's offset in the transport's frame
+// (MovementInfo::TransportInfo).
+type Transport struct {
+	GUID GUID    `json:"guid"`
+	X    float32 `json:"x"`
+	Y    float32 `json:"y"`
+	Z    float32 `json:"z"`
+	O    float32 `json:"o"`
 }
 
 // Aura is one aura a unit holds: the spell, the caster's guid, the stack
@@ -253,6 +265,9 @@ type Unit struct {
 	CreatureFamily int32  `json:"creature_family,omitempty"`
 	// CC is true while an aura crowd-controls the unit; omitted when false.
 	CC bool `json:"cc,omitempty"`
+	// Transport is the transport the unit stands on; nil on the ground. While the transport is a placed elevator,
+	// X/Y/Z are the unit's world position from that offset.
+	Transport *Transport `json:"transport,omitempty"`
 }
 
 // Path is path_to/walk_path's answer: the session's route on its current map (serve's ServePath).

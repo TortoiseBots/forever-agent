@@ -40,7 +40,8 @@ function makeEl(tag) {
     appendChild(k) { kids.push(k); return k; },
     replaceChildren(...ks) { kids.length = 0; for (const k of ks) if (k != null) kids.push(k); },
     addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
-    querySelector() { return makeEl("null"); }
+    querySelector() { return makeEl("null"); },
+    getContext() { return { font: "", measureText(t) { return { width: String(t).length * 6.2 }; } }; } // the zone names' ruler
   };
 }
 
@@ -88,6 +89,7 @@ globalThis.PlanView = {
 };
 globalThis.RouteEdit = {};
 globalThis.RealRoute = { routeUrl() { return ""; }, parseDoc() { return {}; } };
+globalThis.MapDraw = require(path.join(path.dirname(appPath), "mapdraw.js")); // the real layer/zone rules, as the page loads them
 globalThis.RouteEditUI = { create() { return { ops() { return []; } }; } };
 
 // ---- load app.js as the page does, its own boot included (the boot fetch is settled below, before the tests) ----

@@ -187,7 +187,7 @@ func serveManifest(dir, tokenFile, account, character string, port int, noAuth, 
 }
 
 func foreverServeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	const usage = "usage: forever-agent forever serve [--rest host:port] [--rpc host:port] [--ca FILE] [--server-name NAME] [--build N] [--allow-instance-redirect] --account EMAIL --character NAME [--password-file FILE] [--listen HOST:PORT] [--dir DIR] [--token-file FILE] [--no-auth] [--navmesh DIR] [--parent MAP=PARENT] [--plans-dir DIR] [--disconnect-grace DURATION] [--allow-gm-units] [--addon on|off] [--capture-dir DIR] [--record DIR] [--settings FILE] [--force] [--login-budget ADDR] [--create RACE,CLASS[,SEX] (--create-choice OPTION:CHOICE ... | --create-no-appearance)]"
+	const usage = "usage: forever-agent forever serve [--rest host:port] [--rpc host:port] [--ca FILE] [--server-name NAME] [--build N] [--allow-instance-redirect] --account EMAIL --character NAME [--password-file FILE] [--listen HOST:PORT] [--dir DIR] [--token-file FILE] [--no-auth] [--navmesh DIR] [--db2 DIR] [--parent MAP=PARENT] [--plans-dir DIR] [--disconnect-grace DURATION] [--allow-gm-units] [--addon on|off] [--capture-dir DIR] [--record DIR] [--settings FILE] [--force] [--login-budget ADDR] [--create RACE,CLASS[,SEX] (--create-choice OPTION:CHOICE ... | --create-no-appearance)]"
 	fs := flag.NewFlagSet("forever serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var common foreverCommon
@@ -200,6 +200,7 @@ func foreverServeCmd(ctx context.Context, args []string, stdout, stderr io.Write
 	tokenFile := fs.String("token-file", "", "RPC bearer token file (default: rpc-<port>.token in --dir or the working directory)")
 	noAuth := fs.Bool("no-auth", false, "serve without a bearer token (loopback and Host checks only)")
 	navmesh := fs.String("navmesh", "", "mmaps folder that enables path_to and walk_path")
+	db2Dir := fs.String("db2", "", "client db2 folder (the server's dbc/<locale>): places elevators and the tram on their paths")
 	plansDir := fs.String("plans-dir", "dungeons", "folder map_snapshot reads a plan from")
 	parents := mapPairs{}
 	fs.Var(parents, "parent", "MAP=PARENT: an instance map whose missing tile comes from that parent (repeatable)")
@@ -454,6 +455,7 @@ func foreverServeCmd(ctx context.Context, args []string, stdout, stderr io.Write
 	}
 	opts := common.withLogin(result, stdout, world.Options{
 		AddonOff: addonOff,
+		DB2Dir:   *db2Dir,
 		Serve: &world.ServeConfig{
 			Listener:        ln,
 			Token:           token,
