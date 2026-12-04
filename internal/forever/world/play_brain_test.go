@@ -375,6 +375,9 @@ func TestPlayCastEndsForAMoveOutCast(t *testing.T) {
 	}
 	if n := f.countCore(wire.CMSGCancelCast); n == 0 {
 		t.Fatal("the cast ended by the move_out rule was not cancelled on the core")
+	}
+}
+
 // TestPlayPresetBrainAtSixteenCastsAtTheFightsMob: the live arm that failed on 2026-12-02 was a level-16 leader with
 // `--brain <class default preset>`, not a rotation file, and the mob's template was one the server's faction data did
 // not name. The preset's own class rotation must still cast at the mob the run fights, through the cast port, on the
