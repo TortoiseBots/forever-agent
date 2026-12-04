@@ -4,7 +4,7 @@ title: Scenarios
 description: "Write, check and run scenario files: scripted live tests that drive one or more agent sessions and check what came back."
 tags: [testing, scenarios, live, checks]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-04T01:30:00Z }
+generated: { by: forever-agent docs, at: 2026-12-04T03:30:00Z }
 sources:
   - id: scenario-cmd
     resource: cmd/forever-agent/scenario_cmd.go
@@ -87,8 +87,8 @@ A session's `token_file` is read for the RPC bearer token; with no `token_file` 
 |---|---|---|
 | `section` | `title` | a heading in the transcript |
 | `mark` | — | a clock mark in the transcript |
-| `gm` | `session`, `text`, `settle_s` | send text to the agent's GM console |
-| `bot` | `session`, `command`, `settle_s` | send a `.tb` module command |
+| `gm` | `session`, `text`, `quiet_ms`, `wait_ms`, `settle_s` | send text to the agent's GM console |
+| `bot` | `session`, `command`, `quiet_ms`, `wait_ms`, `settle_s` | send a `.tb` module command |
 | `soap` | `text`, `settle_s` | one console command over SOAP (needs the `--soap-*` flags) |
 | `addon_send` | `session`, `text`, `channel`, `prefix`, `to`, `settle_s` | send an add-on message |
 | `rpc` | `session`, `method`, `params`, `timeout_s`, `ignore_error`, `save`, `record_result`, `settle_s` | call one daemon method; `save` maps a var to a result path |
@@ -98,6 +98,8 @@ A session's `token_file` is read for the RPC bearer token; with no `token_file` 
 | `expect_not` | as `expect`, plus `within_s` | pass when no matching line appears in the window |
 | `check_db` | `table`, `where`, `op`, `rows`, `count`, `item`, `server`, `within_s` | read-only database count |
 | `check_rpc` | `session`, `method`, `params`, `path`, `equals`, `match`, `len`, `absent`, `within_s` | poll one RPC call until the value matches or the window ends |
+
+On a Forever session, `quiet_ms` and `wait_ms` (0-30000, 0 keeps the default) are the serve `gm` and `bot` methods' reply timing ([method index](../daemon/method-index.md)): a GM line whose answer is one short line ends after `quiet_ms` instead of the 1.5 s default quiet window, which is most of a scenario's time when it sets a scene with many GM lines. A short `quiet_ms`, or a `wait_ms` under the 1.5 s default on a line that answers, moves the wait rather than removing it when the next command follows at once: that command first drops what arrives until the reply has been quiet for the default window, and each late system line restarts that window (up to 30 s, after which the next command is not sent and fails saying the earlier reply's tail was still arriving after the drain cap). `wait_ms` never shortens a silent line's 3 s refusal window. A Turtle session's `gm` has no such parameters, and such a step is an `ERROR`.
 
 A step's `on_fail` overrides the file's: `continue` or `stop`. Check steps may carry a `name` used in the transcript. A `check_rpc` has no numeric tolerance: `equals` compares the value as it comes back.
 

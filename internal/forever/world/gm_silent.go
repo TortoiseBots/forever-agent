@@ -214,10 +214,14 @@ func (s *session) gmLinePrep(line string, o command.Options) (command.Options, f
 		return o, done, nil
 	}
 	o.Silent = true
-	if class == gmSilent && (o.Deadline <= 0 || o.Deadline > silentLineWait) {
+	if class == gmSilent {
 		// Silence can only be trusted once a refusal had its time: long enough for a loaded core, far shorter than
-		// the deadline of a line that has to reply.
+		// the deadline of a line that has to reply. A caller's deadline never shortens it (a refusal after a shorter
+		// wait would read as success); a caller's longer silence lengthens it.
 		o.Deadline = silentLineWait
+		if o.SilenceAtLeast > silentLineWait {
+			o.Deadline = o.SilenceAtLeast
+		}
 	}
 	if class == gmTeleport {
 		mark := s.teleportMark()
