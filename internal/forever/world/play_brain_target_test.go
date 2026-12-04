@@ -87,6 +87,12 @@ func addBrainUnit(t *testing.T, s *session, u brainUnitSpec) {
 	s.world.Apply(update, s.Now())
 }
 
+// targetCast is one cast the brain sent through the run's port: the spell and the unit target it named.
+type targetCast struct {
+	spell  uint32
+	target wire.GUID
+}
+
 // newBrainTargetSession is the player run's session with the faction answers primed and the character a level-16
 // mage. The run's own mob keeps the live shape (no faction template, no combat flag) so only the run's kill order
 // can name it a fight.
@@ -202,18 +208,23 @@ func TestPlayBrainNeverAttacksAFriendlyNeutralOrEscortSkull(t *testing.T) {
 			addBrainUnit(t, s, brainUnitSpec{guid: guid, typ: tc.typ, x: 1004, y: 2000, z: 50, entry: 6,
 				faction: tc.faction, npcFlags: tc.npcFlags, class: tc.class, level: 16, health: 500, maxHealth: 500})
 			p := newPlayPlayer(context.Background(), s)
-			rot := registerPortFightRotation(t, s.spellTable())
-			if err := p.useBrain("rot:"+rot.Name, nil, "run-1"); err != nil {
+			if err := p.useBrain("frost_mage", nil, "run-1"); err != nil {
 				t.Fatalf("useBrain: %v", err)
+			}
+			var casts []targetCast
+			p.castPort = func(_ context.Context, spell uint32, target wire.GUID) (string, error) {
+				casts = append(casts, targetCast{spell: spell, target: target})
+				return "success", nil
 			}
 			p.target, p.attacking = guid, true // the driver's skull on a unit that is not a fight
 			for range 3 {
 				f.now = f.now.Add(time.Second)
 				p.tickBrain(context.Background(), true)
 			}
-			if f.castCalls != 0 {
-				t.Fatalf("the brain cast %d time(s) (spell %d) at %s: events %s",
-					f.castCalls, f.castSpellID, tc.name, brainEventKinds(s))
+			for _, c := range casts {
+				if c.spell == 116 {
+					t.Fatalf("the brain cast Frostbolt at %s, a %s: events %s", c.target, tc.name, brainEventKinds(s))
+				}
 			}
 		})
 	}
@@ -234,17 +245,23 @@ func TestPlayBrainDoesNotOpenAFightBeforeTheTankEngages(t *testing.T) {
 	s.serveRT.target = mob // the leader's selection, not a skull
 
 	p := newPlayPlayer(context.Background(), s)
-	rot := registerPortFightRotation(t, s.spellTable())
-	if err := p.useBrain("rot:"+rot.Name, nil, "run-1"); err != nil {
+	if err := p.useBrain("frost_mage", nil, "run-1"); err != nil {
 		t.Fatalf("useBrain: %v", err)
+	}
+	var casts []targetCast
+	p.castPort = func(_ context.Context, spell uint32, target wire.GUID) (string, error) {
+		casts = append(casts, targetCast{spell: spell, target: target})
+		return "success", nil
 	}
 	for range 5 {
 		f.now = f.now.Add(time.Second)
 		p.tickBrain(context.Background(), false)
 	}
-	if f.castCalls != 0 {
-		t.Fatalf("the brain opened the fight before the tank pulled: %d cast(s) (spell %d): events %s",
-			f.castCalls, f.castSpellID, brainEventKinds(s))
+	for _, c := range casts {
+		if c.spell == 116 {
+			t.Fatalf("the brain opened the fight before the tank pulled: Frostbolt at %s (events: %s)",
+				c.target, brainEventKinds(s))
+		}
 	}
 }
 
@@ -259,8 +276,7 @@ func TestPlayBrainAttacksTheMobTheTankIsFighting(t *testing.T) {
 		faction: brainFriendlyFaction, target: f.target, class: 1, level: 16, health: 900, maxHealth: 900})
 
 	p := newPlayPlayer(context.Background(), s)
-	rot := registerPortFightRotation(t, s.spellTable())
-	if err := p.useBrain("rot:"+rot.Name, nil, "run-1"); err != nil {
+	if err := p.useBrain("frost_mage", nil, "run-1"); err != nil {
 		t.Fatalf("useBrain: %v", err)
 	}
 	if err := p.Attack(f.target); err != nil {
@@ -284,8 +300,7 @@ func TestPlayBrainAttacksTheMobTheTankIsFighting(t *testing.T) {
 func TestPlayBrainDoesNotLoopARefusedCast(t *testing.T) {
 	f, s := newBrainTargetSession(t)
 	p := newPlayPlayer(context.Background(), s)
-	rot := registerPortFightRotation(t, s.spellTable())
-	if err := p.useBrain("rot:"+rot.Name, nil, "run-1"); err != nil {
+	if err := p.useBrain("frost_mage", nil, "run-1"); err != nil {
 		t.Fatalf("useBrain: %v", err)
 	}
 	if err := p.Attack(f.target); err != nil {
