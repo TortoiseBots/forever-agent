@@ -4,6 +4,7 @@
 
 * **Fix**: A [scenario](testing/scenarios.md) `expect` that fails with `on_fail: continue` now unsets its `capture` targets: a later matcher filter or step that reads one is an `ERROR` naming the variable and the failed step (exit `15`), instead of filtering on the value captured earlier and passing on the wrong bot.
 * **Fix**: `$$` in a [scenario](testing/scenarios.md) matcher's `match` now expands to a literal `\$` (plain-text fields keep `$`), so `"^price: $$5$"` matches `price: $5`; a bare `$` had become RE2's end anchor and the line never matched.
+* **Update**: [navmesh and maps](dungeons/navmesh-and-maps.md#baking-the-map-folder-client-only) gains `forever-agent mapart-bake`: it bakes the dashboard map-art folder from the game client and the server's DB2 alone — `maps.json` and `minimap/<FileDataID>.png` from the WDT's MAID minimap tiles with `world_<id>.png` at the map's `art` size, `atlas.json`, `city.json`, `zone/947_full.png`, `zones.json`, `zone_shapes.json` and `atlas_fill_<id>.png` — with no add-on export and no client file written into the repository. `--out` must be new or empty, the bake publishes from a `.bake-staging-<pid>` folder and ends by checking its own output, and `--check` verifies a finished folder and writes nothing.
 
 ## 2026-12-03
 

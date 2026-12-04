@@ -1,0 +1,160 @@
+package mapart
+
+import (
+	"encoding/json"
+	"image"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/pjerra/forever-agent/internal/db2"
+)
+
+// bakeFixture writes the smallest folder CheckFolder accepts for map 0: one map with one tile, one atlas tile,
+// one city and the shared files.
+func bakeFixture(t *testing.T, dir string) {
+	t.Helper()
+	img := func(w, h int) *image.NRGBA { return image.NewNRGBA(image.Rect(0, 0, w, h)) }
+	doc := MapsDoc{
+		Source: mapsSource,
+		TileYd: TileYards,
+		Maps: []MapEntry{{
+			ID: 0, Name: "Eastern Kingdoms", Art: [2]int{64, 32},
+			Bounds: MapBounds{XN: 100, XS: -100, Y0: -100, Y1: 100},
+			Base:   "/map/world_0.png",
+			Tiles:  []MapTile{{File: "7.png", Fdid: 7, XN: 100, XS: 0, Y0: 0, Y1: 100}},
+			World:  &MapWorld{Frame: [8]float64{1, 2, 3, 4, 0.1, 0.2, 0.3, 0.4}, Crop: [4]int{1, 1, 2, 2}},
+		}},
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{
+		"maps.json":        raw,
+		"atlas.json":       []byte(`{"tiles":[{"i":5,"j":0,"map":0,"w":{"xN":1,"xS":0,"y0":0,"y1":1}}]}`),
+		"city.json":        []byte(`{"list":[{"id":1453,"map":0,"xN":1,"xS":0,"y0":0,"y1":1}]}`),
+		"zone_shapes.json": []byte(`{"source":"x","chunk":533.3333,"grid":1024,"tol":18,"maps":{"0":{},"1":{}},"sea_trim":{}}`),
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, pic := range map[string]*image.NRGBA{
+		"world_0.png":       img(64, 32),
+		"atlas/5_0.png":     img(1002, 668),
+		"city/1453.png":     img(1002, 668),
+		"zone/947_full.png": img(1002, 668),
+		"minimap/7.png":     img(512, 512),
+		"atlas_fill_0.png":  img(64, 32),
+	} {
+		if err := writeArtPNG(filepath.Join(dir, name), pic); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestCheckFolderAcceptsAWholeFolder(t *testing.T) {
+	dir := t.TempDir()
+	bakeFixture(t, dir)
+	if err := CheckFolder(dir, []uint32{0}); err != nil {
+		t.Fatalf("CheckFolder: %v", err)
+	}
+}
+
+// Every gap is one line of the error: a short base picture, a missing tile, a missing atlas or city picture, a
+// missing parchment and a zone_shapes.json without map 1.
+func TestCheckFolderNamesEveryProblem(t *testing.T) {
+	dir := t.TempDir()
+	bakeFixture(t, dir)
+	// The base picture is the wrong size.
+	if err := writeArtPNG(filepath.Join(dir, "world_0.png"), image.NewNRGBA(image.Rect(0, 0, 10, 10))); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"minimap/7.png", "atlas/5_0.png", "city/1453.png", "zone/947_full.png"} {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "zone_shapes.json"), []byte(`{"maps":{"0":{}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := CheckFolder(dir, []uint32{0, 1})
+	if err == nil {
+		t.Fatal("CheckFolder accepted a folder with six problems")
+	}
+	msg := err.Error()
+	for _, want := range []string{
+		"maps.json art is 64x32",
+		"minimap/7.png",
+		"atlas tile 5_0",
+		"city 1453",
+		"zone/947_full.png",
+		"map 1 is not in maps.json",
+		"zone_shapes.json has no map 1",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("check error does not name %q:\n%s", want, msg)
+		}
+	}
+}
+
+// The bake writes a new folder: an output path holding anything is refused before any read.
+func TestPrepareOutRefusesANonEmptyFolder(t *testing.T) {
+	dir := t.TempDir()
+	if err := prepareOut(dir); err != nil {
+		t.Fatalf("prepareOut on an empty folder: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "x"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareOut(dir); err == nil || !strings.Contains(err.Error(), "not empty") {
+		t.Fatalf("prepareOut on a non-empty folder = %v, want a refusal", err)
+	}
+	if err := prepareOut(filepath.Join(dir, "x")); err == nil {
+		t.Fatal("prepareOut accepted a file as the output folder")
+	}
+}
+
+// Publishing renames the staging folder's entries into the output folder and removes the staging folder: every
+// file is in place before the folder looks finished, and no staging name is left behind.
+func TestPublishMovesEveryEntry(t *testing.T) {
+	out := t.TempDir()
+	staging := stagingDir(out)
+	if err := os.MkdirAll(filepath.Join(staging, "minimap"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staging, "maps.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staging, "minimap", "7.png"), []byte("png"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := publish(staging, out); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	for _, name := range []string{"maps.json", "minimap/7.png"} {
+		if _, err := os.Stat(filepath.Join(out, name)); err != nil {
+			t.Errorf("%s did not land in the output folder: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(staging); !os.IsNotExist(err) {
+		t.Errorf("staging folder %s is still there", staging)
+	}
+}
+
+// The requested ids keep their order, duplicates are dropped, and an id Map.db2 does not carry is an error.
+func TestPickMapsKeepsOrder(t *testing.T) {
+	rows := []db2.Map{{ID: 1, MapName: "Kalimdor"}, {ID: 0, MapName: "Eastern Kingdoms"}}
+	got, err := pickMaps(rows, uniqueIDs([]uint32{0, 1, 0}))
+	if err != nil {
+		t.Fatalf("pickMaps: %v", err)
+	}
+	if len(got) != 2 || got[0].ID != 0 || got[1].ID != 1 {
+		t.Fatalf("pickMaps = %+v, want 0 then 1", got)
+	}
+	if _, err := pickMaps(rows, []uint32{5}); err == nil || !strings.Contains(err.Error(), "5") {
+		t.Fatalf("pickMaps with an unknown id = %v, want a refusal naming 5", err)
+	}
+}

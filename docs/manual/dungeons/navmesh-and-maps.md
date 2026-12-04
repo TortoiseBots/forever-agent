@@ -4,7 +4,7 @@ title: Navmesh and maps
 description: The mmap files every check and walk plans on, how the two generations differ, and the commands that draw maps, extract minimaps and read client data.
 tags: [dungeons, navmesh, maps, minimaps]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-01T21:30:00Z }
+generated: { by: forever-agent docs, at: 2026-12-04T03:10:00Z }
 sources:
   - id: planner
     resource: internal/navmesh/planner.go
@@ -28,6 +28,14 @@ sources:
     resource: internal/dashboard/minimap.go
   - id: casc-cat
     resource: cmd/forever-agent/casc_cmd.go
+  - id: mapart-bake-cmd
+    resource: cmd/forever-agent/mapart_bake_cmd.go
+  - id: mapart-bake
+    resource: internal/mapart/bake.go
+  - id: mapart-maps
+    resource: internal/mapart/maps.go
+  - id: mapart-fill
+    resource: internal/mapart/atlasfill.go
   - id: map-cmd
     resource: cmd/forever-agent/map_cmd.go
   - id: run-map
@@ -369,6 +377,45 @@ say) fails here instead of becoming a map the page silently drops.
 
 The pictures come from the game client and are never committed: the folder is produced locally and passed to
 `forever-agent dashboard --map-art DIR` at run time.
+
+## Baking the map folder (client only)
+
+`forever-agent mapart-bake` produces that source folder from the game client and the server's DB2 alone: no
+add-on export, no extracted client files. It reads `Map.db2` for each map's `WdtFileDataID`, the WDT's MAID chunk
+for the minimap FileDataIDs, the ADT area raster behind `zone_shapes.json`, and the map-art tables
+(`UiMapAssignment`, `UiMapXMapArt`, `UiMapArtTile`, `WorldMapOverlay`) through the native CASC reader.
+
+```bash
+forever-agent mapart-bake --casc <install dir> --product wowf --db2 <dbc dir> --out <folder> --maps 0,1
+forever-agent mapart-bake --out <folder> --maps 0,1 --check
+```
+
+`--casc` is the CASC install folder holding `.build.info`, `--product` picks its build row, `--db2` is the
+server's `dbc/<locale>` folder holding `Map.db2`, and `--maps` is a comma separated list of Map.db2 ids.
+`--out` must not exist or be empty; `--verbose` logs every phase and every skipped tile; `--check` reads a
+finished folder and writes nothing. A wrong `--casc` or `--db2` is a usage error before anything is read.
+
+The folder carries `maps.json` with `minimap/<FileDataID>.png` and `world_<map id>.png`, `atlas.json` with
+`atlas/<ui map>_0.png`, `city.json` with `city/<ui map>.png`, `zone/947_full.png`, `zones.json`,
+`zone_shapes.json` and `atlas_fill_<map id>.png` — the inputs the exporter above reads.
+
+Maps 0 and 1 keep the frames the dashboard's markers and atlas art were calibrated to (map 0 the known
+WorldMapArea bounds, map 1 UiMapAssignment 947's Kalimdor rectangle, the client's own parchment); every other
+map's frame is the union of its tiles, so nothing is stretched. Each map's `world.frame` is that map's UiMap 947
+assignment and `world.crop` is the land box of the base picture at the 0.5/99.5 percentile of brightness.
+
+`atlas_fill_<id>.png` is the layer under the atlas tiles: every atlas tile is drawn into the map's frame, and a
+hole that the painted art encloses is repainted from `world_<id>.png`, feathered at the edge; open sea stays
+transparent. A client atlas that is fully opaque leaves the file fully transparent, which is valid.
+
+The bake writes into `<folder>/.bake-staging-<pid>` and renames the folder's entries into `<folder>` only after
+every phase has run, so a failed bake does not pass for a finished folder; the error names the staging folder
+when a publish stops part way. It ends by running the same check `--check` runs (base pictures at their `art`
+size, every `maps.json` tile file, every atlas and city picture, `zone/947_full.png`, and `zone_shapes.json`'s
+maps 0 and 1 when either was baked), so a bake that exits 0 has everything the exporter reads.
+
+The pictures come from the game client and stay local: nothing from the install or the DB2 is written to the
+repository.
 
 # casc-cat
 
