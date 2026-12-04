@@ -4,12 +4,13 @@ package world
 //
 // Most GM commands answer a success with a PSendSysMessage, so a reply with no line at all used to be the error "the
 // server sent no reply". A good few do not (checked against the core's own handlers, cs_go.cpp, cs_tele.cpp,
-// cs_misc.cpp, cs_character.cpp, cs_learn.cpp and cs_npc.cpp):
+// cs_misc.cpp, cs_character.cpp, cs_learn.cpp, cs_npc.cpp and cs_guild.cpp):
 //
 //	.go xyz / creature / zonexy / ...   DoTeleport and the handlers around it print only a refusal
 //	.tele <place>                       HandleTeleCommand prints only a refusal (`.tele name`/`group` do print)
 //	.aura, .unaura (and their self forms), .revive, .respawn, .die, .damage, .cast
 //	.levelup (self), .learn, .npc add temp, .npc evade
+//	.guild create / delete / invite / uninvite   cs_guild.cpp: each returns the result with no line on success
 //
 // (`.modify hp|mana|rage|energy` is not on the list: it prints.) For such a line the refusal is the only text there
 // can be, so silence is accepted only when nothing can still arrive: the run lasts to its deadline with no line
@@ -79,6 +80,12 @@ func classifyGMLine(line string) (gmLineClass, teleportGoal) {
 		return gmSilent, teleportGoal{}
 	case "npc":
 		if len(f) >= 3 && f[1] == "add" && f[2] == "temp" || len(f) >= 2 && f[1] == "evade" {
+			return gmSilent, teleportGoal{}
+		}
+	case "guild":
+		// .guild rename and .guild info print; a failed create/delete/invite/uninvite prints the refusal or the
+		// command's syntax text, which is the error.
+		if len(f) >= 2 && (f[1] == "create" || f[1] == "delete" || f[1] == "invite" || f[1] == "uninvite") {
 			return gmSilent, teleportGoal{}
 		}
 	}
@@ -207,10 +214,14 @@ func (s *session) gmLinePrep(line string, o command.Options) (command.Options, f
 		return o, done, nil
 	}
 	o.Silent = true
-	if class == gmSilent && (o.Deadline <= 0 || o.Deadline > silentLineWait) {
+	if class == gmSilent {
 		// Silence can only be trusted once a refusal had its time: long enough for a loaded core, far shorter than
-		// the deadline of a line that has to reply.
+		// the deadline of a line that has to reply. A caller's deadline never shortens it (a refusal after a shorter
+		// wait would read as success); a caller's longer silence lengthens it.
 		o.Deadline = silentLineWait
+		if o.SilenceAtLeast > silentLineWait {
+			o.Deadline = o.SilenceAtLeast
+		}
 	}
 	if class == gmTeleport {
 		mark := s.teleportMark()

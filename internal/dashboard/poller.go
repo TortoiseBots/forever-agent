@@ -20,6 +20,7 @@ type Options struct {
 	TracesDir   string        // where the agents write run traces (read, never served)
 	PlansDirs   []string      // folders with dungeon plan files
 	MinimapDir  string        // images from `forever-agent minimap-extract` (<map>.png + <map>.json), drawn under the plan; "" for none
+	MapArtDir   string        // pre-baked map art (--map-art): <map id>.json manifests and the PNG tiles they name, drawn under the plan; "" for none
 	RecordsDir  string        // run record folders the 3D view replays (--records-dir); every read stays inside it
 	Interval    time.Duration // poll period
 	CallTimeout time.Duration // bound on one agent's polls

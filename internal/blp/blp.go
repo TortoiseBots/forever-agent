@@ -11,21 +11,32 @@ import (
 
 const headerSize = 148 + 1024
 
-// Decode returns the first (largest) mip level of a BLP2 file.
-func Decode(data []byte) (*image.NRGBA, error) {
+// Size returns the first (largest) mip level's dimensions without decoding it. A caller that allocates for the
+// pixels can refuse an implausible texture first: the decoder accepts up to 8192 a side, which is 256 MiB of RGBA.
+func Size(data []byte) (int, int, error) {
 	if len(data) < headerSize || string(data[:4]) != "BLP2" {
-		return nil, errors.New("blp: not a BLP2 file")
+		return 0, 0, errors.New("blp: not a BLP2 file")
 	}
 	le := binary.LittleEndian
 	if le.Uint32(data[4:]) != 1 {
-		return nil, errors.New("blp: JPEG-compressed BLP is not supported")
+		return 0, 0, errors.New("blp: JPEG-compressed BLP is not supported")
 	}
-	enc, alphaDepth, alphaEnc := data[8], data[9], data[10]
 	w, h := int(le.Uint32(data[12:])), int(le.Uint32(data[16:]))
-	off, size := int(le.Uint32(data[20:])), int(le.Uint32(data[84:]))
 	if w <= 0 || h <= 0 || w > 8192 || h > 8192 {
-		return nil, fmt.Errorf("blp: implausible size %dx%d", w, h)
+		return 0, 0, fmt.Errorf("blp: implausible size %dx%d", w, h)
 	}
+	return w, h, nil
+}
+
+// Decode returns the first (largest) mip level of a BLP2 file.
+func Decode(data []byte) (*image.NRGBA, error) {
+	w, h, err := Size(data)
+	if err != nil {
+		return nil, err
+	}
+	le := binary.LittleEndian
+	enc, alphaDepth, alphaEnc := data[8], data[9], data[10]
+	off, size := int(le.Uint32(data[20:])), int(le.Uint32(data[84:]))
 	if off < 0 || size < 0 || off > len(data) || off+size > len(data) {
 		return nil, errors.New("blp: mip 0 lies outside the file")
 	}
