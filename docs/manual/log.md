@@ -2,7 +2,7 @@
 
 ## 2026-12-04
 
-* **Fix**: The serve `gm` and `bot` reply timing never leaves a waited reply's late line for the next command: a `wait_ms` under the default quiet window (with no `quiet_ms`) now arms the same drain a short `quiet_ms` does, the drain restarts its quiet timer on each late line so a reply that spans more than one window is dropped whole, and a tail still arriving after 30 s fails the next command with the drain-cap error instead of sending into it. [Method index](daemon/method-index.md), [Scenarios](testing/scenarios.md).
+* **Fix**: The serve `gm` and `bot` reply timing never leaves a waited reply's late line for the next command: a `wait_ms` under the default quiet window (with no `quiet_ms`) now arms the same drain a short `quiet_ms` does, the drain restarts its quiet timer on each late system line (ordinary chat does not) so a reply that spans more than one window is dropped whole, and a tail still arriving after 30 s fails the next command with the drain-cap error instead of sending into it. [Method index](daemon/method-index.md), [Scenarios](testing/scenarios.md).
 
 ## 2026-12-03
 

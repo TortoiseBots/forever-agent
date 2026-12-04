@@ -367,10 +367,12 @@ func (s *Session) awaitTail(ctx context.Context, opts Options) error {
 // are that run's late reply, and the line this run is about to send must not collect them. The caller holds the
 // channel. The session still sees and logs every line; only this run's collector never gets them.
 //
-// The window is a quiet window: every line the drain reads restarts it at that line + the earlier run's TailQuiet, so
-// a multi-line reply that is still arriving is drained whole rather than cut at a fixed cutoff. MaxDrain bounds the
-// total wait; a drain that reaches it fails this run before it sends (ErrDrainTimeout) and keeps the last line's
-// cutoff for the run after it, as an interrupted drain does.
+// The window is a quiet window of the lines the next run's collector could take (replyCandidate): each such line
+// restarts it at that line + the earlier run's TailQuiet, so a multi-line reply that is still arriving is drained
+// whole rather than cut at a fixed cutoff. Another player's, the party's or the world's chat does not restart it: on a
+// busy server that traffic would otherwise hold the channel to the cap. MaxDrain bounds the total wait; a drain that
+// reaches it fails this run before it sends (ErrDrainTimeout) and keeps the last line's cutoff for the run after it,
+// as an interrupted drain does.
 func (s *Session) drainTail(ctx context.Context, opts Options) error {
 	until := s.drainUntil
 	if until.IsZero() || !opts.Now().Before(until) {
@@ -384,7 +386,10 @@ func (s *Session) drainTail(ctx context.Context, opts Options) error {
 	}
 	cutoff := until
 	hardStop := opts.Now().Add(MaxDrain)
-	feed := func(chat.Line) {
+	feed := func(line chat.Line) {
+		if !replyCandidate(line) {
+			return
+		}
 		if next := opts.Now().Add(quiet); next.After(cutoff) {
 			cutoff = next
 		}
@@ -482,8 +487,12 @@ func (s *Session) ExclusiveRun(ctx context.Context, opts Options, fn func() (*Re
 	}
 	defer s.release()
 	// No drain pump here: ExclusiveRun's caller (the run preflight) is not on the goroutine that owns the
-	// connection's packet loop, so it must not read packets. It waits the drain window out like the tail instead;
-	// fn installs its own tap at its own send, so a late line of the earlier reply never reaches it.
+	// connection's packet loop, so it must not read packets. drainTail's moving cutoff is driven by the lines a pump
+	// reads; without one, the wait can only be the fixed window noteTail computed (the earlier run's last line + its
+	// TailQuiet). That is safe here: the session's own loop still handles and logs every line while this wait runs,
+	// and fn's tap opens only at its own send in the same queued call, so no line the wait sees reaches fn; a line
+	// that arrives after it is the unsolicited tokenless traffic the preflight already documents it cannot exclude,
+	// and waiting longer would not bound that. drainTail narrows the same window wherever its caller can pump.
 	if s.drainUntil.After(s.tailUntil) {
 		s.tailUntil = s.drainUntil
 	}
@@ -759,6 +768,12 @@ func newCollector(line string, o Options) *collector {
 	return &collector{line: line, o: o, token: o.Token != "", start: now, deadline: now.Add(o.Deadline)}
 }
 
+// replyCandidate reports whether Feed reads a line as a reply: only the server's system text is one. Another player's
+// say, party, guild or world chat is not a reply, and this character's own say line only proves the command fell
+// through as chat (the echo), which ends a run rather than being collected. drainTail restarts its window on this same
+// rule, so ordinary chat cannot stretch a drain.
+func replyCandidate(line chat.Line) bool { return line.Type == chat.TypeSystem }
+
 // Feed takes one chat line. Only system text is a reply candidate; this character's own say line that is a
 // command is the core's fall-through refusal. The echo is checked after the first collected line too: a
 // notification, a late MOTD or an announcement can arrive first, and the say echo is the only proof that the
@@ -784,7 +799,7 @@ func (c *collector) Feed(line chat.Line) {
 			return
 		}
 	}
-	if line.Type != chat.TypeSystem {
+	if !replyCandidate(line) {
 		return
 	}
 	raw := line.Text

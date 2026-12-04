@@ -854,6 +854,8 @@ type timedLine struct {
 	after time.Duration
 	at    time.Time
 	text  string
+	// typ is the chat line's type; the zero value is chat.TypeSystem, which is what a reply is made of.
+	typ uint8
 }
 
 func (t *timedTransport) SendCommand(_ context.Context, line string) error {
@@ -870,7 +872,7 @@ func (t *timedTransport) Pump(ctx context.Context, feed func(chat.Line), done fu
 		rest := t.queue[:0]
 		for _, l := range t.queue {
 			if !l.at.After(*t.clock) {
-				feed(sys(l.text))
+				feed(chat.Line{Type: l.typ, Text: l.text})
 			} else {
 				rest = append(rest, l)
 			}
@@ -1043,6 +1045,64 @@ func TestSessionDrainRestartsOnEachLateLine(t *testing.T) {
 	}
 	if d := tr.sentAt[1].Sub(tr.sentAt[0]); d < 3100*time.Millisecond {
 		t.Fatalf("the second line was sent %v after the first, before the last late line had its quiet window", d)
+	}
+}
+
+// TestSessionDrainIgnoresOrdinaryChat: only a line the next collector could take (system text) restarts the drain's
+// quiet window; party and world chat during it does not, so bots talking in a dungeon cannot hold the next command to
+// the cap.
+func TestSessionDrainIgnoresOrdinaryChat(t *testing.T) {
+	clock := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	now := func() time.Time { return clock }
+	// Party and world chat inside the first window: the drain still ends when noteTail said it would.
+	tr := &timedTransport{clock: &clock, step: 10 * time.Millisecond, answers: map[string][]timedLine{
+		".first": {
+			{after: 0, text: "FIRST one"},
+			{after: 900 * time.Millisecond, text: "party talk", typ: chat.TypeParty},
+			{after: 1400 * time.Millisecond, text: "world talk", typ: chat.TypeChannel},
+		},
+		".second": {{after: 50 * time.Millisecond, text: "SECOND one"}},
+	}}
+	q := NewSession(tr)
+	rep, err := q.Run(context.Background(), ".first", Options{Quiet: 100 * time.Millisecond, TailQuiet: DefaultQuiet, Deadline: 5 * time.Second, Now: now})
+	if err != nil || len(rep.Raw) != 1 {
+		t.Fatalf("the first run: %v %q", err, rep.Raw)
+	}
+	rep, err = q.Run(context.Background(), ".second", Options{Deadline: 5 * time.Second, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Raw) != 1 || rep.Raw[0] != "SECOND one" {
+		t.Fatalf("the second reply is %q, want only its own line", rep.Raw)
+	}
+	if d := tr.sentAt[1].Sub(tr.sentAt[0]); d != DefaultQuiet {
+		t.Fatalf("the second line was sent %v after the first; chat during the drain moved the window", d)
+	}
+	// A system line inside the window moves the cutoff (here to 2900 ms); the party line after it does not extend it
+	// further (to 3500 ms), so the next command goes out at the cutoff the system line set.
+	clock = clock.Add(time.Hour)
+	tr = &timedTransport{clock: &clock, step: 10 * time.Millisecond, answers: map[string][]timedLine{
+		".first": {
+			{after: 0, text: "FIRST one"},
+			{after: 900 * time.Millisecond, text: "party talk", typ: chat.TypeParty},
+			{after: 1400 * time.Millisecond, text: "FIRST two"},
+			{after: 2000 * time.Millisecond, text: "party late", typ: chat.TypeParty},
+		},
+		".third": {{after: 50 * time.Millisecond, text: "THIRD one"}},
+	}}
+	q = NewSession(tr)
+	if _, err := q.Run(context.Background(), ".first", Options{Quiet: 100 * time.Millisecond, TailQuiet: DefaultQuiet, Deadline: 5 * time.Second, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	rep, err = q.Run(context.Background(), ".third", Options{Deadline: 5 * time.Second, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Raw) != 1 || rep.Raw[0] != "THIRD one" {
+		t.Fatalf("the third reply is %q, want only its own line", rep.Raw)
+	}
+	if d := tr.sentAt[1].Sub(tr.sentAt[0]); d != 2900*time.Millisecond {
+		t.Fatalf("the third line was sent %v after the first, want the 2900 ms cutoff the system line set", d)
 	}
 }
 
