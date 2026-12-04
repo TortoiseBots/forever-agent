@@ -11,10 +11,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pjerra/forever-agent/internal/foreverspells"
 	"github.com/pjerra/forever-agent/internal/spells"
 	"github.com/pjerra/forever-agent/internal/spellstate"
+	"github.com/pjerra/forever-agent/internal/world"
 )
 
 // foreverCheckpoints are the character levels a forever_ rotation is checked at: every spell of an
@@ -236,4 +238,44 @@ func TestForeverOnlySpellResolvesThroughTheRotationsHighest(t *testing.T) {
 			t.Errorf("%s: the Turtle check took a Forever-only spell", c.spell)
 		}
 	}
+}
+
+// TestForeverRotationsPlayTheFightAtSixteen is the live leader's level on the Forever class defaults: a level-16 frost
+// mage and arms warrior, a hostile mob in range, the run's swing already on. The first decision must be a cast at that
+// mob, the same criterion the player run's own level-16 tests hold the Go presets to, so the Forever files cover the
+// spells those tests use (Frostbolt, and an in-reach warrior ability) instead of only passing the data check.
+func TestForeverRotationsPlayTheFightAtSixteen(t *testing.T) {
+	t.Run("forever_frost_mage", func(t *testing.T) {
+		g := newFake(spFrostbolt)
+		g.self.Class, g.self.Level = ClassMage, 16
+		g.selected = mobA
+		g.addUnit(mob(mobA, selfG), 20, 0)
+		r := newRig(t, g, Params{Strategies: []string{"frost_mage"}, Rotation: "forever_frost_mage"})
+		d := r.tick(100 * time.Millisecond)
+		if d == nil || d.Result != ResultOK || d.Spell != spFrostbolt || d.Target != mobA {
+			t.Fatalf("the rotation's first decision was %+v (idle %q), want Frostbolt at the fight's mob", d, r.idle())
+		}
+	})
+	t.Run("forever_arms_warrior", func(t *testing.T) {
+		g := newFake(warriorSpells...)
+		g.self.Class, g.self.Level = ClassWarrior, 16
+		g.self.PowerType, g.self.Power, g.self.MaxPower = 1, 600, 1000
+		g.self.Health, g.self.MaxHealth = 1200, 1200
+		g.self.Auras = []world.Aura{stanceAura(stanceBattle, stanceSpells[stanceBattle])}
+		mf := &meleeFake{posFake: &posFake{fakeGame: g}, dodged: map[world.GUID]time.Time{}}
+		cfg := DefaultConfig()
+		cfg.Now = g.clk.Now
+		b, err := New(mf, cfg, Params{Strategies: []string{"arms_warrior"}, Rotation: "forever_arms_warrior"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &rig{t: t, g: g, b: b}
+		g.selected = mobA
+		g.addUnit(mob(mobA, selfG), 4, 0)
+		mf.setSwing(mobA)
+		d := r.tick(100 * time.Millisecond)
+		if d == nil || d.Result != ResultOK || d.Spell == 0 || d.Target != mobA {
+			t.Fatalf("the rotation's first decision was %+v (idle %q), want an ability at the fight's mob", d, r.idle())
+		}
+	})
 }
