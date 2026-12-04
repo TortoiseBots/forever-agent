@@ -258,7 +258,10 @@ func replyTiming(quietMS, waitMS int, defaultQuiet time.Duration) (command.Optio
 	opts.Quiet = time.Duration(quietMS) * time.Millisecond
 	opts.Deadline = time.Duration(waitMS) * time.Millisecond
 	opts.SilenceAtLeast = opts.Deadline
-	if opts.Quiet > 0 && opts.Quiet < defaultQuiet {
+	// A reply that ends before the normal quiet window has passed may still have a line on its way: the caller's
+	// quiet window cut it short, or wait_ms alone did (a deadline shorter than that window, with quiet_ms unset).
+	// The session's next run then reads and drops the late lines (command.Options.TailQuiet).
+	if (opts.Quiet > 0 && opts.Quiet < defaultQuiet) || (opts.Deadline > 0 && opts.Deadline < defaultQuiet) {
 		opts.TailQuiet = defaultQuiet
 	}
 	return opts, nil

@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pjerra/forever-agent/internal/forever/command"
 )
 
 // The gm and bot methods take the caller's reply timing: quiet_ms ends a tokenless reply after that long without a
@@ -143,4 +145,28 @@ func TestServeBotQuietMSEndsTheReplyEarly(t *testing.T) {
 	}
 	a.stop(t)
 	f.wait(t)
+}
+
+// TestReplyTimingDrainsAShortWait: wait_ms alone (no quiet_ms) can end a reply at its deadline with a line still on
+// the way, so it arms the drain exactly as a short quiet_ms does; a wait at the default window or above changes
+// nothing.
+func TestReplyTimingDrainsAShortWait(t *testing.T) {
+	for _, c := range []struct {
+		quietMS, waitMS int
+		want            time.Duration
+	}{
+		{0, 50, command.DefaultQuiet},
+		{0, 0, 0},
+		{0, 1500, 0},
+		{100, 0, command.DefaultQuiet},
+		{1500, 0, 0},
+	} {
+		opts, err := replyTiming(c.quietMS, c.waitMS, command.DefaultQuiet)
+		if err != nil {
+			t.Fatalf("quiet %d wait %d: %v", c.quietMS, c.waitMS, err)
+		}
+		if opts.TailQuiet != c.want {
+			t.Fatalf("quiet %d wait %d: TailQuiet %v, want %v", c.quietMS, c.waitMS, opts.TailQuiet, c.want)
+		}
+	}
 }
