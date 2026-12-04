@@ -648,7 +648,8 @@ type session struct {
 	nameAsks map[wire.GUID]nameAsk
 	// nameAskLast is when the last name query of a dungeon port went out (dungeonNameAskGap).
 	nameAskLast time.Time
-	// realmPingAt is when a serving session next pings the realm socket (serveRealmPing).
+	// realmPingAt is when the session next pings the realm socket (keepAlivePing; the serve idle tick and every
+	// session wait call it).
 	realmPingAt time.Time
 	// realmPingSerial is the last serial the realm socket's ping used; nameScanAt is when the idle tick next scans for
 	// unnamed players (serveIdleTick); cooldownScanAt is the 1 s cooldown-expiry tick.
@@ -3300,6 +3301,14 @@ func (s *session) nextCtx(ctx context.Context, what string, timeout time.Duratio
 func (s *session) nextExceptCtx(ctx context.Context, what string, timeout time.Duration, ignore int) (event, error) {
 	end := time.Now().Add(timeout)
 	for {
+		// The realm socket's keep-alive is every session's, not only the serving daemon's: a run that waits sends
+		// nothing on that socket, and its own 60 s read deadline (worldconn frames.go) ends the reader when no
+		// packet arrives for that long. The ping's value is the SMSG_PONG it draws: the core's CMSG_PING handler
+		// never resets its idle timer, so it is our read deadline the pong keeps fed. It is checked before a queued
+		// packet is handed back too: a busy session's queue can stay populated for long stretches, and a wait that
+		// never reaches the code below would then starve the ping. A wait that spans the ping's turn wakes for it
+		// below, so a long cast, walk or stay wait does not skip it either.
+		s.keepAlivePing()
 		// A packet the readers already delivered is handled before the link's death: it arrived first, and the
 		// logout's response may sit in the queue when the server closes that socket.
 		select {
@@ -3347,6 +3356,11 @@ func (s *session) nextExceptCtx(ctx context.Context, what string, timeout time.D
 				remaining = left
 			}
 		}
+		pingWake := false
+		if d := time.Until(s.realmPingAt); d > 0 && d < remaining {
+			remaining = d
+			pingWake = true
+		}
 		if remaining <= 0 {
 			if err := s.mapChangeTimedOut(); err != nil {
 				return event{}, err
@@ -3384,6 +3398,11 @@ func (s *session) nextExceptCtx(ctx context.Context, what string, timeout time.D
 			if silent {
 				s.markStale(silentSide(ignore))
 				return event{}, s.silenceLost(ignore)
+			}
+			// The keep-alive's turn is not this wait's end: it is sent at the top of the next pass, and the wait
+			// goes on for its own deadline.
+			if pingWake && time.Now().Before(end) {
+				continue
 			}
 			// The timer may have been shortened by the map change's own deadline: that ended the run, and it must
 			// not look like this wait's own timeout to a caller that treats one as the end of a stay.

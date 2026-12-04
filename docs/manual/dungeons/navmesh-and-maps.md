@@ -271,6 +271,105 @@ that is not a folder then is dropped with a stderr note, and every `GET /api/min
 after startup is not checked again: the route still answers 200 with the three unavailable slots. A picture is
 served from `/minimap/<map id>[.<kind>[-<n>f]].png`; `<map id>.status.json` is never served.
 
+# Map art
+
+`forever-agent dashboard --map-art DIR` adds a second, optional backdrop under the plan: pictures baked at more
+than one zoom, so a zoomed-in view keeps detail past the world map's own resolution (an atlas of tiles, capital
+floor plans). The folder is shared by every map and holds one `<map id>.json` manifest per map plus the PNGs it
+names, each path relative to the folder:
+
+```json
+{"map": 0, "name": "Eastern Kingdoms", "layers": [
+  {"id": "atlas", "label": "Drawn world map (atlas)", "max_ypp": 12,
+   "tiles": [{"file": "atlas/20_4.png", "x": -16000, "y": -7466.6, "w": 1421.6, "h": 1421.7}]}]}
+```
+
+`x` and `y` are the picture's top-left corner and `w` and `h` its size, in the drawing plane's yards — the same
+rectangle `OverlayRect` gives a minimap picture, so a tile sits exactly where the world map under it sits.
+`max_ypp` is the coarsest view the layer is drawn at, in yards per pixel (12 draws it only when zoomed in past
+12 yd/px); a layer without it draws at every zoom. Layers draw in the order they are listed, the first furthest
+back: the art grows over the picture slot the picker chose and stays under the plan, the grid and the markers. A
+base layer is drawn first, then every layer the zoom allows, the coarsest first, so detail lands on its base and a
+capital's floor plan lands on the atlas tiles.
+
+`style` is optional: `"terrain"` for the client's own terrain tiles, `"atlas"` for the hand-drawn world map. A
+layer without it is drawn in both styles. The map bar's `Terrain | Atlas` buttons pick one style for every map and
+the choice is kept in the browser's local storage; Terrain is the default.
+
+## The world frame
+
+`<DIR>/world.json` puts both continents on one canvas: the size of the client's world map in pixels and, for each
+continent, its own `UiMapAssignment` frame — the numbers the game uses to stand the player's arrow on its world
+map — and a terrain picture cropped to its land:
+
+```json
+{"w": 1002, "h": 668, "atlas": "world_atlas.png", "continents": [
+  {"map": 0, "name": "Eastern Kingdoms", "terrain": "world_crop_0.png",
+   "frame": [-16000, -7466.7, 6933.3, 8000, 0.5505, 0.0994, 0.8966, 0.8691]}]}
+```
+
+The page draws the world frame while the view is further out than 12 yards per pixel: `world_atlas.png` (the
+client's parchment, both continents and the Maelstrom) in Atlas style, or each continent's terrain crop placed on
+its own frame in Terrain style. The plan goes through its continent's frame, so it lands on the right landmass.
+Zooming in past 12 yd/px hands the frame to the continent under the cursor at the same scale; zooming out past it
+returns to the two-continent view, fitted, as the map opens. Without `world.json` a map is drawn at every zoom, as
+before.
+
+## Zone names and the zone under the cursor
+
+`<DIR>/zones.json` holds one box per zone (name, depth, and the `Region` rectangle in yards).
+`<DIR>/zone_shapes.json` holds the add-on's own 33.3-yard cell raster — one UiMap per cell — and the rings of every
+zone. Both are served as they are: `GET /api/mapdata/zones` and `GET /api/mapdata/zone-shapes`;
+`GET /api/mapdata/world` serves `world.json`. Each answers 404 with a one-line `reason` when the folder has no such
+file, reads through an `os.Root` anchored at the folder like every other served file, and refuses a file over 8 MB.
+
+A zone's name sits at the zone's own centre, never on the visible slice of it, and is dropped rather than moved
+when it would overlap a name already placed: the smallest box places first, a container (`depth` below 2) is never
+named, and a zone needs 52x20 px of itself on screen to earn a name. The zone under the cursor comes from the cell
+raster, never from the box, and is filled and stroked as its own rings. The character's own zone is in the card's
+header (`· in Elwynn Forest`): at a close zoom the zone under it fills the map and its centre is off screen.
+
+`GET /api/mapart` answers the index the page offers: `{maps: [{map, name}]}` for the lowest 64 valid manifest
+ids the folder holds, each read from its `<map id>.json` alone (a broken low id does not fill a slot, and the scan
+itself is bounded). `GET /api/mapart/<map id>` answers the manifest as `{map, name, layers: [{id, label, style, max_ypp, tiles: [{url, x, y, w, h}]}]}`.
+`GET /mapart/<map id>/<file>.png` serves one picture: only a `.png` inside the folder that the map's own manifest
+or `world.json` names (the world frame's atlas and each continent's land crop are listed in `world.json` alone,
+cached by that file's size and time). Every read and every served picture opens through an `os.Root` anchored at
+the folder, so the name is resolved and the file opened in one step — a link swapped in after a check cannot point
+outside it. A dashboard started without the flag, a map the folder has no manifest for, and a picture neither file
+names all answer 404 with a one-line `reason`, and the page draws nothing: the folder is optional throughout, and
+the manifest is read on each request, so a re-extract needs no restart.
+
+## Building the folder
+
+`tools/mapart/export_mapart.py` bakes the folder from a client extract: the minimap tile set (`maps.json`,
+`atlas.json`, `city.json`, `minimap/`, `atlas/`, `city/`, `world_<map id>.png`, `atlas_fill_<map id>.png`,
+`zone/947_full.png`) together with the add-on's `zones.json` and `zone_shapes.json`. It writes one `<map id>.json`
+per map with the PNGs it names, `world.json` with each continent's frame and land crop, and copies the two zone files;
+a `.mapart-stamp` marker records that the folder came from this tool.
+
+```
+python tools/mapart/export_mapart.py --map-dir <extract> --out <folder>
+python tools/mapart/export_mapart.py --map-dir <extract> --out <folder> --check
+```
+
+`--maps` narrows the export; maps with a world frame are always included. A rebuild is built and verified in a
+unique staging folder beside `--out`, carrying the export stamp and a staging marker that names that exact `--out`
+from the moment it is made, and swapped in only when it passes, so a failed run leaves the previous export in
+place. `--out` must be empty or carry the stamp this tool wrote: the stamp holds the tool's own name, so a file of
+that name from somewhere else is refused. Neither `--map-dir` nor `--out` may name a path the tool reserves for
+itself (`…mapart-old`, `…mapart-lock`, `…mapart-build-…`), so no command can publish an export into a folder the
+next rebuild manages. The destination is checked again just before the swap, and a folder that appeared or changed
+while the build ran is kept, never deleted. One export runs per `--out` at a time; a lock file beside the folder
+enforces it. The next run removes a killed run's staging folder only when its marker names this `--out` (a finished
+export published under a similar name is left alone), puts a parked previous export back only when that folder
+carries the stamp, and refuses a `--map-dir` that sits inside any path it manages. `--check` runs the verification
+alone: every manifest is held to the dashboard's own rules, so a layer with no tiles (a map with no capital art,
+say) fails here instead of becoming a map the page silently drops.
+
+The pictures come from the game client and are never committed: the folder is produced locally and passed to
+`forever-agent dashboard --map-art DIR` at run time.
+
 # casc-cat
 
 Writes one file out of a CASC install by FileDataID — the live check for the native reader of the encoding and root
