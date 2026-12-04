@@ -4,7 +4,7 @@ title: Scenarios
 description: "Write, check and run scenario files: scripted live tests that drive one or more agent sessions and check what came back."
 tags: [testing, scenarios, live, checks]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-03T18:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-04T02:15:00Z }
 sources:
   - id: scenario-cmd
     resource: cmd/forever-agent/scenario_cmd.go
@@ -97,7 +97,7 @@ A session's `token_file` is read for the RPC bearer token; with no `token_file` 
 | `check_db` | `table`, `where`, `op`, `rows`, `count`, `item`, `server`, `within_s` | read-only database count |
 | `check_rpc` | `session`, `method`, `params`, `path`, `equals`, `match`, `len`, `absent`, `within_s` | poll one RPC call until the value matches or the window ends |
 
-On a Forever session, `quiet_ms` and `wait_ms` (0-30000, 0 keeps the default) are the serve `gm` and `bot` methods' reply timing ([method index](../daemon/method-index.md)): a GM line whose answer is one short line ends after `quiet_ms` instead of the 1.5 s default quiet window, which is most of a scenario's time when it sets a scene with many GM lines. A short `quiet_ms` moves the wait rather than removing it when the next command follows at once: that command first drops what arrives until the default window has passed. `wait_ms` never shortens a silent line's 3 s refusal window. A Turtle session's `gm` has no such parameters, and such a step is an `ERROR`.
+On a Forever session, `quiet_ms` and `wait_ms` (0-30000, 0 keeps the default) are the serve `gm` and `bot` methods' reply timing ([method index](../daemon/method-index.md)): a GM line whose answer is one short line ends after `quiet_ms` instead of the 1.5 s default quiet window, which is most of a scenario's time when it sets a scene with many GM lines. A short `quiet_ms`, or a `wait_ms` under the 1.5 s default on a line that answers, moves the wait rather than removing it when the next command follows at once: that command first drops what arrives until the reply has been quiet for the default window, and each late line restarts that window (up to 30 s, after which the next command fails with the drain-cap error and sends nothing). `wait_ms` never shortens a silent line's 3 s refusal window. A Turtle session's `gm` has no such parameters, and such a step is an `ERROR`.
 
 A step's `on_fail` overrides the file's: `continue` or `stop`. Check steps may carry a `name` used in the transcript. A `check_rpc` has no numeric tolerance: `equals` compares the value as it comes back.
 

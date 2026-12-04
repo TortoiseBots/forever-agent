@@ -1,5 +1,9 @@
 # Directory Update Log
 
+## 2026-12-04
+
+* **Fix**: The serve `gm` and `bot` reply timing never leaves a waited reply's late line for the next command: a `wait_ms` under the default quiet window (with no `quiet_ms`) now arms the same drain a short `quiet_ms` does, the drain restarts its quiet timer on each late line so a reply that spans more than one window is dropped whole, and a tail still arriving after 30 s fails the next command with the drain-cap error instead of sending into it. [Method index](daemon/method-index.md), [Scenarios](testing/scenarios.md).
+
 ## 2026-12-03
 
 * **Update**: The serve `gm` method takes `quiet_ms` and `wait_ms`, and `bot` takes `quiet_ms`: the reply's quiet window (default 1.5 s) and the line's deadline, each at most 30 s, as `forever cmd-check --quiet`/`--timeout` already allowed. A script whose GM line answers with one short line no longer pays the 1.5 s window on every line; a silent line still waits its full 3 s refusal window (`wait_ms` can only lengthen it), a reply ended early by a short `quiet_ms` is drained before the next command is sent (so its late lines are never read as that command's), and a teleport still waits for the arrival. Scenario `gm` and `bot` steps take the same two keys. [Method index](daemon/method-index.md), [Scenarios](testing/scenarios.md).
