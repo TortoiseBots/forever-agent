@@ -839,3 +839,140 @@ func TestOneLineTokenReply(t *testing.T) {
 		t.Fatalf("refusal: err %v end %q lines %d", err3, rep3.End, len(rep3.Lines))
 	}
 }
+
+// timedTransport answers each sent line with lines at fixed offsets after the send, on a fake clock the pump advances,
+// so a reply's late line can arrive after its run has ended.
+type timedTransport struct {
+	clock   *time.Time
+	step    time.Duration
+	answers map[string][]timedLine
+	queue   []timedLine
+	sentAt  []time.Time
+}
+
+type timedLine struct {
+	after time.Duration
+	at    time.Time
+	text  string
+}
+
+func (t *timedTransport) SendCommand(_ context.Context, line string) error {
+	t.sentAt = append(t.sentAt, *t.clock)
+	for _, a := range t.answers[line] {
+		a.at = t.clock.Add(a.after)
+		t.queue = append(t.queue, a)
+	}
+	return nil
+}
+
+func (t *timedTransport) Pump(ctx context.Context, feed func(chat.Line), done func() bool) error {
+	for range 100000 {
+		rest := t.queue[:0]
+		for _, l := range t.queue {
+			if !l.at.After(*t.clock) {
+				feed(sys(l.text))
+			} else {
+				rest = append(rest, l)
+			}
+		}
+		t.queue = rest
+		if done() {
+			return nil
+		}
+		*t.clock = t.clock.Add(t.step)
+	}
+	return nil
+}
+
+// TestSessionDrainsTheLateLinesOfAShortQuietReply: a run whose caller set a short quiet window ends before its second
+// line; that line arrives while the next command's reply is being read. With TailQuiet the next run first drains until
+// the normal window has passed, so its reply is its own line only.
+func TestSessionDrainsTheLateLinesOfAShortQuietReply(t *testing.T) {
+	clock := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	now := func() time.Time { return clock }
+	tr := &timedTransport{clock: &clock, step: 10 * time.Millisecond, answers: map[string][]timedLine{
+		".first":  {{after: 100 * time.Millisecond, text: "FIRST one"}, {after: 400 * time.Millisecond, text: "FIRST two (late)"}},
+		".second": {{after: 50 * time.Millisecond, text: "SECOND one"}},
+	}}
+	q := NewSession(tr)
+	short := Options{Quiet: 150 * time.Millisecond, TailQuiet: 1500 * time.Millisecond, Deadline: 5 * time.Second, Now: now}
+	rep, err := q.Run(context.Background(), ".first", short)
+	if err != nil || len(rep.Raw) != 1 {
+		t.Fatalf("the first run: %v %+v", err, rep)
+	}
+	rep, err = q.Run(context.Background(), ".second", short)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Raw) != 1 || rep.Raw[0] != "SECOND one" {
+		t.Fatalf("the second reply is %q, want only its own line", rep.Raw)
+	}
+	if d := tr.sentAt[1].Sub(tr.sentAt[0]); d < 1600*time.Millisecond {
+		t.Fatalf("the second line was sent %v after the first, before the first reply's normal window had passed", d)
+	}
+	// Without TailQuiet (the old behaviour) the late line is read as the second command's.
+	clock = clock.Add(time.Hour)
+	tr.queue = nil
+	q = NewSession(tr)
+	short.TailQuiet = 0
+	q.Run(context.Background(), ".first", short)
+	rep, _ = q.Run(context.Background(), ".second", short)
+	if len(rep.Raw) != 2 {
+		t.Fatalf("control: without TailQuiet the second reply is %q, expected the leaked late line too", rep.Raw)
+	}
+}
+
+// TestSessionExclusiveRunWaitsTheDrainWithoutPumping: ExclusiveRun's caller is off the packet loop's goroutine, so it
+// waits a pending drain window out instead of pumping, and its fn starts only after the window.
+func TestSessionExclusiveRunWaitsTheDrainWithoutPumping(t *testing.T) {
+	clock := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	now := func() time.Time { return clock }
+	tr := &timedTransport{clock: &clock, step: 10 * time.Millisecond, answers: map[string][]timedLine{
+		".first": {{after: 100 * time.Millisecond, text: "FIRST one"}},
+	}}
+	q := NewSession(tr)
+	q.sleep = func(d time.Duration) { clock = clock.Add(d) }
+	if _, err := q.Run(context.Background(), ".first", Options{Quiet: 150 * time.Millisecond, TailQuiet: 1500 * time.Millisecond, Deadline: 5 * time.Second, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	last := clock.Add(-150 * time.Millisecond) // the reply's last line
+	pumps := 0
+	tr2 := &countingPump{timedTransport: tr, n: &pumps}
+	q.conn = tr2
+	var at time.Time
+	q.ExclusiveRun(context.Background(), Options{Now: now}, func() (*Reply, error) { at = clock; return &Reply{End: "echo"}, nil })
+	if pumps != 0 {
+		t.Fatalf("ExclusiveRun pumped %d times", pumps)
+	}
+	if at.Before(last.Add(1500 * time.Millisecond)) {
+		t.Fatalf("fn ran %v after the last line, before the drain window", at.Sub(last))
+	}
+}
+
+type countingPump struct {
+	*timedTransport
+	n *int
+}
+
+func (c *countingPump) Pump(ctx context.Context, feed func(chat.Line), done func() bool) error {
+	*c.n++
+	return c.timedTransport.Pump(ctx, feed, done)
+}
+
+// TestSessionNoDrainWhenNothingCanFollow: a silent line whose refusal window passed with nothing said, and a confirmed
+// effect, leave no drain for the next run even with a short quiet window.
+func TestSessionNoDrainWhenNothingCanFollow(t *testing.T) {
+	o := Options{Quiet: 100 * time.Millisecond, TailQuiet: 1500 * time.Millisecond, Silent: true, Now: time.Now}
+	for _, rep := range []*Reply{{End: "deadline"}, {End: "confirmed"}, nil} {
+		q := NewSession(&timedTransport{})
+		q.noteTail(rep, o)
+		if !q.drainUntil.IsZero() {
+			t.Fatalf("reply %+v armed a drain", rep)
+		}
+	}
+	q := NewSession(&timedTransport{})
+	q.noteTail(&Reply{End: "quiet", Raw: []string{"x"}, LastAt: time.Now()}, o)
+	if q.drainUntil.IsZero() {
+		t.Fatal("a reply ended by the short quiet window armed no drain")
+	}
+}

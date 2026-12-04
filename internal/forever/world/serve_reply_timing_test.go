@@ -37,23 +37,52 @@ func TestServeGMQuietMSEndsTheReplyEarly(t *testing.T) {
 	f.wait(t)
 }
 
-// TestServeGMWaitMSShortensASilentLine: a line that prints nothing when it works lasts its silence wait (3 s); wait_ms
-// shortens it and the line is still a success.
-func TestServeGMWaitMSShortensASilentLine(t *testing.T) {
+// TestServeGMWaitMSDoesNotShortenASilentLine: a line that prints nothing when it works lasts its silence wait, the
+// window a refusal has to arrive in; a shorter wait_ms does not shorten it, and a longer one lengthens it.
+func TestServeGMWaitMSDoesNotShortenASilentLine(t *testing.T) {
+	old := silentLineWait
+	silentLineWait = 700 * time.Millisecond
+	defer func() { silentLineWait = old }()
 	f := newFakeServer(t)
 	f.serveGMScript = func(said string) (bool, *[3]float32) { return strings.HasPrefix(said, ".respawn"), nil }
 	defer f.close()
 	a := startGM(t, f)
 	a.mustCall(t, "gm", map[string]any{"text": ".respawn"})
-	start := time.Now()
-	var out ServeCommand
-	json.Unmarshal(a.mustCall(t, "gm", map[string]any{"text": ".respawn", "wait_ms": 300}), &out)
-	if d := time.Since(start); d > 2*time.Second {
-		t.Fatalf("wait_ms 300 on a silent line took %v", d)
+	for _, c := range []struct {
+		waitMS int
+		least  time.Duration
+	}{{100, 650 * time.Millisecond}, {1200, 1150 * time.Millisecond}} {
+		start := time.Now()
+		var out ServeCommand
+		json.Unmarshal(a.mustCall(t, "gm", map[string]any{"text": ".respawn", "wait_ms": c.waitMS}), &out)
+		if d := time.Since(start); d < c.least {
+			t.Fatalf("wait_ms %d on a silent line ended after %v, want at least %v", c.waitMS, d, c.least)
+		}
+		if !out.Complete || len(out.Lines) != 0 {
+			t.Fatalf("the silent line answered %+v", out)
+		}
 	}
-	if !out.Complete || len(out.Lines) != 0 {
-		t.Fatalf("the silent line answered %+v", out)
+	a.stop(t)
+	f.wait(t)
+}
+
+// TestServeGMShortWaitKeepsADelayedRefusal: a silent line's refusal that arrives after the caller's wait_ms (but
+// inside the line's own refusal window) is still the refusal, never a success with no lines.
+func TestServeGMShortWaitKeepsADelayedRefusal(t *testing.T) {
+	old := silentLineWait
+	silentLineWait = 900 * time.Millisecond
+	defer func() { silentLineWait = old }()
+	f := newFakeServer(t)
+	f.serveGMSay = func(said string) (string, bool) {
+		if !strings.HasPrefix(said, ".respawn") {
+			return "", false
+		}
+		time.Sleep(300 * time.Millisecond) // a loaded core: the refusal comes after the caller's 50 ms
+		return "You must select a creature.", true
 	}
+	defer f.close()
+	a := startGM(t, f)
+	a.mustFail(t, "gm", map[string]any{"text": ".respawn", "wait_ms": 50, "quiet_ms": 50}, -32003, "You must select a creature")
 	a.stop(t)
 	f.wait(t)
 }

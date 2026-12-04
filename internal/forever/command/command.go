@@ -118,6 +118,14 @@ type Options struct {
 	// still be on its way: with no line, the run lasts to Deadline (or to Confirm) and that is the success; a line
 	// ends it at the quiet window as any reply does, and the caller reads the line as what it is, a refusal.
 	Silent bool
+	// SilenceAtLeast is a caller's longer silence for a Silent line: the line's own refusal window still applies,
+	// and a value above it lengthens the wait (the serve gm method's wait_ms). A shorter value never shortens it:
+	// a refusal that comes after a shortened window would otherwise read as success.
+	SilenceAtLeast time.Duration
+	// TailQuiet, when longer than Quiet, is how long after this run's last line a late line of its reply may still
+	// arrive: a caller's short Quiet ends the reply early, and the next run on the same Session first reads and
+	// drops the lines that arrive until then, so a late line of this reply is never taken for the next one's.
+	TailQuiet time.Duration
 	// Confirm, when set on a tokenless run, is asked each time the pump looks: true ends the run at once as
 	// confirmed (End "confirmed"), the effect having been seen by the caller itself.
 	Confirm func() bool
@@ -249,6 +257,9 @@ type Session struct {
 	hold      chan struct{}
 	conn      Transport
 	tailUntil time.Time // no untagged line of an earlier run can still arrive before this
+	// drainUntil: an earlier run ended early on a caller's short quiet window (Options.TailQuiet); the next run reads
+	// and drops the lines that arrive before this, then sends.
+	drainUntil time.Time
 	// sleep waits for the tail window; nil means a real timer. Tests drive it with their clock.
 	sleep func(time.Duration)
 }
@@ -305,6 +316,9 @@ func (s *Session) runLocked(ctx context.Context, line string, opts Options) (*Re
 	if err := opts.normalise(); err != nil {
 		return nil, err
 	}
+	if err := s.drainTail(ctx, opts); err != nil {
+		return nil, err
+	}
 	if opts.Token != "" {
 		if err := s.awaitTail(ctx, opts); err != nil {
 			return nil, err
@@ -338,9 +352,53 @@ func (s *Session) awaitTail(ctx context.Context, opts Options) error {
 	}
 }
 
+// drainTail reads and drops the lines that arrive before an earlier run's drain window ends (Options.TailQuiet): they
+// are that run's late reply, and the line this run is about to send must not collect them. The caller holds the
+// channel. The session still sees and logs every line; only this run's collector never gets them.
+func (s *Session) drainTail(ctx context.Context, opts Options) error {
+	until := s.drainUntil
+	if until.IsZero() || !opts.Now().Before(until) {
+		s.drainUntil = time.Time{}
+		return ctx.Err()
+	}
+	err := s.conn.Pump(ctx, func(chat.Line) {}, func() bool { return !opts.Now().Before(until) })
+	if err == nil && !opts.Now().Before(until) {
+		s.drainUntil = time.Time{}
+	}
+	// An interrupted drain keeps its window: the next run drains the rest.
+	return err
+}
+
+// replyIsOver reports a reply that nothing more can follow: a tokened run's own end marker, a line said aloud as chat
+// (echo), a confirmed effect (teleport), and a silent line whose whole refusal window passed with nothing said.
+func replyIsOver(rep *Reply, opts Options) bool {
+	switch {
+	case rep.End == "echo", rep.End == "confirmed":
+		return true
+	case opts.Token != "" && rep.Complete:
+		return true
+	case opts.Silent && rep.End == "deadline" && len(rep.Raw) == 0:
+		return true
+	}
+	return false
+}
+
 // noteTail records where this run's untagged lines can still arrive: the same rule Run applies to its own reply, so a
 // run that follows it on this channel (queued or ExclusiveRun) can wait the tail out.
 func (s *Session) noteTail(rep *Reply, opts Options) {
+	s.drainUntil = time.Time{}
+	if opts.TailQuiet > opts.Quiet && rep != nil && !replyIsOver(rep, opts) {
+		// The reply ended on the caller's short quiet window (or its deadline): a line of it may still come within
+		// the normal window, so the next run drains until then. A run that never sent (no reply) leaves nothing.
+		last := time.Time{}
+		if rep != nil {
+			last = rep.LastAt
+		}
+		if last.IsZero() {
+			last = opts.Now()
+		}
+		s.drainUntil = last.Add(opts.TailQuiet)
+	}
 	terminated := false
 	if rep != nil {
 		switch rep.End {
@@ -383,6 +441,13 @@ func (s *Session) ExclusiveRun(ctx context.Context, opts Options, fn func() (*Re
 		return nil, err
 	}
 	defer s.release()
+	// No drain pump here: ExclusiveRun's caller (the run preflight) is not on the goroutine that owns the
+	// connection's packet loop, so it must not read packets. It waits the drain window out like the tail instead;
+	// fn installs its own tap at its own send, so a late line of the earlier reply never reaches it.
+	if s.drainUntil.After(s.tailUntil) {
+		s.tailUntil = s.drainUntil
+	}
+	s.drainUntil = time.Time{}
 	if err := s.awaitTail(ctx, opts); err != nil {
 		return nil, err
 	}

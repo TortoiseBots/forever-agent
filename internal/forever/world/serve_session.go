@@ -195,25 +195,25 @@ const (
 // serveBot runs one module line. The prefix is checked here so this method cannot be used to say arbitrary chat.
 // maxLines lifts the tokenless reply's line cap (the collector's own bound still clamps it); 0 keeps the default.
 // quiet ends a tokenless reply after that long without a new line; 0 keeps the session's default.
-func (s *session) serveBot(ctx context.Context, line string, wait time.Duration, maxLines int, quiet time.Duration) (*command.Reply, error) {
+func (s *session) serveBot(ctx context.Context, line string, waitMS, maxLines, quietMS int) (*command.Reply, error) {
 	line = strings.TrimSpace(line)
 	lower := strings.ToLower(line)
 	if !strings.HasPrefix(lower, serveBotPrefix+" ") && !strings.HasPrefix(lower, serveTBPrefix) {
 		return nil, errors.New("bot: the line must start with " + serveBotPrefix + " or " + serveTBPrefix)
 	}
-	return s.serveCommandLine(ctx, line, wait, maxLines, quiet)
+	return s.serveCommandLine(ctx, line, waitMS, maxLines, quietMS)
 }
 
 // serveCommandLine runs one command through the session's serialised command channel. A `.bot` line is an owner
 // command: a normal player (a Battle.net owner) runs it, so it is sent without the GM probe. Every other line
 // (`.tb`, the GM lines) confirms the GM guard on first use.
-func (s *session) serveCommandLine(ctx context.Context, line string, wait time.Duration, maxLines int, quiet time.Duration) (*command.Reply, error) {
+func (s *session) serveCommandLine(ctx context.Context, line string, waitMS, maxLines, quietMS int) (*command.Reply, error) {
 	if !s.gmConfirmed && !isOwnerLine(line) {
 		if err := s.confirmGM(ctx); err != nil {
 			return nil, err
 		}
 	}
-	opts, err := replyTiming(quiet, wait)
+	opts, err := replyTiming(quietMS, waitMS, s.defaultCommandQuiet())
 	if err != nil {
 		return nil, err
 	}
@@ -224,23 +224,43 @@ func (s *session) serveCommandLine(ctx context.Context, line string, wait time.D
 	return s.serveRunLine(ctx, line, opts)
 }
 
+// defaultCommandQuiet is the quiet window a line gets when its caller sets none: the session's, else the command
+// default.
+func (s *session) defaultCommandQuiet() time.Duration {
+	if s.opts.CommandQuiet > 0 {
+		return s.opts.CommandQuiet
+	}
+	return command.DefaultQuiet
+}
+
 // maxReplyWait bounds both reply timings a caller may set: the quiet window and the deadline.
 const maxReplyWait = 30 * time.Second
 
-// replyTiming turns a caller's quiet window and deadline into command options; zero keeps the session's default.
-func replyTiming(quiet, wait time.Duration) (command.Options, error) {
+// replyTiming turns a caller's quiet window and deadline, in milliseconds, into command options; zero keeps the
+// session's default. The bounds are checked on the milliseconds, before any conversion can overflow.
+//
+// Two floors keep a short timing from changing what a reply means. A quiet window shorter than the session's
+// (defaultQuiet) still ends the reply early, but the session's next run first drains whatever arrives until the
+// default window has passed (command.Options.TailQuiet), so a late line of this reply is never read as the next
+// command's answer or refusal. And wait_ms on a line that prints nothing when it works can only lengthen its silence
+// wait (gmLinePrep, command.Options.SilenceAtLeast): a refusal that comes after a shortened wait would read as success.
+func replyTiming(quietMS, waitMS int, defaultQuiet time.Duration) (command.Options, error) {
 	opts := command.Options{}
-	if quiet < 0 || wait < 0 {
+	if quietMS < 0 || waitMS < 0 {
 		return opts, errors.New("quiet_ms and wait_ms must not be negative")
 	}
-	if quiet > maxReplyWait {
+	if quietMS > int(maxReplyWait/time.Millisecond) {
 		return opts, errors.New("a command's quiet window is at most 30s")
 	}
-	if wait > maxReplyWait {
+	if waitMS > int(maxReplyWait/time.Millisecond) {
 		return opts, errors.New("a command deadline is at most 30s")
 	}
-	opts.Quiet = quiet
-	opts.Deadline = wait
+	opts.Quiet = time.Duration(quietMS) * time.Millisecond
+	opts.Deadline = time.Duration(waitMS) * time.Millisecond
+	opts.SilenceAtLeast = opts.Deadline
+	if opts.Quiet > 0 && opts.Quiet < defaultQuiet {
+		opts.TailQuiet = defaultQuiet
+	}
 	return opts, nil
 }
 

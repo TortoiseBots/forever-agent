@@ -716,7 +716,7 @@ func registerServeMethods(srv *rpc.Server, st *serveState) {
 		if err := s.serveGMUnitLine("gm", p.Text); err != nil {
 			return ServeCommand{}, err
 		}
-		base, err := replyTiming(time.Duration(p.QuietMS)*time.Millisecond, time.Duration(p.WaitMS)*time.Millisecond)
+		base, err := replyTiming(p.QuietMS, p.WaitMS, s.defaultCommandQuiet())
 		if err != nil {
 			return ServeCommand{}, err
 		}
@@ -754,7 +754,7 @@ func registerServeMethods(srv *rpc.Server, st *serveState) {
 				return ServeCommand{}, err
 			}
 		}
-		rep, err := s.serveBot(ctx, p.Line, time.Duration(p.WaitMS)*time.Millisecond, p.MaxLines, time.Duration(p.QuietMS)*time.Millisecond)
+		rep, err := s.serveBot(ctx, p.Line, p.WaitMS, p.MaxLines, p.QuietMS)
 		if err != nil {
 			return ServeCommand{}, err
 		}
