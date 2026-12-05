@@ -5,13 +5,17 @@ package main
 // map's tiles. The tiles are never committed; without them the test checks the plan's own data only.
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/pjerra/forever-agent/internal/dungeon"
 	"github.com/pjerra/forever-agent/internal/navmesh"
+	"github.com/pjerra/forever-agent/internal/worldspawn"
 )
 
 func loadRuinsOfLordaeron(t *testing.T) *dungeon.Plan {
@@ -24,7 +28,9 @@ func loadRuinsOfLordaeron(t *testing.T) *dungeon.Plan {
 }
 
 // TestForeverRuinsOfLordaeronPlan: the five planned bosses in route order, Viktor the Vile out (the Warm Kindling's
-// game object starts his event, which the run leader can neither light nor wait on), and The Abandoned a units hold.
+// game object starts his event, which the run leader can neither light nor wait on), The Abandoned a units hold after
+// the courtyard pulls (where the 2026-12-05 live run showed the statue event starting), and the outer portal that lets
+// a player-led run start at the entrance.
 func TestForeverRuinsOfLordaeronPlan(t *testing.T) {
 	p := loadRuinsOfLordaeron(t)
 	if p.Map != 2999 {
@@ -39,17 +45,39 @@ func TestForeverRuinsOfLordaeronPlan(t *testing.T) {
 	if p.EntranceTrigger != 0 {
 		t.Errorf("entrance_trigger = %d: map 2999's entrance is a server-side area trigger, there is no client trigger", p.EntranceTrigger)
 	}
+	// The official entrance's server-side area trigger (areatrigger SpawnId 5 of 2026_10_11_00): map 0, 1804.4 180.0 70.4.
+	if p.Portal == nil {
+		t.Fatal("no portal: forever dungeon-play refuses not-near-portal without the entrance's outer point")
+	}
+	if p.Portal.Map != 0 || math.Abs(float64(p.Portal.X)-1804.4) > 0.01 || math.Abs(float64(p.Portal.Y)-180.0) > 0.01 || math.Abs(float64(p.Portal.Z)-70.4) > 0.01 {
+		t.Errorf("portal = %+v, want map 0 at 1804.4 180.0 70.4 (the official entrance area trigger)", *p.Portal)
+	}
+	if p.OutsideTele != "" {
+		t.Errorf("outside_tele = %q: game_tele has no row at the outer entrance", p.OutsideTele)
+	}
 	var bosses []uint32
-	for _, l := range p.Legs {
+	statueLeg, rathmaelLeg := -1, -1
+	for i, l := range p.Legs {
 		if l.Boss == nil {
-			t.Errorf("leg %q has no boss", l.Name)
+			if l.Name != "courtyard" {
+				t.Errorf("leg %q has no boss and is not the courtyard leg", l.Name)
+			}
 			continue
 		}
 		bosses = append(bosses, l.Boss.Entry)
+		switch l.Boss.Entry {
+		case 250631:
+			statueLeg = i
+		case 250657:
+			rathmaelLeg = i
+		}
 	}
-	want := []uint32{250483, 250660, 250657, 250631, 256097}
+	want := []uint32{250483, 250660, 250631, 250657, 256097}
 	if !slices.Equal(bosses, want) {
 		t.Errorf("bosses = %v, want the route order %v", bosses, want)
+	}
+	if statueLeg < 0 || rathmaelLeg < 0 || statueLeg > rathmaelLeg {
+		t.Errorf("the statue event leg is at %d and Rath'mael's at %d: the event starts during the courtyard pulls and the graveyard follows it", statueLeg, rathmaelLeg)
 	}
 	if slices.Contains(bosses, 256035) {
 		t.Error("Viktor the Vile (256035) is in the plan: his event needs the Warm Kindling (game object 176594) lit")
@@ -144,5 +172,94 @@ func TestForeverRuinsOfLordaeronOnTheMesh(t *testing.T) {
 	}
 	if off > 0 {
 		t.Errorf("%d plan points are off the Forever mesh", off)
+	}
+}
+
+// TestForeverRuinsOfLordaeronPatrols: every Living Monstrosity 250689 waypoint spawn a pull group stands on declares
+// that spawn's creature_movement loop, so plan-export writes it role=patrol and the run leader matches it along the path
+// instead of waiting on it as a static pack member. The 2026-12-05 run paused at step 44 ("pack not cleared: 250689 ...
+// is 33.2 yd out and did not come within 60 s"): spawn 21300243's loop comes no closer than 16.3 yd to the group's
+// centre, over the 10 yd a one-position pull exports, so the group now carries radius 20.
+func TestForeverRuinsOfLordaeronPatrols(t *testing.T) {
+	w, _, err := worldspawn.Load(filepath.Join("testdata", "map2999"), 2999)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := loadRuinsOfLordaeron(t)
+	loops := map[uint64]worldspawn.Patrol{}
+	for _, pt := range w.Patrols {
+		for _, g := range pt.SpawnGUIDs {
+			loops[g] = pt
+		}
+	}
+	const mover = 250689
+	declared := 0
+	for li := range p.Legs {
+		for gi := range p.Legs[li].PullGroups {
+			g := &p.Legs[li].PullGroups[gi]
+			if !slices.Contains(g.Entries, mover) {
+				continue
+			}
+			for _, pos := range g.Positions {
+				var spawn *worldspawn.Spawn
+				for si := range w.Spawns {
+					s := &w.Spawns[si]
+					if s.Entry != mover || s.MovementType != 2 {
+						continue
+					}
+					if math.Hypot(float64(s.Pos.X-pos.X), float64(s.Pos.Y-pos.Y)) > 0.01 || math.Abs(float64(s.Pos.Z-pos.Z)) > 0.01 {
+						continue
+					}
+					spawn = s
+				}
+				if spawn == nil {
+					continue
+				}
+				loop, ok := loops[spawn.GUID]
+				if !ok {
+					t.Fatalf("spawn %d walks movement_type 2 but the export has no loop for it", spawn.GUID)
+				}
+				if g.Patrol == nil {
+					t.Errorf("leg %q pull group %d stands on waypoint spawn %d and declares no patrol", p.Legs[li].Name, gi, spawn.GUID)
+					continue
+				}
+				declared++
+				if len(g.Patrol.Path) != len(loop.Path) {
+					t.Errorf("leg %q pull group %d: %d patrol points, spawn %d's loop has %d", p.Legs[li].Name, gi, len(g.Patrol.Path), spawn.GUID, len(loop.Path))
+					continue
+				}
+				for k := range loop.Path {
+					q, r := g.Patrol.Path[k], loop.Path[k]
+					if math.Abs(float64(q.X-r.X)) > 0.01 || math.Abs(float64(q.Y-r.Y)) > 0.01 || math.Abs(float64(q.Z-r.Z)) > 0.01 {
+						t.Errorf("leg %q pull group %d: patrol point %d is %v, spawn %d's loop says %v", p.Legs[li].Name, gi, k, q, spawn.GUID, r)
+					}
+				}
+				if !g.Patrol.PeriodEstimate {
+					t.Errorf("leg %q pull group %d: the patrol of %d has no measured round and must keep period_estimate: true", p.Legs[li].Name, gi, spawn.GUID)
+				}
+				if math.Abs(float64(g.Patrol.PeriodS-loop.PeriodS)) > 0.2 {
+					t.Errorf("leg %q pull group %d: period_s %g, spawn %d's loop at %.1f yd/s is %.1f s", p.Legs[li].Name, gi, g.Patrol.PeriodS, spawn.GUID, 2.5*float64(spawn.SpeedWalk), loop.PeriodS)
+				}
+				if !strings.Contains(g.Patrol.Source, strconv.FormatUint(spawn.GUID, 10)) {
+					t.Errorf("leg %q pull group %d: patrol source %q does not name spawn %d", p.Legs[li].Name, gi, g.Patrol.Source, spawn.GUID)
+				}
+				// The pull row must own the loop where it comes closest to the group's centre, or the run leader's
+				// clear check waits for a unit that never enters the row.
+				nearest := math.Inf(1)
+				for _, q := range loop.Path {
+					nearest = math.Min(nearest, math.Hypot(float64(q.X-pos.X), float64(q.Y-pos.Y)))
+				}
+				radius := float64(g.Radius)
+				if radius == 0 {
+					radius = 10 // a one-position group exports its farthest position plus PullSlackYd
+				}
+				if nearest > radius {
+					t.Errorf("leg %q pull group %d: the loop of spawn %d comes no closer than %.1f yd to the row's centre, over the row's %g yd radius", p.Legs[li].Name, gi, spawn.GUID, nearest, radius)
+				}
+			}
+		}
+	}
+	if declared != 3 {
+		t.Errorf("%d declared 250689 patrol pulls, want 3 (spawns 21300240, 21300242 and 21300243)", declared)
 	}
 }

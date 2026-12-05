@@ -7,6 +7,12 @@
   "map": 2999,
   "entrance": {"x": 1804.15, "y": 149.174, "z": 70.399},
   "entrance_tele": "RuinsOfLordaeron",
+  "portal": {
+    "map": 0,
+    "x": 1804.4,
+    "y": 180,
+    "z": 70.4
+  },
   "level_band": [16, 20],
   "tank_min_hp": 900,
   "hire_composition": [
@@ -18,16 +24,18 @@
   ],
   "notes": [
     "Ruins of Lordaeron (map 2999), the first plan for a new WoW Forever instance. Data: ForeverCore 0.1.40 (pin 909a69a07d), sql/custom/world/2026_10_11_00 (instance and entrance), 2026_10_11_01 (the official sniff: spawns, patrol paths, objects), 2026_10_11_03 (SmartAI: the statue's waves and the four bosses' casts), 2026_11_19_43 (the game_tele row at the entrance) and src/server/scripts/Custom/Classic/instances/ruins_of_lordaeron/classic_instance_ruins_of_lordaeron.cpp (the six encounter entries). The two creature rows 2026_10_11_03 deletes (The Abandoned 21300187 and the Wailing Banshee behind the door 21300210) are not in the plan.",
-    "Route: the entrance (world_safe_locs 1104100: 1804.15 149.17 70.40) south-west to Witherfang (120 yd), west along the south corridor to The Baron (301), north up the west corridor to Rath'mael (514), east round the central block to the statue courtyard (198) and north-east to Bjork (122). The other order (statue, Bjork, then Rath'mael) is 62 yd shorter from the statue to Bjork but leaves the graveyard and Rath'mael's 20 yd trigger to the last leg; this one clears the west corridor's trash before Rath'mael and the courtyard's before the statue's hold.",
-    "Five boss steps: Witherfang (250483), The Baron (250660), Rath'mael (250657), the statue's hold for The Abandoned (250631), Bjork (256097). Witherfang, The Baron and Bjork patrol (paths 213000000 259 yd, 213002390 191 yd, 213002940 906 yd); their boss steps wait on the spawn points (wait_s 120/120/480) and search 40 yd around them.",
-    "Rath'mael (250657) is immune until a player is within 20 yd (2026_10_11_03:17, Player in range 0-20 -\u003e Attackable), so his boss step's approach stands the tank 15 yd east of his spawn (1544 310) before the pull.",
-    "The Abandoned (250631) has no spawn: the statue's stalker (spawn 21300268, SmartAI) summons him after four waves once a player is within 25 yd (2026_10_11_03:45-95). The classic instance script keeps no instance data for the event (classic_instance_ruins_of_lordaeron.cpp), so the boss step's hold is done by its units (no instance_data), its entries are the wave mobs (250618, 250627, 250626, 250630, 250624) and the exporter puts the boss in them; radius 65 covers the wave spawn points (up to 57 yd from the statue), timeout 600 s covers 4 x 90 s + the 5.7 s rise + the fight. The same entries stand as trash around the graveyard, so the leg pulls every one of them within 60 yd of the statue spot (1600 338.5, in the stalker's 2-25 yd start range; 15 packs) before the hold; a hold that ends on its units would otherwise wait on a standing one.",
+    "Route: the entrance (world_safe_locs 1104100: 1804.15 149.17 70.40) south-west to Witherfang (120 yd), west along the south corridor to The Baron (301), north up the west corridor and east round the central block to the statue courtyard (198), the statue event there, then the graveyard around Rath'mael (514) and north-east to Bjork (122). The statue's leg sits where the event starts: the 2026-12-05 live run put the stalker's four waves and The Abandoned on the party while the courtyard pulls ran (steps 120-123), the courtyard pulls stand 42 yd or more from the stalker and no walked segment comes closer than 39 yd, so no pull point can keep a fight's drift out of the stalker's 25 yd start radius; the hold therefore follows the courtyard pulls and the graveyard and Rath'mael come after it.",
+    "Five boss steps: Witherfang (250483), The Baron (250660), the statue's hold for The Abandoned (250631), Rath'mael (250657), Bjork (256097). Witherfang, The Baron and Bjork patrol (paths 213000000 259 yd, 213002390 191 yd, 213002940 906 yd); their boss steps wait on the spawn points (wait_s 120/120/480) and search 40 yd around them.",
+    "Rath'mael (250657) is immune until a player is within 20 yd (2026_10_11_03:17, Player in range 0-20 -\u003e Attackable), so his boss step's approach stands the tank 15 yd east of his spawn (1544 310) before the pull. The graveyard's pull groups stand within 20 yd of his spawn (the graves are his), so he turns attackable and joins those pulls: in the 2026-12-05 run he died inside them and his own boss step, now after the statue event, passes on his corpse.",
+    "The Abandoned (250631) has no spawn: the statue's stalker (spawn 21300268, SmartAI) summons him after four waves once a player is within 25 yd (2026_10_11_03:45-95). The classic instance script keeps no instance data for the event (classic_instance_ruins_of_lordaeron.cpp), so the boss step's hold is done by its units (no instance_data), its entries are the wave mobs (250618, 250627, 250626, 250630, 250624) and the exporter puts the boss in them; radius 65 covers the wave spawn points (up to 57 yd from the statue), timeout 600 s covers 4 x 90 s + the 5.7 s rise + the fight. The same entries stand as trash around the graveyard, so the leg pulls every one of them within 60 yd of the statue spot (1600 338.5, in the stalker's 2-25 yd start range; 15 packs) before the hold; a hold that ends on its units would otherwise wait on a standing one. The 2026-12-05 run proved the event starts during leg 2's courtyard pulls and not at this leg: its leg-3 hold then found the waves already fought and passed in about 2 min. The leg now runs right after the courtyard pulls, so the party holds at the statue while the waves come; the graveyard packs (which the same entries also fill) are pulled after it.",
     "Viktor the Vile (256035) is out of the plan: he comes from the Warm Kindling (game object 176594) when it is lit (2026_11_19_46), and the run leader has no row to light a game object and start the fire's five waves. His encounter stays in the instance table.",
-    "No entrance_trigger: the official entrance is a server-side area trigger (areatrigger_create_properties 300 -\u003e world_safe_locs 1104100), there is no client areatrigger_teleport row; `.tb enter party \u003ctank\u003e map 2999` with TortoiseBots.Run.EnterServerAreaTriggers = 1 is the way in. entrance_tele RuinsOfLordaeron points at the same spot since 2026_11_19_43.",
+    "No entrance_trigger and no outside_tele: the official entrance is a server-side area trigger (areatrigger SpawnId 5 of areatrigger_create_properties 300 -\u003e world_safe_locs 1104100), there is no client areatrigger_teleport row; `.tb enter party \u003ctank\u003e map 2999` with TortoiseBots.Run.EnterServerAreaTriggers = 1 is the module-led way in, and entrance_tele RuinsOfLordaeron points at the same spot since 2026_11_19_43. portal: the same official trigger's sphere (2026_10_11_00: map 0, 1804.4 180.0 70.4, radius 3), which a walk-in fires; it is the point a player-led run starts from, though the agent's own modes still refuse the legs' scripted hold (The Abandoned), so the run stays module-led. game_tele has no row at the outer entrance (RuinsOfLordaeron is the inside one), so a remote run's `fresh` still brings the party out by hand.",
     "Level band 16-20 from the creatures' levels in the export (trash 14-17, bosses 17-20, The Abandoned 18 in creature_classic_level); the LFGDungeons row was not available offline, so the live session records the server's own min/max.",
-    "Status: draft (not live-checked). The route was regenerated on the map 2999 ForeverCore tiles; plan-check, plan-probe and trash-check results are in the pull request. A live run settles the pulls, the patrol waits and the statue hold.",
+    "Status: draft (not live-checked). The route was regenerated on the map 2999 ForeverCore tiles; plan-check, plan-probe and trash-check results are in the pull request. The 2026-12-05 live run took the party to step 170 of 183: Witherfang, The Baron, the courtyard, the statue event and the graveyard with Rath'mael were run, and Bjork's leg was not reached at the 90 min cap, so the plan stays a draft until that leg is seen.",
     "The upper ring (Stone Watchers 250629 at z 82-104 and the Skeletal Soldiers 250626 at z 82-87) is a set of navmesh islands: plan-check's walk and plan-probe's server path cannot reach them from the floor (the probes stopped 14-25 yd up), so they are not pulled. The live walk can add them if a ramp turns out to connect.",
-    "plan-check's joiner estimate (126 findings in the draft's dense rows) assumes sight from each pack's own point: the graveyard and courtyard rows stand 5-10 yd apart, so every pull's estimate wakes its neighbours. The plan's parties fight from the approach stands and the live run settles the pull size; the non-joiner findings are listed in the pull request."
+    "plan-check's joiner estimate (126 findings in the draft's dense rows) assumes sight from each pack's own point: the graveyard and courtyard rows stand 5-10 yd apart, so every pull's estimate wakes its neighbours. The plan's parties fight from the approach stands and the live run settles the pull size; the non-joiner findings are listed in the pull request.",
+    "Patrols: the Living Monstrosity 250689 spawns that walk waypoint loops (21300240, 21300242, 21300243; speed_walk 0.8, 2.0 yd/s) carry their creature_movement loop as the pull group's patrol block, so plan-export writes them role=patrol and the run leader matches them along the path instead of counting them as static pack members. The 2026-12-05 run paused at step 44: `pack not cleared: 250689 ... is 33.2 yd out and did not come within 60 s`, spawn 21300243's nearest loop point standing 16.3 yd from the exported 10 yd row radius (a one-position pull exports its farthest position plus 10). Group 23's row now has radius 20 to own that loop; the 250689 spawn at 1488.03 75.41 in group 27 does not move (movement_type 0), and the loops of groups 28 and the bjork leg's group 5 pass within their row radius.",
+    "2026-12-05 first live run (module-led, five level-20 bots, 90 min cap): 170 of 183 steps, legs 0-3 done, 1 death, 0 wipes; the fixes of this round come from it (the step-44 patrol pause, the missing outer portal, and the statue event's leg order)."
   ],
   "legs": [
     {
@@ -326,7 +334,19 @@
           "entries": [250689],
           "positions": [
             {"x": 1516.54, "y": 61.5347, "z": 61.5898}
-          ]
+          ],
+          "radius": 20,
+          "patrol": {
+            "entries": [250689],
+            "path": [
+              {"x": 1481.28, "y": 95.8524, "z": 61.5898},
+              {"x": 1468.76, "y": 102.146, "z": 61.5898},
+              {"x": 1511.02, "y": 76.908, "z": 61.5898}
+            ],
+            "period_s": 49.3,
+            "period_estimate": true,
+            "source": "creature_movement of spawn 21300243 (entry 250689); period_s estimated from the path at 2.0 yd/s (speed_walk 0.8)"
+          }
         },
         {
           "entries": [250620],
@@ -359,7 +379,43 @@
           "entries": [250689],
           "positions": [
             {"x": 1455.95, "y": 96.4329, "z": 61.5898}
-          ]
+          ],
+          "patrol": {
+            "entries": [250689],
+            "path": [
+              {"x": 1482.82, "y": 79.2135, "z": 61.5898},
+              {"x": 1495.86, "y": 69.6806, "z": 61.5898},
+              {"x": 1517.09, "y": 60.0139, "z": 61.5898},
+              {"x": 1511.02, "y": 76.908, "z": 61.5898},
+              {"x": 1481.28, "y": 95.8524, "z": 61.5898},
+              {"x": 1468.76, "y": 102.146, "z": 61.5898},
+              {"x": 1452.19, "y": 110.774, "z": 61.5898},
+              {"x": 1438.11, "y": 119.339, "z": 61.5898},
+              {"x": 1428.07, "y": 129.373, "z": 61.5898},
+              {"x": 1414.94, "y": 153.057, "z": 61.5898},
+              {"x": 1428.07, "y": 129.373, "z": 61.5898},
+              {"x": 1438.11, "y": 119.339, "z": 61.5898},
+              {"x": 1452.19, "y": 110.774, "z": 61.5898},
+              {"x": 1468.76, "y": 102.146, "z": 61.5898},
+              {"x": 1481.28, "y": 95.8524, "z": 61.5898},
+              {"x": 1511.02, "y": 76.908, "z": 61.5898},
+              {"x": 1517.09, "y": 60.0139, "z": 61.5898},
+              {"x": 1495.86, "y": 69.6806, "z": 61.5898},
+              {"x": 1482.82, "y": 79.2135, "z": 61.5898},
+              {"x": 1468.88, "y": 89.6771, "z": 61.5898},
+              {"x": 1451.64, "y": 98.6858, "z": 61.5898},
+              {"x": 1436.59, "y": 109.977, "z": 61.5898},
+              {"x": 1421.6, "y": 123.358, "z": 61.5898},
+              {"x": 1410.03, "y": 136.215, "z": 61.5898},
+              {"x": 1421.6, "y": 123.358, "z": 61.5898},
+              {"x": 1436.59, "y": 109.977, "z": 61.5898},
+              {"x": 1451.64, "y": 98.6858, "z": 61.5898},
+              {"x": 1468.88, "y": 89.6771, "z": 61.5898}
+            ],
+            "period_s": 276.2,
+            "period_estimate": true,
+            "source": "creature_movement of spawn 21300242 (entry 250689); period_s estimated from the path at 2.0 yd/s (speed_walk 0.8)"
+          }
         },
         {
           "entries": [250624],
@@ -490,7 +546,7 @@
       ]
     },
     {
-      "name": "rathmael",
+      "name": "courtyard",
       "to": {"x": 1470.4283, "y": 167.1211, "z": 61.5898},
       "pull_groups": [
         {
@@ -800,7 +856,129 @@
           "positions": [
             {"x": 1566.45, "y": 366.505, "z": 62.2858}
           ]
+        }
+      ],
+      "notes": [
+        "ROUTE-REGEN local (2026-11-03, audit §4.2): the pull points and their order are the route regenerated on the ForeverCore tiles, and the 2026-12-05 split moves no point. The leg is the rathmael leg's first 44 pull groups (the west corridor, the central block and the statue courtyard, where the live run's step 120-123 pulls stood when the stalker's waves started); the graveyard groups and the boss moved to the rathmael leg after the statue event."
+      ]
+    },
+    {
+      "name": "the_abandoned",
+      "to": {"x": 1566.45, "y": 366.505, "z": 62.2858},
+      "pull_groups": [
+        {
+          "entries": [250627],
+          "positions": [
+            {"x": 1555.47, "y": 328.856, "z": 61.6604}
+          ],
+          "approach": [
+            {"x": 1540.6207, "y": 314.00674, "z": 62.142845}
+          ]
         },
+        {
+          "entries": [250622, 250627, 250627, 250622],
+          "positions": [
+            {"x": 1575.49, "y": 321.369, "z": 61.6504},
+            {"x": 1567.86, "y": 323.292, "z": 61.6564},
+            {"x": 1568.94, "y": 324.508, "z": 61.6564},
+            {"x": 1571.91, "y": 328.077, "z": 61.6564}
+          ]
+        },
+        {
+          "entries": [250627, 250622],
+          "positions": [
+            {"x": 1569.31, "y": 296.25, "z": 61.6564},
+            {"x": 1577.96, "y": 295.92, "z": 61.6731}
+          ],
+          "approach": [
+            {"x": 1573.635, "y": 317.08502, "z": 62.089622}
+          ]
+        },
+        {
+          "entries": [250627],
+          "positions": [
+            {"x": 1619.02, "y": 314.253, "z": 61.6564}
+          ]
+        },
+        {
+          "entries": [250627, 250622],
+          "positions": [
+            {"x": 1630.6, "y": 305.369, "z": 60.8813},
+            {"x": 1623.07, "y": 304.236, "z": 61.6731}
+          ]
+        },
+        {
+          "entries": [250627, 250622],
+          "positions": [
+            {"x": 1633.52, "y": 320.821, "z": 61.6564},
+            {"x": 1624.93, "y": 319.813, "z": 61.6564}
+          ]
+        },
+        {
+          "entries": [250618, 250624, 250618, 250624],
+          "positions": [
+            {"x": 1651.86, "y": 358.618, "z": 61.7273},
+            {"x": 1651.86, "y": 358.618, "z": 61.7273},
+            {"x": 1647.31, "y": 354.545, "z": 61.8258},
+            {"x": 1647.31, "y": 354.545, "z": 61.8258}
+          ]
+        },
+        {
+          "entries": [250624, 250626],
+          "positions": [
+            {"x": 1648.7, "y": 362.717, "z": 61.7397},
+            {"x": 1648.7, "y": 362.717, "z": 61.7397}
+          ]
+        },
+        {
+          "entries": [250630],
+          "positions": [
+            {"x": 1642.21, "y": 366.013, "z": 62.1362}
+          ]
+        },
+        {
+          "entries": [250630],
+          "positions": [
+            {"x": 1638.37, "y": 369.263, "z": 61.6564}
+          ]
+        },
+        {
+          "entries": [250626, 250626],
+          "positions": [
+            {"x": 1640.09, "y": 385.276, "z": 61.76},
+            {"x": 1640.15, "y": 393.953, "z": 61.76}
+          ]
+        },
+        {
+          "entries": [250626],
+          "positions": [
+            {"x": 1604.06, "y": 396.066, "z": 61.7473}
+          ]
+        }
+      ],
+      "boss": {
+        "entry": 250631,
+        "position": {"x": 1599.2, "y": 359.91, "z": 62.52},
+        "approach": [
+          {"x": 1578.2, "y": 359.91, "z": 61.68738}
+        ],
+        "hold": {
+          "spot": {"x": 1600, "y": 338.5, "z": 61.83},
+          "radius": 65,
+          "timeout_s": 600,
+          "entries": [250618, 250627, 250626, 250630, 250624]
+        },
+        "no_spawn": "the statue's stalker (SmartAI) summons him after its four waves; sql/custom/world/2026_10_11_03_world_classic_ruins_of_lordaeron_events.sql deletes his standing spawn, so there is no unit row"
+      },
+      "notes": [
+        "ROUTE-REGEN local (2026-11-03, audit §4.2): the pull points and their order are the route regenerated on the ForeverCore tiles, and the 2026-12-05 split moves no point.",
+        "2026-12-05 order: the leg runs right after the courtyard pulls, where the 2026-12-05 live run's stalker event started; its 12 trash groups (the standing units of the waves' entries within 60 yd of the statue) still precede the hold, so the hold fights the event and not a standing mob of its entries. The graveyard's packs come after it."
+      ]
+    },
+    {
+      "name": "rathmael",
+      "to": {"x": 1575.49, "y": 321.369, "z": 61.6504},
+      "pull_groups": [
         {
           "entries": [250627],
           "positions": [
@@ -921,124 +1099,13 @@
         ]
       },
       "notes": [
-        "ROUTE-REGEN local (2026-11-03, audit §4.2): 12 points, minimum aggro margin 99.0 yd, minimum wall 4.5 yd; pull order regen from the navmesh path-length matrix (0 one-way pairs flagged); every point authored, no exporter cut"
-      ]
-    },
-    {
-      "name": "the_abandoned",
-      "to": {"x": 1529.9983, "y": 311.6181, "z": 61.6731},
-      "pull_groups": [
-        {
-          "entries": [250627],
-          "positions": [
-            {"x": 1555.47, "y": 328.856, "z": 61.6604}
-          ],
-          "approach": [
-            {"x": 1540.6207, "y": 314.00674, "z": 62.142845}
-          ]
-        },
-        {
-          "entries": [250622, 250627, 250627, 250622],
-          "positions": [
-            {"x": 1575.49, "y": 321.369, "z": 61.6504},
-            {"x": 1567.86, "y": 323.292, "z": 61.6564},
-            {"x": 1568.94, "y": 324.508, "z": 61.6564},
-            {"x": 1571.91, "y": 328.077, "z": 61.6564}
-          ]
-        },
-        {
-          "entries": [250627, 250622],
-          "positions": [
-            {"x": 1569.31, "y": 296.25, "z": 61.6564},
-            {"x": 1577.96, "y": 295.92, "z": 61.6731}
-          ],
-          "approach": [
-            {"x": 1573.635, "y": 317.08502, "z": 62.089622}
-          ]
-        },
-        {
-          "entries": [250627],
-          "positions": [
-            {"x": 1619.02, "y": 314.253, "z": 61.6564}
-          ]
-        },
-        {
-          "entries": [250627, 250622],
-          "positions": [
-            {"x": 1630.6, "y": 305.369, "z": 60.8813},
-            {"x": 1623.07, "y": 304.236, "z": 61.6731}
-          ]
-        },
-        {
-          "entries": [250627, 250622],
-          "positions": [
-            {"x": 1633.52, "y": 320.821, "z": 61.6564},
-            {"x": 1624.93, "y": 319.813, "z": 61.6564}
-          ]
-        },
-        {
-          "entries": [250618, 250624, 250618, 250624],
-          "positions": [
-            {"x": 1651.86, "y": 358.618, "z": 61.7273},
-            {"x": 1651.86, "y": 358.618, "z": 61.7273},
-            {"x": 1647.31, "y": 354.545, "z": 61.8258},
-            {"x": 1647.31, "y": 354.545, "z": 61.8258}
-          ]
-        },
-        {
-          "entries": [250624, 250626],
-          "positions": [
-            {"x": 1648.7, "y": 362.717, "z": 61.7397},
-            {"x": 1648.7, "y": 362.717, "z": 61.7397}
-          ]
-        },
-        {
-          "entries": [250630],
-          "positions": [
-            {"x": 1642.21, "y": 366.013, "z": 62.1362}
-          ]
-        },
-        {
-          "entries": [250630],
-          "positions": [
-            {"x": 1638.37, "y": 369.263, "z": 61.6564}
-          ]
-        },
-        {
-          "entries": [250626, 250626],
-          "positions": [
-            {"x": 1640.09, "y": 385.276, "z": 61.76},
-            {"x": 1640.15, "y": 393.953, "z": 61.76}
-          ]
-        },
-        {
-          "entries": [250626],
-          "positions": [
-            {"x": 1604.06, "y": 396.066, "z": 61.7473}
-          ]
-        }
-      ],
-      "boss": {
-        "entry": 250631,
-        "position": {"x": 1599.2, "y": 359.91, "z": 62.52},
-        "approach": [
-          {"x": 1578.2, "y": 359.91, "z": 61.68738}
-        ],
-        "hold": {
-          "spot": {"x": 1600, "y": 338.5, "z": 61.83},
-          "radius": 65,
-          "timeout_s": 600,
-          "entries": [250618, 250627, 250626, 250630, 250624]
-        },
-        "no_spawn": "the statue's stalker (SmartAI) summons him after its four waves; sql/custom/world/2026_10_11_03_world_classic_ruins_of_lordaeron_events.sql deletes his standing spawn, so there is no unit row"
-      },
-      "notes": [
-        "ROUTE-REGEN local (2026-11-03, audit §4.2): 3 points, minimum aggro margin 99.0 yd, minimum wall 4.4 yd; pull order regen from the navmesh path-length matrix (0 one-way pairs flagged); every point authored, no exporter cut"
+        "ROUTE-REGEN local (2026-11-03, audit §4.2): the pull points and their order are the route regenerated on the ForeverCore tiles, and the 2026-12-05 split moves no point. The leg is the old rathmael leg's graveyard groups (44-56) and its boss, now after the statue event.",
+        "2026-12-05 order: the graveyard's pull groups and the boss follow the statue event; the groups stand within 20 yd of Rath'mael, so he joins them and the boss step passes on his corpse (the 2026-12-05 run)."
       ]
     },
     {
       "name": "bjork",
-      "to": {"x": 1599.2, "y": 359.91, "z": 61.91729},
+      "to": {"x": 1529.9983, "y": 311.6181, "z": 61.6731},
       "pull_groups": [
         {
           "entries": [250622, 250622, 250622],
@@ -1086,7 +1153,23 @@
           "entries": [250689],
           "positions": [
             {"x": 1826.85, "y": 415.488, "z": 61.7226}
-          ]
+          ],
+          "patrol": {
+            "entries": [250689],
+            "path": [
+              {"x": 1811.15, "y": 439.821, "z": 61.5898},
+              {"x": 1792.83, "y": 440.071, "z": 61.5898},
+              {"x": 1784.3, "y": 441.318, "z": 61.5898},
+              {"x": 1792.83, "y": 440.071, "z": 61.5898},
+              {"x": 1811.15, "y": 439.821, "z": 61.5898},
+              {"x": 1821.86, "y": 433.245, "z": 61.5898},
+              {"x": 1827.55, "y": 423.144, "z": 61.6452},
+              {"x": 1821.86, "y": 433.245, "z": 61.5898}
+            ],
+            "period_s": 51.1,
+            "period_estimate": true,
+            "source": "creature_movement of spawn 21300240 (entry 250689); period_s estimated from the path at 2.0 yd/s (speed_walk 0.8)"
+          }
         },
         {
           "entries": [250626],
