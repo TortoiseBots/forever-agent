@@ -102,7 +102,9 @@ var thresholdAliases = map[string]bool{"$critical": true, "$low": true, "$medium
 var topFields = stringSet("id", "title", "group", "class", "spec", "player", "bot",
 	"situation", "setup_checks", "duration_s", "repeats",
 	"min_valid_s", "opportunity", "rules", "boss", "live", "spec_ids",
-	"extra_bots", "variants")
+	"extra_bots", "variants", "window")
+
+var windowFields = stringSet("from")
 
 var playerFields = stringSet("class", "level", "talents", "stance", "forced_role",
 	"auras", "items", "mana_pct", "cc_mark", "gear", "role", "spec")

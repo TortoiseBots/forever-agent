@@ -817,6 +817,13 @@ func RowT(row Row) float64 { return rowT(row) }
 // combat, else the last sample. A recording with neither marks nor samples has no window, so a
 // caller must report the missing evidence instead of judging an empty span.
 func FightWindow(marks, samples []Row) (float64, float64, bool, bool) {
+	return FightWindowFrom(marks, samples, "")
+}
+
+// FightWindowFrom is FightWindow with lo taken from the first mark of startKind when one exists
+// (a trial whose fight starts when its mob is summoned, seconds before the pull's fight_start
+// mark). The time base stays the fight_start wall, so a summon 8 s before the pull is lo -8.
+func FightWindowFrom(marks, samples []Row, startKind string) (float64, float64, bool, bool) {
 	var fs, so, fe Row
 	for _, mark := range marks {
 		switch pyjson.Str(mark["kind"]) {
@@ -855,6 +862,17 @@ func FightWindow(marks, samples []Row) (float64, float64, bool, bool) {
 	var lo *float64
 	if fs != nil {
 		lo = markTime(fs, base, hasBase)
+	}
+	if startKind != "" {
+		for _, mark := range marks {
+			if pyjson.Str(mark["kind"]) != startKind {
+				continue
+			}
+			if t := markTime(mark, base, hasBase); t != nil {
+				lo = t
+			}
+			break
+		}
 	}
 	if lo == nil {
 		if fs != nil || so != nil {

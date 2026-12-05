@@ -85,10 +85,13 @@
   "duration_s": 180,
   "repeats": 3,
   "min_valid_s": 120,
+  "window": {
+    "from": "summon"
+  },
   "rules": [
     {
       "id": "TNK-WAR-RAGE0-BLOODRAGE",
-      "desc": "A Protection warrior that starts the pull with no rage casts Bloodrage within 10 s of the fight starting",
+      "desc": "A Protection warrior that starts the pull with no rage casts Bloodrage within 10 s of the mob being summoned (the trial's window opens at the summon, seconds before the fight-start mark)",
       "source": "ai/playerbot/strategy/warrior/ProtectionWarriorStrategy.cpp:236-246 (bloodrage row at ACTION_HIGH + 2: the opener that jump-starts the rotation); ai/playerbot/strategy/warrior/WarriorTriggers.h:65 (BloodrageBuffTrigger, a buff trigger); ai/playerbot/strategy/warrior/WarriorActions.h:446 (CastBloodrageAction); TortoiseBots upstream/dev 0c56cf649",
       "expect_today": "?",
       "why_expect": "the row is below every taunt and threat builder, so the first seconds go to the taunt on the DPS player's mob first; Bloodrage costs no global cooldown but whether it lands inside 10 s is the open question",

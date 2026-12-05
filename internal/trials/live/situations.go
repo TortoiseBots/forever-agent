@@ -460,6 +460,9 @@ func (t *tankRun) run(ctx context.Context) (map[string]any, error) {
 		t.r.Marks.Excluded(t.gapStart, t.r.Marks.NowISO(), "cc_gap")
 		t.gapStart = ""
 	}
+	if t.kind == "tank_damage" {
+		t.r.ExtraChecks = append(t.r.ExtraChecks, t.partyFoughtRow())
+	}
 	t.r.Marks.Add(map[string]any{"kind": "fight_end", "ended": end})
 	if t.kind == "caster_mob" && len(t.summoned) > 0 {
 		t.r.ExtraChecks = append(t.r.ExtraChecks, t.casterCastRow())

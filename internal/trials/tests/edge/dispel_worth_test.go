@@ -82,7 +82,7 @@ func TestEdgeDispelWorthHoldNoAura(t *testing.T) {
 	const secs = 120
 	low := func(float64) int64 { return 18 }
 
-	rules := etRules(t, tid, nil, dispelSamples(secs, low), secs, nil)
+	rules := etRules(t, tid, etNoise(t), dispelSamples(secs, low), secs, nil)
 	row := rules[rid]
 	if got := pyjson.Str(row["verdict"]); got != "INCONCLUSIVE" {
 		t.Fatalf("Faerie Fire never landed: %s, want INCONCLUSIVE (%v)", got, row["evidence"])
@@ -143,7 +143,7 @@ func TestEdgeDispelWorthResumes(t *testing.T) {
 	}
 	samples := dispelFaerieFire(t, dispelSamples(secs, recovered))
 
-	if got := etVerdict(t, tid, rid, nil, samples, secs, nil); got != "FAIL" {
+	if got := etVerdict(t, tid, rid, etNoise(t), samples, secs, nil); got != "FAIL" {
 		t.Fatalf("no Dispel Magic at all: %s, want FAIL", got)
 	}
 	events := []any{etEvent(t, 40, "cast", etBot, etPlayer, "Dispel Magic", 0)}

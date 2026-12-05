@@ -4,7 +4,7 @@ title: Trials
 description: "Run the behaviour test bench: hire a bot into a scripted fight, score each specified behaviour, and read the card."
 tags: [testing, trials, behaviour, verdicts]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-02T10:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-05T23:30:00Z }
 sources:
   - id: trials-cmd
     resource: cmd/forever-agent/trials_cmd.go
@@ -94,6 +94,7 @@ A trial is one JSON object. Unknown keys at any level are a validation error, so
 | `duration_s` | the fight's length |
 | `repeats` | how many times to run it (at most 100) |
 | `min_valid_s` | a repeat shorter than this is `INVALID` (`cut short`) |
+| `window` | where the scored fight opens: `{"from": "summon"}` starts it at the first summon mark (seconds before the pull's `fight_start`) instead of the `fight_start` mark |
 | `rules` | the behaviours judged, each with its own id, check, `pass_if` and `expect_today` |
 | `extra_bots` | up to three extra hires (each needs `class`, `spec`, `role` and `level`) |
 | `variants` | up to six named overrides of one rule's `pass_if`, `min_n`, `min_reps` or `min_opportunity_s` |
@@ -186,6 +187,10 @@ Before a trial gives its hire items, a slots-file character gets a run start, on
 A finished fight's verdict is the trial's even when the teardown then fails: the run (and a sweep) keeps the scored card for that trial and runs on. A teardown failure blocks only the CHARACTER it left dirty (items not cleared, the hire's gear not restored, a logout not proved, the player's gear or forced role not restored): the next trial that would use that character ends `SKIPPED` naming the earlier failure — `needs=bot_items` when the character is the player or is reached through the gear step, `needs=bot_present` for a blocked main hire and `needs=extra_bots_present` for a blocked extra, checked on the selection before the login and before anything is given, so a gearless extra cannot fight on a dirty character either — and trials on other characters still run. A teardown problem that names no character stops the run, because no later trial can be told to skip it. A trial whose scoring or `RUN.json` write then fails returns its teardown problem with the failure (the failure is the cause), so a slot left dirty is never hidden by the scoring error.
 
 When the core's GM combat-log watch cannot start (a core older than 0.1.38 answers the `.gm` usage block), the repeat's `setup.json` carries `log_incomplete`: the recording then holds only rows in the session's range, so a rule that reads another unit's casts, auras or hits is `INVALID` with that reason instead of scoring a working hire idle.
+
+A recording whose event pages never decoded carries `events_decode` in `setup.json` with the decoder's error text, and the card's data-quality line says `events: decode failing (<error>)`; every rule of that repeat is `INCONCLUSIVE`, never a `FAIL` of a rule whose events were never recorded. An empty event log beside samples that show a fight (a unit `in_combat`, or a unit's health that moved between two samples) is the same loss of the combat-log pipe: every rule whose check reads event kinds is `INCONCLUSIVE` with that reason, while a rule that reads only samples is still judged. `events_dropped=[...]` counts the rows the serve's ring dropped, so a partial loss is visible too.
+
+A `tank_damage` repeat whose summon was never in the same combat as a party member (the mob's own unit row says `in_combat` while it targets nobody and the party stays out of combat) fails its `party_fought` check and is `INVALID`: the situation proves its summons hostile by the fight, so no fight means no fight was staged.
 
 # Scoring a run folder
 

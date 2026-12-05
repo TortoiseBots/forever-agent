@@ -403,6 +403,22 @@ func Validate(trialVal any) []string {
 		}
 	}
 	oppVal := trial["opportunity"]
+	if winVal, present := trial["window"]; present {
+		win, ok := pyjson.Object(winVal)
+		if !ok {
+			errAdd(&errs, fmt.Sprintf("%s: window is not an object", tid))
+		} else {
+			checkDict(winVal, windowFields, "window", tid, "", &errs)
+			// Only the summon is a scored start today: a trial whose fight
+			// opens when its mob appears, seconds before the pull's
+			// fight_start mark.
+			if from := win["from"]; from != nil {
+				if s, ok := from.(string); !ok || s != "summon" {
+					errAdd(&errs, fmt.Sprintf("%s: bad window from %s (summon)", tid, pythonRepr(from)))
+				}
+			}
+		}
+	}
 	if oppVal != nil {
 		opp, ok := pyjson.Object(oppVal)
 		if !ok {

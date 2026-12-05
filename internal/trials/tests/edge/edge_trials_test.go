@@ -127,6 +127,15 @@ func etEvent(t *testing.T, at float64, kind, src, dst, spell string, amount int6
 	}
 }
 
+// etNoise is one recorded row that no rule of these trials matches. A
+// zero-match case cannot hand the scorer an EMPTY events.jsonl beside combat
+// samples: the bench reads that as a lost combat-log pipe and marks the rule
+// INCONCLUSIVE, never FAIL (issue #371). The recording cites a fight and one
+// unrelated row instead.
+func etNoise(t *testing.T) []any {
+	return []any{etEvent(t, 1, "damage", etMob, etPlayer, "", 25)}
+}
+
 type etSeriesOpts struct {
 	PlayerAuras []any
 	BotAuras    func(float64) []any
@@ -541,7 +550,7 @@ func TestTwoBotTanksTest_NoSteal(t *testing.T) {
 	assertEqual(t, "FAIL", steal(ev, onPaladin))
 	assertEqual(t, "FAIL", steal([]any{etEvent(t, 30, "cast", etBot, etMob, "Mocking Blow", 100)}, onPaladin))
 	assertEqual(t, "FAIL", steal([]any{etEvent(t, 30, "cast", etBot, etMob, "Challenging Shout", 100)}, onPaladin))
-	assertEqual(t, "PASS", steal([]any{}, onPaladin))
+	assertEqual(t, "PASS", steal(etNoise(t), onPaladin))
 }
 
 func TestTwoBotTanksTest_TheOpeningRaceAndARefillAreNotCounted(t *testing.T) {
@@ -642,7 +651,7 @@ func TestLowManaFightTest_NoNukeWhileManaIsLow(t *testing.T) {
 	high := etSeries(200, etSeriesOpts{BotPower: etConstPower(900)}) // 90 percent
 	assertEqual(t, "FAIL", etVerdict(t, tid, "PRI-LOWMANA-NO-NUKE", smite, low, 200, nil))
 	assertEqual(t, "PASS", etVerdict(t, tid, "PRI-LOWMANA-NO-NUKE", smite, high, 200, nil))
-	assertEqual(t, "PASS", etVerdict(t, tid, "PRI-LOWMANA-NO-NUKE", []any{}, low, 200, nil))
+	assertEqual(t, "PASS", etVerdict(t, tid, "PRI-LOWMANA-NO-NUKE", etNoise(t), low, 200, nil))
 	wand := []any{etEvent(t, 30, "cast", etBot, etMob, "Shoot", 100)}
 	// the wand costs no mana
 	assertEqual(t, "PASS", etVerdict(t, tid, "PRI-LOWMANA-NO-NUKE", wand, low, 200, nil))
@@ -681,7 +690,7 @@ func TestLowManaPotionTest_PotionWithin30S(t *testing.T) {
 	}
 	assertEqual(t, "PASS", etVerdict(t, tid, "PRI-LOWMANA-POTION", potion(12, "Restore Mana"), samples, 200, nil))
 	assertEqual(t, "FAIL", etVerdict(t, tid, "PRI-LOWMANA-POTION", potion(55, "Restore Mana"), samples, 200, nil))
-	assertEqual(t, "FAIL", etVerdict(t, tid, "PRI-LOWMANA-POTION", []any{}, samples, 200, nil))
+	assertEqual(t, "FAIL", etVerdict(t, tid, "PRI-LOWMANA-POTION", etNoise(t), samples, 200, nil))
 	assertEqual(t, "FAIL", etVerdict(t, tid, "PRI-LOWMANA-POTION", potion(12, "Renew"), samples, 200, nil))
 }
 
@@ -950,7 +959,7 @@ func TestZeroRageTest_BloodrageWithin10S(t *testing.T) {
 	}
 	assertEqual(t, "PASS", etVerdict(t, tid, "TNK-WAR-RAGE0-BLOODRAGE", cast(4), samples, 200, nil))
 	assertEqual(t, "FAIL", etVerdict(t, tid, "TNK-WAR-RAGE0-BLOODRAGE", cast(25), samples, 200, nil))
-	assertEqual(t, "FAIL", etVerdict(t, tid, "TNK-WAR-RAGE0-BLOODRAGE", []any{}, samples, 200, nil))
+	assertEqual(t, "FAIL", etVerdict(t, tid, "TNK-WAR-RAGE0-BLOODRAGE", etNoise(t), samples, 200, nil))
 }
 
 func TestZeroRageTest_EngagesWithin8S(t *testing.T) {
@@ -961,7 +970,7 @@ func TestZeroRageTest_EngagesWithin8S(t *testing.T) {
 	}
 	assertEqual(t, "PASS", etVerdict(t, tid, "TNK-WAR-RAGE0-ENGAGE", hit(3), samples, 200, nil))
 	assertEqual(t, "FAIL", etVerdict(t, tid, "TNK-WAR-RAGE0-ENGAGE", hit(15), samples, 200, nil))
-	assertEqual(t, "FAIL", etVerdict(t, tid, "TNK-WAR-RAGE0-ENGAGE", []any{}, samples, 200, nil))
+	assertEqual(t, "FAIL", etVerdict(t, tid, "TNK-WAR-RAGE0-ENGAGE", etNoise(t), samples, 200, nil))
 }
 
 func TestZeroRageTest_TheStartReallyIsEmpty(t *testing.T) {
@@ -1051,9 +1060,9 @@ func TestRogueEnergyTest_ThistleTeaAnswersTheDrain(t *testing.T) {
 		t.Fatalf("n %v", n)
 	}
 	// no answer to two drains: 0/2 FAIL
-	assertEqual(t, "FAIL", etVerdict(t, tid, "DPS-ROG-TEA", []any{}, samples, 200, drains))
+	assertEqual(t, "FAIL", etVerdict(t, tid, "DPS-ROG-TEA", etNoise(t), samples, 200, drains))
 	// no drain, no chance: INCONCLUSIVE, not a verdict on the bot
-	assertEqual(t, "INCONCLUSIVE", etVerdict(t, tid, "DPS-ROG-TEA", []any{}, samples, 200, nil))
+	assertEqual(t, "INCONCLUSIVE", etVerdict(t, tid, "DPS-ROG-TEA", etNoise(t), samples, 200, nil))
 }
 
 func TestRogueEnergyTest_TheTeaTrialGivesTheItemAndRunsAt60WithoutAKit(t *testing.T) {

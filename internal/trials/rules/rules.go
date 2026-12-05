@@ -84,11 +84,15 @@ type Ctx struct {
 	ThresholdsAssumed bool
 	Trial             map[string]any
 	Window            *[2]float64
-	VictimsByGUID     map[string][]events.AttackVictim
-	Rows              []Row
-	SamplesAll        []Row
-	Marks             []Row
-	WalkReport        map[string]any
+	// WindowFrom is the trial's window.from ("" for the default fight_start):
+	// when set, a `first` value counts from the window's opening, not from the
+	// fight_start mark that stays the time base.
+	WindowFrom    string
+	VictimsByGUID map[string][]events.AttackVictim
+	Rows          []Row
+	SamplesAll    []Row
+	Marks         []Row
+	WalkReport    map[string]any
 	// spellErr is an int() exception `_spell_ids` raised while matching (an infinite
 	// where.spell_id: OverflowError, which the bench does not catch). Python's raise aborts
 	// the rule, so Evaluate reports it instead of a verdict.
@@ -2253,8 +2257,15 @@ func evaluate(rule Row, rows []Row, samples []Row, marks []Row, ctx *Ctx) Result
 				Evidence: []string{"no match"}, Guard: guardNote}
 		}
 		// Python stores the row's own t (an int stays an int in the verdicts JSON); only a
-		// missing t falls back to 0.0.
+		// missing t falls back to 0.0. A trial that opens the scored window at another mark
+		// (window.from: summon) counts "within N s" from that opening, not from the
+		// fight_start t=0 the rows carry.
 		value := firstT(hits[0])
+		if window != nil && ctx.WindowFrom != "" {
+			if f, ok := pyjson.Float(value); ok {
+				value = f - window[0]
+			}
+		}
 		verdict := "FAIL"
 		if Pass(rule["pass_if"], value) {
 			verdict = "PASS"

@@ -8,8 +8,11 @@ package live
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -18,6 +21,101 @@ import (
 
 	"github.com/pjerra/forever-agent/internal/trials/pyjson"
 )
+
+// partyFoughtRow proves the repeat staged a fight the party took part in. A
+// summoned mob's own unit row can say "in combat" while it targets nobody and
+// the party stands out of combat for the whole fight (a 2026-12-06 bench run
+// saw it for 180 s): the trial then scored a fight that never happened. The
+// failed check makes the repeat INVALID, so the trial says so instead of
+// blaming the bot.
+func (t *tankRun) partyFoughtRow() map[string]any {
+	rows := sampleRows(filepath.Join(t.r.Dir, "samples.jsonl"))
+	fought, evidence := partyFought(rows, t.summoned, t.r.Guids)
+	return map[string]any{"id": "party_fought", "ok": fought, "value": nil, "evidence": evidence}
+}
+
+// sampleRows reads the sampler's rows; a missing or unreadable file is no
+// evidence (the row fails, never passes).
+func sampleRows(path string) []map[string]any {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var out []map[string]any
+	for _, line := range splitLines(string(raw)) {
+		if line == "" {
+			continue
+		}
+		var row map[string]any
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			continue
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+// partyFought reports whether one sampler tick put a summon and the party in
+// the same fight: both in combat, the summon targeting a party member, or a
+// party member targeting the summon. The tick is the sample's wall (its t when
+// wall is absent).
+func partyFought(rows []map[string]any, summons []string, guids Guids) (bool, string) {
+	want := map[string]bool{}
+	for _, g := range summons {
+		want[canonGUID(g)] = true
+	}
+	party := map[string]bool{}
+	for _, g := range append([]string{guids.Player, guids.Bot, guids.Pet}, guids.Extras...) {
+		if g = canonGUID(g); g != "" {
+			party[g] = true
+		}
+	}
+	type tick struct{ mob, party, link bool }
+	ticks := map[string]*tick{}
+	for _, row := range rows {
+		unit := strOf(row["unit"])
+		guid := canonGUID(strOf(row["guid"]))
+		target := canonGUID(strOf(row["target"]))
+		key, _ := row["wall"].(string)
+		if key == "" {
+			key = fmt.Sprintf("t:%v", row["t"])
+		}
+		st := ticks[key]
+		if st == nil {
+			st = &tick{}
+			ticks[key] = st
+		}
+		if strings.HasPrefix(unit, "mob:") && want[guid] {
+			if boolOf(row["in_combat"]) {
+				st.mob = true
+			}
+			if party[target] {
+				st.link = true
+			}
+		} else if party[guid] {
+			if boolOf(row["in_combat"]) {
+				st.party = true
+			}
+			if want[target] {
+				st.link = true
+			}
+		}
+	}
+	partyTicks, mobTicks := 0, 0
+	for _, st := range ticks {
+		if (st.mob && st.party) || st.link {
+			return true, fmt.Sprintf("the fight reached the party: %d of %d summon(s) and a party member in combat in one tick", len(want), len(summons))
+		}
+		if st.party {
+			partyTicks++
+		}
+		if st.mob {
+			mobTicks++
+		}
+	}
+	return false, fmt.Sprintf("the victim never entered combat with a party member: %d summon-in-combat tick(s), %d party-in-combat tick(s), no tick with both and no target linking them",
+		mobTicks, partyTicks)
+}
 
 const (
 	// ooc_hurt: the victim is set inside hp_band every this many seconds

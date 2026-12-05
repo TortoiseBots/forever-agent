@@ -82,7 +82,7 @@ func TestEdgeSubstituteTankFought(t *testing.T) {
 	const tid = "paladin-sub-tank-no-warrior"
 	const secs = 200
 	samples := etSeries(secs, etSeriesOpts{MobTarget: new(etBot)})
-	if got := etVerdict(t, tid, "PAL-SUBTANK-FOUGHT", nil, samples, secs, nil); got != "FAIL" {
+	if got := etVerdict(t, tid, "PAL-SUBTANK-FOUGHT", etNoise(t), samples, secs, nil); got != "FAIL" {
 		t.Fatalf("a paladin that never casts: %s, want FAIL", got)
 	}
 	casts := []any{}

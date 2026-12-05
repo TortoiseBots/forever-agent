@@ -196,7 +196,8 @@ func TestThreatCapWindowsTest_TheGuardCountsTheOpportunityWithoutTheDroppedWindo
 	for at := range 101 {
 		samples = append(samples, r2Sample(float64(at), r2BOT, 1000, 1000, true))
 	}
-	got := r2ScoreOne(t, r2ThreatTrial(), nil, samples, r2ThreatMarks())
+	// one recorded heal row no rule here counts: the log is not the lost-pipe case
+	got := r2ScoreOne(t, r2ThreatTrial(), []rules.Row{{"kind": "heal", "t": 5.0}}, samples, r2ThreatMarks())
 	row := got["NO-AGGRO"]
 	if row["verdict"] != "INCONCLUSIVE" {
 		t.Fatalf("verdict %v, want INCONCLUSIVE (%v)", row["verdict"], row)

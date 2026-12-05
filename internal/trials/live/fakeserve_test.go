@@ -237,10 +237,10 @@ func (f *fakeServe) handle(w http.ResponseWriter, r *http.Request) {
 		if p.Limit > 0 && len(out) > p.Limit {
 			out = out[:p.Limit]
 		}
-		dropped := false
+		dropped := 0
 		oldest := p.Since
 		if f.dropped != nil {
-			dropped, _ = f.dropped["dropped"].(bool)
+			dropped = int(numOrZero(f.dropped["dropped"]))
 			oldest = uint64(numOrZero(f.dropped["oldest"]))
 			if n := uint64(numOrZero(f.dropped["next"])); n > next {
 				next = n

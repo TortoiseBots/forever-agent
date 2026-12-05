@@ -4,7 +4,7 @@ title: Status and world reads
 description: Read the character's own state and the units, game objects, ground spells, item data and map picture around it.
 tags: [daemon, status, units, world, reads]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-02T12:30:00Z }
+generated: { by: forever-agent docs, at: 2026-12-05T23:30:00Z }
 sources:
   - id: serve-status
     resource: internal/forever/world/serve.go
@@ -112,7 +112,7 @@ Order is distance, then GUID. A row is a `unit` row:
 |---|---|
 | `guid`, `type`, `entry`, `name` | Identity. `type` is `player`, `active player`, `unit` (a creature), `game object`, `corpse`, ... |
 | `x`, `y`, `z`, `o`, `distance`, `distance_2d` | Position, orientation, and distance from the character (3-D and flat). |
-| `health`, `max_health`, `power`, `max_power`, `power_type` | Vitals. |
+| `health`, `max_health`, `power`, `max_power`, `power_type` | Vitals. `power`/`max_power` are the class's own bar in the unit's power slots (a warrior's rage, a rogue's energy, a caster's mana), and `power_type` names it. |
 | `level`, `class`, `target` | Level, class (players), and the unit's own target. |
 | `in_combat`, `dead`, `ghost`, `moving` | State: fighting, dead, dead as a ghost, on a move spline right now. |
 | `casting`, `spell_id` | The unit is casting, and what. |

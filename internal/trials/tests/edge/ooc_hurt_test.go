@@ -212,6 +212,10 @@ func oocWindow(t *testing.T, secs int, shieldAt, healAt []float64, auras []any, 
 	for _, at := range healAt {
 		events = append(events, oocEvent(t, at, "cast", "bot", "player", etSID(t, "Heal"), int64(35)))
 	}
+	// One recorded row that no rule reads: the samples move the victim's
+	// health, so an empty events.jsonl would be the bench's lost-pipe case
+	// (INCONCLUSIVE), not the zero-cast case these tests pin.
+	events = append(events, oocEvent(t, 1.0, "damage", "bot", "player", 0, int64(10)))
 	return events, samples
 }
 

@@ -120,7 +120,8 @@ func TestHasAuraOpportunityTest_RespectWithZeroHitsPassesAndMissingAuraIsInconcl
 		"config": map[string]any{"critical": int64(20), "low": int64(50), "medium": int64(70)},
 	})
 	writeJSONL(t, filepath.Join(rep, "samples.jsonl"), p4RowsAny(bare))
-	writeJSONL(t, filepath.Join(rep, "events.jsonl"), nil)
+	writeJSONL(t, filepath.Join(rep, "events.jsonl"), []any{
+		map[string]any{"kind": "damage", "t": 1.0, "src_guid": "b", "dst_guid": "b"}})
 	writeJSONL(t, filepath.Join(rep, "marks.jsonl"), []any{
 		map[string]any{"kind": "fight_start", "t": int64(0)},
 		map[string]any{"kind": "fight_end", "t": int64(60), "ended": "duration"},

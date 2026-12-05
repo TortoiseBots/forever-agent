@@ -124,12 +124,14 @@ func IsDisconnected(err error) bool {
 	return false
 }
 
-// EventsPage is one `events` answer.
+// EventsPage is one `events` answer. Dropped is the number of rows that fell
+// out of the serve's ring above `since` (the agent's wire type is an int, not a
+// bool: a bool here failed to decode every page).
 type EventsPage struct {
 	Events  []map[string]any `json:"events"`
 	Next    uint64           `json:"next"`
 	Oldest  uint64           `json:"oldest"`
-	Dropped bool             `json:"dropped"`
+	Dropped int              `json:"dropped"`
 	More    bool             `json:"more"`
 }
 

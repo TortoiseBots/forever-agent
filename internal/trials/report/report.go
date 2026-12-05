@@ -287,9 +287,11 @@ func WriteCard(runDir string, runTrials []map[string]any) ([]any, error) {
 				}
 			}
 			verdicts := obj(readJSON(filepath.Join(repdir, "verdicts.json")))
-			ev := "events missing"
-			if fileExists(filepath.Join(repdir, "events.jsonl")) {
-				ev = "events ok"
+			ev := "events ok"
+			if decodeVal := setup["events_decode"]; pyjson.Truthy(decodeVal) {
+				ev = "events: decode failing (" + pyjson.Str(decodeVal) + ")"
+			} else if !fileExists(filepath.Join(repdir, "events.jsonl")) {
+				ev = "events missing"
 			}
 			summary := obj(readJSON(filepath.Join(repdir, "events_summary.json")))
 			dropParts := []string{}

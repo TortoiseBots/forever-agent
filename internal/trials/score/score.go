@@ -265,6 +265,7 @@ func buildCtx(runDir string, trial Trial, setup map[string]any, window *[2]float
 		ThresholdsAssumed: assumed,
 		Trial:             trial,
 		Window:            window,
+		WindowFrom:        windowStartMark(trial),
 	}
 	return ctx
 }
@@ -389,7 +390,7 @@ func ScoreRepE(repDir string, trial Trial, priorEvents []rules.PriorEvent) (map[
 	// run dir is two levels up from rep dir (<run>/<trial>/repN)
 	abs, _ := filepath.Abs(repDir)
 	runDir := filepath.Dir(filepath.Dir(abs))
-	lo, hi, endMissing, hasWindow := events.FightWindow(marks, samples)
+	lo, hi, endMissing, hasWindow := events.FightWindowFrom(marks, samples, windowStartMark(trial))
 	var window *[2]float64
 	if hasWindow {
 		window = &[2]float64{lo, hi}
@@ -475,6 +476,25 @@ func ScoreRepE(repDir string, trial Trial, priorEvents []rules.PriorEvent) (map[
 					"why": "prior rep responder cooldown", "t": pyjson.Round(span[0], 3),
 				})
 			}
+		}
+		// A recording whose `events` pages never decoded holds no combat
+		// rows whatever the fight did, and no rule can be trusted from it:
+		// every rule is INCONCLUSIVE with the bench's own reason, never a
+		// FAIL of a hire whose events were never recorded (issue #371).
+		if decodeVal := setup["events_decode"]; pyjson.Truthy(decodeVal) {
+			reason := "events: decode failing (" + pyjson.Str(decodeVal) + ")"
+			ruleEntries = append(ruleEntries, map[string]any{"id": rule["id"], "verdict": "INCONCLUSIVE",
+				"value": nil, "evidence": []any{reason}, "guard": "", "reason": reason})
+			continue
+		}
+		// An empty event log beside samples that show a fight means the
+		// recording lost the combat-log pipe, not that nothing happened: a
+		// rule that reads events is INCONCLUSIVE, never FAIL.
+		if ruleNeedsEvents(rule) && !hasCombatRows(rows) && samplesShowCombat(samples) {
+			reason := "events: empty event log while samples show combat: the recording carries no combat rows, so this rule cannot be judged"
+			ruleEntries = append(ruleEntries, map[string]any{"id": rule["id"], "verdict": "INCONCLUSIVE",
+				"value": nil, "evidence": []any{reason}, "guard": "", "reason": reason})
+			continue
 		}
 		if pyjson.Truthy(setup["log_incomplete"]) && ruleNeedsWatch(rule) {
 			// The core's own combat-log watch is what delivers a unit's casts,
@@ -618,6 +638,70 @@ func ruleNeedsWatch(rule rules.Row) bool {
 	}
 	resp, ok := pyjson.Object(check["response"])
 	return ok && logKinds[pyjson.Str(resp["kind"])]
+}
+
+// windowStartMark is the trial's window.from: the mark kind the scored fight
+// opens at (e.g. "summon", for a trial whose fight starts when the mob is
+// summoned, seconds before the pull's fight_start). "" keeps fight_start.
+func windowStartMark(trial Trial) string {
+	w, ok := pyjson.Object(trial["window"])
+	if !ok || !pyjson.Truthy(w["from"]) {
+		return ""
+	}
+	return pyjson.Str(w["from"])
+}
+
+// ruleNeedsEvents reports whether any filter the check reads is a combat-log
+// event kind (cast, damage, aura, ...). Such a rule cannot be judged from a
+// recording that failed to decode its event pages or wrote no combat rows.
+func ruleNeedsEvents(rule rules.Row) bool {
+	check, _ := pyjson.Object(rule["check"])
+	for _, key := range []string{"where", "where_fallback", "num", "den", "trigger", "response"} {
+		filter, ok := pyjson.Object(check[key])
+		if !ok {
+			continue
+		}
+		if logKinds[pyjson.Str(filter["kind"])] {
+			return true
+		}
+	}
+	return false
+}
+
+// hasCombatRows reports whether the normaliser's rows carry anything but its
+// own excluded spans: those are written from the marks and prove no event.
+func hasCombatRows(rows []rules.Row) bool {
+	for _, row := range rows {
+		switch pyjson.Str(row["kind"]) {
+		case "", "excluded":
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// samplesShowCombat reports whether the 1 Hz samples show a fight: a unit in
+// combat, or a unit's health that moved between two samples. It is the proof
+// an empty event log was a lost pipe and not an empty staging.
+func samplesShowCombat(samples []rules.Row) bool {
+	lastHP := map[string]float64{}
+	haveHP := map[string]bool{}
+	for _, sample := range samples {
+		if pyjson.Truthy(sample["in_combat"]) {
+			return true
+		}
+		hp, ok := pyjson.Float(sample["hp"])
+		if !ok {
+			continue
+		}
+		guid := pyjson.Str(sample["guid"])
+		if haveHP[guid] && lastHP[guid] != hp {
+			return true
+		}
+		lastHP[guid], haveHP[guid] = hp, true
+	}
+	return false
 }
 
 func invalidRules(trial Trial, reason string) []any {

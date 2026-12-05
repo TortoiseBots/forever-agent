@@ -1190,10 +1190,11 @@ func (s *session) serveUnit(o *objects.Object, now time.Time) ServeUnit {
 	}
 	owner, kind := unitOwner(o.Info)
 	u.Owner, u.OwnerKind = GUID(owner), kind
-	if int(o.Info.DisplayPower) < len(o.Info.Power) {
-		u.Power = o.Info.Power[o.Info.DisplayPower]
-		u.MaxPower = o.Info.MaxPower[o.Info.DisplayPower]
-	}
+	// The bar is the unit's display power, which is a power TYPE, not an array
+	// slot: a warrior's rage is type 1 in slot 0 and a rogue's energy type 3 in
+	// slot 0, so indexing Power by the type read the combo-point slot instead
+	// (rage 0/max 5 for a warrior, energy 0 for a rogue).
+	u.Power, u.MaxPower = o.Info.PowerValue()
 	if cs, ok := s.world.Combat(o.GUID); ok && cs.Cast != nil {
 		u.Casting, u.SpellID = true, cs.Cast.SpellID
 	}

@@ -183,7 +183,10 @@ func TestBotWarriorControlTest_OneShieldOnTheBotInTheBandPassesAndNoneFails(t *t
 	samples := l3ExtraSeries(200, 35, []any{int64(2457)})
 	rid := "PRI-PWS-BOT-WARRIOR-CONTROL"
 	good := l3Verdict(t, l3ControlTid, rid, []rules.Row{l3ExtraEvent(30, 35)}, samples, 200, l3ExtraSetup())
-	bad := l3Verdict(t, l3ControlTid, rid, nil, samples, 200, l3ExtraSetup())
+	// one recorded cast that is not the shield: the log is not the lost-pipe case
+	bad := l3Verdict(t, l3ControlTid, rid, []rules.Row{{
+		"t": 30.0, "kind": "cast", "src_guid": l3Bot, "dst_guid": l3Extra, "dst_hp_pct": int64(35)}},
+		samples, 200, l3ExtraSetup())
 	above := l3Verdict(t, l3ControlTid, rid, []rules.Row{l3ExtraEvent(30, 80)}, samples, 200, l3ExtraSetup())
 	assertEqual(t, "PASS", good["verdict"])
 	assertEqual(t, int64(1), good["value"])

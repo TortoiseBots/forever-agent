@@ -319,7 +319,7 @@ func TestPumpDedupeAndDropped(t *testing.T) {
 		"source": map[string]any{"name": "Bheal", "guid": "0x0000000000000003"},
 		"target": map[string]any{"name": "Atank", "guid": "0x0000000000000002"}}
 	fake.events = []map[string]any{dup, dup, dup}
-	fake.dropped = map[string]any{"dropped": true, "oldest": 1, "next": 8}
+	fake.dropped = map[string]any{"dropped": 3, "oldest": 1, "next": 8}
 	fake.status = map[string]any{"state": "in_world", "guid": "0x0000000000000001"}
 	repDir := t.TempDir()
 	marks := NewMarks(filepath.Join(repDir, "marks.jsonl"))

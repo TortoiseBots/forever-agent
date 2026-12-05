@@ -3,6 +3,7 @@ package live
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -88,6 +89,14 @@ type Collector struct {
 
 	last     map[string]any
 	hookNext int
+
+	// eventsDecodeErrs is the run of consecutive `events` pages that failed to
+	// decode and eventsDecodeText the last error's text. A page that decodes
+	// resets the run: only a persistent break (three pages in a row) means the
+	// recording lost its combat log, and the repeat's report says so.
+	eventsDecodeErrs int
+	eventsDecodeText string
+	decodeMarked     bool
 }
 
 // NewCollector returns the collector for repDir; guids is the setup.json
@@ -172,6 +181,49 @@ func (c *Collector) SamplesN() int {
 	return c.samplesN
 }
 
+// EventsDecode is the repeat's events-page decode state: the text of the last
+// decode error and how many pages in a row failed (0 after a page decoded).
+func (c *Collector) EventsDecode() (string, int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.eventsDecodeText, c.eventsDecodeErrs
+}
+
+// isDecodeError reports whether err is the bench's own decoding of the page
+// that failed (a type or syntax error), not a transport or JSON-RPC failure:
+// a timeout must not read as a broken event log.
+func isDecodeError(err error) bool {
+	var typeErr *json.UnmarshalTypeError
+	var syntaxErr *json.SyntaxError
+	return errors.As(err, &typeErr) || errors.As(err, &syntaxErr)
+}
+
+// noteDecodeError counts a failed `events` page and, on the third in a row,
+// writes ONE mark with the error's text: the page's answer and the bench's
+// decoder disagree, so every page would fail the same way.
+func (c *Collector) noteDecodeError(err error) {
+	c.mu.Lock()
+	c.eventsDecodeErrs++
+	n := c.eventsDecodeErrs
+	c.eventsDecodeText = trimLen(err.Error(), 200)
+	text := c.eventsDecodeText
+	mark := n == 3 && !c.decodeMarked
+	if mark {
+		c.decodeMarked = true
+	}
+	c.mu.Unlock()
+	if mark {
+		c.marks.Add(map[string]any{"kind": "events_decode_failed", "count": n, "error": text})
+	}
+}
+
+// noteDecodeOK clears the run: a page decoded, so the log is readable.
+func (c *Collector) noteDecodeOK() {
+	c.mu.Lock()
+	c.eventsDecodeErrs = 0
+	c.mu.Unlock()
+}
+
 func (c *Collector) markLost(reason string) {
 	c.mu.Lock()
 	if c.lost != "" {
@@ -239,6 +291,9 @@ func (c *Collector) pump(ctx context.Context) {
 				c.markLost(trimReason(err.Error()))
 				return
 			}
+			if isDecodeError(err) {
+				c.noteDecodeError(err)
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -246,9 +301,10 @@ func (c *Collector) pump(ctx context.Context) {
 			}
 			continue
 		}
+		c.noteDecodeOK()
 		since = page.Next
-		if page.Dropped {
-			c.marks.Add(map[string]any{"kind": "events_dropped", "dropped": true,
+		if page.Dropped > 0 {
+			c.marks.Add(map[string]any{"kind": "events_dropped", "dropped": page.Dropped,
 				"oldest": page.Oldest, "next": page.Next})
 		}
 		for _, row := range page.Events {

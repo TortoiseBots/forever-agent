@@ -213,6 +213,13 @@ func tndScore(t *testing.T, tid string, events, samples []any, secs int) map[str
 	return rules
 }
 
+// tndNoise is one recorded row no rule here matches: an empty events.jsonl
+// beside samples that show a fight is now the bench's lost-pipe case
+// (INCONCLUSIVE), so a zero-match case records one unrelated row instead.
+func tndNoise() []any {
+	return []any{tndEvent(1, "damage", tndMob, tndPlayer, nil)}
+}
+
 func tndVerdict(t *testing.T, tid, rid string, events, samples []any) string {
 	t.Helper()
 	rules := tndScore(t, tid, events, samples, 0)
@@ -570,7 +577,7 @@ func TestTankRulesTest_WarriorPackSpread(t *testing.T) {
 	// Thunder Clap count >= 1: one clap passes, none fails
 	clap := []any{tndEvent(30, "cast", tndBot, tndMob, tndSid(t, "Thunder Clap"))}
 	assertEqual(t, "PASS", tndVerdict(t, tid, "TNK-WAR-PACK-CLAP", clap, tndSeries(200, nil, nil, nil)))
-	assertEqual(t, "FAIL", tndVerdict(t, tid, "TNK-WAR-PACK-CLAP", nil, tndSeries(200, nil, nil, nil)))
+	assertEqual(t, "FAIL", tndVerdict(t, tid, "TNK-WAR-PACK-CLAP", tndNoise(), tndSeries(200, nil, nil, nil)))
 	// share <= 0.4 over 25 hits
 	var good, bad []any
 	for i := range 18 {
@@ -629,7 +636,7 @@ func TestTankRulesTest_Defensives(t *testing.T) {
 	assertEqual(t, "FAIL", tndVerdict(t, "tank-paladin-defensives", "TNK-PAL-HOLY-SHIELD", holy[:1], tndSeries(200, nil, nil, nil)))
 	bulwark := []any{tndEvent(60, "cast", tndBot, tndMob, tndSid(t, "Bulwark of the Righteous"))}
 	assertEqual(t, "PASS", tndVerdict(t, "tank-paladin-defensives", "TNK-PAL-BULWARK", bulwark, tndSeries(200, nil, nil, nil)))
-	assertEqual(t, "FAIL", tndVerdict(t, "tank-paladin-defensives", "TNK-PAL-BULWARK", nil, tndSeries(200, nil, nil, nil)))
+	assertEqual(t, "FAIL", tndVerdict(t, "tank-paladin-defensives", "TNK-PAL-BULWARK", tndNoise(), tndSeries(200, nil, nil, nil)))
 	assertEqual(t, "PASS", tndVerdict(t, "tank-paladin-defensives", "TNK-PAL-DEFENSIVE-RF", nil,
 		tndSeries(200, nil, []any{int64(20450)}, nil)))
 	assertEqual(t, "FAIL", tndVerdict(t, "tank-paladin-defensives", "TNK-PAL-DEFENSIVE-RF", nil, tndSeries(200, nil, nil, nil)))
@@ -891,5 +898,5 @@ func TestDpsRulesTest_CCRespect(t *testing.T) {
 	broke := append(append([]any{}, poly...), tndEvent(40, "damage", tndBot, tndMarked, int64(10)))
 	assertEqual(t, "FAIL", tndVerdict(t, tid, "DPS-MAG-CC-RESPECT", broke, samples))
 	assertEqual(t, "PASS", tndVerdict(t, tid, "DPS-MAG-CC-POLYMORPH", poly, samples))
-	assertEqual(t, "FAIL", tndVerdict(t, tid, "DPS-MAG-CC-POLYMORPH", nil, samples))
+	assertEqual(t, "FAIL", tndVerdict(t, tid, "DPS-MAG-CC-POLYMORPH", tndNoise(), samples))
 }

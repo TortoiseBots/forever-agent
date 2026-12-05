@@ -667,6 +667,14 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 		marks.Add(map[string]any{"kind": "teardown", "rows": []any{}})
 		return &Disconnected{err: fmt.Errorf("%s", lost)}
 	}
+	// A run of decode failures means the bench and the serve disagree on the
+	// `events` page shape: events.jsonl stays empty whatever the fight did.
+	// The repeat says so, so the report carries it and the scorer marks the
+	// event rules INCONCLUSIVE instead of reading the empty log as a FAIL.
+	if text, n := collect.EventsDecode(); n >= 3 {
+		setupDoc["events_decode"] = text
+		r.logf("%s rep%d: events: decode failing after %d pages in a row: %s", id, index, n, text)
+	}
 	// The situation added the mobs it summoned: setup.json's guid table is
 	// the scorer's role map, so it is rewritten from the repeat's own table.
 	setupDoc["guids"] = guidsDoc(rep.Guids)
