@@ -368,24 +368,13 @@ func (p *playRun) corpseRun(ctx context.Context, until time.Time) bool {
 	}
 }
 
-// playGhostPace is the ghost's walking speed (the release's own run speed is 8.75 yd/s; the floor is used so a
-// segment the budget cannot finish is not started). It only bounds a walk, never paces it.
-const playGhostPace = 7.0
-
-// walkSegment walks one segment of a corpse-run route under the recovery deadline: a segment the budget cannot finish
-// is the budget's end (the run stops `recover`), the walk itself is bounded by the time left, and a walk the deadline
-// ended is never a link error.
+// walkSegment walks one segment of a corpse-run route under the recovery deadline: the walk's own waits are bounded by
+// the time left and a walk the deadline ended is the budget's end (the run stops `recover`), never a link error. The
+// movement packets a walk sends go through the mover's Sender, whose Send has no context of its own (the session's
+// write deadline bounds those), so the deadline is enforced here at every segment, not inside a write.
 func (p *playRun) walkSegment(ctx context.Context, seg [][3]float32, deadline time.Time) bool {
 	left := deadline.Sub(p.now())
 	if left <= 0 {
-		p.stop("recover")
-		return false
-	}
-	var yd float64
-	for i := 1; i < len(seg); i++ {
-		yd += dist3(Vec3(seg[i-1]), Vec3(seg[i]))
-	}
-	if time.Duration(yd/playGhostPace*float64(time.Second)) >= left {
 		p.stop("recover")
 		return false
 	}
