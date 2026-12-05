@@ -2,14 +2,12 @@ package live
 
 // issue347_fix15_test.go: PR #347 round 15 (2026-12-04).
 //
-// Round 14 made the trial teardown end a fight a world mob kept alive, but it
-// killed the creature with gm_kill when the evade could not be proved. That is
-// a bench rule broken: only the bench's own ledgered units are ever killed, and
-// a Shadowmaw Panther (entry 684) that wandered into the arena is in no
-// journal. The fight end now sends only the evade/leash hand at such a
-// creature; when the character is still in combat after it, the character is
-// marked, its journal kept, and the sweep stops with a line naming the
-// creature (entry, guid).
+// Round 14 made the trial teardown end a fight a world mob kept alive with an
+// evade/leash; smoke 9 (2026-12-05) showed that never ended the fight. Round 12
+// of the PR (the lead's decision) ends it by removing its cause: the creature is
+// killed through the guard's fight hand. A creature that cannot be killed leaves
+// the character in combat, marked with its journal kept, and the sweep stops
+// with a line naming the creature (entry, guid).
 
 import (
 	"context"
@@ -21,12 +19,11 @@ import (
 	"github.com/pjerra/forever-agent/internal/forever/command/tbcmd"
 )
 
-// TestAWorldMobIsNeverKilledWhenTheEvadeFails: a world mob fights the hire,
-// the serve answers the teardown's gm_evade with an error, and the mob keeps
-// fighting. The teardown must send no gm_kill at its guid, mark the hire (its
-// journal kept), and stop the sweep with a line that names the creature's
-// entry and guid.
-func TestAWorldMobIsNeverKilledWhenTheEvadeFails(t *testing.T) {
+// TestAWorldMobThatCannotBeKilledMakesTheRowInvalidNamingIt: a world mob
+// fights the hire, the serve answers the teardown's gm_kill with an error, and
+// the mob keeps fighting. The teardown must mark the hire (its journal kept),
+// and stop the sweep with a line that names the creature's entry and guid.
+func TestAWorldMobThatCannotBeKilledMakesTheRowInvalidNamingIt(t *testing.T) {
 	prov, s, bags := bagProv(t)
 	// A tokenless `.tb` reply ends on the runner's quiet window; a clock that
 	// moves a second per read ends it at once (as the player-gear world does).
@@ -62,10 +59,10 @@ func TestAWorldMobIsNeverKilledWhenTheEvadeFails(t *testing.T) {
 			"dead": false, "target": gHire})
 		return rows
 	}
-	// The serve refuses the evade and the creature keeps fighting: no fresh
+	// The serve refuses every kill and the creature keeps fighting: no fresh
 	// read can prove the fight ended, so only the mark-and-stop path is left.
-	s.fake.errCodes["gm_evade"] = []int{-32000}
-	s.fake.errMsg["gm_evade"] = "gm refused: npc evade"
+	s.fake.errCodes["gm_kill"] = []int{-32000, -32000, -32000, -32000, -32000, -32000}
+	s.fake.errMsg["gm_kill"] = "gm refused: die"
 
 	rep := &Repeat{Client: prov.Client, Ledger: prov.Ledger, Marks: NewMarks(""), TrialID: "t",
 		BotName: "Bnwar", Player: "Atank", Server: "test2",
@@ -98,18 +95,18 @@ func TestAWorldMobIsNeverKilledWhenTheEvadeFails(t *testing.T) {
 	r.tbRunner = s.runner
 	problems, blocked := r.trialTeardownWith(context.Background(), rep, "t")
 
-	if s.fake.callCount("gm_kill") != 0 {
-		t.Fatal("a world creature the bench did not summon must never be killed")
+	if s.fake.callCount("gm_kill") == 0 {
+		t.Fatal("the teardown must try to kill the creature that keeps the fight on")
 	}
-	ends := rep.Ledger.OfKind("fight_end")
-	if len(ends) != 1 || boolOf(ends[0]["ok"]) || strOf(ends[0]["action"]) != "evade" {
-		t.Fatalf("one failed evade row for the world mob expected: %v", ends)
+	causes := rep.Ledger.OfKind("fight_cause")
+	if len(causes) == 0 || boolOf(causes[0]["ok"]) || strOf(causes[0]["action"]) != "kill" {
+		t.Fatalf("a failed kill row for the world mob expected: %v", causes)
 	}
-	if g := strOf(ends[0]["guid"]); canonGUID(g) != canonGUID(mob) {
-		t.Fatalf("the fight_end row must name the world mob, got %q", g)
+	if g := strOf(causes[0]["guid"]); canonGUID(g) != canonGUID(mob) {
+		t.Fatalf("the fight_cause row must name the world mob, got %q", g)
 	}
-	if !strings.Contains(strOf(ends[0]["evidence"]), "entry 684") {
-		t.Fatalf("the failed evade must name the creature's entry: %v", ends[0])
+	if !strings.Contains(strOf(causes[0]["evidence"]), "entry 684") {
+		t.Fatalf("the failed kill must name the creature's entry: %v", causes[0])
 	}
 	var settle map[string]any
 	for _, row := range rep.Ledger.OfKind("fight_settle") {
@@ -127,7 +124,7 @@ func TestAWorldMobIsNeverKilledWhenTheEvadeFails(t *testing.T) {
 	// The character is marked and its journal kept: the teardown says so and
 	// the sweep stops on the fight, naming the creature.
 	if len(problems) == 0 {
-		t.Fatal("a fight the evade cannot end must leave a teardown problem")
+		t.Fatal("a fight whose cause cannot be killed must leave a teardown problem")
 	}
 	found := false
 	for _, p := range problems {
@@ -142,23 +139,23 @@ func TestAWorldMobIsNeverKilledWhenTheEvadeFails(t *testing.T) {
 	if !strings.Contains(why, "entry 684") || !strings.Contains(why, canonGUID(mob)) {
 		t.Fatalf("the blocked character's reason must name the creature (entry, guid): %q", why)
 	}
-	// The guard itself refuses gm_kill at the named creature: its guid is in
-	// no journal, whatever the fight end registered.
+	// The trial's own summon hand still refuses a world creature: only the
+	// fight end's kill reaches it.
 	before := s.fake.callCount("gm_kill")
 	if err := guard.Kill(context.Background(), mob); err == nil {
-		t.Fatal("the guard accepted gm_kill on a world creature")
+		t.Fatal("the summon hand accepted gm_kill on a world creature")
 	}
 	if s.fake.callCount("gm_kill") != before {
 		t.Fatal("a refused gm_kill still reached the serve")
 	}
 }
 
-// TestTheSweepStopLineKeepsTheCreatureWhenGearIsAlsoUnrestored: a fight the
-// evade cannot end also leaves the gear check unproved, and the sweep's own
+// TestTheSweepStopLineKeepsTheCreatureWhenGearIsAlsoUnrestored: a fight whose
+// cause cannot be killed also leaves the gear check unproved, and the sweep's own
 // stop line must still name the creature (entry, guid), not only the gear.
 func TestTheSweepStopLineKeepsTheCreatureWhenGearIsAlsoUnrestored(t *testing.T) {
 	const mob = "0x200118000000AB00000000000000188D"
-	why := "Bnwar is still in combat with Shadowmaw Panther (entry 684, guid " + canonGUID(mob) + "): the evade/leash did not end it"
+	why := "Benchhire is still in combat with Shadowmaw Panther (entry 684, guid " + canonGUID(mob) + "): the kill did not end it"
 	got := sweepStopAfter("t", &TeardownUnproven{Trial: "t", Gear: true,
 		Blocked: map[string]string{"Bnwar": why}})
 	if !strings.Contains(got, "gear of t not restored") {

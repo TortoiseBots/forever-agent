@@ -548,7 +548,7 @@ type ServeTrialUnits struct {
 }
 
 // serveFightUnitsParams is fight_units' call: the creatures a trial teardown proved to be fighting one of its units.
-// It replaces the previous list (an empty list clears it). Only gm_evade accepts these guids.
+// It replaces the previous list (an empty list clears it). Only gm_evade and gm_kill accept these guids.
 type serveFightUnitsParams struct {
 	GUIDs []GUID `json:"guids"`
 }
@@ -1379,12 +1379,12 @@ func (s *session) serveGMUnit(o *objects.Object, method string) error {
 		}
 	}
 	if _, ok := rt.st.gmUnits[o.GUID]; !ok {
-		// A fight creature (fight_units) is a world unit the teardown proved to
-		// be fighting a trial unit: only the fight end's evade hand may act on
-		// it, and only while the teardown has it registered. gm_kill is
-		// deliberately absent: the bench kills only the units it summoned
-		// (trial_units), never a world creature.
-		if method != "gm_evade" {
+		// A fight creature (fight_units) is a world unit the bench proved to be
+		// fighting a bench character: only the fight end's hands (gm_evade, and
+		// gm_kill, which ends the fight by removing its cause) may act on it, and
+		// only while the fight end has it registered. Every other unit hand
+		// still needs the trial's own allowlist.
+		if method != "gm_evade" && method != "gm_kill" {
 			return serveGMRefused(method, fmt.Sprintf("%s is not registered for the trial", o.GUID))
 		}
 		if _, ok := rt.st.fightUnits[o.GUID]; !ok {
@@ -1698,9 +1698,9 @@ func (st *serveState) serveTrialUnits(p serveTrialUnitsParams) (ServeTrialUnits,
 }
 
 // serveFightUnits replaces the fight-end allowlist with the creatures a teardown proved to be fighting a trial unit.
-// Only gm_evade accepts them (serveGMUnit); no other GM hand does, and gm_kill in particular is refused, so widening
-// this list cannot grant the hands a world creature's life. It is refused without --allow-gm-units like trial_units,
-// and an empty list clears it.
+// Only gm_evade and gm_kill accept them (serveGMUnit): the fight end removes the cause of a fight a bench character
+// cannot leave, and no other GM hand reaches a world creature through this list. It is refused without
+// --allow-gm-units like trial_units, and an empty list clears it.
 func (st *serveState) serveFightUnits(p serveFightUnitsParams) (ServeFightUnits, error) {
 	if !st.allowGMUnits {
 		return ServeFightUnits{}, serveGMRefused("fight_units", "serve was started without --allow-gm-units")

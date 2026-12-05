@@ -141,10 +141,10 @@ const (
 	TargetSelf   GuardTarget = "self"
 	TargetHire   GuardTarget = "hire"
 	TargetSummon GuardTarget = "summon"
-	// TargetFight is a creature the teardown proved to be fighting a bench
+	// TargetFight is a creature the bench proved to be fighting a bench
 	// character (a world mob that wandered into the arena). Only the fight
-	// end's evade hand accepts it; every other hand refuses it, gm_kill
-	// included.
+	// end's hands accept it (evade, and the kill that removes the cause of a
+	// fight); every other hand refuses it.
 	TargetFight GuardTarget = "fight"
 )
 
@@ -167,6 +167,7 @@ type Guard struct {
 	bench     []string
 	fight     []string
 	summons   func() []string
+	logf      func(format string, args ...any)
 	mu        sync.Mutex
 	lastUnit  string
 	lastFight string
@@ -186,6 +187,9 @@ type GuardOptions struct {
 	DryRun  bool
 	Abort   func() string
 	OnGM    func(kind, text, target string)
+	// Log receives the named line of every fight cause the bench removes
+	// (fightcause.go); nil logs nothing.
+	Log func(format string, args ...any)
 }
 
 // AbortReason reports the runner's abort reason ("", while the run holds
@@ -202,7 +206,7 @@ func NewGuard(client *Client, opts GuardOptions) *Guard {
 	g := &Guard{client: client, ledger: opts.Ledger, marks: opts.Marks,
 		playerGUID: normGUIDOf(opts.PlayerGUID), dryRun: opts.DryRun,
 		aborted: opts.Abort, onGM: opts.OnGM, hire: normGUIDOf(opts.HireGUID),
-		summons: opts.Summons}
+		summons: opts.Summons, logf: opts.Log}
 	for _, e := range opts.ExtraGUIDs {
 		if v := normGUIDOf(e); v != "" {
 			g.extras = append(g.extras, v)
@@ -288,6 +292,42 @@ func (g *Guard) AddBench(guid string) {
 		}
 	}
 	g.bench = append(g.bench, v)
+}
+
+// BenchGUIDs is every guid the bench owns in this guard's scope: the session's
+// own character, the hire, the extras and the characters named through
+// AddBench. The trial's summons are not in it.
+func (g *Guard) BenchGUIDs() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []string
+	add := func(v string) {
+		if v == "" {
+			return
+		}
+		for _, e := range out {
+			if e == v {
+				return
+			}
+		}
+		out = append(out, v)
+	}
+	add(g.playerGUID)
+	add(g.hire)
+	for _, e := range g.extras {
+		add(e)
+	}
+	for _, e := range g.bench {
+		add(e)
+	}
+	return out
+}
+
+// Logf writes one line to the runner's log, when one is wired.
+func (g *Guard) Logf(format string, args ...any) {
+	if g != nil && g.logf != nil {
+		g.logf(format, args...)
+	}
 }
 
 // isBench reports whether guid was named through AddBench.
@@ -492,6 +532,9 @@ func (g *Guard) ensureUnits(ctx context.Context) error {
 	}
 	g.mu.Lock()
 	g.lastUnit = key
+	// A trial_units registration ends the serve's fight allowlist too, so the
+	// next fight hand must register it again.
+	g.lastFight = ""
 	g.mu.Unlock()
 	return nil
 }
@@ -709,6 +752,23 @@ func (g *Guard) Kill(ctx context.Context, guid string) error {
 	})
 }
 
+// KillFightCreature ends a fight by removing its cause: it kills one creature
+// that the fight end named through AddFightCreature (the serve's gm_kill hand,
+// accepted for a fight_units guid). A guid not named is refused before anything
+// is sent. Nothing else in the bench kills a creature that is not one of the
+// trial's own summons.
+func (g *Guard) KillFightCreature(ctx context.Context, guid string) error {
+	const kind = "gm_kill"
+	v := normGUIDOf(guid)
+	if g.where(v) == TargetSummon {
+		return g.Kill(ctx, v)
+	}
+	if !g.isFight(v) {
+		return &GmRefused{Text: kind + " " + v + " (not a fight creature of this fight end)"}
+	}
+	return g.fightHandAs(ctx, kind, v, func() error { return g.client.GMKill(ctx, v) })
+}
+
 // EvadeFightCreature makes one creature a bench character is fighting leave
 // combat, walk home and reset (the serve's gm_evade hand, `.npc evade`). Only
 // a guid the teardown named through AddFightCreature is accepted, and only
@@ -722,11 +782,13 @@ func (g *Guard) EvadeFightCreature(ctx context.Context, guid string) error {
 // fightHand is the body of the fight end's evade hand: the abort check, the
 // fight list, the fight allowlist registration, the ledger row, the call. It
 // never uses the trial allowlist, so a fight creature can never be reached by
-// another hand through a stale registration. It takes no kind argument: gm_kill
-// is deliberately absent, because a creature the bench did not summon is never
-// killed.
+// another hand through a stale registration.
 func (g *Guard) fightHand(ctx context.Context, guid string, call func() error) error {
-	const kind = "gm_evade"
+	return g.fightHandAs(ctx, "gm_evade", guid, call)
+}
+
+// fightHandAs is fightHand for one named fight-end hand (gm_evade, gm_kill).
+func (g *Guard) fightHandAs(ctx context.Context, kind, guid string, call func() error) error {
 	v := normGUIDOf(guid)
 	if !g.isFight(v) {
 		return &GmRefused{Text: kind + " " + v + " (not a fight creature of this teardown)"}

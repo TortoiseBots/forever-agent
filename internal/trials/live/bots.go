@@ -1449,13 +1449,14 @@ func (p *Provisioner) gearCombatWaitOf() time.Duration {
 	return 60 * time.Second
 }
 
-// combatProofOf bounds the unit-row read that proves a `.combatstop` took:
-// 5 s, or CombatWait when a test sets it.
+// combatProofOf bounds the wait that proves a `.combatstop` took, polling the
+// character's own combat state: 20 s (fightEndWait), or CombatWait when a test
+// sets it.
 func (p *Provisioner) combatProofOf() time.Duration {
 	if p.CombatWait > 0 {
 		return p.CombatWait
 	}
-	return 5 * time.Second
+	return fightEndWait
 }
 
 // botCombatRefusal reports a gear step refused because the character is in
@@ -1570,6 +1571,8 @@ func (p *Provisioner) hireStateFight(ctx context.Context, name string) (bool, bo
 func (p *Provisioner) waitHireStateOutOfCombat(ctx context.Context, name string) string {
 	wait := p.hireCombatWaitOf()
 	deadline := time.Now().Add(wait)
+	var res fightCauseResult
+	ended := false
 	for {
 		fighting, readable := p.hireStateFight(ctx, name)
 		switch {
@@ -1578,13 +1581,45 @@ func (p *Provisioner) waitHireStateOutOfCombat(ctx context.Context, name string)
 		case !fighting:
 			return ""
 		}
+		if !ended {
+			// The first read in combat ends the fight by its cause, not by the
+			// wait: the creatures that keep it on are killed, and a character
+			// whose guid is known gets `.combatstop` (fightcause.go).
+			ended = true
+			res = p.endFightByCause(ctx, name, true)
+			continue
+		}
 		if !time.Now().Before(deadline) || ctx.Err() != nil {
 			break
 		}
 		sleepCtx(ctx, p.combatPollOf())
 	}
-	return fmt.Sprintf("%s is still in combat after a %.0f s wait; its own state reads combat, so the gear move is not proved",
-		name, wait.Seconds())
+	return fmt.Sprintf("%s is still in combat after a %.0f s wait; its own state reads combat, so the gear move is not proved%s",
+		name, wait.Seconds(), stillAttacking(ctx, p.Client, p.Guard, res))
+}
+
+// endFightByCause is the first step of a bench fight end: it names the
+// character to the guard when its guid is known, kills every creature that
+// keeps the fight on (fightcause.go) and, when stop is set, sends `.combatstop`
+// for the character. The caller's own wait proves the end.
+func (p *Provisioner) endFightByCause(ctx context.Context, name string, stop bool) fightCauseResult {
+	var res fightCauseResult
+	if p.Client == nil || p.Guard == nil {
+		return res
+	}
+	guid := p.benchGUIDOf(ctx, name)
+	if guid != "" {
+		p.Guard.AddBench(guid)
+	}
+	res = removeFightCauses(ctx, p.Client, p.Guard)
+	if stop && guid != "" {
+		gctx, cancel := p.boundedOf(ctx)
+		if err := p.Guard.Send(gctx, "combatstop", TargetHire, guid, name); err != nil {
+			p.Guard.Logf(".combatstop %s: %v", name, err)
+		}
+		cancel()
+	}
+	return res
 }
 
 // waitHireStateOutOfCombatPhase runs waitHireStateOutOfCombat on a combat phase
@@ -1614,6 +1649,7 @@ func (p *Provisioner) leaveCombatBench(ctx context.Context, name string) string 
 	if guid == "" {
 		return p.waitHireStateOutOfCombat(cctx, name)
 	}
+	p.endFightAtOnce(cctx, name, guid)
 	inCombat, readable := p.waitBenchOutOfCombat(cctx, guid, p.gearCombatWaitOf())
 	if !readable {
 		return p.waitHireStateOutOfCombat(cctx, name)
@@ -1622,6 +1658,24 @@ func (p *Provisioner) leaveCombatBench(ctx context.Context, name string) string 
 		return ""
 	}
 	return p.endBenchCombat(cctx, name, guid)
+}
+
+// endFightAtOnce ends a bench character's fight by its cause before any wait:
+// when its unit row reads in combat, the creatures that keep it on are killed
+// (endFightByCause); the wait that follows proves the end, and endBenchCombat
+// sends `.combatstop` if it does not come. A row that cannot be read, or reads
+// calm, sends nothing.
+func (p *Provisioner) endFightAtOnce(ctx context.Context, name, guid string) {
+	if p.Client == nil || p.Guard == nil || guid == "" {
+		return
+	}
+	tctx, cancel := p.boundedOf(ctx)
+	u, err := p.Client.Unit(tctx, guid)
+	cancel()
+	if err != nil || !u.InCombat {
+		return
+	}
+	p.endFightByCause(ctx, name, false)
 }
 
 // endBenchFight ends a bench character's fight after a gear step was refused as
@@ -1653,20 +1707,63 @@ func (p *Provisioner) endBenchCombat(ctx context.Context, name, guid string) str
 	// The provisioner handles bench characters only, so the guid is the
 	// bench's own; the guard needs it named before it sends the line.
 	p.Guard.AddBench(guid)
+	// The fight ends by removing its cause first: every creature that keeps
+	// it on is killed (fightcause.go), then `.combatstop`, then the wait.
+	res := removeFightCauses(ctx, p.Client, p.Guard)
 	gctx, cancel := p.boundedOf(ctx)
 	err := p.Guard.Send(gctx, "combatstop", TargetHire, guid, name)
 	cancel()
 	if err != nil {
 		return ".combatstop " + name + ": " + err.Error()
 	}
-	inCombat, readable := p.waitBenchOutOfCombat(ctx, guid, p.combatProofOf())
+	still, readable := p.waitFightOver(ctx, name, guid, p.combatProofOf())
 	switch {
 	case !readable:
 		return "the unit row cannot be read after .combatstop, so the end is not proved"
-	case inCombat:
-		return "still in combat after .combatstop"
+	case still:
+		return "still in combat after .combatstop" + stillAttacking(ctx, p.Client, p.Guard, res)
 	}
 	return ""
+}
+
+// waitFightOver polls the character's own combat state for at most wait: the
+// serve's unit row of guid and its own `.tb state`. It returns (true, true)
+// when either still reads combat at the deadline, (false, true) when every
+// readable source reads out of combat, and (false, false) when none can be
+// read. A unit row alone is not the whole proof: smoke 9 had a character whose
+// own state read combat while its row did not.
+func (p *Provisioner) waitFightOver(ctx context.Context, name, guid string, wait time.Duration) (bool, bool) {
+	deadline := time.Now().Add(wait)
+	for {
+		if ctx.Err() != nil {
+			return false, false
+		}
+		rowFight, rowOK := false, false
+		tctx, cancel := p.boundedOf(ctx)
+		u, err := p.Client.Unit(tctx, guid)
+		cancel()
+		if err == nil {
+			rowOK, rowFight = true, u.InCombat
+		}
+		// The own state is read only when the row does not already say combat:
+		// a row in combat decides the poll, and a state read costs a module call.
+		stFight, stOK := false, false
+		if !(rowOK && rowFight) {
+			stFight, stOK = p.hireStateFight(ctx, name)
+			if !rowOK && !stOK {
+				return false, false
+			}
+			if !rowFight && !(stOK && stFight) {
+				return false, true
+			}
+		}
+		if !time.Now().Before(deadline) {
+			return true, true
+		}
+		if sleepCtx(ctx, p.combatPollOf()); ctx.Err() != nil {
+			return false, false
+		}
+	}
 }
 
 // teardownCombatWaitOf bounds the trial teardown's wait for a fight to end: the
@@ -1932,6 +2029,7 @@ func (p *Provisioner) waitOutOfCombatFor(ctx context.Context, name string) strin
 		}
 		return msg
 	}
+	p.endFightAtOnce(cctx, name, guid)
 	inCombat, readable := p.waitBenchOutOfCombat(cctx, guid, p.combatWaitOf())
 	if !readable {
 		msg := p.waitHireStateOutOfCombat(cctx, name)

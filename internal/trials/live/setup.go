@@ -813,6 +813,7 @@ func (s *LiveSetup) waitOwnCombat(ctx context.Context, cl *Client, g *Guard) str
 	deadline := time.Now().Add(s.combatWaitVal())
 	var last Status
 	known := false
+	causesRemoved := false
 	endFight := func(st Status) string {
 		name := st.Character
 		if name == "" {
@@ -840,6 +841,12 @@ func (s *LiveSetup) waitOwnCombat(ctx context.Context, cl *Client, g *Guard) str
 		last, known = st, true
 		if !st.InCombat {
 			return ""
+		}
+		if !causesRemoved {
+			// The first read in combat removes what keeps the fight on, not
+			// only waits for it (fightcause.go).
+			causesRemoved = true
+			removeFightCauses(ctx, cl, g)
 		}
 		if !time.Now().Before(deadline) {
 			return endFight(st)
@@ -869,6 +876,9 @@ func endOwnFight(ctx context.Context, cl *Client, g *Guard, st Status, wait, pol
 	if st.GUID == "" || st.Character == "" {
 		return "the character's guid or name is not readable"
 	}
+	// The fight ends by removing its cause first: every creature that keeps it
+	// on is killed (fightcause.go), then `.combatstop`, then the wait.
+	res := removeFightCauses(ctx, cl, g)
 	if err := g.Send(ctx, "combatstop", TargetSelf, st.GUID, st.Character); err != nil {
 		return ".combatstop " + st.Character + ": " + err.Error()
 	}
@@ -885,14 +895,14 @@ func endOwnFight(ctx context.Context, cl *Client, g *Guard, st Status, wait, pol
 			return ""
 		}
 		if !time.Now().Before(deadline) {
-			return "still in combat after .combatstop"
+			return "still in combat after .combatstop" + stillAttacking(ctx, cl, g, res)
 		}
 		sleepPoll(ctx, poll, deadline)
 		if cerr := ctx.Err(); cerr != nil {
 			return "the status cannot be read after .combatstop: " + cerr.Error()
 		}
 		if !time.Now().Before(deadline) {
-			return "still in combat after .combatstop"
+			return "still in combat after .combatstop" + stillAttacking(ctx, cl, g, res)
 		}
 	}
 }

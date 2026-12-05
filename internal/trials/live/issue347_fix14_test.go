@@ -22,6 +22,7 @@ package live
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -176,11 +177,13 @@ func TestAWornKitCopyTheEquipFindsOnTheBodyIsWorn(t *testing.T) {
 	}
 }
 
-// TestTrialTeardownEndsAFightWithAWorldMob is smoke 6's row 7: the bench's own
-// summon was dead but Bnwar was still fighting a world mob that wandered into
-// the arena (entry 684, a Shadowmaw Panther). The teardown names the creature
-// from the unit rows, has the guard make it evade, and proves the character out
-// of combat; the kit is then removed and the teardown proved.
+// TestTrialTeardownEndsAFightWithAWorldMob: the bench's own summon was dead but
+// the hire was still fighting a world mob that wandered into the arena (entry
+// 684, a Shadowmaw Panther). The teardown names the creature from the unit
+// rows and ends the fight by removing its cause: the guard kills it (round 12,
+// smoke 9: the evade/leash never ended the fight), a named log line and a
+// fight_cause row carry its entry and guid, and the character is proved out of
+// combat; the kit is then removed and the teardown proved.
 func TestTrialTeardownEndsAFightWithAWorldMob(t *testing.T) {
 	prov, s, bags := bagProv(t)
 	// A tokenless `.tb` reply ends on the runner's quiet window; a clock that
@@ -201,12 +204,12 @@ func TestTrialTeardownEndsAFightWithAWorldMob(t *testing.T) {
 
 	// The world: a world mob (never in the ledger) fights the hire, and the
 	// hire also has a passing critter selected (not in combat, not fighting
-	// anyone). The teardown's gm_evade makes the mob leave, and the hire
-	// leaves combat with it; the selection alone must never reach a hand.
+	// anyone). The teardown kills the mob, and the hire leaves combat with it;
+	// the selection alone must never reach a hand.
 	const mob = "0x200118000000AB00000000000000188D"
 	const critter = "0x200118000000AB000000000000001999"
 	var mu sync.Mutex
-	fighting, online, evades := true, true, 0
+	fighting, online, kills := true, true, 0
 	s.fake.unitsFn = func() []map[string]any {
 		mu.Lock()
 		fights, up := fighting, online
@@ -228,13 +231,13 @@ func TestTrialTeardownEndsAFightWithAWorldMob(t *testing.T) {
 		return rows
 	}
 	s.fake.hook = func(method string, params map[string]any) {
-		if method != "gm_evade" {
+		if method != "gm_kill" {
 			return
 		}
 		if g, _ := params["guid"].(string); canonGUID(g) == canonGUID(mob) {
 			mu.Lock()
 			if fighting {
-				evades++
+				kills++
 			}
 			fighting = false
 			mu.Unlock()
@@ -246,8 +249,14 @@ func TestTrialTeardownEndsAFightWithAWorldMob(t *testing.T) {
 		Guids:       Guids{Bot: gHire, Player: gTester},
 		RunBaseline: prov.Baseline, OnBench: prov.OnBench, GrantPath: prov.GrantPath}
 	rep.TrialHires = &[]hireTarget{{name: "Bnwar", guid: gHire}}
+	var logs []string
 	guard := NewGuard(prov.Client, GuardOptions{Ledger: prov.Ledger, Marks: rep.Marks, PlayerGUID: gTester,
-		Summons: func() []string { return prov.Ledger.SummonGUIDs() }})
+		Summons: func() []string { return prov.Ledger.SummonGUIDs() },
+		Log: func(format string, args ...any) {
+			mu.Lock()
+			logs = append(logs, fmt.Sprintf(format, args...))
+			mu.Unlock()
+		}})
 	guard.AddBench(gHire)
 	rep.Guard = guard
 	// The module accepts the logout and the role clear: the roster drops and
@@ -275,26 +284,30 @@ func TestTrialTeardownEndsAFightWithAWorldMob(t *testing.T) {
 	r.tbRunner = s.runner
 	problems, blocked := r.trialTeardownWith(context.Background(), rep, "t")
 	if len(problems) != 0 {
-		t.Fatalf("a fight ended through the mob's evade must leave no teardown problem: %v", problems)
+		t.Fatalf("a fight ended by killing the mob must leave no teardown problem: %v", problems)
 	}
 	if len(blocked) != 0 {
 		t.Fatalf("no character may be blocked after a proved teardown: %v", blocked)
 	}
 	mu.Lock()
-	got := evades
+	got := kills
+	logged := strings.Join(logs, "\n")
 	mu.Unlock()
 	if got != 1 {
-		t.Fatalf("the world mob fighting the hire must be made to evade once, saw %d", got)
+		t.Fatalf("the world mob fighting the hire must be killed once, saw %d", got)
 	}
-	ends := rep.Ledger.OfKind("fight_end")
-	if len(ends) != 1 || !boolOf(ends[0]["ok"]) || strOf(ends[0]["action"]) != "evade" {
-		t.Fatalf("one proved fight_end row for the world mob expected: %v", ends)
+	if s.fake.callCount("gm_evade") != 0 {
+		t.Fatal("the fight ends by killing its cause, not by an evade")
 	}
-	if g := strOf(ends[0]["guid"]); canonGUID(g) != canonGUID(mob) {
-		t.Fatalf("the fight_end row must name the mob that fought the hire, got %q (the hire's selection alone is no proof)", g)
+	causes := rep.Ledger.OfKind("fight_cause")
+	if len(causes) != 1 || !boolOf(causes[0]["ok"]) || strOf(causes[0]["action"]) != "kill" {
+		t.Fatalf("one proved fight_cause kill row for the world mob expected: %v", causes)
 	}
-	if s.fake.callCount("gm_kill") != 0 {
-		t.Fatal("nothing may be killed when the evade proves the end")
+	if g := strOf(causes[0]["guid"]); canonGUID(g) != canonGUID(mob) {
+		t.Fatalf("the fight_cause row must name the mob that fought the hire, got %q (the hire's selection alone is no proof)", g)
+	}
+	if !strings.Contains(logged, "entry 684") || !strings.Contains(logged, canonGUID(mob)) {
+		t.Fatalf("a named log line with the entry and guid must record the kill: %q", logged)
 	}
 	settles := rep.Ledger.OfKind("combat_settle")
 	if len(settles) != 1 || !boolOf(settles[0]["ok"]) {

@@ -1,10 +1,11 @@
 package world
 
 // fight_units: the narrower allowlist a trial teardown uses for the creatures
-// it proved to be fighting a trial unit (PR #347 round 14, smoke 6,
-// 2026-12-04). Only gm_evade accepts such a creature; every other unit hand,
-// gm_kill included, still requires trial_units, and an empty list revokes the
-// evade.
+// it proved to be fighting a bench character (PR #347 round 14, smoke 6,
+// 2026-12-04; round 12 of the PR, smoke 9, 2026-12-05). Only gm_evade and
+// gm_kill (which ends a fight by removing its cause) accept such a creature;
+// every other unit hand still requires trial_units, and an empty list revokes
+// both.
 
 import (
 	"encoding/json"
@@ -63,14 +64,21 @@ func TestServeFightUnitsOnlyOpenTheFightEnd(t *testing.T) {
 	a.mustCall(t, "trial_units", map[string]any{"guids": []GUID{}})
 	a.mustFail(t, "gm_evade", map[string]any{"guid": creature.GUID}, rpc.CodeForbidden, "not registered")
 
-	// gm_kill is NOT one of the hands the list opens: a creature the bench did
-	// not summon is never killed, even while the fight end has it registered.
+	// gm_kill is the second hand the list opens: the bench ends a fight it
+	// cannot otherwise leave by killing the creature that keeps it on, but only
+	// while the fight end has it registered.
 	a.mustCall(t, "fight_units", map[string]any{"guids": []GUID{creature.GUID}})
+	var kill ServeCommand
+	json.Unmarshal(a.mustCall(t, "gm_kill", map[string]any{"guid": creature.GUID}), &kill)
+	if kill.Sent != ".die" {
+		t.Fatalf("gm_kill on a fight creature sent %q", kill.Sent)
+	}
+	a.mustCall(t, "fight_units", map[string]any{"guids": []GUID{}})
 	before, selBefore = gapLines(f)
 	a.mustFail(t, "gm_kill", map[string]any{"guid": creature.GUID}, rpc.CodeForbidden, "not registered")
 	after, selAfter = gapLines(f)
 	if len(after) != len(before) || len(selAfter) != len(selBefore) {
-		t.Fatalf("gm_kill on a fight creature sent lines %v and selections %v", after[len(before):], selAfter[len(selBefore):])
+		t.Fatalf("a revoked gm_kill sent lines %v and selections %v", after[len(before):], selAfter[len(selBefore):])
 	}
 }
 

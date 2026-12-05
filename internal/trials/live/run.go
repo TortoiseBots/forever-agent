@@ -741,7 +741,7 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 		Blocked: r.blockedOf(), SweepStart: r.SweepStart, GearBefore: r.trialGear}
 	collect := NewCollector(r.Client, repDir, marks, &rep.Guids, r.Ledger)
 	guard := NewGuard(r.Client, GuardOptions{Ledger: r.Ledger, Marks: marks,
-		PlayerGUID: playerGUID, DryRun: r.dry(), Abort: r.Abort,
+		PlayerGUID: playerGUID, DryRun: r.dry(), Abort: r.Abort, Log: r.logf,
 		Summons: func() []string { return r.Ledger.SummonGUIDs() }})
 	rep.Guard, rep.Collect = guard, collect
 	rep.Server = r.Server

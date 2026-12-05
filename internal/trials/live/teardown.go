@@ -364,17 +364,17 @@ func anyInCombat(ctx context.Context, client *Client) bool {
 // wandered in, and `.combatstop` cannot end a fight a live mob restarts the
 // moment the character leaves it.
 //
-// The attackers are read from the unit rows, never assumed: a creature whose
-// target is a bench character, and the creature a fighting bench character
-// targets. Each is named to the guard as a fight creature (never as a trial
-// unit the other hands may touch) and made to evade/leash with gm_evade. Only
-// that hand is allowed at a creature the bench did not summon: a world
-// creature is NEVER killed (its guid is in no journal, so the guard refuses a
-// gm_kill at it). When the evade cannot be proved and the bench character is
-// still in combat, that character is marked (Provisioner.markStuck), its
-// journal is kept, and the returned map stops the sweep with a line naming the
-// creature (entry, guid). Nothing is claimed on a read that fails: the gear
-// steps' own fight rule still decides, exactly as before.
+// The fight ends by removing its cause (fightcause.go), not by waiting for the
+// server: the attackers are read from the unit rows, never assumed (a creature
+// in combat within 40 yd whose target is a bench character, or that a bench
+// character targets), and each is killed through the guard's fight hand, one
+// named log line and ledger row per kill with its entry and guid. The trial's
+// own summons were killed by killTeardownSummons just before. Then each bench
+// character that fought gets `.combatstop` and a wait of up to 20 s on its own
+// combat state. A character that still fights is marked
+// (Provisioner.markStuck), its journal is kept, and the returned map stops the
+// sweep with a line naming the creature(s) still attacking. Nothing is claimed
+// on a read that fails: the gear steps' own fight rule still decides.
 func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provisioner, hires []hireTarget) map[string]string {
 	blocked := map[string]string{}
 	if rep == nil || rep.Client == nil || rep.Guard == nil || r.dry() {
@@ -444,141 +444,77 @@ func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provis
 			addBench(prov.benchGUIDOf(ctx, h.name), h.name)
 		}
 	}
-	// A creature still fighting the bench: it must be in combat ITSELF and its
-	// own target must be a bench character. A selection alone proves nothing (a
-	// player can select a passing critter mid-fight), and a creature that is
-	// not in combat is not what keeps a character in the fight.
-	attackers := []string{}
-	seen := map[string]bool{}
-	add := func(g string) {
-		v := normGUIDOf(g)
-		if v == "" || bench[v] || seen[v] {
-			return
-		}
-		// A player row never fights the bench on its own: a real player near
-		// the arena is the stranger check's business, never a fight end's.
-		if u, ok := byGUID[v]; ok && (strings.EqualFold(u.Type, "player") || strings.EqualFold(u.Type, "activeplayer")) {
-			return
-		}
-		seen[v] = true
-		attackers = append(attackers, v)
+	// Every bench character the guard does not know yet is named to it, so the
+	// cause search (fightcause.go) sees the whole bench.
+	for g := range bench {
+		rep.Guard.AddBench(g)
 	}
-	for _, u := range units {
-		if !u.InCombat || u.Dead || bench[normGUIDOf(u.GUID)] {
-			continue
-		}
-		if strings.EqualFold(u.Type, "player") || strings.EqualFold(u.Type, "activeplayer") {
-			continue
-		}
-		if bench[normGUIDOf(u.Target)] {
-			add(u.GUID)
+	// Step 1 (the trial's own summons) ran in killTeardownSummons. Step 2: every
+	// other creature that is in combat within 40 yd and has a bench character
+	// in its attack list is killed through the guard's fight hand, one named log
+	// line and one ledger row per kill. Nothing is claimed from a read that
+	// fails.
+	anyFighting := false
+	for _, u := range byGUID {
+		if bench[normGUIDOf(u.GUID)] && u.InCombat {
+			anyFighting = true
 		}
 	}
-	if len(attackers) == 0 {
+	res := removeFightCauses(ctx, rep.Client, rep.Guard)
+	if res.ReadErr != "" {
+		rep.Ledger.Add(map[string]any{"kind": "fight_end", "ok": false,
+			"evidence": "the unit read failed, so no attacker can be named: " + res.ReadErr})
+	}
+	if !anyFighting && len(res.Killed) == 0 && len(res.Remaining) == 0 {
 		return blocked
 	}
-	// Each evade waits the serve's own settle; keep the whole step bounded so
-	// the teardown's gear work still has its window.
-	const maxFights = 4
-	done := 0
-	for _, g := range attackers {
-		if done >= maxFights || ctx.Err() != nil {
-			break
-		}
-		done++
-		u := byGUID[g]
-		what := fmt.Sprintf("%s (entry %d, guid %s)", u.Name, u.Entry, g)
-		// The snapshot is not evidence enough for an irreversible hand: read
-		// the creature again and require it still in combat and still fighting
-		// a bench character. A relationship that cannot be proved now sends
-		// nothing.
-		fresh, ferr := r.unitNow(ctx, rep.Client, g)
-		if ferr != nil || fresh.Dead || !fresh.InCombat || !bench[normGUIDOf(fresh.Target)] {
-			ev := what + ": the fight is no longer proved by a fresh unit read; nothing was sent"
-			if ferr != nil {
-				ev = what + ": the unit read failed (" + trimReason(ferr.Error()) + "); nothing was sent"
-			}
-			rep.Ledger.Add(map[string]any{"kind": "fight_end", "guid": g, "entry": u.Entry,
-				"action": "", "ok": false, "evidence": ev})
-			continue
-		}
-		rep.Guard.AddFightCreature(g)
-		action := "evade"
-		ok := true
-		ev := what + " made to evade"
-		if eerr := rep.Guard.EvadeFightCreature(ctx, g); eerr != nil {
-			// A failed evade can still have ended the fight, and a creature can
-			// stop fighting on its own: only a fresh read says whether it did.
-			// There is no kill fallback: a world creature is not the bench's.
-			after, aerr := r.unitNow(ctx, rep.Client, g)
-			switch {
-			case aerr != nil:
-				ok = false
-				ev = what + ": the evade failed and the unit read that would prove the end failed (" + trimReason(aerr.Error()) + "); nothing was killed (" + trimReason(eerr.Error()) + ")"
-			case after.Dead || !after.InCombat || !bench[normGUIDOf(after.Target)]:
-				ev = what + ": the evade answered an error but a fresh read shows it no longer fights a bench character; nothing was killed"
-			default:
-				ok = false
-				ev = what + ": the evade failed (" + trimReason(eerr.Error()) + ") and it still fights a bench character; it is not killed (a world creature is not the bench's)"
-			}
-		}
-		rep.Ledger.Add(map[string]any{"kind": "fight_end", "guid": g, "entry": u.Entry,
-			"action": action, "ok": ok, "evidence": ev})
-	}
-	// A read taken after the evades proves the end, never the call's return.
-	// The creatures still fighting are read again: that row is what the stop
-	// line names when the fight outlasts the evade.
-	stillAttackers := map[string]string{} // creature guid -> bench guid it fights
-	if rows, rerr := rep.Client.Units(ctx, 60); rerr == nil {
-		for _, u := range rows {
-			g, t := normGUIDOf(u.GUID), normGUIDOf(u.Target)
-			if g == "" || bench[g] || !u.InCombat || u.Dead || !bench[t] {
-				continue
-			}
-			if strings.EqualFold(u.Type, "player") || strings.EqualFold(u.Type, "activeplayer") {
-				continue
-			}
-			byGUID[g] = u
-			stillAttackers[t] = g
-		}
-	} else {
-		for _, g := range attackers {
-			if u := byGUID[g]; u.InCombat && !u.Dead && bench[normGUIDOf(u.Target)] {
-				stillAttackers[normGUIDOf(u.Target)] = g
-			}
-		}
-	}
+	// Step 3 and 4: each bench character that read in combat gets `.combatstop`
+	// and a wait of up to 20 s on its own combat state. A character that still
+	// fights is INVALID, naming the creatures that still attack it.
+	playerGUID := normGUIDOf(rep.Guard.PlayerGUID())
 	for b := range bench {
 		u, ok := byGUID[b]
 		if !ok || !u.InCombat {
 			continue
 		}
-		ended, readable := r.waitOutOfCombat(ctx, rep.Client, b, 12*time.Second)
-		ev := "out of combat after the attackers left"
-		rowOK := readable && ended
+		name := benchName[b]
+		if name == "" {
+			continue
+		}
+		why := ""
+		readable := true
+		switch {
+		case b == playerGUID:
+			st, serr := rep.Client.StatusOf(ctx)
+			switch {
+			case serr != nil:
+				readable = false
+			case st.InCombat:
+				why = endOwnFight(ctx, rep.Client, rep.Guard, st, fightEndWait, time.Second)
+			}
+		case prov != nil:
+			still, rd := prov.waitFightOver(ctx, name, b, 0)
+			switch {
+			case !rd:
+				readable = false
+			case still:
+				why = prov.endBenchCombat(ctx, name, b)
+			}
+		default:
+			readable = false
+		}
+		ev := "out of combat after the fight's cause was removed"
+		rowOK := readable && why == ""
 		if !readable {
 			ev = "the unit row cannot be read after the fight end, so the end is not proved"
-		} else if !ended {
-			name := benchName[b]
-			if name == "" {
-				name = b
+		} else if why != "" {
+			ev = fmt.Sprintf("%s is still in combat after its cause was removed and .combatstop: %s; its journal is kept and no later trial starts", name, why)
+			if len(res.Remaining) > 0 && !strings.Contains(why, "still attacking") {
+				ev = fmt.Sprintf("%s is still in combat after its cause was removed and .combatstop: %s; still attacking: %s; its journal is kept and no later trial starts", name, why, causeLabels(res.Remaining))
 			}
-			attacker := stillAttackers[b]
-			if a, ok := byGUID[attacker]; attacker != "" && ok && (a.Name != "" || a.Entry != 0) {
-				why := fmt.Sprintf("%s is still in combat with %s (entry %d, guid %s): the evade/leash did not end it, the creature is not killed (a world creature is not the bench's), its journal is kept and no later trial starts",
-					name, a.Name, a.Entry, attacker)
-				ev = why
-				blocked[name] = why
-				if prov != nil {
-					prov.markStuck(name, why, nil)
-				}
-			} else {
-				why := fmt.Sprintf("%s is still in combat after the evade/leash and no attacker can be named; its journal is kept and no later trial starts", name)
-				ev = why
-				blocked[name] = why
-				if prov != nil {
-					prov.markStuck(name, why, nil)
-				}
+			blocked[name] = ev
+			if prov != nil {
+				prov.markStuck(name, ev, nil)
 			}
 		}
 		rep.Ledger.Add(map[string]any{"kind": "fight_settle", "guid": b, "ok": rowOK, "evidence": ev})

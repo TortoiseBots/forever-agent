@@ -859,6 +859,8 @@ func (io *playerGearIO) leaveCombat(ctx context.Context) string {
 	if err != nil || !st.InCombat {
 		return ""
 	}
+	// The fight ends by its cause first, not by the wait (fightcause.go).
+	removeFightCauses(ctx, io.Client, io.Guard)
 	deadline := time.Now().Add(io.combatWaitVal())
 	for time.Now().Before(deadline) {
 		sleepCtx(ctx, io.pollVal())
