@@ -1312,6 +1312,12 @@ func TestReviveRouteClearChecksTheWholeRoute(t *testing.T) {
 	if reviveRouteClear([]Vec3{from, {0, 50, 0}}, from, []Unit{{Entry: 100, Pos: Vec3{0, 4, 0}}}) {
 		t.Fatal("a route that crosses a hostile 4 yd ahead inside the leave stretch is clear; want it rejected")
 	}
+	if reviveRouteClear([]Vec3{from, {0, 9, 0}, {0, 50, 0}}, from, []Unit{{Entry: 100, Pos: Vec3{0, 4, 0}}}) {
+		t.Fatal("a route with a corner inside the leave stretch that crosses a hostile 4 yd ahead is clear; want it rejected")
+	}
+	if !reviveRouteClear([]Vec3{from, {0, -9, 0}, {0, -50, 0}}, from, []Unit{{Entry: 100, Pos: Vec3{0, 4, 0}}}) {
+		t.Fatal("a route with a corner inside the leave stretch that moves away from the hostile was blocked")
+	}
 }
 
 // TestPlayRaidWipeReviveChecksTheGroundBeforeEveryRaise: the leader's ground was clear when the first raise went out
@@ -1429,6 +1435,31 @@ func TestPlayRaidWipeReviveANoReplyIsAskedAgain(t *testing.T) {
 	}
 	if n := len(playReviveLines(rig.fake)); n != 20 {
 		t.Fatalf("revive lines = %d; want 20 (19 bots and one retry)", n)
+	}
+}
+
+// TestPlayRaidWipeReviveANotDeadAnswerKeepsTheWatch: a stale row makes the watch re-raise and the module answer
+// `not dead`; the fresh member stats resume the original 30 s window, so a real death inside it is raised again
+// instead of being missed.
+func TestPlayRaidWipeReviveANotDeadAnswerKeepsTheWatch(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	bot := group.Tanks[0]
+	rig.fake.FreezeRoster() // the rows lag the raises until a stats request
+	// After the 19 paced raises, the watch reads the stale row twice and re-raises, which the module answers not dead;
+	// the real death comes after that cycle so the fresh stats have to keep the original window open.
+	rig.fake.Clock.After(10*time.Second, func() {
+		b := rig.fake.bot(bot)
+		b.Dead, b.Ghost = true, false
+	})
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if b := rig.fake.bot(bot); b.Dead || b.Ghost {
+		t.Fatalf("%s is still down after its real re-death inside the watch", bot)
+	}
+	if n := playCountLines(rig.fake.Actions, ".bot revive "+bot+" here"); n != 3 {
+		t.Fatalf("%s got %d revive lines; want 3 (the raise, the stale not-dead, the real re-death)", bot, n)
 	}
 }
 

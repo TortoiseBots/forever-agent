@@ -224,7 +224,8 @@ more without `here`, which raises the bot at its corpse for the recovery's own f
 lost reply is asked again by the recovery after the same two seconds, behind its fresh ground check (the port sends the
 line once). A raised bot is watched for 30 s: one that dies again inside it is raised again at the same spot, at most
 two extra times per wipe, and a third death stops the recovery named `revive loop: <bot> died 3 times`; a roster row
-that still says dead after the module answered `not dead` is a stale push, not another death, and is waited out.
+that still says dead after the module answered `not dead` is a stale push, not another death — the recovery asks for
+that member's fresh state and its original 30 s window keeps running, so a real death inside it is still raised.
 Revive off, a hardcore
 realm and a battleground leave the bot to the recovery's 10-minute deadline, which stops the run `wipe-unrecovered` as
 before. `gm_lines` stays 0: the raise is a player command.

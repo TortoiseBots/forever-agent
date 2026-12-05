@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pjerra/forever-agent/internal/forever/command/botcmd"
+	"github.com/pjerra/forever-agent/internal/forever/wire"
 	"github.com/pjerra/forever-agent/internal/navmesh"
 )
 
@@ -62,6 +63,7 @@ type reviveTarget struct {
 	due       time.Time
 	inPlace   bool
 	raisedAt  time.Time
+	watchEnd  time.Time
 	downReads int
 	deaths    int
 	up        bool
@@ -113,10 +115,11 @@ func (p *playRun) reviveBots(ctx context.Context, names []string, deadline time.
 		if !now.Before(deadline) {
 			return true // the recovery's own deadline decides what a final refusal left down
 		}
-		// A raise's watch is over with nothing to answer for: the bot stood up and stayed up.
+		// A raise's watch is over with nothing to answer for: the bot stood up and stayed up. The window runs from
+		// the raise itself, so a re-raise queued inside it does not extend it; a raise still pending is not cut off.
 		closed := false
 		for i := range waiting {
-			if t := &waiting[i]; !t.raisedAt.IsZero() && now.Sub(t.raisedAt) >= reviveWatch {
+			if t := &waiting[i]; !t.watchEnd.IsZero() && !t.raisedAt.IsZero() && !now.Before(t.watchEnd) {
 				t.done, closed = true, true
 			}
 		}
@@ -205,7 +208,7 @@ func (p *playRun) reviveBots(ctx context.Context, names []string, deadline time.
 		}
 		now = p.now()
 		if r.OK {
-			t.raisedAt, t.downReads, t.due = now, 0, now.Add(p.lim.Poll)
+			t.raisedAt, t.watchEnd, t.downReads, t.due = now, now.Add(reviveWatch), 0, now.Add(p.lim.Poll)
 			p.rec.Event(now, "bot_revive", map[string]any{"bot": p.slot(t.name), "result": "ok", "code": ""})
 			continue
 		}
@@ -227,9 +230,16 @@ func (p *playRun) reviveBots(ctx context.Context, names []string, deadline time.
 			t.due = now.Add(wait)
 		case botcmd.ReviveNotDead:
 			// A watch's re-raise that finds the bot up means the roster was a push behind, not that it died: the
-			// dead rows are stale, the death count clears, and the watch runs out from the raise it already had.
+			// dead rows are stale, the death count clears, the member is asked for fresh, and the watch runs out from
+			// the raise it already had.
 			if t.deaths > 0 {
-				t.up, t.downReads, t.deaths, t.due = true, 0, 0, now.Add(p.lim.Poll)
+				if m, ok := findMember(p.roster(), t.name); ok && !m.GUID.IsZero() {
+					if err := p.ports.Group.RequestStats(ctx, []wire.GUID{m.GUID}); errors.Is(err, ErrLinkLost) {
+						p.linkLost()
+						return false
+					}
+				}
+				t.raisedAt, t.up, t.downReads, t.deaths, t.due = now, true, 0, 0, now.Add(p.lim.Poll)
 				continue
 			}
 			t.done = true
@@ -533,11 +543,9 @@ func reviveRouteClear(points []Vec3, from Vec3, units []Unit) bool {
 			skip = math.Min(seg, reviveLeaveYd-walked)
 		}
 		walked += seg
-		if skip >= seg {
-			continue
-		}
+		leave := skip >= seg // the whole segment is inside the leave stretch
 		start := a
-		if skip > 0 {
+		if !leave && skip > 0 {
 			t := skip / seg
 			start = Vec3{
 				a[0] + float32(t)*(b[0]-a[0]),
@@ -555,6 +563,9 @@ func reviveRouteClear(points []Vec3, from Vec3, units []Unit) bool {
 				if distToSegment3(u.Pos, a, b) < held-1 {
 					return false
 				}
+				continue
+			}
+			if leave {
 				continue
 			}
 			if distToSegment3(u.Pos, start, b) < reviveRouteYd {
