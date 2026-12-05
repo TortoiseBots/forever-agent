@@ -18,12 +18,14 @@ package items
 //     drops it at once. A later unrelated slot update never touches a move it does not name, and never reverts one
 //     the server confirmed, because the model already holds the server's slots.
 //
-// Equipment changes are answered with an ActivePlayerData update behind a PlayerData update, which this client does
-// not read (objects.Info.ActivePlayerSkipped): an equipment move is therefore never confirmed and its items stay
-// unknown until the next own create. Such a move (Req.Equip) is retired into those two facts after ConfirmWindow:
-// the items unknown and the slots pending for the session. A long session of equips therefore never fills the move
-// list and never marks the inventory stale for moves the server was never going to confirm. A destroy, split, use or
-// open by slot waits for confirmation first and refuses an item that never gets it.
+// Equipment changes are answered with an ActivePlayerData update (the InvSlots) behind a PlayerData update; this
+// client steps over the PlayerData VisibleItems entries and decodes those slots (the objects decoder's PlayerData walk), so an
+// equipment move is confirmed like any other when that answer arrives. An answer the decoder still cannot walk (a
+// field this client does not decode, or a build with no layout: objects.Info.ActivePlayerSkipped) never confirms the
+// move: after ConfirmWindow it (Req.Equip) is retired into two facts — the items unknown and the slots pending for
+// the session — so a long session of equips does not fill the move list and never marks the inventory stale for
+// moves the server was never going to confirm. A destroy, split, use or open by slot waits for confirmation first
+// and refuses an item that never gets it.
 
 import (
 	"errors"
@@ -85,10 +87,11 @@ type Req struct {
 	Touch []wire.GUID
 	// Slots are the positions whose content the move changes, besides the destinations Moves name.
 	Slots []Pos
-	// Equip marks a request that changes an equipment slot: the core answers it with an ActivePlayerData update
-	// this client does not decode, so it is never confirmed. The items it touched and the slots it named stay
-	// unknown/pending for the session (Tracker.unknown, Tracker.pendingEquip), but the request itself is retired
-	// after ConfirmWindow instead of holding one of the maxMoves slots for the whole session.
+	// Equip marks a request that changes an equipment slot. Its answer is a PlayerData update whose VisibleItems
+	// entries and the ActivePlayerData InvSlots behind them this client reads, so the move confirms normally; only
+	// an answer the decoder cannot walk leaves the items it touched unknown and the slots it named pending for the
+	// session (Tracker.unknown, Tracker.pendingEquip), and such a request is retired after ConfirmWindow instead of
+	// holding one of the maxMoves slots for the whole session.
 	Equip bool
 }
 
@@ -155,10 +158,10 @@ type Tracker struct {
 	self    wire.GUID
 	failure *ChangeFailure
 	stale   string
-	// unknown holds the items an equip request touched whose slots the server never named (it answers an
-	// equipment change with a block this client does not decode): they stay Unconfirmed and unknown until a
-	// server slot names them or the next own create resets the tracker. pendingEquip holds the equipment slots
-	// such a request touched, so a reader that must not trust a pending slot keeps refusing it for the session.
+	// unknown holds the items an equip request touched whose slots the server never named (an answer this client
+	// cannot walk): they stay Unconfirmed and unknown until a server slot names them or the next own create resets
+	// the tracker. pendingEquip holds the equipment slots such a request touched, so a reader that must not trust a
+	// pending slot keeps refusing it.
 	unknown      map[wire.GUID]bool
 	pendingEquip map[int]bool
 	// dropped holds the sequences of the retired equipment requests the move list no longer holds (prune after
@@ -316,8 +319,8 @@ func (t *Tracker) prune(now time.Time) {
 }
 
 // retire moves an equip request's facts into the overlay that outlives it (see Tracker.unknown): every item it
-// touched is unknown, because the block that would name its slots is one this client does not decode, and every
-// equipment slot it named stays pending for the session. The move stops being live, so prune drops it moveKeep
+// touched is unknown, because the answer that would name its slots is one this client could not walk, and every
+// equipment slot it named stays pending. The move stops being live, so prune drops it moveKeep
 // later and a session of equips never fills the move list.
 //
 // The overlay is bounded, and it is the only thing that keeps a retired item from looking placed and confirmed
@@ -838,10 +841,10 @@ func (t *Tracker) Destroyed(guids []wire.GUID) {
 
 // PendingEquipSlots lists the equipment slots (0-18) whose view is not the
 // server's: a live own move touched the slot (its destination, or a position
-// it names) and the server has not confirmed it. An equipment move of this
-// core is never confirmed (the block that names it is one the client does not
-// decode), so a slot it touched stays pending for the session. A reader that
-// needs the server's word for a slot must not use the snapshot for it.
+// it names) and the server has not confirmed it. An answer the client cannot
+// walk never confirms the move, so a slot such a request touched stays
+// pending. A reader that needs the server's word for a slot must not use the
+// snapshot for it.
 func (t *Tracker) PendingEquipSlots(at time.Time) []int {
 	t.mu.Lock()
 	defer t.mu.Unlock()

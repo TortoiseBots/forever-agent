@@ -4,7 +4,7 @@ title: Events and logs
 description: Read the combat log, the session's ordered event stream and the chat log, with cursors and long-poll waits.
 tags: [daemon, events, logs, combat, chat]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-01T10:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T21:30:00Z }
 sources:
   - id: combatlog
     resource: internal/forever/world/combatlog.go
@@ -67,7 +67,7 @@ A row:
 | `interrupted_spell_id` | On an interrupt row: the cast that was stopped. |
 | `absorbed_spell_id` | On an absorb row: the incoming spell the shield stopped. |
 | `dispelled` | On a dispel row: `[{spell_id, harmful}]`, the auras removed. |
-| `remaining_ms` | On an `aura_applied` row: how long the aura had left. |
+| `remaining_ms` | On an `aura_applied` or `aura_refreshed` row: how long the aura had left (`aura_refreshed` after a re-application resets it). |
 | `sample` | The advanced combat log's unit block: `{health, power, power_type}`. |
 | `pos`, `self`, `horz_speed`, `vert_speed`, `dir_x`, `dir_y`, `air_ms`, `drop`, `simulated` | Knockback rows: takeoff or landing, whether it was the mover's own packet, the speeds and direction, and the landing's air time and fall. `simulated` marks a client-computed landing the server never stated. |
 
@@ -77,7 +77,7 @@ Kinds:
 |---|---|
 | `spell_start`, `spell_go`, `spell_fail` | A cast starts, goes off, or fails (`reason` names the failure). |
 | `melee`, `spell_damage`, `periodic`, `heal` | Damage and healing. |
-| `aura_applied`, `aura_removed` | An aura appears or expires. |
+| `aura_applied`, `aura_refreshed`, `aura_removed` | An aura appears, is re-applied while already on (an `aura_refreshed` row: a reset duration, a gained stack or a changed spell — a full aura snapshot writes no applied or refreshed row, only the removals of slots it leaves out), or expires. |
 | `death` | A unit's health reached zero. |
 | `miss`, `resist`, `immune`, `absorb`, `interrupt`, `dispel` | Outcomes that are not ordinary damage. |
 | `instakill`, `environmental` | A kill or an environmental damage row. |
@@ -133,7 +133,7 @@ still advances to the ring's end, so the next poll does not re-scan the ring.
 | `system` | System messages, GM command output and notifications. |
 | `party`, `guild`, `raid_mark` | Party packets and guild invites and results; `raid_mark` is a raid icon set or cleared (`data.state` is `single` or `list`). A ready check's rows are `party` with `data.state` `ready_check_started` (`duration_ms`), `ready_check_response` (`ready`) or `ready_check_completed` (`ready` and `not_ready` counts when the start had arrived). A `guild` row's `text` is `invite`, `joined`, `result`, `declined`, `expired`, `signed` or `sign_refused`; the offer answers carry `data.state` too, and a signature result carries `data.item` and `data.error`. This core sends no `declined` or `expired` invite packet; those two rows appear only if a server sends one. |
 | `addon` | An add-on message: prefix, text and sender. |
-| `spell_start`, `spell_go`, `spell_fail`, `melee`, `spell_damage`, `periodic`, `heal`, `aura_applied`, `aura_removed`, `death`, `miss`, `resist`, `immune`, `absorb`, `interrupt`, `dispel`, `instakill`, `environmental`, `knockback`, `knockback_land`, `hostile`, `alert` | The combat ring's kinds, copied with the same sides, spell and amount. `data.reason` carries the failure or victim state; the two knockback rows carry the position, speeds and air time. (`hostile` and `alert` come from SMSG_AI_REACTION, which writes no combat row.) |
+| `spell_start`, `spell_go`, `spell_fail`, `melee`, `spell_damage`, `periodic`, `heal`, `aura_applied`, `aura_refreshed`, `aura_removed`, `death`, `miss`, `resist`, `immune`, `absorb`, `interrupt`, `dispel`, `instakill`, `environmental`, `knockback`, `knockback_land`, `hostile`, `alert` | The combat ring's kinds, copied with the same sides, spell and amount. `data.reason` carries the failure or victim state; the two knockback rows carry the position, speeds and air time. (`hostile` and `alert` come from SMSG_AI_REACTION, which writes no combat row.) |
 | `summon_request` | A portal offers to summon the player: `data.summoner`, `area` and `reason`. |
 | `loot_roll_start`, `loot_roll`, `loot_roll_won`, `loot_all_passed`, `loot_open`, `loot_error`, `loot_taken`, `loot_closed` | Group rolls and the loot window. |
 | `channel_notify` | Channel join, leave, kick and password answers. |

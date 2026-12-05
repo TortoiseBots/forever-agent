@@ -2,6 +2,7 @@ package live
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -57,11 +58,28 @@ type Provisioner struct {
 	// Timeout bounds one provisioning step; 0 means 20 s.
 	Timeout time.Duration
 
+	// Step, when set, mints the fresh context of one teardown call. The
+	// teardown sets it because a clear can issue dozens of calls (one itemscan
+	// and one removal per recorded copy) and a budget shared by the whole
+	// clear expired mid-way in the live 2026-12-03 smoke: every later call
+	// then answered "cancelled: the call was aborted and the connection is
+	// closed" and the bot's own gear and item copies stayed behind. With it,
+	// each call is bounded only by Timeout, from its own start. A caller
+	// without one keeps the context it was given (the setup path).
+	Step func() (context.Context, context.CancelFunc)
+
 	// CombatWait bounds the wait for a hire still in combat before its
 	// equipment is touched (0 means 20 s); CombatPoll is one read interval
 	// (0 means 1 s).
 	CombatWait time.Duration
 	CombatPoll time.Duration
+
+	// stuckMu guards stuck: the bench characters whose fight could not be
+	// ended once (lower-case name -> reason). Every later gear step on one of
+	// them fails at once with the same botInCombat answer and nothing is sent
+	// (see markStuck).
+	stuckMu sync.Mutex
+	stuck   map[string]string
 
 	// LogoutWait and LogoutPoll bound the wait for a leftover session (a
 	// pool bot found already online) to leave the party roster; 0 means 20 s
@@ -105,6 +123,24 @@ type Provisioner struct {
 	// Blocked is the sweep's per-character block set (blocked.go): a
 	// character an earlier teardown left dirty gets no give and SKIPs.
 	Blocked *BlockedCharacters
+	// SweepStart is the sweep's once-per-character start raise (sweep.go): a
+	// character already dead when the sweep started is revived before its
+	// first trial by startRevive. nil outside a sweep, where the per-trial
+	// rules stand (a dead hire is refused, its teardown raises it).
+	SweepStart *SweepStart
+
+	// ReviveWait and RevivePoll bound the alive read-back of the start revive
+	// (startRevive); 0 means the teardown's own 6 s and 500 ms.
+	ReviveWait time.Duration
+	RevivePoll time.Duration
+
+	// GearBefore is the trial's pre-trial worn gear, slot -> instance, per
+	// character (lower-case name), read once before the first kit give. The
+	// teardown compares the character's worn slots with it and puts back every
+	// instance that is not worn anymore; a slot that stays different makes
+	// the trial INVALID and stops the sweep (round 6: a kit give displaced
+	// the hire's own two-hander and nothing named it).
+	GearBefore map[string]map[int]tbcmd.GearSlot
 
 	// CharGUIDs maps a hire's lower-case name to the character GUID the
 	// setup read, so a grant records the character beyond its name.
@@ -355,9 +391,15 @@ func (p *Provisioner) timeoutOf() time.Duration {
 	return 20 * time.Second
 }
 
-// ctxOf bounds ctx by the step timeout.
+// ctxOf bounds one call by the step timeout, from a fresh parent when the teardown supplies a Step factory: a call
+// never runs on a budget an earlier call of the same clear spent.
 func (p *Provisioner) ctxOf(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(ctx, p.timeoutOf())
+	base, baseCancel := ctx, context.CancelFunc(func() {})
+	if p.Step != nil {
+		base, baseCancel = p.Step()
+	}
+	tctx, cancel := context.WithTimeout(base, p.timeoutOf())
+	return tctx, func() { cancel(); baseCancel() }
 }
 
 // BotContext carries the per-repeat hire names for teardown: the main hire
@@ -518,6 +560,15 @@ func (p *Provisioner) Provision(ctx context.Context, trial map[string]any, guids
 		p.recordSession(name)
 	}
 
+	// A character already dead when the sweep started has no teardown of this
+	// run to raise it: the sweep raises it once, before the first trial that
+	// uses it, and a failed raise is this trial's INVALID reason rather than
+	// a hurt or an equip on a corpse.
+	if ok, why := p.startRevive(ctx, name); !ok {
+		rows = append(rows, rowOf("bot_present", false, name, "character dead at sweep start: "+why+
+			"; the trial does not hurt or equip it"))
+		return out, rows, nil
+	}
 	// The pool bot is reused across runs and may be left dead: revive it and
 	// refill it before anything is measured, proved by `.tb state`. Only a
 	// bench-owned character reaches here: a reuse passed the gate above and a
@@ -748,13 +799,29 @@ func (p *Provisioner) ProvisionExtras(ctx context.Context, trial map[string]any,
 		p.setCharGUID(name, guid)
 		p.recordSession(name)
 		// An extra the previous trial left dead is revived before anything
-		// else: a corpse cannot fight (the AFTER-8 "caster dead" rows). Only a
-		// bench-owned extra reaches here: a reuse passed the gate above and a
-		// fresh login is the bench's own session.
+		// else: a corpse cannot fight (the AFTER-8 "caster dead" rows). A
+		// sweep also raises an extra found dead at its start (startRevive).
+		// Only a bench-owned extra reaches here: a reuse passed the gate above
+		// and a fresh login is the bench's own session.
+		if ok, why := p.startRevive(ctx, name); !ok {
+			presentOK = false
+			plainFail = true
+			presentEv = append(presentEv, fmt.Sprintf("extra%d state: character dead at sweep start: %s; the trial does not hurt or equip it", i+1, why))
+			// Nothing behind a known-invalid extra is provisioned: no engine,
+			// level, talent, role or gear command touches the corpse. Its name
+			// and recorded session stay in the lists, so the teardown still
+			// releases what the login acquired.
+			continue
+		}
 		if row := p.ensureAwake(ctx, name); row != nil && !rowOK(row) {
 			presentOK = false
 			plainFail = true
 			presentEv = append(presentEv, fmt.Sprintf("extra%d state: %s", i+1, rowEvidence(row)))
+			// A dead extra is not provisioned: no engine, level, talent, role
+			// or gear command touches the corpse. Its name and recorded
+			// session stay in the lists, so the teardown still releases what
+			// the login acquired.
+			continue
 		}
 		p.engineOn(ctx, name)
 		if r := p.ensureLevel(ctx, spec, name); r != nil && !rowOK(r) {
@@ -963,48 +1030,829 @@ func (p *Provisioner) unitGUIDOfName(ctx context.Context, name string) string {
 	return ""
 }
 
-// ensureAlive revives a dead hire and refills it to full health, proved by
-// `.tb state` (life alive, hp full). A hire that cannot be revived fails the
-// repeat: nothing heals from a corpse. A nil row means it was alive. Only the
-// state's dead flag is death: a live character at 1 health is alive, and
-// `.tb revive` does not raise a live character (the player's side reads the
-// same rule, setup.go's ensurePlayerReady).
-func (p *Provisioner) ensureAlive(ctx context.Context, name string) map[string]any {
-	dead := false
-	if bots, err := p.TB.State(ctx, name); err == nil {
-		for _, b := range bots {
-			if strings.EqualFold(b.Name, name) {
-				dead = b.State == "dead"
+// startRevive is the sweep's start raise: a bench character already dead when
+// the sweep started has no teardown of this run to revive it, so the sweep
+// raises it before its first trial with the teardown's own `.tb revive` and
+// alive read-back (teardown.go reviveProvenDead), once per sweep. A live
+// character sends nothing; an unreadable state is no proof of death, sends
+// nothing either, and does not spend the sweep's one attempt, so a later trial
+// reads the character again. The caller refuses the trial when the raise
+// fails, so no hurt or equip follows on a corpse. Outside a sweep (nil set) no
+// start raise happens: the per-trial rules stand.
+func (p *Provisioner) startRevive(ctx context.Context, name string) (bool, string) {
+	if p.SweepStart == nil || p.SweepStart.spent(name) {
+		return true, ""
+	}
+	if p.TB == nil {
+		p.SweepStart.spend(name)
+		return true, ""
+	}
+	// The attempt is spent only on a readable state: an unreadable read is no
+	// proof either way, so it sends nothing and leaves the sweep's one raise
+	// for a later trial that can read the character.
+	bots, err := p.TB.State(ctx, name)
+	if err != nil {
+		return true, ""
+	}
+	dead, found := false, false
+	for _, b := range bots {
+		if strings.EqualFold(b.Name, name) {
+			dead, found = b.State == "dead", true
+			break
+		}
+	}
+	if !found {
+		return true, ""
+	}
+	p.SweepStart.spend(name)
+	if !dead {
+		return true, ""
+	}
+	wait, poll := p.reviveTimes()
+	// The read that proved the death is the proof this raise acts on: no
+	// second death read stands between it and `.tb revive`, so a dropped read
+	// cannot spend the sweep's one raise without sending the command.
+	return reviveProvenDead(ctx, p.TB, p.Ledger, name, wait, poll)
+}
+
+// reviveTimes bounds the alive read-back of a bench raise (ReviveWait and
+// RevivePoll), with the defaults the sweep start has always used.
+func (p *Provisioner) reviveTimes() (time.Duration, time.Duration) {
+	wait, poll := p.ReviveWait, p.RevivePoll
+	if wait <= 0 {
+		wait = 6 * time.Second
+	}
+	if poll <= 0 {
+		poll = 500 * time.Millisecond
+	}
+	return wait, poll
+}
+
+// raiseBench raises a bench bot before one of its gear or hurt steps with the
+// module's own `.tb revive`, proved alive by `.tb state`. Without force only a
+// state read that says dead sends the revive; with force (the step's own answer
+// said dead, which outranks a state read that says alive) it is sent at once.
+// It returns "" when the character is alive or nothing needed raising, else
+// the reason it stays dead. Every caller is gated to the bench's own character.
+func (p *Provisioner) raiseBench(ctx context.Context, name string, force bool) string {
+	if p.TB == nil {
+		return ""
+	}
+	wait, poll := p.reviveTimes()
+	// The callers hand over their own context (a gear step's budget is minted
+	// per call, see equipOnce), so the raise is bounded here.
+	rctx, cancel := p.ctxOf(ctx)
+	defer cancel()
+	var ok bool
+	var why string
+	if force {
+		ok, why = raiseForced(rctx, p.TB, p.Ledger, name, wait, poll)
+	} else {
+		ok, why = reviveDeadHire(rctx, p.TB, p.Ledger, name, wait, poll)
+	}
+	if ok {
+		return ""
+	}
+	return why
+}
+
+// equipBench is EquipItemInstance for a bench bot. Before the equip the bot
+// leaves combat (leaveCombatBench: bounded, then `.combatstop`). An answer that
+// refuses the equip as in combat (EQUIP_ERR_NOT_IN_COMBAT) ends the fight once
+// and sends the same equip again; a refusal that survives that, or a fight that
+// cannot be ended, answers a botInCombat error and nothing more is sent. The
+// dead rule (equipBenchRaised) is unchanged.
+func (p *Provisioner) equipBench(ctx context.Context, name, guid string) (tbcmd.EquipReport, error) {
+	if ic := p.stuckErr(name); ic != nil {
+		return tbcmd.EquipReport{}, ic
+	}
+	if why := p.leaveCombatBench(ctx, name); why != "" {
+		return tbcmd.EquipReport{}, p.markStuck(name, why, nil)
+	}
+	eres, err := p.equipBenchRaised(ctx, name, guid)
+	if botCombatRefusal(err, eres.Why) {
+		if why := p.endBenchFight(ctx, name); why != "" {
+			// The fight may be one the client's unit model cannot see (a hire
+			// left beyond 100 yd), so `.combatstop` cannot name it: wait its
+			// own state out, then send the one retry (smoke 7 row 1).
+			if why2 := p.waitHireStateOutOfCombatPhase(ctx, name); why2 != "" {
+				return eres, p.markStuck(name, why2, err)
+			}
+		}
+		eres, err = p.equipBenchRaised(ctx, name, guid)
+		if botCombatRefusal(err, eres.Why) && p.hireInCombatNow(ctx, name) {
+			return eres, p.markStuck(name, "still refused as in combat after the wait", err)
+		}
+	}
+	return p.equipAlreadyWorn(ctx, name, guid, eres, err)
+}
+
+// equipAlreadyWorn turns a refused or unanswered equip into the proven state
+// "already worn" when a fresh gear read shows that exact instance on the body.
+// The bot's own item-push poll wears a bag copy by itself, and the equip runs
+// after the combat wait (up to 60 s), so the copy the caller read in the bags
+// can be on the character before the command is sent: the module then answers
+// not-in-bags and the goal of the call, the instance worn, already holds.
+// Only a read of the named instance proves it; a dead or fighting character
+// keeps its own answer (nothing is claimed on it).
+func (p *Provisioner) equipAlreadyWorn(ctx context.Context, name, guid string, eres tbcmd.EquipReport, err error) (tbcmd.EquipReport, error) {
+	if err == nil && eres.Result == "equipped" {
+		return eres, nil
+	}
+	if _, ok := asBotNotRaised(err); ok {
+		return eres, err
+	}
+	if _, ok := asBotInCombat(err); ok {
+		return eres, err
+	}
+	slots, serr := p.gearSlots(ctx, name)
+	if serr != nil {
+		return eres, err
+	}
+	slot, worn := wornSlotByGUID(slots, guid)
+	if !worn {
+		return eres, err
+	}
+	if p.Ledger != nil {
+		p.Ledger.Add(map[string]any{"kind": "equip_already_worn", "bot": name, "item_guid": guid,
+			"slot": slot, "answer": eres.Result, "why": eres.Why, "error": errText(err)})
+	}
+	return tbcmd.EquipReport{Bot: name, GUID: guid, HasGUID: true, Result: "equipped",
+		Worn: guid, HasWorn: true, Slot: slot, HasSlot: true}, nil
+}
+
+// equipBenchRaised is one equip with the dead rule: an answer that refuses the
+// equip because the bot is dead raises it once (forced) and sends the same
+// equip again. A bot that cannot be raised answers a botNotRaised error and
+// nothing is put on it.
+func (p *Provisioner) equipBenchRaised(ctx context.Context, name, guid string) (tbcmd.EquipReport, error) {
+	eres, err := p.equipOnce(ctx, name, guid)
+	if !botDeadRefusal(err, eres.Why) {
+		return eres, err
+	}
+	if why := p.raiseBench(ctx, name, true); why != "" {
+		return eres, &botNotRaised{Name: name, Why: why, Cause: err}
+	}
+	return p.equipOnce(ctx, name, guid)
+}
+
+// equipOnce, unequipOnce and removeOnce send one gear step on a fresh
+// per-step context (ctxOf): the caller's context is never the step's budget,
+// so the combat wait that runs before the step cannot spend it.
+func (p *Provisioner) equipOnce(ctx context.Context, name, guid string) (tbcmd.EquipReport, error) {
+	tctx, cancel := p.ctxOf(ctx)
+	defer cancel()
+	return p.TB.EquipItemInstance(tctx, name, guid)
+}
+
+func (p *Provisioner) unequipOnce(ctx context.Context, name, guid string) (tbcmd.UnequipResult, []string, error) {
+	tctx, cancel := p.ctxOf(ctx)
+	defer cancel()
+	return p.TB.UnequipItemInstance(tctx, name, guid)
+}
+
+func (p *Provisioner) removeOnce(ctx context.Context, name, guid string) (tbcmd.RemoveInstanceResult, []string, error) {
+	tctx, cancel := p.ctxOf(ctx)
+	defer cancel()
+	return p.TB.RemoveItemInstance(tctx, name, guid)
+}
+
+// unequipBench is UnequipItemInstance for a bench bot, with equipBench's fight
+// rule (leaveCombatBench, then one combat end and one retry on a refusal as in
+// combat) and the dead rule of unequipBenchRaised.
+func (p *Provisioner) unequipBench(ctx context.Context, name, guid string) (tbcmd.UnequipResult, []string, error) {
+	if ic := p.stuckErr(name); ic != nil {
+		return tbcmd.UnequipResult{}, nil, ic
+	}
+	if why := p.leaveCombatBench(ctx, name); why != "" {
+		return tbcmd.UnequipResult{}, nil, p.markStuck(name, why, nil)
+	}
+	ures, lines, err := p.unequipBenchRaised(ctx, name, guid)
+	if !botCombatRefusal(err, ures.Why, strings.Join(lines, " ")) {
+		return ures, lines, err
+	}
+	if why := p.endBenchFight(ctx, name); why != "" {
+		// The fight may be one the client's unit model cannot see (a hire left
+		// beyond 100 yd), so `.combatstop` cannot name it: wait its own state
+		// out, then send the one retry (smoke 7 row 1).
+		if why2 := p.waitHireStateOutOfCombatPhase(ctx, name); why2 != "" {
+			return ures, lines, p.markStuck(name, why2, err)
+		}
+	}
+	ures, lines, err = p.unequipBenchRaised(ctx, name, guid)
+	if botCombatRefusal(err, ures.Why, strings.Join(lines, " ")) && p.hireInCombatNow(ctx, name) {
+		return ures, lines, p.markStuck(name, "still refused as in combat after the wait", err)
+	}
+	return ures, lines, err
+}
+
+// unequipBenchRaised is one unequip with the dead rule: a move refused as dead
+// raises the bot once and is sent again.
+func (p *Provisioner) unequipBenchRaised(ctx context.Context, name, guid string) (tbcmd.UnequipResult, []string, error) {
+	ures, lines, err := p.unequipOnce(ctx, name, guid)
+	if !botDeadRefusal(err, ures.Why, strings.Join(lines, " ")) {
+		return ures, lines, err
+	}
+	if why := p.raiseBench(ctx, name, true); why != "" {
+		return ures, lines, &botNotRaised{Name: name, Why: why, Cause: err}
+	}
+	return p.unequipOnce(ctx, name, guid)
+}
+
+const removeRefusalWait = 10 * time.Second
+
+func (p *Provisioner) removeRefusalWaitOf() time.Duration {
+	if p.CombatWait > 0 && p.CombatWait < removeRefusalWait {
+		return p.CombatWait
+	}
+	return removeRefusalWait
+}
+
+func isNoSuchItemErr(err error) bool {
+	return err != nil && tbcmd.IsRefusal(err) && strings.Contains(strings.ToLower(err.Error()), "no-such-item")
+}
+
+// hireInCombatNow reports whether name is currently in combat according to its
+// unit row or `.tb state`.
+func (p *Provisioner) hireInCombatNow(ctx context.Context, name string) bool {
+	if p.Client != nil {
+		if guid := p.benchGUIDOf(ctx, name); guid != "" {
+			tctx, cancel := p.boundedOf(ctx)
+			u, uerr := p.Client.Unit(tctx, guid)
+			cancel()
+			if uerr == nil {
+				return u.InCombat
 			}
 		}
 	}
-	if dead {
-		tctx, cancel := p.ctxOf(ctx)
-		rep, err := p.TB.Revive(tctx, name)
-		cancel()
-		p.Ledger.Add(map[string]any{"kind": "revive", "bot": name, "reply": fmt.Sprint(rep), "error": errText(err)})
-		if err != nil {
-			return rowOf("bot_present", false, name, ".tb revive "+name+": "+err.Error())
+	fighting, readable := p.hireStateFight(ctx, name)
+	return readable && fighting
+}
+
+// waitBenchCalmAndAlive waits up to wait (~10 s) for name to be alive (raising
+// via `.tb revive` if dead) and out of combat (polling Unit / `.tb state`, and
+// running `.combatstop` if combat persists). Returns true once the bot reads
+// calm and alive (or its state cannot be read), false if a fight outlasts wait
+// or a dead bot cannot be raised.
+func (p *Provisioner) waitBenchCalmAndAlive(ctx context.Context, name string, wait time.Duration) (bool, string) {
+	cctx, cancel := p.combatCtx(ctx)
+	defer cancel()
+	if p.TB != nil {
+		if bots, err := p.TB.State(cctx, name); err == nil {
+			for _, b := range bots {
+				if strings.EqualFold(b.Name, name) && b.State == "dead" {
+					if why := p.raiseBench(cctx, name, true); why != "" {
+						return false, why
+					}
+					break
+				}
+			}
 		}
-		time.Sleep(2 * time.Second)
 	}
-	// Full health either way (a revive lands at a reduced share).
+	guid := ""
+	if p.Client != nil {
+		guid = p.benchGUIDOf(cctx, name)
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		if cctx.Err() != nil {
+			return false, cctx.Err().Error()
+		}
+		if p.TB != nil {
+			if bots, err := p.TB.State(cctx, name); err == nil {
+				for _, b := range bots {
+					if strings.EqualFold(b.Name, name) && b.State == "dead" {
+						if why := p.raiseBench(cctx, name, true); why != "" {
+							return false, why
+						}
+						break
+					}
+				}
+			}
+		}
+		inCombat := false
+		readable := false
+		if p.Client != nil && guid != "" {
+			tctx, tcancel := p.boundedOf(cctx)
+			u, uerr := p.Client.Unit(tctx, guid)
+			tcancel()
+			if uerr == nil {
+				readable = true
+				inCombat = u.InCombat
+			}
+		}
+		if !readable {
+			fighting, stateReadable := p.hireStateFight(cctx, name)
+			readable = stateReadable
+			inCombat = fighting
+		} else if !inCombat {
+			if fighting, stateReadable := p.hireStateFight(cctx, name); stateReadable && fighting {
+				inCombat = true
+			}
+		}
+		if !readable || !inCombat {
+			return true, ""
+		}
+		if !time.Now().Before(deadline) {
+			if why := p.endBenchFight(cctx, name); why == "" {
+				return true, ""
+			}
+			return false, fmt.Sprintf("%s is still in combat after a %.0f s wait", name, wait.Seconds())
+		}
+		if sleepCtx(cctx, p.combatPollOf()); cctx.Err() != nil {
+			return false, cctx.Err().Error()
+		}
+	}
+}
+
+// removeBench is RemoveItemInstance for a bench bot, with equipBench's fight
+// rule, the dead rule of removeBenchRaised, and a bounded out-of-combat/alive
+// wait + retry on any other refusal before returning it.
+func (p *Provisioner) removeBench(ctx context.Context, name, guid string) (tbcmd.RemoveInstanceResult, []string, error) {
+	if ic := p.stuckErr(name); ic != nil {
+		return tbcmd.RemoveInstanceResult{}, nil, ic
+	}
+	if why := p.leaveCombatBench(ctx, name); why != "" {
+		return tbcmd.RemoveInstanceResult{}, nil, p.markStuck(name, why, nil)
+	}
+	res, lines, err := p.removeBenchRaised(ctx, name, guid)
+	if err == nil || errors.Is(err, tbcmd.ErrRemoveItemInstanceUnsupported) || isNoSuchItemErr(err) {
+		return res, lines, err
+	}
+	if botCombatRefusal(err, strings.Join(lines, " ")) {
+		if why := p.endBenchFight(ctx, name); why != "" {
+			// The fight may be one the client's unit model cannot see (a hire
+			// left beyond 100 yd), so `.combatstop` cannot name it: wait its own
+			// state out, then send the one retry (smoke 7 row 1: the teardown's
+			// kit removal was refused `cannot-unequip` for a hire 1236 yd away).
+			if why2 := p.waitHireStateOutOfCombatPhase(ctx, name); why2 != "" {
+				return res, lines, p.markStuck(name, why2, err)
+			}
+		}
+		if p.TB != nil {
+			if bots, serr := p.TB.State(ctx, name); serr == nil {
+				for _, b := range bots {
+					if strings.EqualFold(b.Name, name) && b.State == "dead" {
+						if why := p.raiseBench(ctx, name, true); why != "" {
+							return res, lines, &botNotRaised{Name: name, Why: why, Cause: err}
+						}
+						break
+					}
+				}
+			}
+		}
+		res, lines, err = p.removeBenchRaised(ctx, name, guid)
+		if err != nil && botCombatRefusal(err, strings.Join(lines, " ")) {
+			if p.hireInCombatNow(ctx, name) {
+				return res, lines, p.markStuck(name, "still refused as in combat after the wait", err)
+			}
+		}
+		return res, lines, err
+	}
+	if tbcmd.IsRefusal(err) {
+		if ok, why := p.waitBenchCalmAndAlive(ctx, name, p.removeRefusalWaitOf()); !ok {
+			if why != "" {
+				return res, lines, fmt.Errorf("%w (%s)", err, why)
+			}
+			return res, lines, err
+		}
+		res, lines, err = p.removeBenchRaised(ctx, name, guid)
+	}
+	return res, lines, err
+}
+
+// removeBenchRaised is one removal with the dead rule.
+func (p *Provisioner) removeBenchRaised(ctx context.Context, name, guid string) (tbcmd.RemoveInstanceResult, []string, error) {
+	res, lines, err := p.removeOnce(ctx, name, guid)
+	if !botDeadRefusal(err, strings.Join(lines, " ")) {
+		return res, lines, err
+	}
+	if why := p.raiseBench(ctx, name, true); why != "" {
+		return res, lines, &botNotRaised{Name: name, Why: why, Cause: err}
+	}
+	return p.removeOnce(ctx, name, guid)
+}
+
+// Combat rule of the bench's gear steps. The core refuses an armor or shield
+// change in a fight (EQUIP_ERR_NOT_IN_COMBAT) and the module answers an
+// unequip or removal of a fighting bot the same way ("cannot-unequip"), so a
+// bench character still in combat must leave it before its gear is touched.
+// Only the bench's own characters are ended, with `.combatstop <name>` through
+// the guard (the closed set refuses any guid outside the trial's scope).
+
+// gearCombatWaitOf bounds the wait for a bench character to leave combat before
+// one gear step: 60 s, or CombatWait when a test sets it.
+func (p *Provisioner) gearCombatWaitOf() time.Duration {
+	if p.CombatWait > 0 {
+		return p.CombatWait
+	}
+	return 60 * time.Second
+}
+
+// combatProofOf bounds the unit-row read that proves a `.combatstop` took:
+// 5 s, or CombatWait when a test sets it.
+func (p *Provisioner) combatProofOf() time.Duration {
+	if p.CombatWait > 0 {
+		return p.CombatWait
+	}
+	return 5 * time.Second
+}
+
+// botCombatRefusal reports a gear step refused because the character is in
+// combat: the core's EQUIP_ERR_NOT_IN_COMBAT, or the module's "cannot-unequip"
+// answer to an unequip or removal of a fighting bot. The error and the answer
+// lines are read together.
+func botCombatRefusal(err error, texts ...string) bool {
+	parts := append([]string{}, texts...)
+	if err != nil {
+		parts = append(parts, err.Error())
+	}
+	low := strings.ToLower(strings.Join(parts, " "))
+	return strings.Contains(low, "not_in_combat") || strings.Contains(low, "cannot-unequip")
+}
+
+// benchGUIDOf is a bench character's guid: the setup's own table first, then
+// the party roster, then the units in view ("" when none of them has it).
+func (p *Provisioner) benchGUIDOf(ctx context.Context, name string) string {
+	guid := p.charGUID(name)
+	if guid == "" {
+		guid = p.partyGUIDOf(ctx, name)
+	}
+	if guid == "" {
+		guid = p.unitGUIDOf(ctx, name)
+	}
+	return guid
+}
+
+// combatCtx is the context of one combat phase (the wait, the `.combatstop`
+// and its proof read): a context of its own, never the budget of a gear step.
+// Its budget is the longest wait plus the proof read plus two calls, and it
+// starts from the teardown's fresh base when Step is set, like ctxOf.
+func (p *Provisioner) combatCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	base, baseCancel := ctx, context.CancelFunc(func() {})
+	if p.Step != nil {
+		base, baseCancel = p.Step()
+	}
+	wait := p.gearCombatWaitOf()
+	if w := p.combatWaitOf(); w > wait {
+		wait = w
+	}
+	if w := p.teardownCombatWaitOf(); w > wait {
+		wait = w
+	}
+	cctx, cancel := context.WithTimeout(base, wait+p.combatProofOf()+2*p.timeoutOf())
+	return cctx, func() { cancel(); baseCancel() }
+}
+
+// boundedOf bounds one call by the step timeout under ctx itself: unlike ctxOf
+// it never swaps ctx for the teardown's fresh base, so a combat phase that ran
+// out of its own budget stops reading instead of looping on a new context.
+func (p *Provisioner) boundedOf(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, p.timeoutOf())
+}
+
+// waitBenchOutOfCombat polls the serve's unit row of guid for at most wait,
+// under ctx (a combat phase context, combatCtx). It returns (true, true) when
+// the row still reads in combat at the deadline, (false, true) when it reads
+// out of combat, and (false, false) when no row can be read (or ctx ended): no
+// proof of a fight, so nothing is waited out.
+func (p *Provisioner) waitBenchOutOfCombat(ctx context.Context, guid string, wait time.Duration) (bool, bool) {
+	deadline := time.Now().Add(wait)
+	for {
+		if ctx.Err() != nil {
+			return false, false
+		}
+		tctx, cancel := p.boundedOf(ctx)
+		u, err := p.Client.Unit(tctx, guid)
+		cancel()
+		if err != nil {
+			return false, false
+		}
+		if !u.InCombat {
+			return false, true
+		}
+		if !time.Now().Before(deadline) {
+			return true, true
+		}
+		if sleepCtx(ctx, p.combatPollOf()); ctx.Err() != nil {
+			return false, false
+		}
+	}
+}
+
+// hireCombatWaitOf bounds the wait for a hire to leave combat read from its own
+// state (used when the client's unit model does not hold it): 20 s, or
+// CombatWait when a test sets it.
+func (p *Provisioner) hireCombatWaitOf() time.Duration {
+	if p.CombatWait > 0 {
+		return p.CombatWait
+	}
+	return hireCombatWait
+}
+
+// hireStateFight reads the hire's own `.tb state` row under ctx: whether it
+// fights and whether a row for it was read at all.
+func (p *Provisioner) hireStateFight(ctx context.Context, name string) (bool, bool) {
+	if p.TB == nil {
+		return false, false
+	}
+	tctx, cancel := p.boundedOf(ctx)
+	defer cancel()
+	return hireStateFight(tctx, p.TB, name)
+}
+
+// waitHireStateOutOfCombat polls a hire's own `.tb state` out of combat for
+// hireCombatWaitOf. It returns "" when the hire reads out of combat, or when no
+// state row can be read (no proof of a fight: the step's own answer decides),
+// else the reason the fight is still on. The read works at any distance: the
+// client's unit model holds 100 yd, and smoke 7's row 1 hire stood 1236 yd away
+// when every gear step was refused as in combat.
+func (p *Provisioner) waitHireStateOutOfCombat(ctx context.Context, name string) string {
+	wait := p.hireCombatWaitOf()
+	deadline := time.Now().Add(wait)
+	for {
+		fighting, readable := p.hireStateFight(ctx, name)
+		switch {
+		case !readable:
+			return ""
+		case !fighting:
+			return ""
+		}
+		if !time.Now().Before(deadline) || ctx.Err() != nil {
+			break
+		}
+		sleepCtx(ctx, p.combatPollOf())
+	}
+	return fmt.Sprintf("%s is still in combat after a %.0f s wait; its own state reads combat, so the gear move is not proved",
+		name, wait.Seconds())
+}
+
+// waitHireStateOutOfCombatPhase runs waitHireStateOutOfCombat on a combat phase
+// context of its own, outside the gear step's budget (combatCtx).
+func (p *Provisioner) waitHireStateOutOfCombatPhase(ctx context.Context, name string) string {
+	cctx, cancel := p.combatCtx(ctx)
+	defer cancel()
+	return p.waitHireStateOutOfCombat(cctx, name)
+}
+
+// leaveCombatBench is the gear steps' fight rule: a bench character still in
+// combat is waited on for gearCombatWaitOf and then ended (endBenchCombat). It
+// returns "" when the character reads out of combat, or when no guid or row can
+// be read and its own state cannot be read either (no proof of a fight: the
+// step's own answer decides), else the reason the fight is still on. The wait
+// and the end run on their own context (combatCtx), outside any gear step's
+// budget. A character the client's unit model does not hold (beyond 100 yd: a
+// hire left where its master stood before the arena teleport) is read from its
+// own `.tb state`, which answers wherever it stands.
+func (p *Provisioner) leaveCombatBench(ctx context.Context, name string) string {
+	if p.Client == nil {
+		return ""
+	}
+	cctx, cancel := p.combatCtx(ctx)
+	defer cancel()
+	guid := p.benchGUIDOf(cctx, name)
+	if guid == "" {
+		return p.waitHireStateOutOfCombat(cctx, name)
+	}
+	inCombat, readable := p.waitBenchOutOfCombat(cctx, guid, p.gearCombatWaitOf())
+	if !readable {
+		return p.waitHireStateOutOfCombat(cctx, name)
+	}
+	if !inCombat {
+		return ""
+	}
+	return p.endBenchCombat(cctx, name, guid)
+}
+
+// endBenchFight ends a bench character's fight after a gear step was refused as
+// in combat: one `.combatstop` and the proof read (endBenchCombat), on a combat
+// phase context of its own. The caller sends the step once more only when it
+// returns "".
+func (p *Provisioner) endBenchFight(ctx context.Context, name string) string {
+	if p.Client == nil {
+		return "no unit client, so the fight cannot be read or ended"
+	}
+	cctx, cancel := p.combatCtx(ctx)
+	defer cancel()
+	guid := p.benchGUIDOf(cctx, name)
+	if guid == "" {
+		return "the character's guid is unknown, so .combatstop cannot be scoped to it"
+	}
+	return p.endBenchCombat(cctx, name, guid)
+}
+
+// endBenchCombat sends `.combatstop <name>` through the guard (CombatStop on
+// that one character; the guard's hire scope refuses any other guid) and proves
+// the end with the unit row. ctx is a combat phase context (combatCtx). "" means
+// the row reads out of combat afterwards; anything else is the reason the fight
+// is not proved over.
+func (p *Provisioner) endBenchCombat(ctx context.Context, name, guid string) string {
+	if p.Guard == nil {
+		return "no GM guard is wired, so .combatstop cannot be sent"
+	}
+	// The provisioner handles bench characters only, so the guid is the
+	// bench's own; the guard needs it named before it sends the line.
+	p.Guard.AddBench(guid)
+	gctx, cancel := p.boundedOf(ctx)
+	err := p.Guard.Send(gctx, "combatstop", TargetHire, guid, name)
+	cancel()
+	if err != nil {
+		return ".combatstop " + name + ": " + err.Error()
+	}
+	inCombat, readable := p.waitBenchOutOfCombat(ctx, guid, p.combatProofOf())
+	switch {
+	case !readable:
+		return "the unit row cannot be read after .combatstop, so the end is not proved"
+	case inCombat:
+		return "still in combat after .combatstop"
+	}
+	return ""
+}
+
+// teardownCombatWaitOf bounds the trial teardown's wait for a fight to end: the
+// teardownCombatWait constant, or CombatWait when a test sets it.
+func (p *Provisioner) teardownCombatWaitOf() time.Duration {
+	if p.CombatWait > 0 {
+		return p.CombatWait
+	}
+	return teardownCombatWait
+}
+
+// teardownCombatWait bounds the trial teardown's wait for a bench character to
+// leave the fight the bench itself started, once the trial's own summons are
+// killed (smoke 5, 2026-12-03: tank-warrior-two-bot-tanks was still in combat
+// at the kit removal, which the module refuses while the character fights).
+const teardownCombatWait = 30 * time.Second
+
+// settleBenchCombat is the trial teardown's fight end before any gear move. The
+// runner kills the trial's own summons first (they are the bench's units); this
+// polls the character's own unit row until it reads out of combat for at most
+// teardownCombatWait. "" means the row reads out of combat, or no row can be
+// read (no proof of a fight: the gear step's own rule decides). A fight that
+// outlasts the bound is only reported here: the gear step keeps today's rule on
+// it (its own 60 s wait, one `.combatstop`, then the mark and the kept journal),
+// so a fight that ends a little later still gets its kit back.
+func (p *Provisioner) settleBenchCombat(ctx context.Context, name string) string {
+	if p.Client == nil {
+		return ""
+	}
+	if ic := p.stuckErr(name); ic != nil {
+		return ic.Error()
+	}
+	cctx, cancel := p.combatCtx(ctx)
+	defer cancel()
+	guid := p.benchGUIDOf(cctx, name)
+	if guid == "" {
+		return p.settleStateCombat(cctx, name)
+	}
+	inCombat, readable := p.waitBenchOutOfCombat(cctx, guid, p.teardownCombatWaitOf())
+	if !readable {
+		// The client's unit model holds 100 yd: a hire left beyond it (smoke 7
+		// row 1: 1236 yd) is read from its own state, so the settle row does not
+		// claim a calm the gear step is about to be refused for.
+		return p.settleStateCombat(cctx, name)
+	}
+	if !inCombat {
+		return ""
+	}
+	return fmt.Sprintf("%s is still in combat after the trial's summons were killed and a %.0f s wait; the gear step's own wait and .combatstop follow",
+		name, p.teardownCombatWaitOf().Seconds())
+}
+
+// settleStateCombat is settleBenchCombat's own-state read: it waits the hire's
+// `.tb state` out of combat and reports the same reason a still-fighting row
+// does. "" means the state reads out of combat or cannot be read.
+func (p *Provisioner) settleStateCombat(ctx context.Context, name string) string {
+	if why := p.waitHireStateOutOfCombat(ctx, name); why != "" {
+		return fmt.Sprintf("%s is still in combat after the trial's summons were killed and a %.0f s state wait; the gear step's own wait follows",
+			name, p.hireCombatWaitOf().Seconds())
+	}
+	return ""
+}
+
+// markStuck records that name's fight could not be ended and returns the
+// botInCombat answer for the step that found out. Every later gear step on the
+// same character answers it at once (stuckErr): nothing is waited on or sent
+// again, and the callers keep their journal records as for the first answer.
+func (p *Provisioner) markStuck(name, why string, cause error) *botInCombat {
+	p.stuckMu.Lock()
+	if p.stuck == nil {
+		p.stuck = map[string]string{}
+	}
+	p.stuck[strings.ToLower(name)] = why
+	p.stuckMu.Unlock()
+	return &botInCombat{Name: name, Why: why, Cause: cause}
+}
+
+// clearStuck lifts the mark of markStuck for name (a replay of the journal is a
+// new attempt at the fight end).
+func (p *Provisioner) clearStuck(name string) {
+	p.stuckMu.Lock()
+	delete(p.stuck, strings.ToLower(name))
+	p.stuckMu.Unlock()
+}
+
+// stuckErr is the botInCombat answer for a character marked by markStuck, or
+// nil for one that never failed to leave combat.
+func (p *Provisioner) stuckErr(name string) *botInCombat {
+	p.stuckMu.Lock()
+	defer p.stuckMu.Unlock()
+	why, ok := p.stuck[strings.ToLower(name)]
+	if !ok {
+		return nil
+	}
+	return &botInCombat{Name: name, Why: why + "; an earlier step already failed to end the fight, so nothing more is sent"}
+}
+
+// botInCombat is a bench character a gear step could not get out of combat
+// for. The step is not sent again, nothing is put back or removed on the
+// character, and the caller keeps its journal records for the next setup, which
+// waits the fight out (or ends it) and replays them.
+type botInCombat struct {
+	Name  string
+	Why   string
+	Cause error
+}
+
+func (e *botInCombat) Error() string {
+	msg := e.Name + " is still in combat and cannot be taken out of it (" + e.Why + ")"
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+func (e *botInCombat) Unwrap() error { return e.Cause }
+
+// asBotInCombat reports whether err is, or wraps, a botInCombat.
+func asBotInCombat(err error) (*botInCombat, bool) {
+	var ic *botInCombat
+	if errors.As(err, &ic) {
+		return ic, true
+	}
+	return nil, false
+}
+
+// hurtBench is FreeTextHurt for a bench bot, with equipBench's rule.
+func (p *Provisioner) hurtBench(ctx context.Context, name string, pct uint8) ([]string, error) {
+	wait, poll := p.reviveTimes()
+	return hurtRaised(ctx, p.TB, p.Ledger, name, pct, wait, poll)
+}
+
+// ensureAlive raises a hire the previous trial left dead and helps a live one
+// to full health. A corpse cannot be provisioned: the core refuses every heal
+// and equip on it. A hire the state reads dead is raised with the bench's own
+// `.tb revive` before its heal (raiseBench), and a hire that cannot be raised
+// ends the setup INVALID with "character dead at setup", its gear records kept
+// for the next setup. A heal the module refuses as dead raises the hire once
+// (hurtBench). An unproved state is no licence to hurt the character.
+func (p *Provisioner) ensureAlive(ctx context.Context, name string) map[string]any {
+	dead, known := false, false
+	if bots, err := p.TB.State(ctx, name); err == nil {
+		for _, b := range bots {
+			if strings.EqualFold(b.Name, name) {
+				dead, known = b.State == "dead", true
+				break
+			}
+		}
+	}
+	if !known {
+		// No readable row is no proof of death and no licence to send a hurt
+		// at the character: the setup refuses instead of mutating a character
+		// whose life it cannot prove.
+		return rowOf("bot_present", false, name, "character state unproved at setup: .tb state "+name+
+			" named no readable row, so the bench does not hurt or equip it")
+	}
+	if dead {
+		// The raise comes before the heal: a corpse refuses it and every equip.
+		rctx, rcancel := p.ctxOf(ctx)
+		why := p.raiseBench(rctx, name, false)
+		rcancel()
+		if why != "" {
+			return rowOf("bot_present", false, name, "character dead at setup: "+name+
+				" is dead (.tb state) and cannot be revived ("+why+"); the trial is INVALID and its gear records are kept for the next setup")
+		}
+	}
 	hctx, hcancel := p.ctxOf(ctx)
-	_, err := p.TB.FreeTextHurt(hctx, name, 100)
+	_, err := p.hurtBench(hctx, name, 100)
 	hcancel()
 	if err != nil && !IsNoReply(err) {
+		if nr, ok := asBotNotRaised(err); ok {
+			return rowOf("bot_present", false, name, "character dead at setup: "+nr.Error()+
+				"; the trial is INVALID and its gear records are kept for the next setup")
+		}
 		return rowOf("bot_present", false, name, ".tb hurt "+name+" 100: "+err.Error())
 	}
 	sctx, scancel := p.ctxOf(ctx)
 	defer scancel()
 	bots, err := p.TB.State(sctx, name)
 	if err != nil {
-		return rowOf("bot_present", false, name, ".tb state "+name+" after revive: "+err.Error())
+		return rowOf("bot_present", false, name, ".tb state "+name+" after the heal: "+err.Error())
 	}
 	for _, b := range bots {
 		if strings.EqualFold(b.Name, name) {
 			if b.State == "dead" {
-				return rowOf("bot_present", false, name, name+" is still dead after .tb revive")
+				return rowOf("bot_present", false, name, "character dead at setup: "+name+" is dead after the heal")
 			}
 			return nil
 		}
@@ -1037,104 +1885,71 @@ func reusedUnowned(role string) string {
 	return "needs a bench-owned bot: " + role + " is a reused character the bench does not own"
 }
 
-// ensureAwake revives a dead hire and proves it alive, without changing a
-// live one. It is the kit's own precondition (a corpse refuses every equip:
-// EQUIP_ERR_PLAYER_DEAD, 2 of the AFTER-8 rows) and runs where the previous
-// trial's fight can have left the character. An unreadable state is no proof
-// of death: nothing is changed then, and the equip itself answers the core's
-// refusal. Only the state's dead flag is death (a live character at 1 health
-// is alive and `.tb revive` does not raise it). A character that stays dead
-// after `.tb revive` fails the row, and a cancelled context ends the wait
-// instead of polling `.tb state` until the deadline.
+// ensureAwake raises a hire the previous trial left dead, before the kit is
+// given or worn: a corpse refuses every equip (EQUIP_ERR_PLAYER_DEAD, 2 of the
+// AFTER-8 rows). A state that reads dead is raised with the bench's own
+// `.tb revive` (raiseBench); one that cannot be raised ends the setup INVALID
+// with "character dead at setup", its gear records kept for the next setup. An
+// unreadable state is no proof of death, and the equip itself answers the
+// core's refusal (equipBench raises a refusal as dead). Only the state's dead
+// flag is death (a live character at 1 health is alive). A cancelled context
+// ends the check at once.
 func (p *Provisioner) ensureAwake(ctx context.Context, name string) map[string]any {
-	readState := func() ([]tbcmd.BotState, error) {
-		sctx, cancel := p.ctxOf(ctx)
-		defer cancel()
-		return p.TB.State(sctx, name)
+	if cerr := ctx.Err(); cerr != nil {
+		return rowOf("bot_items", false, nil, "the state read before the kit: "+cerr.Error())
 	}
-	bots, err := readState()
-	if err != nil {
-		if p.Ledger != nil {
-			p.Ledger.Add(map[string]any{"kind": "revive_check", "bot": name, "error": errText(err)})
-		}
-		return nil
-	}
-	dead := false
-	for _, b := range bots {
-		if strings.EqualFold(b.Name, name) && b.State == "dead" {
-			dead = true
-		}
-	}
-	if !dead {
-		return nil
-	}
-	tctx, cancel := p.ctxOf(ctx)
-	rep, rerr := p.TB.Revive(tctx, name)
+	rctx, cancel := p.ctxOf(ctx)
+	why := p.raiseBench(rctx, name, false)
 	cancel()
-	if p.Ledger != nil {
-		p.Ledger.Add(map[string]any{"kind": "revive", "bot": name, "reply": fmt.Sprint(rep), "error": errText(rerr)})
+	if why != "" {
+		return rowOf("bot_items", false, nil, "character dead at setup: "+name+
+			" is dead (.tb state) and cannot be revived ("+why+"); the trial is INVALID and its gear records are kept for the next setup")
 	}
-	if rerr != nil {
-		return rowOf("bot_present", false, name, ".tb revive "+name+": "+rerr.Error()+"; the character stays dead and cannot wear its kit")
-	}
-	deadline := time.Now().Add(p.combatWaitOf())
-	for {
-		if cerr := ctx.Err(); cerr != nil {
-			return rowOf("bot_present", false, name, "the revive of "+name+" cannot be proved alive: "+cerr.Error())
-		}
-		alive, read := false, false
-		if bots, err := readState(); err == nil {
-			for _, b := range bots {
-				if strings.EqualFold(b.Name, name) {
-					read = true
-					alive = b.State != "dead"
-					break
-				}
-			}
-		}
-		if read && alive {
-			return nil
-		}
-		if !time.Now().Before(deadline) {
-			return rowOf("bot_present", false, name, name+" is still dead after .tb revive")
-		}
-		sleepCtx(ctx, p.combatPollOf())
-	}
+	return nil
 }
 
 // waitOutOfCombatFor waits (bounded) until the hire is out of combat, proved
 // by the serve's own unit row: the core refuses an armor or shield change in
 // a fight (EQUIP_ERR_NOT_IN_COMBAT, 2 of the AFTER-8 rows). A guid or unit row
 // that cannot be read is no proof of a fight: nothing is waited out then, and
-// the equipment call itself reports the server's refusal.
+// the equipment call itself reports the server's refusal. A fight that outlasts
+// the wait gets the same end as a gear step (`.combatstop`, endBenchCombat) and
+// its row is read again before the setup fails.
 func (p *Provisioner) waitOutOfCombatFor(ctx context.Context, name string) string {
-	guid := p.charGUID(name)
-	if guid == "" {
-		guid = p.partyGUIDOf(ctx, name)
-	}
-	if guid == "" {
-		guid = p.unitGUIDOf(ctx, name)
-	}
-	if guid == "" || p.Client == nil {
+	if p.Client == nil {
 		return ""
 	}
-	deadline := time.Now().Add(p.combatWaitOf())
-	for {
-		tctx, cancel := p.ctxOf(ctx)
-		u, err := p.Client.Unit(tctx, guid)
-		cancel()
-		if err != nil {
-			return ""
-		}
-		if !u.InCombat {
-			return ""
-		}
-		if !time.Now().Before(deadline) {
-			return fmt.Sprintf("%s (%s) is still in combat after %s; nothing is equipped while a bench character fights",
-				name, guid, p.combatWaitOf())
-		}
-		sleepCtx(ctx, p.combatPollOf())
+	if ic := p.stuckErr(name); ic != nil {
+		return ic.Error()
 	}
+	cctx, cancel := p.combatCtx(ctx)
+	defer cancel()
+	guid := p.benchGUIDOf(cctx, name)
+	if guid == "" {
+		msg := p.waitHireStateOutOfCombat(cctx, name)
+		if msg != "" {
+			p.markStuck(name, msg, nil)
+		}
+		return msg
+	}
+	inCombat, readable := p.waitBenchOutOfCombat(cctx, guid, p.combatWaitOf())
+	if !readable {
+		msg := p.waitHireStateOutOfCombat(cctx, name)
+		if msg != "" {
+			p.markStuck(name, msg, nil)
+		}
+		return msg
+	}
+	if !inCombat {
+		return ""
+	}
+	if why := p.endBenchCombat(cctx, name, guid); why != "" {
+		msg := fmt.Sprintf("%s (%s) is still in combat after %s and .combatstop did not end it (%s); nothing is equipped while a bench character fights",
+			name, guid, p.combatWaitOf(), why)
+		p.markStuck(name, msg, nil)
+		return msg
+	}
+	return ""
 }
 
 // combatWaitOf is the bounded wait for a hire's state; 0 means 20 s.
@@ -1154,10 +1969,17 @@ func (p *Provisioner) combatPollOf() time.Duration {
 }
 
 // engineOn runs `.tb engine <bot> on` and proves engine=yes in `State`.
+//
+// A bench bot left inside an instance by an earlier run cannot attach the engine where it stands: the module refuses
+// the catch-up teleport for a bot in an instance (`stuck=blocked:bot in an instance`, TbBotMgr.cpp), so the state never
+// turns engine=yes. That is not a missing bot engine, and the live 2026-12-03 smoke lost 7 of 8 trials to it reading
+// as `SKIPPED needs=bot_engine`. The bot is brought out with the module's own `.tb tele <bot> to <master>` and the
+// state is read again; when it stays parked, the trial reports that as an ordinary setup failure naming the block,
+// never as a capability SKIP.
 func (p *Provisioner) engineOn(ctx context.Context, name string) (bool, string) {
 	tctx, cancel := p.ctxOf(ctx)
-	defer cancel()
 	lines, err := p.TB.FreeTextEngine(tctx, name, true)
+	cancel()
 	if err != nil {
 		p.Ledger.Add(map[string]any{"kind": "engine", "bot": name, "reply": firstLines(lines)})
 		return false, ".tb engine " + name + " on: " + tbErrText(err, lines)
@@ -1167,25 +1989,71 @@ func (p *Provisioner) engineOn(ctx context.Context, name string) (bool, string) 
 	// tick. Give it a moment, then read the state: engine=no with
 	// stuck=noengine is a build without the bot engine (a spike-only
 	// module), a missing server capability, not a failed hire.
-	var last string
-	for attempt := 0; attempt < 5; attempt++ {
-		st, err := p.TB.State(tctx, name)
-		if err != nil {
-			return false, ".tb state " + name + " after engine on: " + err.Error()
+	var last, parked string
+	escaped := false
+	for range 2 {
+		parked = ""
+		for range 5 {
+			sctx, cancelState := p.ctxOf(ctx)
+			st, serr := p.TB.State(sctx, name)
+			cancelState()
+			if serr != nil {
+				return false, ".tb state " + name + " after engine on: " + serr.Error()
+			}
+			for _, b := range st {
+				if !strings.EqualFold(b.Name, name) {
+					continue
+				}
+				if b.Engine {
+					return true, "engine on (state engine=yes)"
+				}
+				last = "engine=no"
+				reason := strings.ToLower(b.Stuck.Reason)
+				switch {
+				case b.Stuck.Kind == "blocked" && reason == "bot in an instance":
+					// The bot itself stands inside an instance: a teleport to
+					// its master is the module's own way out.
+					parked = b.Stuck.Raw
+					last = "stuck=" + b.Stuck.Raw
+				case b.Stuck.Kind == "blocked" && strings.Contains(reason, "instance"):
+					// The commander (or another map's instance) is the reason,
+					// not the bot: a teleport could move the bot INTO the
+					// dungeon its master stands in, so nothing is moved and the
+					// block is a setup failure.
+					return false, fmt.Sprintf("%s: the module blocks its engine (stuck=%s): the trial cannot start its engine", name, b.Stuck.Raw)
+				case b.Stuck.Kind == "noengine":
+					last = "engine=no, stuck=noengine"
+				}
+			}
+			if parked != "" {
+				break // only a map change releases an instance block
+			}
+			time.Sleep(time.Second)
 		}
-		for _, b := range st {
-			if !strings.EqualFold(b.Name, name) {
-				continue
-			}
-			if b.Engine {
-				return true, "engine on (state engine=yes)"
-			}
-			last = "engine=no"
-			if b.NoEngine {
-				last = "engine=no, stuck=noengine"
-			}
+		if parked == "" || escaped {
+			break
 		}
-		time.Sleep(time.Second)
+		if strings.TrimSpace(p.Player) == "" {
+			return false, fmt.Sprintf("%s is parked in an instance (stuck=%s) and no player name is known to bring it out: the trial cannot start its engine", name, parked)
+		}
+		tctx, cancel = p.ctxOf(ctx)
+		trep, terr := p.TB.TeleTo(tctx, name, p.Player)
+		cancel()
+		p.Ledger.Add(map[string]any{"kind": "engine_unescape", "bot": name, "to": p.Player, "stuck": parked,
+			"reply": firstLines(trep.Raw), "error": errText(terr)})
+		if terr != nil {
+			return false, fmt.Sprintf("%s is parked in an instance (stuck=%s); the teleport to %s was refused: %s; the trial cannot start its engine",
+				name, parked, p.Player, tbErrText(terr, trep.Raw))
+		}
+		escaped = true
+	}
+	if parked != "" {
+		return false, fmt.Sprintf("%s stayed parked in an instance (stuck=%s) after a teleport to %s: the trial cannot start its engine; bring the bot out of the instance",
+			name, parked, p.Player)
+	}
+	if escaped && last == "engine=no" {
+		return false, fmt.Sprintf("%s was brought out of an instance to %s, but its engine did not attach (the state stays engine=no); the trial cannot start its engine",
+			name, p.Player)
 	}
 	return false, "SKIPPED needs=bot_engine: .tb engine " + name + " on is acknowledged, but the state stays " + last +
 		" (this module build has no bot engine, so the hire runs no strategies)"
@@ -1198,7 +2066,7 @@ func (p *Provisioner) ensureLevel(ctx context.Context, spec BotSpec, name string
 	if spec.Level <= 0 {
 		return nil
 	}
-	have, known := p.unitLevelOf(ctx, name)
+	have, known := p.hireLevelOf(ctx, name)
 	if known && have == spec.Level {
 		return rowOf("bot_level", true, have, fmt.Sprintf("%s level %d (target %d)", name, have, spec.Level))
 	}
@@ -1210,11 +2078,60 @@ func (p *Provisioner) ensureLevel(ctx context.Context, spec BotSpec, name string
 		return rowOf("bot_level", false, levelValue(have, known), ".tb level "+name+": "+tbErrText(err, lines))
 	}
 	p.Ledger.Add(map[string]any{"kind": "level", "bot": name, "reply": firstLines(lines)})
-	have, known = p.unitLevelOf(ctx, name)
+	have, known = p.hireLevelOf(ctx, name)
 	if !known {
-		return rowOf("bot_level", false, "unknown", fmt.Sprintf("UNVERIFIED: %s level (target %d): no level readable from the bot's own unit record", name, spec.Level))
+		return rowOf("bot_level", false, "unknown", fmt.Sprintf("UNVERIFIED: %s level (target %d): no level readable from the bot's own unit record or its .tb state record", name, spec.Level))
 	}
 	return rowOf("bot_level", have == spec.Level, have, fmt.Sprintf("%s level %d (target %d)", name, have, spec.Level))
+}
+
+// hireLevelOf reads the hire's level from the two records the bench can
+// prove: the hire's own unit row and the module's own `.tb state` record.
+// The unit list only covers units near the player, and provisioning runs
+// before the hire is brought to the arena: a hire that logged in at a saved
+// spot hundreds of yards away has no row there (AFTER-13 trials 3 and 4),
+// while the module's state record names the same bot wherever it stands. A
+// level the first read cannot prove is waited for (bounded: the record is
+// written by the login and the tick, and a server that never writes one is
+// the caller's UNVERIFIED, never a 0).
+func (p *Provisioner) hireLevelOf(ctx context.Context, name string) (int, bool) {
+	read := func() (int, bool) {
+		if lvl, ok := p.unitLevelOf(ctx, name); ok {
+			return lvl, true
+		}
+		return p.stateLevelOf(ctx, name)
+	}
+	if lvl, ok := read(); ok {
+		return lvl, true
+	}
+	deadline := time.Now().Add(p.combatWaitOf())
+	for {
+		if !time.Now().Before(deadline) || ctx.Err() != nil {
+			return 0, false
+		}
+		sleepCtx(ctx, p.combatPollOf())
+		if lvl, ok := read(); ok {
+			return lvl, true
+		}
+	}
+}
+
+// stateLevelOf reads the hire's level from the module's own `.tb state`
+// record: the row whose bot name is the hire's and whose level is above 0.
+// It never matches another bot's row and never reads a missing level as 0.
+func (p *Provisioner) stateLevelOf(ctx context.Context, name string) (int, bool) {
+	tctx, cancel := p.ctxOf(ctx)
+	defer cancel()
+	bots, err := p.TB.State(tctx, name)
+	if err != nil {
+		return 0, false
+	}
+	for _, b := range bots {
+		if strings.EqualFold(b.Name, name) && b.Level > 0 {
+			return b.Level, true
+		}
+	}
+	return 0, false
 }
 
 // levelValue is a row value for a level that may be unknown.
@@ -1409,7 +2326,7 @@ func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name stri
 	// slots-file character's earlier-run records are handled by its run start
 	// (items.go's benchStart), which runs before every give and stops on a
 	// leftover it cannot prove; this clear is the non-slot rule's.
-	clearEv, clearOK := p.ClearGiven(ctx, name)
+	clearEv, clearOK := p.clearGivenReplayed(ctx, name)
 	if !clearOK {
 		p.Ledger.Add(map[string]any{"kind": "items_clear_failed", "bot": name, "evidence": clearEv})
 		if pendingGrantIn(clearEv) || grantsUnreadable(clearEv) {
@@ -1419,6 +2336,16 @@ func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name stri
 			// leaves them to a human. Both are SKIPs, not setup failures.
 			return rowOf("bot_items", false, itemIDs(spec.Items), "SKIPPED needs=bot_items: "+clearEv), nil
 		}
+		if p.leftoverGrantUnits(ctx, name) {
+			// The character still carries units a grant names above that
+			// grant's baseline: the next trial on it would start on those
+			// bags, so the trial does not start and the sweep stops.
+			return rowOf("bot_items", false, itemIDs(spec.Items), "leftover trial items not cleared: "+clearEv),
+				&LeftoversNotCleared{Character: name, Why: clearEv}
+		}
+		// The clear failed on the character's own gear (a read or a restore),
+		// not on a copy left behind: the row fails the setup, and the next
+		// trial may retry the cleanup.
 		return rowOf("bot_items", false, itemIDs(spec.Items), "leftover trial items not cleared: "+clearEv), nil
 	}
 	var kit []botKitItem
@@ -1450,6 +2377,13 @@ func (p *Provisioner) ensureBotGear(ctx context.Context, spec BotSpec, name stri
 	if missingKit {
 		return rowOf("bot_items", false, kitSummary(spec),
 			"SKIPPED needs=bot_items: no "+spec.Gear+" kit for "+spec.Class+" level "+itoa(spec.Level)+" in the Forever overlay (nothing scanned or equipped)"), nil
+	}
+	// The pre-trial gear is recorded before ANY give that can equip,
+	// including a free-text item give whose module may auto-equip it: the
+	// teardown proves every slot back against this read even when a journal
+	// record was lost to a failed gear read around the give.
+	if row := p.snapshotGearBeforeGive(ctx, name); row != nil {
+		return row, nil
 	}
 	if kit != nil {
 		return p.wearKit(ctx, spec, name, kit)
@@ -1505,6 +2439,14 @@ var botKitProficiencies = map[string][]uint32{
 // run baseline removes the bench's units. No `.tb equip ... replace` is sent:
 // it would create a second copy no grant names.
 func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, kit []botKitItem) (map[string]any, error) {
+	// The main hand goes on first. The core refuses an off-hand piece while a
+	// two-handed weapon is worn (Player::_CanEquipItem, IsTwoHandUsed:
+	// EQUIP_ERR_2HANDED_EQUIPPED), and a kit with a shield must therefore name
+	// the one-handed main-hand it is paired with: equipping that piece by its
+	// own instance displaces the hire's own two-hander into the bags (the
+	// grant records it, the teardown puts it back) and frees the off hand. The
+	// order is set here, not by the JSON a kit happens to be written in.
+	kit = orderedKitWear(kit)
 	ids := make([]uint32, 0, len(kit))
 	for _, item := range kit {
 		ids = append(ids, item.Entry)
@@ -1535,7 +2477,11 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 			return rowOf("bot_items", false, ids, ".tb gear "+name+" show: "+tbErrText(serr, nil)), nil
 		}
 		if wslot, worn := wornSlotByGUID(slots, guid); worn {
-			if merr := p.grantsFor(name).markKit(p.Server, name, item.Entry, guid, true, wslot, "", ""); merr != nil {
+			// The give itself put its copy on: giveItem already recorded
+			// what that displaced (markKit's Displaced/Seq), so only the slot
+			// is restated here. Clearing those fields is what left the hire's
+			// own two-hander in the bags in round 6.
+			if merr := p.grantsFor(name).markKitWorn(p.Server, name, item.Entry, guid, wslot); merr != nil {
 				return nil, fmt.Errorf("item %d (%s): the worn instance %s cannot be recorded for the teardown: %w", item.Entry, item.Name, guid, merr)
 			}
 			equipped++
@@ -1563,11 +2509,27 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 			return nil, fmt.Errorf("item %d (%s): the equip of instance %s (displacing %s) cannot be recorded before the send: %w",
 				item.Entry, item.Name, guid, preDisplaced, merr)
 		}
-		eres, eerr := p.TB.EquipItemInstance(ctx, name, guid)
+		eres, eerr := p.equipBench(ctx, name, guid)
 		p.Ledger.Add(map[string]any{"kind": "equip_instance", "bot": name, "item_id": item.Entry,
 			"item_guid": guid, "result": eres.Result, "why": eres.Why, "worn": eres.Worn,
 			"displaced": eres.Displaced, "error": errText(eerr)})
 		if eerr != nil {
+			if nr, ok := asBotNotRaised(eerr); ok {
+				// The character could not be raised: nothing was worn, the
+				// give's copy and its record stay for the next setup, and the
+				// trial is INVALID (the kit was never refused by the module).
+				return rowOf("bot_items", false, ids, fmt.Sprintf(
+					"character dead at setup: %s; the trial is INVALID, the give's copy %s stays in the bags and its record is kept for the next setup",
+					nr.Error(), guid)), nil
+			}
+			if ic, ok := asBotInCombat(eerr); ok {
+				// The fight could not be ended: nothing was worn, the give's
+				// copy and its record stay for the next setup, and the trial
+				// is INVALID (the module never refused the kit itself).
+				return rowOf("bot_items", false, ids, fmt.Sprintf(
+					"character in combat at setup: %s; the trial is INVALID, the give's copy %s stays in the bags and its record is kept for the next setup",
+					ic.Error(), guid)), nil
+			}
 			// No answer: the pending record stays, and the teardown resolves
 			// it from a fresh gear read (restoreKitWear).
 			return rowOf("bot_items", false, ids, fmt.Sprintf(
@@ -1665,6 +2627,26 @@ func (p *Provisioner) wearKit(ctx context.Context, spec BotSpec, name string, ki
 		spec.Gear, equipped, equippedByGive, equippedByCommand)), nil
 }
 
+// orderedKitWear puts a kit's main-hand piece (slot 15, one- or two-handed)
+// before its off-hand piece (slot 16): the off-hand equip is refused while a
+// two-hander is worn, so the pairing the kit declares must free the off hand
+// first. Every other piece keeps its kit order.
+func orderedKitWear(kit []botKitItem) []botKitItem {
+	out := make([]botKitItem, len(kit))
+	copy(out, kit)
+	rank := func(slot string) int {
+		switch kitSlotIndex(slot) {
+		case 15:
+			return 0
+		case 16:
+			return 2
+		}
+		return 1
+	}
+	sort.SliceStable(out, func(i, j int) bool { return rank(out[i].Slot) < rank(out[j].Slot) })
+	return out
+}
+
 // gearSlots reads the server's own occupied equipment slots for a character:
 // `.tb gear <character> show`, slot -> the item and its instance GUID. It is
 // the fresh read the kit uses to prove which copy a give put on, never the
@@ -1687,13 +2669,16 @@ func (p *Provisioner) gearSlots(ctx context.Context, name string) (map[int]tbcmd
 	return out, nil
 }
 
-// wornSlotByGUID reports the slot that wears that instance.
+// wornSlotByGUID reports the slot that wears that instance. Both spellings
+// the server and the module use for one instance (the full GUID text and the
+// module's decimal counter) compare equal through instanceKey.
 func wornSlotByGUID(slots map[int]tbcmd.GearSlot, guid string) (int, bool) {
-	if strings.TrimSpace(guid) == "" {
+	key := instanceKey(guid)
+	if key == "" {
 		return 0, false
 	}
 	for slot, s := range slots {
-		if strings.EqualFold(s.GUID, guid) {
+		if instanceKey(s.GUID) == key {
 			return slot, true
 		}
 	}

@@ -63,13 +63,13 @@ func TestUnwalkedPlayerBitsAreLoggedOncePerLoginAndStayStale(t *testing.T) {
 		}
 		return
 	}
-	f.server(wire.SMSGUpdateObject, playerDataBitsBehindActive(itemSelf, 42, 238))
+	f.server(wire.SMSGUpdateObject, playerDataBitsBehindActive(itemSelf, 42, 4))
 	f.server(wire.SMSGUpdateObject, playerDataBitsBehindActive(itemSelf, 42))
 	n, line := count()
 	if n != 1 {
 		t.Fatalf("%d log lines, want 1 per login:\n%s", n, joinLines(f.lines))
 	}
-	if !strings.Contains(line, "nested-struct[42]") || !strings.Contains(line, "visible-items[238]") {
+	if !strings.Contains(line, "nested-struct[42]") || !strings.Contains(line, "dynamic-array[4]") {
 		t.Fatalf("the line does not name the bits by group: %q", line)
 	}
 	if inv := f.s.inventoryNow(); !inv.Stale {

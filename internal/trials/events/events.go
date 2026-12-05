@@ -26,12 +26,16 @@ var KindMap = map[string]string{
 	"spell_start":  "cast_start",
 	"spell_fail":   "cast_fail",
 	"aura_applied": "aura_on",
-	"aura_removed": "aura_off",
-	"melee":        "damage",
-	"spell_damage": "damage",
-	"periodic":     "damage",
-	"heal":         "heal",
-	"death":        "death",
+	// A re-application of an aura already on: the core sends the reset
+	// duration and no `aura_applied` (the dispel trials' 12-01 INVALID). It is
+	// the same landing for a rule that triggers on the aura.
+	"aura_refreshed": "aura_on",
+	"aura_removed":   "aura_off",
+	"melee":          "damage",
+	"spell_damage":   "damage",
+	"periodic":       "damage",
+	"heal":           "heal",
+	"death":          "death",
 	// The core-gains round's combat-log kinds: an interrupt is the Kick/Counterspell trials' answer, a dispel
 	// ends a debuff episode for the bug hunter, and the rest join the stream as their own event kinds.
 	"interrupt":      "interrupt",

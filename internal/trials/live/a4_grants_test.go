@@ -545,9 +545,10 @@ func TestCorruptGrantFileFailsClosed(t *testing.T) {
 	}
 }
 
-// Rule 3: a deletion the module refuses is reported and left in place, and
-// the clear does not retry it or take another copy in its place.
-func TestFailedDeletionIsReportedLeftAndNotRetried(t *testing.T) {
+// Rule 3: a deletion the module refuses is retried once after the character is
+// waited out (alive, out of combat), then reported and left in place; the clear
+// does not take another copy in its place.
+func TestFailedDeletionIsRetriedOnceThenReportedLeft(t *testing.T) {
 	prov, _, bags := bagProv(t)
 	if _, err := prov.giveItem(context.Background(), "Bheal", "Sweet Nectar", 1708, 20); err != nil {
 		t.Fatal(err)
@@ -563,8 +564,8 @@ func TestFailedDeletionIsReportedLeftAndNotRetried(t *testing.T) {
 	if got := readGrants(t, prov.GrantPath); len(got) != 1 {
 		t.Fatalf("the unproved grant must stay for the next run: %+v", got)
 	}
-	if got := bags.seen(".tb removeitem"); len(got) != 1 {
-		t.Fatalf("a failed deletion is not retried: saw %d removal(s): %v", len(got), got)
+	if got := bags.seen(".tb removeitem"); len(got) != 2 {
+		t.Fatalf("a failed deletion is sent once and retried once: saw %d removal(s): %v", len(got), got)
 	}
 }
 

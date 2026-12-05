@@ -12,6 +12,7 @@ import (
 	"strconv"
 
 	"github.com/pjerra/forever-agent/internal/forever/items"
+	"github.com/pjerra/forever-agent/internal/forever/objects"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
 	"github.com/pjerra/forever-agent/internal/rpc"
 )
@@ -56,11 +57,11 @@ type ServeEquipment struct {
 	Pending []int                `json:"pending,omitempty"`
 	// EquipMovesConfirmed reports whether the answer's own rows can confirm an
 	// equipment move this client makes. The core answers an equipment change
-	// with an ActivePlayerData update behind a PlayerData one, and this client
-	// does not decode that block (objects.Info.ActivePlayerSkipped): a slot an
-	// own move touched stays pending for the session, so the answer is always
-	// false here. A reader that must not move gear it cannot confirm reads this
-	// before it moves anything.
+	// with a PlayerData update (VisibleItems) and the ActivePlayerData InvSlots
+	// behind it; this client steps over the VisibleItems entries and decodes the
+	// slots, so on a realm whose layout it knows (objects.ActivePlayerSlotsLayout)
+	// the answer confirms the move and the slot stops being pending. A reader
+	// that must not move gear it cannot confirm reads this before it does.
 	EquipMovesConfirmed bool `json:"equip_moves_confirmed"`
 }
 
@@ -70,6 +71,20 @@ type serveEquipParams struct {
 	Bag       *int   `json:"bag,omitempty"`
 	Slot      *int   `json:"slot,omitempty"`
 	Dst       *int   `json:"dst,omitempty"`
+	// ExpectGUID names the instance the caller proved in the row it named:
+	// the row is re-resolved here, so another copy of the same entry could
+	// have taken its place, and the move is refused rather than swapping
+	// the wrong copy.
+	ExpectGUID GUID `json:"expect_guid,omitempty"`
+	// DstEmpty refuses the move when the destination slot holds a piece: a
+	// repair must never push an occupant into the bags.
+	DstEmpty bool `json:"dst_empty,omitempty"`
+	// PosFromServer marks bag/slot as the position the SERVER's own answer
+	// named for the instance (the test kit's `.tb unequip ... bag= slot=`),
+	// for a piece this client's inventory cannot place. The swap is built
+	// from that position instead of a resolved row; a destination holding
+	// another instance is still refused with DstEmpty.
+	PosFromServer bool `json:"pos_from_server,omitempty"`
 }
 
 // serveUseItemParams is use_item's parameter object.
@@ -181,13 +196,14 @@ func (s *session) fillInvItemNames(rows []ServeInvItem) {
 	}
 }
 
-// equipMovesConfirmed is whether the equipment answer can confirm an
-// equipment move this client makes: false, because the core answers an
-// equipment change with an ActivePlayerData update this client does not decode
-// (objects.Info.ActivePlayerSkipped), so a slot an own move touched stays
-// pending for the whole session. A client that decodes that block would flip
-// this and the same rows would confirm the moves.
-const equipMovesConfirmed = false
+// equipMovesConfirmed is whether the equipment answer can confirm an equipment move this client makes. The core
+// answers an equipment change with a PlayerData update (VisibleItems) and the ActivePlayerData InvSlots behind it;
+// this client steps over the VisibleItems entries and decodes the slots, so on a realm with a layout it knows the
+// answer confirms the move and the slot stops being pending. A build without a layout (before 0.1.39.1) decodes
+// neither block and leaves the move unconfirmed (objects.ActivePlayerSlotsLayout).
+func (s *session) equipMovesConfirmed() bool {
+	return objects.ActivePlayerSlotsLayout(s.opts.RealmBuild)
+}
 
 // serveEquipment answers equipment: the occupied slots 0-18 with the core's
 // names, each row's confirmation state, the slots an unconfirmed own move
@@ -198,7 +214,7 @@ func (s *session) serveEquipment(p serveEquipmentParams) (ServeEquipment, error)
 		return ServeEquipment{}, errors.New("equipment: the character's own create has not arrived yet")
 	}
 	out := ServeEquipment{Slots: make([]ServeEquipmentItem, 0, items.EquippedSlots),
-		EquipMovesConfirmed: equipMovesConfirmed}
+		EquipMovesConfirmed: s.equipMovesConfirmed()}
 	for slot, guid := range inv.Equipped {
 		if guid.IsZero() {
 			continue
@@ -281,14 +297,28 @@ func itemRowAfter(inv items.Inventory, before items.Item) ServeInvItem {
 // serveEquip answers equip: it runs the act equip step (SwapInvItem/SwapItem
 // when dst is named, otherwise AutoEquip where the server chooses the slot)
 // and returns the item's row after the move. Neither item_entry nor slot is
-// an error before any packet.
+// an error before any packet; the pos_from_server form (serveEquipServerPos)
+// names the source position itself and needs item_entry, bag, slot, dst and
+// expect_guid.
 func (s *session) serveEquip(ctx context.Context, p serveEquipParams) (ServeInvItem, error) {
+	if p.PosFromServer {
+		return s.serveEquipServerPos(ctx, p)
+	}
 	args, err := itemStepArgs("equip", p.ItemEntry, p.Bag, p.Slot)
 	if err != nil {
 		return ServeInvItem{}, err
 	}
 	if p.Dst != nil {
 		args["dst"] = strconv.Itoa(*p.Dst)
+	}
+	if p.DstEmpty {
+		args["dst_empty"] = "1"
+	}
+	if p.ExpectGUID != (GUID{}) {
+		// The act resolves the source again from a fresh inventory read: the
+		// expectation travels with it, so the row the packet is built from is
+		// the instance the caller proved.
+		args["expect_guid"] = wire.GUID(p.ExpectGUID).String()
 	}
 	inv := s.inventoryNow()
 	if !inv.Known {
@@ -298,10 +328,99 @@ func (s *session) serveEquip(ctx context.Context, p serveEquipParams) (ServeInvI
 	if err != nil {
 		return ServeInvItem{}, err
 	}
+	if p.ExpectGUID != (GUID{}) && GUID(it.GUID) != p.ExpectGUID {
+		return ServeInvItem{}, fmt.Errorf("equip: the named row holds another copy (%s), not the instance the caller proved", GUID(it.GUID))
+	}
 	if _, err := s.runMethodStep(ctx, s.methodState(), "equip", args); err != nil {
 		return ServeInvItem{}, err
 	}
 	return itemRowAfter(s.inventoryNow(), it), nil
+}
+
+// serveEquipServerPos answers equip with pos_from_server: the caller names a bag position the SERVER's own answer gave
+// for the instance (a test kit unequip's bag=/slot=), for a piece this client's inventory cannot place yet. The swap is
+// built from that position, so no row is re-resolved from the snapshot; the instance, the position and the destination
+// are still checked, and a destination holding another piece is still refused with dst_empty. The caller proves the
+// position from the server's own reply, never from a guess: a position the model shows holding another instance is
+// refused instead of swapped.
+func (s *session) serveEquipServerPos(ctx context.Context, p serveEquipParams) (ServeInvItem, error) {
+	if p.ItemEntry == nil || *p.ItemEntry <= 0 {
+		return ServeInvItem{}, errors.New("equip: pos_from_server needs item_entry=<item id>")
+	}
+	if p.Bag == nil || p.Slot == nil {
+		return ServeInvItem{}, errors.New("equip: pos_from_server needs bag= and slot=")
+	}
+	if p.Dst == nil {
+		return ServeInvItem{}, errors.New("equip: pos_from_server needs dst=<equipment slot>")
+	}
+	if p.ExpectGUID == (GUID{}) {
+		return ServeInvItem{}, errors.New("equip: pos_from_server needs expect_guid=<the instance the server named>")
+	}
+	dst := *p.Dst
+	if dst < 0 || dst >= items.EquippedSlots {
+		return ServeInvItem{}, fmt.Errorf("equip: dst=%d is not an equipment slot 0-18", dst)
+	}
+	bag, slot := *p.Bag, *p.Slot
+	if bag != int(items.BackpackContainer) && (bag < int(items.FirstBagSlot) || bag >= int(items.FirstBagSlot+items.BagSlots)) {
+		return ServeInvItem{}, fmt.Errorf("equip: bag %d is neither 255 nor a bag slot 30-33", bag)
+	}
+	if slot < 0 || slot > 255 {
+		return ServeInvItem{}, fmt.Errorf("equip: slot %d is not 0-255", slot)
+	}
+	inv := s.inventoryNow()
+	if !inv.Known {
+		return ServeInvItem{}, errors.New("equip: the character's own create has not arrived yet")
+	}
+	if p.DstEmpty && inv.Stale {
+		return ServeInvItem{}, fmt.Errorf("equip: the inventory is stale (%s); an empty destination cannot be proved", inv.StaleReason)
+	}
+	entry := *p.ItemEntry
+	hold := items.Pos{Container: uint8(bag), Slot: uint8(slot)}
+	// A position the model already shows holding ANOTHER instance is one the server has reused since it answered:
+	// swapping it would move a piece the caller did not prove.
+	if cur, ok := itemAt(inv, hold); ok && GUID(cur.GUID) != p.ExpectGUID {
+		return ServeInvItem{}, fmt.Errorf("equip: the server's position %d/%d holds %s now, not the instance the caller proved (%s); nothing moved",
+			bag, slot, cur.GUID, p.ExpectGUID)
+	}
+	// The rule actEquip follows: the core fills or merges same-entry items instead of swapping them.
+	if occupant, ok := itemAt(inv, items.OwnPos(uint8(dst))); ok && GUID(occupant.GUID) != p.ExpectGUID {
+		if occupant.Entry == entry {
+			return ServeInvItem{}, fmt.Errorf("equip: slot %d holds another item of entry %d; the server merges or fills same-entry items instead of swapping them", dst, entry)
+		}
+		if p.DstEmpty {
+			return ServeInvItem{}, fmt.Errorf("equip: destination slot %d is occupied by %s; nothing moved", dst, occupant.GUID)
+		}
+	}
+	if p.DstEmpty {
+		if g := inv.Equipped[uint8(dst)]; !g.IsZero() && GUID(g) != p.ExpectGUID {
+			return ServeInvItem{}, fmt.Errorf("equip: destination slot %d is occupied by %s; nothing moved", dst, g)
+		}
+	}
+	core := wire.CMSGSwapInvItem
+	var payload []byte
+	if hold.Container == items.BackpackContainer {
+		payload = items.BuildSwapInvItem(hold.Slot, uint8(dst))
+	} else {
+		core = wire.CMSGSwapItem
+		payload = items.BuildSwapItem(hold, items.OwnPos(uint8(dst)))
+	}
+	req := items.Req{
+		Asked: []wire.GUID{wire.GUID(p.ExpectGUID)},
+		Moves: []items.Move{{GUID: wire.GUID(p.ExpectGUID), To: items.OwnPos(uint8(dst))}},
+		Slots: []items.Pos{hold, items.OwnPos(uint8(dst))},
+		Equip: true,
+	}
+	seq, err := s.actSendItem(core, payload, req)
+	if err != nil {
+		return ServeInvItem{}, err
+	}
+	if _, err := s.actMoved(ctx, fmt.Sprintf("equip %d", entry), seq); err != nil {
+		return ServeInvItem{}, err
+	}
+	return itemRowAfter(s.inventoryNow(), items.Item{
+		GUID: wire.GUID(p.ExpectGUID), Entry: entry,
+		Container: items.BackpackContainer, Slot: items.SlotUnknown,
+	}), nil
 }
 
 // serveUseItem answers use_item: spell_id is required here because the on-use spell lives in ItemEffect, not in a

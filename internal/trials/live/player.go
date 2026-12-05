@@ -456,15 +456,23 @@ func (p *PlayerSetup) auraHeld(ctx context.Context, guid string, spell int) bool
 	return false
 }
 
-// playerGUIDOf reads the sender's own guid from `status`.
+// playerGUIDOf reads the sender's own guid from `status`, retrying once on a timeout.
 func (p *PlayerSetup) playerGUIDOf(ctx context.Context) string {
-	tctx, cancel := p.ctxOf(ctx)
-	defer cancel()
-	st, err := p.Client.StatusOf(tctx)
-	if err != nil {
-		return ""
+	for attempt := 0; attempt < statusSetupAttempts; attempt++ {
+		if ctx != nil && ctx.Err() != nil {
+			return ""
+		}
+		tctx, cancel := p.ctxOf(ctx)
+		st, err := p.Client.StatusOf(tctx)
+		cancel()
+		if err == nil {
+			return normGUIDOf(st.GUID)
+		}
+		if !isStatusTimeout(ctx, err) {
+			return ""
+		}
 	}
-	return normGUIDOf(st.GUID)
+	return ""
 }
 
 // ensureVisible runs `.tb gm <player> off` + `.gm visible on`: the player

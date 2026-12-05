@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/pjerra/forever-agent/internal/trials/pyjson"
+	"github.com/pjerra/forever-agent/internal/trials/score"
 )
 
 // SweepTrial is one planned trial of a class sweep.
@@ -208,17 +209,36 @@ func RunJSONPath(out string) string { return joinPath(out, "RUN.json") }
 
 // TrialResult reads one trial's result from the paths RunTrial wrote under
 // out (the runner's Out, RUN.json there and trial.json under Out/<id>) and
-// returns the sweep's single verdict: SKIPPED from RUN.json, INVALID when a
-// repeat was invalid (its reason is the first invalid repeat's), FAIL when a
-// rule failed, PASS only when at least one rule passed and none was
-// INCONCLUSIVE or INVALID, else INCONCLUSIVE. A file that is missing or
-// unreadable is INCONCLUSIVE with that reason: never PASS.
+// returns the sweep's single verdict: a teardown-stamped gear failure
+// (trial.json INVALID with the gear record present) first, then SKIPPED from
+// RUN.json, INVALID when a repeat was invalid (its reason is the first
+// invalid repeat's), FAIL when a rule failed, PASS only when at least one rule
+// passed and none was INCONCLUSIVE or INVALID, else INCONCLUSIVE. A file that
+// is missing or unreadable is INCONCLUSIVE with that reason: never PASS. The
+// gear verdict outranks the skip because the scorer's own trial.json carries
+// it: a setup that skipped after a kit give and left the character's gear
+// unproven is INVALID, and a sweep row that said SKIPPED would hide that.
 func TrialResult(out, id string) (verdict, reason string) {
 	run := map[string]any{}
 	if raw, err := readFile(RunJSONPath(out)); err == nil {
 		if doc, derr := pyjson.Unmarshal(raw); derr == nil {
 			run, _ = pyjson.Object(doc)
 		}
+	}
+	raw, terr := readFile(TrialJSONPath(out, id))
+	var trial map[string]any
+	var perr error
+	if terr == nil {
+		doc, derr := pyjson.Unmarshal(raw)
+		if derr != nil {
+			perr = derr
+		} else {
+			trial, _ = pyjson.Object(doc)
+		}
+	}
+	if trial != nil && pyjson.Str(trial["verdict"]) == "INVALID" &&
+		score.GearNotRestoredReason(TrialDirOf(out, id)) != "" {
+		return "INVALID", pyjson.Str(trial["verdict_reason"])
 	}
 	if skipped, ok := pyjson.Object(run["skipped"]); ok {
 		for sid, why := range skipped {
@@ -247,15 +267,17 @@ func TrialResult(out, id string) (verdict, reason string) {
 		}
 		return "INVALID", invalidWhy
 	}
-	raw, err := readFile(TrialJSONPath(out, id))
-	if err != nil {
-		return "INCONCLUSIVE", "no scored trial file: " + trimLen(err.Error(), 120)
+	if terr != nil {
+		return "INCONCLUSIVE", "no scored trial file: " + trimLen(terr.Error(), 120)
 	}
-	doc, derr := pyjson.Unmarshal(raw)
-	if derr != nil {
-		return "INCONCLUSIVE", "scored trial file unreadable: " + trimLen(derr.Error(), 120)
+	if perr != nil {
+		return "INCONCLUSIVE", "scored trial file unreadable: " + trimLen(perr.Error(), 120)
 	}
-	trial, _ := pyjson.Object(doc)
+	// A trial the teardown stamped INVALID (its character's own gear is not
+	// back) keeps that verdict and its reason, whatever its rule rows say.
+	if v := pyjson.Str(trial["verdict"]); v == "INVALID" {
+		return v, pyjson.Str(trial["verdict_reason"])
+	}
 	fail, pass, open := false, false, ""
 	verdicts, _ := pyjson.List(trial["verdicts"])
 	for _, raw := range verdicts {
@@ -286,6 +308,39 @@ func TrialResult(out, id string) (verdict, reason string) {
 	}
 }
 
+// SweepStart is the sweep's once-per-character start raise: a bench character
+// a crashed run, a stopped gate or an earlier manual session left dead has no
+// teardown in this sweep to revive it, so the sweep revives it before its
+// first trial (Provisioner.startRevive) and every later trial of the same
+// character reads that attempt's outcome instead of raising it again.
+type SweepStart struct {
+	raised map[string]bool
+}
+
+// NewSweepStart returns an empty set.
+func NewSweepStart() *SweepStart { return &SweepStart{raised: map[string]bool{}} }
+
+// spent reports whether the sweep already handled name's start raise.
+func (s *SweepStart) spent(name string) bool {
+	if s == nil {
+		return true
+	}
+	key := strings.ToLower(strings.TrimSpace(name))
+	return key == "" || s.raised[key]
+}
+
+// spend records that name's start raise was handled: a readable state proved
+// the character alive, or the raise was attempted. An unreadable state spends
+// nothing, so the next trial of that character reads its state again.
+func (s *SweepStart) spend(name string) {
+	if s == nil {
+		return
+	}
+	if key := strings.ToLower(strings.TrimSpace(name)); key != "" {
+		s.raised[key] = true
+	}
+}
+
 // RunSweep runs the plan trial by trial, one run dir (base/<id>) and one
 // runner each, and returns one row per planned trial: the ones that ran with
 // their verdict, and every one that did not run as SKIPPED with why the
@@ -301,6 +356,9 @@ func RunSweep(ctx context.Context, base string, plan []SweepTrial, repeats int,
 	// One block set for the whole sweep: a teardown failure blocks only the
 	// characters it left dirty (blocked.go), never the trials using another.
 	blocked := NewBlockedCharacters()
+	// One start set for the whole sweep: a character found dead at the sweep
+	// start is raised once, before its first trial, and never again.
+	starts := NewSweepStart()
 	for _, st := range plan {
 		card := joinPath(st.ID, "card.md")
 		if stopped == "" && ctx.Err() != nil {
@@ -314,6 +372,7 @@ func RunSweep(ctx context.Context, base string, plan []SweepTrial, repeats int,
 		dir := joinPath(base, st.ID)
 		runner := newRunner(dir)
 		runner.Blocked = blocked
+		runner.SweepStart = starts
 		arg := st.Arg
 		if arg == "" {
 			arg = st.ID
@@ -322,6 +381,7 @@ func RunSweep(ctx context.Context, base string, plan []SweepTrial, repeats int,
 			var d *Disconnected
 			var td *TeardownUnproven
 			var ug *UnrecordedGrant
+			var lc *LeftoversNotCleared
 			// A trial that was scored keeps its verdict when only its
 			// teardown failed: the fight is the trial's, the dirty character
 			// is the next trial's problem (blocked above).
@@ -331,22 +391,13 @@ func RunSweep(ctx context.Context, base string, plan []SweepTrial, repeats int,
 					logf("trials sweep: " + st.ID + ": score: " + serr.Error())
 					rows = append(rows, SweepRow{Trial: st, Verdict: "INVALID", Reason: trimLen(serr.Error(), 200),
 						Teardown: "not proven: " + trimLen(err.Error(), 200), Card: card})
-					if len(td.Blocked) == 0 {
-						// The score failed, but the teardown result still
-						// stands: nothing was named, so no later trial may
-						// start on a slot this teardown left dirty.
-						stopped = "teardown of " + st.ID + " not proven"
-					}
+					stopped = sweepStopAfter(st.ID, td)
 					continue
 				}
 				verdict, reason := TrialResult(dir, st.ID)
 				rows = append(rows, SweepRow{Trial: st, Verdict: verdict, Reason: reason,
 					Teardown: "not proven: " + trimLen(err.Error(), 200), Card: card})
-				if len(td.Blocked) == 0 {
-					// Nothing was named, so no later trial can be told to
-					// skip: stop rather than start one on a dirty slot.
-					stopped = "teardown of " + st.ID + " not proven"
-				}
+				stopped = sweepStopAfter(st.ID, td)
 				continue
 			}
 			logf("trials sweep: " + st.ID + ": " + err.Error())
@@ -363,12 +414,12 @@ func RunSweep(ctx context.Context, base string, plan []SweepTrial, repeats int,
 				row.Teardown = "not proven: " + trimLen(err.Error(), 200)
 			}
 			rows = append(rows, row)
-			if row.Teardown != "" && !errors.As(err, &d) && !errors.As(err, &ug) && len(td.Blocked) > 0 {
-				// The dirty characters are blocked for their next trials
-				// (blocked above), so the trials using another one still run.
-				continue
-			}
 			switch {
+			case errors.As(err, &lc):
+				// A character's bags hold items the clear could not prove
+				// removed: no later trial may start on them, whatever
+				// character the teardown also named.
+				stopped = "leftovers on " + lc.Character + " not cleared"
 			case errors.As(err, &d):
 				stopped = "session lost after " + st.ID
 			case errors.As(err, &ug):
@@ -376,7 +427,7 @@ func RunSweep(ctx context.Context, base string, plan []SweepTrial, repeats int,
 				// problem): the grant is what stops the sweep.
 				stopped = "an item grant of " + st.ID + " could not be recorded"
 			case errors.As(err, &td):
-				stopped = "teardown of " + st.ID + " not proven"
+				stopped = sweepStopAfter(st.ID, td)
 			case ctx.Err() != nil:
 				stopped = "interrupted"
 			}
@@ -391,6 +442,43 @@ func RunSweep(ctx context.Context, base string, plan []SweepTrial, repeats int,
 		rows = append(rows, SweepRow{Trial: st, Verdict: verdict, Reason: reason, Card: card})
 	}
 	return rows
+}
+
+// sweepStopAfter is the line an unproven teardown leaves the sweep with. A
+// trial NEVER starts while the previous trial left a character's journal
+// unrestored: the blocked character's kit or items are still on it, and a
+// later trial on another character still starts on a bench that owes the
+// server those items (smoke 6, 2026-12-04: row 8 ran while Bnwar's kit was
+// still worn). An empty line means the teardown named nothing the sweep must
+// stop for.
+func sweepStopAfter(trialID string, td *TeardownUnproven) string {
+	if td == nil {
+		return ""
+	}
+	dirty := ""
+	if len(td.Blocked) > 0 {
+		names := make([]string, 0, len(td.Blocked))
+		for name := range td.Blocked {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		dirty = "teardown of " + trialID + " left " + strings.Join(names, ", ") + " dirty (" +
+			td.Blocked[names[0]] + "); no later trial starts while a journal is unrestored"
+	}
+	if td.Gear {
+		// The character's own gear is not back: a later trial on it would
+		// fight on the wrong gear. A blocked reason is kept beside it: it
+		// names the creature a fight could not end, which the gear line alone
+		// would lose.
+		if dirty != "" {
+			return "gear of " + trialID + " not restored; " + dirty
+		}
+		return "gear of " + trialID + " not restored"
+	}
+	if dirty != "" {
+		return dirty
+	}
+	return "teardown of " + trialID + " not proven"
 }
 
 // SweepCounts tallies the rows by verdict.

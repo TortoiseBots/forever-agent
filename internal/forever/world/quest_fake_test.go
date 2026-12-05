@@ -620,7 +620,7 @@ func TestQuestAcceptIgnoresAnotherQuestsFailure(t *testing.T) {
 // read leaves the log unknown, so no accept is sent on a guessed slot.
 func TestQuestAcceptRefusesAStaleLog(t *testing.T) {
 	q := newQuestWorld(t)
-	q.deliver(wire.SMSGUpdateObject, questLogUpdate(map[int]objects.QuestLogDelta{2: {HasQuestID: true, QuestID: 5}}, 238))
+	q.deliver(wire.SMSGUpdateObject, questLogUpdate(map[int]objects.QuestLogDelta{2: {HasQuestID: true, QuestID: 5}}, 4))
 	a := q.state(t)
 	err := q.s.actStep(context.Background(), a, mustActStep(t, "quest-accept id=900"))
 	if err == nil || !strings.Contains(err.Error(), "stale") {
@@ -823,7 +823,7 @@ func TestQuestAbandonStillInLogFails(t *testing.T) {
 // TestQuestAbandonRefusesAStaleLog: after an update the client could not read, no slot is sent.
 func TestQuestAbandonRefusesAStaleLog(t *testing.T) {
 	q := newQuestWorld(t)
-	q.deliver(wire.SMSGUpdateObject, questLogUpdate(map[int]objects.QuestLogDelta{2: {HasQuestID: true, QuestID: 5}}, 238))
+	q.deliver(wire.SMSGUpdateObject, questLogUpdate(map[int]objects.QuestLogDelta{2: {HasQuestID: true, QuestID: 5}}, 4))
 	a := q.state(t)
 	err := q.s.actStep(context.Background(), a, mustActStep(t, "quest-abandon id=700"))
 	if err == nil || !strings.Contains(err.Error(), "stale") {

@@ -2,6 +2,7 @@ package live
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -180,9 +181,13 @@ func (s *LiveSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) 
 	perCharacter := grants == ""
 	r.GrantPath = grants
 	r.GrantPerCharacter = perCharacter
-	r.SessionPath = s.sessionPathOf(r)
 	player := s.playerOr(r)
 	r.Player = player
+	if strings.TrimSpace(s.SessionPath) != "" {
+		r.SessionPath = s.SessionPath
+	} else {
+		r.SessionPath = SessionPathFor(s.Server, player)
+	}
 	if reason, blocked := r.Blocked.Reason(player); blocked {
 		return nil, &skippedTrial{needs: "bot_items",
 			why: "character " + player + " is blocked by an earlier trial's teardown: " + reason + "; the trial does not start"}
@@ -191,7 +196,8 @@ func (s *LiveSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) 
 		Player: player, Pool: s.Pool, Timeout: s.Timeout, CombatWait: s.CombatWait, CombatPoll: s.CombatPoll,
 		Server: s.Server, GrantPath: grants, GrantPerCharacter: perCharacter,
 		Account: s.accountOf(r), SessionPath: r.SessionPath, CharGUIDs: map[string]string{}, Trial: r.TrialID, Repeat: r.Index,
-		Baseline: r.RunBaseline, OnBench: r.OnBench, Run: r.Run, Blocked: r.Blocked}
+		Baseline: r.RunBaseline, OnBench: r.OnBench, Run: r.Run, Blocked: r.Blocked,
+		SweepStart: r.SweepStart, GearBefore: r.GearBefore}
 	// The hires are known to the repeat the moment they log in: a setup that
 	// fails or is SKIPPED later still gets them logged out and cleared, and
 	// the guid joins the registry as soon as the party roster proves it. The
@@ -210,9 +216,9 @@ func (s *LiveSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) 
 	}
 	prov.OnHireGUID = func(name, guid string) { r.noteHire(name, guid) }
 	ps := &PlayerSetup{Client: s.clientOr(r), TB: tb, Guard: r.Guard, Ledger: s.ledgerOr(r),
-		Player: s.playerOr(r), Timeout: s.Timeout}
+		Player: player, Timeout: s.Timeout}
 
-	guids := map[string]any{"player": playerGUIDOf(r, s), "bot": nil, "pet": nil, "mobs": []any{}, "marked": nil}
+	guids := map[string]any{"player": "", "bot": nil, "pet": nil, "mobs": []any{}, "marked": nil}
 	checks := []any{}
 	// The character the previous trial left dead or fighting is made ready
 	// before any setup step: a corpse refuses the stance cast (the AFTER-8
@@ -232,6 +238,7 @@ func (s *LiveSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) 
 			}, nil
 		}
 	}
+	guids["player"] = playerGUIDOf(r, s)
 	// Player side first (level, talents, stance, visible, forced role). The
 	// visibility read-back needs the hire's name, so it finalizes after
 	// provisioning below; here the row stays (failed, retried once) to keep
@@ -262,14 +269,21 @@ func (s *LiveSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) 
 		rowByID[strOf(row["id"])] = row
 	}
 	for _, id := range []string{"bot_present", "bot_level", "bot_role", "bot_spec", "bot_items", "bot_mana", "grouped"} {
-		if !wanted[id] {
-			continue
-		}
 		row, ok := rowByID[id]
 		if !ok {
 			// Not provisioned (e.g. bot_mana on a rage trial is
 			// written by ensureMana itself): never invent a row.
 			continue
+		}
+		if !wanted[id] {
+			// A failed presence row is never dropped, the rule the extras'
+			// rows follow: a hire the bench could not prove (a dead character
+			// at the sweep start whose revive failed) must end the setup
+			// INVALID even when the trial's setup_checks omits bot_present,
+			// never leave a setup that passes and fights on it.
+			if id != "bot_present" || rowOK(row) {
+				continue
+			}
 		}
 		checks = append(checks, retryOnce(func() map[string]any { return row }))
 	}
@@ -416,14 +430,14 @@ func (s *LiveSetup) playerOr(r *Repeat) string {
 	if s.Player != "" {
 		return s.Player
 	}
-	if st, err := r.Client.StatusOf(context.Background()); err == nil && st.Character != "" {
+	if st, err, _ := statusReadWithRetry(context.Background(), r.Client); err == nil && st.Character != "" {
 		return st.Character
 	}
 	return "Acmd"
 }
 
 func playerGUIDOf(r *Repeat, s *LiveSetup) string {
-	st, err := s.clientOr(r).StatusOf(context.Background())
+	st, err, _ := statusReadWithRetry(context.Background(), s.clientOr(r))
 	if err != nil {
 		return ""
 	}
@@ -578,6 +592,141 @@ func (s *LiveSetup) combatPollVal() time.Duration {
 	return time.Second
 }
 
+const (
+	statusReadTimeoutReason = "status read timed out"
+	statusSetupAttempts     = 2
+	playerDeadSetupReason   = "player dead at setup"
+	playerReviveDefaultWait = 6 * time.Second
+)
+
+func (s *LiveSetup) reviveWaitVal() time.Duration {
+	if s.CombatWait > 0 {
+		return s.CombatWait
+	}
+	return playerReviveDefaultWait
+}
+
+// reviveDeadPlayer sends `.revive` for the session's own dead character and
+// waits within a short cap until alive, returning a failure reason if the
+// guard refuses or the character stays dead or unreadable.
+func (s *LiveSetup) reviveDeadPlayer(ctx context.Context, r *Repeat, cl *Client, guid string) string {
+	g := s.guardOr(r)
+	if g == nil {
+		return "no GM guard is wired, so .revive cannot be sent"
+	}
+	if serr := g.Send(ctx, "revive", TargetSelf, guid); serr != nil {
+		return ".revive: " + serr.Error()
+	}
+	return s.waitPlayerAlive(ctx, cl)
+}
+
+// ensurePlayerAlive checks if the player is dead before gear steps; if dead,
+// it sends `.revive` and waits within a short cap until alive, returning
+// playerDeadSetupReason if the death persists or the error cause otherwise.
+func (s *LiveSetup) ensurePlayerAlive(ctx context.Context, r *Repeat) string {
+	cl := s.clientOr(r)
+	st, err, _ := statusReadWithRetry(ctx, cl)
+	if err != nil || !st.Dead {
+		return ""
+	}
+	return s.reviveDeadPlayer(ctx, r, cl, st.GUID)
+}
+
+// isStatusTimeout reports whether err from StatusOf is a call timeout or
+// aborted call while the parent context is still live.
+func isStatusTimeout(ctx context.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
+	if CallAborted(err) {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "timed out") || strings.Contains(low, "timeout")
+}
+
+// statusReadWithRetry reads StatusOf up to statusSetupAttempts times on a
+// fresh call when a read times out. timedOut is true when the last failure was
+// a timeout.
+func statusReadWithRetry(ctx context.Context, cl *Client) (Status, error, bool) {
+	return statusReadWithRetryUntil(ctx, cl, time.Time{})
+}
+
+// statusReadWithRetryUntil reads StatusOf up to statusSetupAttempts times,
+// bounding each read by deadline (when non-zero) and never starting a second
+// try once deadline has passed.
+func statusReadWithRetryUntil(ctx context.Context, cl *Client, deadline time.Time) (Status, error, bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var lastErr error
+	timedOut := false
+	for attempt := 0; attempt < statusSetupAttempts; attempt++ {
+		if ctx.Err() != nil {
+			if lastErr != nil {
+				return Status{}, lastErr, timedOut
+			}
+			return Status{}, ctx.Err(), false
+		}
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			if lastErr != nil {
+				return Status{}, lastErr, timedOut
+			}
+			return Status{}, context.DeadlineExceeded, true
+		}
+		readCtx := ctx
+		var cancel context.CancelFunc
+		if !deadline.IsZero() {
+			readCtx, cancel = context.WithDeadline(ctx, deadline)
+		}
+		st, err := cl.StatusOf(readCtx)
+		if cancel != nil {
+			cancel()
+		}
+		if err == nil {
+			return st, nil, false
+		}
+		lastErr = err
+		timedOut = isStatusTimeout(ctx, err)
+		if !timedOut {
+			return Status{}, err, false
+		}
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			return Status{}, lastErr, timedOut
+		}
+	}
+	return Status{}, lastErr, timedOut
+}
+
+func sleepPoll(ctx context.Context, poll time.Duration, deadline time.Time) {
+	if poll <= 0 {
+		return
+	}
+	if !deadline.IsZero() {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return
+		}
+		if rem < poll {
+			poll = rem
+		}
+	}
+	sleepCtx(ctx, poll)
+}
+
+func deadOrStatusReason(err error, timedOut bool) string {
+	if err == nil {
+		return playerDeadSetupReason
+	}
+	if timedOut {
+		return statusReadTimeoutReason
+	}
+	return "UNVERIFIED: the player's status cannot be read: " + err.Error()
+}
+
 // ensurePlayerReady revives the slot character when a dead read names it (the
 // GM's own `.revive`: with no name it raises the sender, cs_misc.cpp
 // HandleReviveCommand) and waits until it is out of combat. A nil row means
@@ -588,8 +737,11 @@ func (s *LiveSetup) combatPollVal() time.Duration {
 // does not raise a live character's health.
 func (s *LiveSetup) ensurePlayerReady(ctx context.Context, r *Repeat) map[string]any {
 	cl := s.clientOr(r)
-	st, err := cl.StatusOf(ctx)
+	st, err, timedOut := statusReadWithRetry(ctx, cl)
 	if err != nil {
+		if timedOut {
+			return rowOf("player_state", false, "unreadable", statusReadTimeoutReason)
+		}
 		return rowOf("player_state", false, "unreadable", "UNVERIFIED: the player's status cannot be read: "+err.Error())
 	}
 	name := st.Character
@@ -597,18 +749,11 @@ func (s *LiveSetup) ensurePlayerReady(ctx context.Context, r *Repeat) map[string
 		name = s.playerOr(r)
 	}
 	if st.Dead {
-		g := s.guardOr(r)
-		if g == nil {
-			return rowOf("player_state", false, "dead", "the player "+name+" is dead and no GM guard can revive it")
-		}
-		if serr := g.Send(ctx, "revive", TargetSelf, st.GUID); serr != nil {
-			return rowOf("player_state", false, "dead", ".revive "+name+": "+serr.Error()+"; the player stays dead")
-		}
-		if why := s.waitPlayerAlive(ctx, cl); why != "" {
+		if why := s.reviveDeadPlayer(ctx, r, cl, st.GUID); why != "" {
 			return rowOf("player_state", false, "dead", why)
 		}
 	}
-	if why := s.waitOwnCombat(ctx, cl); why != "" {
+	if why := s.waitOwnCombat(ctx, cl, s.guardOr(r)); why != "" {
 		return rowOf("player_state", false, "in_combat", why)
 	}
 	return rowOf("player_state", true, "alive", name+" is alive and out of combat")
@@ -616,41 +761,139 @@ func (s *LiveSetup) ensurePlayerReady(ctx context.Context, r *Repeat) map[string
 
 // waitPlayerAlive polls the player's own status until it is alive.
 func (s *LiveSetup) waitPlayerAlive(ctx context.Context, cl *Client) string {
-	deadline := time.Now().Add(s.combatWaitVal())
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	deadline := time.Now().Add(s.reviveWaitVal())
+	var last Status
+	known := false
 	for {
-		st, err := cl.StatusOf(ctx)
-		if err == nil && !st.Dead {
-			return ""
+		st, err, timedOut := statusReadWithRetryUntil(ctx, cl, deadline)
+		if err == nil {
+			last, known = st, true
+			if !st.Dead {
+				return ""
+			}
+		}
+		if cerr := ctx.Err(); cerr != nil {
+			return "the revive cannot be proved: " + cerr.Error()
 		}
 		if !time.Now().Before(deadline) {
-			return "the player is still dead after .revive"
+			// A read the deadline cut cannot undo the death the last answer
+			// proved: after the cap that is the persistent death, not a
+			// timeout.
+			if known && last.Dead && timedOut {
+				return playerDeadSetupReason
+			}
+			return deadOrStatusReason(err, timedOut)
 		}
-		sleepCtx(ctx, s.combatPollVal())
+		sleepPoll(ctx, s.combatPollVal(), deadline)
+		if cerr := ctx.Err(); cerr != nil {
+			return "the revive cannot be proved: " + cerr.Error()
+		}
+		if !time.Now().Before(deadline) {
+			if known && last.Dead && timedOut {
+				return playerDeadSetupReason
+			}
+			return deadOrStatusReason(err, timedOut)
+		}
 	}
 }
 
 // waitOwnCombat waits (bounded) until the player's own status reads out of
 // combat. The core refuses an armor or shield change in a fight
 // (EQUIP_ERR_NOT_IN_COMBAT), so a waiting character is never equipped; a
-// status read that fails is UNVERIFIED, never a pass.
-func (s *LiveSetup) waitOwnCombat(ctx context.Context, cl *Client) string {
+// status read that fails is UNVERIFIED, never a pass. A fight that outlasts
+// the wait gets one `.combatstop` through the guard (endOwnCombat) and a fresh
+// status read before the wait fails.
+func (s *LiveSetup) waitOwnCombat(ctx context.Context, cl *Client, g *Guard) string {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	deadline := time.Now().Add(s.combatWaitVal())
+	var last Status
+	known := false
+	endFight := func(st Status) string {
+		name := st.Character
+		if name == "" {
+			name = "the player"
+		}
+		if why := endOwnFight(ctx, cl, g, st, s.combatWaitVal(), s.combatPollVal()); why != "" {
+			return name + " is still in combat after " + s.combatWaitVal().String() + " and .combatstop did not end it (" + why + "); nothing is equipped while a bench character fights"
+		}
+		return ""
+	}
 	for {
-		st, err := cl.StatusOf(ctx)
+		st, err, timedOut := statusReadWithRetryUntil(ctx, cl, deadline)
 		if err != nil {
+			// The loop's own deadline cuts the read: a fight the last read
+			// proved is still the reason the wait failed, so it is ended and
+			// named instead of being reported as a status timeout.
+			if known && last.InCombat && ctx.Err() == nil && !time.Now().Before(deadline) {
+				return endFight(last)
+			}
+			if timedOut {
+				return statusReadTimeoutReason
+			}
 			return "UNVERIFIED: the player's status cannot be read: " + err.Error()
 		}
+		last, known = st, true
 		if !st.InCombat {
 			return ""
 		}
 		if !time.Now().Before(deadline) {
-			name := st.Character
-			if name == "" {
-				name = "the player"
-			}
-			return name + " is still in combat after " + s.combatWaitVal().String() + "; nothing is equipped while a bench character fights"
+			return endFight(st)
 		}
-		sleepCtx(ctx, s.combatPollVal())
+		sleepPoll(ctx, s.combatPollVal(), deadline)
+		if cerr := ctx.Err(); cerr != nil {
+			return "UNVERIFIED: the player's status cannot be read: " + cerr.Error()
+		}
+		if !time.Now().Before(deadline) {
+			return endFight(st)
+		}
+	}
+}
+
+// endOwnFight ends the session's own character's fight the GM way the bench
+// allows: `.combatstop <name>` through the guard (TargetSelf, CombatStop on
+// that one player), proved by a fresh status read within wait. "" means the
+// status reads out of combat afterwards. The player's gear steps use it too
+// (playerGearIO.leaveCombat).
+func endOwnFight(ctx context.Context, cl *Client, g *Guard, st Status, wait, poll time.Duration) string {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if g == nil {
+		return "no GM guard is wired, so .combatstop cannot be sent"
+	}
+	if st.GUID == "" || st.Character == "" {
+		return "the character's guid or name is not readable"
+	}
+	if err := g.Send(ctx, "combatstop", TargetSelf, st.GUID, st.Character); err != nil {
+		return ".combatstop " + st.Character + ": " + err.Error()
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		after, err, timedOut := statusReadWithRetryUntil(ctx, cl, deadline)
+		if err != nil {
+			if timedOut {
+				return statusReadTimeoutReason
+			}
+			return "the status cannot be read after .combatstop: " + err.Error()
+		}
+		if !after.InCombat {
+			return ""
+		}
+		if !time.Now().Before(deadline) {
+			return "still in combat after .combatstop"
+		}
+		sleepPoll(ctx, poll, deadline)
+		if cerr := ctx.Err(); cerr != nil {
+			return "the status cannot be read after .combatstop: " + cerr.Error()
+		}
+		if !time.Now().Before(deadline) {
+			return "still in combat after .combatstop"
+		}
 	}
 }
 
@@ -673,7 +916,16 @@ func (s *LiveSetup) playerGearRows(ctx context.Context, r *Repeat, trial map[str
 	// (EQUIP_ERR_NOT_IN_COMBAT), so the gear rows wait the fight out first.
 	// The failed wait is the gear rows' own failure: the readiness row
 	// (`player_state`) is the pre-setup check's and is never appended twice.
-	if why := s.waitOwnCombat(ctx, s.clientOr(r)); why != "" {
+	if why := s.ensurePlayerAlive(ctx, r); why != "" {
+		if wanted["player_gear"] {
+			out = append(out, rowOf("player_gear", false, nil, why))
+		}
+		if wanted["player_no_shield"] {
+			out = append(out, rowOf("player_no_shield", false, nil, why))
+		}
+		return out
+	}
+	if why := s.waitOwnCombat(ctx, s.clientOr(r), s.guardOr(r)); why != "" {
 		if wanted["player_gear"] {
 			out = append(out, rowOf("player_gear", false, nil, why))
 		}
@@ -758,10 +1010,14 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 		return rowOf("player_gear", false, entries, "UNVERIFIED: the bench's player-gear record cannot be written ("+err.Error()+")")
 	}
 	io := s.playerGearIOOf(r, playerName)
-	worn, gerr := io.gear(ctx)
+	if why := s.beginPlayerGear(ctx, r, io, path, &st, eq); why != "" {
+		return rowOf("player_gear", false, entries, why)
+	}
+	wornPieces, gerr := io.wornPieces(ctx)
 	if gerr != nil {
 		return rowOf("player_gear", false, entries, "UNVERIFIED: "+gerr.Error())
 	}
+	worn := wornEntries(wornPieces)
 	placements := kitPlacements(kit)
 	guard := s.guardOr(r)
 	self := playerGUIDOf(r, s)
@@ -798,7 +1054,12 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 		// entry and never destroyed.
 		var orig playerGearPiece
 		if cur := worn[pl.slot]; cur != 0 {
-			o, ok := s.pieceForSlot(st, pl.slot, cur, eq)
+			// The server's own read names the instance in the slot; the
+			// bench's record is only the fallback for a module that does not.
+			o, ok := wornPieces[pl.slot]
+			if !ok || o.GUID == "" {
+				o, ok = s.pieceForSlot(st, pl.slot, cur, "", eq)
+			}
 			if !ok {
 				return rowOf("player_gear", false, entries, fmt.Sprintf(
 					"UNVERIFIED: the module reads item %d in slot %d (%s), but no read names its instance, so the bench cannot take it off and put it back",
@@ -833,13 +1094,14 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 			}
 		}
 		if !needGive && retried && strings.TrimSpace(piece.GUID) != "" {
-			st.Moves[givenIdx].GUID = piece.GUID
+			st.Moves[givenIdx].GUID = instanceKey(piece.GUID)
 			if err := st.save(path); err != nil {
 				return rowOf("player_gear", false, entries,
 					"item "+fmt.Sprint(entry)+" is in the bags but the bench record cannot be written ("+err.Error()+")")
 			}
 		}
 		if needGive {
+			io.Reason = fmt.Sprintf("player_gear: give the kit's %s at a zero baseline", pl.item.Name)
 			guid, gerr := io.give(ctx, guard, self, entry)
 			if gerr != nil {
 				// The record stays without an instance: if the give landed,
@@ -855,29 +1117,75 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 			piece = playerGearPiece{Slot: pl.slot, Entry: entry, GUID: guid}
 			given++
 		}
-		// Empty the slot by its own instance.
+		// Empty the slot by its own instance. The move is on the record
+		// BEFORE it is sent: a lost proof after the module took the piece off
+		// must not leave the player's own piece unjournaled.
 		if orig.Entry != 0 {
-			moved, uwhy, uerr := io.unequip(ctx, orig)
+			mv := playerGearMove{Slot: pl.slot, Entry: orig.Entry, GUID: orig.GUID, Kind: "unequipped"}
+			if !st.hasMove(mv) {
+				st.addMove(mv)
+				if err := st.save(path); err != nil {
+					return rowOf("player_gear", false, entries,
+						"the move that frees slot "+fmt.Sprint(pl.slot)+" cannot be recorded ("+err.Error()+"); nothing was moved")
+				}
+			}
+			io.Reason = fmt.Sprintf("player_gear: free slot %d for the kit's %s", pl.slot, pl.item.Name)
+			moved, uwhy, landing, uerr := io.unequip(ctx, orig)
+			// The module named where the server put the piece; keep it for the
+			// teardown before any later read can fail (nil is a no-op).
+			io.recordLanding(orig.GUID, pl.slot, landing)
 			if uerr != nil {
-				return rowOf("player_gear", false, entries, fmt.Sprintf("take item %d off slot %d: %s", orig.Entry, pl.slot, uerr.Error()))
+				if errors.Is(uerr, errPlayerDeadAtSetup) || isPlayerDeadErr(uerr) {
+					return rowOf("player_gear", false, entries, playerDeadSetupReason)
+				}
+				return rowOf("player_gear", false, entries, fmt.Sprintf("take item %d off slot %d: %s (the move is recorded for the teardown)", orig.Entry, pl.slot, uerr.Error()))
 			}
 			if !moved {
+				if st.dropMove(mv) {
+					_ = st.save(path)
+				}
+				st.setKnown(orig)
 				return rowOf("player_gear", false, entries, fmt.Sprintf(
 					"the module reads item %d in slot %d but did not take the recorded instance %s off (%s)",
 					orig.Entry, pl.slot, orig.GUID, uwhy))
 			}
-			st.addMove(playerGearMove{Slot: pl.slot, Entry: orig.Entry, GUID: orig.GUID, Kind: "unequipped"})
 			st.clearKnown(pl.slot)
 			if err := st.save(path); err != nil {
 				return rowOf("player_gear", false, entries,
 					"the slot was emptied but the bench record cannot be written ("+err.Error()+"); a later run could not put the piece back")
 			}
-			if worn, gerr = io.gear(ctx); gerr != nil {
+			if wornPieces, gerr = io.wornPieces(ctx); gerr != nil {
 				return rowOf("player_gear", false, entries, "UNVERIFIED: "+gerr.Error())
 			}
+			worn = wornEntries(wornPieces)
 			if worn[pl.slot] != 0 {
 				return rowOf("player_gear", false, entries, fmt.Sprintf(
 					"the module's gear read still shows item %d in slot %d after the unequip", worn[pl.slot], pl.slot))
+			}
+		}
+		// A two-hander releases the off hand as part of its own swap. The
+		// displaced piece is recorded BEFORE the equip (the same rule as the
+		// bot kit): a crash right after the move still leaves the undo. The
+		// post-equip read only confirms which way it went.
+		beforeOff := worn[16]
+		var offPre playerGearMove
+		if pl.slot == 15 && beforeOff != 0 && isTwoHandSlot(pl.item.Slot) {
+			offPiece, ok := wornPieces[16]
+			if !ok || offPiece.Entry != beforeOff || offPiece.GUID == "" {
+				offPiece, ok = s.pieceForSlot(st, 16, beforeOff, "", eq)
+			}
+			if !ok {
+				return rowOf("player_gear", false, entries, fmt.Sprintf(
+					"UNVERIFIED: the two-hander will release item %d in slot 16 and no read names its instance, so it could not be put back",
+					beforeOff))
+			}
+			offPre = playerGearMove{Slot: 16, Entry: beforeOff, GUID: offPiece.GUID, Kind: "unequipped"}
+			if !st.hasMove(offPre) {
+				st.addMove(offPre)
+				if err := st.save(path); err != nil {
+					return rowOf("player_gear", false, entries,
+						"the off-hand move cannot be recorded ("+err.Error()+"); nothing was equipped")
+				}
 			}
 		}
 		// The equip is on the record before the server is asked to put the
@@ -888,44 +1196,71 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 			return rowOf("player_gear", false, entries,
 				"the piece for slot "+fmt.Sprint(pl.slot)+" is known but the bench record cannot be written ("+err.Error()+")")
 		}
-		beforeOff := worn[16]
-		moved, eerr := io.equip(ctx, piece)
+		io.Reason = fmt.Sprintf("player_gear: wear the kit's %s in slot %d", pl.item.Name, pl.slot)
+		moved, _, eerr := io.equip(ctx, piece, nil)
 		if moved != "" {
 			st.Moves[idx].GUID = moved
 			_ = st.save(path)
 		}
 		if eerr != nil {
+			if errors.Is(eerr, errPlayerDeadAtSetup) || isPlayerDeadErr(eerr) {
+				return rowOf("player_gear", false, entries, playerDeadSetupReason)
+			}
 			return rowOf("player_gear", false, entries, fmt.Sprintf("put item %d (%s) in slot %d: %s", entry, pl.item.Name, pl.slot, eerr.Error()))
 		}
 		equipped++
 		if pl.slot == 15 {
-			// A two-hander releases the off hand into the bags as part of its
-			// own swap. The module's gear read is what says it happened (the
-			// piece stayed, or it did not); the displaced piece is recorded
-			// BEFORE the equip so the teardown takes the two-hander off first.
-			after, aerr := io.gear(ctx)
+			// The module's gear read is what says the off hand was released
+			// (or that the piece stayed). A pre-recorded move the read shows
+			// was not needed is dropped; a two-hander the kit data did not
+			// name as one is recorded here.
+			released, releasedOK := wornPieces[16]
+			if beforeOff == 0 || !isTwoHandSlot(pl.item.Slot) {
+				releasedOK = false
+			}
+			if releasedOK && (released.Entry != beforeOff || released.GUID == "") {
+				releasedOK = false
+			}
+			afterPieces, aerr := io.wornPieces(ctx)
 			if aerr != nil {
 				return rowOf("player_gear", false, entries, "UNVERIFIED: "+aerr.Error())
 			}
+			after := wornEntries(afterPieces)
 			if beforeOff != 0 && after[16] == 0 {
-				off, ok := s.pieceForSlot(st, 16, beforeOff, eq)
-				if !ok {
-					return rowOf("player_gear", false, entries, fmt.Sprintf(
-						"UNVERIFIED: item %d was in slot 16 before the two-hander and no read names its instance, so it cannot be put back", beforeOff))
+				if offPre.Kind == "" {
+					// The piece is not worn any more, so its instance comes
+					// from the read taken before the equip, never from a
+					// remembered record.
+					if !releasedOK {
+						released, releasedOK = s.pieceForSlot(st, 16, beforeOff, "", eq)
+					}
+					if !releasedOK {
+						return rowOf("player_gear", false, entries, fmt.Sprintf(
+							"UNVERIFIED: item %d was in slot 16 before the two-hander and no read names its instance, so it cannot be put back", beforeOff))
+					}
+					mv := playerGearMove{Slot: 16, Entry: beforeOff, GUID: released.GUID, Kind: "unequipped"}
+					if !st.hasMove(mv) {
+						st.insertMoveAt(idx, mv)
+						idx++
+					}
 				}
-				st.insertMoveAt(idx, playerGearMove{Slot: 16, Entry: beforeOff, GUID: off.GUID, Kind: "unequipped"})
 				st.clearKnown(16)
 				if err := st.save(path); err != nil {
 					return rowOf("player_gear", false, entries,
 						"the off-hand moved to the bags but the bench record cannot be written ("+err.Error()+")")
 				}
-				idx++
+			} else if offPre.Kind != "" && after[16] != 0 {
+				// The equip did not release the off hand: the recorded move
+				// would undo nothing, so drop it.
+				if st.dropMove(offPre) {
+					_ = st.save(path)
+				}
 			}
-			worn = after
+			wornPieces, worn = afterPieces, after
 		}
 		if worn[pl.slot] != entry {
-			if fresh, ferr := io.gear(ctx); ferr == nil {
-				worn = fresh
+			if freshPieces, ferr := io.wornPieces(ctx); ferr == nil {
+				wornPieces, worn = freshPieces, wornEntries(freshPieces)
 			}
 			if worn[pl.slot] != entry {
 				return rowOf("player_gear", false, entries, fmt.Sprintf(
@@ -992,14 +1327,94 @@ func (s *LiveSetup) bagPieceForKit(ctx context.Context, io *playerGearIO, st pla
 
 // playerGearIOOf builds the gear handles over this repeat's session.
 func (s *LiveSetup) playerGearIOOf(r *Repeat, player string) *playerGearIO {
-	return &playerGearIO{Client: s.clientOr(r), TB: tbcmd.NewClient(s.runnerOr(r)), Player: player,
-		Ledger: s.ledgerOr(r), Wait: s.equipWaitVal(), Poll: s.equipPollVal(), Timeout: s.timeoutVal()}
+	var landings *gearLandings
+	if r != nil {
+		landings = r.gearLandings()
+	}
+	io := &playerGearIO{Client: s.clientOr(r), TB: tbcmd.NewClient(s.runnerOr(r)), Player: player,
+		Ledger: s.ledgerOr(r), Wait: s.equipWaitVal(), Poll: s.equipPollVal(), Timeout: s.timeoutVal(),
+		Landings: landings, Guard: s.guardOr(r), CombatWait: s.CombatWait}
+	io.Revive = playerRevive(io.Client, s.guardOr(r), io.Ledger, player, s.reviveWaitVal(), s.combatPollVal())
+	return io
 }
 
-// pieceForSlot names the instance in a slot: this bench's own record first
-// (never a stale snapshot row), then the login snapshot row when it names the
-// same entry.
-func (s *LiveSetup) pieceForSlot(st playerGearState, slot int, entry int64, eq EquipmentSnapshot) (playerGearPiece, bool) {
+// beginPlayerGear makes the player's record ready for this trial's moves. An
+// earlier trial, an earlier run of this one, or a killed run that left moves or
+// a snapshot has its gear restored and proved first; then the server's own worn
+// read is stored as this trial's pre-trial snapshot BEFORE anything is moved, so
+// the teardown can prove every slot back even when a move's record is lost. The
+// same run and trial continues its own record (a later repeat, or the trial's
+// next player-gear step in the same repeat) instead of restoring in between.
+func (s *LiveSetup) beginPlayerGear(ctx context.Context, r *Repeat, io *playerGearIO, path string, st *playerGearState, eq EquipmentSnapshot) string {
+	trial, repeat, run := "", 0, ""
+	if r != nil {
+		trial, repeat, run = r.TrialID, r.Index, r.Run
+	}
+	if st.SnapshotSet {
+		// A later repeat of the same run and trial continues its snapshot (the
+		// kit is already on, and the next repeat must not undo it between
+		// repeats); the same repeat's own record continues too, because the
+		// trial's player steps run one after another (the gear kit, then the
+		// off-hand). Any other snapshot is a leftover: an earlier trial's or an
+		// earlier run's record (or one a killed run left) is cleaned BEFORE
+		// this trial starts, so the sweep never starts a trial on a character
+		// whose bags or slots the bench changed and did not prove back. The
+		// cleanup destroys only the instances the journal names. A record with
+		// moves but no snapshot is a same-attempt lost give the retry pins (or
+		// an older release's), and its own trial's teardown settles it.
+		continues := st.SnapshotSet && st.SnapshotTrial == trial && st.SnapshotRun == run && repeat >= st.SnapshotRepeat
+		if !continues {
+			summary, ok, diff := recoverPlayerGear(ctx, io, path, st)
+			if diff != "" {
+				return "the previous trial left the player's own gear different: " + summary
+			}
+			if !ok {
+				return "the previous trial's player gear could not be restored: " + summary
+			}
+		}
+	}
+	if st.SnapshotSet {
+		return ""
+	}
+	slots, err := io.gearSlots(ctx)
+	if err != nil {
+		return "UNVERIFIED: " + err.Error()
+	}
+	pieces := map[int]playerGearPiece{}
+	for slot, rec := range slots {
+		if rec.Item == 0 {
+			continue
+		}
+		if rec.GUID == "" {
+			// A remembered instance is no proof of the copy the server
+			// wears: the player may have swapped in another copy of the same
+			// item. Without the server's own instance the baseline cannot be
+			// saved, so an older module fails the read closed.
+			return fmt.Sprintf("UNVERIFIED: the module's gear read names no instance for item %d in slot %d, so the pre-trial gear cannot be recorded",
+				rec.Item, slot)
+		}
+		p, ok := s.pieceForSlot(*st, slot, int64(rec.Item), rec.GUID, eq)
+		if !ok {
+			return fmt.Sprintf("UNVERIFIED: the pre-trial gear read names item %d in slot %d with no instance, so the teardown could not prove it back",
+				rec.Item, slot)
+		}
+		pieces[slot] = p
+	}
+	st.setSnapshot(pieces, trial, repeat, run)
+	if err := st.save(path); err != nil {
+		return "the pre-trial gear read cannot be recorded (" + err.Error() + "); nothing was moved"
+	}
+	return ""
+}
+
+// pieceForSlot names the instance in a slot: the fresh server gear read when
+// it names one (never a record that may predate a swap of two copies of the
+// same entry), this bench's own record next (never a stale snapshot row), then
+// the login snapshot row when it names the same entry.
+func (s *LiveSetup) pieceForSlot(st playerGearState, slot int, entry int64, worn string, eq EquipmentSnapshot) (playerGearPiece, bool) {
+	if g := instanceKey(worn); g != "" {
+		return playerGearPiece{Slot: slot, Entry: entry, GUID: g}, true
+	}
 	if p, ok := st.knownPiece(slot); ok && p.Entry == entry && strings.TrimSpace(p.GUID) != "" {
 		return p, true
 	}
@@ -1044,12 +1459,15 @@ func (s *LiveSetup) playerNoShield(ctx context.Context, r *Repeat) map[string]an
 	st.Server, st.Player = s.Server, playerName
 	st.seedKnown(eq)
 	io := s.playerGearIOOf(r, playerName)
-	worn, gerr := io.gear(ctx)
+	if why := s.beginPlayerGear(ctx, r, io, path, &st, eq); why != "" {
+		return rowOf("player_no_shield", false, "unreadable", why)
+	}
+	wornPieces, gerr := io.wornPieces(ctx)
 	if gerr != nil {
 		return rowOf("player_no_shield", false, "unreadable", "UNVERIFIED: "+gerr.Error())
 	}
-	entry := worn[16]
-	if entry == 0 {
+	piece, ok := wornPieces[16]
+	if !ok {
 		if serr := st.save(path); serr != nil {
 			return rowOf("player_no_shield", false, "unreadable",
 				"the slot is empty but the bench record cannot be written ("+serr.Error()+")")
@@ -1057,24 +1475,51 @@ func (s *LiveSetup) playerNoShield(ctx context.Context, r *Repeat) map[string]an
 		return rowOf("player_no_shield", true, "none",
 			"the module's own gear read reports off-hand slot 16 empty")
 	}
+	entry := piece.Entry
 	desc := fmt.Sprintf("slot 16 (off_hand) holds item %d", entry)
-	piece, ok := s.pieceForSlot(st, 16, entry, eq)
+	// The server's own read names the instance whenever the module writes
+	// one; only a module without it needs the bench's record or the login row.
+	if piece.GUID == "" {
+		piece, ok = s.pieceForSlot(st, 16, entry, "", eq)
+	}
 	if !ok {
 		return rowOf("player_no_shield", false, entry,
 			"UNVERIFIED: the module reads item "+fmt.Sprint(entry)+" in slot 16, but no read names its instance, so it cannot be taken off by instance")
 	}
-	moved, uwhy, uerr := io.unequip(ctx, piece)
+	// The move is on the record BEFORE it is sent: the HIGH of bench round 6
+	// was an unequip the module answered but whose bag proof was lost, and
+	// the teardown then had no move to put the player's own shield back.
+	mv := playerGearMove{Slot: 16, Entry: entry, GUID: piece.GUID, Kind: "unequipped"}
+	if !st.hasMove(mv) {
+		st.addMove(mv)
+		if serr := st.save(path); serr != nil {
+			return rowOf("player_no_shield", false, "unreadable",
+				"the off-hand move cannot be recorded ("+serr.Error()+"); nothing was moved")
+		}
+	}
+	io.Reason = "player_no_shield: the trial needs the off-hand slot empty"
+	moved, uwhy, landing, uerr := io.unequip(ctx, piece)
+	// The module named where the server put the piece; keep it for the teardown
+	// before any later read can fail (nil is a no-op).
+	io.recordLanding(piece.GUID, 16, landing)
 	if uerr != nil {
-		return rowOf("player_no_shield", false, entry, fmt.Sprintf("%s; %s", desc, uerr.Error()))
+		if errors.Is(uerr, errPlayerDeadAtSetup) || isPlayerDeadErr(uerr) {
+			return rowOf("player_no_shield", false, entry, playerDeadSetupReason)
+		}
+		// The move may have landed (a lost answer or bag proof): the record
+		// stays so the teardown can put the piece back or prove it still on.
+		return rowOf("player_no_shield", false, entry, fmt.Sprintf("%s; %s (the move is recorded for the teardown)", desc, uerr.Error()))
 	}
 	if !moved {
+		if st.dropMove(mv) {
+			_ = st.save(path)
+		}
 		return rowOf("player_no_shield", false, entry,
 			fmt.Sprintf("%s; the module did not take the recorded instance %s off (%s)", desc, piece.GUID, uwhy))
 	}
 	if werr := io.waitGear(ctx, nil, map[int]bool{16: true}); werr != nil {
-		return rowOf("player_no_shield", false, entry, "UNVERIFIED: "+werr.Error())
+		return rowOf("player_no_shield", false, entry, "UNVERIFIED: "+werr.Error()+" (the move is recorded for the teardown)")
 	}
-	st.addMove(playerGearMove{Slot: 16, Entry: entry, GUID: piece.GUID, Kind: "unequipped"})
 	st.clearKnown(16)
 	if serr := st.save(path); serr != nil {
 		return rowOf("player_no_shield", false, "unreadable",

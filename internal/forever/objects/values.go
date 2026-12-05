@@ -1796,6 +1796,15 @@ func activePlayerInvSlotBits(realmBuild uint32) (group, base uint32, ok bool) {
 	return 0, 0, false
 }
 
+// ActivePlayerSlotsLayout reports whether this client decodes the InvSlots of an ActivePlayerData update on a realm
+// of the given build. An equipment change's answer carries them behind the PlayerData block whose VisibleItems
+// entries are stepped over (readPlayerUpdate), so on such a realm an equipment move is confirmed by the slots the
+// server sends; a build without a layout decodes neither block and reports it at Info.ActivePlayerSkipped.
+func ActivePlayerSlotsLayout(realmBuild uint32) bool {
+	_, _, ok := activePlayerInvSlotBits(realmBuild)
+	return ok
+}
+
 // The two ActivePlayerData money fields an update can carry next to the slots: Coinage and AccountBankCoinage are
 // uint64 values at the Classic bits 58 and 59 on every layout this client reads (the remaps leave bits up to 120
 // alone, UpdateFields.cpp:5834-5865), and they sit in the group 32 that any of them sets (5818-5880). A purchase, a
@@ -1850,6 +1859,32 @@ const (
 	activePlayerHitModifierBit      uint32 = 118
 	activePlayerSpellHitModifierBit uint32 = 119
 )
+
+// activePlayerStatRun reports whether a Classic mask bit of a 70425 layout belongs to one of the runs of 32-bit values
+// ForeverCore 0.1.40 writes next to an equipment change's InvSlots: the melee expertise and the group 70 percentages
+// (MainhandExpertise..PvpPowerHealing, where BitVectors at 91 is a nested struct and stays unwalked), the healing-done
+// and spell-power modifiers, the seven ModDamageDone and ModHealingDonePercent arrays, the weapon multipliers, the
+// CombatRatings array and NoReagentCostMask. 0.1.39.1 wrote none of them on an equip; 0.1.40's stat recompute does, and
+// before this round the block was left undecoded and the inventory went stale (the live 2026-12-03 smoke, all trials).
+// Every value of these runs is width 4, so one skip per set bit walks them whatever their order; fields whose width is
+// not 4 (BitVectors, the group 102/134 runs, RestInfo) stay fail-closed.
+func activePlayerStatRun(classic uint32) bool {
+	switch {
+	case classic >= 67 && classic <= 90:
+		return true
+	case classic >= 92 && classic <= 100:
+		return true
+	case classic >= 320 && classic <= 347: // ModDamageDonePos/Neg/Percent, ModHealingDonePercent
+		return true
+	case classic >= 349 && classic <= 354: // WeaponDmgMultipliers, WeaponAtkSpeedMultipliers
+		return true
+	case classic >= 381 && classic <= 412: // CombatRatings
+		return true
+	case classic >= 414 && classic <= 417: // NoReagentCostMask
+		return true
+	}
+	return false
+}
 
 // activePlayerTransportBit returns the Classic mask bit of TransportServerTime for a realm of the given build.
 func activePlayerTransportBit(realmBuild uint32) uint32 {
@@ -1918,6 +1953,7 @@ func (i *Info) readActivePlayerUpdate(b *wire.Buffer, realmBuild uint32) error {
 	// The mask header is followed by the structure's bit fields, if any are set, and only then by a flush. An
 	// update that touches none of them reaches its values at the next byte boundary.
 	var slots []int
+	var walked []uint32 // the Classic bits of activePlayerStatRun this block named, ascending
 	hasMeta, hasCoinage, hasBankCoin, hasTransmog, hasLocalFlags, hasTransport := false, false, false, false, false, false
 	hasHitModifier, hasSpellHitModifier := false, false
 	slotsGroup, other := false, false
@@ -1960,6 +1996,8 @@ func (i *Info) readActivePlayerUpdate(b *wire.Buffer, realmBuild uint32) error {
 			case classic > buybackGroup+buybackEntries && classic <= buybackGroup+2*buybackEntries:
 				buyStamp[classic-buybackGroup-buybackEntries-1] = true
 				hasBuyback = true
+			case realmBuild >= build70425First && activePlayerStatRun(classic):
+				walked = append(walked, classic)
 			case classic < base || classic >= base+activePlayerInvSlots:
 				other = true // a field this round does not walk
 				i.f.ActiveUnwalked = append(i.f.ActiveUnwalked, ActiveBit{Bit: int(classic), Group: activePlayerRegion(classic, group, buybackGroup)})
@@ -1984,7 +2022,7 @@ func (i *Info) readActivePlayerUpdate(b *wire.Buffer, realmBuild uint32) error {
 		return err
 	}
 	if len(slots) == 0 && !hasMeta && !hasCoinage && !hasBankCoin && !hasBuyback && !hasTransmog && !hasLocalFlags && !hasTransport &&
-		!hasHitModifier && !hasSpellHitModifier {
+		!hasHitModifier && !hasSpellHitModifier && len(walked) == 0 {
 		return nil
 	}
 	// The bit section comes before every value, in the structure's own order: the bool fields and the change mask of
@@ -2027,6 +2065,16 @@ func (i *Info) readActivePlayerUpdate(b *wire.Buffer, realmBuild uint32) error {
 	if hasBankCoin {
 		b.Skip(8) // AccountBankCoinage
 	}
+	// The group 70 run's 32-bit values come next, in declaration order: the expertise fields 0.1.40's stat recompute
+	// writes on an equip (Classic 67..69), then the healing-done and spell-power modifiers (92..100). Only the set bits
+	// are written, each four bytes; a neighbouring field this walk does not name keeps the block undecoded.
+	skipWalked := func(limit uint32) {
+		for len(walked) != 0 && walked[0] < limit {
+			b.Skip(4)
+			walked = walked[1:]
+		}
+	}
+	skipWalked(activePlayerLocalFlagsBit)
 	if hasLocalFlags {
 		b.Skip(4) // LocalFlags
 	}
@@ -2078,7 +2126,9 @@ func (i *Info) readActivePlayerUpdate(b *wire.Buffer, realmBuild uint32) error {
 		}
 	}
 	// The buyback prices and timestamps come after the slots; they only have to be walked, the slot they belong to is
-	// the InvSlots entry the sale named.
+	// the InvSlots entry the sale named. The ModDamageDone/ModHealingDonePercent arrays and the weapon multipliers are
+	// written between the slots and the buyback arrays, four bytes per set bit (see activePlayerStatRun).
+	skipWalked(buybackGroup)
 	for n := range buybackEntries {
 		if buyPrice[n] {
 			b.Skip(4)
@@ -2089,6 +2139,11 @@ func (i *Info) readActivePlayerUpdate(b *wire.Buffer, realmBuild uint32) error {
 	}
 	if err := b.Err(); err != nil {
 		return loseSlots(fmt.Errorf("active player update buyback: %w", err))
+	}
+	// Last come the CombatRatings array and NoReagentCostMask (Classic 381..412 and 414..417), four bytes per set bit.
+	skipWalked(^uint32(0))
+	if err := b.Err(); err != nil {
+		return loseSlots(fmt.Errorf("active player update trailing stats: %w", err))
 	}
 	if len(slots) == 0 {
 		return nil
@@ -2132,7 +2187,8 @@ func (i *Info) PlayerUnwalkedBits() []int { return i.f.PlayerUnwalked }
 func (i *Info) InvSlotsUndecoded() bool { return i.f.InvSlotsUndecoded }
 
 // ActivePlayerSkipped reports that this values block carried an ActivePlayerData update the decoder never reached:
-// an equipment change writes a PlayerData update first, whose values this round does not read.
+// the PlayerData update before it names a field this client does not walk (a dynamic array, a nested struct), so the
+// block was left to its declared size. An equipment change's VisibleItems entries are walked and do not skip it.
 func (i *Info) ActivePlayerSkipped() bool { return i.f.ActivePlayerSkipped }
 
 // ChangedContainerSlots returns the bag slots a ContainerData values update carried (the slot index inside the bag,

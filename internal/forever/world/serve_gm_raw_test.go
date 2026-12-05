@@ -49,6 +49,9 @@ func TestServeGMHandCommand(t *testing.T) {
 		{".revive", serveGMHandRevive, ""},
 		{".revive Testchar", serveGMHandNamed, "Testchar"},
 		{".revi Testchar", serveGMHandNamed, "Testchar"},
+		{".combatstop Bnpri", serveGMHandCombatStop, "Bnpri"},
+		{".COMBAT bnpri", serveGMHandCombatStop, "bnpri"},
+		{".combatstop", serveGMHandSelected, ""},
 
 		// Not unit commands: the ordinary GM console and plain chat.
 		{".tb status", serveGMHandNone, ""},

@@ -236,8 +236,9 @@ func (t *tankRun) resetHireCooldowns(ctx context.Context) {
 
 // stripDebuff proves the tested debuff absent just before the pull, stripping
 // a copy left by an earlier repeat. A proof that cannot be made ends the
-// repeat INVALID: a refresh emits no `aura_applied`, so a stale copy would
-// leave the rule without its trigger.
+// repeat INVALID: a stale copy would leave the rule without its trigger (a
+// re-apply writes only `aura_refreshed`, which the collector accepts as the
+// same landing, but a copy that was already up has no fresh row at all).
 func (t *tankRun) stripDebuff(ctx context.Context, spell int) string {
 	guid := t.victimGUID()
 	have, known := unitAuraIDs(ctx, t.r.Client, guid)
@@ -280,7 +281,9 @@ func (t *tankRun) stripDebuff(ctx context.Context, spell int) string {
 }
 
 // applyDebuff applies the tested debuff in combat and proves a fresh
-// `aura_applied` row (retried once). False when neither apply produced it.
+// `aura_applied` row, or `aura_refreshed` when the core re-applies a copy
+// that is already on (a refresh carries the reset duration and is the same
+// landing for the rule), retried once. False when neither apply produced it.
 func (t *tankRun) applyDebuff(ctx context.Context, spell int) bool {
 	guid := t.victimGUID()
 	class := t.guardClassOf(guid)

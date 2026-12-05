@@ -15,6 +15,16 @@ func joinPath(a, b string) string { return filepath.Join(a, b) }
 
 func mkdirAll(dir string) error { return os.MkdirAll(dir, 0o755) }
 
+// removeFile deletes path, treating a missing file as done (a rerun into an
+// existing trial folder must not inherit an earlier run's gear-failure note).
+func removeFile(path string) error {
+	err := os.Remove(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
 func readFile(path string) ([]byte, error) { return os.ReadFile(path) }
 
 // dumpDoc writes doc atomically: a same-directory temp file, fsync, rename.

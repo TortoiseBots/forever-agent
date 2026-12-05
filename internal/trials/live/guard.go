@@ -14,15 +14,19 @@ import (
 // The closed template set of gm_guard.py for ForeverCore, rendered here
 // instead of raw text: levelup learn unaura aura damage modify_hp
 // modify_mana modify_rage modify_energy npc_add_temp go_xyz additem cooldown
-// die revive gm_off gm_visible_on lookup_item. `.tb` lines go through TBM only
+// die revive gm_off gm_visible_on lookup_item combatstop. `.tb` lines go through TBM only
 // (the hires' items are the test kit's commands); additem is the one item a
 // player may be given, and only on the bench's own character (playergear.go
 // gives a kit piece when the character carries none of it); revive raises that
 // same character when the previous trial left it dead (`.revive` with no name
-// revives the sender, cs_misc.cpp HandleReviveCommand).
+// revives the sender, cs_misc.cpp HandleReviveCommand); combatstop ends the
+// fight of one named character the bench owns: a hire or extra in the trial's
+// scope, or the session's own character (`.combatstop <name>`,
+// cs_misc.cpp HandleCombatStopCommand, CombatStop on that player only).
 // There is one `gm` call site in this package (Guard.Send); the test
 // TestGuardOneCallSite greps for it.
 var guardTemplates = map[string]string{
+	"combatstop":    ".combatstop {0}",
 	"levelup":       ".levelup {0}",
 	"learn":         ".learn {0}",
 	"unaura":        ".unaura {0}",
@@ -66,11 +70,13 @@ var guardClassifiers = []struct {
 	{regexp.MustCompile(`\.cooldown`), "cooldown"},
 	{regexp.MustCompile(`\.die`), "die"},
 	{regexp.MustCompile(`\.revive`), "revive"},
+	{regexp.MustCompile(`\.combatstop ([A-Za-z]{2,12})`), "combatstop"},
 	{regexp.MustCompile(`\.lookup item ([A-Za-z0-9 ':.\-]{1,60})`), "lookup_item"},
 }
 
 // guardTargets bounds each kind to a target class, as TARGETS does.
 var guardTargets = map[string][]string{
+	"combatstop":    {"self", "hire"},
 	"gm_visible_on": {"none", "self"},
 	"gm_off":        {"none", "self"},
 	"levelup":       {"self"},
@@ -105,7 +111,7 @@ var guardArgCounts = map[string]int{
 	"levelup": 1, "learn": 1, "unaura": 1, "aura": 1, "damage": 1,
 	"modify_hp": 2, "modify_mana": 2, "modify_rage": 2, "modify_energy": 2,
 	"npc_add_temp": 1, "go_xyz": 4, "additem": 2, "cooldown": 0, "die": 0, "revive": 0,
-	"gm_off": 0, "gm_visible_on": 0, "lookup_item": 1,
+	"gm_off": 0, "gm_visible_on": 0, "lookup_item": 1, "combatstop": 1,
 }
 
 // ClassifyGuard names the template kind of raw text, or "" when no template
@@ -135,6 +141,11 @@ const (
 	TargetSelf   GuardTarget = "self"
 	TargetHire   GuardTarget = "hire"
 	TargetSummon GuardTarget = "summon"
+	// TargetFight is a creature the teardown proved to be fighting a bench
+	// character (a world mob that wandered into the arena). Only the fight
+	// end's evade hand accepts it; every other hand refuses it, gm_kill
+	// included.
+	TargetFight GuardTarget = "fight"
 )
 
 // Guard is the only path for GM text: Send renders a closed template after
@@ -151,11 +162,14 @@ type Guard struct {
 
 	// hire, extras and summons are the rest of the trial's unit scope: the
 	// guids the serve's GM-unit allowlist must hold before a hand acts.
-	hire     string
-	extras   []string
-	summons  func() []string
-	mu       sync.Mutex
-	lastUnit string
+	hire      string
+	extras    []string
+	bench     []string
+	fight     []string
+	summons   func() []string
+	mu        sync.Mutex
+	lastUnit  string
+	lastFight string
 }
 
 // GuardOptions carries the ledger, the marks file (for the gm rows), the
@@ -230,6 +244,124 @@ func (g *Guard) SetHire(guid string) {
 	g.hire = normGUIDOf(guid)
 }
 
+// SetExtras replaces the extra bots' guids once the setup knows them, so a
+// line that acts on an extra (combatstop ends its fight) finds it in the
+// trial's scope. An empty guid is dropped.
+func (g *Guard) SetExtras(guids []string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.extras = nil
+	for _, e := range guids {
+		if v := normGUIDOf(e); v != "" {
+			g.extras = append(g.extras, v)
+		}
+	}
+}
+
+// AddBench names one of the bench's own characters for the fight end only. The
+// setup and the teardown provision the hires before the run learns its hire and
+// extra guids, so `.combatstop <name>` on one of them is only possible once the
+// provisioner names it here. The character joins the unit scope the serve is
+// told (trial_units) and is accepted as the hire-class target of combatstop and
+// of nothing else: every other hand still needs the hire or an extra the run
+// named, so naming a bench character never widens what a hand may do. The
+// provisioner handles bench characters only (OnBench). An empty guid, the
+// session's own character and a guid already in scope change nothing.
+func (g *Guard) AddBench(guid string) {
+	v := normGUIDOf(guid)
+	if v == "" {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if v == g.playerGUID || v == g.hire {
+		return
+	}
+	for _, e := range g.extras {
+		if e == v {
+			return
+		}
+	}
+	for _, e := range g.bench {
+		if e == v {
+			return
+		}
+	}
+	g.bench = append(g.bench, v)
+}
+
+// isBench reports whether guid was named through AddBench.
+func (g *Guard) isBench(guid string) bool {
+	v := normGUIDOf(guid)
+	if v == "" {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, e := range g.bench {
+		if e == v {
+			return true
+		}
+	}
+	return false
+}
+
+// AddFightCreature names a creature the trial teardown proved to be fighting a
+// bench character, so the fight end may make it leave combat. The creature is
+// not a trial unit: it is only in the GM-unit allowlist the serve is told, and
+// only the fight end's gm_evade accepts this class (where returns TargetFight
+// for it, which no other hand asks for). An empty guid, a guid already named
+// and any guid in the trial's own scope change nothing.
+func (g *Guard) AddFightCreature(guid string) {
+	v := normGUIDOf(guid)
+	if v == "" {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if v == g.playerGUID || v == g.hire {
+		return
+	}
+	for _, e := range g.extras {
+		if e == v {
+			return
+		}
+	}
+	for _, e := range g.bench {
+		if e == v {
+			return
+		}
+	}
+	for _, e := range g.fight {
+		if e == v {
+			return
+		}
+	}
+	g.fight = append(g.fight, v)
+}
+
+// isFight reports whether guid was named through AddFightCreature.
+func (g *Guard) isFight(guid string) bool {
+	v := normGUIDOf(guid)
+	if v == "" {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.isFightLocked(v)
+}
+
+// isFight reports whether guid was named through AddFightCreature. The caller
+// holds the mutex.
+func (g *Guard) isFightLocked(guid string) bool {
+	for _, e := range g.fight {
+		if e == guid {
+			return true
+		}
+	}
+	return false
+}
+
 // normGUIDOf is the one guid normaliser of the bench: see canonGUID.
 func normGUIDOf(s string) string { return canonGUID(s) }
 
@@ -258,7 +390,11 @@ func (g *Guard) allowedTarget(kind string, class GuardTarget, target string) boo
 	// A hire or summon target must be one of this trial's own units: the
 	// serve's trial_units allowlist is the second barrier, not the only one.
 	if (class == TargetHire || class == TargetSummon) && g.where(tg) != class {
-		return false
+		// A bench character named through AddBench is a hire-class target of
+		// the fight end only.
+		if !(kind == "combatstop" && class == TargetHire && g.isBench(tg)) {
+			return false
+		}
 	}
 	return true
 }
@@ -306,6 +442,7 @@ var selectionKinds = map[string]bool{
 var unitLineKinds = map[string]bool{
 	"damage": true, "modify_hp": true, "modify_mana": true, "modify_rage": true,
 	"modify_energy": true, "aura": true, "unaura": true, "die": true,
+	"combatstop": true,
 }
 
 // scope is every guid this trial's GM hands may touch: the player, the hire,
@@ -313,7 +450,7 @@ var unitLineKinds = map[string]bool{
 func (g *Guard) scope() []string {
 	g.mu.Lock()
 	player, hire := g.playerGUID, g.hire
-	extras := append([]string(nil), g.extras...)
+	extras := append(append([]string(nil), g.extras...), g.bench...)
 	g.mu.Unlock()
 	seen := map[string]bool{}
 	var out []string
@@ -355,6 +492,58 @@ func (g *Guard) ensureUnits(ctx context.Context) error {
 	}
 	g.mu.Lock()
 	g.lastUnit = key
+	g.mu.Unlock()
+	return nil
+}
+
+// fightScope is the fight-end allowlist: the creatures a teardown proved to be
+// fighting a trial character. It is NOT part of the trial scope: those units
+// reach the serve through fight_units, where only gm_evade accepts them, and
+// the teardown clears the list when it is done.
+func (g *Guard) fightScope() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.fight...)
+}
+
+// ensureFightUnits registers the fight allowlist with the serve (fight_units)
+// when it changed. A serve without --allow-gm-units refuses it like
+// trial_units, and the fight end then claims nothing.
+func (g *Guard) ensureFightUnits(ctx context.Context) error {
+	guids := g.fightScope()
+	key := strings.Join(guids, ",")
+	if key == "" {
+		return nil
+	}
+	g.mu.Lock()
+	same := key == g.lastFight
+	g.mu.Unlock()
+	if same {
+		return nil
+	}
+	if _, err := g.client.FightUnits(ctx, guids); err != nil {
+		return fmt.Errorf("fight_units: %w", err)
+	}
+	g.mu.Lock()
+	g.lastFight = key
+	g.mu.Unlock()
+	return nil
+}
+
+// ClearFightCreatures empties the serve's fight allowlist: the fight end is
+// done, so a creature it named is no longer reachable by any hand. The guard's
+// own list stays (the Go side refuses it after this call too, because the list
+// is only used by the fight end). A teardown that named nothing sends nothing,
+// so a serve without the method is never asked for an empty list.
+func (g *Guard) ClearFightCreatures(ctx context.Context) error {
+	if len(g.fightScope()) == 0 {
+		return nil
+	}
+	if _, err := g.client.FightUnits(ctx, nil); err != nil {
+		return fmt.Errorf("fight_units clear: %w", err)
+	}
+	g.mu.Lock()
+	g.lastFight = ""
 	g.mu.Unlock()
 	return nil
 }
@@ -476,6 +665,9 @@ func (g *Guard) where(guid string) GuardTarget {
 			}
 		}
 	}
+	if g.isFightLocked(v) {
+		return TargetFight
+	}
 	return ""
 }
 
@@ -507,12 +699,57 @@ func (g *Guard) hand(ctx context.Context, kind, guid string, want GuardTarget, c
 	return err
 }
 
-// Kill kills one ledgered summon through the serve's gm_kill hand. A guid
-// the repeat did not summon is refused before anything is sent.
+// Kill kills one ledgered summon through the serve's gm_kill hand. A guid the
+// repeat did not summon is refused before anything is sent: that includes a
+// creature the fight end named through AddFightCreature, because the bench
+// never kills a world creature it did not summon.
 func (g *Guard) Kill(ctx context.Context, guid string) error {
 	return g.hand(ctx, "gm_kill", guid, TargetSummon, func() error {
 		return g.client.GMKill(ctx, normGUIDOf(guid))
 	})
+}
+
+// EvadeFightCreature makes one creature a bench character is fighting leave
+// combat, walk home and reset (the serve's gm_evade hand, `.npc evade`). Only
+// a guid the teardown named through AddFightCreature is accepted, and only
+// through the fight allowlist (fight_units): no other GM hand can reach it.
+func (g *Guard) EvadeFightCreature(ctx context.Context, guid string) error {
+	return g.fightHand(ctx, guid, func() error {
+		return g.client.GMEvade(ctx, normGUIDOf(guid))
+	})
+}
+
+// fightHand is the body of the fight end's evade hand: the abort check, the
+// fight list, the fight allowlist registration, the ledger row, the call. It
+// never uses the trial allowlist, so a fight creature can never be reached by
+// another hand through a stale registration. It takes no kind argument: gm_kill
+// is deliberately absent, because a creature the bench did not summon is never
+// killed.
+func (g *Guard) fightHand(ctx context.Context, guid string, call func() error) error {
+	const kind = "gm_evade"
+	v := normGUIDOf(guid)
+	if !g.isFight(v) {
+		return &GmRefused{Text: kind + " " + v + " (not a fight creature of this teardown)"}
+	}
+	if fn := g.abortFn(); fn != nil && fn() != "" {
+		return &Disconnected{err: fmt.Errorf("aborted: %s", fn())}
+	}
+	if g.dryRun {
+		g.record(kind, kind+" "+v, v)
+		return nil
+	}
+	if err := g.ensureFightUnits(ctx); err != nil {
+		return err
+	}
+	g.record(kind, kind+" "+v, v)
+	err := call()
+	if IsNoReply(err) {
+		if g.marks != nil {
+			g.marks.Add(map[string]any{"kind": "gm_silent", "kind_detail": kind, "target": v})
+		}
+		return nil
+	}
+	return err
 }
 
 // SetHP sets one in-scope unit's health through gm_set_hp (the core sets

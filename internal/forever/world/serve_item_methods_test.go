@@ -198,10 +198,10 @@ func TestServeEquipmentShowsAnUnconfirmedMove(t *testing.T) {
 	if !slices.Contains(snap.Pending, 16) {
 		t.Fatalf("an empty slot an unconfirmed move touched must stay pending: %+v", snap.Pending)
 	}
-	// The answer says so as well: it cannot confirm an equipment move this client makes, and a reader that needs
-	// the server's word for a slot has to read that before it moves anything.
-	if snap.EquipMovesConfirmed {
-		t.Fatal("a slot that stays pending for the session must not be reported as confirmable")
+	// The answer says the layout's equipment answer confirms a move (the InvSlots behind the PlayerData block are
+	// decoded); this move itself got no answer, so its row stays unconfirmed and its slot pending.
+	if !snap.EquipMovesConfirmed {
+		t.Fatal("a realm whose layout this client decodes must report equipment moves as confirmable")
 	}
 }
 
@@ -387,5 +387,139 @@ func TestServeNamesUsesOneQueryBatch(t *testing.T) {
 	}
 	if len(fake.asked) != 2 {
 		t.Fatalf("the cached call asked %d more", len(fake.asked)-2)
+	}
+}
+
+// A caller that proved one instance in a named row gets a refusal, not a
+// swap of another copy, when that row holds a different instance by the time
+// the move is dispatched.
+func TestServeEquipRefusesAnotherCopyThanTheProvedOne(t *testing.T) {
+	f := newItemWorld(t)
+	before := len(f.sent)
+	_, err := f.s.serveEquip(context.Background(), serveEquipParams{
+		Slot: testInt(36), ExpectGUID: GUID(wire.GUID{Low: 0xdeadbeef, High: 0x4000000000000000}),
+	})
+	if err == nil || !strings.Contains(err.Error(), "another copy") {
+		t.Fatalf("a different copy than the proved instance must be refused: %v", err)
+	}
+	if len(f.sent) != before {
+		t.Fatal("the refused equip sent a packet")
+	}
+}
+
+// The act resolves the source row itself from a fresh inventory read; the
+// expectation travels with the step, so a row that holds another copy by then
+// is refused before any packet.
+func TestActEquipRefusesAnotherCopyThanTheProvedOne(t *testing.T) {
+	f := newItemWorld(t)
+	before := len(f.sent)
+	err := f.s.actEquip(context.Background(), &actState{}, ActStep{Verb: "equip", Args: map[string]string{
+		"slot": "36", "dst": "15", "expect_guid": "0xdeadbeef",
+	}})
+	if err == nil || !strings.Contains(err.Error(), "another copy") {
+		t.Fatalf("a different copy than the proved instance must be refused: %v", err)
+	}
+	if len(f.sent) != before {
+		t.Fatal("the refused equip sent a packet")
+	}
+}
+
+// A repair asks for an empty destination; the act's own fresh inventory
+// resolution refuses when a piece is there, before any packet.
+func TestActEquipRefusesAnOccupiedDestinationForARepair(t *testing.T) {
+	f := newItemWorld(t)
+	before := len(f.sent)
+	err := f.s.actEquip(context.Background(), &actState{}, ActStep{Verb: "equip", Args: map[string]string{
+		"slot": "36", "dst": "15", "dst_empty": "1",
+	}})
+	if err == nil || !strings.Contains(err.Error(), "occupied") {
+		t.Fatalf("an occupied repair destination must be refused: %v", err)
+	}
+	if len(f.sent) != before {
+		t.Fatal("the refused equip sent a packet")
+	}
+}
+
+// TestServeEquipServerPosSendsTheNamedPosition proves equip's pos_from_server path: a piece this client's inventory
+// cannot place is equipped from the position the caller's server answer named (the test kit's unequip bag=/slot=),
+// the swap is built from that position without resolving a snapshot row, and the returned row is honest about the
+// position the client does not know (bag 255, slot 255).
+func TestServeEquipServerPosSendsTheNamedPosition(t *testing.T) {
+	f := newItemWorld(t)
+	// The item's own block is still held, but the player's slot array no longer places it (the equipment answer the
+	// client could not read): the potion is an owned, unplaced row.
+	f.apply(fragmentPlayer(map[int]wire.GUID{15: itemSword, 30: itemBag, 36: itemSword2}))
+	var core uint32
+	var got []byte
+	f.onSend = func(f *itemWorld, c uint32, payload []byte) {
+		core, got = c, append([]byte(nil), payload...)
+	}
+	row, err := f.s.serveEquip(context.Background(), serveEquipParams{
+		ItemEntry: testI32(118), Bag: testInt(255), Slot: testInt(35), Dst: testInt(16),
+		ExpectGUID: GUID(itemPotion), PosFromServer: true,
+	})
+	if err != nil {
+		t.Fatalf("pos_from_server equip: %v", err)
+	}
+	if core != wire.CMSGSwapInvItem {
+		t.Fatalf("the backpack position must send CMSG_SWAP_INV_ITEM, sent %s", wire.ClientName(core))
+	}
+	if len(got) < 2 || got[len(got)-2] != 16 || got[len(got)-1] != 35 {
+		t.Fatalf("the swap must name destination 16 and source 35, payload % X", got)
+	}
+	if row.GUID != GUID(itemPotion) || row.ItemEntry != 118 {
+		t.Fatalf("the answer must name the instance: %+v", row)
+	}
+	// The move's own request predicts the destination until the server confirms it: the row is that guess
+	// (slot 16, unconfirmed), not a placement the answer claims.
+	if !row.Unconfirmed || row.Slot != 16 {
+		t.Fatalf("the answer must carry the move's own unconfirmed guess: %+v", row)
+	}
+
+	// A bag position sends CMSG_SWAP_ITEM with both containers.
+	f2 := newItemWorld(t)
+	f2.apply(fragmentPlayer(map[int]wire.GUID{15: itemSword, 30: itemBag, 36: itemSword2}))
+	var bagCore uint32
+	f2.onSend = func(f *itemWorld, c uint32, payload []byte) {
+		bagCore = c
+	}
+	if _, err := f2.s.serveEquip(context.Background(), serveEquipParams{
+		ItemEntry: testI32(118), Bag: testInt(30), Slot: testInt(2), Dst: testInt(16),
+		ExpectGUID: GUID(itemPotion), PosFromServer: true,
+	}); err != nil {
+		t.Fatalf("pos_from_server bag equip: %v", err)
+	}
+	if bagCore != wire.CMSGSwapItem {
+		t.Fatalf("a bag position must send CMSG_SWAP_ITEM, sent %s", wire.ClientName(bagCore))
+	}
+}
+
+// TestServeEquipServerPosRefusals proves the pos_from_server path refuses a position the model shows holding another
+// instance and a same-entry destination, before any packet.
+func TestServeEquipServerPosRefusals(t *testing.T) {
+	f := newItemWorld(t)
+	f.apply(fragmentPlayer(map[int]wire.GUID{15: itemSword, 30: itemBag, 35: itemSword2, 36: itemPotion}))
+	before := len(f.sent)
+	// Item 35 now holds the second sword, not the potion the caller proved.
+	if _, err := f.s.serveEquip(context.Background(), serveEquipParams{
+		ItemEntry: testI32(118), Bag: testInt(255), Slot: testInt(35), Dst: testInt(16),
+		ExpectGUID: GUID(itemPotion), PosFromServer: true,
+	}); err == nil || !strings.Contains(err.Error(), "holds") {
+		t.Fatalf("a position holding another instance must be refused: %v", err)
+	}
+	// Slot 15 wears the sword (entry 25); a second entry-25 piece named from the bags would merge, not swap.
+	f2 := newItemWorld(t)
+	f2.apply(
+		fragmentPlayer(map[int]wire.GUID{15: itemSword, 30: itemBag, 36: itemPotion}),
+		fragmentItem(itemPotion, 25, 1),
+	)
+	if _, err := f2.s.serveEquip(context.Background(), serveEquipParams{
+		ItemEntry: testI32(25), Bag: testInt(255), Slot: testInt(36), Dst: testInt(15),
+		ExpectGUID: GUID(itemPotion), PosFromServer: true,
+	}); err == nil || !strings.Contains(err.Error(), "same-entry") {
+		t.Fatalf("a same-entry destination must be refused: %v", err)
+	}
+	if len(f.sent) != before {
+		t.Fatalf("a refused pos_from_server equip sent %d packet(s)", len(f.sent)-before)
 	}
 }

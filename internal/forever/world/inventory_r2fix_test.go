@@ -392,17 +392,18 @@ func TestAnEquipmentUpdateWithNoMoveOfItsOwnMarksTheInventoryStale(t *testing.T)
 	}
 }
 
-// playerThenActiveUpdate builds a values update whose type mask names PlayerData and ActivePlayerData: the shape an
-// equipment change has, which the decoder cannot walk past its PlayerData part.
+// playerThenActiveUpdate builds a values update whose type mask names PlayerData and ActivePlayerData with a PlayerData
+// field the decoder cannot walk (the Customizations array): the shape an equipment change had before the visible-item
+// entries were walked, which leaves the ActivePlayerData part unreached.
 func playerThenActiveUpdate() []byte {
 	body := wire.NewWriter()
 	body.WriteU8(0)
 	body.WriteU8(0)
 	body.WriteU8(0x03)
 	body.WriteU32(uint32(1)<<6 | uint32(1)<<7)
-	// A PlayerData mask naming a visible item (classic bit 238), which the decoder does not walk.
-	body.WriteBits(1<<7, 11)
-	body.WriteBits(1<<(238-7*32), 32)
+	// A PlayerData mask naming the Customizations array (classic bit 4), a field the decoder does not walk.
+	body.WriteBits(1<<0, 11)
+	body.WriteBits(1<<4, 32)
 	body.FlushBits()
 	body.WriteBytes([]byte{0, 0, 0, 0, 0, 0, 0, 0})
 	blk := wire.NewWriter()
@@ -518,8 +519,8 @@ func TestALoginFollowUpThatMovesAnItemIsApplied(t *testing.T) {
 	}
 }
 
-// TestAnUnreadablePlayerDataFieldStillMarksTheInventoryStale: a PlayerData field the walk cannot size (a visible item)
-// leaves ActivePlayerData unreachable; that stays stale, with or without a recent create.
+// TestAnUnreadablePlayerDataFieldStillMarksTheInventoryStale: a PlayerData field the walk cannot size (the
+// Customizations array) leaves ActivePlayerData unreachable; that stays stale, with or without a recent create.
 func TestAnUnreadablePlayerDataFieldStillMarksTheInventoryStale(t *testing.T) {
 	f := newItemWorld(t)
 	f.server(wire.SMSGUpdateObject, fakeCreateBlockType(fakePackedGUID(itemSelf), 0, 1000, 2000, 50, 7, 6))

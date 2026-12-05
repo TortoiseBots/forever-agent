@@ -292,8 +292,9 @@ func TestTrialTeardownReleaseBudgetStartsAfterTheClear(t *testing.T) {
 		return time.Unix(0, 0).Add(time.Duration(ticks) * time.Second)
 	}
 	r := &Runner{Client: s.runner.client, Ledger: NewLedger(""), Server: "test2",
-		TeardownTimeout: 500 * time.Millisecond, TeardownPoll: time.Millisecond,
-		LogoutWait: time.Second}
+		TeardownTimeout: 500 * time.Millisecond, TeardownStep: 50 * time.Millisecond,
+		TeardownPoll: time.Millisecond,
+		LogoutWait:   time.Second}
 	r.tbRunner = s.runner
 	rep := &Repeat{Client: s.runner.client, Ledger: r.Ledger, BotName: "Bheal", TrialID: "t",
 		Guids: Guids{Bot: gHire}, GrantPath: prov.GrantPath}
