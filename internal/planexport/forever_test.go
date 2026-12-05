@@ -880,7 +880,7 @@ func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	matches := matchPlanUnitRows(rep.Units, w.Spawns)
+	matches := matchPlanUnitRowsNear(rep.Units, w.Spawns, planUnitNearYd)
 	missing, matched, near, optional := 0, 0, 0, 0
 	for _, m := range matches {
 		switch m.state {
@@ -898,8 +898,8 @@ func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
 					best = math.Min(best, planUnitDist(m.unit, s))
 				}
 			}
-			t.Errorf("unit leg %d seq %d idx %d (%s entry %d at %.3f %.3f %.3f): no free spawn of the entry within %.0f yd (nearest %.2f)",
-				m.unit.Leg, m.unit.Seq, m.unit.Idx, m.unit.Role, m.unit.Entry, m.unit.X, m.unit.Y, m.unit.Z, planNearYd, best)
+			t.Errorf("unit leg %d seq %d idx %d (%s entry %d at %.3f %.3f %.3f): no free spawn of the entry within %g yd (nearest %.2f)",
+				m.unit.Leg, m.unit.Seq, m.unit.Idx, m.unit.Role, m.unit.Entry, m.unit.X, m.unit.Y, m.unit.Z, planUnitNearYd(m.unit), best)
 		}
 	}
 	if missing != 0 {
@@ -1376,11 +1376,26 @@ type planMatchCaseFile struct {
 	} `json:"cases"`
 }
 
-// matchPlanUnitRows is the module's MatchPlanUnits rule, as the server applies it to ai_dungeon_step_unit rows:
-// every pair within planNearYd is taken nearest first (ties by the row's (leg, seq, idx) order, then spawn id), one
-// spawn per row and one row per spawn, in three passes: the pack, boss and first-add rows; the patrol rows; then a
-// patrol row still unmatched takes the spawn of the pack row it duplicates in the same step, when that spawn stands
-// within planNearYd. A row with no spawn of its entry is optional; any other unmatched row is missing.
+// planFirstAddYd is the band a role=first row is searched in: PLAN-EXPORT-NOTES says a first add carries no position
+// of its own, its row stands at the boss's point, and the reader searches wider there. The band is the boss's default
+// radius plus plan-probe's 5 yd slack, so a first add up to 35 yd from the boss's point has its spawn.
+const planFirstAddYd = DefaultBossRad + 5
+
+// planUnitNearYd is the search band of one exported row: the reader's wider first-add band for role=first, the
+// module's plan match for every other row.
+func planUnitNearYd(u UnitRow) float64 {
+	if u.Role == UnitFirst {
+		return planFirstAddYd
+	}
+	return planNearYd
+}
+
+// matchPlanUnitRows is the module's MatchPlanUnits rule for a pack, boss or patrol row (the module's own table has no
+// first-add row), as the server applies it to ai_dungeon_step_unit rows: every pair within planNearYd is taken nearest
+// first (ties by the row's (leg, seq, idx) order, then spawn id), one spawn per row and one row per spawn, in three
+// passes: the pack, boss and first-add rows; the patrol rows; then a patrol row still unmatched takes the spawn of the
+// pack row it duplicates in the same step, when that spawn stands within planNearYd. A row with no spawn of its entry
+// is optional; any other unmatched row is missing.
 const (
 	planMatchedYd = 5.0
 	planNearYd    = 15.0
@@ -1410,6 +1425,12 @@ func planGap(u UnitRow, p dungeon.Point) float64 {
 }
 
 func matchPlanUnitRows(units []UnitRow, spawns []worldspawn.Spawn) []planUnitMatch {
+	return matchPlanUnitRowsNear(units, spawns, func(UnitRow) float64 { return planNearYd })
+}
+
+// matchPlanUnitRowsNear is matchPlanUnitRows with a per-row search band: planUnitNearYd gives a first add the reader's
+// wider band while every other row keeps the module's plan match.
+func matchPlanUnitRowsNear(units []UnitRow, spawns []worldspawn.Spawn, nearYd func(UnitRow) float64) []planUnitMatch {
 	byEntry := make(map[uint32][]worldspawn.Spawn)
 	for _, s := range spawns {
 		byEntry[s.Entry] = append(byEntry[s.Entry], s)
@@ -1445,7 +1466,7 @@ func matchPlanUnitRows(units []UnitRow, spawns []worldspawn.Spawn) []planUnitMat
 				continue
 			}
 			for _, s := range byEntry[u.Entry] {
-				if yd := planUnitDist(u, s); yd <= planNearYd {
+				if yd := planUnitDist(u, s); yd <= nearYd(u) {
 					pairs = append(pairs, pair{yd: yd, row: i, spawn: s.GUID})
 				}
 			}
@@ -1501,7 +1522,7 @@ func matchPlanUnitRows(units []UnitRow, spawns []worldspawn.Spawn) []planUnitMat
 			if s.GUID != out[link].spawn {
 				continue
 			}
-			if yd := planUnitDist(u, s); yd <= planNearYd {
+			if yd := planUnitDist(u, s); yd <= nearYd(u) {
 				out[i].yd, out[i].spawn = yd, s.GUID
 				if yd <= planMatchedYd {
 					out[i].state = planMatched
@@ -1881,3 +1902,163 @@ func TestForeverWailingCavernsPatrolsAreTheirOwnSpawns(t *testing.T) {
 		t.Errorf("%d split Druid of the Fang patrol rows, want 2", patrols)
 	}
 }
+
+// foreverSpawnPin is one plan's Forever export as the plan round pins it: the row counts without a navmesh, the unit
+// rows by role, and the whole spawn match of every unit row against the map's committed ForeverCore export.
+type foreverSpawnPin struct {
+	Legs, Steps, Pulls, Moves, Packs, First, Units, Bosses int
+	Matched, Near, Optional                                int
+	StepsWithRows, OkSteps                                 int
+}
+
+// pinForeverSpawnRows exports planName and pins it against the map's ForeverCore spawn export: every unit row must
+// take a free spawn of its entry under the module's plan match (5 yd matched, 15 yd near: one spawn per row, nearest
+// first), no entry may be optional, and every step with rows must be the module's ok. The rows are checked against
+// the committed export so a later plan edit that moves a row off its spawn fails here, not only on a server.
+func pinForeverSpawnRows(t *testing.T, planName, spawnsDir string, mapID uint32, want foreverSpawnPin) {
+	t.Helper()
+	p, err := dungeon.Load("../../dungeons/" + planName + ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := BuildForever(p, Options{Source: "test"})
+	if err != nil {
+		t.Fatalf("refused %v: %v", rep.Refused, err)
+	}
+	pulls, moves, packs, first := 0, 0, 0, 0
+	for _, s := range rep.Rows.Steps {
+		switch s.Kind {
+		case KindPull:
+			pulls++
+		case KindMove, KindMoveDirect, KindMoveHopExact:
+			moves++
+		}
+	}
+	for _, u := range rep.Units {
+		switch u.Role {
+		case UnitPack:
+			packs++
+		case UnitFirst:
+			first++
+		}
+	}
+	if len(rep.Rows.Legs) != want.Legs || len(rep.Rows.Steps) != want.Steps || pulls != want.Pulls || moves != want.Moves ||
+		packs != want.Packs || first != want.First || len(rep.Units) != want.Units || len(rep.Bosses) != want.Bosses {
+		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d first adds, %d unit rows, %d boss rows; want %d, %d (%d, %d), %d, %d, %d, %d",
+			len(rep.Rows.Legs), len(rep.Rows.Steps), pulls, moves, packs, first, len(rep.Units), len(rep.Bosses),
+			want.Legs, want.Steps, want.Pulls, want.Moves, want.Packs, want.First, want.Units, want.Bosses)
+	}
+
+	w, _, err := worldspawn.LoadForeverDB("../../tools/dungeongen/testdata/"+spawnsDir, mapID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matches := matchPlanUnitRowsNear(rep.Units, w.Spawns, planUnitNearYd)
+	missing, matched, near, optional := 0, 0, 0, 0
+	for _, m := range matches {
+		switch m.state {
+		case planMatched:
+			matched++
+		case planNear:
+			near++
+		case planOptional:
+			optional++
+		case planMissing:
+			missing++
+			best := math.Inf(1)
+			for _, s := range w.Spawns {
+				if s.Entry == m.unit.Entry {
+					best = math.Min(best, planUnitDist(m.unit, s))
+				}
+			}
+			t.Errorf("unit leg %d seq %d idx %d (%s entry %d at %.3f %.3f %.3f): no free spawn of the entry within %g yd (nearest %.2f)",
+				m.unit.Leg, m.unit.Seq, m.unit.Idx, m.unit.Role, m.unit.Entry, m.unit.X, m.unit.Y, m.unit.Z, planUnitNearYd(m.unit), best)
+		}
+	}
+	if missing != 0 || optional != 0 || matched != want.Matched || near != want.Near {
+		t.Errorf("%d unit rows: %d matched, %d near, %d optional, %d missing; want %d matched, %d near, 0 optional, 0 missing",
+			len(matches), matched, near, optional, missing, want.Matched, want.Near)
+	}
+	steps, okSteps, short := planStepTally(matches)
+	if short != 0 || steps != want.StepsWithRows || okSteps != want.OkSteps {
+		t.Errorf("%d of %d steps are short under the module's rule (%d ok); want %d of %d ok", short, steps, okSteps, want.OkSteps, want.StepsWithRows)
+	}
+}
+
+// pinForeverGolden pins planName's exported rows byte for byte against its golden file, so a plan edit that is not
+// meant to reach the rows (a note, a walk source, a spawn re-anchor already exported) cannot change the migration
+// silently.
+func pinForeverGolden(t *testing.T, planName string) {
+	t.Helper()
+	p, err := dungeon.Load("../../dungeons/" + planName + ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := BuildForever(p, Options{Source: "forever-agent TESTREV dungeons/" + planName + ".json"})
+	if err != nil {
+		t.Fatalf("refused %v: %v", rep.Refused, err)
+	}
+	got := WriteForeverSQL([]ForeverReport{rep})
+	want, err := os.ReadFile("testdata/forever/" + planName + ".sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(want) {
+		_, a := firstLineDiff(string(want), got)
+		t.Fatalf("the export differs from the golden file at line %d:\n  golden: %q\n  export: %q", a.line, a.want, a.got)
+	}
+}
+
+// TestForeverStormwindStockadeRowsMatchTheCoreSpawns pins the 2026-12-02 Karrz import batch 1's tactics merge: the
+// plan's rows and walk do not change (the fleers list it adds has no column), so the counts stay the 2026-11-24
+// batch-1 ones. The spawn match is the whole Forever check: every unit row takes a free map-34 spawn of its entry.
+func TestForeverStormwindStockadeRowsMatchTheCoreSpawns(t *testing.T) {
+	pinForeverSpawnRows(t, "stormwind_stockade", "map34-forever", 34, foreverSpawnPin{
+		Legs: 5, Steps: 44, Pulls: 34, Moves: 5, Packs: 77, First: 8, Units: 90, Bosses: 5,
+		Matched: 81, Near: 9, StepsWithRows: 39, OkSteps: 39,
+	})
+}
+
+func TestForeverStormwindStockadeUnchanged(t *testing.T) { pinForeverGolden(t, "stormwind_stockade") }
+
+// TestForeverScarletCathedralRowsMatchTheCoreSpawns pins the 2026-12-02 Karrz import batch 1: the Turtle-only
+// Quartermaster's boss is gone (only the shared plan's 2 bosses remain), the two misplaced rows take their free
+// map-189 spawns, and Fairbanks stands exactly on his own spawn 20040039. His first add 4540's nearest Monk spawn is
+// 16.1 yd from that point: the add's row is written at the boss's point and cannot move, and the reader searches
+// wider there, so role=first is matched in the boss's radius plus 5 yd (35), not the plan match's 15. All 99 unit
+// rows match; no step is short.
+func TestForeverScarletCathedralRowsMatchTheCoreSpawns(t *testing.T) {
+	pinForeverSpawnRows(t, "scarlet_cathedral", "map189-forever", 189, foreverSpawnPin{
+		Legs: 2, Steps: 68, Pulls: 53, Moves: 13, Packs: 91, First: 1, Units: 99, Bosses: 2,
+		Matched: 97, Near: 2, StepsWithRows: 55, OkSteps: 55,
+	})
+}
+
+func TestForeverScarletCathedralUnchanged(t *testing.T) { pinForeverGolden(t, "scarlet_cathedral") }
+
+// TestForeverScarletLibraryRowsMatchTheCoreSpawns pins the 2026-12-02 Karrz import batch 1: Brother Wystan 61983 (the
+// Turtle-only boss) is gone, and the 5 surplus 4540 rows the map has no monk spawn for (22 rows against the wing's 17
+// Monk spawns, all already held by the rows that match exactly) leave their groups, two of which emptied. Every
+// remaining row takes a free map-189 spawn of its entry.
+func TestForeverScarletLibraryRowsMatchTheCoreSpawns(t *testing.T) {
+	pinForeverSpawnRows(t, "scarlet_library", "map189-forever", 189, foreverSpawnPin{
+		Legs: 3, Steps: 49, Pulls: 40, Moves: 7, Packs: 73, First: 1, Units: 77, Bosses: 2,
+		Matched: 76, Near: 1, StepsWithRows: 42, OkSteps: 42,
+	})
+}
+
+func TestForeverScarletLibraryUnchanged(t *testing.T) { pinForeverGolden(t, "scarlet_library") }
+
+// TestForeverScarletArmoryRowsMatchTheCoreSpawns pins the 2026-12-02 Karrz import batch 1: Armory Quartermaster
+// Daghelm 61982 (the Turtle-only boss) is gone, and the 14 rows that stood in the wing's northern rooms, where the
+// map has no spawn of their entry (it has 7 Guardsmen, 4 Protectors, 11 Protectors of the flock's entries and 13
+// Myrmidons against the plan's 9, 5, 14 and 16), leave their groups; five groups emptied and went. Every remaining row
+// takes a free map-189 spawn of its entry.
+func TestForeverScarletArmoryRowsMatchTheCoreSpawns(t *testing.T) {
+	pinForeverSpawnRows(t, "scarlet_armory", "map189-forever", 189, foreverSpawnPin{
+		Legs: 2, Steps: 40, Pulls: 35, Moves: 4, Packs: 66, First: 0, Units: 74, Bosses: 1,
+		Matched: 71, Near: 3, StepsWithRows: 36, OkSteps: 36,
+	})
+}
+
+func TestForeverScarletArmoryUnchanged(t *testing.T) { pinForeverGolden(t, "scarlet_armory") }

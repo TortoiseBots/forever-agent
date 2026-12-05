@@ -86,9 +86,9 @@ func TestServeIdleTickAsksForNewcomersOnATimer(t *testing.T) {
 // instance socket), so an idle session's socket read ran into its 60 s deadline. The serve loop pings it on the
 // real client's schedule; the core kicks a socket that pings faster than every 27 s.
 func TestServeIdleSessionPingsTheRealmSocket(t *testing.T) {
-	old := serveRealmPingEvery
-	serveRealmPingEvery = 80 * time.Millisecond
-	defer func() { serveRealmPingEvery = old }()
+	old := keepAliveEvery
+	keepAliveEvery = 80 * time.Millisecond
+	defer func() { keepAliveEvery = old }()
 	f := newFakeServer(t)
 	f.serveMode = true
 	defer f.close()
@@ -118,12 +118,13 @@ func TestServeIdleSessionPingsTheRealmSocket(t *testing.T) {
 }
 
 func TestServeRealmPingScheduleIsTheRealClients(t *testing.T) {
-	if serveRealmPingEvery < 28*time.Second {
-		t.Fatalf("the realm ping every %s is faster than the core allows (27 s)", serveRealmPingEvery)
+	if keepAliveEvery < 28*time.Second {
+		t.Fatalf("the realm ping every %s is faster than the core allows (27 s)", keepAliveEvery)
 	}
 	s, rec, _ := nameTestSession(t)
-	s.serveRealmPing()
-	s.serveRealmPing()
+	s.realmPingAt = time.Now() // its turn now: two ticks in one instant must still send one
+	s.keepAlivePing()
+	s.keepAlivePing()
 	if n := countCore(rec.cores(), wire.CMSGPing); n != 1 {
 		t.Fatalf("%d pings from two ticks in one instant, want 1", n)
 	}
@@ -201,7 +202,8 @@ func TestServeRealmPingHasItsOwnSerial(t *testing.T) {
 	s.pingSerial = 7
 	sentAt := time.Unix(1_700_000_000, 0)
 	s.pingSentAt = sentAt
-	s.serveRealmPing()
+	s.realmPingAt = time.Now() // its turn now
+	s.keepAlivePing()
 	if s.pingSerial != 7 || !s.pingSentAt.Equal(sentAt) {
 		t.Fatalf("the realm ping touched the instance socket's serial (%d) or send time (%v)", s.pingSerial, s.pingSentAt)
 	}

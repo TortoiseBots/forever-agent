@@ -256,7 +256,10 @@ func run(c *config) (*report, error) {
 	}
 
 	// 3. The data merge, in the brief's order: spawns prune the plan's content, then the walk replaces a failing leg,
-	// then the lists are appended.
+	// then the lists are appended. The plan's own crumb notes and provenance are read first: a rerun's walk may
+	// rewrite a leg note while the points stay, and the provenance note must still credit them.
+	priorCrumbs := planRouteWalkNote(p)
+	priorNote := provenanceNoteOf(p)
 	audit := auditSpawns(p, spawns, summons)
 	rep.SpawnAudit = audit.report
 	legWalk(p, chain, walker, c.mapID, rep, audit.folded)
@@ -265,24 +268,12 @@ func run(c *config) (*report, error) {
 		rep.Tactics.Credit = tacticsCredit(tac.path)
 	}
 
-	// 4. Provenance: only what this run derived. Without --mmaps no route point was judged or written, and without
+	// 4. Provenance: only what this run derived. A route point is credited when this run wrote a crumb; a plan that
+	// already carries one keeps its earlier credit (files and commit). --mmaps alone only judged them. Without
 	// --tactics no list was merged, so the note never claims either, and a run that derived nothing leaves the plan's
 	// notes alone.
-	var derived []string
-	if c.mmapsDir != "" {
-		derived = append(derived, "route points")
-	}
-	if c.tacticsPath != "" {
-		derived = append(derived, "tactics lists")
-	}
-	var used []string
-	if c.mmapsDir != "" {
-		used = append(used, baseNames(c.routeFiles)...)
-	}
-	if c.tacticsPath != "" {
-		used = append(used, baseName(c.tacticsPath))
-	}
-	rep.Provenance = setProvenance(p, derived, used, c.sourceCommit)
+	note, _ := provenanceText(c, rep.Legs, priorCrumbs, priorNote)
+	rep.Provenance = setProvenanceNote(p, note)
 	rep.Commands = nextCommands(p, c)
 
 	// 5. Write the plan, validate the bytes, and write the report. A report path that aliases an input or the plan
