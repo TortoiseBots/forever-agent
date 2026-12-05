@@ -421,8 +421,12 @@ func testPlayBrainAttacksPartyAttackerAfterSkullDies(t *testing.T, mobFaction in
 	// through Object()'s copy would never reach the model the brain reads.
 	sendBrainUnitField(t, s, f.target, brainBitHealth, func(b *wire.Buffer) { b.WriteU64(0) })
 	g := newPlayBrainGame(p)
-	if row, ok := brainRow(g, idleUnknown); !ok || row.Hostile {
-		t.Fatalf("out-of-combat unknown-faction unit marked hostile: ok=%v row=%+v", ok, row)
+	// An out-of-combat mob never becomes the fight. With the faction data missing it must not even be marked
+	// hostile; with the primed hostile template it is hostile by the server's own data and still out of combat.
+	wantIdleHostile := primeSelf && mobFaction != 0
+	if row, ok := brainRow(g, idleUnknown); !ok || row.Hostile != wantIdleHostile || row.InCombat {
+		t.Fatalf("out-of-combat mob: ok=%v hostile=%v (want %v) in_combat=%v row=%+v",
+			ok, row.Hostile, wantIdleHostile, row.InCombat, row)
 	}
 	if primeSelf {
 		if row, ok := brainRow(g, friendlyCombat); !ok || row.Hostile {
