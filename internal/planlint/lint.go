@@ -17,7 +17,7 @@ import (
 
 // The lints.
 const (
-	LintWater    = "water"
+	LintWater = "water"
 	// LintSwim is information only: a move, pull or boss row the map probe found in deep water, which the module's run
 	// swims at the surface with AiPlayerbot.DungeonRunSwim = 1. It never fails the check.
 	LintSwim     = "swim"
