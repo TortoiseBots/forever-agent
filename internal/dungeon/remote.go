@@ -1202,10 +1202,9 @@ func (d *RemoteDriver) partyTeam() (team, src string) {
 	return "", ""
 }
 
-// checkTeam refuses a plan whose steps only work for one team when the party is the other one (Plan.Team): Shadowfang Keep's
-// courtyard_door gossip is Deathstalker Adamant (3849), friendly to the Horde and hostile to the Alliance, and the run leader's
-// gossip row has no team column, so an Alliance tank's `cmd gossip` is refused npc-busy and the run pauses four times (round 35).
-// An unknown team does not refuse: the report says the check could not be made.
+// checkTeam refuses a plan whose steps only work for one team when the party is the other one (Plan.Team): the run leader's
+// gossip row has no team column, so a plan that needs one faction's NPC cannot be made conditional and the other team's run
+// pauses there. An unknown team does not refuse: the report says the check could not be made.
 func (d *RemoteDriver) checkTeam() error {
 	need := d.plan.Team
 	if need == "" {

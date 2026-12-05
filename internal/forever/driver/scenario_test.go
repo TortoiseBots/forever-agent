@@ -266,6 +266,104 @@ func TestScenarioPatrol(t *testing.T) {
 	}
 }
 
+// patrolStandPlan is one leg whose only group is a patrol's own pull: the plan's stand_pull on the group that
+// declares the loop, its stand on the loop (the approach point) and the loop walking through it. With the fake's
+// patrols on, the unit spawns at the loop's first point and comes to the stand only when the test moves it.
+func patrolStandPlan() string {
+	return `{
+	 "version": 1, "name": "scenario", "map": 389,
+	 "entrance": {"x": 0, "y": 0, "z": 0},
+	 "level_band": [13, 18],
+	 "legs": [{
+	   "name": "one",
+	   "to": {"x": 0, "y": 40, "z": 0},
+	   "pull_groups": [{
+	     "entries": [300],
+	     "positions": [{"x": 0, "y": 150, "z": 0}],
+	     "approach": [{"x": 0, "y": 150, "z": 0}],
+	     "radius": 10,
+	     "stand_pull": true,
+	     "patrol": {"entries": [300], "path": [{"x": 0, "y": 200, "z": 0}, {"x": 0, "y": 150, "z": 0}], "period_s": 20}
+	   }]
+	 }]
+	}`
+}
+
+// newPatrolScenario is the scenario harness with the plan's patrols spawned.
+func newPatrolScenario(t *testing.T, js string) (*Run, *Fake) {
+	t.Helper()
+	cfg := scenarioConfig("none")
+	route := testRoute(t, js)
+	f := NewFakeWith(route, cfg, true)
+	run := New(cfg, route, f, f, f, f.Clock)
+	rec, err := NewRecorder(t.TempDir(), "r-patrol", route.Name, route.Map, 1, f.Start, run.partyMembers())
+	if err != nil {
+		t.Fatalf("recorder: %v", err)
+	}
+	run.SetRecorder(rec)
+	// The fake spawns one unit per plan position and one per patrol entry: for a patrol's own pull that puts a unit
+	// on the stand at once, which a real patrol's spawn does not do while it walks its loop. Move the entry's units
+	// to the far loop point, so the test decides when the patrol comes.
+	f.MovePatrol([]uint32{300}, Vec3{0, 200, 0}, 0)
+	return run, f
+}
+
+// TestScenarioPatrolStandPullArrives: a patrol's own pull holds at the stand until the patrol comes within the
+// group's radius, then pulls it there. The test fails if the driver never pulls the patrol (the review's gap).
+func TestScenarioPatrolStandPullArrives(t *testing.T) {
+	run, f := newPatrolScenario(t, patrolStandPlan())
+	patrol := f.UnitGUID(300)
+	if patrol == "" {
+		t.Fatal("the patrol unit was not spawned")
+	}
+	f.MovePatrol([]uint32{300}, Vec3{0, 150, 0}, 40*time.Second)
+	res := play(t, run)
+	if res.Stop != "clear" {
+		t.Fatalf("stop = %q, want clear", res.Stop)
+	}
+	o, ok := pullOrder(res, 1)
+	if !ok {
+		t.Fatalf("no pull went out: the patrol that came to the stand was not pulled (%v)", res.Orders)
+	}
+	if got := pullArg(res.Orders, 1); got != patrol {
+		t.Fatalf("the pull targeted %q, want the patrol %q", got, patrol)
+	}
+	if o.At < 40*time.Second {
+		t.Fatalf("the pull went out at %.0fs, before the patrol came at 40 s", o.At.Seconds())
+	}
+	if n := countVerb(res.Orders, "pull"); n != 1 {
+		t.Fatalf("%d pulls, want 1 (the patrol alone)", n)
+	}
+}
+
+// TestScenarioPatrolStandPullNeverComes: a patrol that does not come within the patrol budget (120 s) is skipped with
+// the note "patrol not met: <entry> after 120 s" and the run goes on; it is never the pause a patrol near a pack
+// keeps.
+func TestScenarioPatrolStandPullNeverComes(t *testing.T) {
+	run, f := newPatrolScenario(t, patrolStandPlan())
+	if f.UnitGUID(300) == "" {
+		t.Fatal("the patrol unit was not spawned")
+	}
+	res := play(t, run)
+	if res.Stop != "clear" {
+		t.Fatalf("stop = %q, want clear (a patrol that never comes is a note, not a pause)", res.Stop)
+	}
+	if _, ok := pullOrder(res, 1); ok {
+		t.Fatal("a pull went out on a patrol that never came to the stand")
+	}
+	want := "patrol not met: 300 after 120 s"
+	found := false
+	for _, n := range res.Notes {
+		found = found || n == want
+	}
+	if !found {
+		t.Fatalf("notes %v: want %q", res.Notes, want)
+	}
+	if elapsed := f.Clock.Now().Sub(f.Start); elapsed < 120*time.Second {
+		t.Fatalf("the run ended after %.0fs, before the patrol budget", elapsed.Seconds())
+	}
+}
+
 // TestScenarioDeathAndResurrection: a dps dies in the fight, the priest raises it at 20 s, no revive order is sent.
 func TestScenarioDeathAndResurrection(t *testing.T) {
 	run, f := newScenario(t, oneGroupPlan(), scenarioConfig("none"))
