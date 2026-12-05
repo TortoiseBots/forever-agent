@@ -77,15 +77,17 @@ func TestPackLinkOracle(t *testing.T) {
 	}
 }
 
-// packSpreadFlagged and packSpreadPlans pin the list below: 160 pull groups in 34 of the 47 plans whose map has a
+// packSpreadFlagged and packSpreadPlans pin the list below: 161 pull groups in 34 of the 47 plans whose map has a
 // world export in the tree. The plans are not changed (the issue's pull request carries the list); a rule, an export or
 // a plan that moves the list has to move the pin with its reason, so it cannot drift silently. The #301 plan round moved
 // wailing_caverns' two Druid of the Fang rows to their ForeverCore spawns (5 -> 7 flagged packs), and the fix round
 // split each far member into a pull of its own at its spawn (7 -> 5). The 2026-12-01 Shadowfang Keep round dropped the
 // Turtle-only east upper court and split the tower legs (7 -> 4 there, 164 -> 161 in all); the fix round's stable split
-// (the formation alone plus the two Moonwalkers) drops one more (3 there, 160 in all).
+// (the formation alone plus the two Moonwalkers) drops one more (3 there, 160 in all). Karrz import batch 2 (2026-12-05)
+// moves razorfen_kraul two up (the six re-anchored rows left their group) and scarlet_graveyard one down (the crypt
+// groups went; 161 in all).
 const (
-	packSpreadFlagged = 160
+	packSpreadFlagged = 161
 	packSpreadPlans   = 47
 )
 
@@ -109,9 +111,10 @@ var packSpreadEveryPlan = map[string]int{
 	"naxxramas":             11,
 	"ragefire_chasm":        3,
 	"razorfen_downs":        1,
+	"razorfen_kraul":        2, // Karrz import batch 2 (2026-12-05): the six re-anchored rows left two groups whose members now stand apart.
 	"ruins_of_ahnqiraj":     7,
 	"scarlet_cathedral":     1,
-	"scarlet_graveyard":     2,
+	"scarlet_graveyard":     1, // Karrz import batch 2 (2026-12-05): the Turtle crypt groups went, and with them one spread finding.
 	"scholomance":           2,
 	"shadowfang_keep":       3, // 2026-12-01 fix round: the stable pull is the 6-member formation alone (linked, no spread) and its two lone Moonwalkers are one 18.6 yd pull, so one spread finding is gone (was 4).
 	"stormwind_stockade":    2,

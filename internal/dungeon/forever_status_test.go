@@ -98,10 +98,15 @@ func TestSharedPlansKeepTurtleContent(t *testing.T) {
 		// spawns) is not in the plan: the 2026-12-01 Forever round dropped it at the owner's instruction (the
 		// core has no spawn of the wing and no tiles there), so the plan now exports.
 		{"blackfathom_deeps", nil},
-		// Razorfen Kraul's Turtle-only units: Bramblehide Rootshaper (9), its Gnarled Bramblehide (5) and Rotthorn (1).
-		{"razorfen_kraul", map[uint32]int{62501: 9, 62502: 5, 62503: 1}},
-		// Scarlet Graveyard's Turtle spawns: the Scarlet Jailer pack (14), Duke Dreadmoore and Scorn.
-		{"scarlet_graveyard", map[uint32]int{61971: 14, 61972: 1, 14693: 1}},
+		// Razorfen Kraul's Turtle-only units (Bramblehide Rootshaper 62501, its Gnarled Bramblehide 62502 and
+		// Rotthorn 62503) were dropped by the 2026-12-05 Karrz import batch 2, with the rotthorn crypt groups:
+		// the core has no map-47 spawn of them and every remaining row takes a core spawn
+		// (TestForeverRazorfenKraulRowsMatchTheCoreSpawns). The plan stays refused for its walk.
+		{"razorfen_kraul", nil},
+		// Scarlet Graveyard's Turtle spawns (the Scarlet Jailer pack, Duke Dreadmoore and Scorn) were dropped by the
+		// same round: the core has no map-189 spawn of them and the crypt holds no core spawn at all
+		// (TestForeverScarletGraveyardRowsMatchTheCoreSpawns).
+		{"scarlet_graveyard", nil},
 		// Scarlet Library's Turtle boss Brother Wystan (61983) was dropped by the 2026-12-02 Karrz import round:
 		// the core has no map-189 spawn of him and the leg keeps its real pulls (TestForeverScarletLibraryRowsMatchTheCoreSpawns).
 		{"scarlet_library", nil},
@@ -201,7 +206,7 @@ func TestSharedPlansKeepTurtleContent(t *testing.T) {
 		// matches the data but needs swimming, so it is blocked.
 		want := ForeverRefused
 		switch tc.plan {
-		case "wailing_caverns", "wailing_caverns-extra", "shadowfang_keep", "scarlet_library", "scarlet_armory", "scarlet_cathedral":
+		case "wailing_caverns", "wailing_caverns-extra", "shadowfang_keep", "scarlet_library", "scarlet_armory", "scarlet_cathedral", "scarlet_graveyard":
 			want = ForeverExported
 		case "blackfathom_deeps":
 			want = ForeverBlocked
@@ -315,10 +320,14 @@ func TestBatchPlansKeepTheirContent(t *testing.T) {
 		pulls, units int
 		hash         string
 	}{
-		{"razorfen_kraul", 9, 0, 122, 194,
-			"26c0ebdf712e41ebc16647f49425739ba891525a066736b824dffd2c10452e41"},
-		{"scarlet_graveyard", 5, 0, 49, 140,
-			"7c5bf4fb0c9ac3a9379209e220f80943bd5fea4727848317f017d4df9750909a"},
+		// Karrz import batch 2 (2026-12-05), under the owner-accepted shared-plan exception above: Razorfen Kraul
+		// dropped its 15 Turtle units, five rotthorn crypt groups and Turtle boss (122 pulls / 194 units -> 115 /
+		// 179), and Scarlet Graveyard dropped its Duke Dreadmoore crypt and Scorn leg (5 legs / 49 pulls / 140 units
+		// -> 3 / 38 / 96, with four crypt rows re-anchored and four approach points added).
+		{"razorfen_kraul", 9, 0, 115, 179,
+			"f23995f6f793d5f87a80478fb40597475e658e7e1055c3bcc1b3b501992c19dc"},
+		{"scarlet_graveyard", 3, 0, 38, 96,
+			"46e2dc2e417e713f22b1cc83e9f7f41855e1cc0842667eea575b4672df075067"},
 		{"scarlet_library", 3, 0, 40, 76,
 			"9c74dffd571dbe8154f265a697fe9e30572809f1c6038f0c92d14bc4f3219a0c"},
 		{"scarlet_armory", 2, 0, 35, 67,
