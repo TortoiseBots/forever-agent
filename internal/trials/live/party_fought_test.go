@@ -6,9 +6,45 @@ package live
 // FAIL of the bot's damage rules.
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 )
+
+// The check is opt-in (issue #371 review): only a trial that sets
+// require_party_fought gets the row; an ordinary tank_damage trial keeps its
+// old scoring, where the party may legitimately stand out of one fight.
+func TestPartyFoughtRunsOnlyWhenTheTrialAsksForIt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		flag any
+		set  bool
+		want bool
+	}{
+		{"absent", nil, false, false},
+		{"false", false, true, false},
+		{"true", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTankHarness(t, 1, 1)
+			if tc.set {
+				h.rep.Trial["require_party_fought"] = tc.flag
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			h.rep.Collect.Start(ctx)
+			out, err := h.sit.Run(ctx, h.rep)
+			h.rep.Collect.Stop()
+			if err != nil || strOf(out["ended"]) != "duration" {
+				t.Fatalf("run %v %v", out, err)
+			}
+			if got := hasExtraCheck(h.rep.ExtraChecks, "party_fought"); got != tc.want {
+				t.Fatalf("party_fought row present = %v, want %v (checks %v)", got, tc.want, h.rep.ExtraChecks)
+			}
+		})
+	}
+}
 
 func TestPartyFought(t *testing.T) {
 	guids := Guids{Player: "0x0000000000000001", Bot: "0x0000000000000002"}

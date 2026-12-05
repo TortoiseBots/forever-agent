@@ -163,16 +163,19 @@ type tankRun struct {
 	levelLo, levelHi int
 	role             string
 	count            int
-	refill           bool
-	refillEvery      float64
-	duration         float64
-	sitOpts          map[string]any
-	victim           string
-	band             [2]float64
-	floor            int
-	maxRescues       int
-	topUpTo          *float64
-	damageInterval   float64
+	// entry pins the creature the trial is known to fight (mobs.entry); 0
+	// picks by role and level window.
+	entry          int
+	refill         bool
+	refillEvery    float64
+	duration       float64
+	sitOpts        map[string]any
+	victim         string
+	band           [2]float64
+	floor          int
+	maxRescues     int
+	topUpTo        *float64
+	damageInterval float64
 }
 
 func numOpt(m map[string]any, key string) (float64, bool) {
@@ -224,6 +227,7 @@ func (t *tankRun) run(ctx context.Context) (map[string]any, error) {
 	if v, ok := mobs["refill"].(bool); ok {
 		t.refill = v
 	}
+	t.entry, _ = intOpt(mobs, "entry")
 	t.refillEvery, _ = numOpt(mobs, "refill_every_s")
 	t.duration, _ = numOpt(t.r.Trial, "duration_s")
 	if t.duration <= 0 {
@@ -460,7 +464,11 @@ func (t *tankRun) run(ctx context.Context) (map[string]any, error) {
 		t.r.Marks.Excluded(t.gapStart, t.r.Marks.NowISO(), "cc_gap")
 		t.gapStart = ""
 	}
-	if t.kind == "tank_damage" {
+	// The party_fought proof is opt-in: only a trial that stages a fight the
+	// party must join (require_party_fought) scores it, so a tank trial whose
+	// dps and healer legitimately stand out of the fight keeps scoring as
+	// before.
+	if t.kind == "tank_damage" && boolOf(t.r.Trial["require_party_fought"]) {
 		t.r.ExtraChecks = append(t.r.ExtraChecks, t.partyFoughtRow())
 	}
 	t.r.Marks.Add(map[string]any{"kind": "fight_end", "ended": end})
@@ -725,6 +733,17 @@ func (t *tankRun) summonOne(ctx context.Context, role string) string {
 	entries := pickEntries(mobs, role, t.levelLo, t.levelHi)
 	if len(entries) == 0 && role != "humanoid" {
 		entries = pickEntries(mobs, "melee", t.levelLo, t.levelHi)
+	}
+	// A pinned entry is the trial's own choice (mobs.entry): the creature the
+	// trial is known to fight, never whatever the role ranks first at the
+	// player's level.
+	if t.entry > 0 {
+		entries = pinEntry(entries, t.entry)
+		if len(entries) == 0 {
+			t.sit.logf("pinned mob entry %d is not a %s entry of the mob table", t.entry, role)
+			t.blocked = true
+			return ""
+		}
 	}
 	if len(entries) == 0 {
 		t.sit.logf("no %s entry for level window %d-%d", role, t.levelLo, t.levelHi)

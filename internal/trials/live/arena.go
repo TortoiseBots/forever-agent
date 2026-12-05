@@ -163,6 +163,19 @@ func pickEntries(mobs MobTable, role string, low, high int) []MobEntry {
 	return rows
 }
 
+// pinEntry narrows a role's ranked entries to the trial's pinned creature
+// (mobs.entry): the trial names the entry it is known to fight, so the level
+// window never changes which one is summoned. Empty means the table holds no
+// such entry for the role.
+func pinEntry(entries []MobEntry, entry int) []MobEntry {
+	for _, e := range entries {
+		if e.Entry == entry {
+			return []MobEntry{e}
+		}
+	}
+	return nil
+}
+
 func maxInt(v int, rest ...int) int {
 	for _, r := range rest {
 		if r > v {

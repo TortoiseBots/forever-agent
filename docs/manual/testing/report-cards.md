@@ -54,7 +54,7 @@ One line per repeat says whether the repeat can be trusted:
 | `scored=<n> s`, `excluded=<n> s` | scored fight time; time the normaliser excluded |
 | `cut-short: ...` | the repeat's `INVALID` reason when it was cut short |
 | `events ok` / `events missing` | whether the repeat has its `events.jsonl` |
-| `events: decode failing (<error>)` | the bench could not decode the serve's `events` pages (the page shape and the client disagree): the repeat's rules are `INCONCLUSIVE`, and the error text is the client's own |
+| `events: decode failing (<error>)` | the bench could not decode the serve's `events` pages (the page shape and the client disagree): the repeat's event rules are `INCONCLUSIVE`, a rule that reads only samples is still judged, and the error text is the client's own |
 | `events_dropped=[...]` | event kinds the normaliser dropped, with counts |
 | `thresholds=live` | the health thresholds came from the server's config; `assumed 20/50/70` means `config_read` failed and the defaults were used |
 | `fight_end missing` | the fight's end was not recorded |

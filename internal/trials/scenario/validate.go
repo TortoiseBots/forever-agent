@@ -184,6 +184,11 @@ func Validate(trialVal any) []string {
 						errAdd(&errs, fmt.Sprintf("%s: refill_every_s must be an int >= 5", tid))
 					}
 				}
+				if entry := mobs["entry"]; entry != nil {
+					if !isIntStrict(entry) || floatOf(entry) < 1 {
+						errAdd(&errs, fmt.Sprintf("%s: mobs.entry must be a creature entry id", tid))
+					}
+				}
 			}
 			band, bandOK := pyjson.List(sit["hp_band"])
 			if kind != "dummy" {
@@ -400,6 +405,11 @@ func Validate(trialVal any) []string {
 	for _, numkey := range []string{"duration_s", "repeats", "min_valid_s"} {
 		if !numLenient(trial[numkey]) {
 			errAdd(&errs, fmt.Sprintf("%s: %s must be a number", tid, numkey))
+		}
+	}
+	if flag, present := trial["require_party_fought"]; present && flag != nil {
+		if _, ok := flag.(bool); !ok {
+			errAdd(&errs, fmt.Sprintf("%s: require_party_fought must be a bool", tid))
 		}
 	}
 	oppVal := trial["opportunity"]

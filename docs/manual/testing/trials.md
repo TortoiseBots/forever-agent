@@ -95,11 +95,14 @@ A trial is one JSON object. Unknown keys at any level are a validation error, so
 | `repeats` | how many times to run it (at most 100) |
 | `min_valid_s` | a repeat shorter than this is `INVALID` (`cut short`) |
 | `window` | where the scored fight opens: `{"from": "summon"}` starts it at the first summon mark (seconds before the pull's `fight_start`) instead of the `fight_start` mark |
+| `require_party_fought` | `tank_damage` trials only: adds the `party_fought` check, so a repeat whose summon never joined a party member's fight is `INVALID` instead of scored |
 | `rules` | the behaviours judged, each with its own id, check, `pass_if` and `expect_today` |
 | `extra_bots` | up to three extra hires (each needs `class`, `spec`, `role` and `level`) |
 | `variants` | up to six named overrides of one rule's `pass_if`, `min_n`, `min_reps` or `min_opportunity_s` |
 
 Situation kinds the live runner drives: `tank_damage`, `caster_mob`, `pack`, `cc_target`, `debuff`, `ooc_buffs`, `ooc_hurt`. The dummy spell/damage bench is the separate `dummy` kind.
+
+`situation.mobs` names the creature: `role` (`melee`, `caster` or `humanoid`), `count`, `level_delta` (the mob's level against the player's, one level either side), optional `refill` and `refill_every_s`, and optional `entry` to pin one creature entry instead of taking the entry the role ranks first for the level window.
 
 A rule has `id`, `desc`, `source`, `expect_today` (`PASS`, `FAIL` or `?`), `why_expect`, `check`, and `pass_if`. The check says what is measured (`metric`: `count`, `ratio`, `latency`, `uptime`, `first`, `rate`, `walk_metric`), which trigger and response events it pairs, and `within_s` for a latency. `pass_if` is a comparison such as `>= 0.8`; `min_n` and `min_reps` say when there is too little evidence to judge. `pool: true` scores one verdict from the summed k/n over every valid repeat instead of a majority vote.
 
@@ -188,9 +191,9 @@ A finished fight's verdict is the trial's even when the teardown then fails: the
 
 When the core's GM combat-log watch cannot start (a core older than 0.1.38 answers the `.gm` usage block), the repeat's `setup.json` carries `log_incomplete`: the recording then holds only rows in the session's range, so a rule that reads another unit's casts, auras or hits is `INVALID` with that reason instead of scoring a working hire idle.
 
-A recording whose event pages never decoded carries `events_decode` in `setup.json` with the decoder's error text, and the card's data-quality line says `events: decode failing (<error>)`; every rule of that repeat is `INCONCLUSIVE`, never a `FAIL` of a rule whose events were never recorded. An empty event log beside samples that show a fight (a unit `in_combat`, or a unit's health that moved between two samples) is the same loss of the combat-log pipe: every rule whose check reads event kinds is `INCONCLUSIVE` with that reason, while a rule that reads only samples is still judged. `events_dropped=[...]` counts the rows the serve's ring dropped, so a partial loss is visible too.
+A recording whose event pages never decoded carries `events_decode` in `setup.json` with the decoder's error text, and the card's data-quality line says `events: decode failing (<error>)`; every rule of that repeat whose check reads event kinds is `INCONCLUSIVE`, never a `FAIL` of a rule whose events were never recorded, while a rule that reads only samples is still judged. An empty event log beside samples that show a fight (a unit `in_combat`, or a unit's health that moved between two samples) is the same loss of the combat-log pipe and takes the same course. `events_dropped=[...]` counts the rows the serve's ring dropped, so a partial loss is visible too.
 
-A `tank_damage` repeat whose summon was never in the same combat as a party member (the mob's own unit row says `in_combat` while it targets nobody and the party stays out of combat) fails its `party_fought` check and is `INVALID`: the situation proves its summons hostile by the fight, so no fight means no fight was staged.
+A `tank_damage` trial that sets `require_party_fought: true` gets a `party_fought` check: a repeat whose summon was never in the same combat as a party member (the mob's own unit row says `in_combat` while it targets nobody and the party stays out of combat) fails it and is `INVALID`, because the situation proves its summons hostile by the fight, so no fight means no fight was staged. Other `tank_damage` trials score as before. In a trial's `situation`, `mobs.entry` pins the creature to summon — a trial fights a known entry instead of whatever the role ranks first at the player's level — and an entry the mob table does not hold summons nothing, so the repeat is `INVALID` (`no mobs`) instead of fighting a different creature.
 
 # Scoring a run folder
 

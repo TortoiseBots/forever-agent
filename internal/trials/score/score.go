@@ -478,10 +478,11 @@ func ScoreRepE(repDir string, trial Trial, priorEvents []rules.PriorEvent) (map[
 			}
 		}
 		// A recording whose `events` pages never decoded holds no combat
-		// rows whatever the fight did, and no rule can be trusted from it:
-		// every rule is INCONCLUSIVE with the bench's own reason, never a
-		// FAIL of a hire whose events were never recorded (issue #371).
-		if decodeVal := setup["events_decode"]; pyjson.Truthy(decodeVal) {
+		// rows whatever the fight did: a rule that reads events cannot be
+		// judged from it and is INCONCLUSIVE with the bench's own reason,
+		// never a FAIL of a hire whose events were never recorded. A rule
+		// that reads only samples is still judged (issue #371).
+		if decodeVal := setup["events_decode"]; pyjson.Truthy(decodeVal) && ruleNeedsEvents(rule) {
 			reason := "events: decode failing (" + pyjson.Str(decodeVal) + ")"
 			ruleEntries = append(ruleEntries, map[string]any{"id": rule["id"], "verdict": "INCONCLUSIVE",
 				"value": nil, "evidence": []any{reason}, "guard": "", "reason": reason})

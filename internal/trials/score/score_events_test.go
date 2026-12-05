@@ -140,24 +140,28 @@ func TestEmptyEventLogWithHPChangeScoresInconclusive(t *testing.T) {
 	}
 }
 
-// The collector's own decode-failure text makes the whole recording
-// unreadable: every rule is INCONCLUSIVE with the bench's reason, and the
-// report line carries "events: decode failing".
-func TestDecodeFailureScoresEveryRuleInconclusive(t *testing.T) {
+// The collector's own decode-failure text makes every rule that reads events
+// unjudgeable: those are INCONCLUSIVE with the bench's reason, and the report
+// line carries "events: decode failing". A rule that reads only samples is
+// still scored from them (issue #371 review: the flag must not swallow it).
+func TestDecodeFailureScoresOnlyEventRulesInconclusive(t *testing.T) {
 	setup := map[string]any{"events_decode": "json: cannot unmarshal bool into Go struct field EventsPage.dropped of type int"}
 	rep := eventScoreRep(t, setup, eventMarks(), eventSamples(), nil)
 	out, err := ScoreRepE(rep, eventTrial(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for id, row := range ruleVerdicts(t, out) {
-		if v := pyjson.Str(row["verdict"]); v != "INCONCLUSIVE" {
-			t.Fatalf("%s: %s, want INCONCLUSIVE", id, v)
-		}
-		if reason := pyjson.Str(row["reason"]); !strings.Contains(reason, "events: decode failing") ||
-			!strings.Contains(reason, "unmarshal bool") {
-			t.Fatalf("%s reason = %q, want the decode failure and its text", id, reason)
-		}
+	got := ruleVerdicts(t, out)
+	row := got["BOT-DAMAGE"]
+	if v := pyjson.Str(row["verdict"]); v != "INCONCLUSIVE" {
+		t.Fatalf("event rule under a decode failure: %s, want INCONCLUSIVE", v)
+	}
+	if reason := pyjson.Str(row["reason"]); !strings.Contains(reason, "events: decode failing") ||
+		!strings.Contains(reason, "unmarshal bool") {
+		t.Fatalf("reason = %q, want the decode failure and its text", reason)
+	}
+	if v := pyjson.Str(got["PLAYER-STANCE"]["verdict"]); v != "PASS" {
+		t.Fatalf("a samples rule is still judged: %s (%v)", v, got["PLAYER-STANCE"])
 	}
 }
 

@@ -298,6 +298,35 @@ func TestFilesTest_EveryTrialValidates(t *testing.T) {
 	}
 }
 
+// Issue #371: only dps-rogue-low-energy opts into the party_fought proof, so
+// every other tank_damage trial keeps the scoring it had; and the rogue trial
+// pins the melee entry the two-tank trial summons, the creature a live run
+// showed attacking the party.
+func TestFilesTest_PartyFoughtIsOptedInByTheRogueTrialOnly(t *testing.T) {
+	var opted []string
+	for _, path := range scenario.TrialFiles() {
+		trial, err := scenario.LoadTrial(path)
+		if err != nil {
+			t.Fatalf("load %s: %v", path, err)
+		}
+		if pyjson.Truthy(trial["require_party_fought"]) {
+			opted = append(opted, pyjson.Str(trial["id"]))
+		}
+	}
+	sort.Strings(opted)
+	assertEqual(t, []string{"dps-rogue-low-energy"}, opted)
+}
+
+func TestFilesTest_RogueTrialPinsTheTwoTankEntry(t *testing.T) {
+	trial := etLoad(t, "dps-rogue-low-energy")
+	sit, _ := pyjson.Object(trial["situation"])
+	mobs, _ := pyjson.Object(sit["mobs"])
+	entry, ok := pyjson.Num(mobs["entry"])
+	if !ok || int(entry) != 2320 {
+		t.Fatalf("dps-rogue-low-energy mobs.entry = %v, want 2320", mobs["entry"])
+	}
+}
+
 // TestValidationTest_AnUnforcedBotRoleIsNoneButATypoIsRejected: `none` is the explicit "no
 // forced role" the live setup clears and proves; an absent role leaves it alone too, and any
 // other word is a typo.

@@ -102,7 +102,7 @@ var thresholdAliases = map[string]bool{"$critical": true, "$low": true, "$medium
 var topFields = stringSet("id", "title", "group", "class", "spec", "player", "bot",
 	"situation", "setup_checks", "duration_s", "repeats",
 	"min_valid_s", "opportunity", "rules", "boss", "live", "spec_ids",
-	"extra_bots", "variants", "window")
+	"extra_bots", "variants", "window", "require_party_fought")
 
 var windowFields = stringSet("from")
 
@@ -125,7 +125,7 @@ var talentsFields = stringSet("tree", "spells")
 
 var opportunityFields = stringSet("unit", "hp_lt", "hp_gt", "power_lt", "power_gt", "in_combat", "has_aura", "has_aura_unit")
 
-var mobsFields = stringSet("role", "count", "level_delta", "refill", "refill_every_s")
+var mobsFields = stringSet("role", "count", "level_delta", "refill", "refill_every_s", "entry")
 
 var ruleFields = stringSet("id", "desc", "source", "expect_today", "why_expect",
 	"check", "pass_if", "min_opportunity_s", "min_n", "min_reps", "pool")

@@ -50,6 +50,7 @@
       "role": "melee",
       "count": 1,
       "level_delta": 0,
+      "entry": 2320,
       "refill": true
     },
     "hp_band": [
@@ -85,6 +86,7 @@
   "duration_s": 180,
   "repeats": 3,
   "min_valid_s": 120,
+  "require_party_fought": true,
   "opportunity": {
     "unit": "$player",
     "in_combat": true
