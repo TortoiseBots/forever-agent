@@ -367,9 +367,9 @@ func testPlayBrainAttacksPartyAttackerAfterSkullDies(t *testing.T, mobFaction in
 	t.Helper()
 	f, s := newBrainTargetSession(t)
 	if !primeSelf {
-		if o := s.selfObject(); o != nil {
-			o.Info.FactionTemplate = 0
-		}
+		// The self faction goes through a values update: World.Object hands out a copy, so a write to selfObject
+		// would leave the model primed and the subtest would not run unprimed at all.
+		sendBrainUnitField(t, s, s.self, brainBitFaction, func(b *wire.Buffer) { b.WriteI32(0) })
 		if mobFaction != 0 {
 			s.dbCache().Put(tables.TableFactionTemplate, uint32(mobFaction), false, nil)
 		}
@@ -445,6 +445,9 @@ func testPlayBrainAttacksPartyAttackerAfterSkullDies(t *testing.T, mobFaction in
 		}
 		if c.target == f.target {
 			t.Fatalf("cast at dead skull %s: %+v", f.target, casts)
+		}
+		if c.target == idleUnknown {
+			t.Fatalf("cast at the out-of-combat known-hostile mob %s: %+v", idleUnknown, casts)
 		}
 	}
 	if !gotMob2 {

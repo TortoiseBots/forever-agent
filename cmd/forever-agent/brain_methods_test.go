@@ -126,7 +126,9 @@ func TestBrainCastsOnAMobThatAttacksTheLeader(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := binary.LittleEndian.Uint32(p.Body); got != 2136 {
-		t.Fatalf("cast spell %d, want Fire Blast (2136)", got)
+		// A flip would name its own cause: the status carries the tick's decisions, so a fire_blast that was held,
+		// out of range or refused is visible instead of only the spell that went out instead.
+		t.Fatalf("cast spell %d, want Fire Blast (2136): %v", got, r.call("brain_status", "{}"))
 	}
 	// The cast packet is on the wire before the decision is recorded: stopping now could cancel the cast's context and record "error".
 	r.eventually("brain_status", "{}", func(m map[string]any) bool {
