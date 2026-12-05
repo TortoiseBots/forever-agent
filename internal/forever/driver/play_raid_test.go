@@ -1762,3 +1762,90 @@ func TestPlayRaidFullWipeStopsTheWalkWhenTheArrivalRaiseLands(t *testing.T) {
 		t.Fatalf("reclaim_sent events = %d; want none", n)
 	}
 }
+
+// TestPlayRaidFullWipeNeverReclaimsInsideAPack: the ghost arrives already within reclaim reach of its corpse, and the
+// pack that wiped the raid stands on that ground. No reclaim goes out from it: the ghost waits, and the reclaim comes
+// only once the pack moved away.
+func TestPlayRaidFullWipeNeverReclaimsInsideAPack(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{30, 0, 0}, rig.route.Map // 20 yd from the entrance
+	f.SelfPhase = PhaseDead
+	pack := fightGUID(9)
+	f.AddUnit(Unit{GUID: pack, Entry: 11320, Pos: Vec3{30, 0, 0}, HP: 1000, MaxHP: 1000})
+	start := f.Clock.Now()
+	f.Clock.After(30*time.Second, func() { f.MoveUnit(pack, Vec3{0, 200, 0}) })
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if f.Reclaims != 1 {
+		t.Fatalf("reclaims = %d; want the corpse reclaimed once", f.Reclaims)
+	}
+	if when := f.ReclaimedAt.Sub(start); when < 30*time.Second {
+		t.Fatalf("the reclaim went out %v after the release; want only after the pack moved (30 s)", when)
+	}
+	if n := len(playReviveLines(f)); n != len(raidRosterNames(group)) {
+		t.Fatalf("revive lines = %d; want one per down bot (%d)", n, len(raidRosterNames(group)))
+	}
+}
+
+// TestPlayRaidFullWipeReReadsTheGroundDuringTheDelay: a patrol walks onto the stand while the announced reclaim delay
+// runs. The reclaim is not sent while it stands there; the ground is read again, and the reclaim goes out once it left.
+func TestPlayRaidFullWipeReReadsTheGroundDuringTheDelay(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{60, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseDead
+	f.PathFunc = func(from, to Vec3) navmesh.Route { return corpseRoute(from, to, 4) }
+	f.ReclaimAfter = 2 * time.Minute
+	patrol := fightGUID(9)
+	start := f.Clock.Now()
+	f.AddUnit(Unit{GUID: patrol, Entry: 11320, Pos: Vec3{0, 200, 0}, HP: 1000, MaxHP: 1000})
+	f.Clock.After(60*time.Second, func() {
+		f.MoveUnit(patrol, Vec3{26, 0, 10}) // on the clear stand the walk picked, 10 s after it got there
+	})
+	f.Clock.After(90*time.Second, func() { f.MoveUnit(patrol, Vec3{0, 200, 0}) })
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if f.Reclaims != 1 {
+		t.Fatalf("reclaims = %d; want the corpse reclaimed once", f.Reclaims)
+	}
+	if when := f.ReclaimedAt.Sub(start); when < 90*time.Second {
+		t.Fatalf("the reclaim went out %v after the release; want after the patrol left (90 s)", when)
+	}
+	p.rec.Finish(p.now(), p.stopReason, "")
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	if n := len(events(tf, "corpse_pack")); n == 0 {
+		t.Fatal("the trace has no corpse_pack event for the patrol on the stand")
+	}
+	if n := len(events(tf, "reclaim_wait")); n == 0 {
+		t.Fatal("the trace has no reclaim_wait event for the announced delay")
+	}
+}
+
+// TestPlayRaidFullWipeIgnoresAPartyPetAtTheRaise: a hunter's pet and a critter stand next to the leader when the wipe's
+// raise goes out. Neither aggroes on the party (the pet is the raid's own, the critter never fights), so the raise's
+// ground is clear and every bot is raised; a bare Friendly flag would have stopped the recovery `revive: no safe spot`.
+func TestPlayRaidFullWipeIgnoresAPartyPetAtTheRaise(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{40, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseDead
+	f.AddUnit(Unit{GUID: wire.GUID{High: 0xF130000000000000, Low: 0x90001}, Entry: 1,
+		Pos: Vec3{45, 0, 0}, HP: 100, MaxHP: 100, Owner: f.botGUID(group.Tanks[0])})
+	f.AddUnit(Unit{GUID: wire.GUID{High: 0xF130000000000000, Low: 0x90002}, Entry: 1,
+		Pos: Vec3{43, 0, 0}, HP: 100, MaxHP: 100, Critter: true})
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if n := len(playReviveLines(f)); n != len(raidRosterNames(group)) {
+		t.Fatalf("revive lines = %d; want one per down bot (%d)", n, len(raidRosterNames(group)))
+	}
+}

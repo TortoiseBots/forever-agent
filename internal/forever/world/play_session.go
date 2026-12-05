@@ -1046,9 +1046,10 @@ func (p *playPlayer) ReclaimDelay() time.Duration {
 }
 
 // ReclaimCorpse sends CMSG_RECLAIM_CORPSE and waits for the resurrection. A character already alive has nothing to
-// reclaim (that is the state the call was after). The delay, the radius and the map are the death model's checks.
-func (p *playPlayer) ReclaimCorpse(ctx context.Context) error {
-	err := p.s.ReclaimCorpse(ctx)
+// reclaim (that is the state the call was after). The delay, the radius and the map are the death model's checks, and
+// sent runs as the packet really goes out (nothing is sent by a refused call).
+func (p *playPlayer) ReclaimCorpse(ctx context.Context, sent func()) error {
+	err := p.s.reclaimCorpse(ctx, sent)
 	switch {
 	case err == nil, errors.Is(err, ErrNotGhost):
 		return nil

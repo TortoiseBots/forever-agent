@@ -176,6 +176,7 @@ type PlayFake struct {
 	ReclaimAfter   time.Duration
 	ReclaimRefused int
 	Reclaims       int
+	ReclaimedAt    time.Time // when the reclaim that brought the character back went out
 	CorpseQueries  int
 	reclaimAt      time.Time
 	Used           []uint32
@@ -1383,8 +1384,9 @@ func (f *PlayFake) ReclaimDelay() time.Duration {
 }
 
 // ReclaimCorpse brings the character back when the ghost stands on its corpse past the delay; a reclaim the server
-// "ignores" (ReclaimRefused) answers an error and changes nothing.
-func (f *PlayFake) ReclaimCorpse(ctx context.Context) error {
+// "ignores" (ReclaimRefused) answers an error and changes nothing. sent runs as the packet goes out, so a call refused
+// by the client's own delay or radius check never runs it.
+func (f *PlayFake) ReclaimCorpse(ctx context.Context, sent func()) error {
 	if f.SelfPhase != PhaseGhost {
 		return nil
 	}
@@ -1394,11 +1396,15 @@ func (f *PlayFake) ReclaimCorpse(ctx context.Context) error {
 	if dist3(f.SelfPos, f.CorpsePos) > playCorpseReach {
 		return ErrCorpseTooFar
 	}
+	if sent != nil {
+		sent()
+	}
 	if f.ReclaimRefused > 0 {
 		f.ReclaimRefused--
 		return errors.New("the server ignored the corpse reclaim")
 	}
 	f.Reclaims++
+	f.ReclaimedAt = f.Clock.Now()
 	f.SelfPhase = PhaseAlive
 	f.act("reclaim-corpse")
 	return nil

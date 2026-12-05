@@ -173,8 +173,9 @@ type PlayerPort interface {
 	// reclaimed now). A reclaim sent before it is ignored in silence.
 	ReclaimDelay() time.Duration
 	// ReclaimCorpse sends CMSG_RECLAIM_CORPSE and waits for the resurrection: ErrReclaimTooEarly (nothing sent) while
-	// the delay runs, ErrCorpseTooFar from outside the server's radius, an error when the server answered nothing.
-	ReclaimCorpse(ctx context.Context) error
+	// the delay runs, ErrCorpseTooFar from outside the server's radius, an error when the server answered nothing. sent
+	// is called as the packet goes out, after every local check passed — a refusal that sent nothing never calls it.
+	ReclaimCorpse(ctx context.Context, sent func()) error
 	// Loot opens one corpse or one game object's window the character may loot, takes everything and closes it.
 	Loot(ctx context.Context, guid wire.GUID) error
 	// UseObject uses a game object (a door, a lever) standing at stand, and Gossip picks one gossip option.
