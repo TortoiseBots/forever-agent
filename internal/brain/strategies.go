@@ -177,7 +177,7 @@ func unitCrowdControlled(c *Ctx, u *world.Unit) bool {
 	if u == nil {
 		return false
 	}
-	if u.CrowdControlled() || u.Flags&(unitFlagStunned|unitFlagConfused) != 0 {
+	if u.CrowdControlled() || u.Flags&unitFlagConfused != 0 {
 		return true
 	}
 	for _, a := range u.Auras {
@@ -357,10 +357,6 @@ var ValFight = &Value[Fight]{Name: "fight", Calc: func(c *Ctx) Fight {
 		if u := ValMobOnMe.Get(c); u != nil && !unitCrowdControlled(c, u) {
 			picked = setPick(u, "self")
 		}
-	}
-	if !picked && tankTarget != nil {
-		f.Mob, f.Source = tankTarget, "tank"
-		picked = true
 	}
 	if !picked {
 		for i := range c.Units {

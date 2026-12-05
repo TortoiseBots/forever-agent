@@ -484,17 +484,22 @@ func applyTargetRefusal(c *Ctx, m *memory, r CastRefusedError) bool {
 		return false
 	}
 	switch refusalKey(r.Reason) {
-	case "bad_targets", "bad_implicit_targets", "targets_dead", "target_dead":
+	case "bad_targets", "bad_implicit_targets", "targets_dead", "target_dead", "target_friendly", "target_enemy":
 		m.mu.Lock()
 		m.badTarget, m.badTargetUntil = r.Target, c.Now.Add(badTargetHold)
 		m.mu.Unlock()
 		return true
-	case "line_of_sight":
+	case "line_of_sight", "target_not_in_line_of_sight":
 		if u, ok := c.Unit(r.Target); ok && hostileMob(u) {
 			markLOSBlocked(c, u)
 		}
 		return true
-	case "out_of_range", "too_close":
+	case "not_infront", "unit_not_infront":
+		m.mu.Lock()
+		m.faceUntil = c.Now.Add(3 * time.Second)
+		m.mu.Unlock()
+		return true
+	case "out_of_range", "too_close", "immune":
 		return true
 	}
 	return false

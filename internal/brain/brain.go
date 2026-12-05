@@ -560,29 +560,30 @@ func (b *Brain) idle(now time.Time, reason string, data map[string]any) {
 
 // holdFor is how long a refused cast keeps its spell from being tried again, by the server's reason.
 var holdFor = map[string]time.Duration{
-	"out_of_range":         1500 * time.Millisecond,
-	"too_close":            time.Second,
-	"no_power":             2 * time.Second,
-	"line_of_sight":        3 * time.Second,
-	"equipped_item":        30 * time.Second, // Shoot without a wand equipped
-	"equipped_item_class":  30 * time.Second,
-	"no_pet":               time.Minute,      // Call Pet of a hunter who has no pet to call (pet.go)
-	"no_ammo":              30 * time.Second, // a hunter's shots without ammo in the quiver (hunter.go)
-	"need_ammo":            30 * time.Second,
-	"not_ready":            500 * time.Millisecond,
-	"not_standing":         time.Second, // sitting: the engine stands the player up first (stand.go)
-	"not_infront":          400 * time.Millisecond,
-	"unit_not_infront":     400 * time.Millisecond,
-	"interrupted":          300 * time.Millisecond,
-	"moving":               500 * time.Millisecond,
-	"spell_in_progress":    400 * time.Millisecond,
-	"targets_dead":         2 * time.Second,
-	"bad_targets":          2 * time.Second,
-	"bad_implicit_targets": 2 * time.Second,
-	"silenced":             2 * time.Second,
-	"immune":               5 * time.Second,
-	"target_enemy":         2 * time.Second,
-	"target_friendly":      2 * time.Second,
+	"out_of_range":                1500 * time.Millisecond,
+	"too_close":                   time.Second,
+	"no_power":                    2 * time.Second,
+	"line_of_sight":               3 * time.Second,
+	"target_not_in_line_of_sight": 3 * time.Second,
+	"equipped_item":               30 * time.Second, // Shoot without a wand equipped
+	"equipped_item_class":         30 * time.Second,
+	"no_pet":                      time.Minute,      // Call Pet of a hunter who has no pet to call (pet.go)
+	"no_ammo":                     30 * time.Second, // a hunter's shots without ammo in the quiver (hunter.go)
+	"need_ammo":                   30 * time.Second,
+	"not_ready":                   500 * time.Millisecond,
+	"not_standing":                time.Second, // sitting: the engine stands the player up first (stand.go)
+	"not_infront":                 400 * time.Millisecond,
+	"unit_not_infront":            400 * time.Millisecond,
+	"interrupted":                 300 * time.Millisecond,
+	"moving":                      500 * time.Millisecond,
+	"spell_in_progress":           400 * time.Millisecond,
+	"targets_dead":                2 * time.Second,
+	"bad_targets":                 2 * time.Second,
+	"bad_implicit_targets":        2 * time.Second,
+	"silenced":                    2 * time.Second,
+	"immune":                      5 * time.Second,
+	"target_enemy":                2 * time.Second,
+	"target_friendly":             2 * time.Second,
 }
 
 const defaultHold = time.Second
@@ -653,7 +654,7 @@ func (b *Brain) observeFailures(c *Ctx) {
 	if d > 0 {
 		b.mem.hold(f.SpellID, c.Now.Add(d), f.ReasonName)
 	}
-	if reason == "line_of_sight" {
+	if reason == "line_of_sight" || reason == "target_not_in_line_of_sight" {
 		// The mesh cannot see every wall; the server just did. Let the position rules know, so the player moves instead of
 		// casting into the wall again when the hold ends.
 		// The refusal does not say whom the cast aimed at: only a cast at a hostile mob is a wall to it (not a heal or a buff).

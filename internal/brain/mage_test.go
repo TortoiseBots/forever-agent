@@ -145,7 +145,10 @@ func TestFrostMageCastsFireBlastAtTheFightsMobWhenItIsReady(t *testing.T) {
 // TestFrostMageNovasOnlyWithAMobInsideItsRadius: Frost Nova hits whatever stands within its own 10 yd. A mob 12 yd
 // away must not spend the cast, and one inside the radius must (one live nova in the #353 run hit nothing).
 func TestFrostMageNovasOnlyWithAMobInsideItsRadius(t *testing.T) {
-	r := frost(t)
+	g := newFake(spFrostNova)
+	buffUp(g)
+	g.partyWithTank()
+	r := newRig(t, g, Params{Strategies: []string{"frost_mage"}})
 	r.g.addUnit(mob(mobA, tankG), 45, 0) // the fight's mob is out of every attack spell's range
 	r.tick(100 * time.Millisecond)
 	r.g.addUnit(mob(mobB, tankG), 12, 0) // near, but outside Nova's radius
@@ -436,6 +439,10 @@ func TestARefusedCastBacksOffByTheServersReason(t *testing.T) {
 			for elapsed < 6*time.Second && d == nil {
 				d = r.tick(100 * time.Millisecond)
 				elapsed += 100 * time.Millisecond
+				if c.reason == "line_of_sight" && elapsed == 100*time.Millisecond {
+					// Step out of the LoS-blocked spot (> losBlockMoved) after observeFailures records it, so only the 3 s spell hold is tested.
+					r.g.setSelf(func(u *world.Unit) { u.X = 4 })
+				}
 			}
 			if d == nil || d.Action != "frostbolt" {
 				t.Fatalf("%s: never tried again: %+v idle %q", c.reason, d, r.idle())
@@ -788,7 +795,7 @@ func TestFrostMageTargetPickTable(t *testing.T) {
 				r.g.addUnit(world.Unit{GUID: healG, Type: "player", Name: "Hilda", Class: ClassPriest, InParty: true, Health: 700, MaxHealth: 700}, 10, 0)
 				r.g.addUnit(mob(mobB, healG), 22, 0)
 				r.tick(100 * time.Millisecond)
-				r.g.clk.advance(2100 * time.Millisecond)
+				r.tick(1500 * time.Millisecond)
 				return r, r.g
 			},
 			wantID: mobB,
@@ -812,13 +819,13 @@ func TestFrostMageTargetPickTable(t *testing.T) {
 				}
 				r := &rig{t: t, g: g, b: b}
 				r.tick(100 * time.Millisecond)
-				r.g.clk.advance(2100 * time.Millisecond)
+				r.tick(1500 * time.Millisecond)
 				return r, g
 			},
 			wantID: mobB,
 		},
 		{
-			name: "party pick skips crowd-controlled and flagged mobs for un-CCd attacker",
+			name: "party pick skips crowd-controlled and confused mobs for un-CCd attacker",
 			setup: func(t *testing.T) (*rig, *fakeGame) {
 				r := frost(t)
 				r.g.mutate(tankG, func(u *world.Unit) { u.Target = 0 })
@@ -826,16 +833,63 @@ func TestFrostMageTargetPickTable(t *testing.T) {
 				r.g.addUnit(world.Unit{GUID: healG, Type: "player", Name: "Hilda", Class: ClassPriest, InParty: true, Health: 700, MaxHealth: 700}, 10, 0)
 				sheep := mob(mobA, healG)
 				sheep.Auras = []world.Aura{{Name: "Polymorph", SpellID: spPolymorph, Harmful: true}}
-				stunned := mob(world.GUID(102), healG)
-				stunned.Flags = unitFlagStunned
+				confused := mob(world.GUID(102), healG)
+				confused.Flags = unitFlagConfused
 				r.g.addUnit(sheep, 18, 0)
-				r.g.addUnit(stunned, 20, 0)
+				r.g.addUnit(confused, 20, 0)
 				r.g.addUnit(mob(mobB, healG), 22, 0)
 				r.tick(100 * time.Millisecond)
-				r.g.clk.advance(2100 * time.Millisecond)
+				r.tick(1500 * time.Millisecond)
 				return r, r.g
 			},
 			wantID: mobB,
+		},
+		{
+			name: "stunned party attacker is picked",
+			setup: func(t *testing.T) (*rig, *fakeGame) {
+				r := frost(t)
+				r.g.mutate(tankG, func(u *world.Unit) { u.Target = 0 })
+				r.g.party = append(r.g.party, Member{Name: "Hilda", GUID: healG, Online: true})
+				r.g.addUnit(world.Unit{GUID: healG, Type: "player", Name: "Hilda", Class: ClassPriest, InParty: true, Health: 700, MaxHealth: 700}, 10, 0)
+				stunned := mob(mobB, healG)
+				stunned.Flags = unitFlagStunned
+				r.g.addUnit(stunned, 20, 0)
+				r.tick(100 * time.Millisecond)
+				r.tick(1500 * time.Millisecond)
+				return r, r.g
+			},
+			wantID: mobB,
+		},
+		{
+			name: "gouged and stunned party attacker is picked",
+			setup: func(t *testing.T) (*rig, *fakeGame) {
+				r := frost(t)
+				r.g.mutate(tankG, func(u *world.Unit) { u.Target = 0 })
+				r.g.party = append(r.g.party, Member{Name: "Hilda", GUID: healG, Online: true})
+				r.g.addUnit(world.Unit{GUID: healG, Type: "player", Name: "Hilda", Class: ClassPriest, InParty: true, Health: 700, MaxHealth: 700}, 10, 0)
+				gouged := mob(mobB, healG)
+				gouged.Flags = unitFlagStunned
+				gouged.Auras = []world.Aura{{Name: "Gouge", SpellID: 1776, Harmful: true}}
+				r.g.addUnit(gouged, 20, 0)
+				r.tick(100 * time.Millisecond)
+				r.tick(1500 * time.Millisecond)
+				return r, r.g
+			},
+			wantID: mobB,
+		},
+		{
+			name: "usable tank target is preferred over party attacker",
+			setup: func(t *testing.T) (*rig, *fakeGame) {
+				r := frost(t)
+				r.g.party = append(r.g.party, Member{Name: "Hilda", GUID: healG, Online: true})
+				r.g.addUnit(world.Unit{GUID: healG, Type: "player", Name: "Hilda", Class: ClassPriest, InParty: true, Health: 700, MaxHealth: 700}, 10, 0)
+				r.g.addUnit(mob(mobA, tankG), 22, 0)
+				r.g.addUnit(mob(mobB, healG), 18, 0)
+				r.tick(100 * time.Millisecond)
+				r.tick(1500 * time.Millisecond)
+				return r, r.g
+			},
+			wantID: mobA,
 		},
 		{
 			name: "stale or empty driver focus falls back to mob attacking healer",
@@ -857,7 +911,7 @@ func TestFrostMageTargetPickTable(t *testing.T) {
 				}
 				r := &rig{t: t, g: g, b: b}
 				r.tick(100 * time.Millisecond)
-				r.g.clk.advance(2100 * time.Millisecond)
+				r.tick(1500 * time.Millisecond)
 				return r, g
 			},
 			wantID: mobB,
@@ -875,7 +929,7 @@ func TestFrostMageTargetPickTable(t *testing.T) {
 		})
 	}
 
-	t.Run("tank target out of range is preferred over party attacker", func(t *testing.T) {
+	t.Run("tank target out of range falls back to usable party attacker", func(t *testing.T) {
 		r := frost(t)
 		r.g.party = append(r.g.party, Member{Name: "Hilda", GUID: healG, Online: true})
 		r.g.addUnit(world.Unit{GUID: healG, Type: "player", Name: "Hilda", Class: ClassPriest, InParty: true, Health: 700, MaxHealth: 700}, 10, 0)
@@ -884,15 +938,15 @@ func TestFrostMageTargetPickTable(t *testing.T) {
 		r.tick(100 * time.Millisecond)
 		r.g.clk.advance(2100 * time.Millisecond)
 		ctx := r.b.newCtx(r.g.clk.Now())
-		if f := ValFight.Get(ctx); f.Mob == nil || f.Mob.GUID != mobA || f.Source != "tank" {
-			t.Fatalf("got fight %+v, want tank target mobA", f)
+		if f := ValFight.Get(ctx); f.Mob == nil || f.Mob.GUID != mobB || f.Source != "party" {
+			t.Fatalf("got fight %+v, want party attacker mobB", f)
 		}
-		if d := r.tick(100 * time.Millisecond); d != nil {
-			t.Fatalf("cast %+v instead of holding tank target", d)
+		if d := r.tick(100 * time.Millisecond); d == nil || d.Result != ResultOK || d.Target != mobB {
+			t.Fatalf("expected cast at usable party attacker mobB, got %+v idle=%q", d, r.idle())
 		}
 	})
 
-	t.Run("party pick never breaks sheep, shackle, sap, sleep, or confused/stunned mobs", func(t *testing.T) {
+	t.Run("party pick never breaks sheep, shackle, sap, sleep, or confused mobs", func(t *testing.T) {
 		for _, tc := range []struct {
 			name  string
 			auras []world.Aura
@@ -903,7 +957,6 @@ func TestFrostMageTargetPickTable(t *testing.T) {
 			{name: "sap", auras: []world.Aura{{Name: "Sap", Harmful: true}}},
 			{name: "sleep", auras: []world.Aura{{Name: "Sleep", Harmful: true}}},
 			{name: "confused flag without auras", flags: unitFlagConfused},
-			{name: "stunned flag without auras", flags: unitFlagStunned},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				r := frost(t)
@@ -1007,7 +1060,7 @@ func TestPreCastTargetChecksTable(t *testing.T) {
 		}
 	})
 
-	t.Run("blocked tank target is preferred over party attacker", func(t *testing.T) {
+	t.Run("blocked tank target picks usable party attacker", func(t *testing.T) {
 		g := newFake(spFrostbolt)
 		pf := &posFake{fakeGame: g}
 		buffUp(g)
@@ -1019,8 +1072,9 @@ func TestPreCastTargetChecksTable(t *testing.T) {
 		pf.blocked = wallRect(10, -5, 12, 5) // blocks mobA at (22, 0), clear to mobB at (0, 20)
 		r := rigOn(t, pf, g, Params{Strategies: []string{"frost_mage"}, NoMove: true})
 		r.tick(100 * time.Millisecond)
-		if d := r.tick(2200 * time.Millisecond); d != nil || len(g.castList()) != 0 {
-			t.Fatalf("switched off blocked tank target: decision=%+v casts=%v", d, g.castList())
+		d := r.tick(2200 * time.Millisecond)
+		if d == nil || d.Action != "frostbolt" || d.Target != mobB || d.Result != ResultOK {
+			t.Fatalf("expected frostbolt on usable party attacker mobB, got decision=%+v idle=%q casts=%v", d, r.idle(), g.castList())
 		}
 	})
 }
@@ -1097,6 +1151,30 @@ func TestFrostNovaRadiusAndCooldownGuardTable(t *testing.T) {
 				}
 			})
 
+			t.Run("stunned mob inside radius allows Frost Nova", func(t *testing.T) {
+				for _, sub := range []struct {
+					name  string
+					auras []world.Aura
+				}{
+					{name: "stunned flag"},
+					{name: "gouge with stunned flag", auras: []world.Aura{{Name: "Gouge", SpellID: 1776, Harmful: true}}},
+				} {
+					t.Run(sub.name, func(t *testing.T) {
+						g := newFake(spFrostNova)
+						buffUp(g)
+						stunned := mob(mobA, selfG)
+						stunned.Flags = unitFlagStunned
+						stunned.Auras = sub.auras
+						g.addUnit(stunned, tc.maxDist, 0)
+						r := rigOn(t, &noCooldownFake{fakeGame: g}, g, Params{Strategies: []string{"frost_mage"}, Rotation: tc.rotation})
+						d := r.tick(100 * time.Millisecond)
+						if d == nil || d.Action != "frost_nova" || d.Result != ResultOK {
+							t.Fatalf("expected Frost Nova near stunned mob (%s), got %+v idle=%q", sub.name, d, r.idle())
+						}
+					})
+				}
+			})
+
 			t.Run("crowd-controlled mob inside radius vetoes Frost Nova beside valid target", func(t *testing.T) {
 				for _, hostile := range []bool{true, false} {
 					g := newFake(spFrostNova)
@@ -1140,8 +1218,8 @@ func TestFrostNovaRadiusAndCooldownGuardTable(t *testing.T) {
 				if err := ctx.cast(context.Background(), spColdSnap, selfG); err != nil {
 					t.Fatalf("Cold Snap cast: %v", err)
 				}
-				g.st.Clear(spFrostNova)
-				if d4 := r.tick(time.Millisecond); d4 == nil || d4.Action != "frost_nova" || d4.Result != ResultOK {
+				g.st.ClearAll()
+				if d4 := r.tick(400 * time.Millisecond); d4 == nil || d4.Action != "frost_nova" || d4.Result != ResultOK {
 					t.Fatalf("Frost Nova still held after Cold Snap: %+v idle=%q", d4, r.idle())
 				}
 			})

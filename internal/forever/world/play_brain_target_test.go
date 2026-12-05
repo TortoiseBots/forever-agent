@@ -737,55 +737,59 @@ func TestPlayCastBadTargetsDoNotAccumulateAcrossTargets(t *testing.T) {
 	})
 }
 
-// TestPlayBrainBadTargetsRefusalFallsThroughToNextMobImmediately verifies that a bad-targets refusal on one
-// target does not hold Frostbolt on the next tick for another eligible target.
+// TestPlayBrainTargetRefusalFallsThroughToNextMobImmediately verifies that target-specific refusals on one
+// target do not hold Frostbolt on the next tick for another eligible target.
 func TestPlayBrainBadTargetsRefusalFallsThroughToNextMobImmediately(t *testing.T) {
-	f, s := newBrainTargetSession(t)
-	healer := unitGUID(561)
-	mob2 := unitGUID(562)
-	s.party = party.NewState()
-	s.party.RosterValid = true
-	s.party.InParty = true
-	s.party.SelfGUID = s.self
-	s.party.Members = map[wire.GUID]*party.Member{
-		healer: {GUID: healer, Name: "Hilda", Connected: true, Full: true, Health: 700, MaxHealth: 700, Class: brain.ClassPriest},
-	}
-	s.party.Order = []wire.GUID{healer}
-	addBrainUnit(t, s, brainUnitSpec{guid: healer, typ: objects.TypeUnit, x: 1003, y: 2000, z: 50, entry: 6,
-		faction: brainFriendlyFaction, class: brain.ClassPriest, level: 16, health: 700, maxHealth: 700})
-	addBrainUnit(t, s, brainUnitSpec{guid: mob2, typ: objects.TypeUnit, x: 1015, y: 2000, z: 50, entry: 6,
-		faction: 0, target: healer, inCombat: true, level: 16, health: 500, maxHealth: 500})
+	for _, reason := range []string{"bad targets", "target not in line of sight", "target friendly"} {
+		t.Run(reason, func(t *testing.T) {
+			f, s := newBrainTargetSession(t)
+			healer := unitGUID(561)
+			mob2 := unitGUID(562)
+			s.party = party.NewState()
+			s.party.RosterValid = true
+			s.party.InParty = true
+			s.party.SelfGUID = s.self
+			s.party.Members = map[wire.GUID]*party.Member{
+				healer: {GUID: healer, Name: "Hilda", Connected: true, Full: true, Health: 700, MaxHealth: 700, Class: brain.ClassPriest},
+			}
+			s.party.Order = []wire.GUID{healer}
+			addBrainUnit(t, s, brainUnitSpec{guid: healer, typ: objects.TypeUnit, x: 1003, y: 2000, z: 50, entry: 6,
+				faction: brainFriendlyFaction, class: brain.ClassPriest, level: 16, health: 700, maxHealth: 700})
+			addBrainUnit(t, s, brainUnitSpec{guid: mob2, typ: objects.TypeUnit, x: 1015, y: 2000, z: 50, entry: 6,
+				faction: 0, target: healer, inCombat: true, level: 16, health: 500, maxHealth: 500})
 
-	p := newPlayPlayer(context.Background(), s)
-	if err := p.useBrain("frost_mage", nil, "run-1"); err != nil {
-		t.Fatalf("useBrain: %v", err)
-	}
-	var casts []targetCast
-	p.castPort = func(_ context.Context, spell uint32, target wire.GUID) (string, error) {
-		casts = append(casts, targetCast{spell: spell, target: target})
-		if target == f.target {
-			return "bad targets", nil
-		}
-		return "success", nil
-	}
-	if err := p.Attack(f.target); err != nil {
-		t.Fatalf("Attack: %v", err)
-	}
-	// Advance past opening delay so Frostbolt tries f.target and gets "bad targets".
-	for range 3 {
-		f.now = f.now.Add(time.Second)
-		if err := p.FightTick(context.Background(), f.target); err != nil {
-			t.Fatalf("FightTick: %v", err)
-		}
-	}
-	// Very next tick (200 ms later, well inside ErrorHold 1 s): Frostbolt must immediately fire at mob2.
-	casts = nil
-	f.now = f.now.Add(200 * time.Millisecond)
-	if err := p.FightTick(context.Background(), f.target); err != nil {
-		t.Fatalf("next FightTick: %v", err)
-	}
-	if len(casts) != 1 || casts[0].spell != 116 || casts[0].target != mob2 {
-		t.Fatalf("expected immediate Frostbolt at mob2 after bad_targets on skull, got casts=%+v events=%s", casts, brainEventKinds(s))
+			p := newPlayPlayer(context.Background(), s)
+			if err := p.useBrain("frost_mage", nil, "run-1"); err != nil {
+				t.Fatalf("useBrain: %v", err)
+			}
+			var casts []targetCast
+			p.castPort = func(_ context.Context, spell uint32, target wire.GUID) (string, error) {
+				casts = append(casts, targetCast{spell: spell, target: target})
+				if target == f.target {
+					return reason, nil
+				}
+				return "success", nil
+			}
+			if err := p.Attack(f.target); err != nil {
+				t.Fatalf("Attack: %v", err)
+			}
+			// Advance past opening delay so Frostbolt tries f.target and gets the refusal.
+			for range 3 {
+				f.now = f.now.Add(time.Second)
+				if err := p.FightTick(context.Background(), f.target); err != nil {
+					t.Fatalf("FightTick: %v", err)
+				}
+			}
+			// Very next tick (200 ms later, well inside ErrorHold 1 s): Frostbolt must immediately fire at mob2.
+			casts = nil
+			f.now = f.now.Add(200 * time.Millisecond)
+			if err := p.FightTick(context.Background(), f.target); err != nil {
+				t.Fatalf("next FightTick: %v", err)
+			}
+			if len(casts) != 1 || casts[0].spell != 116 || casts[0].target != mob2 {
+				t.Fatalf("expected immediate Frostbolt at mob2 after %q on skull, got casts=%+v events=%s", reason, casts, brainEventKinds(s))
+			}
+		})
 	}
 }
 
