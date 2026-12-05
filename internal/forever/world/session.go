@@ -3274,7 +3274,10 @@ func isLinkIOError(err error) bool {
 	var opErr *net.OpError
 	return errors.As(err, &opErr) || errors.Is(err, net.ErrClosed) ||
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)
+		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) ||
+		// A frame written in part leaves the stream unusable whatever ended the write: the connection is lost, not
+		// the operation (a context that ran out during a backpressured write included).
+		errors.Is(err, worldconn.ErrPartialWrite)
 }
 
 var errWaitTimeout = errors.New("world: wait timed out")

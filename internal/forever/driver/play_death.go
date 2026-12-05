@@ -199,6 +199,9 @@ const (
 	// (CORPSE_RECLAIM_RADIUS, Corpse.h:38), and the walk stops a few yards short of that so a position error cannot
 	// make the packet ignored.
 	playCorpseReach = 34.0
+	// playCorpseStandYd is where the walk aims: a yard inside the reclaim radius, so a route point rounded onto it
+	// still leaves the ghost within the server's own reach.
+	playCorpseStandYd = playCorpseReach - 1
 )
 
 // corpseExpired reports whether the corpse run's budget is spent, and stops the run when it is. Every step of the
@@ -290,10 +293,20 @@ func (p *playRun) corpseRun(ctx context.Context, until time.Time) bool {
 					p.rec.Event(p.now(), "corpse_pack", map[string]any{"near_yd": near})
 					lastPack = near
 				}
-				// A clear stand may lie behind the ghost (the route back out of the corridor), not only between it
-				// and the corpse: the ring around the corpse is searched, not just the route in.
-				if !p.clearStandAround(ctx, corpse.Pos, deadline) {
+				// A clear point on the way in (the route's own points, which a ring can miss in a narrow room), then a
+				// stand behind the ghost on the ring around the corpse; when neither finds one, the pack is waited
+				// out.
+				if !p.standOnRoute(ctx, corpse.Pos, deadline) {
 					return false
+				}
+				p.refreshSelf()
+				if p.ports.Player.Phase() == PhaseAlive {
+					return true
+				}
+				if near = p.reviveNearestYd(p.self, p.ports.World.Units()); near <= reviveSafeYd {
+					if !p.clearStandAround(ctx, corpse.Pos, deadline) {
+						return false
+					}
 				}
 				p.refreshSelf()
 				if p.ports.Player.Phase() == PhaseAlive {
@@ -325,7 +338,7 @@ func (p *playRun) corpseRun(ctx context.Context, until time.Time) bool {
 				if p.corpseExpired(deadline) {
 					return false
 				}
-				opCtx, cancel := context.WithDeadline(ctx, deadline)
+				opCtx, cancel := context.WithTimeout(ctx, deadline.Sub(p.now()))
 				err := p.ports.Player.ReclaimCorpse(opCtx, func() {
 					p.rec.Event(p.now(), "reclaim_sent", nil)
 				})
@@ -353,6 +366,81 @@ func (p *playRun) corpseRun(ctx context.Context, until time.Time) bool {
 			return false
 		}
 	}
+}
+
+// playGhostPace is the ghost's walking speed (the release's own run speed is 8.75 yd/s; the floor is used so a
+// segment the budget cannot finish is not started). It only bounds a walk, never paces it.
+const playGhostPace = 7.0
+
+// walkSegment walks one segment of a corpse-run route under the recovery deadline: a segment the budget cannot finish
+// is the budget's end (the run stops `recover`), the walk itself is bounded by the time left, and a walk the deadline
+// ended is never a link error.
+func (p *playRun) walkSegment(ctx context.Context, seg [][3]float32, deadline time.Time) bool {
+	left := deadline.Sub(p.now())
+	if left <= 0 {
+		p.stop("recover")
+		return false
+	}
+	var yd float64
+	for i := 1; i < len(seg); i++ {
+		yd += dist3(Vec3(seg[i-1]), Vec3(seg[i]))
+	}
+	if time.Duration(yd/playGhostPace*float64(time.Second)) >= left {
+		p.stop("recover")
+		return false
+	}
+	opCtx, cancel := context.WithTimeout(ctx, left)
+	err := p.ports.Walker.Walk(opCtx, seg)
+	expired := opCtx.Err() != nil
+	cancel()
+	if err != nil {
+		if expired || errors.Is(err, context.DeadlineExceeded) {
+			p.stop("recover")
+			return false
+		}
+		p.playerErr(err, "recover")
+		return false
+	}
+	return true
+}
+
+// standOnRoute moves the ghost to a clear point within the corpse's reclaim radius that lies on the route toward the
+// corpse (the walk's own points): a narrow room or a bent corridor can hide those from a ring drawn around the corpse.
+// It reports true when it reached such a point or the route offers none (the ring's turn); false only on a lost link or
+// a spent budget.
+func (p *playRun) standOnRoute(ctx context.Context, corpse Vec3, deadline time.Time) bool {
+	route, err := p.ports.Walker.Path(p.self, corpse)
+	if err != nil {
+		p.playerErr(err, "recover")
+		return false
+	}
+	if route.Kind == navmesh.RouteNone || len(route.Points) == 0 {
+		return true
+	}
+	units := p.ports.World.Units()
+	idx := -1
+	for i, pt := range route.Points {
+		if dist3(pt, corpse) <= playCorpseStandYd && p.reviveNearestYd(pt, units) > reviveSafeYd {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 || dist3(p.self, route.Points[idx]) <= 0.5 {
+		return true
+	}
+	for _, seg := range SplitRoute(route.Points[:idx+1], PlaySegmentYd) {
+		if p.ports.Player.Phase() == PhaseAlive {
+			return true
+		}
+		if p.corpseExpired(deadline) {
+			return false
+		}
+		if !p.walkSegment(ctx, seg, deadline) {
+			return false
+		}
+	}
+	p.refreshSelf()
+	return true
 }
 
 // clearStandAround moves the ghost to a clear stand within the reclaim radius of its corpse when the ground it holds
@@ -399,8 +487,7 @@ func (p *playRun) clearStandAround(ctx context.Context, corpse Vec3, deadline ti
 		if p.corpseExpired(deadline) {
 			return false
 		}
-		if err := p.ports.Walker.Walk(ctx, seg); err != nil {
-			p.playerErr(err, "recover")
+		if !p.walkSegment(ctx, seg, deadline) {
 			return false
 		}
 	}
@@ -410,7 +497,11 @@ func (p *playRun) clearStandAround(ctx context.Context, corpse Vec3, deadline ti
 
 // corpseQuery asks where the corpse lies, bounded by the corpse run's deadline so the answer cannot outlive it.
 func (p *playRun) corpseQuery(ctx context.Context, deadline time.Time) (PlayCorpse, error) {
-	opCtx, cancel := context.WithDeadline(ctx, deadline)
+	left := deadline.Sub(p.now())
+	if left <= 0 {
+		return PlayCorpse{}, context.DeadlineExceeded
+	}
+	opCtx, cancel := context.WithTimeout(ctx, left)
 	defer cancel()
 	return p.ports.Player.CorpseLocation(opCtx)
 }
@@ -462,8 +553,7 @@ func (p *playRun) corpseWalk(ctx context.Context, corpse Vec3, until time.Time) 
 				if p.corpseExpired(until) {
 					return false
 				}
-				if err := p.ports.Walker.Walk(ctx, seg); err != nil {
-					p.playerErr(err, "recover")
+				if !p.walkSegment(ctx, seg, until) {
 					return false
 				}
 			}
@@ -491,7 +581,7 @@ func (p *playRun) corpseStand(points []Vec3, corpse Vec3) (int, bool) {
 	units := p.ports.World.Units()
 	best, bestClear := -1, math.Inf(-1)
 	for i, pt := range points {
-		if dist3(pt, corpse) > playCorpseReach {
+		if dist3(pt, corpse) > playCorpseStandYd {
 			continue
 		}
 		clear := p.reviveNearestYd(pt, units)

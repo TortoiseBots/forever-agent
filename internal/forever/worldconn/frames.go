@@ -3,6 +3,7 @@ package worldconn
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -11,6 +12,12 @@ import (
 
 	"github.com/pjerra/forever-agent/internal/forever/wire"
 )
+
+// ErrPartialWrite is a frame write that emitted some bytes and then failed. Whatever ended the write (a context that
+// ran out during a backpressured write included), the peer holds a truncated frame and the stream — encrypted with a
+// per-frame counter — can no longer be trusted: the connection is dead, not retryable. A write that emitted nothing is
+// a plain error and spends no frame counter.
+var ErrPartialWrite = errors.New("worldconn: a frame was written in part")
 
 // Packet is one server packet after decryption and decompression.
 type Packet struct {
@@ -232,10 +239,14 @@ func (c *conn) sendFrame(ctx context.Context, core uint32, payload []byte) error
 	if err != nil {
 		if n == 0 {
 			// Nothing reached the wire (the context ended or the deadline ran out before the first byte): the
-			// counter is still the next one the server expects. A frame written in part is lost with its stream.
+			// counter is still the next one the server expects.
 			c.sendSeq--
+			return fmt.Errorf("worldconn: sending %s: %w", wire.ClientName(core), contextError(ctx, err))
 		}
-		return fmt.Errorf("worldconn: sending %s: %w", wire.ClientName(core), contextError(ctx, err))
+		// A frame written in part is lost with its stream: the peer holds a truncated frame and the counter has
+		// moved, so no later frame can be trusted. The caller must treat the link as dead (ErrPartialWrite says so
+		// even when the context ended the write and contextError would hide the socket error).
+		return fmt.Errorf("worldconn: sending %s: %w: %w", wire.ClientName(core), ErrPartialWrite, contextError(ctx, err))
 	}
 	return nil
 }

@@ -1876,3 +1876,63 @@ func TestPlayRaidFullWipeFindsAClearStandBehindTheGhost(t *testing.T) {
 		t.Fatalf("the leader was raised %.1f yd from the live hostile; want a clear stand (%.0f yd)", near, reviveSafeYd)
 	}
 }
+
+// TestPlayRaidFullWipeFallsBackToTheRouteStand: the pack walks onto the stand after the walk chose it, and the navmesh
+// has no route to any point around the corpse (the ring's probes all answer none) while the route to the corpse itself
+// is walkable and a point of it is clear. The ghost walks that point and reclaims: the ring is a second search, never
+// the only one.
+func TestPlayRaidFullWipeFallsBackToTheRouteStand(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{60, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseDead
+	corpse := Vec3{60, 0, 0}
+	portal := rig.route.Portal.Pos
+	f.PathFunc = func(from, to Vec3) navmesh.Route {
+		if to == corpse || to == portal {
+			return corpseRoute(from, to, 4)
+		}
+		return navmesh.Route{Kind: navmesh.RouteNone}
+	}
+	f.ReclaimAfter = 60 * time.Second
+	start := f.Clock.Now()
+	// The walk stops at the first clear point inside the reach (26 yd); the pack then takes that ground while the
+	// announced delay runs, leaving the corpse's own approach clear.
+	f.Clock.After(20*time.Second, func() {
+		f.AddUnit(Unit{GUID: fightGUID(9), Entry: 11320, Pos: Vec3{26, -30, 0}, HP: 1000, MaxHP: 1000})
+	})
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		p.rec.Finish(p.now(), p.stopReason, "")
+		var names []string
+		if tf, err := trace.Read(p.rec.TracePath()); err == nil {
+			for _, ev := range tf.Events {
+				if ev.Ev == "corpse_path_failed" || ev.Ev == "corpse_query" || ev.Ev == "corpse_pack" || ev.Ev == "corpse_reach" {
+					names = append(names, fmt.Sprint(ev.Ev, ev.D))
+				}
+			}
+		}
+		t.Fatalf("wipe = %q; want %s (stop %q): %v", next, StateRest, p.stopReason, names)
+	}
+	if f.Reclaims != 1 {
+		t.Fatalf("reclaims = %d; want the corpse reclaimed once", f.Reclaims)
+	}
+	if f.ReclaimedAt.Sub(start) < 20*time.Second {
+		t.Fatalf("the reclaim went out before the pack arrived: %v", f.ReclaimedAt)
+	}
+	p.rec.Finish(p.now(), p.stopReason, "")
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	if n := len(events(tf, "corpse_pack")); n == 0 {
+		var names []string
+		for _, ev := range tf.Events {
+			names = append(names, fmt.Sprint(ev.Ev, ev.D))
+		}
+		t.Fatalf("the trace has no corpse_pack event for the pack that took the stand: %v", names)
+	}
+	if n := len(events(tf, "corpse_path_failed")); n != 0 {
+		t.Fatalf("corpse_path_failed events = %d; want none (the route to the corpse is walkable)", n)
+	}
+}
