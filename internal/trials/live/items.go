@@ -3240,36 +3240,17 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 					// restore is never claimed proved.
 					ok = false
 					notes = append(notes, "UNPROVEN: "+rnote)
-					ures, ulines, uerr := p.unequipBench(ctx, character, g.GUID)
-					if p.Ledger != nil {
-						p.Ledger.Add(map[string]any{"kind": "kit_restore", "bot": character, "item_id": g.Item,
-							"item_guid": g.GUID, "step": "unequip", "result": ures.Result, "why": ures.Why,
-							"reply": firstLines(ulines), "error": errText(uerr)})
-					}
-					moved := false
-					switch {
-					case uerr != nil:
-						fail("item %d (instance %s): the bench's worn copy cannot be unequipped: %s", g.Item, g.GUID, tbErrText(uerr, ulines))
-					case ures.Moved():
-						moved = true
-					case ures.Why == "not-worn":
-						moved = true
-					case ures.Why == "no-such-item":
-						moved = true // the copy is gone; nothing left to take off
-						notes = append(notes, fmt.Sprintf("item %d (instance %s): the bench's copy is no longer on the character", g.Item, g.GUID))
-					default:
-						why := ures.Why
-						if why == "" {
-							why = "no reason"
-						}
-						fail("item %d (instance %s): the module did not take the bench's copy off (%s); left in place", g.Item, g.GUID, why)
-					}
-					if !moved {
+					if !p.unequipOrSwapBenchKit(ctx, character, g, destSlot, displaced, fail, &notes) {
 						continue
 					}
 				case !rok:
+					// Never mark proven on a refused remove; still fall back
+					// to unequip/swap so the hire's own gear is restored and
+					// verified by re-reading the worn list.
 					fail("item %d (instance %s): %s", g.Item, g.GUID, rnote)
-					continue
+					if !p.unequipOrSwapBenchKit(ctx, character, g, destSlot, displaced, fail, &notes) {
+						continue
+					}
 				}
 				if merr := p.grantsFor(character).markKit(p.Server, character, g.Item, g.GUID, false, -1, displaced, offhand); merr != nil {
 					notes = append(notes, fmt.Sprintf("item %d (instance %s): the copy is off but its record cannot be cleared (%s)", g.Item, g.GUID, merr))
@@ -3379,8 +3360,9 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 			clearAfter = append(clearAfter, g)
 		}
 	}
-	// The undo is only done when the hire's own pieces are proved worn again.
-	if len(originals) > 0 {
+	// The undo is only done when the worn list is re-read and proves the
+	// bench's kit items are off and the hire's own pieces are worn again.
+	if len(originals) > 0 || len(kit) > 0 {
 		slots, serr := p.gearSlots(ctx, character)
 		if serr != nil {
 			fail("the gear read that must prove the hire's own pieces are worn failed (%s)", tbErrText(serr, nil))
@@ -3388,6 +3370,14 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 			for _, guid := range originals {
 				if _, worn := wornSlotByGUID(slots, guid); !worn {
 					fail("the hire's own piece %s is not worn after the restore", guid)
+				}
+			}
+			for _, g := range kit {
+				if strings.TrimSpace(g.GUID) == "" {
+					continue
+				}
+				if _, worn := wornSlotByGUID(slots, g.GUID); worn {
+					fail("item %d (instance %s): still worn after the restore", g.Item, g.GUID)
 				}
 			}
 		}
@@ -3403,6 +3393,55 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 		}
 	}
 	return ok, notes
+}
+
+// unequipOrSwapBenchKit moves a worn kit copy off the body when removeitem is
+// unsupported or refused: it tries `.tb unequip` first, and if that fails and
+// a displaced original piece is recorded, equips the original via the swap path.
+func (p *Provisioner) unequipOrSwapBenchKit(ctx context.Context, character string, g ItemGrant, destSlot int, displaced string, fail func(string, ...any), notes *[]string) bool {
+	ures, ulines, uerr := p.unequipBench(ctx, character, g.GUID)
+	if p.Ledger != nil {
+		p.Ledger.Add(map[string]any{"kind": "kit_restore", "bot": character, "item_id": g.Item,
+			"item_guid": g.GUID, "step": "unequip", "result": ures.Result, "why": ures.Why,
+			"reply": firstLines(ulines), "error": errText(uerr)})
+	}
+	switch {
+	case uerr == nil && ures.Moved():
+		return true
+	case uerr == nil && ures.Why == "not-worn":
+		return true
+	case uerr == nil && ures.Why == "no-such-item":
+		*notes = append(*notes, fmt.Sprintf("item %d (instance %s): the bench's copy is no longer on the character", g.Item, g.GUID))
+		return true
+	}
+	if strings.TrimSpace(displaced) != "" && destSlot >= 0 {
+		eres, eerr := p.equipBench(ctx, character, displaced)
+		if p.Ledger != nil {
+			p.Ledger.Add(map[string]any{"kind": "kit_restore", "bot": character, "item_id": g.Item,
+				"item_guid": displaced, "step": "swap_displaced", "result": eres.Result, "why": eres.Why,
+				"error": errText(eerr)})
+		}
+		if eerr == nil && eres.Result == "equipped" {
+			after, aerr := p.gearSlots(ctx, character)
+			if aerr == nil {
+				_, kitStillWorn := wornSlotByGUID(after, g.GUID)
+				_, ownWorn := wornSlotByGUID(after, displaced)
+				if !kitStillWorn && ownWorn {
+					return true
+				}
+			}
+		}
+	}
+	if uerr != nil {
+		fail("item %d (instance %s): the bench's worn copy cannot be unequipped: %s", g.Item, g.GUID, tbErrText(uerr, ulines))
+		return false
+	}
+	why := ures.Why
+	if why == "" {
+		why = "no reason"
+	}
+	fail("item %d (instance %s): the module did not take the bench's copy off (%s); left in place", g.Item, g.GUID, why)
+	return false
 }
 
 // clearGivenReplayed is ClearGiven for a setup's leftover check. When the clear

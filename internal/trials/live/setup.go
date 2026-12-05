@@ -2,6 +2,7 @@ package live
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -180,9 +181,13 @@ func (s *LiveSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) 
 	perCharacter := grants == ""
 	r.GrantPath = grants
 	r.GrantPerCharacter = perCharacter
-	r.SessionPath = s.sessionPathOf(r)
 	player := s.playerOr(r)
 	r.Player = player
+	if strings.TrimSpace(s.SessionPath) != "" {
+		r.SessionPath = s.SessionPath
+	} else {
+		r.SessionPath = SessionPathFor(s.Server, player)
+	}
 	if reason, blocked := r.Blocked.Reason(player); blocked {
 		return nil, &skippedTrial{needs: "bot_items",
 			why: "character " + player + " is blocked by an earlier trial's teardown: " + reason + "; the trial does not start"}
@@ -211,9 +216,9 @@ func (s *LiveSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) 
 	}
 	prov.OnHireGUID = func(name, guid string) { r.noteHire(name, guid) }
 	ps := &PlayerSetup{Client: s.clientOr(r), TB: tb, Guard: r.Guard, Ledger: s.ledgerOr(r),
-		Player: s.playerOr(r), Timeout: s.Timeout}
+		Player: player, Timeout: s.Timeout}
 
-	guids := map[string]any{"player": playerGUIDOf(r, s), "bot": nil, "pet": nil, "mobs": []any{}, "marked": nil}
+	guids := map[string]any{"player": "", "bot": nil, "pet": nil, "mobs": []any{}, "marked": nil}
 	checks := []any{}
 	// The character the previous trial left dead or fighting is made ready
 	// before any setup step: a corpse refuses the stance cast (the AFTER-8
@@ -233,6 +238,7 @@ func (s *LiveSetup) Run(ctx context.Context, r *Repeat) (map[string]any, error) 
 			}, nil
 		}
 	}
+	guids["player"] = playerGUIDOf(r, s)
 	// Player side first (level, talents, stance, visible, forced role). The
 	// visibility read-back needs the hire's name, so it finalizes after
 	// provisioning below; here the row stays (failed, retried once) to keep
@@ -424,14 +430,14 @@ func (s *LiveSetup) playerOr(r *Repeat) string {
 	if s.Player != "" {
 		return s.Player
 	}
-	if st, err := r.Client.StatusOf(context.Background()); err == nil && st.Character != "" {
+	if st, err, _ := statusReadWithRetry(context.Background(), r.Client); err == nil && st.Character != "" {
 		return st.Character
 	}
 	return "Acmd"
 }
 
 func playerGUIDOf(r *Repeat, s *LiveSetup) string {
-	st, err := s.clientOr(r).StatusOf(context.Background())
+	st, err, _ := statusReadWithRetry(context.Background(), s.clientOr(r))
 	if err != nil {
 		return ""
 	}
@@ -586,6 +592,81 @@ func (s *LiveSetup) combatPollVal() time.Duration {
 	return time.Second
 }
 
+const (
+	statusReadTimeoutReason = "status read timed out"
+	statusSetupAttempts     = 2
+	playerDeadSetupReason   = "player dead at setup"
+	playerReviveDefaultWait = 6 * time.Second
+)
+
+func (s *LiveSetup) reviveWaitVal() time.Duration {
+	if s.CombatWait > 0 {
+		return s.CombatWait
+	}
+	return playerReviveDefaultWait
+}
+
+// ensurePlayerAlive checks if the player is dead before gear steps; if dead,
+// it sends `.revive` and waits within a short cap until alive, returning
+// playerDeadSetupReason if the death persists.
+func (s *LiveSetup) ensurePlayerAlive(ctx context.Context, r *Repeat) string {
+	cl := s.clientOr(r)
+	st, err, _ := statusReadWithRetry(ctx, cl)
+	if err != nil || !st.Dead {
+		return ""
+	}
+	g := s.guardOr(r)
+	if g == nil {
+		return playerDeadSetupReason
+	}
+	if serr := g.Send(ctx, "revive", TargetSelf, st.GUID); serr != nil {
+		return playerDeadSetupReason
+	}
+	return s.waitPlayerAlive(ctx, cl)
+}
+
+// isStatusTimeout reports whether err from StatusOf is a call timeout or
+// aborted call while the parent context is still live.
+func isStatusTimeout(ctx context.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
+	if CallAborted(err) {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "timed out") || strings.Contains(low, "timeout")
+}
+
+// statusReadWithRetry reads StatusOf up to statusSetupAttempts times on a
+// fresh call when a read times out. timedOut is true when the last failure was
+// a timeout.
+func statusReadWithRetry(ctx context.Context, cl *Client) (Status, error, bool) {
+	var lastErr error
+	timedOut := false
+	for attempt := 0; attempt < statusSetupAttempts; attempt++ {
+		if ctx != nil && ctx.Err() != nil {
+			if lastErr != nil {
+				return Status{}, lastErr, timedOut
+			}
+			return Status{}, ctx.Err(), false
+		}
+		st, err := cl.StatusOf(ctx)
+		if err == nil {
+			return st, nil, false
+		}
+		lastErr = err
+		timedOut = isStatusTimeout(ctx, err)
+		if !timedOut {
+			return Status{}, err, false
+		}
+	}
+	return Status{}, lastErr, timedOut
+}
+
 // ensurePlayerReady revives the slot character when a dead read names it (the
 // GM's own `.revive`: with no name it raises the sender, cs_misc.cpp
 // HandleReviveCommand) and waits until it is out of combat. A nil row means
@@ -596,8 +677,11 @@ func (s *LiveSetup) combatPollVal() time.Duration {
 // does not raise a live character's health.
 func (s *LiveSetup) ensurePlayerReady(ctx context.Context, r *Repeat) map[string]any {
 	cl := s.clientOr(r)
-	st, err := cl.StatusOf(ctx)
+	st, err, timedOut := statusReadWithRetry(ctx, cl)
 	if err != nil {
+		if timedOut {
+			return rowOf("player_state", false, "unreadable", statusReadTimeoutReason)
+		}
 		return rowOf("player_state", false, "unreadable", "UNVERIFIED: the player's status cannot be read: "+err.Error())
 	}
 	name := st.Character
@@ -607,10 +691,10 @@ func (s *LiveSetup) ensurePlayerReady(ctx context.Context, r *Repeat) map[string
 	if st.Dead {
 		g := s.guardOr(r)
 		if g == nil {
-			return rowOf("player_state", false, "dead", "the player "+name+" is dead and no GM guard can revive it")
+			return rowOf("player_state", false, "dead", playerDeadSetupReason)
 		}
 		if serr := g.Send(ctx, "revive", TargetSelf, st.GUID); serr != nil {
-			return rowOf("player_state", false, "dead", ".revive "+name+": "+serr.Error()+"; the player stays dead")
+			return rowOf("player_state", false, "dead", playerDeadSetupReason)
 		}
 		if why := s.waitPlayerAlive(ctx, cl); why != "" {
 			return rowOf("player_state", false, "dead", why)
@@ -624,14 +708,14 @@ func (s *LiveSetup) ensurePlayerReady(ctx context.Context, r *Repeat) map[string
 
 // waitPlayerAlive polls the player's own status until it is alive.
 func (s *LiveSetup) waitPlayerAlive(ctx context.Context, cl *Client) string {
-	deadline := time.Now().Add(s.combatWaitVal())
+	deadline := time.Now().Add(s.reviveWaitVal())
 	for {
-		st, err := cl.StatusOf(ctx)
+		st, err, _ := statusReadWithRetry(ctx, cl)
 		if err == nil && !st.Dead {
 			return ""
 		}
 		if !time.Now().Before(deadline) {
-			return "the player is still dead after .revive"
+			return playerDeadSetupReason
 		}
 		sleepCtx(ctx, s.combatPollVal())
 	}
@@ -646,8 +730,11 @@ func (s *LiveSetup) waitPlayerAlive(ctx context.Context, cl *Client) string {
 func (s *LiveSetup) waitOwnCombat(ctx context.Context, cl *Client, g *Guard) string {
 	deadline := time.Now().Add(s.combatWaitVal())
 	for {
-		st, err := cl.StatusOf(ctx)
+		st, err, timedOut := statusReadWithRetry(ctx, cl)
 		if err != nil {
+			if timedOut {
+				return statusReadTimeoutReason
+			}
 			return "UNVERIFIED: the player's status cannot be read: " + err.Error()
 		}
 		if !st.InCombat {
@@ -684,8 +771,11 @@ func endOwnFight(ctx context.Context, cl *Client, g *Guard, st Status, wait, pol
 	}
 	deadline := time.Now().Add(wait)
 	for {
-		after, err := cl.StatusOf(ctx)
+		after, err, timedOut := statusReadWithRetry(ctx, cl)
 		if err != nil {
+			if timedOut {
+				return statusReadTimeoutReason
+			}
 			return "the status cannot be read after .combatstop: " + err.Error()
 		}
 		if !after.InCombat {
@@ -717,6 +807,15 @@ func (s *LiveSetup) playerGearRows(ctx context.Context, r *Repeat, trial map[str
 	// (EQUIP_ERR_NOT_IN_COMBAT), so the gear rows wait the fight out first.
 	// The failed wait is the gear rows' own failure: the readiness row
 	// (`player_state`) is the pre-setup check's and is never appended twice.
+	if why := s.ensurePlayerAlive(ctx, r); why != "" {
+		if wanted["player_gear"] {
+			out = append(out, rowOf("player_gear", false, nil, why))
+		}
+		if wanted["player_no_shield"] {
+			out = append(out, rowOf("player_no_shield", false, nil, why))
+		}
+		return out
+	}
 	if why := s.waitOwnCombat(ctx, s.clientOr(r), s.guardOr(r)); why != "" {
 		if wanted["player_gear"] {
 			out = append(out, rowOf("player_gear", false, nil, why))
@@ -927,6 +1026,9 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 			// teardown before any later read can fail (nil is a no-op).
 			io.recordLanding(orig.GUID, pl.slot, landing)
 			if uerr != nil {
+				if errors.Is(uerr, errPlayerDeadAtSetup) || isPlayerDeadErr(uerr) {
+					return rowOf("player_gear", false, entries, playerDeadSetupReason)
+				}
 				return rowOf("player_gear", false, entries, fmt.Sprintf("take item %d off slot %d: %s (the move is recorded for the teardown)", orig.Entry, pl.slot, uerr.Error()))
 			}
 			if !moved {
@@ -992,6 +1094,9 @@ func (s *LiveSetup) ensurePlayerGearFor(ctx context.Context, r *Repeat, trial ma
 			_ = st.save(path)
 		}
 		if eerr != nil {
+			if errors.Is(eerr, errPlayerDeadAtSetup) || isPlayerDeadErr(eerr) {
+				return rowOf("player_gear", false, entries, playerDeadSetupReason)
+			}
 			return rowOf("player_gear", false, entries, fmt.Sprintf("put item %d (%s) in slot %d: %s", entry, pl.item.Name, pl.slot, eerr.Error()))
 		}
 		equipped++
@@ -1120,7 +1225,7 @@ func (s *LiveSetup) playerGearIOOf(r *Repeat, player string) *playerGearIO {
 	io := &playerGearIO{Client: s.clientOr(r), TB: tbcmd.NewClient(s.runnerOr(r)), Player: player,
 		Ledger: s.ledgerOr(r), Wait: s.equipWaitVal(), Poll: s.equipPollVal(), Timeout: s.timeoutVal(),
 		Landings: landings, Guard: s.guardOr(r), CombatWait: s.CombatWait}
-	io.Revive = playerRevive(io.Client, s.guardOr(r), io.Ledger, player, s.combatWaitVal(), s.combatPollVal())
+	io.Revive = playerRevive(io.Client, s.guardOr(r), io.Ledger, player, s.reviveWaitVal(), s.combatPollVal())
 	return io
 }
 
@@ -1289,6 +1394,9 @@ func (s *LiveSetup) playerNoShield(ctx context.Context, r *Repeat) map[string]an
 	// before any later read can fail (nil is a no-op).
 	io.recordLanding(piece.GUID, 16, landing)
 	if uerr != nil {
+		if errors.Is(uerr, errPlayerDeadAtSetup) || isPlayerDeadErr(uerr) {
+			return rowOf("player_no_shield", false, entry, playerDeadSetupReason)
+		}
 		// The move may have landed (a lost answer or bag proof): the record
 		// stays so the teardown can put the piece back or prove it still on.
 		return rowOf("player_no_shield", false, entry, fmt.Sprintf("%s; %s (the move is recorded for the teardown)", desc, uerr.Error()))

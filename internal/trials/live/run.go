@@ -729,7 +729,7 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 	// The guard's "self" class is the session's own character: one status
 	// read, so a GM line for "self" can never name another player.
 	playerGUID := ""
-	if st, serr := r.Client.StatusOf(ctx); serr == nil {
+	if st, serr, _ := statusReadWithRetry(ctx, r.Client); serr == nil {
 		playerGUID = normGUIDOf(st.GUID)
 	} else if IsDisconnected(serr) {
 		return errDisconnected(serr)

@@ -1259,8 +1259,115 @@ func (p *Provisioner) unequipBenchRaised(ctx context.Context, name, guid string)
 	return p.unequipOnce(ctx, name, guid)
 }
 
+const removeRefusalWait = 10 * time.Second
+
+func (p *Provisioner) removeRefusalWaitOf() time.Duration {
+	if p.CombatWait > 0 && p.CombatWait < removeRefusalWait {
+		return p.CombatWait
+	}
+	return removeRefusalWait
+}
+
+func isNoSuchItemErr(err error) bool {
+	return err != nil && tbcmd.IsRefusal(err) && strings.Contains(strings.ToLower(err.Error()), "no-such-item")
+}
+
+// hireInCombatNow reports whether name is currently in combat according to its
+// unit row or `.tb state`.
+func (p *Provisioner) hireInCombatNow(ctx context.Context, name string) bool {
+	if p.Client != nil {
+		if guid := p.benchGUIDOf(ctx, name); guid != "" {
+			tctx, cancel := p.boundedOf(ctx)
+			u, uerr := p.Client.Unit(tctx, guid)
+			cancel()
+			if uerr == nil {
+				return u.InCombat
+			}
+		}
+	}
+	fighting, readable := p.hireStateFight(ctx, name)
+	return readable && fighting
+}
+
+// waitBenchCalmAndAlive waits up to wait (~10 s) for name to be alive (raising
+// via `.tb revive` if dead) and out of combat (polling Unit / `.tb state`, and
+// running `.combatstop` if combat persists). Returns true once the bot reads
+// calm and alive (or its state cannot be read), false if a fight outlasts wait
+// or a dead bot cannot be raised.
+func (p *Provisioner) waitBenchCalmAndAlive(ctx context.Context, name string, wait time.Duration) (bool, string) {
+	cctx, cancel := p.combatCtx(ctx)
+	defer cancel()
+	if p.TB != nil {
+		if bots, err := p.TB.State(cctx, name); err == nil {
+			for _, b := range bots {
+				if strings.EqualFold(b.Name, name) && b.State == "dead" {
+					if why := p.raiseBench(cctx, name, true); why != "" {
+						return false, why
+					}
+					break
+				}
+			}
+		}
+	}
+	guid := ""
+	if p.Client != nil {
+		guid = p.benchGUIDOf(cctx, name)
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		if cctx.Err() != nil {
+			return false, cctx.Err().Error()
+		}
+		if p.TB != nil {
+			if bots, err := p.TB.State(cctx, name); err == nil {
+				for _, b := range bots {
+					if strings.EqualFold(b.Name, name) && b.State == "dead" {
+						if why := p.raiseBench(cctx, name, true); why != "" {
+							return false, why
+						}
+						break
+					}
+				}
+			}
+		}
+		inCombat := false
+		readable := false
+		if p.Client != nil && guid != "" {
+			tctx, tcancel := p.boundedOf(cctx)
+			u, uerr := p.Client.Unit(tctx, guid)
+			tcancel()
+			if uerr == nil {
+				readable = true
+				inCombat = u.InCombat
+			}
+		}
+		if !readable {
+			fighting, stateReadable := p.hireStateFight(cctx, name)
+			readable = stateReadable
+			inCombat = fighting
+		} else if !inCombat {
+			if fighting, stateReadable := p.hireStateFight(cctx, name); stateReadable && fighting {
+				inCombat = true
+			}
+		}
+		if !readable || !inCombat {
+			return true, ""
+		}
+		if !time.Now().Before(deadline) {
+			if why := p.endBenchFight(cctx, name); why == "" {
+				return true, ""
+			}
+			return false, fmt.Sprintf("%s is still in combat after a %.0f s wait", name, wait.Seconds())
+		}
+		if sleepCtx(cctx, p.combatPollOf()); cctx.Err() != nil {
+			return false, cctx.Err().Error()
+		}
+	}
+}
+
 // removeBench is RemoveItemInstance for a bench bot, with equipBench's fight
-// rule and the dead rule of removeBenchRaised.
+// rule, the dead rule of removeBenchRaised, and a bounded out-of-combat/alive
+// wait + retry on any other refusal before returning it.
 func (p *Provisioner) removeBench(ctx context.Context, name, guid string) (tbcmd.RemoveInstanceResult, []string, error) {
 	if ic := p.stuckErr(name); ic != nil {
 		return tbcmd.RemoveInstanceResult{}, nil, ic
@@ -1269,21 +1376,47 @@ func (p *Provisioner) removeBench(ctx context.Context, name, guid string) (tbcmd
 		return tbcmd.RemoveInstanceResult{}, nil, p.markStuck(name, why, nil)
 	}
 	res, lines, err := p.removeBenchRaised(ctx, name, guid)
-	if !botCombatRefusal(err, strings.Join(lines, " ")) {
+	if err == nil || errors.Is(err, tbcmd.ErrRemoveItemInstanceUnsupported) || isNoSuchItemErr(err) {
 		return res, lines, err
 	}
-	if why := p.endBenchFight(ctx, name); why != "" {
-		// The fight may be one the client's unit model cannot see (a hire left
-		// beyond 100 yd), so `.combatstop` cannot name it: wait its own state
-		// out, then send the one retry (smoke 7 row 1: the teardown's kit
-		// removal was refused `cannot-unequip` for a hire 1236 yd away).
-		if why2 := p.waitHireStateOutOfCombatPhase(ctx, name); why2 != "" {
-			return res, lines, p.markStuck(name, why2, err)
-		}
-	}
-	res, lines, err = p.removeBenchRaised(ctx, name, guid)
 	if botCombatRefusal(err, strings.Join(lines, " ")) {
-		return res, lines, p.markStuck(name, "still refused as in combat after the wait", err)
+		if why := p.endBenchFight(ctx, name); why != "" {
+			// The fight may be one the client's unit model cannot see (a hire
+			// left beyond 100 yd), so `.combatstop` cannot name it: wait its own
+			// state out, then send the one retry (smoke 7 row 1: the teardown's
+			// kit removal was refused `cannot-unequip` for a hire 1236 yd away).
+			if why2 := p.waitHireStateOutOfCombatPhase(ctx, name); why2 != "" {
+				return res, lines, p.markStuck(name, why2, err)
+			}
+		}
+		if p.TB != nil {
+			if bots, serr := p.TB.State(ctx, name); serr == nil {
+				for _, b := range bots {
+					if strings.EqualFold(b.Name, name) && b.State == "dead" {
+						if why := p.raiseBench(ctx, name, true); why != "" {
+							return res, lines, &botNotRaised{Name: name, Why: why, Cause: err}
+						}
+						break
+					}
+				}
+			}
+		}
+		res, lines, err = p.removeBenchRaised(ctx, name, guid)
+		if err != nil && botCombatRefusal(err, strings.Join(lines, " ")) {
+			if p.hireInCombatNow(ctx, name) {
+				return res, lines, p.markStuck(name, "still refused as in combat after the wait", err)
+			}
+		}
+		return res, lines, err
+	}
+	if tbcmd.IsRefusal(err) {
+		if ok, why := p.waitBenchCalmAndAlive(ctx, name, p.removeRefusalWaitOf()); !ok {
+			if why != "" {
+				return res, lines, fmt.Errorf("%w (%s)", err, why)
+			}
+			return res, lines, err
+		}
+		res, lines, err = p.removeBenchRaised(ctx, name, guid)
 	}
 	return res, lines, err
 }

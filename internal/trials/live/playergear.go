@@ -737,6 +737,8 @@ func (io *playerGearIO) waitBagGUID(ctx context.Context, guid string) error {
 	}
 }
 
+var errPlayerDeadAtSetup = errors.New("player dead at setup")
+
 // equip moves one known bag instance into its slot and reads the module's gear
 // back: the module's read is the proof, never the snapshot. The row the client's
 // inventory places is moved through the serve's equip by its own bag position
@@ -753,6 +755,11 @@ func (io *playerGearIO) equip(ctx context.Context, p playerGearPiece, landing *g
 	if p.GUID == "" {
 		return "", false, fmt.Errorf("item %d has no recorded instance", p.Entry)
 	}
+	if io.Revive != nil {
+		if revErr := io.Revive(ctx, false); revErr != nil {
+			return "", false, fmt.Errorf("%w: %v", errPlayerDeadAtSetup, revErr)
+		}
+	}
 	// The core refuses an armor or shield change in a fight, so the player
 	// leaves combat first (leaveCombat), and a refusal as in combat ends it
 	// once and sends the move again.
@@ -763,16 +770,46 @@ func (io *playerGearIO) equip(ctx context.Context, p playerGearPiece, landing *g
 	if berr == nil {
 		// The row's own position, not just the entry: a second copy of the item
 		// in the bags must never be the one the serve moves.
-		res, rerr := io.equipSlotAt(ctx, p, row)
-		if botCombatRefusal(rerr) && io.endFight(ctx) == "" {
-			res, rerr = io.equipSlotAt(ctx, p, row)
-		}
+		res, rerr := io.equipWithRetry(ctx, func() (EquippedRow, error) {
+			return io.equipSlotAt(ctx, p, row)
+		})
 		return io.equipDone(ctx, p, res, rerr, "client row")
 	}
 	if landing == nil || !io.landingFree(ctx, p, landing) {
 		return "", false, berr
 	}
 	return io.equipAtLanding(ctx, p, landing)
+}
+
+// equipWithRetry runs one equip call and retries once on combat or player_dead
+// refusals after ending combat or reviving the player.
+func (io *playerGearIO) equipWithRetry(ctx context.Context, send func() (EquippedRow, error)) (EquippedRow, error) {
+	res, rerr := send()
+	if rerr == nil {
+		return res, nil
+	}
+	if botCombatRefusal(rerr) && io.endFight(ctx) == "" {
+		res, rerr = send()
+		if rerr == nil {
+			return res, nil
+		}
+	}
+	if isPlayerDeadErr(rerr) {
+		if io.Revive == nil {
+			return res, fmt.Errorf("%w: %v", errPlayerDeadAtSetup, rerr)
+		}
+		if revErr := io.Revive(ctx, true); revErr != nil {
+			return res, fmt.Errorf("%w: %v", errPlayerDeadAtSetup, revErr)
+		}
+		if why := io.leaveCombat(ctx); why != "" {
+			return res, fmt.Errorf("the move is not sent: %s", why)
+		}
+		res, rerr = send()
+		if isPlayerDeadErr(rerr) {
+			return res, fmt.Errorf("%w: %v", errPlayerDeadAtSetup, rerr)
+		}
+	}
+	return res, rerr
 }
 
 // equipSlotAt is one serve equip of the bag row the client read.
@@ -787,10 +824,9 @@ func (io *playerGearIO) equipSlotAt(ctx context.Context, p playerGearPiece, row 
 // client's inventory cannot place. The serve checks the position and the
 // instance again before it sends the swap. equip has already left combat.
 func (io *playerGearIO) equipAtLanding(ctx context.Context, p playerGearPiece, landing *gearLanding) (moved string, sent bool, err error) {
-	res, rerr := io.equipServerPos(ctx, p, landing)
-	if botCombatRefusal(rerr) && io.endFight(ctx) == "" {
-		res, rerr = io.equipServerPos(ctx, p, landing)
-	}
+	res, rerr := io.equipWithRetry(ctx, func() (EquippedRow, error) {
+		return io.equipServerPos(ctx, p, landing)
+	})
 	return io.equipDone(ctx, p, res, rerr, fmt.Sprintf("module position %d/%d", landing.Bag, landing.Slot))
 }
 
@@ -937,6 +973,11 @@ func (io *playerGearIO) unequip(ctx context.Context, p playerGearPiece) (moved b
 	if p.GUID == "" {
 		return false, "", nil, fmt.Errorf("item %d has no recorded instance", p.Entry)
 	}
+	if io.Revive != nil {
+		if revErr := io.Revive(ctx, false); revErr != nil {
+			return false, "", nil, fmt.Errorf("%w: %v", errPlayerDeadAtSetup, revErr)
+		}
+	}
 	if why := io.leaveCombat(ctx); why != "" {
 		return false, "", nil, fmt.Errorf("the unequip is not sent: %s", why)
 	}
@@ -949,8 +990,26 @@ func (io *playerGearIO) unequip(ctx context.Context, p playerGearPiece) (moved b
 		// lines are not read again: the refusal test already ran.
 		tctx, cancel = io.ctxOf(ctx)
 		io.expectOwnItemMove(tctx)
+		res, lines, err = io.TB.UnequipItemInstance(tctx, io.Player, p.GUID)
+		cancel()
+	}
+	if isPlayerDeadErr(err) || strings.Contains(strings.ToLower(res.Why), "player_dead") || strings.Contains(strings.ToLower(res.Why), "player dead") {
+		if io.Revive == nil {
+			return false, "", nil, fmt.Errorf("%w: %s", errPlayerDeadAtSetup, res.Why)
+		}
+		if revErr := io.Revive(ctx, true); revErr != nil {
+			return false, "", nil, fmt.Errorf("%w: %v", errPlayerDeadAtSetup, revErr)
+		}
+		if why := io.leaveCombat(ctx); why != "" {
+			return false, "", nil, fmt.Errorf("the unequip is not sent: %s", why)
+		}
+		tctx, cancel = io.ctxOf(ctx)
+		io.expectOwnItemMove(tctx)
 		res, _, err = io.TB.UnequipItemInstance(tctx, io.Player, p.GUID)
 		cancel()
+		if isPlayerDeadErr(err) || strings.Contains(strings.ToLower(res.Why), "player_dead") || strings.Contains(strings.ToLower(res.Why), "player dead") {
+			return false, "", nil, fmt.Errorf("%w: %s", errPlayerDeadAtSetup, res.Why)
+		}
 	}
 	io.log(map[string]any{"kind": "unequip", "player": io.Player, "item_id": p.Entry,
 		"item_guid": p.GUID, "result": res.Result, "bag": res.Bag, "slot": res.Slot,
@@ -1492,7 +1551,7 @@ func (io *playerGearIO) undoMoveStep(ctx context.Context, st *playerGearState, m
 			return nil
 		}
 		last = uerr
-		if !revived && isPlayerDeadErr(uerr) && io.Revive != nil {
+		if !revived && !errors.Is(uerr, errPlayerDeadAtSetup) && isPlayerDeadErr(uerr) && io.Revive != nil {
 			// The module says the character is dead although the status read
 			// did not: raise it (forced) and send the move again on a fresh
 			// worn read. This does not use up an attempt.
@@ -1795,7 +1854,7 @@ func playerRevive(cl *Client, g *Guard, ledger *Ledger, name string, wait, poll 
 		poll = 500 * time.Millisecond
 	}
 	return func(ctx context.Context, force bool) error {
-		st, err := cl.StatusOf(ctx)
+		st, err, _ := statusReadWithRetry(ctx, cl)
 		if err != nil {
 			// An unread status proves nothing about death: the put-back goes
 			// on and its own answers (player_dead, a lost session) decide.
@@ -1809,7 +1868,7 @@ func playerRevive(cl *Client, g *Guard, ledger *Ledger, name string, wait, poll 
 		}
 		deadline := time.Now().Add(wait)
 		for {
-			now, rerr := cl.StatusOf(ctx)
+			now, rerr, _ := statusReadWithRetry(ctx, cl)
 			if rerr == nil && !now.Dead {
 				if ledger != nil {
 					ledger.Add(map[string]any{"kind": "player_revived", "player": name, "ok": true,
