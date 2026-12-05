@@ -4,7 +4,7 @@ title: Dungeon plans
 description: What a dungeon plan file is, every field it can carry, and what its status and forever_status mean.
 tags: [dungeons, plans, reference, format]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-01T12:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T19:10:00Z }
 sources:
   - id: plan-go
     resource: internal/dungeon/plan.go
@@ -104,10 +104,10 @@ in the shared plan for the Turtle rows) or `live-checked`
 
 The check runs in batches (issue #223); a plan's own `forever_status` and `notes` carry the numbers, and
 `docs/forever/PLAN-STATUS.md` is the one table of every plan's status. Of the classic
-dungeons, `stormwind_stockade`, `ragefire_chasm`, `wailing_caverns`, the Naralex event
+dungeons, `stormwind_stockade`, `ragefire_chasm`, `wailing_caverns`, `shadowfang_keep`, the Naralex event
 (`wailing_caverns-extra`) and the three Scarlet Monastery wings the 2026-12-02 import round re-anchored
 (`scarlet_library`, `scarlet_armory`, `scarlet_cathedral`) are `exported`, `blackfathom_deeps` is `blocked` (needs
-swimming), and `deadmines`, `shadowfang_keep`, `gnomeregan`, `razorfen_kraul`, `scarlet_graveyard`, `razorfen_downs`, `uldaman`,
+swimming), and `deadmines`, `gnomeregan`, `razorfen_kraul`, `scarlet_graveyard`, `razorfen_downs`, `uldaman`,
 `sunken_temple`, `zulfarrak`, `maraudon_purple`, `maraudon_orange`, `lower_blackrock_spire`, `blackrock_depths`,
 `scholomance`, the three Dire Maul wings (`dire_maul_east`, `dire_maul_north`, `dire_maul_west`), `stratholme_live` and
 `stratholme_undead` are `refused`, each with the field, the spawns or
@@ -173,7 +173,11 @@ the entry-only rule: `entries`, `path`, `period_s`, `period_estimate`,
 key, and every other reader keeps `entries`). A patrol's unit is told from a pack member by its entry and its place.
 A unit any pull group claims by entry and position is that group's member, never another group's patrol: a long loop
 that passes within 10 yd of another pack's unit of its entry does not pull that pack early, and a patrol unit that
-stands inside its own pack's radius is a member there.
+stands inside its own pack's radius is a member there. A `stand_pull` group that also carries a `patrol` is the
+patrol's own pull: the party walks to the group's last `approach` point (its stand, on the loop) and holds there until
+a unit of the group comes within the group's `radius`, then pulls it at the stand. The run leader's exported row is a
+stand pull (the move row before it is the stand); the agent's driver waits up to its patrol budget (120 s) and skips
+the group with the note `patrol not met: <entry> after 120 s` when the patrol does not come, never pausing.
 
 A pull group's members should stand within about 20 yd of each other (`PackSpreadYd`): the world data's
 `creature_groups` that aggro together (or a `creature_linking` aggro edge) is what links a pack, and a wide plan group
