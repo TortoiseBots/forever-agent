@@ -108,6 +108,15 @@ const castAbandonWait = 2 * time.Second
 // the answer does not match the generation, the abandon path below still ends the cast and quarantines it.
 const castCancelWait = 800 * time.Millisecond
 
+// castEndPollWindow is how close to the spell's own resolve the cast's target check polls finely. The core judges
+// the target at the resolve, so a death inside that last window must be seen while the cancel can still beat the
+// resolve; the run's ordinary 100 ms sample can skip it (the live #353 rows: deaths 31 and 42 ms before a 2.1 s
+// Frostbolt's resolve, both answered "bad targets").
+const (
+	castEndPollWindow = 200 * time.Millisecond
+	castEndPollEvery  = 10 * time.Millisecond
+)
+
 // maxStaleCastIDs and maxQuarantinedSpells bound the cast ids and spells a timed-out generation leaves behind for
 // exact drops; the quarantine window alone would do, but a packet that names the id is attributable whatever the
 // window. Both are fixed arrays: the reader writes them and the fighter reads them, and a map would crash on a
@@ -194,10 +203,14 @@ type fightLog struct {
 	// its outcome. castClientID is the id this client sent (CMSG_CAST_SPELL's CastID); castID is the server's id
 	// from the matching SMSG_SPELL_START (Spell::SendSpellStart writes m_castId, Spell.cpp:4799), which is what the
 	// go and the later failures name. castStarted says a matching start was seen; castEnds is that start's
-	// clamped deadline on the client's clock.
+	// clamped deadline on the client's clock. castSent is when CMSG_CAST_SPELL went out and castTime the cast time
+	// the start named: the core's cast begins when the request arrives, so request plus cast time bounds the
+	// resolve from below while castEnds (this client's handling of the start) bounds it from above.
 	castSeq      uint64
 	castResult   string
 	castCode     int32 // the SpellCastResult number of castResult; 0 when the cast went off
+	castSent     time.Time
+	castTime     time.Duration
 	castEnds     time.Time
 	castOpen     bool
 	castStarted  bool
@@ -230,10 +243,15 @@ type staleCastID struct {
 
 // elapsed is the log's time since the fight started, on the clock the log measures with.
 func (f *fightLog) elapsed() time.Duration {
+	return f.clock().Sub(f.started)
+}
+
+// clock is the log's own clock: the link's when the session built it, the wall clock otherwise.
+func (f *fightLog) clock() time.Time {
 	if f.now != nil {
-		return f.now().Sub(f.started)
+		return f.now()
 	}
-	return time.Since(f.started)
+	return time.Now()
 }
 
 // add appends one event under the row cap.
@@ -350,6 +368,8 @@ func (f *fightLog) beginCast(spellID int32, clientID wire.GUID) {
 	f.castID = wire.EmptyGUID
 	f.castResult = ""
 	f.castCode = 0
+	f.castSent = f.clock()
+	f.castTime = 0
 	f.castEnds = time.Time{}
 }
 
@@ -363,6 +383,8 @@ func (f *fightLog) castReset() {
 	f.castID = wire.EmptyGUID
 	f.castResult = ""
 	f.castCode = 0
+	f.castSent = time.Time{}
+	f.castTime = 0
 	f.castEnds = time.Time{}
 }
 
@@ -386,6 +408,7 @@ func (f *fightLog) castStart(c *combat.SpellCast, now time.Time) {
 	if d > maxCastTime {
 		d = maxCastTime
 	}
+	f.castTime = d
 	f.castEnds = now.Add(d)
 	if len(f.casts) < maxFightRows {
 		f.casts = append(f.casts, FightRow{SpellID: c.SpellID, Started: true, Result: "started", At: f.elapsed()})
@@ -863,6 +886,7 @@ func (s *session) castAt(ctx context.Context, spellID int32, target wire.GUID, t
 	deadline := link.Now().Add(castWaitBase)
 	hardDeadline := link.Now().Add(castWaitMax)
 	var lastFace time.Time
+	pollFine := false // the wait has reached the spell's last window and samples every castEndPollEvery from here on
 	for {
 		if s.fight.castSeq > before {
 			answered = true
@@ -899,7 +923,27 @@ func (s *session) castAt(ctx context.Context, spellID int32, target wire.GUID, t
 			// The deferred quarantine above holds this generation off the next Cast of the same spell.
 			return "", fmt.Errorf("world: no answer to CMSG_CAST_SPELL for spell %d", spellID)
 		}
-		if err := link.WaitUntil(ctx, link.Now().Add(100*time.Millisecond)); err != nil {
+		// Sample the model at 100 ms through the cast, but every castEndPollEvery from castEndPollWindow before the
+		// spell's earliest plausible resolve on: the core judges the target at the resolve, so a death inside the
+		// cast's last window must be seen while the cancel can still beat it (the live #353 rows: deaths 31 and
+		// 42 ms before a 2.1 s Frostbolt's resolve, both answered "bad targets" because the 100 ms sample had not
+		// seen them). The resolve sits between the request plus the start's cast time (the core's cast begins when
+		// the request arrives) and castEnds (this client's handling of the start); the fine wait opens at the
+		// earlier bound and stays open, so a slow start packet cannot push it past the resolve.
+		if !pollFine {
+			ends := s.fight.castEnds
+			if sent, cast := s.fight.castSent, s.fight.castTime; !sent.IsZero() && cast > 0 {
+				if byRequest := sent.Add(cast); ends.IsZero() || byRequest.Before(ends) {
+					ends = byRequest
+				}
+			}
+			pollFine = !ends.IsZero() && !link.Now().Before(ends.Add(-castEndPollWindow))
+		}
+		poll := 100 * time.Millisecond
+		if pollFine {
+			poll = castEndPollEvery
+		}
+		if err := link.WaitUntil(ctx, link.Now().Add(poll)); err != nil {
 			return "", err
 		}
 	}

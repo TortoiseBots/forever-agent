@@ -4,7 +4,7 @@ title: forever dungeon-play
 description: Play one dungeon plan as a real character leading four bots, and read the run's record and its pass or fail verdict.
 tags: [dungeons, play, player, command]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-03T02:25:00Z }
+generated: { by: forever-agent docs, at: 2026-12-05T18:15:00Z }
 sources:
   - id: play-cmd
     resource: cmd/forever-agent/forever_play.go
@@ -22,6 +22,10 @@ sources:
     resource: internal/forever/driver/record.go
   - id: play-brain
     resource: internal/forever/world/play_brain.go
+  - id: cast-port
+    resource: internal/forever/world/cast_port.go
+  - id: fight
+    resource: internal/forever/world/fight.go
   - id: brain-presets
     resource: internal/brain/presets.go
 ---
@@ -166,8 +170,10 @@ table.
   walked around a standing caster was answered `unit not in front` the same way. The run now ends such a cast at
   once — it cancels it on the core and drains the answer, and the brain passes that unit over as `target gone`, not
   the spell — and turns the character back to a living target that has drifted out of the front arc (at most one
-  turn per 300 ms, so a mob circling the caster does not draw a packet per tick), so the cast still lands. A target
-  the run can no longer take ends the cast, never a whole cast's wait.
+  turn per 300 ms, so a mob circling the caster does not draw a packet per tick), so the cast still lands. The watch
+  reads the model every 100 ms, and every 10 ms inside the spell's last 200 ms before its resolve, so a death in
+  that last window is still cancelled before the core judges the target. A target the run can no longer take ends
+  the cast, never a whole cast's wait.
 - Two limits of this phase. The run's swing is the **melee** auto-attack it has always sent, and the brain does not
   move the character: the brain's cast goes out from where the leader stands *before* the tick's walk, but the walk
   into melee still follows it, so a shot with a minimum range (a hunter's 8 yd) is refused once the leader has closed

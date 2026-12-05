@@ -303,6 +303,59 @@ func TestCastPortCancelsACastWhoseTargetDiesInFlight(t *testing.T) {
 	}
 }
 
+// TestCastPortCancelsATargetThatDiesInTheCastsLast100ms: the core judges a cast's target at the resolve, so a death
+// inside the cast's last 100 ms is only survivable if the run sees it and cancels in time. The live rows that still
+// answered "bad targets" on the round's head were exactly this: deaths 31 and 42 ms before a 2.1 s Frostbolt's
+// resolve, both after the run's previous 100 ms sample and before the resolve. The wait polls every 10 ms next to
+// the resolve, so the death is seen while the cancel can still beat it; before the fix both cases answered
+// "bad targets" here.
+func TestCastPortCancelsATargetThatDiesInTheCastsLast100ms(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		startDelay time.Duration // how late the start packet reaches this client
+		goDelay    time.Duration // the answer's delay after the start; with startDelay this is one 2.1 s resolve
+		before     time.Duration // how long before the spell's resolve the target dies
+	}{
+		{"31 ms before the resolve", 0, 2100 * time.Millisecond, 31 * time.Millisecond},
+		{"42 ms before the resolve", 0, 2100 * time.Millisecond, 42 * time.Millisecond},
+		// The client's own deadline is the start it handled plus the cast time; a start handled 200 ms late puts that
+		// deadline 200 ms past the core's resolve. The request anchor is what keeps the fine window on the resolve.
+		{"a start packet 200 ms late", 200 * time.Millisecond, 1900 * time.Millisecond, 31 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, s := portSession(t, 116)
+			f.castSpell = 116
+			f.castStartDelay = tc.startDelay
+			f.castStartTime = 2100
+			f.castGoDelay = tc.goDelay
+			f.castReason = 13 // the core's answer over a target that died inside the cast: "bad targets"
+			f.dieAt = f.now.Add(2100*time.Millisecond - tc.before)
+			outcome, err := s.CastPort(context.Background(), 116, f.target)
+			if err != nil {
+				t.Fatalf("CastPort: %v", err)
+			}
+			if outcome != "target gone" {
+				t.Fatalf("a target that died %v before its spell's resolve answered %q, want target gone", tc.before, outcome)
+			}
+			if n := f.countCore(wire.CMSGCancelCast); n != 1 {
+				t.Fatalf("%d cancel packet(s), want 1", n)
+			}
+			for _, p := range f.sent {
+				if p.core != wire.SMSGSpellFailure {
+					continue
+				}
+				v, err := combat.ParseSpellFailure(p.payload)
+				if err != nil {
+					t.Fatalf("the fake's own failure packet: %v", err)
+				}
+				if v.Reason == 13 {
+					t.Fatal(`the core still answered "bad targets": the cancel did not beat the resolve`)
+				}
+			}
+		})
+	}
+}
+
 // TestCastPortKeepsTheGoThatBeatsItsCancel: the target dies in flight, but the server's go for that cast was already
 // on its way and arrives while the port drains its cancel. The cast did land, so the port answers its success and the
 // fight log does not record a cancel over it: a decision record that says "target gone" over a landed spell would
