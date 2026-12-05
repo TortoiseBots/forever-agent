@@ -183,12 +183,14 @@ type fightWorld struct {
 	castGoDelay    time.Duration // and the go or failure after the start
 	castStartTime  uint32        // the start's CastTime
 	castNoAnswer   bool          // the fake never sends the go (a cast the server parks)
+	cancelNoAnswer bool          // the fake never answers a cancel of its running cast
 	castNoStart    bool          // the fake sends only the failure (a pre-cast refusal has no start)
 	castFailID     wire.GUID     // the failure's cast id when it is not the client's (the server's own)
 	castStartAt    time.Time
 	castGoAt       time.Time
 	pendingCast    *combat.SpellCast
 	castSentAt     time.Time
+	startedCastID  wire.GUID // the cast id of the start the fake delivered (the server's own)
 
 	// beforeWait runs at the top of every WaitUntil: the tests put a hostile packet or a deadline probe there.
 	beforeWait func(now time.Time)
@@ -341,6 +343,13 @@ func (f *fightWorld) Send(core uint32, payload []byte) error {
 		if stopped {
 			f.server(wire.SMSGAttackStop, buildAttackStop(f.self, f.target, false))
 		}
+	case wire.CMSGCancelCast:
+		// The core answers a client cancel of the running cast with SMSG_SPELL_FAILURE on its own cast id
+		// (Spell::cancel), reason SPELL_FAILED_INTERRUPTED. A cancel of a queued request has no cast to answer.
+		if id := f.startedCastID; !id.IsZero() && !f.cancelNoAnswer {
+			f.server(wire.SMSGSpellFailure, buildSpellFailure(f.self, id, f.castSpellID, 63))
+			f.startedCastID = wire.EmptyGUID
+		}
 	case wire.CMSGCastSpell:
 		f.castSeen = true
 		f.castCalls++
@@ -413,6 +422,7 @@ func (f *fightWorld) deliverCastAnswers(now time.Time) {
 		}
 		cast := *f.pendingCast
 		f.server(wire.SMSGSpellStart, buildSpellStart(f.self, f.self, cast.CastID, cast.SpellID, f.castStartTime, f.castTarget()))
+		f.startedCastID = cast.CastID
 		f.pendingCast = nil
 	}
 	if !f.castGoAt.IsZero() && !f.castGoAt.After(now) {

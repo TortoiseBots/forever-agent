@@ -18,12 +18,19 @@ sources:
     resource: internal/brain/brain.go
   - id: brain-controller
     resource: internal/brain/controller.go
+  - id: play-brain
+    resource: internal/forever/world/play_brain.go
 ---
 
 The client brain (`internal/brain`) plays the character the daemon is logged in as: it reads the model, ranks
 what its strategies ask for, and acts (cast, attack, face, target) on the same session every other method uses.
 `brain_start` turns it on, `brain_status` reports it and `brain_stop` turns it off. Its rules read the server's
 own spell data, injected as the brain's spell source, so no rule reads the Turtle spell table.
+
+The same engine plays a player-led run's own character: `forever dungeon-play --brain PRESET|ROTATION` ticks it once
+per fight tick, after the run's auto-attack swing, on the run's own goroutine. There is no controller thread in that
+run, the run's walker owns movement, and the plan's boss tactics are the brain's encounters. See [forever
+dungeon-play](../dungeons/dungeon-play.md#the-leaders-class-brain---brain).
 
 # Methods
 

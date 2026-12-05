@@ -296,7 +296,7 @@ func TestShadowSilenceInterruptsAHeal(t *testing.T) {
 
 func TestShadowWandsWhenDry(t *testing.T) {
 	r, g := shadowRig(t, prMindFlay, spShoot)
-	tankFights(g, 25, 15, 0)
+	tankFights(g, 25, 16, 0) // the tank in melee reach of the mob it holds
 	g.setMana(3)
 	r.tick(100 * time.Millisecond)
 	if d := r.tick(2200 * time.Millisecond); d == nil || d.Spell != spShoot {

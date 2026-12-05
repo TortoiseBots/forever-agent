@@ -208,6 +208,24 @@ func TestHealRefusedForLineOfSightLeavesTheMemberAlone(t *testing.T) {
 	}
 }
 
+func TestCastableDoesNotRefuseHealOnMeshBlockedAlly(t *testing.T) {
+	g := priestFake(holyKnown...)
+	pf := &posFake{fakeGame: g}
+	cfg := DefaultConfig()
+	cfg.Now = g.clk.Now
+	b, err := New(pf, cfg, Params{Strategies: []string{"holy_priest"}, NoMove: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pf.blocked = wallRect(10, -50, 11, 50)
+	g.member(dpsG1, "Behind", 8, 200, 1000, 20, 0)
+	ctx := b.newCtx(g.clk.Now())
+	heal := &Action{Name: "heal", Spell: "Heal", Harmful: false, Target: func(*Ctx) world.GUID { return dpsG1 }}
+	if ok, why := castable(ctx, heal, b.mem); !ok {
+		t.Fatalf("castable refused a heal on a mesh-blocked ally: ok=%v why=%q", ok, why)
+	}
+}
+
 // ---- the spell by the deficit ----
 
 func TestHealChoosesTheSmallestHealThatCoversTheDeficit(t *testing.T) {
