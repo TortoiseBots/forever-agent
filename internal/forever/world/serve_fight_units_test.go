@@ -14,8 +14,16 @@ import (
 	"github.com/pjerra/forever-agent/internal/rpc"
 )
 
+// fightBench is the bench guid the fixture creature fights in the fight-end
+// tests. The daemon only proves a kill against a target registered through
+// trial_units, so the tests register it.
+var fightBench = GUID{Low: 0x4242}
+
 func TestServeFightUnitsOnlyOpenTheFightEnd(t *testing.T) {
-	f, a, creature, _ := gmHands(t, nil)
+	f, a, creature, _ := gmHands(t, func(f *fakeServer) {
+		f.serveCreatureInCombat = true
+		f.serveCreatureTarget = fightBench
+	})
 	defer f.close()
 
 	var reg ServeFightUnits
@@ -66,7 +74,9 @@ func TestServeFightUnitsOnlyOpenTheFightEnd(t *testing.T) {
 
 	// gm_kill is the second hand the list opens: the bench ends a fight it
 	// cannot otherwise leave by killing the creature that keeps it on, but only
-	// while the fight end has it registered.
+	// while the fight end has it registered and the daemon's own model still
+	// shows it fighting a unit of this trial (trial_units).
+	a.mustCall(t, "trial_units", map[string]any{"guids": []GUID{fightBench}})
 	a.mustCall(t, "fight_units", map[string]any{"guids": []GUID{creature.GUID}})
 	var kill ServeCommand
 	json.Unmarshal(a.mustCall(t, "gm_kill", map[string]any{"guid": creature.GUID}), &kill)
@@ -79,6 +89,31 @@ func TestServeFightUnitsOnlyOpenTheFightEnd(t *testing.T) {
 	after, selAfter = gapLines(f)
 	if len(after) != len(before) || len(selAfter) != len(selBefore) {
 		t.Fatalf("a revoked gm_kill sent lines %v and selections %v", after[len(before):], selAfter[len(selBefore):])
+	}
+}
+
+// A fight-list kill is proved again on the daemon's own model after the
+// selection is confirmed: a creature that retargets an outsider while the
+// selection is confirmed (the update arrives on the wait's own collect) is
+// refused and no `.die` goes out, even though it is still registered.
+func TestServeFightKillRechecksTheModelAfterTheSelection(t *testing.T) {
+	outsider := GUID{Low: 0x7777}
+	f, a, creature, _ := gmHands(t, func(f *fakeServer) {
+		f.serveCreatureInCombat = true
+		f.serveCreatureTarget = fightBench
+		f.serveCreatureTargetOnSelect = outsider
+	})
+	defer f.close()
+	a.mustCall(t, "trial_units", map[string]any{"guids": []GUID{fightBench}})
+	a.mustCall(t, "fight_units", map[string]any{"guids": []GUID{creature.GUID}})
+	before, selBefore := gapLines(f)
+	a.mustFail(t, "gm_kill", map[string]any{"guid": creature.GUID}, rpc.CodeForbidden, "no longer targets a unit of this trial")
+	after, selAfter := gapLines(f)
+	if len(after) != len(before) {
+		t.Fatalf("a refused fight kill sent lines %v", after[len(before):])
+	}
+	if len(selAfter) != len(selBefore)+1 || selAfter[len(selAfter)-1] != wire.GUID(creature.GUID) {
+		t.Fatalf("the selection must have been sent before the model was rechecked: %v -> %v", selBefore, selAfter)
 	}
 }
 

@@ -292,13 +292,13 @@ Call shape, error codes and the `rpc` command are on [RPC basics](rpc-basics.md)
 |---|---|---|---|
 | `gm` | `text`, `quiet_ms`, `wait_ms` | One raw GM command line; `quiet_ms` ends the reply after that long without a new line (default 1500), `wait_ms` is the line's deadline and, for a line that prints nothing when it works, how long the silence must last (default 3000 for those, and never less: a refusal needs that long); each at most 30000. A `quiet_ms` or a `wait_ms` under the default ends the reply early, but the next command first drops the lines that arrive until the reply has been quiet for the default window (each late system line restarts the window, up to 30 s; past that the next command is not sent and fails saying the earlier reply's tail was still arriving after the drain cap), so a late line is never read as its answer | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
 | `gm_revive` | `name` | `.revive <name>` | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
-| `gm_kill` | `guid`, `name` | `.die` on a `trial_units` creature; a player and a `fight_units` creature are refused | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
+| `gm_kill` | `guid`, `name` | `.die` on a `trial_units` creature; a player is refused, and a `fight_units` creature only while the daemon's model still shows it alive, in combat, unowned and targeting a `trial_units` guid | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
 | `gm_set_hp` | `guid`, `hp`, `current_only` | `.modify hp` or `.modify currenthp` | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
 | `gm_aura` | `guid`, `spell`, `remove` | `.aura` / `.unaura` | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
 | `gm_evade` | `guid`, `name` | `.npc evade` on an allowlisted unit | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
 | `gm_respawn` | `guid`, `name` | `.respawn` on an allowlisted unit | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
 | `trial_units` | `guids` | Replace the GM hands' allowlist | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
-| `fight_units` | `guids` | Replace the fight-end allowlist: only `gm_evade` accepts these creatures | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
+| `fight_units` | `guids` | Replace the fight-end allowlist: `gm_evade` and `gm_kill` accept these creatures | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
 
 # Bot module
 

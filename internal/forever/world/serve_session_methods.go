@@ -1737,7 +1737,47 @@ func (s *session) serveGMKill(ctx context.Context, p serveUnitParams) (ServeComm
 	if err := s.serveSelectConfirmed(ctx, o, serveGMSelectWait); err != nil {
 		return ServeCommand{}, fmt.Errorf("gm_kill: %w", err)
 	}
+	// A fight-list kill must still be the fight the bench proved: the bench
+	// read the creature before registering it, and the selection's own wait
+	// collects world updates, so the proof is checked again on the model the
+	// `.die` will act on. A trial unit (trial_units) is the trial's own hand
+	// and keeps its old rule; only the narrower fight list gets this check.
+	if cur, ok := s.world.Object(o.GUID); ok {
+		o = cur
+	} else {
+		return ServeCommand{}, serveGMRefused("gm_kill", fmt.Sprintf("%s is no longer in view", o.GUID))
+	}
+	if _, trial := s.serveRT.st.gmUnits[o.GUID]; !trial {
+		if err := s.serveFightKillProof(o); err != nil {
+			return ServeCommand{}, err
+		}
+	}
 	return s.serveGMResult(ctx, ".die")
+}
+
+// serveFightKillProof is the last check before a fight-list `.die`: the
+// creature is still a fight cause on the daemon's own current model. It must
+// read alive and in combat, name no owner or charmer (a pet, guardian or
+// charmed unit is its owner's fight), and target a unit the runner registered
+// through trial_units (the trial's own bench and summons). Anything else is
+// refused and no line is sent.
+func (s *session) serveFightKillProof(o *objects.Object) error {
+	refuse := func(why string) error {
+		return serveGMRefused("gm_kill", fmt.Sprintf("%s %s", o.GUID, why))
+	}
+	if o.Dead {
+		return refuse("reads dead, so it is no longer a fight cause")
+	}
+	if !o.InCombat {
+		return refuse("is not in combat, so it is no longer a fight cause")
+	}
+	if owner, kind := unitOwner(o.Info); !owner.IsZero() {
+		return refuse(fmt.Sprintf("is owned (%s %s), so it is not a world creature", kind, owner))
+	}
+	if _, ok := s.serveRT.st.gmUnits[o.Info.Target]; !ok {
+		return refuse("no longer targets a unit of this trial")
+	}
+	return nil
 }
 
 // serveGMCombatLog starts or stops the core's GM combat-log watch (`.gm combatlog [group|off]`, cs_gm.cpp:195-232).

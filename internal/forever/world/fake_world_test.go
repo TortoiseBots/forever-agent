@@ -339,6 +339,11 @@ type fakeServer struct {
 	// gm_evade's before state); serveEvadeClears answers `.npc evade` with the flag cleared, as the core's evade does.
 	serveCreatureInCombat bool
 	serveEvadeClears      bool
+	// serveCreatureTarget sets the fixture creature's UNIT_FIELD_TARGET right after its create block (the fight a
+	// bench proved), and serveCreatureTargetOnSelect rewrites it when the character selects the creature: a model
+	// the selection's own wait overtook before the `.die`.
+	serveCreatureTarget         wire.GUID
+	serveCreatureTargetOnSelect wire.GUID
 	// serveSwingMelee answers a swing with one attacker-state update: an on-demand melee row for the event log's
 	// order test, where the row must arrive after the chat and the GM answer.
 	serveSwingMelee bool

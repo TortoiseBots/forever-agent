@@ -212,17 +212,17 @@ type Unit struct {
 	InCombat  bool             `json:"in_combat"`
 	Dead      bool             `json:"dead"`
 	Target    string           `json:"target"`
-	// Owner is whichever of the unit's SummonedBy, CreatedBy and CharmedBy
-	// fields names its owner, and OwnerKind says which field it was: a pet,
-	// guardian or charmed unit carries one, a world creature does not.
-	Owner     string           `json:"owner"`
-	OwnerKind string           `json:"owner_kind"`
 	X         float32          `json:"x"`
 	Y         float32          `json:"y"`
 	Z         float32          `json:"z"`
 	Casting   any              `json:"casting"`
 	Auras     []map[string]any `json:"auras"`
 	Raw       map[string]any   `json:"-"`
+	// Owner is whichever of the unit's SummonedBy, CreatedBy and CharmedBy
+	// fields names its owner, and OwnerKind says which field it was: a pet,
+	// guardian or charmed unit carries one, a world creature does not.
+	Owner     string `json:"owner"`
+	OwnerKind string `json:"owner_kind"`
 }
 
 // StatusOf reads `status`.
@@ -383,9 +383,8 @@ func (c *Client) GMKill(ctx context.Context, guid string) error {
 }
 
 // FightUnits replaces the serve's fight-end allowlist (the creatures a
-// teardown proved to be fighting a trial unit) and returns it in force. Only
-// gm_evade accepts those guids; gm_kill refuses them, and an empty list clears
-// the list.
+// teardown proved to be fighting a trial unit) and returns it in force.
+// gm_evade and gm_kill accept those guids, and an empty list clears the list.
 func (c *Client) FightUnits(ctx context.Context, guids []string) ([]string, error) {
 	params := map[string]any{"guids": guids}
 	var out struct {

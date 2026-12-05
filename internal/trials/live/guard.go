@@ -573,28 +573,37 @@ func (g *Guard) ensureFightUnits(ctx context.Context) error {
 	return nil
 }
 
+// fightClearAttempt bounds one `fight_units` clear call. A fight end's own
+// clear budget is 10 s, so two attempts of this bound always leave the retry a
+// live context even when the first runs out its whole slice.
+var fightClearAttempt = 5 * time.Second
+
 // ClearFightCreatures empties the serve's fight allowlist: the fight end is
 // done, so a creature it named is no longer reachable by any hand. On success
 // the guard's own list is emptied too (a later line is refused on the Go side
-// once the serve no longer accepts the guid). A failed clear is retried once;
-// a clear that still fails leaves both lists as they are and is reported, so
-// the caller logs it and a later clear can retry. A teardown that named
-// nothing sends nothing, so a serve without the method is never asked for an
-// empty list.
+// once the serve no longer accepts the guid). A failed clear is retried once,
+// each attempt on its own bound; a clear that still fails leaves both lists as
+// they are and is reported, so the caller logs it and a later clear can retry.
+// A teardown that named nothing sends nothing, so a serve without the method
+// is never asked for an empty list.
 func (g *Guard) ClearFightCreatures(ctx context.Context) error {
 	if len(g.fightScope()) == 0 {
 		return nil
 	}
-	if _, err := g.client.FightUnits(ctx, nil); err != nil {
-		if _, retry := g.client.FightUnits(ctx, nil); retry != nil {
-			return fmt.Errorf("fight_units clear: %w", retry)
+	var err error
+	for range 2 {
+		actx, cancel := context.WithTimeout(ctx, fightClearAttempt)
+		_, err = g.client.FightUnits(actx, nil)
+		cancel()
+		if err == nil {
+			g.mu.Lock()
+			g.fight = nil
+			g.lastFight = ""
+			g.mu.Unlock()
+			return nil
 		}
 	}
-	g.mu.Lock()
-	g.fight = nil
-	g.lastFight = ""
-	g.mu.Unlock()
-	return nil
+	return fmt.Errorf("fight_units clear: %w", err)
 }
 
 // selectUnit selects guid and waits up to 10 s for the server's echo in the
@@ -794,6 +803,9 @@ func (g *Guard) fightHand(ctx context.Context, guid string, call func() error) e
 }
 
 // fightHandAs is fightHand for one named fight-end hand (gm_evade, gm_kill).
+// It registers the trial's own scope first (trial_units), because the daemon
+// proves a fight kill against it: a creature may be killed only while its own
+// target is still a unit of this trial (serveGMKill).
 func (g *Guard) fightHandAs(ctx context.Context, kind, guid string, call func() error) error {
 	v := normGUIDOf(guid)
 	if !g.isFight(v) {
@@ -805,6 +817,9 @@ func (g *Guard) fightHandAs(ctx context.Context, kind, guid string, call func() 
 	if g.dryRun {
 		g.record(kind, kind+" "+v, v)
 		return nil
+	}
+	if err := g.ensureUnits(ctx); err != nil {
+		return err
 	}
 	if err := g.ensureFightUnits(ctx); err != nil {
 		return err

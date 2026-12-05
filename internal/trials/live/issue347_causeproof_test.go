@@ -190,6 +190,53 @@ func TestAFightListClearIsRetried(t *testing.T) {
 	}
 }
 
+// clearBlockRPC runs the first fight_units clear to its deadline and answers
+// the second from a live context, recording whether that context was live.
+type clearBlockRPC struct {
+	mu         sync.Mutex
+	calls      int
+	secondLive bool
+}
+
+func (r *clearBlockRPC) Call(ctx context.Context, method string, params, out any, timeout time.Duration) error {
+	if method != "fight_units" {
+		return nil
+	}
+	r.mu.Lock()
+	r.calls++
+	n := r.calls
+	r.mu.Unlock()
+	if n == 1 {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	r.mu.Lock()
+	r.secondLive = ctx.Err() == nil
+	r.mu.Unlock()
+	return nil
+}
+
+// A clear attempt that runs out its whole bound does not eat the retry's
+// context: each attempt has its own bound inside the caller's budget.
+func TestAFightListClearRetryGetsItsOwnDeadline(t *testing.T) {
+	old := fightClearAttempt
+	fightClearAttempt = 20 * time.Millisecond
+	t.Cleanup(func() { fightClearAttempt = old })
+	r := &clearBlockRPC{}
+	cl := NewClient(r)
+	g := NewGuard(cl, GuardOptions{PlayerGUID: gTester})
+	g.AddFightCreature(causeMob)
+	if err := g.ClearFightCreatures(context.Background()); err != nil {
+		t.Fatalf("the retry must succeed on its own bound: %v", err)
+	}
+	if r.calls != 2 || !r.secondLive {
+		t.Fatalf("the retry must reach the serve with a live context (calls %d, live %v)", r.calls, r.secondLive)
+	}
+	if got := g.fightScope(); len(got) != 0 {
+		t.Fatalf("a successful retry must empty the guard's own fight list: %v", got)
+	}
+}
+
 // A clear that fails both times reports its error and keeps the list, so a
 // later clear can retry it.
 func TestAFightListClearThatKeepsFailingKeepsTheList(t *testing.T) {
