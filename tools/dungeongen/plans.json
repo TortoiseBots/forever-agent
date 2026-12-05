@@ -1480,6 +1480,19 @@
    "notes": [
     "Turtle custom, no instance script in the core. The 20-man size and the tank/healer/dps split are placeholders."
    ]
+  },
+  {
+   "name": "ruins_of_lordaeron",
+   "title": "Ruins of Lordaeron",
+   "map": 2999,
+   "kind": "dungeon",
+   "handwritten": true,
+   "special": [
+    "the statue's four waves are a units hold: the classic instance script keeps no instance data for the event (The Abandoned 250631 has no spawn; the stalker 21300268 summons him)",
+    "Viktor the Vile (256035) is out of the plan: his event needs the Warm Kindling (game object 176594) lit, which the run leader cannot do",
+    "Rath'mael (250657) is immune until a player is within 20 yd: his boss step approaches from 15 yd",
+    "Witherfang (250483), The Baron (250660) and Bjork (256097) patrol their paths; the boss steps wait for them"
+   ]
   }
  ]
 }

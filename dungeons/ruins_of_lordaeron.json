@@ -1,0 +1,1136 @@
+{
+  "version": 1,
+  "name": "ruins_of_lordaeron",
+  "kind": "dungeon",
+  "status": "draft (not live-checked)",
+  "forever_status": "exported",
+  "map": 2999,
+  "entrance": {"x": 1804.15, "y": 149.174, "z": 70.399},
+  "entrance_tele": "RuinsOfLordaeron",
+  "level_band": [16, 20],
+  "tank_min_hp": 900,
+  "hire_composition": [
+    "warrior:tank",
+    "priest:healer",
+    "mage:dps",
+    "rogue:dps",
+    "hunter:dps"
+  ],
+  "notes": [
+    "Ruins of Lordaeron (map 2999), the first plan for a new WoW Forever instance. Data: ForeverCore 0.1.40 (pin 909a69a07d), sql/custom/world/2026_10_11_00 (instance and entrance), 2026_10_11_01 (the official sniff: spawns, patrol paths, objects), 2026_10_11_03 (SmartAI: the statue's waves and the four bosses' casts), 2026_11_19_43 (the game_tele row at the entrance) and src/server/scripts/Custom/Classic/instances/ruins_of_lordaeron/classic_instance_ruins_of_lordaeron.cpp (the six encounter entries). The two creature rows 2026_10_11_03 deletes (The Abandoned 21300187 and the Wailing Banshee behind the door 21300210) are not in the plan.",
+    "Route: the entrance (world_safe_locs 1104100: 1804.15 149.17 70.40) south-west to Witherfang (120 yd), west along the south corridor to The Baron (301), north up the west corridor to Rath'mael (514), east round the central block to the statue courtyard (198) and north-east to Bjork (122). The other order (statue, Bjork, then Rath'mael) is 62 yd shorter from the statue to Bjork but leaves the graveyard and Rath'mael's 20 yd trigger to the last leg; this one clears the west corridor's trash before Rath'mael and the courtyard's before the statue's hold.",
+    "Five boss steps: Witherfang (250483), The Baron (250660), Rath'mael (250657), the statue's hold for The Abandoned (250631), Bjork (256097). Witherfang, The Baron and Bjork patrol (paths 213000000 259 yd, 213002390 191 yd, 213002940 906 yd); their boss steps wait on the spawn points (wait_s 120/120/480) and search 40 yd around them.",
+    "Rath'mael (250657) is immune until a player is within 20 yd (2026_10_11_03:17, Player in range 0-20 -\u003e Attackable), so his boss step's approach stands the tank 15 yd east of his spawn (1544 310) before the pull.",
+    "The Abandoned (250631) has no spawn: the statue's stalker (spawn 21300268, SmartAI) summons him after four waves once a player is within 25 yd (2026_10_11_03:45-95). The classic instance script keeps no instance data for the event (classic_instance_ruins_of_lordaeron.cpp), so the boss step's hold is done by its units (no instance_data), its entries are the wave mobs (250618, 250627, 250626, 250630, 250624) and the exporter puts the boss in them; radius 65 covers the wave spawn points (up to 57 yd from the statue), timeout 600 s covers 4 x 90 s + the 5.7 s rise + the fight. The same entries stand as trash around the graveyard, so the leg pulls every one of them within 60 yd of the statue spot (1600 338.5, in the stalker's 2-25 yd start range; 15 packs) before the hold; a hold that ends on its units would otherwise wait on a standing one.",
+    "Viktor the Vile (256035) is out of the plan: he comes from the Warm Kindling (game object 176594) when it is lit (2026_11_19_46), and the run leader has no row to light a game object and start the fire's five waves. His encounter stays in the instance table.",
+    "No entrance_trigger: the official entrance is a server-side area trigger (areatrigger_create_properties 300 -\u003e world_safe_locs 1104100), there is no client areatrigger_teleport row; `.tb enter party \u003ctank\u003e map 2999` with TortoiseBots.Run.EnterServerAreaTriggers = 1 is the way in. entrance_tele RuinsOfLordaeron points at the same spot since 2026_11_19_43.",
+    "Level band 16-20 from the creatures' levels in the export (trash 14-17, bosses 17-20, The Abandoned 18 in creature_classic_level); the LFGDungeons row was not available offline, so the live session records the server's own min/max.",
+    "Status: draft (not live-checked). The route was regenerated on the map 2999 ForeverCore tiles; plan-check, plan-probe and trash-check results are in the pull request. A live run settles the pulls, the patrol waits and the statue hold.",
+    "The upper ring (Stone Watchers 250629 at z 82-104 and the Skeletal Soldiers 250626 at z 82-87) is a set of navmesh islands: plan-check's walk and plan-probe's server path cannot reach them from the floor (the probes stopped 14-25 yd up), so they are not pulled. The live walk can add them if a ramp turns out to connect.",
+    "plan-check's joiner estimate (126 findings in the draft's dense rows) assumes sight from each pack's own point: the graveyard and courtyard rows stand 5-10 yd apart, so every pull's estimate wakes its neighbours. The plan's parties fight from the approach stands and the live run settles the pull size; the non-joiner findings are listed in the pull request."
+  ],
+  "legs": [
+    {
+      "name": "witherfang",
+      "to": {"x": 1804.15, "y": 149.174, "z": 71.59592},
+      "pull_groups": [
+        {
+          "entries": [250484, 250484],
+          "positions": [
+            {"x": 1724.93, "y": 117.798, "z": 61.6564},
+            {"x": 1726.6, "y": 126.555, "z": 61.6564}
+          ]
+        },
+        {
+          "entries": [250625],
+          "positions": [
+            {"x": 1719.76, "y": 127.421, "z": 61.6564}
+          ]
+        },
+        {
+          "entries": [256040],
+          "positions": [
+            {"x": 1720.94, "y": 99.2448, "z": 62.3731}
+          ]
+        },
+        {
+          "entries": [256040, 256040, 256040],
+          "positions": [
+            {"x": 1753.51, "y": 69.5347, "z": 61.6564},
+            {"x": 1747.9, "y": 75.1677, "z": 61.6564},
+            {"x": 1745.83, "y": 79.166, "z": 61.6564}
+          ]
+        },
+        {
+          "entries": [250625],
+          "positions": [
+            {"x": 1748.9, "y": 59.8418, "z": 61.6564}
+          ]
+        },
+        {
+          "entries": [250484],
+          "positions": [
+            {"x": 1746.35, "y": 55.4537, "z": 61.6564}
+          ]
+        },
+        {
+          "entries": [250484, 250484, 250484],
+          "positions": [
+            {"x": 1750.85, "y": 43.1752, "z": 61.6564},
+            {"x": 1744.47, "y": 38.0256, "z": 61.6563},
+            {"x": 1753.04, "y": 37.0093, "z": 61.6539}
+          ]
+        },
+        {
+          "entries": [250625, 250625, 250625],
+          "positions": [
+            {"x": 1728.42, "y": 43.7457, "z": 62.3927},
+            {"x": 1725.51, "y": 35.8033, "z": 62.3875},
+            {"x": 1721.99, "y": 41.4314, "z": 62.3875}
+          ]
+        },
+        {
+          "entries": [250735, 250484, 256040],
+          "positions": [
+            {"x": 1786.12, "y": 61.151, "z": 61.7397},
+            {"x": 1776.48, "y": 56.3266, "z": 61.6564},
+            {"x": 1775.12, "y": 45.7902, "z": 61.6564}
+          ]
+        },
+        {
+          "entries": [250488],
+          "positions": [
+            {"x": 1785.78, "y": 37.8156, "z": 61.7232}
+          ]
+        },
+        {
+          "entries": [250484, 250484, 250484],
+          "positions": [
+            {"x": 1803.66, "y": 33.5832, "z": 61.6507},
+            {"x": 1811.15, "y": 36.0833, "z": 61.6543},
+            {"x": 1819.38, "y": 35.2798, "z": 61.6543}
+          ]
+        },
+        {
+          "entries": [250484, 250484, 250484],
+          "positions": [
+            {"x": 1825.2, "y": 62.8689, "z": 61.6564},
+            {"x": 1820.09, "y": 68.8378, "z": 61.6564},
+            {"x": 1826.34, "y": 70.3775, "z": 61.6564}
+          ]
+        },
+        {
+          "entries": [250619, 250735],
+          "positions": [
+            {"x": 1794.28, "y": 69.9497, "z": 61.7397},
+            {"x": 1794.28, "y": 69.9497, "z": 61.7397}
+          ]
+        },
+        {
+          "entries": [250625, 250625],
+          "positions": [
+            {"x": 1775.52, "y": 70.7941, "z": 61.6564},
+            {"x": 1768.61, "y": 75.4988, "z": 61.6564}
+          ]
+        },
+        {
+          "entries": [250488],
+          "positions": [
+            {"x": 1708.16, "y": 163.956, "z": 61.6564}
+          ]
+        },
+        {
+          "entries": [250625, 250625, 250625],
+          "positions": [
+            {"x": 1709.26, "y": 176.801, "z": 61.6564},
+            {"x": 1715.47, "y": 178.539, "z": 61.6564},
+            {"x": 1722.17, "y": 180.579, "z": 61.6564}
+          ],
+          "approach": [
+            {"x": 1700.784, "y": 163.79042, "z": 61.82541}
+          ]
+        }
+      ],
+      "boss": {
+        "entry": 250483,
+        "position": {"x": 1744.98, "y": 58.389, "z": 61.7237},
+        "radius": 40,
+        "wait_s": 120
+      },
+      "notes": [
+        "ROUTE-REGEN local (2026-11-03, audit §4.2): 2 points, minimum aggro margin 99.0 yd, minimum wall 2.5 yd; pull order regen from the navmesh path-length matrix (0 one-way pairs flagged); every point authored, no exporter cut"
+      ]
+    },
+    {
+      "name": "the_baron",
+      "to": {"x": 1744.98, "y": 58.389, "z": 61.7237},
+      "pull_groups": [
+        {
+          "entries": [250484, 250484, 256040],
+          "positions": [
+            {"x": 1709.2, "y": 54.0365, "z": 61.6564},
+            {"x": 1713.12, "y": 59.5822, "z": 61.6564},
+            {"x": 1713.95, "y": 66.5696, "z": 61.6564}
+          ]
+        },
+        {
+          "entries": [250735],
+          "positions": [
+            {"x": 1672.28, "y": 82.8108, "z": 62.3133}
+          ]
+        },
+        {
+          "entries": [256040, 250484, 256040],
+          "positions": [
+            {"x": 1666.73, "y": 50.8333, "z": 61.9584},
+            {"x": 1665.03, "y": 57.7326, "z": 61.9584},
+            {"x": 1667.79, "y": 66.0707, "z": 61.6564}
+          ]
+        },
+        {
+          "entries": [250484],
+          "positions": [
+            {"x": 1639.46, "y": 37.2361, "z": 61.7396}
+          ]
+        },
+        {
+          "entries": [250735],
+          "positions": [
+            {"x": 1629.47, "y": 43.9028, "z": 61.7397}
+          ]
+        },
+        {
+          "entries": [250484, 256040, 250484],
+          "positions": [
+            {"x": 1628.98, "y": 73.8681, "z": 61.7397},
+            {"x": 1634.86, "y": 77.6406, "z": 61.7397},
+            {"x": 1642.11, "y": 79.7726, "z": 61.7397}
+          ]
+        },
+        {
+          "entries": [250735],
+          "positions": [
+            {"x": 1647.37, "y": 122.376, "z": 61.7269}
+          ]
+        },
+        {
+          "entries": [250625, 250735, 250625, 250484],
+          "positions": [
+            {"x": 1690.96, "y": 119.132, "z": 61.7397},
+            {"x": 1689.51, "y": 124.251, "z": 61.7244},
+            {"x": 1688.89, "y": 125.615, "z": 61.7397},
+            {"x": 1684.19, "y": 118.274, "z": 61.7397}
+          ]
+        },
+        {
+          "entries": [250484],
+          "positions": [
+            {"x": 1677.55, "y": 183.608, "z": 61.7397}
+          ]
+        },
+        {
+          "entries": [250735],
+          "positions": [
+            {"x": 1647.68, "y": 176.099, "z": 61.7529}
+          ],
+          "approach": [
+            {"x": 1672.6248, "y": 186.43146, "z": 61.92057}
+          ]
+        },
+        {
+          "entries": [250484, 250484],
+          "positions": [
+            {"x": 1602.75, "y": 150.826, "z": 61.7397},
+            {"x": 1607.92, "y": 154.925, "z": 62.0823}
+          ]
+        },
+        {
+          "entries": [256040, 250484],
+          "positions": [
+            {"x": 1625, "y": 123.957, "z": 61.6564},
+            {"x": 1624.27, "y": 129.418, "z": 61.6564}
+          ]
+        },
+        {
+          "entries": [250484, 250619, 250735],
+          "positions": [
+            {"x": 1608.66, "y": 109.556, "z": 61.7397},
+            {"x": 1608.66, "y": 109.556, "z": 61.7397},
+            {"x": 1603.3, "y": 104.399, "z": 61.7397}
+          ]
+        },
+        {
+          "entries": [250735],
+          "positions": [
+            {"x": 1601.4, "y": 82.9306, "z": 61.7205}
+          ]
+        },
+        {
+          "entries": [250484, 250619, 250735],
+          "positions": [
+            {"x": 1609.47, "y": 74.0417, "z": 61.7397},
+            {"x": 1609.47, "y": 74.0417, "z": 61.7397},
+            {"x": 1609.47, "y": 74.0417, "z": 61.7397}
+          ]
+        },
+        {
+          "entries": [250625],
+          "positions": [
+            {"x": 1588.01, "y": 38.6076, "z": 61.5737}
+          ]
+        },
+        {
+          "entries": [250625],
+          "positions": [
+            {"x": 1581.13, "y": 37.0492, "z": 61.5792}
+          ]
+        },
+        {
+          "entries": [250654],
+          "positions": [
+            {"x": 1550.32, "y": 85.2456, "z": 62.3938}
+          ]
+        },
+        {
+          "entries": [250654, 250654],
+          "positions": [
+            {"x": 1539.88, "y": 79.4542, "z": 62.3938},
+            {"x": 1537.34, "y": 84.1898, "z": 62.3937}
+          ]
+        },
+        {
+          "entries": [250650],
+          "positions": [
+            {"x": 1526.23, "y": 85.9667, "z": 62.3937}
+          ]
+        },
+        {
+          "entries": [250620],
+          "positions": [
+            {"x": 1526.3, "y": 85.8207, "z": 62.3937}
+          ]
+        },
+        {
+          "entries": [250620],
+          "positions": [
+            {"x": 1540.6, "y": 64.3859, "z": 61.6662}
+          ]
+        },
+        {
+          "entries": [250620],
+          "positions": [
+            {"x": 1543.75, "y": 60.7468, "z": 61.5898}
+          ]
+        },
+        {
+          "entries": [250689],
+          "positions": [
+            {"x": 1516.54, "y": 61.5347, "z": 61.5898}
+          ]
+        },
+        {
+          "entries": [250620],
+          "positions": [
+            {"x": 1517.77, "y": 81.6413, "z": 62.3938}
+          ]
+        },
+        {
+          "entries": [250654, 250651],
+          "positions": [
+            {"x": 1507.61, "y": 88.3052, "z": 62.3938},
+            {"x": 1507.63, "y": 88.5684, "z": 62.3938}
+          ]
+        },
+        {
+          "entries": [250651, 250651, 250654],
+          "positions": [
+            {"x": 1501.32, "y": 96.9366, "z": 62.3938},
+            {"x": 1497.14, "y": 92.7994, "z": 62.3938},
+            {"x": 1496.56, "y": 93.9908, "z": 62.3938}
+          ]
+        },
+        {
+          "entries": [250689],
+          "positions": [
+            {"x": 1488.03, "y": 75.407, "z": 61.5898}
+          ]
+        },
+        {
+          "entries": [250689],
+          "positions": [
+            {"x": 1455.95, "y": 96.4329, "z": 61.5898}
+          ]
+        },
+        {
+          "entries": [250624],
+          "positions": [
+            {"x": 1434.56, "y": 118.583, "z": 61.5898}
+          ]
+        },
+        {
+          "entries": [250624],
+          "positions": [
+            {"x": 1427.19, "y": 123.335, "z": 61.5898}
+          ]
+        },
+        {
+          "entries": [250622],
+          "positions": [
+            {"x": 1390.66, "y": 168.109, "z": 61.6731}
+          ]
+        },
+        {
+          "entries": [250654, 250627, 250654, 250654],
+          "positions": [
+            {"x": 1391.48, "y": 179.072, "z": 61.5898},
+            {"x": 1385.23, "y": 176.898, "z": 61.6731},
+            {"x": 1396.17, "y": 186.025, "z": 61.5898},
+            {"x": 1387.45, "y": 184.306, "z": 61.5898}
+          ]
+        },
+        {
+          "entries": [250627],
+          "positions": [
+            {"x": 1395.19, "y": 193.601, "z": 61.6731}
+          ]
+        },
+        {
+          "entries": [255964, 250624],
+          "positions": [
+            {"x": 1365.9, "y": 253.019, "z": 61.6731},
+            {"x": 1363.58, "y": 246.821, "z": 61.6731}
+          ]
+        },
+        {
+          "entries": [250626],
+          "positions": [
+            {"x": 1439.36, "y": 240.245, "z": 61.5898}
+          ]
+        },
+        {
+          "entries": [250649, 250649],
+          "positions": [
+            {"x": 1456.65, "y": 221.835, "z": 62.16},
+            {"x": 1461.76, "y": 224.986, "z": 62.1477}
+          ]
+        },
+        {
+          "entries": [255964, 250649, 250649],
+          "positions": [
+            {"x": 1439.23, "y": 208.63, "z": 61.6731},
+            {"x": 1443.68, "y": 204.771, "z": 61.6731},
+            {"x": 1448.29, "y": 196.262, "z": 61.6731}
+          ]
+        },
+        {
+          "entries": [250654],
+          "positions": [
+            {"x": 1429.73, "y": 152.83, "z": 62.3938}
+          ]
+        },
+        {
+          "entries": [250654, 250654],
+          "positions": [
+            {"x": 1429.25, "y": 141.281, "z": 62.3938},
+            {"x": 1433.63, "y": 145.898, "z": 62.3938}
+          ]
+        },
+        {
+          "entries": [250620],
+          "positions": [
+            {"x": 1440.46, "y": 136.217, "z": 62.3938}
+          ]
+        },
+        {
+          "entries": [250620],
+          "positions": [
+            {"x": 1439.61, "y": 126.844, "z": 62.3938}
+          ]
+        },
+        {
+          "entries": [250654, 250654, 250654],
+          "positions": [
+            {"x": 1452.87, "y": 124.003, "z": 62.3938},
+            {"x": 1462.62, "y": 118.893, "z": 62.3937},
+            {"x": 1455.64, "y": 116.087, "z": 62.3938}
+          ]
+        },
+        {
+          "entries": [250626, 250626, 250622],
+          "positions": [
+            {"x": 1527.15, "y": 130.974, "z": 61.5898},
+            {"x": 1532.16, "y": 126.808, "z": 61.5898},
+            {"x": 1527.05, "y": 132.232, "z": 61.5898}
+          ]
+        },
+        {
+          "entries": [250623, 250626, 250623],
+          "positions": [
+            {"x": 1468.5, "y": 138.125, "z": 62.3937},
+            {"x": 1461.75, "y": 140.658, "z": 62.3938},
+            {"x": 1454.69, "y": 146.808, "z": 62.3938}
+          ],
+          "approach": [
+            {"x": 1491.1985, "y": 145.63492, "z": 61.726395},
+            {"x": 1453.6102, "y": 161.26514, "z": 61.828964}
+          ]
+        }
+      ],
+      "boss": {
+        "entry": 250660,
+        "position": {"x": 1470.4283, "y": 167.1211, "z": 61.5898},
+        "radius": 40,
+        "approach": [
+          {"x": 1485.2776, "y": 181.97034, "z": 61.623825}
+        ],
+        "wait_s": 120
+      },
+      "notes": [
+        "ROUTE-REGEN local (2026-11-03, audit §4.2): 4 points, minimum aggro margin 99.0 yd, minimum wall 4.5 yd; pull order regen from the navmesh path-length matrix (0 one-way pairs flagged); every point authored, no exporter cut"
+      ]
+    },
+    {
+      "name": "rathmael",
+      "to": {"x": 1470.4283, "y": 167.1211, "z": 61.5898},
+      "pull_groups": [
+        {
+          "entries": [250626, 250623],
+          "positions": [
+            {"x": 1499.61, "y": 149.782, "z": 61.5898},
+            {"x": 1502.07, "y": 158.004, "z": 61.5898}
+          ],
+          "approach": [
+            {"x": 1485.9907, "y": 139.04376, "z": 61.81115}
+          ]
+        },
+        {
+          "entries": [250623],
+          "positions": [
+            {"x": 1502.96, "y": 163.56, "z": 61.5898}
+          ],
+          "approach": [
+            {"x": 1488.1107, "y": 178.40924, "z": 61.623825}
+          ]
+        },
+        {
+          "entries": [250623, 250626, 250622],
+          "positions": [
+            {"x": 1511.75, "y": 160.931, "z": 61.5898},
+            {"x": 1510.41, "y": 160.715, "z": 61.5899},
+            {"x": 1510.92, "y": 161.166, "z": 61.5898}
+          ],
+          "approach": [
+            {"x": 1496.1775, "y": 175.78658, "z": 61.748188}
+          ]
+        },
+        {
+          "entries": [250484, 250484, 250484],
+          "positions": [
+            {"x": 1557.64, "y": 189.458, "z": 61.7397},
+            {"x": 1555.74, "y": 181.427, "z": 61.7397},
+            {"x": 1562.49, "y": 178.436, "z": 61.7397}
+          ],
+          "approach": [
+            {"x": 1578.0249, "y": 175.07066, "z": 61.890503}
+          ]
+        },
+        {
+          "entries": [250649, 250649, 250649, 250649],
+          "positions": [
+            {"x": 1523.45, "y": 216.01, "z": 61.6731},
+            {"x": 1516.96, "y": 215.163, "z": 61.6731},
+            {"x": 1521.86, "y": 210.316, "z": 61.6731},
+            {"x": 1514.96, "y": 208.467, "z": 61.6731}
+          ]
+        },
+        {
+          "entries": [250656],
+          "positions": [
+            {"x": 1522.48, "y": 234.731, "z": 61.5864}
+          ]
+        },
+        {
+          "entries": [250649, 250649],
+          "positions": [
+            {"x": 1506.22, "y": 262.823, "z": 61.6731},
+            {"x": 1511.46, "y": 267.309, "z": 61.6731}
+          ]
+        },
+        {
+          "entries": [250656],
+          "positions": [
+            {"x": 1507, "y": 269.681, "z": 61.5898}
+          ]
+        },
+        {
+          "entries": [250656],
+          "positions": [
+            {"x": 1500.95, "y": 278.085, "z": 61.5898}
+          ]
+        },
+        {
+          "entries": [250656],
+          "positions": [
+            {"x": 1502.4, "y": 292.539, "z": 61.5898}
+          ]
+        },
+        {
+          "entries": [255109],
+          "positions": [
+            {"x": 1487.41, "y": 268.043, "z": 61.5898}
+          ]
+        },
+        {
+          "entries": [255109],
+          "positions": [
+            {"x": 1441.34, "y": 261.927, "z": 61.5898}
+          ]
+        },
+        {
+          "entries": [255964],
+          "positions": [
+            {"x": 1414.98, "y": 273.936, "z": 61.5898}
+          ]
+        },
+        {
+          "entries": [250649, 250649],
+          "positions": [
+            {"x": 1393.13, "y": 269.839, "z": 62.3938},
+            {"x": 1390.01, "y": 263.169, "z": 62.3734}
+          ]
+        },
+        {
+          "entries": [250649, 250649, 250649],
+          "positions": [
+            {"x": 1384.22, "y": 299.379, "z": 61.6731},
+            {"x": 1377.69, "y": 299.156, "z": 61.6731},
+            {"x": 1382.1, "y": 293.861, "z": 61.6731}
+          ]
+        },
+        {
+          "entries": [250649, 250626, 250649, 250649],
+          "positions": [
+            {"x": 1417.41, "y": 333.729, "z": 62.2785},
+            {"x": 1413.9, "y": 321.552, "z": 62.2785},
+            {"x": 1410.15, "y": 327.337, "z": 62.2785},
+            {"x": 1407.38, "y": 322.116, "z": 62.2785}
+          ]
+        },
+        {
+          "entries": [250627, 250622, 255964],
+          "positions": [
+            {"x": 1461.46, "y": 312.5, "z": 61.5898},
+            {"x": 1458.14, "y": 310.698, "z": 61.5898},
+            {"x": 1452.53, "y": 311.54, "z": 61.627}
+          ]
+        },
+        {
+          "entries": [250622, 250627, 255964, 250627],
+          "positions": [
+            {"x": 1459.1, "y": 301.877, "z": 61.5898},
+            {"x": 1458.62, "y": 302.706, "z": 61.5898},
+            {"x": 1458.13, "y": 305.905, "z": 61.6731},
+            {"x": 1455.09, "y": 296.217, "z": 61.5898}
+          ]
+        },
+        {
+          "entries": [250622],
+          "positions": [
+            {"x": 1455.57, "y": 292.01, "z": 61.5898}
+          ]
+        },
+        {
+          "entries": [255109],
+          "positions": [
+            {"x": 1469.72, "y": 297.402, "z": 61.5898}
+          ]
+        },
+        {
+          "entries": [250649, 255964],
+          "positions": [
+            {"x": 1482.93, "y": 310.76, "z": 61.6387},
+            {"x": 1478.52, "y": 316.054, "z": 61.1654}
+          ]
+        },
+        {
+          "entries": [255109],
+          "positions": [
+            {"x": 1492.91, "y": 308.479, "z": 61.6576}
+          ]
+        },
+        {
+          "entries": [255109],
+          "positions": [
+            {"x": 1512.7, "y": 339.119, "z": 61.7362}
+          ]
+        },
+        {
+          "entries": [255964, 250624],
+          "positions": [
+            {"x": 1501.48, "y": 354.325, "z": 61.6731},
+            {"x": 1505.89, "y": 349.03, "z": 61.7186}
+          ]
+        },
+        {
+          "entries": [255964],
+          "positions": [
+            {"x": 1455.24, "y": 338.99, "z": 61.6682}
+          ]
+        },
+        {
+          "entries": [255964],
+          "positions": [
+            {"x": 1467.52, "y": 384.403, "z": 61.7516}
+          ]
+        },
+        {
+          "entries": [250626],
+          "positions": [
+            {"x": 1465.81, "y": 385.822, "z": 61.5898}
+          ]
+        },
+        {
+          "entries": [250626],
+          "positions": [
+            {"x": 1510.94, "y": 403.524, "z": 61.5898}
+          ]
+        },
+        {
+          "entries": [250649, 255964, 250649],
+          "positions": [
+            {"x": 1512.74, "y": 410, "z": 61.7305},
+            {"x": 1515.42, "y": 399.112, "z": 61.5898},
+            {"x": 1511.11, "y": 404.568, "z": 61.7813}
+          ]
+        },
+        {
+          "entries": [255109],
+          "positions": [
+            {"x": 1542.17, "y": 421.505, "z": 61.5898}
+          ]
+        },
+        {
+          "entries": [250624],
+          "positions": [
+            {"x": 1597.75, "y": 422.092, "z": 61.5898}
+          ]
+        },
+        {
+          "entries": [255109],
+          "positions": [
+            {"x": 1599.77, "y": 420.544, "z": 61.5898}
+          ]
+        },
+        {
+          "entries": [250626],
+          "positions": [
+            {"x": 1603.32, "y": 424.196, "z": 61.5898}
+          ]
+        },
+        {
+          "entries": [250626],
+          "positions": [
+            {"x": 1655.21, "y": 444.477, "z": 62.3875}
+          ]
+        },
+        {
+          "entries": [250624],
+          "positions": [
+            {"x": 1728.31, "y": 438.854, "z": 62.3875}
+          ]
+        },
+        {
+          "entries": [250626],
+          "positions": [
+            {"x": 1729.13, "y": 438.855, "z": 62.6135}
+          ]
+        },
+        {
+          "entries": [250626, 250618, 250624],
+          "positions": [
+            {"x": 1727, "y": 418.828, "z": 61.7397},
+            {"x": 1723.35, "y": 420.24, "z": 61.6681},
+            {"x": 1722.29, "y": 420.533, "z": 61.7397}
+          ]
+        },
+        {
+          "entries": [250618, 250624, 250624, 250626],
+          "positions": [
+            {"x": 1670.74, "y": 414.052, "z": 61.6564},
+            {"x": 1671.33, "y": 413.241, "z": 61.7397},
+            {"x": 1678.15, "y": 417.012, "z": 61.7397},
+            {"x": 1678.15, "y": 417.012, "z": 61.7397}
+          ]
+        },
+        {
+          "entries": [250624, 250626, 250626],
+          "positions": [
+            {"x": 1650.3, "y": 419.907, "z": 61.6237},
+            {"x": 1652.2, "y": 422.226, "z": 61.5898},
+            {"x": 1646.5, "y": 418.951, "z": 61.7397}
+          ]
+        },
+        {
+          "entries": [250626],
+          "positions": [
+            {"x": 1647.45, "y": 424.049, "z": 61.5898}
+          ]
+        },
+        {
+          "entries": [250624, 250626],
+          "positions": [
+            {"x": 1639.68, "y": 415.181, "z": 61.7397},
+            {"x": 1639.68, "y": 415.181, "z": 61.7397}
+          ]
+        },
+        {
+          "entries": [250654],
+          "positions": [
+            {"x": 1590.97, "y": 383.493, "z": 62.2858}
+          ]
+        },
+        {
+          "entries": [250654],
+          "positions": [
+            {"x": 1579.89, "y": 377.953, "z": 62.2858}
+          ]
+        },
+        {
+          "entries": [250654],
+          "positions": [
+            {"x": 1566.45, "y": 366.505, "z": 62.2858}
+          ]
+        },
+        {
+          "entries": [250627],
+          "positions": [
+            {"x": 1551.7, "y": 291.962, "z": 61.614}
+          ]
+        },
+        {
+          "entries": [250627, 250622, 250622, 250627],
+          "positions": [
+            {"x": 1556.26, "y": 283.439, "z": 61.6564},
+            {"x": 1557.51, "y": 284.208, "z": 61.6564},
+            {"x": 1554.88, "y": 276.151, "z": 61.6564},
+            {"x": 1554.92, "y": 276.149, "z": 61.6564}
+          ],
+          "approach": [
+            {"x": 1547.8561, "y": 299.3882, "z": 62.18659}
+          ]
+        },
+        {
+          "entries": [250622, 250627],
+          "positions": [
+            {"x": 1551.29, "y": 268.787, "z": 61.6564},
+            {"x": 1552.17, "y": 268.744, "z": 61.6564}
+          ],
+          "approach": [
+            {"x": 1559.7664, "y": 288.16696, "z": 62.654194}
+          ]
+        },
+        {
+          "entries": [250622],
+          "positions": [
+            {"x": 1534.94, "y": 278.156, "z": 61.6564}
+          ],
+          "approach": [
+            {"x": 1554.3414, "y": 286.19235, "z": 63.207203}
+          ]
+        },
+        {
+          "entries": [250627],
+          "positions": [
+            {"x": 1521.41, "y": 283.851, "z": 61.6183}
+          ]
+        },
+        {
+          "entries": [250622, 250627, 250627],
+          "positions": [
+            {"x": 1528.54, "y": 291.573, "z": 61.6522},
+            {"x": 1527.84, "y": 293.854, "z": 61.5973},
+            {"x": 1533.12, "y": 285.99, "z": 61.6564}
+          ]
+        },
+        {
+          "entries": [250627],
+          "positions": [
+            {"x": 1533.68, "y": 302.91, "z": 61.618}
+          ]
+        },
+        {
+          "entries": [250627, 250627, 250627, 250627],
+          "positions": [
+            {"x": 1535.89, "y": 313.861, "z": 61.6217},
+            {"x": 1538.43, "y": 311.494, "z": 61.6293},
+            {"x": 1541.48, "y": 308.426, "z": 61.6539},
+            {"x": 1538.31, "y": 314.996, "z": 61.623}
+          ],
+          "approach": [
+            {"x": 1553.3767, "y": 327.0435, "z": 62.351288}
+          ]
+        },
+        {
+          "entries": [250627, 250627],
+          "positions": [
+            {"x": 1537.26, "y": 318.093, "z": 61.6147},
+            {"x": 1542.7, "y": 317.062, "z": 61.6504}
+          ],
+          "approach": [
+            {"x": 1548.0164, "y": 298.17606, "z": 62.089497}
+          ]
+        },
+        {
+          "entries": [250627],
+          "positions": [
+            {"x": 1546.05, "y": 322.632, "z": 61.7232}
+          ],
+          "approach": [
+            {"x": 1531.2008, "y": 307.78275, "z": 61.83616}
+          ]
+        },
+        {
+          "entries": [250627],
+          "positions": [
+            {"x": 1534.12, "y": 327.347, "z": 61.7243}
+          ],
+          "approach": [
+            {"x": 1555.12, "y": 327.347, "z": 62.365417}
+          ]
+        },
+        {
+          "entries": [250627, 250627],
+          "positions": [
+            {"x": 1524.69, "y": 320.495, "z": 61.6518},
+            {"x": 1530.32, "y": 317.159, "z": 61.6058}
+          ]
+        },
+        {
+          "entries": [250627, 250627],
+          "positions": [
+            {"x": 1520.78, "y": 304.849, "z": 61.646},
+            {"x": 1528.68, "y": 308.623, "z": 61.6053}
+          ]
+        }
+      ],
+      "boss": {
+        "entry": 250657,
+        "position": {"x": 1529.9983, "y": 311.6181, "z": 61.6731},
+        "approach": [
+          {"x": 1544, "y": 310, "z": 61.9}
+        ]
+      },
+      "notes": [
+        "ROUTE-REGEN local (2026-11-03, audit §4.2): 12 points, minimum aggro margin 99.0 yd, minimum wall 4.5 yd; pull order regen from the navmesh path-length matrix (0 one-way pairs flagged); every point authored, no exporter cut"
+      ]
+    },
+    {
+      "name": "the_abandoned",
+      "to": {"x": 1529.9983, "y": 311.6181, "z": 61.6731},
+      "pull_groups": [
+        {
+          "entries": [250627],
+          "positions": [
+            {"x": 1555.47, "y": 328.856, "z": 61.6604}
+          ],
+          "approach": [
+            {"x": 1540.6207, "y": 314.00674, "z": 62.142845}
+          ]
+        },
+        {
+          "entries": [250622, 250627, 250627, 250622],
+          "positions": [
+            {"x": 1575.49, "y": 321.369, "z": 61.6504},
+            {"x": 1567.86, "y": 323.292, "z": 61.6564},
+            {"x": 1568.94, "y": 324.508, "z": 61.6564},
+            {"x": 1571.91, "y": 328.077, "z": 61.6564}
+          ]
+        },
+        {
+          "entries": [250627, 250622],
+          "positions": [
+            {"x": 1569.31, "y": 296.25, "z": 61.6564},
+            {"x": 1577.96, "y": 295.92, "z": 61.6731}
+          ],
+          "approach": [
+            {"x": 1573.635, "y": 317.08502, "z": 62.089622}
+          ]
+        },
+        {
+          "entries": [250627],
+          "positions": [
+            {"x": 1619.02, "y": 314.253, "z": 61.6564}
+          ]
+        },
+        {
+          "entries": [250627, 250622],
+          "positions": [
+            {"x": 1630.6, "y": 305.369, "z": 60.8813},
+            {"x": 1623.07, "y": 304.236, "z": 61.6731}
+          ]
+        },
+        {
+          "entries": [250627, 250622],
+          "positions": [
+            {"x": 1633.52, "y": 320.821, "z": 61.6564},
+            {"x": 1624.93, "y": 319.813, "z": 61.6564}
+          ]
+        },
+        {
+          "entries": [250618, 250624, 250618, 250624],
+          "positions": [
+            {"x": 1651.86, "y": 358.618, "z": 61.7273},
+            {"x": 1651.86, "y": 358.618, "z": 61.7273},
+            {"x": 1647.31, "y": 354.545, "z": 61.8258},
+            {"x": 1647.31, "y": 354.545, "z": 61.8258}
+          ]
+        },
+        {
+          "entries": [250624, 250626],
+          "positions": [
+            {"x": 1648.7, "y": 362.717, "z": 61.7397},
+            {"x": 1648.7, "y": 362.717, "z": 61.7397}
+          ]
+        },
+        {
+          "entries": [250630],
+          "positions": [
+            {"x": 1642.21, "y": 366.013, "z": 62.1362}
+          ]
+        },
+        {
+          "entries": [250630],
+          "positions": [
+            {"x": 1638.37, "y": 369.263, "z": 61.6564}
+          ]
+        },
+        {
+          "entries": [250626, 250626],
+          "positions": [
+            {"x": 1640.09, "y": 385.276, "z": 61.76},
+            {"x": 1640.15, "y": 393.953, "z": 61.76}
+          ]
+        },
+        {
+          "entries": [250626],
+          "positions": [
+            {"x": 1604.06, "y": 396.066, "z": 61.7473}
+          ]
+        }
+      ],
+      "boss": {
+        "entry": 250631,
+        "position": {"x": 1599.2, "y": 359.91, "z": 62.52},
+        "approach": [
+          {"x": 1578.2, "y": 359.91, "z": 61.68738}
+        ],
+        "hold": {
+          "spot": {"x": 1600, "y": 338.5, "z": 61.83},
+          "radius": 65,
+          "timeout_s": 600,
+          "entries": [250618, 250627, 250626, 250630, 250624]
+        },
+        "no_spawn": "the statue's stalker (SmartAI) summons him after its four waves; sql/custom/world/2026_10_11_03_world_classic_ruins_of_lordaeron_events.sql deletes his standing spawn, so there is no unit row"
+      },
+      "notes": [
+        "ROUTE-REGEN local (2026-11-03, audit §4.2): 3 points, minimum aggro margin 99.0 yd, minimum wall 4.4 yd; pull order regen from the navmesh path-length matrix (0 one-way pairs flagged); every point authored, no exporter cut"
+      ]
+    },
+    {
+      "name": "bjork",
+      "to": {"x": 1599.2, "y": 359.91, "z": 61.91729},
+      "pull_groups": [
+        {
+          "entries": [250622, 250622, 250622],
+          "positions": [
+            {"x": 1665.77, "y": 302.574, "z": 61.6564},
+            {"x": 1660.27, "y": 312.826, "z": 61.6564},
+            {"x": 1658.07, "y": 318.789, "z": 61.6564}
+          ]
+        },
+        {
+          "entries": [250622, 250627, 250627, 250627],
+          "positions": [
+            {"x": 1674.79, "y": 328.523, "z": 61.6731},
+            {"x": 1675, "y": 334.375, "z": 61.6783},
+            {"x": 1674.14, "y": 335.74, "z": 61.7087},
+            {"x": 1682.29, "y": 329.619, "z": 61.6568}
+          ]
+        },
+        {
+          "entries": [250627],
+          "positions": [
+            {"x": 1684.23, "y": 329.245, "z": 61.658}
+          ]
+        },
+        {
+          "entries": [250627, 250622, 250627, 250627],
+          "positions": [
+            {"x": 1709.35, "y": 367.54, "z": 61.6754},
+            {"x": 1707.13, "y": 363.267, "z": 61.6747},
+            {"x": 1711.91, "y": 363.231, "z": 61.8051},
+            {"x": 1712.85, "y": 364.492, "z": 61.7798}
+          ]
+        },
+        {
+          "entries": [250626, 250626],
+          "positions": [
+            {"x": 1747.86, "y": 392.58, "z": 61.76},
+            {"x": 1747.57, "y": 384.335, "z": 61.76}
+          ],
+          "approach": [
+            {"x": 1755.7513, "y": 369.05603, "z": 61.82541}
+          ]
+        },
+        {
+          "entries": [250689],
+          "positions": [
+            {"x": 1826.85, "y": 415.488, "z": 61.7226}
+          ]
+        },
+        {
+          "entries": [250626],
+          "positions": [
+            {"x": 1765.03, "y": 417.726, "z": 62.3249}
+          ]
+        },
+        {
+          "entries": [250626],
+          "positions": [
+            {"x": 1744.1, "y": 416.353, "z": 61.6564}
+          ]
+        },
+        {
+          "entries": [250624],
+          "positions": [
+            {"x": 1742.97, "y": 416.939, "z": 61.6564}
+          ]
+        },
+        {
+          "entries": [250624],
+          "positions": [
+            {"x": 1732.71, "y": 397.248, "z": 62.3875}
+          ]
+        },
+        {
+          "entries": [250626],
+          "positions": [
+            {"x": 1727.75, "y": 395.677, "z": 62.3875}
+          ]
+        }
+      ],
+      "boss": {
+        "entry": 256097,
+        "position": {"x": 1700.2798, "y": 319.7262, "z": 61.8292},
+        "radius": 40,
+        "approach": [
+          {"x": 1685.4305, "y": 304.87695, "z": 61.82541}
+        ],
+        "wait_s": 480
+      },
+      "notes": [
+        "ROUTE-REGEN local (2026-11-03, audit §4.2): 2 points, minimum aggro margin 99.0 yd, minimum wall 4.9 yd; pull order regen from the navmesh path-length matrix (0 one-way pairs flagged); every point authored, no exporter cut"
+      ]
+    }
+  ]
+}
