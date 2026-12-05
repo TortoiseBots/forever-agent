@@ -968,7 +968,9 @@ func (r *Run) pick(ctx context.Context) string {
 		if r.cleared[g.ID] {
 			continue
 		}
-		if g.Patrol != nil && r.patrolInView(*g, units, claim) {
+		// A patrol's own pull (stand pull) is taken in plan order at its stand: it waits for the patrol there, so it
+		// must not jump ahead of the pack before it.
+		if g.Patrol != nil && !g.StandPull && r.patrolInView(*g, units, claim) {
 			cand = g
 			break
 		}
@@ -1034,12 +1036,19 @@ func (r *Run) position(ctx context.Context) string {
 		}
 		switch r.walkTo(ctx, stand, target, true) {
 		case walkPullNow:
+			// A patrol's own pull whose patrol crossed the walk to the stand: pull it where the party stands. Walking
+			// on would meet the same hazard at the next step, and the patrol is already within the group's radius.
+			if !r.boss && g.StandPull && g.Patrol != nil && r.forced == g.ID {
+				r.forced = -1
+				return StatePull
+			}
 			return StatePick
 		case walkStop:
 			return ""
 		}
 	}
 	patrolSince := time.Time{}
+	standSince := time.Time{}
 	for {
 		if !r.sleep(ctx, 2*time.Second) {
 			return ""
@@ -1061,6 +1070,37 @@ func (r *Run) position(ctx context.Context) string {
 		ready, _ := r.ready()
 		claim := r.claim(units)
 		r.noteDeaths(claim, units)
+		// A patrol's own pull (stand pull on a group with its loop): the party holds at the stand up to the patrol
+		// budget for the patrol to come within the group's radius, pulls it there, and skips the group with a note
+		// when it does not come. Never the pause of a patrol that comes near a pack being pulled.
+		if !r.boss && g.StandPull && g.Patrol != nil {
+			if !ready {
+				continue
+			}
+			if len(r.liveMembers(g.ID, units, claim)) > 0 {
+				return StatePull
+			}
+			if r.deaths[g.ID] {
+				// The patrol was seen dead elsewhere: the step is done, nothing to wait for.
+				r.cleared[g.ID] = true
+				return StatePick
+			}
+			if standSince.IsZero() {
+				standSince = r.now()
+			}
+			if r.now().Sub(standSince) < r.lim.Patrol {
+				continue
+			}
+			note := patrolNotMet(g, r.lim.Patrol)
+			r.notes = append(r.notes, note)
+			var entry uint32
+			if len(g.Patrol.Entries) > 0 {
+				entry = g.Patrol.Entries[0]
+			}
+			r.event("patrol_not_met", map[string]any{"entry": entry, "note": note})
+			r.cleared[g.ID] = true
+			return StatePick
+		}
 		if !r.boss && r.groupClear(g, units, claim) {
 			r.cleared[g.ID] = true
 			return StatePick
@@ -2227,6 +2267,16 @@ func (r *Run) patrolGroup(g Group, units []Unit, claim packClaim) (Group, bool) 
 		}
 	}
 	return Group{}, false
+}
+
+// patrolNotMet is the note a patrol's own pull leaves when its patrol did not come within the patrol budget: the step
+// is skipped, never paused.
+func patrolNotMet(g Group, budget time.Duration) string {
+	entry := uint32(0)
+	if g.Patrol != nil && len(g.Patrol.Entries) > 0 {
+		entry = g.Patrol.Entries[0]
+	}
+	return fmt.Sprintf("patrol not met: %d after %d s", entry, int(budget/time.Second))
 }
 
 // practiceOn is the practice-revive switch; absent means on.

@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/pjerra/forever-agent/internal/forever/driver"
 )
 
 func runDungeonCmd(t *testing.T, args ...string) (int, string, string) {
@@ -72,6 +74,17 @@ func TestForeverDungeonDryRun(t *testing.T) {
 		if strings.Contains(string(b), name) {
 			t.Fatalf("summary carries %q: %s", name, b)
 		}
+	}
+}
+
+// TestPrintDungeonResultNotes: a step the run skipped is printed with the result, so a clear run cannot hide a pull
+// no member came for.
+func TestPrintDungeonResultNotes(t *testing.T) {
+	var b strings.Builder
+	printDungeonResult(&b, &driver.Result{Stop: "clear", Notes: []string{"patrol not met: 3859 after 120 s"}})
+	out := b.String()
+	if !strings.Contains(out, "notes:\n  patrol not met: 3859 after 120 s\n") {
+		t.Fatalf("the result's notes are not printed:\n%s", out)
 	}
 }
 
