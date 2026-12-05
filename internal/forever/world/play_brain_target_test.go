@@ -96,6 +96,24 @@ type targetCast struct {
 	target wire.GUID
 }
 
+// UnitData retail bits of the values a test changes (objects/values.go readUnitUpdate: class 31, health 38,
+// max health 39, level 40, faction template 47, unit flags 48).
+const (
+	brainBitClass     = 31
+	brainBitHealth    = 38
+	brainBitLevel     = 40
+	brainBitFaction   = 47
+	brainBitUnitFlags = 48
+)
+
+// sendBrainUnitField applies one UnitData field the way the server does: a values update through the session's own
+// handler. World.Object hands out a copy, so a test that kills a unit, marks it unattackable or changes its faction
+// must send the change; writing through the copy never reaches the model the brain reads.
+func sendBrainUnitField(t *testing.T, s *session, guid wire.GUID, retailBit int, write func(*wire.Buffer)) {
+	t.Helper()
+	dispatchSpellPacket(t, s, wire.SMSGUpdateObject, buildUnitValuesUpdate(guid, unitValuesBody(retailBit, write)))
+}
+
 // newBrainTargetSession is the player run's session with the faction answers primed and the character a level-16
 // mage. The run's own mob keeps the live shape (no faction template, no combat flag) so only the run's kill order
 // can name it a fight.
@@ -104,19 +122,18 @@ func newBrainTargetSession(t *testing.T) (*fightWorld, *session) {
 	f, s := portSession(t, 116) // Frostbolt
 	f.castSpell = 116
 	s.nowFn = f.Now
-	if o := s.selfObject(); o != nil {
-		o.Info.Class = brain.ClassMage
-		o.Info.Level = 16
-		o.Info.FactionTemplate = brainSelfFaction
-	}
+	sendBrainUnitField(t, s, s.self, brainBitClass, func(b *wire.Buffer) { b.WriteU8(brain.ClassMage) })
+	sendBrainUnitField(t, s, s.self, brainBitLevel, func(b *wire.Buffer) { b.WriteI32(16) })
+	sendBrainUnitField(t, s, s.self, brainBitFaction, func(b *wire.Buffer) { b.WriteI32(brainSelfFaction) })
 	primeFaction(t, s, brainSelfFaction, 100, 1, 0, 0)
 	primeFaction(t, s, brainMobFaction, 200, 2, 0, 1) // hostile: its enemy group names the character's group
 	primeFaction(t, s, brainFriendlyFaction, 300, 1, 1, 0)
 	primeFaction(t, s, brainNeutralFaction, 400, 0, 0, 0)
 	primeFaction(t, s, brainEscortFaction, 300, 1, 1, 0)
-	if o, ok := s.world.Object(f.target); ok {
-		o.Info.FactionTemplate = 0
-		o.InCombat = false
+	sendBrainUnitField(t, s, f.target, brainBitFaction, func(b *wire.Buffer) { b.WriteI32(0) })
+	if o, ok := s.world.Object(f.target); ok && o.Info.Flags&0x00080000 != 0 {
+		flags := o.Info.Flags &^ 0x00080000 // UNIT_FLAG_IN_COMBAT
+		sendBrainUnitField(t, s, f.target, brainBitUnitFlags, func(b *wire.Buffer) { b.WriteU32(flags) })
 	}
 	return f, s
 }
@@ -400,10 +417,9 @@ func testPlayBrainAttacksPartyAttackerAfterSkullDies(t *testing.T, mobFaction in
 			t.Fatalf("FightTick: %v", err)
 		}
 	}
-	if obj, ok := s.world.Object(f.target); ok {
-		obj.Dead = true
-		obj.Info.Health = 0
-	}
+	// The server's death is a values update with health 0 (applyDeathLocked derives the dead flag from it); a write
+	// through Object()'s copy would never reach the model the brain reads.
+	sendBrainUnitField(t, s, f.target, brainBitHealth, func(b *wire.Buffer) { b.WriteU64(0) })
 	g := newPlayBrainGame(p)
 	if row, ok := brainRow(g, idleUnknown); !ok || row.Hostile {
 		t.Fatalf("out-of-combat unknown-faction unit marked hostile: ok=%v row=%+v", ok, row)
@@ -437,15 +453,23 @@ func testPlayBrainAttacksPartyAttackerAfterSkullDies(t *testing.T, mobFaction in
 func TestPlayBrainFightTickRechecksTargetAfterCast(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		mutate func(o *objects.Object)
+		mutate func(t *testing.T, f *fightWorld, s *session)
 	}{
 		{
-			name:   "target dies during cast",
-			mutate: func(o *objects.Object) { o.Dead = true; o.Info.Health = 0 },
+			name: "target dies during cast",
+			mutate: func(t *testing.T, f *fightWorld, s *session) {
+				sendBrainUnitField(t, s, f.target, brainBitHealth, func(b *wire.Buffer) { b.WriteU64(0) })
+			},
 		},
 		{
-			name:   "target becomes nonattackable during cast",
-			mutate: func(o *objects.Object) { o.Info.Flags |= unitFlagNonAttackable },
+			name: "target becomes nonattackable during cast",
+			mutate: func(t *testing.T, f *fightWorld, s *session) {
+				var flags uint32 = unitFlagNonAttackable
+				if o, ok := s.world.Object(f.target); ok {
+					flags |= o.Info.Flags
+				}
+				sendBrainUnitField(t, s, f.target, brainBitUnitFlags, func(b *wire.Buffer) { b.WriteU32(flags) })
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -457,12 +481,13 @@ func TestPlayBrainFightTickRechecksTargetAfterCast(t *testing.T) {
 			if err := p.Attack(f.target); err != nil {
 				t.Fatalf("Attack: %v", err)
 			}
+			// The opening delay counts from the tick that first sees the fight, as it does live (one tick per fight
+			// tick): start the brain's clock without a fight tick, whose walk would send the swing first.
+			p.tickBrain(context.Background(), true)
 			// Advance past the opening delay so the next FightTick casts Frostbolt.
 			f.now = f.now.Add(3 * time.Second)
 			p.castPort = func(_ context.Context, spell uint32, target wire.GUID) (string, error) {
-				if obj, ok := s.world.Object(f.target); ok {
-					tc.mutate(obj)
-				}
+				tc.mutate(t, f, s)
 				return "success", nil
 			}
 			if err := p.FightTick(context.Background(), f.target); err != nil {
@@ -505,6 +530,9 @@ id	name
 		s.ownSpell = nil
 		s.spellbook().add(122)
 		s.syncKnown()
+		// The mage pulled the skull: the server's own target value puts the mob on the leader, which is what lets an
+		// area cast reach a mob no tank holds (combat_dps' aoe_pulls_loose_mob) with no tank in the party.
+		dispatchSpellPacket(t, s, wire.SMSGUpdateObject, buildTargetValues(f.target, s.self))
 		if withSheep {
 			sheep := unitGUID(551)
 			addBrainUnit(t, s, brainUnitSpec{guid: sheep, typ: objects.TypeUnit, x: 1004, y: 2001, z: 50,
