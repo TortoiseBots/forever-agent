@@ -50,8 +50,8 @@ forever-agent plan-check --forever --mmaps /path/to/mmaps --spawns rfc-spawns.ts
   --forever` builds the same rows, reports them as `swim` findings and lists the hops to them as walk exemptions naming
   the setting.
 - A cut point that stands in or under water is kept, at its navmesh point: the crossing becomes a chain of swim rows at
-  most `MoveGapCutYd` (50 yd) apart, inside the module's 60-yd approach reach, so the run leader never has to walk a hop
-  across water. The z is not raised to the water's surface: the module reads the core's liquid at the row's own point
+  most `MoveGapCutYd` (50 yd) apart (a wet span is split this way even under `--floor-aware`, which otherwise keeps
+  110-yd hops whole), inside the module's 60-yd approach reach, so the run leader never has to walk a hop across water. The z is not raised to the water's surface: the module reads the core's liquid at the row's own point
   (its plan points in a pool stand on the floor) and swims the row at the surface itself, and a point lifted off the mesh
   can read as above the water and lose that swim. The run-leader export (no swim flag) still drops those points and
   leaves one hop between the dry sides. The first live Blackfathom Deeps run stopped on exactly the gap this closes: its

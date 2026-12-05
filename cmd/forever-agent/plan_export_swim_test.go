@@ -159,17 +159,18 @@ func TestPlanExportForeverBlackfathomDeepsSwimRows(t *testing.T) {
 // swimCrossingPlan is one leg whose walk crosses a 100-yd pool: the entrance and the pull stand on ground either side,
 // 120 yd apart, and the water lies between them with no plan point in it.
 const swimCrossingPlan = `{"version":1,"name":"swimcross","status":"live-checked (test)","map":48,
- "entrance":{"x":-10,"y":0,"z":0},"legs":[{"name":"one","to":{"x":110,"y":0,"z":0},
- "pull_groups":[{"entries":[4807],"positions":[{"x":110,"y":0,"z":0}],"radius":7}]}]}`
+ "entrance":{"x":30,"y":20,"z":0},"legs":[{"name":"one","to":{"x":150,"y":20,"z":0},
+ "pull_groups":[{"entries":[4807],"positions":[{"x":150,"y":20,"z":0}],"radius":7}]}]}`
 
-// swimCrossingMmaps is ground, a 100-yd pool in two water polygons, and ground on the far side, all at z 0.
+// swimCrossingMmaps is ground, a 100-yd pool in two water polygons, and ground on the far side, all at z 0 and all in one
+// fixture tile (the writer's tile is at its default (12, 12), so every coordinate stays north-east of the tile line).
 func swimCrossingMmaps(t *testing.T) string {
 	t.Helper()
 	return navfixture.WriteForeverDir(t, 48, []navfixture.Poly{
-		navfixture.Square(-30, -10, 0, 10, 0),
-		navfixture.Square(0, -10, 50, 10, 0),
-		navfixture.Square(50, -10, 100, 10, 0),
-		navfixture.Square(100, -10, 130, 10, 0),
+		navfixture.Square(10, 10, 40, 30, 0),
+		navfixture.Square(40, 10, 90, 30, 0),
+		navfixture.Square(90, 10, 140, 30, 0),
+		navfixture.Square(140, 10, 170, 30, 0),
 	}, []uint16{1, 4, 4, 1})
 }
 
@@ -179,7 +180,7 @@ func swimCrossingMmaps(t *testing.T) string {
 func TestCutWithWaterKeepsTheCrossing(t *testing.T) {
 	pl := navmesh.NewForeverPlanner(swimCrossingMmaps(t), nil)
 	defer pl.Close()
-	from, to := dungeon.Point{X: -10, Y: 0, Z: 0}, dungeon.Point{X: 110, Y: 0, Z: 0}
+	from, to := dungeon.Point{X: 30, Y: 20, Z: 0}, dungeon.Point{X: 150, Y: 20, Z: 0}
 	dry, _, err := cutWith(pl, false)(48, from, to)
 	if err != nil {
 		t.Fatal(err)
@@ -199,7 +200,7 @@ func TestCutWithWaterKeepsTheCrossing(t *testing.T) {
 		if d > planexport.MoveGapCutYd+0.01 {
 			t.Errorf("hop %.1f %.1f %.1f -> %.1f %.1f %.1f is %.1f yd: over the cutter's %v", last.X, last.Y, last.Z, p.X, p.Y, p.Z, d, planexport.MoveGapCutYd)
 		}
-		if p.X > 0 && p.X < 100 {
+		if p.X > 40 && p.X < 140 {
 			wetPoints++
 			if p.Z != 0 {
 				t.Errorf("the water point %+v is off the flat fixture's mesh (z 0)", p)
@@ -254,7 +255,7 @@ func TestPlanExportForeverKeepsTheWaterCrossing(t *testing.T) {
 			if s.Z != 0 {
 				t.Errorf("step %d.%d (%.1f %.1f %.1f) is off the flat fixture's mesh (z 0)", s.Leg, s.Seq, s.X, s.Y, s.Z)
 			}
-			if s.X <= 0 || s.X >= 100 {
+			if s.X <= 40 || s.X >= 140 {
 				t.Errorf("step %d.%d (%.1f %.1f %.1f) carries the swim flag on dry ground", s.Leg, s.Seq, s.X, s.Y, s.Z)
 			}
 		}
@@ -269,4 +270,55 @@ func TestPlanExportForeverKeepsTheWaterCrossing(t *testing.T) {
 func distance(a, b dungeon.Point) float64 {
 	dx, dy, dz := float64(a.X-b.X), float64(a.Y-b.Y), float64(a.Z-b.Z)
 	return math.Sqrt(dx*dx + dy*dy + dz*dz)
+}
+
+// swimFlatCrossingPlan is one leg whose walk crosses the 100-yd pool with the `to` already in the water: a hop of 100 yd,
+// which --floor-aware keeps whole (FloorAwareHopYd is 110) and the Forever export must still split for the swim.
+const swimFlatCrossingPlan = `{"version":1,"name":"swimflat","status":"live-checked (test)","map":48,
+ "entrance":{"x":30,"y":20,"z":0},"legs":[{"name":"one","to":{"x":130,"y":20,"z":0},
+ "pull_groups":[{"entries":[4807],"positions":[{"x":130,"y":20,"z":0}],"radius":7}]}]}`
+
+// TestPlanExportForeverSplitsAWetFloorAwareSpan: --floor-aware leaves a 100-yd hop whole; when that span crosses water the
+// Forever export splits it at MoveGapCutYd, so the run leader's 60-yd approach reach is never asked for a hop across the pool.
+func TestPlanExportForeverSplitsAWetFloorAwareSpan(t *testing.T) {
+	plans := t.TempDir()
+	if err := os.WriteFile(filepath.Join(plans, "swimflat.json"), []byte(swimFlatCrossingPlan), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	code, stdout, stderr := runExport("--forever", "--floor-aware", "--dir", plans, "--mmaps", swimCrossingMmaps(t), "--out", out+"/", "swimflat")
+	if code != exitOK {
+		t.Fatalf("exit %d: %s\n%s", code, stderr, stdout)
+	}
+	data, err := os.ReadFile(filepath.Join(out, "plan_swimflat.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reports, err := planexport.ParseForever(string(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) != 1 {
+		t.Fatalf("%d plans in the migration, want 1", len(reports))
+	}
+	steps := reports[0].Rows.Steps
+	if len(steps) == 0 {
+		t.Fatal("no steps: want the 100-yd wet span split")
+	}
+	// The export has no row for the entrance: the run walks from it to the first row, so that hop counts too.
+	last := dungeon.Point{X: 30, Y: 20, Z: 0}
+	swims := 0
+	for i := range steps {
+		s := &steps[i]
+		if s.Flags&planexport.FlagSwim != 0 {
+			swims++
+		}
+		if d := distance(last, dungeon.Point{X: s.X, Y: s.Y, Z: s.Z}); d > 60.0+0.01 {
+			t.Errorf("step %d.%d is %.1f yd from the step before it: over the module's 60-yd reach", s.Leg, s.Seq, d)
+		}
+		last = dungeon.Point{X: s.X, Y: s.Y, Z: s.Z}
+	}
+	if swims < 2 {
+		t.Fatalf("%d swim rows: want the 100-yd wet span split (at least 2 swim rows)", swims)
+	}
 }
