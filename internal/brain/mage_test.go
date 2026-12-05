@@ -264,13 +264,13 @@ func TestFrostNovaVetoesACrowdControlledMobInsideTheCoresRadius(t *testing.T) {
 			g := newFake(spFrostNova)
 			buffUp(g)
 			g.partyWithTank()
-			sheep := mob(mobB, selfG)
+			sheep := mob(mobB, tankG) // on the tank, not the mage: the run's own feet are not part of this
 			sheep.Auras = []world.Aura{{Name: "Polymorph", SpellID: spPolymorph, Harmful: true}}
 			g.addUnit(sheep, tc.sheepAt, 0)
 			g.addUnit(mob(mobA, tankG), 5, 0) // a hostile inside the counted reach
 			r := newRig(t, g, Params{Strategies: []string{"frost_mage"}})
-			r.tick(100 * time.Millisecond)
-			d := r.tick(2200 * time.Millisecond)
+			// Frost Nova is not a harmful cast's opening: its own rule (a mob inside the radius) is all it waits for.
+			d := r.tick(100 * time.Millisecond)
 			gotCast := d != nil && d.Action == "frost_nova" && d.Result == ResultOK
 			if gotCast != tc.wantCast {
 				t.Fatalf("nova=%v (decision %+v idle %q), want %v", gotCast, d, r.idle(), tc.wantCast)
