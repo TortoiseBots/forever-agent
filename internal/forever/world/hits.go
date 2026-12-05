@@ -6,7 +6,6 @@ package world
 // damage-over-time tick (no tank's opener is one).
 
 import (
-	"sync"
 	"time"
 
 	"github.com/pjerra/forever-agent/internal/forever/wire"
