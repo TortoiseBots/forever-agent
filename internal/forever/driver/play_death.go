@@ -338,12 +338,13 @@ func (p *playRun) walkAliveOutside(ctx context.Context, to Vec3) bool {
 			return failed(string(route.Kind), len(route.Points))
 		}
 		for _, seg := range SplitRoute(route.Points, PlaySegmentYd) {
-			if err := p.ports.Walker.Walk(ctx, seg); err != nil {
+			err := p.ports.Walker.Walk(ctx, seg)
+			if !p.aliveElseStop() {
+				return false // a leader killed on the walk back stops before the walk's own error is read
+			}
+			if err != nil {
 				p.playerErr(err, "recover")
 				return false
-			}
-			if !p.aliveElseStop() {
-				return false // a leader killed on the walk back does not walk on
 			}
 		}
 		p.refreshSelf()
