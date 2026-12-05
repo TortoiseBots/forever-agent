@@ -233,6 +233,11 @@ type fakeServer struct {
 	// realmLoop keeps the fake accepting realm sessions until close: a reconnect scenario logs in again on a new
 	// socket, and each accepted session runs serveRealmConn from the start.
 	realmLoop bool
+	// idleKick, when set, ends the realm socket when no client frame arrives for that long: the socket has gone
+	// silent, and the client's reader ends the same way when a read gets no packet for 60 s. It makes the client's
+	// keep-alive observable on a real socket pair, since every ping draws a pong; zero leaves the realm loop
+	// reading forever.
+	idleKick time.Duration
 	// loginFails makes that many further realm connections close as soon as they are accepted, so the client's
 	// login attempt fails the way a server refusing the socket does. Under mu.
 	loginFails int
@@ -879,8 +884,19 @@ func (f *fakeServer) serveRealmConn(conn net.Conn) {
 	}
 
 	for {
+		if f.idleKick > 0 {
+			_ = conn.SetReadDeadline(time.Now().Add(f.idleKick))
+		}
 		wire, payload, err := c.readFrame()
 		if err != nil {
+			var ne net.Error
+			if f.idleKick > 0 && errors.As(err, &ne) && ne.Timeout() {
+				// The realm socket has gone silent: no frame arrived for idleKick, so the reader ends the link
+				// here the way the client's own 60 s read deadline does when no server packet comes. Only the
+				// client's keep-alive keeps traffic flowing.
+				_ = conn.Close()
+				return
+			}
 			select {
 			case <-f.logoutDone:
 				return
@@ -1795,12 +1811,9 @@ func (f *fakeServer) serveWalk(c *fakeConn, realm *fakeConn) {
 					tp = append(tp, 0) // three zero bits, flushed
 				}
 				c.writeFrame(fakeSMSGMoveTeleport, tp)
-				if f.teleportTransport {
-					// No ack is legal here: the client cannot honour a seat. It stops, then aborts the run.
-					state = 2
-				} else {
-					state = 4
-				}
+				// Both teleports are acknowledged: a transport teleport seats the ride from the block's offset
+				// (the client cannot place this GUID's transport, but the ack is the server's own protocol).
+				state = 4
 			}
 		case fakeCMSGMoveTeleportAck:
 			if state != 4 {
@@ -1882,7 +1895,8 @@ func (f *fakeServer) serveWalk(c *fakeConn, realm *fakeConn) {
 			f.walkLegs++
 			state = 0
 		case fakeCMSGLogoutRequest:
-			if state != 0 && state != 6 {
+			// State 5 is the acknowledged transport teleport: the ride ended the leg and the run aborts from the deck.
+			if state != 0 && state != 6 && !(f.teleportTransport && state == 5) {
 				f.failf("walk: logout in the middle of a leg")
 			}
 			// No time sync may race the logout answer: it would be sent while the client already waits for
@@ -2153,16 +2167,17 @@ func TestTeleportDuringWalkStartsTheNextPacketAtTheDestination(t *testing.T) {
 	}
 }
 
-// TestTeleportOntoATransportIsNotAcknowledged: a teleport that carries transport state is not applied as if the
-// character were standing on the ground. The client reports it, sends no ack and ends the walk with an error.
-func TestTeleportOntoATransportIsNotAcknowledged(t *testing.T) {
+// TestTeleportOntoATransportIsAcknowledged: a teleport that carries transport state is not applied as if the
+// character were standing on the ground, and it is not refused either: the client adopts the ride from the block's
+// deck offset, acknowledges the teleport, and ends the walk on the ride (its ground line is over).
+func TestTeleportOntoATransportIsAcknowledged(t *testing.T) {
 	f := newFakeServer(t)
 	f.walk = true
 	f.walkFrom = [3]float32{1000, 2000, 50}
 	f.walkTo = [3]float32{1030, 2000, 50}
 	f.teleportDuringWalk = true
 	f.teleportTransport = true
-	f.clientMayLeave = true // the client refuses the transport teleport and leaves
+	f.clientMayLeave = true // the walk ends on the ride and the client leaves
 	f.teleportAt = [3]float32{1005, 2003, 50}
 	f.teleportSeq = 78
 	defer f.close()
@@ -2191,15 +2206,18 @@ func TestTeleportOntoATransportIsNotAcknowledged(t *testing.T) {
 		},
 	}
 	_, err := Enter(t.Context(), opts)
-	if err == nil || !strings.Contains(err.Error(), "teleport onto a transport: not handled") {
-		t.Fatalf("the run did not end on the transport teleport: %v\nsteps:\n%s", err, joinLines(steps))
+	if err == nil || !errors.Is(err, objects.ErrOnTransport) {
+		t.Fatalf("the walk did not end on the ride: %v\nsteps:\n%s", err, joinLines(steps))
 	}
 	f.wait(t)
-	if !strings.Contains(joinLines(steps), "teleport onto a transport: not handled") {
-		t.Fatalf("the report line is missing; steps:\n%s", joinLines(steps))
+	if !strings.Contains(joinLines(steps), "SMSG_MOVE_TELEPORT onto transport") {
+		t.Fatalf("the report line for the transport teleport is missing; steps:\n%s", joinLines(steps))
 	}
-	if containsWire(f.instWire, fakeCMSGMoveTeleportAck) {
-		t.Fatalf("the client acknowledged a teleport it cannot honour; wire log % X", f.instWire)
+	if strings.Contains(joinLines(steps), "not handled") {
+		t.Fatalf("the transport teleport is still reported as not handled; steps:\n%s", joinLines(steps))
+	}
+	if !containsWire(f.instWire, fakeCMSGMoveTeleportAck) {
+		t.Fatalf("the client never acknowledged the transport teleport; wire log % X", f.instWire)
 	}
 }
 

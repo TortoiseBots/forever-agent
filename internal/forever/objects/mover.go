@@ -97,6 +97,9 @@ type Mover struct {
 	// airborne is the knockback flight: the mover is thrown and no ordinary movement (walk, chase, facing, stop)
 	// may start or continue until it lands. A walk in progress ends at its next wake-up without a stop packet.
 	airborne bool
+	// ride is the transport the character stands on (ride.go): every movement packet then carries its block and its
+	// world position comes from the transport's placed pose.
+	ride *Ride
 	// reported is the position the last movement packet carried and reportedAt its time: the start of the segment
 	// Samples is asked about. reportedSet is false until the first packet of the connection.
 	reported    [3]float32
@@ -146,8 +149,8 @@ func (m *Mover) EndMapChange(x, y, z, o float32) {
 	m.walking = false
 	m.teleported = false
 	// The server clears the player's flags to the status mask and its fall/jump state at the far teleport, and the
-	// transport passenger is removed (Player.cpp:1358-1372). A mover keeps no fall block or transport block of its
-	// own (info() writes none), so the ground baseline plus the status bits is the whole reset.
+	// transport passenger is removed (Player.cpp:1358-1372) unless the new map's own create names a transport again.
+	m.ride = nil
 	m.Flags = m.Flags&groundStatusFlags | FlagTouchingGround
 	m.Sequence = 0
 	for i := range m.sendTimes {
@@ -176,8 +179,14 @@ func (m *Mover) crossed() error {
 	return m.Cross([3]float32{m.X, m.Y, m.Z})
 }
 
-// Position returns the client's belief about its own position.
-func (m *Mover) Position() (x, y, z, o float32) { return m.X, m.Y, m.Z, m.O }
+// Position returns the client's belief about its own position. While the character stands on a placed transport the
+// belief follows the transport at the client clock, so a read never reports where the deck was a moment ago.
+func (m *Mover) Position() (x, y, z, o float32) {
+	if m.ride != nil && m.Sender != nil {
+		m.Follow(m.Sender.Now())
+	}
+	return m.X, m.Y, m.Z, m.O
+}
 
 // Airborne reports whether a knockback flight is under way.
 func (m *Mover) Airborne() bool { return m.airborne }
@@ -241,9 +250,13 @@ func (m *Mover) SetPosition(x, y, z, o float32) {
 	m.reportedSet = false
 }
 
-// info builds the movement info of one packet at the current position with the given flags.
+// info builds the movement info of one packet at the current position with the given flags. While the mover stands
+// on a transport, the position is the transport's placed pose at at plus the offset and the block names the
+// transport: the server's boarding test (MovementHandler.cpp:511-554) reads the block, and its passenger position is
+// the packet's world position.
 func (m *Mover) info(flags uint64, at time.Time) MovementInfo {
-	return MovementInfo{
+	m.Follow(at)
+	mi := MovementInfo{
 		GUID:            m.GUID,
 		Flags:           flags,
 		Time:            m.ClientTime(at),
@@ -253,6 +266,12 @@ func (m *Mover) info(flags uint64, at time.Time) MovementInfo {
 		O:               m.O,
 		GravityModifier: 1,
 	}
+	if r := m.ride; r != nil {
+		// Time is the movement packet's own client time: no field of the reply validates it, and a real client
+		// refreshes it with each packet's clock.
+		mi.Transport = &TransportInfo{GUID: r.GUID, X: r.X, Y: r.Y, Z: r.Z, O: r.O, Seat: r.Seat, Time: mi.Time}
+	}
+	return mi
 }
 
 // base is the movement flags the create block gave the mover without its moving bits: the state a standing
@@ -414,6 +433,24 @@ func (m *Mover) Face(o float32) error {
 	if m.airborne {
 		return ErrAirborne
 	}
+	if r := m.ride; r != nil {
+		// A turn on a deck is a real turn: the packet carries the transport block with the new offset in the
+		// transport's frame (the server relocates a passenger by the transport's facing plus that offset,
+		// Position.cpp:34-40). Without a placed transport the offset cannot be derived.
+		if m.Sender == nil || r.Pose == nil {
+			return errTransportUnknown
+		}
+		_, _, _, po, ok := r.Pose(m.Sender.Now())
+		if !ok {
+			return errTransportUnknown
+		}
+		m.ride.O = normalizeOrientation(o - po)
+		m.O = normalizeOrientation(o)
+		return m.send(wire.CMSGMoveSetFacing, m.base())
+	}
+	if err := m.rideError(); err != nil {
+		return err
+	}
 	m.O = normalizeOrientation(o)
 	return m.send(wire.CMSGMoveSetFacing, m.base())
 }
@@ -446,6 +483,9 @@ func (m *Mover) MoveTo(ctx context.Context, tx, ty, tz float32) error {
 	}
 	if m.airborne {
 		return ErrAirborne
+	}
+	if err := m.rideError(); err != nil {
+		return err
 	}
 	if m.RunSpeed <= 0 {
 		return fmt.Errorf("objects: no run speed for the mover")
@@ -495,6 +535,17 @@ func (m *Mover) MoveTo(ctx context.Context, tx, ty, tz float32) error {
 				// old-map coordinates onto the new map, so the wait's own error decides first.
 				return ErrMapChange
 			}
+			if m.ride != nil {
+				// A teleport or an own create put the character on a transport during the wait: the leg's ground is
+				// gone and no stop packet goes out, because it would carry the deck block at a ground position.
+				return ErrOnTransport
+			}
+			if m.teleported {
+				// The same wait also moved the character (a teleport, even one that ended a ride it had just
+				// started): the stop carries the server's position, never a point on the abandoned line.
+				_ = m.send(wire.CMSGMoveStop, base)
+				return err
+			}
 			// Interrupted: leave the client where the interpolation is, send the stop there, never snap.
 			m.advance(sx, sy, sz, tx, ty, tz, dist, start, m.Sender.Now())
 			_ = m.send(wire.CMSGMoveStop, base)
@@ -504,6 +555,15 @@ func (m *Mover) MoveTo(ctx context.Context, tx, ty, tz float32) error {
 			// Cancelled while the wait answered server packets: stop at once, before another heartbeat, so no
 			// movement packet follows the stop. Between maps the stop is refused as well (sendAt), so a cancelled
 			// leg that met a transfer sends nothing on the old map.
+			if m.ride != nil {
+				// The wait that answered the cancellation also placed the character on a transport: no ground stop.
+				return ErrOnTransport
+			}
+			if m.teleported {
+				// The wait also moved the character: the stop stays at the server's position.
+				_ = m.send(wire.CMSGMoveStop, base)
+				return ctx.Err()
+			}
 			m.advance(sx, sy, sz, tx, ty, tz, dist, start, m.Sender.Now())
 			_ = m.send(wire.CMSGMoveStop, base)
 			return ctx.Err()
@@ -516,6 +576,12 @@ func (m *Mover) MoveTo(ctx context.Context, tx, ty, tz float32) error {
 			// A knockback threw the character: the leg ends where the flight starts, with no stop packet (a real
 			// client sends none in the air) and no heartbeat on the old line.
 			return ErrAirborne
+		}
+		if m.ride != nil {
+			// A teleport or an own create put the character on a transport while the leg ran: the line belongs to
+			// the ground it left, and a packet following it would carry the deck block at a ground position. The
+			// server carries the passenger; no stop packet goes out.
+			return ErrOnTransport
 		}
 		if m.teleported {
 			if m.settleTeleport() {
@@ -579,6 +645,9 @@ func (m *Mover) WalkPath(ctx context.Context, corners [][3]float32) error {
 	if m.airborne {
 		return ErrAirborne
 	}
+	if err := m.rideError(); err != nil {
+		return err
+	}
 	if m.RunSpeed <= 0 {
 		return fmt.Errorf("objects: no run speed for the mover")
 	}
@@ -634,6 +703,11 @@ func (m *Mover) WalkPath(ctx context.Context, corners [][3]float32) error {
 		}
 		if m.airborne {
 			return ErrAirborne
+		}
+		if m.ride != nil {
+			// The wait answered a teleport or an own create that placed the character on a transport: its deck
+			// block and the ground line's stop do not belong in one packet.
+			return ErrOnTransport
 		}
 		if m.teleported {
 			if m.settleTeleport() {
@@ -725,6 +799,16 @@ func (m *Mover) WalkPath(ctx context.Context, corners [][3]float32) error {
 				// no stop packet.
 				return ErrAirborne
 			}
+			if m.ride != nil {
+				// The wait also put the character on a transport: the route's ground is over and no stop packet
+				// goes out (the server carries the passenger).
+				return ErrOnTransport
+			}
+			if m.teleported {
+				// The same wait moved the character: the stop stays at the server's position.
+				_ = m.send(wire.CMSGMoveStop, base)
+				return err
+			}
 			place(float32(m.Sender.Now().Sub(start).Seconds()) * m.RunSpeed)
 			_ = m.send(wire.CMSGMoveStop, base)
 			return err
@@ -735,6 +819,15 @@ func (m *Mover) WalkPath(ctx context.Context, corners [][3]float32) error {
 			if m.airborne {
 				return ErrAirborne
 			}
+			if m.ride != nil {
+				// The wait that answered the cancellation also started a ride: no ground stop goes out.
+				return ErrOnTransport
+			}
+			if m.teleported {
+				// The wait also moved the character: the stop stays at the server's position.
+				_ = m.send(wire.CMSGMoveStop, base)
+				return ctx.Err()
+			}
 			place(float32(m.Sender.Now().Sub(start).Seconds()) * m.RunSpeed)
 			_ = m.send(wire.CMSGMoveStop, base)
 			return ctx.Err()
@@ -744,6 +837,11 @@ func (m *Mover) WalkPath(ctx context.Context, corners [][3]float32) error {
 		}
 		if m.airborne {
 			return ErrAirborne
+		}
+		if m.ride != nil {
+			// A teleport or an own create put the character on a transport: the route's ground ends here and no
+			// stop packet goes out (the server carries the passenger).
+			return ErrOnTransport
 		}
 		if m.teleported {
 			if m.settleTeleport() {
@@ -769,11 +867,18 @@ func (m *Mover) WalkPath(ctx context.Context, corners [][3]float32) error {
 					if m.airborne {
 						return ErrAirborne
 					}
+					if m.ride != nil {
+						// A ride started inside the wait for the stop's slot: the ground stop is gone with it.
+						return ErrOnTransport
+					}
 					_ = m.send(wire.CMSGMoveStop, base)
 					return err
 				}
 				if m.airborne {
 					return ErrAirborne
+				}
+				if m.ride != nil {
+					return ErrOnTransport
 				}
 				if m.teleported {
 					if m.settleTeleport() {
@@ -882,6 +987,9 @@ func (m *Mover) ChaseTo(ctx context.Context, goal ChaseGoal) error {
 	if m.airborne {
 		return ErrAirborne
 	}
+	if err := m.rideError(); err != nil {
+		return err
+	}
 	if m.RunSpeed <= 0 {
 		return fmt.Errorf("objects: no run speed for the mover")
 	}
@@ -932,6 +1040,11 @@ func (m *Mover) ChaseTo(ctx context.Context, goal ChaseGoal) error {
 			if m.airborne {
 				return ErrAirborne
 			}
+			if m.ride != nil {
+				// A teleport put the character on a transport while the wait ran: the chase's ground is gone and
+				// no stop packet goes out (the server carries the passenger).
+				return ErrOnTransport
+			}
 			m.advance(sx, sy, sz, tx, ty, tz, dist, start, m.Sender.Now())
 			_ = m.send(wire.CMSGMoveStop, base)
 			return err
@@ -941,6 +1054,11 @@ func (m *Mover) ChaseTo(ctx context.Context, goal ChaseGoal) error {
 		}
 		if m.airborne {
 			return ErrAirborne
+		}
+		if m.ride != nil {
+			// A teleport (or an own create) started a ride since the last wake: end the chase where it is, with no
+			// stop packet, because a stop would carry the deck block and the ground line is over.
+			return ErrOnTransport
 		}
 		if m.teleported {
 			if m.settleTeleport() {
@@ -1037,6 +1155,9 @@ func (m *Mover) Stop() error {
 	}
 	if m.airborne {
 		return ErrAirborne
+	}
+	if err := m.rideError(); err != nil {
+		return err
 	}
 	return m.send(wire.CMSGMoveStop, m.base())
 }

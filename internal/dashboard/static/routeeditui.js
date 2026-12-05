@@ -67,6 +67,14 @@
     }
 
     const dirty = (st) => JSON.stringify(st.hist.ops) !== st.savedJSON;
+    // The editor belongs to the plan's own map: the world frame draws in parchment pixels and another continent's view in
+    // its own yards, so handles there would translate the pointer to plan yards that mean nothing. Handles show, a drag
+    // starts and a drag commits only while the displayed view is the plan's map.
+    function onPlanMap(rec) {
+      return !!rec && !rec.world && (rec.viewMap == null || !rec.geo || rec.viewMap === rec.geo.map);
+    }
+    // What the current draw shows: a drag that began on one view must not commit against another.
+    function viewKey(rec) { return rec ? (rec.world ? "world" : "map:" + (rec.viewMap == null ? "plan" : rec.viewMap)) : "none"; }
     function why(st, geo) {
       if (!st.info || !st.info.base) return st.info && st.info.base_error ? "the editable copy of this plan does not load: " + st.info.base_error : "loading...";
       const src = geo && geo.source;
@@ -104,6 +112,9 @@
     function drawOverlay(rec, st, geo, visible) {
       const g = rec.svg && rec.svg.querySelector("g.editg");
       if (!g || st.drag) return;
+      // The editor belongs to the plan's own map view: the world frame draws in parchment pixels and another continent's
+      // view in its own yards, so any other view hides the handles rather than accepting coordinates it cannot convert.
+      if (!onPlanMap(rec)) { rec.svg.classList.remove("editing"); g.replaceChildren(); return; }
       rec.svg.classList.toggle("editing", st.active);
       if (!st.active || !st.model) { g.replaceChildren(); return; }
       const w = RE.apply(st.model, st.hist.ops), kids = [], doc = env.routeDoc ? env.routeDoc(st.name) : null;
@@ -165,43 +176,52 @@
     }
 
     function startDrag(rec, st, geo, e, el, d) {
-      if (e.button > 0) return;
+      if (e.button > 0 || !onPlanMap(rec)) return;
       e.stopPropagation(); e.preventDefault();
       if (d.kind === "move" && d.hd.locked) { st.msg = "Locked: " + d.hd.why + ". Edit it in the plan file."; refresh(st); return; }
-      st.drag = { ...d, pid: e.pointerId, x0: e.clientX, y0: e.clientY, moved: false, el };
-      st.drag.cancel = () => { // Esc: nothing is placed, the point goes back where it was
+      const dr = { ...d, pid: e.pointerId, x0: e.clientX, y0: e.clientY, moved: false, el, key: viewKey(rec) };
+      st.drag = dr;
+      // The drag's listeners are detached once, from stop(): Esc, a pointerup and a map transition all end the same way.
+      const stop = () => {
         el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up); el.removeEventListener("pointercancel", up);
-        try { el.releasePointerCapture(st.drag.pid); } catch (x) { /* ignore */ }
-        st.drag = null; st.msg = "Move cancelled."; refresh(st);
+        try { el.releasePointerCapture(dr.pid); } catch (x) { /* ignore */ }
+        if (st.drag === dr) st.drag = null;
+      };
+      dr.cancel = (quiet) => { // Esc: nothing is placed, the point goes back where it was. quiet: a map transition dropped it.
+        stop();
+        if (!quiet) { st.msg = "Move cancelled."; refresh(st); }
       };
       try { el.setPointerCapture(e.pointerId); } catch (x) { /* ignore */ }
       const move = (ev) => {
-        const dr = st.drag;
-        if (!dr || ev.pointerId !== dr.pid) return;
-        if (Math.hypot(ev.clientX - dr.x0, ev.clientY - dr.y0) > 4) dr.moved = true;
-        if (!dr.moved) return;
+        const cur = st.drag;
+        if (!cur || ev.pointerId !== cur.pid) return;
+        if (cur.key !== viewKey(rec) || !onPlanMap(rec)) { cur.cancel(true); return; }
+        if (Math.hypot(ev.clientX - cur.x0, ev.clientY - cur.y0) > 4) cur.moved = true;
+        if (!cur.moved) return;
         const p = worldOf(rec, ev);
-        dr.x = p.x; dr.y = p.y;
+        cur.x = p.x; cur.y = p.y;
         place(rec, el, p.x, p.y);
-        if (dr.kind === "move") {
-          const pts = dr.pts.map((q) => ({ ...q }));
-          const k = pts.findIndex((q) => q.kind === dr.hd.kind && q.index === dr.hd.index);
-          if (k >= 0) { pts[k].x = p.x; pts[k].y = p.y; dr.line.setAttribute("points", pts.map((q) => q.x + "," + q.y).join(" ")); }
+        if (cur.kind === "move") {
+          const pts = cur.pts.map((q) => ({ ...q }));
+          const k = pts.findIndex((q) => q.kind === cur.hd.kind && q.index === cur.hd.index);
+          if (k >= 0) { pts[k].x = p.x; pts[k].y = p.y; cur.line.setAttribute("points", pts.map((q) => q.x + "," + q.y).join(" ")); }
         }
       };
       const up = async (ev) => {
-        const dr = st.drag;
-        if (!dr || ev.pointerId !== dr.pid) return;
-        el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up); el.removeEventListener("pointercancel", up);
-        try { el.releasePointerCapture(ev.pointerId); } catch (x) { /* ignore */ }
-        st.drag = null;
-        if (dr.kind === "move") {
-          if (!dr.moved) st.selected = { leg: dr.hd.leg, kind: dr.hd.kind, index: dr.hd.index };
-          else { st.busy = true; await addOp(st, RE.moveOp(dr.hd, dr.x, dr.y)); st.busy = false; st.selected = { leg: dr.hd.leg, kind: dr.hd.kind, index: dr.hd.index }; }
+        const cur = st.drag;
+        if (!cur || ev.pointerId !== cur.pid) return;
+        // The pointer capture outlives a zoom or a continent switch: the release must not submit yards read on a view
+        // that is no longer displayed (they would be another continent's, or parchment pixels read as plan yards).
+        const moved = cur.key !== viewKey(rec) || !onPlanMap(rec);
+        stop();
+        if (moved) { st.msg = "Not placed: the map view changed during the drag."; refresh(st); return; }
+        if (cur.kind === "move") {
+          if (!cur.moved) st.selected = { leg: cur.hd.leg, kind: cur.hd.kind, index: cur.hd.index };
+          else { st.busy = true; await addOp(st, RE.moveOp(cur.hd, cur.x, cur.y)); st.busy = false; st.selected = { leg: cur.hd.leg, kind: cur.hd.kind, index: cur.hd.index }; }
         } else {
           st.busy = true;
-          const at = dr.moved ? { x: dr.x, y: dr.y } : { x: dr.m.x, y: dr.m.y };
-          await addOp(st, RE.insertOp(dr.m.leg, dr.m.index, at.x, at.y));
+          const at = cur.moved ? { x: cur.x, y: cur.y } : { x: cur.m.x, y: cur.m.y };
+          await addOp(st, RE.insertOp(cur.m.leg, cur.m.index, at.x, at.y));
           st.busy = false;
           st.selected = null;
         }
@@ -359,6 +379,9 @@
       overlay(rec, name, geo, visible) {
         const st = states.get(name);
         if (!st || enabled !== true) { const g = rec.svg && rec.svg.querySelector("g.editg"); if (g && g.firstChild) g.replaceChildren(); return; }
+        // A zoom out to the world frame or a switch to another continent ends the drag: its pointer capture survives the
+        // redraw, and the release would submit coordinates read on a view that is no longer displayed.
+        if (st.drag && st.drag.key !== viewKey(rec)) st.drag.cancel(true);
         if (geo && geo.legs && (!st.model || st.modelSha !== (geo.source ? geo.source.sha256 : ""))) refreshModel(st, geo);
         drawOverlay(rec, st, geo, visible);
       },

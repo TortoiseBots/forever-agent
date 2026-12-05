@@ -13,11 +13,18 @@ import (
 	"path/filepath"
 
 	"github.com/pjerra/forever-agent/internal/dungeon"
+	"github.com/pjerra/forever-agent/internal/planexport"
 	"github.com/pjerra/forever-agent/internal/worldspawn"
 )
 
 // planNearYd is the module's plan match radius (the 15 yd "near" band; 5 yd is "matched").
 const planNearYd = 15.0
+
+// firstAddNearYd is how far a boss.first row's nearest spawn may stand from the boss's point before the row is listed
+// for a hand re-anchor. The plan match's 15 yd judges a pack or boss row, which carries its own point; a first add has
+// none (its row stands at the boss's point) and the reader searches wider there, so this is the boss's default radius
+// plus the 5 yd slack plan-probe searches a first-add row with.
+const firstAddNearYd = planexport.DefaultBossRad + 5
 
 // foreverServer is the key PullGroup.AltEntries uses for the server this audit reads spawns from: the same name
 // plan-export's ServerForever and the driver's pg.EntriesFor("forever") take.
@@ -261,7 +268,7 @@ func auditSpawns(p *dungeon.Plan, w *worldspawn.World, sums map[uint32]bool) spa
 				}
 			}
 			for _, e := range b.First {
-				if d, ok := idx.nearest(spawnEntry(nil, e), b.Position); ok && d > planNearYd {
+				if d, ok := idx.nearest(spawnEntry(nil, e), b.Position); ok && d > firstAddNearYd {
 					audit.report.Reanchor = append(audit.report.Reanchor, reanchorRow{
 						Entry: e, Leg: name, Part: "boss first add", Yd: d})
 				}

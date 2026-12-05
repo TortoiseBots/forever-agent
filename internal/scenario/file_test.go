@@ -182,8 +182,28 @@ func TestParseRejectsAVarNeverSetInRecord(t *testing.T) {
 		"record":[{"match":"^${gid}$"}],
 		"steps":[{"do":"mark"}]}`
 	_, err := Parse([]byte(data), nil)
-	if err == nil || !strings.Contains(err.Error(), "${gid} is never set before this step") {
+	if err == nil || !strings.Contains(err.Error(), "record 0: ${gid} is not known before the first step") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// TestParseRejectsARecordVarSetByAStep: a record matcher applies from the first step on, so a var a step captures
+// later would be unset for every event read before that step; the loader refuses it instead of the run dropping
+// those events.
+func TestParseRejectsARecordVarSetByAStep(t *testing.T) {
+	data := `{"scenario":"x","sessions":{"A":{"rpc":"127.0.0.1:8774"}},
+		"record":[{"source":"${bot}"}],
+		"steps":[{"do":"expect","session":"A","match":"^hired (\\w+)$","capture":{"bot":1}}]}`
+	_, err := Parse([]byte(data), nil)
+	if err == nil || !strings.Contains(err.Error(), "record 0: ${bot} is not known before the first step") {
+		t.Fatalf("got %v", err)
+	}
+	// A file var and a session's character are known before the first step.
+	ok := `{"scenario":"x","sessions":{"A":{"rpc":"127.0.0.1:8774"}},"vars":{"bot":"Rinkum"},
+		"record":[{"source":"${bot}"},{"source":"${A.character}"}],
+		"steps":[{"do":"mark"}]}`
+	if _, err := Parse([]byte(ok), nil); err != nil {
+		t.Fatalf("file var and session character refused: %v", err)
 	}
 }
 

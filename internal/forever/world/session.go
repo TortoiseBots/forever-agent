@@ -610,6 +610,18 @@ type session struct {
 	teleportSeq   uint64
 	zUnknown      bool
 	mover         *objects.Mover
+	// ridePending is set by board while it waits for confirmation: an update naming the character without a
+	// transport is the silent refusal of the boarding packet (noteSelfTransport). The window's end clears it as
+	// unconfirmed. The server never echoes the mover's own movement, so no relay follows a boarding.
+	ridePending bool
+	// boardConfirm is board's confirmation window; zero uses boardConfirmWindow. Tests shorten it.
+	boardConfirm time.Duration
+	// selfUpdateSeq counts the update blocks that named the character (applyUpdate). selfUpdateStated reports
+	// whether the latest one carried a movement statement, and selfUpdateTransport is the transport it named (nil:
+	// the ground or a values-only block). board waits on the sequence to confirm a boarding.
+	selfUpdateSeq       uint64
+	selfUpdateStated    bool
+	selfUpdateTransport *objects.TransportInfo
 	// knockbacks is the takeoff of every mover a knockback packet named and whose landing has not arrived yet:
 	// keyed by GUID, with knockOrder the insertion order for the bound. Only the session goroutine touches them.
 	knocks     map[wire.GUID]knockPending
@@ -648,7 +660,8 @@ type session struct {
 	nameAsks map[wire.GUID]nameAsk
 	// nameAskLast is when the last name query of a dungeon port went out (dungeonNameAskGap).
 	nameAskLast time.Time
-	// realmPingAt is when a serving session next pings the realm socket (serveRealmPing).
+	// realmPingAt is when the session next pings the realm socket (keepAlivePing; the serve idle tick and every
+	// session wait call it).
 	realmPingAt time.Time
 	// realmPingSerial is the last serial the realm socket's ping used; nameScanAt is when the idle tick next scans for
 	// unnamed players (serveIdleTick); cooldownScanAt is the 1 s cooldown-expiry tick.
@@ -2329,6 +2342,7 @@ func (s *session) handle(ctx context.Context, ev event) error {
 		s.world.ApplyMoveUpdate(m.Info, nil, now)
 		s.knockMove(m.Info, now)
 		if m.Info.GUID == s.self && s.flight == nil {
+			s.noteSelfTransport(m.Info.Transport, now)
 			s.statedSelfPosition(m.Info.X, m.Info.Y, m.Info.Z, now)
 		}
 	case wire.SMSGMoveUpdateKnockBack:
@@ -2354,6 +2368,7 @@ func (s *session) handle(ctx context.Context, ev event) error {
 		s.world.ApplyMoveUpdate(m.Info, m.Speeds, s.transport().Now())
 		s.cancelKnockback(m.Info.GUID)
 		if m.Info.GUID == s.self {
+			s.noteSelfTransport(m.Info.Transport, s.transport().Now())
 			s.statedSelfPosition(m.Info.X, m.Info.Y, m.Info.Z, s.transport().Now())
 		}
 	case wire.SMSGMoveTeleport:
@@ -2368,18 +2383,34 @@ func (s *session) handle(ctx context.Context, ev event) error {
 			// The graveyard teleport carries TransportGUID as an *engaged* empty GUID: RepopAtGraveyard passes
 			// ObjectGuid::Empty into the Optional (Player.cpp:5254-5259), so the bit is set while the GUID is
 			// empty. An empty transport is no transport (the capture's release teleport is exactly this shape).
-			if (t.Transport != nil && !t.Transport.IsZero()) || t.HasVehicle {
-				// A transport teleport's position is the deck offset, not a world point, so it must not be stated as
-				// one: that would clear z_unknown and confirm a pending landing at the wrong height. An ack would
-				// tell the server the client is standing on the transport's seat, which this round cannot model:
-				// report it and end the walk instead of sending an ack the client cannot honour.
-				s.opts.logf("world: teleport onto a transport: not handled (transport %v, vehicle %v)", t.Transport != nil, t.HasVehicle)
-				return fmt.Errorf("world: teleport onto a transport: not handled (transport %v, vehicle %v)", t.Transport != nil, t.HasVehicle)
+			if t.HasVehicle {
+				// A vehicle seat is a different packet shape this client does not model: report it and end the walk
+				// instead of sending an ack the client cannot honour.
+				s.opts.logf("world: teleport onto a vehicle: not handled (transport %v, vehicle %v)", t.Transport != nil, t.HasVehicle)
+				return fmt.Errorf("world: teleport onto a vehicle: not handled (transport %v, vehicle %v)", t.Transport != nil, t.HasVehicle)
+			}
+			now := s.transport().Now()
+			onTransport := t.Transport != nil && !t.Transport.IsZero()
+			if onTransport {
+				// A transport teleport's X/Y/Z/O are the deck offset in the transport's frame, not a world point
+				// (Player::TeleportTo writes the deck offset into TeleportLocation::Location): adopting the ride
+				// derives the world position from the placed transport, and the ack the server waits for follows
+				// like any other. HandleMoveTeleportAck puts the passenger on the deck at the same offset.
+				s.noteSelfTransport(&objects.TransportInfo{GUID: *t.Transport, X: t.X, Y: t.Y, Z: t.Z, O: t.O, Seat: -1}, now)
+			} else {
+				// A plain teleport takes the character off any transport (a graveyard, a port, a summon on the
+				// ground); the offset it carries is no deck offset.
+				s.noteSelfTransport(nil, now)
 			}
 			s.endFall()
 			s.selfTeleports++
 			s.clearSummonOffer()
-			s.statedSelfPosition(t.X, t.Y, t.Z, s.transport().Now())
+			if !onTransport {
+				s.statedSelfPosition(t.X, t.Y, t.Z, now)
+			}
+			// A transport teleport's position is a deck offset, not a statement of the character's world point: it
+			// must not settle a pending landing or clear z_unknown at the offset's coordinates. The ride places the
+			// mover from the transport's own pose instead.
 			if s.taxiFlight.pending {
 				// The server moved the character itself: whatever the flight was, it is over (the flight's own
 				// landing clears ON_TAXI and then teleports; a lost landing update would otherwise block movement
@@ -2392,16 +2423,28 @@ func (s *session) handle(ctx context.Context, ev event) error {
 			// the sequence to the mover first, so the first packet after the ack starts from there.
 			sequence := t.Sequence
 			if s.mover != nil {
-				s.mover.SetTeleport(t.X, t.Y, t.Z, t.O, t.Sequence)
+				if !onTransport {
+					s.mover.SetTeleport(t.X, t.Y, t.Z, t.O, t.Sequence)
+					s.report.WalkClientPos = [4]float32{t.X, t.Y, t.Z, t.O}
+				} else {
+					// The ride already placed the mover on the deck; only the ack sequence is new.
+					s.mover.Sequence = t.Sequence
+					sx, sy, sz, so := s.mover.Position()
+					s.report.WalkClientPos = [4]float32{sx, sy, sz, so}
+				}
 				sequence = s.mover.Sequence
-				s.report.WalkClientPos = [4]float32{t.X, t.Y, t.Z, t.O}
 			}
 			if err := s.sendOnCtx(ctx, sideInstance, wire.CMSGMoveTeleportAck, objects.BuildTeleportAck(t.MoverGUID, sequence, clientTimeMs())); err != nil {
 				return err
 			}
 			s.teleportSeq++
-			s.opts.logf("world: SMSG_MOVE_TELEPORT answered (map %d, client position %.2f %.2f %.2f)", s.world.MapID(), t.X, t.Y, t.Z)
-			s.dropAfterTeleport(t.X, t.Y, t.Z, s.transport().Now())
+			if onTransport {
+				// The destination was a deck offset, not a ground point: there is no fall to compute.
+				s.opts.logf("world: SMSG_MOVE_TELEPORT onto transport %v answered (map %d)", *t.Transport, s.world.MapID())
+			} else {
+				s.opts.logf("world: SMSG_MOVE_TELEPORT answered (map %d, client position %.2f %.2f %.2f)", s.world.MapID(), t.X, t.Y, t.Z)
+				s.dropAfterTeleport(t.X, t.Y, t.Z, s.transport().Now())
+			}
 		}
 	case wire.SMSGMoveRoot, wire.SMSGMoveUnroot:
 		guid, _, err := objects.ParseMoverFlag(p.Payload)
@@ -3082,6 +3125,16 @@ func (s *session) applyUpdate(u *objects.Update) {
 		inv.Destroyed(gone)
 	}
 	for _, b := range u.Blocks {
+		// An update naming the character is board's confirmation point: it either states the ride it holds or does
+		// not. A values block names no transport, so it leaves the statement empty.
+		if s.selfSeen && b.GUID == s.self {
+			s.selfUpdateSeq++
+			s.selfUpdateStated = b.Movement != nil
+			s.selfUpdateTransport = nil
+			if b.Movement != nil {
+				s.selfUpdateTransport = b.Movement.Transport
+			}
+		}
 		// The server's own slots are the truth: the model merges them, and the tracker lets them confirm the moves
 		// that touched them and drop the placements they contradict.
 		if slots, ok := b.Info.ChangedInvSlots(); ok {
@@ -3165,8 +3218,15 @@ func (s *session) applyUpdate(u *objects.Update) {
 			s.opts.logf("world: own create again: position reset to %.2f %.2f %.2f",
 				b.Movement.X, b.Movement.Y, b.Movement.Z)
 		}
-		s.report.WalkClientPos = [4]float32{b.Movement.X, b.Movement.Y, b.Movement.Z, b.Movement.O}
-		s.statedSelfPosition(b.Movement.X, b.Movement.Y, b.Movement.Z, s.transport().Now())
+		// The create is the server's statement of where the character is and what it stands on: its transport block
+		// re-seats a ride, and its absence drops one the client sent (the silent refusal of a boarding).
+		s.noteSelfTransport(b.Movement.Transport, now)
+		sx, sy, sz, so := b.Movement.X, b.Movement.Y, b.Movement.Z, b.Movement.O
+		if s.mover != nil {
+			sx, sy, sz, so = s.mover.Position()
+		}
+		s.report.WalkClientPos = [4]float32{sx, sy, sz, so}
+		s.statedSelfPosition(sx, sy, sz, now)
 	}
 }
 
@@ -3292,6 +3352,14 @@ func (s *session) nextCtx(ctx context.Context, what string, timeout time.Duratio
 func (s *session) nextExceptCtx(ctx context.Context, what string, timeout time.Duration, ignore int) (event, error) {
 	end := time.Now().Add(timeout)
 	for {
+		// The realm socket's keep-alive is every session's, not only the serving daemon's: a run that waits sends
+		// nothing on that socket, and its own 60 s read deadline (worldconn frames.go) ends the reader when no
+		// packet arrives for that long. The ping's value is the SMSG_PONG it draws: the core's CMSG_PING handler
+		// never resets its idle timer, so it is our read deadline the pong keeps fed. It is checked before a queued
+		// packet is handed back too: a busy session's queue can stay populated for long stretches, and a wait that
+		// never reaches the code below would then starve the ping. A wait that spans the ping's turn wakes for it
+		// below, so a long cast, walk or stay wait does not skip it either.
+		s.keepAlivePing()
 		// A packet the readers already delivered is handled before the link's death: it arrived first, and the
 		// logout's response may sit in the queue when the server closes that socket.
 		select {
@@ -3339,6 +3407,11 @@ func (s *session) nextExceptCtx(ctx context.Context, what string, timeout time.D
 				remaining = left
 			}
 		}
+		pingWake := false
+		if d := time.Until(s.realmPingAt); d > 0 && d < remaining {
+			remaining = d
+			pingWake = true
+		}
 		if remaining <= 0 {
 			if err := s.mapChangeTimedOut(); err != nil {
 				return event{}, err
@@ -3376,6 +3449,11 @@ func (s *session) nextExceptCtx(ctx context.Context, what string, timeout time.D
 			if silent {
 				s.markStale(silentSide(ignore))
 				return event{}, s.silenceLost(ignore)
+			}
+			// The keep-alive's turn is not this wait's end: it is sent at the top of the next pass, and the wait
+			// goes on for its own deadline.
+			if pingWake && time.Now().Before(end) {
+				continue
 			}
 			// The timer may have been shortened by the map change's own deadline: that ended the run, and it must
 			// not look like this wait's own timeout to a caller that treats one as the end of a stay.
