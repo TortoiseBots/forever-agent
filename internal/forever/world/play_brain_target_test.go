@@ -699,6 +699,94 @@ func TestPlayCastBadTargetsDoNotAccumulateAcrossTargets(t *testing.T) {
 			t.Fatal("target B hold defeated by alternating with target A")
 		}
 	})
+
+	t.Run("expired hold resets streak and intervening non-target refusal clears target streak", func(t *testing.T) {
+		f, s := newBrainTargetSession(t)
+		p := newPlayPlayer(ctx, s)
+		reason := "out_of_range"
+		p.castPort = func(context.Context, uint32, wire.GUID) (string, error) {
+			return reason, nil
+		}
+		for range playCastRefusalLimit {
+			if _, err := p.Cast(ctx, 116, f.target); err != nil {
+				t.Fatalf("initial refusal: %v", err)
+			}
+		}
+		if _, err := p.Cast(ctx, 116, f.target); err == nil {
+			t.Fatal("expected hold after 5 refusals")
+		}
+		// Expire the 30 s hold: one failure must not immediately rearm the 30 s hold.
+		f.now = f.now.Add(playCastRefusalHold + time.Second)
+		if _, err := p.Cast(ctx, 116, f.target); err != nil {
+			t.Fatalf("first retry after expiry: %v", err)
+		}
+		if _, err := p.Cast(ctx, 116, f.target); err != nil {
+			t.Fatalf("single retry after expiry rearmed 30 s hold: %v", err)
+		}
+		// Intervening non-target refusal breaks the target streak (count was 2, now 0).
+		reason = "not ready"
+		if _, err := p.Cast(ctx, 116, f.target); err != nil {
+			t.Fatalf("not ready refusal: %v", err)
+		}
+		reason = "out_of_range"
+		for i := range playCastRefusalLimit {
+			if _, err := p.Cast(ctx, 116, f.target); err != nil {
+				t.Fatalf("post-reset refusal %d triggered early hold: %v", i, err)
+			}
+		}
+	})
+}
+
+// TestPlayBrainBadTargetsRefusalFallsThroughToNextMobImmediately verifies that a bad-targets refusal on one
+// target does not hold Frostbolt on the next tick for another eligible target.
+func TestPlayBrainBadTargetsRefusalFallsThroughToNextMobImmediately(t *testing.T) {
+	f, s := newBrainTargetSession(t)
+	healer := unitGUID(561)
+	mob2 := unitGUID(562)
+	s.party = party.NewState()
+	s.party.RosterValid = true
+	s.party.InParty = true
+	s.party.SelfGUID = s.self
+	s.party.Members = map[wire.GUID]*party.Member{
+		healer: {GUID: healer, Name: "Hilda", Connected: true, Full: true, Health: 700, MaxHealth: 700, Class: brain.ClassPriest},
+	}
+	s.party.Order = []wire.GUID{healer}
+	addBrainUnit(t, s, brainUnitSpec{guid: healer, typ: objects.TypeUnit, x: 1003, y: 2000, z: 50, entry: 6,
+		faction: brainFriendlyFaction, class: brain.ClassPriest, level: 16, health: 700, maxHealth: 700})
+	addBrainUnit(t, s, brainUnitSpec{guid: mob2, typ: objects.TypeUnit, x: 1015, y: 2000, z: 50, entry: 6,
+		faction: 0, target: healer, inCombat: true, level: 16, health: 500, maxHealth: 500})
+
+	p := newPlayPlayer(context.Background(), s)
+	if err := p.useBrain("frost_mage", nil, "run-1"); err != nil {
+		t.Fatalf("useBrain: %v", err)
+	}
+	var casts []targetCast
+	p.castPort = func(_ context.Context, spell uint32, target wire.GUID) (string, error) {
+		casts = append(casts, targetCast{spell: spell, target: target})
+		if target == f.target {
+			return "bad targets", nil
+		}
+		return "success", nil
+	}
+	if err := p.Attack(f.target); err != nil {
+		t.Fatalf("Attack: %v", err)
+	}
+	// Advance past opening delay so Frostbolt tries f.target and gets "bad targets".
+	for range 3 {
+		f.now = f.now.Add(time.Second)
+		if err := p.FightTick(context.Background(), f.target); err != nil {
+			t.Fatalf("FightTick: %v", err)
+		}
+	}
+	// Very next tick (200 ms later, well inside ErrorHold 1 s): Frostbolt must immediately fire at mob2.
+	casts = nil
+	f.now = f.now.Add(200 * time.Millisecond)
+	if err := p.FightTick(context.Background(), f.target); err != nil {
+		t.Fatalf("next FightTick: %v", err)
+	}
+	if len(casts) != 1 || casts[0].spell != 116 || casts[0].target != mob2 {
+		t.Fatalf("expected immediate Frostbolt at mob2 after bad_targets on skull, got casts=%+v events=%s", casts, brainEventKinds(s))
+	}
 }
 
 // TestPlayBrainServerLOSBlockSuppressesRetryAfterSpellHold verifies that even without a Sight provider,

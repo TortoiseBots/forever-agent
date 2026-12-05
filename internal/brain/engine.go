@@ -10,6 +10,7 @@ package brain
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -18,6 +19,18 @@ import (
 	"github.com/pjerra/forever-agent/internal/spellstate"
 	"github.com/pjerra/forever-agent/internal/world"
 )
+
+// CastRefusedError is returned by Game.Cast when the server refused the cast itself (not a transport or port
+// failure), carrying the target and reason so target-scoped refusals do not hold the spell against other mobs.
+type CastRefusedError struct {
+	Spell  uint32
+	Target world.GUID
+	Reason string
+}
+
+func (e CastRefusedError) Error() string {
+	return fmt.Sprintf("cast: the server refused the spell: %s", e.Reason)
+}
 
 // Relevance bands. An action's relevance is the band of the rule that asks for it, which multipliers scale and
 // which orders the candidates of a tick; the highest one that can run, runs.
@@ -446,6 +459,10 @@ func (b *Brain) run(ctx context.Context, c *Ctx, a *Action, trigger string, rel 
 		if errors.Is(err, errStepStopping) {
 			return d // a moment's matter, not a failure: no hold, the next tick tries again
 		}
+		var refused CastRefusedError
+		if errors.As(err, &refused) && applyTargetRefusal(c, b.mem, refused) {
+			return d
+		}
 		if d.Spell != 0 {
 			b.mem.hold(d.Spell, c.Now.Add(b.cfg.ErrorHold), "error")
 		} else {
@@ -460,4 +477,25 @@ func (b *Brain) run(ctx context.Context, c *Ctx, a *Action, trigger string, rel 
 		b.mem.holdAction(a.Name, c.Now.Add(a.Settle), "settle")
 	}
 	return d
+}
+
+func applyTargetRefusal(c *Ctx, m *memory, r CastRefusedError) bool {
+	if r.Target == 0 || r.Target == c.Self.GUID {
+		return false
+	}
+	switch refusalKey(r.Reason) {
+	case "bad_targets", "bad_implicit_targets", "targets_dead", "target_dead":
+		m.mu.Lock()
+		m.badTarget, m.badTargetUntil = r.Target, c.Now.Add(badTargetHold)
+		m.mu.Unlock()
+		return true
+	case "line_of_sight":
+		if u, ok := c.Unit(r.Target); ok && hostileMob(u) {
+			markLOSBlocked(c, u)
+		}
+		return true
+	case "out_of_range", "too_close":
+		return true
+	}
+	return false
 }

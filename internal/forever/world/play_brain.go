@@ -72,13 +72,19 @@ func (p *playPlayer) Cast(ctx context.Context, spell uint32, target wire.GUID) (
 	}
 	s := p.s
 	now := s.Now()
-	if h, ok := p.castRefused[spell]; ok && !h.until.IsZero() && now.Before(h.until) {
-		return "", fmt.Errorf("cast: spell %d is held after %d refusals (%s)", spell, h.count, h.reason)
+	if h, ok := p.castRefused[spell]; ok && !h.until.IsZero() {
+		if now.Before(h.until) {
+			return "", fmt.Errorf("cast: spell %d is held after %d refusals (%s)", spell, h.count, h.reason)
+		}
+		delete(p.castRefused, spell)
 	}
 	tkey := castTargetKey{spell: spell, target: target}
 	if !target.IsZero() {
-		if h, ok := p.castTargetRefused[tkey]; ok && !h.until.IsZero() && now.Before(h.until) {
-			return "", fmt.Errorf("cast: spell %d is held on %s after %d refusals (%s)", spell, target, h.count, h.reason)
+		if h, ok := p.castTargetRefused[tkey]; ok && !h.until.IsZero() {
+			if now.Before(h.until) {
+				return "", fmt.Errorf("cast: spell %d is held on %s after %d refusals (%s)", spell, target, h.count, h.reason)
+			}
+			delete(p.castTargetRefused, tkey)
 		}
 	}
 	outcome, err := p.castPort(ctx, spell, target)
@@ -126,6 +132,9 @@ func (p *playPlayer) Cast(ctx context.Context, spell uint32, target wire.GUID) (
 		}
 		p.castTargetRefused[tkey] = h
 		return outcome, nil
+	}
+	if !target.IsZero() {
+		delete(p.castTargetRefused, tkey)
 	}
 	h := p.castRefused[spell]
 	if h.reason != outcome {
@@ -411,7 +420,7 @@ func (g *playBrainGame) Cast(ctx context.Context, spell uint32, target neutral.G
 		return err
 	}
 	if outcome != "success" {
-		return fmt.Errorf("cast: the server refused the spell: %s", outcome)
+		return brain.CastRefusedError{Spell: spell, Target: target, Reason: outcome}
 	}
 	return nil
 }
