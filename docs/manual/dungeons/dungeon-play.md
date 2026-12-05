@@ -288,8 +288,8 @@ dead wait answers one, on every poll: a party member's is accepted and the leade
 ignores, answers too early or refuses from outside its radius is retried on the next poll — the walk is redone when the
 ground says the ghost left the corpse's reach — for up to five minutes; a corpse the server calls stale or unknown is
 asked for again from a new corpse query instead of the point the ghost remembers. A corpse on another map stops the run
-`recover`. The bots are raised with the module's player raise, not with the corpse run: the raid slice has no release or
-corpse-run answer, so once the leader is alive inside it first moves to cleared ground — the newest cleared plan point
+`recover`. The bots are raised with the module's player raise, not with the party's corpse-run whispers, so once the
+leader is alive inside it first moves to cleared ground — the newest cleared plan point
 (a gather's stand, a pull's clear), regroup point or the entrance within 120 yd that holds no live hostile within 40 yd,
 or where it already stands when that is clear. A point is only walked to when every stretch of its navmesh route stays
 20 yd clear of every live hostile after the walk's own first 10 yd (a route through a pack drags it along, so the next
