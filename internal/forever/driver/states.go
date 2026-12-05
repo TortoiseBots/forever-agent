@@ -994,6 +994,12 @@ func (r *Run) position(ctx context.Context) string {
 		}
 		switch r.walkTo(ctx, stand, target, true) {
 		case walkPullNow:
+			// A patrol's own pull whose patrol crossed the walk to the stand: pull it where the party stands. Walking
+			// on would meet the same hazard at the next step, and the patrol is already within the group's radius.
+			if !r.boss && g.StandPull && g.Patrol != nil && r.forced == g.ID {
+				r.forced = -1
+				return StatePull
+			}
 			return StatePick
 		case walkStop:
 			return ""

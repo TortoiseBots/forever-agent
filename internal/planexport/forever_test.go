@@ -983,8 +983,8 @@ func TestForeverShadowfangKeepRowsMatchTheCoreSpawns(t *testing.T) {
 				m.unit.Leg, m.unit.Seq, m.unit.Idx, m.unit.Role, m.unit.Entry, m.unit.X, m.unit.Y, m.unit.Z, planNearYd, best)
 		}
 	}
-	if missing != 0 || optional != 0 || matched != 135 || near != 9 {
-		t.Errorf("%d unit rows: %d matched, %d near, %d optional, %d missing; want 135 matched, 9 near, 0 optional, 0 missing",
+	if missing != 0 || optional != 0 || matched != 135 || near != 8 {
+		t.Errorf("%d unit rows: %d matched, %d near, %d optional, %d missing; want 135 matched, 8 near, 0 optional, 0 missing",
 			len(matches), matched, near, optional, missing)
 	}
 	steps, okSteps, short := planStepTally(matches)
