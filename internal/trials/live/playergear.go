@@ -859,8 +859,10 @@ func (io *playerGearIO) leaveCombat(ctx context.Context) string {
 	if err != nil || !st.InCombat {
 		return ""
 	}
-	// The fight ends by its cause first, not by the wait (fightcause.go).
-	removeFightCauses(ctx, io.Client, io.Guard)
+	// The fight ends by its cause first, not by the wait (fightcause.go). The
+	// status read above is the pass's own row: `status` is never read twice for
+	// one fight end.
+	removeFightCausesWith(ctx, io.Client, io.Guard, &st)
 	deadline := time.Now().Add(io.combatWaitVal())
 	for time.Now().Before(deadline) {
 		sleepCtx(ctx, io.pollVal())

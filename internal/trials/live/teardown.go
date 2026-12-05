@@ -405,8 +405,10 @@ func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provis
 	// `units` never lists the session's own character: its row comes from the
 	// status read, and its target can be the creature it fights.
 	playerName := ""
+	var ownSt *Status
 	if st, serr := rep.Client.StatusOf(ctx); serr == nil {
 		playerName = st.Character
+		ownSt = &st
 		if g := normGUIDOf(st.GUID); g != "" {
 			if _, ok := byGUID[g]; !ok {
 				byGUID[g] = Unit{GUID: st.GUID, Type: "player", InCombat: st.InCombat, Target: st.Target}
@@ -460,10 +462,16 @@ func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provis
 			anyFighting = true
 		}
 	}
-	res := removeFightCauses(ctx, rep.Client, rep.Guard)
-	if res.ReadErr != "" {
-		rep.Ledger.Add(map[string]any{"kind": "fight_end", "ok": false,
-			"evidence": "the unit read failed, so no attacker can be named: " + res.ReadErr})
+	// The cause pass costs nothing when no one fights: the same read that
+	// proved anyFighting decides it, and only a bench character in combat can
+	// have a creature keeping it there. Nothing below sends a hand otherwise.
+	var res fightCauseResult
+	if anyFighting {
+		res = removeFightCausesWith(ctx, rep.Client, rep.Guard, ownSt)
+		if res.ReadErr != "" {
+			rep.Ledger.Add(map[string]any{"kind": "fight_end", "ok": false,
+				"evidence": "the unit read failed, so no attacker can be named: " + res.ReadErr})
+		}
 	}
 	if !anyFighting && len(res.Killed) == 0 && len(res.Remaining) == 0 {
 		return blocked

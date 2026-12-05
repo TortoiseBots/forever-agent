@@ -1708,8 +1708,13 @@ func (p *Provisioner) endBenchCombat(ctx context.Context, name, guid string) str
 	// bench's own; the guard needs it named before it sends the line.
 	p.Guard.AddBench(guid)
 	// The fight ends by removing its cause first: every creature that keeps
-	// it on is killed (fightcause.go), then `.combatstop`, then the wait.
-	res := removeFightCauses(ctx, p.Client, p.Guard)
+	// it on is killed (fightcause.go), then `.combatstop`, then the wait. The
+	// cheap unit-row read comes first, so a character that already reads calm
+	// pays one row read and no kill pass.
+	var res fightCauseResult
+	if fightCauseNeeded(ctx, p.Client, guid) {
+		res = removeFightCauses(ctx, p.Client, p.Guard)
+	}
 	gctx, cancel := p.boundedOf(ctx)
 	err := p.Guard.Send(gctx, "combatstop", TargetHire, guid, name)
 	cancel()
@@ -1760,10 +1765,19 @@ func (p *Provisioner) waitFightOver(ctx context.Context, name, guid string, wait
 		if !time.Now().Before(deadline) {
 			return true, true
 		}
-		if sleepCtx(ctx, p.combatPollOf()); ctx.Err() != nil {
+		if sleepCtx(ctx, p.fightPollOf()); ctx.Err() != nil {
 			return false, false
 		}
 	}
+}
+
+// fightPollOf is one poll step of waitFightOver: the short fightPoll, or
+// CombatPoll when a test sets it.
+func (p *Provisioner) fightPollOf() time.Duration {
+	if p.CombatPoll > 0 {
+		return p.CombatPoll
+	}
+	return fightPoll
 }
 
 // teardownCombatWaitOf bounds the trial teardown's wait for a fight to end: the

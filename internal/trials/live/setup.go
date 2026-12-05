@@ -844,9 +844,10 @@ func (s *LiveSetup) waitOwnCombat(ctx context.Context, cl *Client, g *Guard) str
 		}
 		if !causesRemoved {
 			// The first read in combat removes what keeps the fight on, not
-			// only waits for it (fightcause.go).
+			// only waits for it (fightcause.go). The status read above is that
+			// pass's own row: it is never read a second time.
 			causesRemoved = true
-			removeFightCauses(ctx, cl, g)
+			removeFightCausesWith(ctx, cl, g, &st)
 		}
 		if !time.Now().Before(deadline) {
 			return endFight(st)
@@ -877,8 +878,14 @@ func endOwnFight(ctx context.Context, cl *Client, g *Guard, st Status, wait, pol
 		return "the character's guid or name is not readable"
 	}
 	// The fight ends by removing its cause first: every creature that keeps it
-	// on is killed (fightcause.go), then `.combatstop`, then the wait.
-	res := removeFightCauses(ctx, cl, g)
+	// on is killed (fightcause.go), then `.combatstop`, then the wait. The
+	// status read that named the fight is the cheap check: a calm status costs
+	// no kill pass, and the pass uses that same row instead of reading `status`
+	// again (a blocked status port can never hold this step).
+	var res fightCauseResult
+	if st.InCombat {
+		res = removeFightCausesWith(ctx, cl, g, &st)
+	}
 	if err := g.Send(ctx, "combatstop", TargetSelf, st.GUID, st.Character); err != nil {
 		return ".combatstop " + st.Character + ": " + err.Error()
 	}
@@ -895,14 +902,14 @@ func endOwnFight(ctx context.Context, cl *Client, g *Guard, st Status, wait, pol
 			return ""
 		}
 		if !time.Now().Before(deadline) {
-			return "still in combat after .combatstop" + stillAttacking(ctx, cl, g, res)
+			return "still in combat after .combatstop" + stillAttackingWith(ctx, cl, g, res, &st)
 		}
 		sleepPoll(ctx, poll, deadline)
 		if cerr := ctx.Err(); cerr != nil {
 			return "the status cannot be read after .combatstop: " + cerr.Error()
 		}
 		if !time.Now().Before(deadline) {
-			return "still in combat after .combatstop" + stillAttacking(ctx, cl, g, res)
+			return "still in combat after .combatstop" + stillAttackingWith(ctx, cl, g, res, &st)
 		}
 	}
 }

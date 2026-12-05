@@ -45,6 +45,26 @@ var causeSettle = 3 * time.Second
 // causePoll is the poll step of that wait.
 var causePoll = 500 * time.Millisecond
 
+// fightPoll is the poll step of waitFightOver: short enough to return as soon
+// as the character reads calm, and never a fixed sleep.
+var fightPoll = 250 * time.Millisecond
+
+// fightCauseNeeded is the cheap combat read every fight-cause pass runs first:
+// the character's own unit row, not a module call. Only a row that reads out of
+// combat rules the fight out, and then the pass costs one row read and nothing
+// else; a row that cannot be read does not rule it out (the caller's own read
+// proved the fight), so the pass still runs.
+func fightCauseNeeded(ctx context.Context, cl *Client, guid string) bool {
+	v := normGUIDOf(guid)
+	if cl == nil || v == "" {
+		return false
+	}
+	tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	u, err := cl.Unit(tctx, v)
+	cancel()
+	return err != nil || u.InCombat
+}
+
 // fightCause is one creature that keeps a bench fight alive.
 type fightCause struct {
 	GUID   string
@@ -90,6 +110,15 @@ func isPlayerType(t string) bool {
 // creature must itself be in combat and either target a bench character or be
 // targeted by one.
 func findFightCauses(ctx context.Context, cl *Client, g *Guard) ([]fightCause, error) {
+	return findFightCausesWith(ctx, cl, g, nil)
+}
+
+// findFightCausesWith is findFightCauses with the session's own status row
+// supplied by the caller that already read it: the pass then never reads
+// `status` a second time for one fight end, so a status port that blocks
+// cannot hold the fight end (endOwnFight's own cheap read is the status).
+// own nil reads it when the player's row is missing from `units`.
+func findFightCausesWith(ctx context.Context, cl *Client, g *Guard, own *Status) ([]fightCause, error) {
 	if cl == nil || g == nil {
 		return nil, nil
 	}
@@ -109,8 +138,13 @@ func findFightCauses(ctx context.Context, cl *Client, g *Guard) ([]fightCause, e
 	}
 	if pg := normGUIDOf(g.PlayerGUID()); pg != "" {
 		if _, ok := byGUID[pg]; !ok {
-			if st, serr := cl.StatusOf(ctx); serr == nil && normGUIDOf(st.GUID) == pg {
-				byGUID[pg] = Unit{GUID: st.GUID, Type: "player", InCombat: st.InCombat, Target: st.Target}
+			switch {
+			case own != nil && normGUIDOf(own.GUID) == pg:
+				byGUID[pg] = Unit{GUID: own.GUID, Type: "player", InCombat: own.InCombat, Target: own.Target}
+			default:
+				if st, serr := cl.StatusOf(ctx); serr == nil && normGUIDOf(st.GUID) == pg {
+					byGUID[pg] = Unit{GUID: st.GUID, Type: "player", InCombat: st.InCombat, Target: st.Target}
+				}
 			}
 		}
 	}
@@ -163,11 +197,18 @@ func findFightCauses(ctx context.Context, cl *Client, g *Guard) ([]fightCause, e
 // fight allowlist is emptied when the pass is done. Nothing is claimed on a
 // read that fails: the result carries ReadErr and kills nothing.
 func removeFightCauses(ctx context.Context, cl *Client, g *Guard) fightCauseResult {
+	return removeFightCausesWith(ctx, cl, g, nil)
+}
+
+// removeFightCausesWith is removeFightCauses with the session's own status row
+// (the cheap read the caller already made), so the pass never reads `status`
+// twice for one fight end.
+func removeFightCausesWith(ctx context.Context, cl *Client, g *Guard, own *Status) fightCauseResult {
 	var res fightCauseResult
 	if cl == nil || g == nil {
 		return res
 	}
-	causes, err := findFightCauses(ctx, cl, g)
+	causes, err := findFightCausesWith(ctx, cl, g, own)
 	if err != nil {
 		res.ReadErr = trimReason(err.Error())
 		return res
@@ -262,6 +303,12 @@ func removeFightCauses(ctx context.Context, cl *Client, g *Guard) fightCauseResu
 // removal pass could not kill plus whatever a fresh read finds fighting now.
 // "" when none can be named.
 func stillAttacking(ctx context.Context, cl *Client, g *Guard, res fightCauseResult) string {
+	return stillAttackingWith(ctx, cl, g, res, nil)
+}
+
+// stillAttackingWith is stillAttacking with the session's own status row, so a
+// reason names the creatures without another `status` read.
+func stillAttackingWith(ctx context.Context, cl *Client, g *Guard, res fightCauseResult, own *Status) string {
 	seen := map[string]bool{}
 	var all []fightCause
 	for _, c := range res.Remaining {
@@ -270,7 +317,7 @@ func stillAttacking(ctx context.Context, cl *Client, g *Guard, res fightCauseRes
 			all = append(all, c)
 		}
 	}
-	if now, err := findFightCauses(ctx, cl, g); err == nil {
+	if now, err := findFightCausesWith(ctx, cl, g, own); err == nil {
 		for _, c := range now {
 			if !seen[c.GUID] {
 				seen[c.GUID] = true
