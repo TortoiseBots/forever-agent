@@ -2,6 +2,7 @@ package planexport
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -90,6 +91,40 @@ func TestValidateRefusesTheSwimFlagOnAHold(t *testing.T) {
 	err := Validate(rows)
 	if err == nil || !strings.Contains(err.Error(), "swim flag") {
 		t.Fatalf("Validate: %v, want the swim flag refused on a hold", err)
+	}
+}
+
+// TestForeverBlackfathomDeepsMigration pins the committed module migration: the deep-water plan exports its five legs
+// and 41 swim rows (18 move, 22 pull, 1 boss), and no direct kind carries the flag (the loader would drop the row).
+func TestForeverBlackfathomDeepsMigration(t *testing.T) {
+	data, err := os.ReadFile("testdata/forever/blackfathom_deeps.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reports, err := ParseForever(string(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) != 1 {
+		t.Fatalf("%d plans in the migration, want 1", len(reports))
+	}
+	r := reports[0]
+	swims, kinds := 0, map[string]int{}
+	for _, s := range r.Rows.Steps {
+		if s.Flags&FlagSwim != 0 {
+			swims++
+			kinds[s.Kind]++
+			if s.Kind != KindMove && s.Kind != KindPull && s.Kind != KindBoss {
+				t.Errorf("step %d.%d (%s) carries the swim flag", s.Leg, s.Seq, s.Kind)
+			}
+		}
+	}
+	if len(r.Rows.Legs) != 5 || len(r.Rows.Steps) != 299 || swims != 41 || kinds[KindMove] != 18 || kinds[KindPull] != 22 || kinds[KindBoss] != 1 {
+		t.Fatalf("%d legs, %d steps, %d swim rows (%v); want 5, 299, 41 (18 move, 22 pull, 1 boss)",
+			len(r.Rows.Legs), len(r.Rows.Steps), swims, kinds)
+	}
+	if len(r.Units) != 149 || len(r.Bosses) != 5 {
+		t.Fatalf("%d unit rows and %d boss rows, want 149 and 5", len(r.Units), len(r.Bosses))
 	}
 }
 
