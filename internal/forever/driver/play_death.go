@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -100,7 +101,7 @@ func (p *playRun) deadWait(ctx context.Context) string {
 				}
 				released = true
 				p.rec.Event(p.now(), "release", nil)
-				if !p.ghostRun(ctx) {
+				if !p.ghostRun(ctx, time.Time{}) {
 					return ""
 				}
 				p.latchWipe()
@@ -147,8 +148,9 @@ func (p *playRun) afterDeath() string {
 // lies on (MovementHandler.cpp:381-388), but that raise is a side effect of the worldport and not an answer the client
 // can wait on: the live Zul'Gurub full wipe (#358 round 6) sent ghost_enter and then never saw the leader alive. So an
 // arrival that leaves the character a ghost is finished the way a player finishes it: the ghost runs to its corpse and
-// reclaims it (CMSG_RECLAIM_CORPSE), and only then does the run read the leader as alive inside.
-func (p *playRun) ghostRun(ctx context.Context) bool {
+// reclaims it (CMSG_RECLAIM_CORPSE), and only then does the run read the leader as alive inside. until is the run's own
+// deadline for the recovery (zero when the caller has none): no step of the corpse run starts past it.
+func (p *playRun) ghostRun(ctx context.Context, until time.Time) bool {
 	portal := p.route.Portal
 	if portal == nil {
 		p.stop("recover")
@@ -175,7 +177,7 @@ func (p *playRun) ghostRun(ctx context.Context) bool {
 		}
 	}
 	if p.ports.Player.Phase() != PhaseAlive {
-		if !p.waitAlive(ctx, ghostRaiseGrace) && !p.corpseRun(ctx) {
+		if !p.waitAlive(ctx, ghostRaiseGrace) && !p.corpseRun(ctx, until) {
 			return false
 		}
 	}
@@ -199,13 +201,31 @@ const (
 	playCorpseReach = 34.0
 )
 
+// corpseExpired reports whether the corpse run's budget is spent, and stops the run when it is. Every step of the
+// corpse run asks first: the walk, the delay and the reclaim, so no one of them outlives the deadline that governs it.
+func (p *playRun) corpseExpired(deadline time.Time) bool {
+	if p.timeUp() {
+		p.stop("time")
+		return true
+	}
+	if !p.now().Before(deadline) {
+		p.stop("recover")
+		return true
+	}
+	return false
+}
+
 // corpseRun is the released leader's last step inside the instance: ask the server where the corpse lies, walk the
-// ghost to it and reclaim it. Every step is in the trace (corpse_query, corpse_reach, reclaim_wait, reclaim_sent,
-// alive_inside), so a run that fails again names the step that never happened. A reclaim the server ignores, refuses
-// as too early or answers from outside its radius is asked again on the next poll, and the walk is redone when the
-// ground says the ghost left the corpse's reach; the budget is the only reason the wait ends.
-func (p *playRun) corpseRun(ctx context.Context) bool {
+// ghost into reach of it and reclaim it. Every step is in the trace (corpse_query, corpse_reach, reclaim_wait,
+// reclaim_sent, alive_inside), so a run that fails again names the step that never happened. A reclaim the server
+// ignores, refuses as too early or answers from outside its radius is asked again on the next poll, and the walk is
+// redone when the ground says the ghost left the corpse's reach. until is the recovery's own deadline (zero: none);
+// with neither it nor this step's five minutes left, the run stops.
+func (p *playRun) corpseRun(ctx context.Context, until time.Time) bool {
 	deadline := p.now().Add(ghostReclaimWait)
+	if !until.IsZero() && until.Before(deadline) {
+		deadline = until
+	}
 	var corpse PlayCorpse
 	have, reached := false, false
 	lastRefusal, lastQueryErr := "", ""
@@ -213,6 +233,9 @@ func (p *playRun) corpseRun(ctx context.Context) bool {
 		p.refreshSelf()
 		if p.ports.Player.Phase() == PhaseAlive {
 			return true
+		}
+		if p.corpseExpired(deadline) {
+			return false
 		}
 		if !have {
 			c, err := p.ports.Player.CorpseLocation(ctx)
@@ -248,21 +271,35 @@ func (p *playRun) corpseRun(ctx context.Context) bool {
 		if have && !reached {
 			if left := dist3(p.self, corpse.Pos); left > playCorpseReach {
 				p.rec.Event(p.now(), "corpse_walk", map[string]any{"left_yd": left})
-				if !p.ghostWalk(ctx, corpse.Pos) {
+				if !p.corpseWalk(ctx, corpse.Pos, deadline) {
 					return false
 				}
 				p.refreshSelf()
+				if p.ports.Player.Phase() == PhaseAlive {
+					return true
+				}
 			}
-			p.rec.Event(p.now(), "corpse_reach", map[string]any{"left_yd": dist3(p.self, corpse.Pos)})
+			reach := map[string]any{"left_yd": dist3(p.self, corpse.Pos)}
+			if near := p.reviveNearestYd(p.self, p.ports.World.Units()); !math.IsInf(near, 1) {
+				reach["near_yd"] = near // no hostile in view is left out: +Inf is no JSON number
+			}
+			p.rec.Event(p.now(), "corpse_reach", reach)
 			reached = true
 		}
 		if have {
 			if left := p.ports.Player.ReclaimDelay(); left > 0 {
 				p.rec.Event(p.now(), "reclaim_wait", map[string]any{"ms": left.Milliseconds()})
-				if !p.sleep(ctx, min(left+p.lim.Poll, 5*time.Second)) {
+				wait := min(left+p.lim.Poll, 5*time.Second)
+				if remaining := deadline.Sub(p.now()); remaining < wait {
+					wait = remaining
+				}
+				if wait > 0 && !p.sleep(ctx, wait) {
 					return false
 				}
 			} else {
+				if p.corpseExpired(deadline) {
+					return false
+				}
 				p.rec.Event(p.now(), "reclaim_sent", nil)
 				err := p.ports.Player.ReclaimCorpse(ctx)
 				switch {
@@ -282,18 +319,95 @@ func (p *playRun) corpseRun(ctx context.Context) bool {
 				}
 			}
 		}
-		if p.timeUp() {
-			p.stop("time")
-			return false
-		}
-		if !p.now().Before(deadline) {
-			p.stop("recover")
+		if p.corpseExpired(deadline) {
 			return false
 		}
 		if !p.sleep(ctx, p.lim.Poll) {
 			return false
 		}
 	}
+}
+
+// corpseWalk walks the ghost toward its corpse and stops at the first route point within the reclaim radius that no
+// live hostile stands within reviveSafeYd of: a raise inside the pack that wiped the raid comes back down at once, so
+// the corpse itself is walked to only when nothing on the route is clear. A live pack on the way is no reason to stop
+// (a ghost walks through mobs unmolested): only the ground the raise lands on matters. The walk ends at once when the
+// character comes back alive on the way (a delayed arrival raise), and never starts a segment past until.
+func (p *playRun) corpseWalk(ctx context.Context, corpse Vec3, until time.Time) bool {
+	failed := func(kind string) bool {
+		p.rec.Event(p.now(), "corpse_path_failed", map[string]any{
+			"from": p.self, "to": corpse, "left_yd": dist3(p.self, corpse), "kind": kind,
+		})
+		p.stop("recover:path")
+		return false
+	}
+	for try := 1; ; try++ {
+		p.refreshSelf()
+		if p.ports.Player.Phase() == PhaseAlive {
+			return true
+		}
+		from := p.self
+		left := dist3(from, corpse)
+		route, err := p.ports.Walker.Path(from, corpse)
+		if err != nil {
+			p.playerErr(err, "recover")
+			return false
+		}
+		if route.Kind == navmesh.RouteNone {
+			return failed(string(route.Kind))
+		}
+		if stand, ok := p.corpseStand(route.Points, corpse); ok {
+			for _, seg := range SplitRoute(route.Points[:stand+1], PlaySegmentYd) {
+				if p.ports.Player.Phase() == PhaseAlive {
+					return true // a delayed arrival raise brought the character back: nothing left to walk to
+				}
+				if p.corpseExpired(until) {
+					return false
+				}
+				if err := p.ports.Walker.Walk(ctx, seg); err != nil {
+					p.playerErr(err, "recover")
+					return false
+				}
+			}
+		}
+		p.refreshSelf()
+		if p.ports.Player.Phase() == PhaseAlive {
+			return true
+		}
+		if dist3(p.self, corpse) <= playCorpseReach {
+			return true
+		}
+		if route.Kind == navmesh.RouteComplete || left-dist3(p.self, corpse) < ghostGainYd || try >= ghostTries {
+			return failed(string(route.Kind))
+		}
+	}
+}
+
+// corpseStand picks the route point the ghost walks to: the first point within the reclaim radius of the corpse that
+// no live hostile is within reviveSafeYd of, else the point within reach that holds the most distance to a hostile,
+// and when no point is within reach yet the route's end (a partial route is replanned from it).
+func (p *playRun) corpseStand(points []Vec3, corpse Vec3) (int, bool) {
+	if len(points) == 0 {
+		return 0, false
+	}
+	units := p.ports.World.Units()
+	best, bestClear := -1, math.Inf(-1)
+	for i, pt := range points {
+		if dist3(pt, corpse) > playCorpseReach {
+			continue
+		}
+		clear := p.reviveNearestYd(pt, units)
+		if clear > reviveSafeYd {
+			return i, true
+		}
+		if clear > bestClear {
+			best, bestClear = i, clear
+		}
+	}
+	if best >= 0 {
+		return best, true
+	}
+	return len(points) - 1, true
 }
 
 // ghostTries is how many routes a released ghost walks for the portal: a partial route is walked to its end and the
@@ -392,7 +506,7 @@ func (p *playRun) wipe(ctx context.Context) string {
 			}
 			p.rec.Event(p.now(), "release", nil)
 		}
-		if !p.ghostRun(ctx) {
+		if !p.ghostRun(ctx, deadline) {
 			return ""
 		}
 	}

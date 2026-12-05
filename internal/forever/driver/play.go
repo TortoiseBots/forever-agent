@@ -1973,7 +1973,12 @@ func (p *playRun) refreshSelf() {
 }
 
 // roster is the party as the run last read it.
-func (p *playRun) roster() []PartyMember { return p.ports.Group.Roster() }
+func (p *playRun) roster() []PartyMember {
+	if p.ports.Group == nil {
+		return nil // a run without a group port (a unit test of a rule) has no roster
+	}
+	return p.ports.Group.Roster()
+}
 
 // member finds a party member by name, case-insensitively.
 func (p *playRun) member(name string) (PartyMember, bool) {

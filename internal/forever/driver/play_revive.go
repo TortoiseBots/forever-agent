@@ -184,7 +184,7 @@ func (p *playRun) reviveBots(ctx context.Context, names []string, deadline time.
 			p.stop("revive walk: leader died")
 			return false
 		}
-		if near := reviveNearestYd(p.self, p.ports.World.Units()); near <= reviveSafeYd {
+		if near := p.reviveNearestYd(p.self, p.ports.World.Units()); near <= reviveSafeYd {
 			if !p.reviveSafeSpot(ctx, deadline) {
 				return false
 			}
@@ -281,7 +281,7 @@ func (p *playRun) reviveSafeSpot(ctx context.Context, deadline time.Time) bool {
 			return false
 		}
 		units := p.ports.World.Units()
-		if near := reviveNearestYd(p.self, units); near > reviveSafeYd {
+		if near := p.reviveNearestYd(p.self, units); near > reviveSafeYd {
 			// Where the leader already stands is the raise's ground: no walk, no wait.
 			p.reviveSpot(p.self, near)
 			return true
@@ -301,7 +301,7 @@ func (p *playRun) reviveSafeSpot(ctx context.Context, deadline time.Time) bool {
 				}
 				// The raise is at the leader's side, not at the planned point: read the ground under it again.
 				p.refreshSelf()
-				if land := reviveNearestYd(p.self, p.ports.World.Units()); land > reviveSafeYd {
+				if land := p.reviveNearestYd(p.self, p.ports.World.Units()); land > reviveSafeYd {
 					p.reviveSpot(p.self, land)
 					return true
 				}
@@ -329,7 +329,7 @@ func (p *playRun) reviveSafeSpot(ctx context.Context, deadline time.Time) bool {
 	}
 	// No spot stayed clear of the pack: never raise into it.
 	p.refreshSelf()
-	p.stop(fmt.Sprintf("revive: no safe spot (%.0f yd)", reviveNearestYd(p.self, p.ports.World.Units())))
+	p.stop(fmt.Sprintf("revive: no safe spot (%.0f yd)", p.reviveNearestYd(p.self, p.ports.World.Units())))
 	return false
 }
 
@@ -350,7 +350,7 @@ func (p *playRun) reviveGrounds(units []Unit) []reviveGround {
 		if _, bad := p.route.InAvoid(at); bad {
 			continue
 		}
-		out = append(out, reviveGround{at: at, near: reviveNearestYd(at, units)})
+		out = append(out, reviveGround{at: at, near: p.reviveNearestYd(at, units)})
 	}
 	return out
 }
@@ -362,7 +362,7 @@ func (p *playRun) reviveGrounds(units []Unit) []reviveGround {
 func (p *playRun) reviveBackOff(ctx context.Context, until time.Time) {
 	p.refreshSelf()
 	units := p.ports.World.Units()
-	here := reviveNearestYd(p.self, units)
+	here := p.reviveNearestYd(p.self, units)
 	grounds := p.reviveGrounds(units)
 	sort.Slice(grounds, func(i, j int) bool { return grounds[i].near > grounds[j].near })
 	for _, g := range grounds {
@@ -435,10 +435,10 @@ func (p *playRun) markSafe(at Vec3) {
 }
 
 // reviveNearestYd is the distance to the nearest live hostile, and +Inf when the view holds none (clear ground).
-func reviveNearestYd(at Vec3, units []Unit) float64 {
+func (p *playRun) reviveNearestYd(at Vec3, units []Unit) float64 {
 	best := math.Inf(1)
 	for _, u := range units {
-		if u.Dead || u.Friendly {
+		if !p.reviveHostile(u) {
 			continue
 		}
 		if d := dist3(u.Pos, at); d < best {
@@ -446,6 +446,17 @@ func reviveNearestYd(at Vec3, units []Unit) float64 {
 		}
 	}
 	return best
+}
+
+// reviveHostile says a unit is a live hostile the raise's ground and route must clear: not friendly, not a party pet
+// (a hunter's pet follows its bot and is no pack), not a critter, and hostile by the core's own faction relation where
+// the World can say it (notHostile is the pull's test). A unit whose faction the view does not know stays a candidate,
+// as it does for a pull: the raise's clearance fails closed.
+func (p *playRun) reviveHostile(u Unit) bool {
+	if u.Dead || u.Friendly || u.Critter || p.partyOwned(u) {
+		return false
+	}
+	return !p.notHostile(u)
 }
 
 // reviveWalk walks the leader to a cleared point on the recovery's own terms: the navmesh route is cut into segments,
@@ -485,7 +496,7 @@ func (p *playRun) reviveWalk(ctx context.Context, to Vec3, until time.Time) (rea
 		if _, bad := p.route.InAvoidPath(route.Points); bad {
 			return false, true
 		}
-		if !reviveRouteClear(route.Points, from, p.ports.World.Units()) {
+		if !p.reviveRouteClear(route.Points, from, p.ports.World.Units()) {
 			return false, false
 		}
 		pieces := SplitRoute(route.Points, PlaySegmentYd)
@@ -497,7 +508,7 @@ func (p *playRun) reviveWalk(ctx context.Context, to Vec3, until time.Time) (rea
 			// A pack can walk into the rest of the route while the leader walks it: the remaining route is read
 			// again before every stretch, and a route that is no longer clear is replanned from where it stands.
 			p.refreshSelf()
-			if !reviveRouteClear(reviveRemaining(pieces[i:]), from, p.ports.World.Units()) {
+			if !p.reviveRouteClear(reviveRemaining(pieces[i:]), from, p.ports.World.Units()) {
 				blocked = true
 				break
 			}
@@ -543,11 +554,11 @@ func reviveRemaining(pieces [][]Vec3) []Vec3 {
 // the leader already stands in (a hostile inside reviveRouteYd of from) is walked out of, not through: every stretch,
 // the first leave stretch included, keeps the distance the leader already holds to it (one yard of slack), so a
 // route that closes in is not clear. The stretch distances are 3-D: a hostile above or below the route is not on it.
-func reviveRouteClear(points []Vec3, from Vec3, units []Unit) bool {
+func (p *playRun) reviveRouteClear(points []Vec3, from Vec3, units []Unit) bool {
 	if len(points) < 2 {
 		// A lone point is a route of no length: its own ground still counts.
 		for _, at := range points {
-			if dist3(at, from) > reviveLeaveYd && reviveNearestYd(at, units) < reviveRouteYd {
+			if dist3(at, from) > reviveLeaveYd && p.reviveNearestYd(at, units) < reviveRouteYd {
 				return false
 			}
 		}

@@ -1293,29 +1293,30 @@ func TestPlayRaidWipeReviveLeaderDiesOnTheWalk(t *testing.T) {
 // through: a leg that crosses it is not clear, one that moves away is.
 func TestReviveRouteClearChecksTheWholeRoute(t *testing.T) {
 	from := Vec3{0, 0, 0}
+	reviewRun := &playRun{} // no roster and no reactions port: every live unit the test names is a hostile
 	route := []Vec3{from, {60, 0, 0}}
-	if reviveRouteClear(route, from, []Unit{{Entry: 100, Pos: Vec3{30, 0, 0}}}) {
+	if reviewRun.reviveRouteClear(route, from, []Unit{{Entry: 100, Pos: Vec3{30, 0, 0}}}) {
 		t.Fatal("a route straight over a hostile 30 yd from both ends is clear; want it rejected")
 	}
-	if !reviveRouteClear(route, from, []Unit{{Entry: 100, Pos: Vec3{0, 19, 0}}}) {
+	if !reviewRun.reviveRouteClear(route, from, []Unit{{Entry: 100, Pos: Vec3{0, 19, 0}}}) {
 		t.Fatal("a hostile 19 yd from the leader but behind the leave stretch blocked the route")
 	}
-	if !reviveRouteClear(route, from, []Unit{{Entry: 100, Pos: Vec3{30, 21, 0}}}) {
+	if !reviewRun.reviveRouteClear(route, from, []Unit{{Entry: 100, Pos: Vec3{30, 21, 0}}}) {
 		t.Fatal("a hostile 21 yd from the leg blocked the route")
 	}
-	if reviveRouteClear([]Vec3{from, {40, 0, 0}}, from, []Unit{{Entry: 100, Pos: Vec3{15, 0, 0}}}) {
+	if reviewRun.reviveRouteClear([]Vec3{from, {40, 0, 0}}, from, []Unit{{Entry: 100, Pos: Vec3{15, 0, 0}}}) {
 		t.Fatal("a route from inside a pack's 20 yd straight through it is clear; want it rejected")
 	}
-	if !reviveRouteClear([]Vec3{from, {-40, 0, 0}}, from, []Unit{{Entry: 100, Pos: Vec3{15, 0, 0}}}) {
+	if !reviewRun.reviveRouteClear([]Vec3{from, {-40, 0, 0}}, from, []Unit{{Entry: 100, Pos: Vec3{15, 0, 0}}}) {
 		t.Fatal("a route from inside a pack's 20 yd that moves away from it was blocked")
 	}
-	if reviveRouteClear([]Vec3{from, {0, 50, 0}}, from, []Unit{{Entry: 100, Pos: Vec3{0, 4, 0}}}) {
+	if reviewRun.reviveRouteClear([]Vec3{from, {0, 50, 0}}, from, []Unit{{Entry: 100, Pos: Vec3{0, 4, 0}}}) {
 		t.Fatal("a route that crosses a hostile 4 yd ahead inside the leave stretch is clear; want it rejected")
 	}
-	if reviveRouteClear([]Vec3{from, {0, 9, 0}, {0, 50, 0}}, from, []Unit{{Entry: 100, Pos: Vec3{0, 4, 0}}}) {
+	if reviewRun.reviveRouteClear([]Vec3{from, {0, 9, 0}, {0, 50, 0}}, from, []Unit{{Entry: 100, Pos: Vec3{0, 4, 0}}}) {
 		t.Fatal("a route with a corner inside the leave stretch that crosses a hostile 4 yd ahead is clear; want it rejected")
 	}
-	if !reviveRouteClear([]Vec3{from, {0, -9, 0}, {0, -50, 0}}, from, []Unit{{Entry: 100, Pos: Vec3{0, 4, 0}}}) {
+	if !reviewRun.reviveRouteClear([]Vec3{from, {0, -9, 0}, {0, -50, 0}}, from, []Unit{{Entry: 100, Pos: Vec3{0, 4, 0}}}) {
 		t.Fatal("a route with a corner inside the leave stretch that moves away from the hostile was blocked")
 	}
 }
@@ -1567,6 +1568,13 @@ func TestPlayRaidFullWipeRunsTheGhostToItsCorpse(t *testing.T) {
 			at[ev.Ev] = i
 		}
 	}
+	if _, ok := at["corpse_reach"]; !ok {
+		var names []string
+		for _, ev := range tf.Events {
+			names = append(names, ev.Ev)
+		}
+		t.Fatalf("the trace has no corpse_reach event: %v", names)
+	}
 	for i := 1; i < len(want); i++ {
 		prev, ok := at[want[i-1]]
 		if !ok {
@@ -1672,5 +1680,85 @@ func TestPlayRaidFormSkipsBotsAlreadyInTheRaid(t *testing.T) {
 		if n := playCountLines(rig.fake.Actions, ".bot revive "+name); n != 0 {
 			t.Fatalf("%s was raised during FORM", name)
 		}
+	}
+}
+
+// corpseRoute is a navmesh-shaped route from to: a point every step yards, as the server's mesh answers.
+func corpseRoute(from, to Vec3, step float64) navmesh.Route {
+	points := []Vec3{from}
+	dist := dist3(from, to)
+	n := int(dist / step)
+	for i := 1; i <= n; i++ {
+		t := float64(i) * step / dist
+		points = append(points, Vec3{
+			float32(float64(from[0]) + (float64(to[0])-float64(from[0]))*t),
+			float32(float64(from[1]) + (float64(to[1])-float64(from[1]))*t),
+			float32(float64(from[2]) + (float64(to[2])-float64(from[2]))*t),
+		})
+	}
+	points = append(points, to)
+	return navmesh.Route{Kind: navmesh.RouteComplete, Corners: len(points), Start: from, End: to,
+		Points: points, Length: float32(dist)}
+}
+
+// TestPlayRaidFullWipeReclaimsFromClearGround: the corpse lies 30 yd from a live hostile, and the route toward it has
+// points within the reclaim radius that are clear of that hostile; the ghost stops at the first clear one instead of
+// walking the whole way in, and reclaims from there (a raise inside the pack comes back down at once).
+func TestPlayRaidFullWipeReclaimsFromClearGround(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{60, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseDead
+	hostile := fightGUID(9)
+	f.AddUnit(Unit{GUID: hostile, Entry: 11320, Pos: Vec3{60, 30, 0}, HP: 1000, MaxHP: 1000})
+	f.PathFunc = func(from, to Vec3) navmesh.Route { return corpseRoute(from, to, 4) }
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if f.Reclaims != 1 {
+		t.Fatalf("reclaims = %d; want the corpse reclaimed once", f.Reclaims)
+	}
+	if left := dist3(f.SelfPos, Vec3{60, 0, 0}); left > playCorpseReach {
+		t.Fatalf("the leader reclaimed %.1f yd from the corpse; want within %.0f yd", left, playCorpseReach)
+	}
+	if near := dist3(f.SelfPos, Vec3{60, 30, 0}); near < reviveSafeYd {
+		t.Fatalf("the leader was raised %.1f yd from the live hostile; want a clear stand (%.0f yd)", near, reviveSafeYd)
+	}
+}
+
+// TestPlayRaidFullWipeStopsTheWalkWhenTheArrivalRaiseLands: the core's delayed arrival resurrection arrives during the
+// corpse walk; the walk stops at once and no reclaim is sent — the leader is alive, so there is nothing to run to.
+func TestPlayRaidFullWipeStopsTheWalkWhenTheArrivalRaiseLands(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{60, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseDead
+	f.PathFunc = func(from, to Vec3) navmesh.Route { return corpseRoute(from, to, 4) }
+	f.OnWalk = func(f *PlayFake, to Vec3) {
+		if f.SelfMap == f.Route.Map {
+			f.SelfPhase = PhaseAlive // the worldport's own raise lands now
+		}
+	}
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if f.Reclaims != 0 {
+		t.Fatalf("reclaims = %d; want none (the leader was alive before the reclaim)", f.Reclaims)
+	}
+	if n := len(playReviveLines(f)); n != len(raidRosterNames(group)) {
+		t.Fatalf("revive lines = %d; want one per down bot (%d)", n, len(raidRosterNames(group)))
+	}
+	p.rec.Finish(p.now(), p.stopReason, "")
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	if n := len(events(tf, "alive_inside")); n != 1 {
+		t.Fatalf("alive_inside events = %d; want one", n)
+	}
+	if n := len(events(tf, "reclaim_sent")); n != 0 {
+		t.Fatalf("reclaim_sent events = %d; want none", n)
 	}
 }

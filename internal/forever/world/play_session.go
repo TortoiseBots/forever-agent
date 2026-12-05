@@ -1010,7 +1010,7 @@ func (p *playPlayer) DeclineRez() error { return playPortErr(p.s.DeclineResurrec
 // ShowMap: the corpse's own map once the ghost stands on it, the entrance map's entrance otherwise. A server with no
 // corpse for the character is ErrNoCorpse, an answer the recovery retries like a lost one.
 func (p *playPlayer) CorpseLocation(ctx context.Context) (driver.PlayCorpse, error) {
-	c, err := p.s.CorpseLocation(p.ctx)
+	c, err := p.s.CorpseLocation(ctx)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrCorpseUnknown), errors.Is(err, ErrCorpseOnTransport), errors.Is(err, ErrNotReady):
@@ -1048,7 +1048,7 @@ func (p *playPlayer) ReclaimDelay() time.Duration {
 // ReclaimCorpse sends CMSG_RECLAIM_CORPSE and waits for the resurrection. A character already alive has nothing to
 // reclaim (that is the state the call was after). The delay, the radius and the map are the death model's checks.
 func (p *playPlayer) ReclaimCorpse(ctx context.Context) error {
-	err := p.s.ReclaimCorpse(p.ctx)
+	err := p.s.ReclaimCorpse(ctx)
 	switch {
 	case err == nil, errors.Is(err, ErrNotGhost):
 		return nil

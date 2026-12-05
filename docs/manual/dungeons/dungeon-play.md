@@ -218,8 +218,10 @@ episode, so the first pull's gather runs its own hold (`regroup_hold` with `why:
 A wipe leaves the leader dead too, and the leader is the agent's own character: the recovery releases it, walks the
 ghost from the graveyard to the plan's portal, takes the entrance and then — because the core's own raise when a ghost
 arrives where its corpse lies cannot be waited on — asks the server where the corpse lies and runs the ghost to it
-inside the instance, past the server's reclaim delay, and reclaims it (`CMSG_RECLAIM_CORPSE`). Each step is a trace
-event: `corpse_query`, `corpse_walk` and `corpse_reach` with the yards left, `reclaim_wait` with the announced delay,
+inside the instance, past the server's reclaim delay, and reclaims it (`CMSG_RECLAIM_CORPSE`). The walk stops at the
+first point within the reclaim radius that no live hostile stands within 40 yd of — a raise inside the pack that wiped
+the raid comes back down at once — and only walks on to the corpse itself when no point of the route is clear. Each
+step is a trace event: `corpse_query`, `corpse_walk` and `corpse_reach` with the yards left, `reclaim_wait` with the announced delay,
 one `reclaim_sent` per packet, and `alive_inside` once the leader stands alive on the instance's map. A reclaim the
 server ignores, answers too early or refuses from outside its radius is retried on the next poll — the walk is redone
 when the ground says the ghost left the corpse's reach — for up to five minutes; a corpse on another map stops the run
