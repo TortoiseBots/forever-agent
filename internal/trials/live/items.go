@@ -281,6 +281,14 @@ func GrantPathFor(server, character string) string {
 	return filepath.Join(ArenaStateDir(), "character-grants-"+safeName(server)+"-"+safeName(character)+".json")
 }
 
+// grantHasKitMove reports whether a grant record carries a kit move the teardown
+// must undo: its copy was worn, it displaced a piece (or an off-hand), or its
+// pre-give worn slots are the only evidence of what it displaced.
+func grantHasKitMove(g ItemGrant) bool {
+	return g.Worn || strings.TrimSpace(g.Displaced) != "" || strings.TrimSpace(g.DisplacedOffhand) != "" ||
+		len(g.GearBefore) > 0
+}
+
 // load reads the grant file. A missing file is no grants; an unreadable file,
 // or one that is not a valid list of grants, is an error, never an empty
 // list: an empty list would read as "nothing was ever given" and a clear
@@ -326,15 +334,18 @@ func (g *grantFile) load() ([]ItemGrant, error) {
 			out = append(out, rec)
 			continue
 		}
-		// A record that names no instance is kept: it cannot be acted on, so
-		// the restore reports it as an unproved kit copy instead of the whole
-		// journal failing to load and hiding every other record.
+		// A record that names no instance but carries a kit move (the copy
+		// worn, or the pieces it displaced or would displace) is kept: the
+		// restore reports it as a kit copy it cannot prove off instead of the
+		// whole journal failing to load and hiding every other record. A
+		// record with neither an instance nor kit state is corrupt: nothing
+		// it names could ever be acted on or proved.
 		//
 		// Validation only: the record keeps the form the give's answer named
 		// (the module's counter), so a read followed by a write leaves the
 		// file byte for byte as it was.
-		if strings.TrimSpace(rec.GUID) != "" {
-			if _, err := tbcmd.ItemInstanceGUID(rec.GUID); err != nil {
+		if _, err := tbcmd.ItemInstanceGUID(rec.GUID); err != nil {
+			if !grantHasKitMove(rec) {
 				return nil, fmt.Errorf("%s: record %d: %w", g.path, i+1, err)
 			}
 		}
@@ -1785,8 +1796,7 @@ func (p *Provisioner) clearEarlierRun(ctx context.Context, character string) ([]
 	// gear, not the bench's kit.
 	if ok, rnotes := p.restoreKitWear(ctx, character); !ok {
 		for _, g := range grants {
-			if g.Worn || strings.TrimSpace(g.Displaced) != "" || strings.TrimSpace(g.DisplacedOffhand) != "" ||
-				len(g.GearBefore) > 0 {
+			if grantHasKitMove(g) {
 				mark(g.Item)
 			}
 		}
@@ -3037,8 +3047,7 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 	}
 	var kit []ItemGrant
 	for _, g := range grants {
-		if g.Worn || strings.TrimSpace(g.Displaced) != "" || strings.TrimSpace(g.DisplacedOffhand) != "" ||
-			len(g.GearBefore) > 0 {
+		if grantHasKitMove(g) {
 			kit = append(kit, g)
 		}
 	}
