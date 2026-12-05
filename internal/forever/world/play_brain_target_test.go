@@ -7,6 +7,7 @@ package world
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/pjerra/forever-agent/internal/forever/party"
 	"github.com/pjerra/forever-agent/internal/forever/tables"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
+	"github.com/pjerra/forever-agent/internal/foreverspells"
 	neutral "github.com/pjerra/forever-agent/internal/world"
 )
 
@@ -429,33 +431,123 @@ func testPlayBrainAttacksPartyAttackerAfterSkullDies(t *testing.T, mobFaction in
 	}
 }
 
-// TestPlayBrainFightTickRechecksTargetAfterCast verifies that when the run's target dies while the brain's inline
-// cast waits, FightTick stops attacking instead of chasing or swinging at the dead GUID.
+// TestPlayBrainFightTickRechecksTargetAfterCast verifies that when the run's target dies or becomes unattackable
+// while the brain's inline cast waits, FightTick stops attacking instead of chasing or swinging at it.
 func TestPlayBrainFightTickRechecksTargetAfterCast(t *testing.T) {
-	f, s := newBrainTargetSession(t)
-	p := newPlayPlayer(context.Background(), s)
-	if err := p.useBrain("frost_mage", nil, "run-1"); err != nil {
-		t.Fatalf("useBrain: %v", err)
+	for _, tc := range []struct {
+		name   string
+		mutate func(o *objects.Object)
+	}{
+		{
+			name:   "target dies during cast",
+			mutate: func(o *objects.Object) { o.Dead = true; o.Info.Health = 0 },
+		},
+		{
+			name:   "target becomes nonattackable during cast",
+			mutate: func(o *objects.Object) { o.Info.Flags |= unitFlagNonAttackable },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, s := newBrainTargetSession(t)
+			p := newPlayPlayer(context.Background(), s)
+			if err := p.useBrain("frost_mage", nil, "run-1"); err != nil {
+				t.Fatalf("useBrain: %v", err)
+			}
+			if err := p.Attack(f.target); err != nil {
+				t.Fatalf("Attack: %v", err)
+			}
+			// Advance past the opening delay so the next FightTick casts Frostbolt.
+			f.now = f.now.Add(3 * time.Second)
+			p.castPort = func(_ context.Context, spell uint32, target wire.GUID) (string, error) {
+				if obj, ok := s.world.Object(f.target); ok {
+					tc.mutate(obj)
+				}
+				return "success", nil
+			}
+			if err := p.FightTick(context.Background(), f.target); err != nil {
+				t.Fatalf("FightTick: %v", err)
+			}
+			if got := f.countCore(wire.CMSGAttackSwing); got != 0 {
+				t.Fatalf("sent %d CMSG_ATTACK_SWING after %s, want 0", got, tc.name)
+			}
+			if !p.target.IsZero() {
+				t.Fatalf("FightTick kept stale target %s after %s", p.target, tc.name)
+			}
+		})
 	}
-	if err := p.Attack(f.target); err != nil {
-		t.Fatalf("Attack: %v", err)
+}
+
+// TestPlayBrainFrostNovaSkipsUnknownFactionCCAdd verifies that a nearby Polymorphed add with unknown faction
+// reaction (faction 0, no target) still vetoes Frost Nova when the skull itself is within 10 yd.
+func TestPlayBrainFrostNovaSkipsUnknownFactionCCAdd(t *testing.T) {
+	const novaSpells = `# forever-spells v2 source=TEST-SCHEMA
+id	name	class	skill_line	rank	level	recovery_ms	category_recovery_ms	category	gcd_ms	gcd_category	mechanic	dispel	attr0	school_mask	attr1	attr2	cast_ms	duration_ms	range_min	range_max	range_min_friend	range_max_friend	power	cost	cost_pct	prevention	interrupt_flags	channel_interrupt_flags	effects
+116	Frostbolt	mage	6	1	4	0	0	0	1500	133	0	1	0	16	0	0	1500	0	0	30	0	30	0	20	0	0	0	0	2:0:19:6:0
+118	Polymorph	mage	6	1	8	0	0	0	1500	133	17	1	0	64	0	0	1500	0	0	30	0	30	0	60	0	0	0	0	6:0:0:1:0
+122	Frost Nova	mage	6	1	10	25000	0	0	1500	133	0	0	0	16	0	0	0	8000	0	10	0	0	0	55	0	0	0	0	2:0:19:1:0
+`
+	const novaNames = `# forever-spell-names v1 source=TEST-SCHEMA
+id	name
+116	Frostbolt
+118	Polymorph
+122	Frost Nova
+`
+	tab, err := foreverspells.Parse(strings.NewReader(novaSpells), strings.NewReader(novaNames))
+	if err != nil {
+		t.Fatalf("spell table: %v", err)
 	}
-	// Advance past the opening delay so the next FightTick casts Frostbolt.
-	f.now = f.now.Add(3 * time.Second)
-	p.castPort = func(_ context.Context, spell uint32, target wire.GUID) (string, error) {
-		if obj, ok := s.world.Object(f.target); ok {
-			obj.Dead = true
-			obj.Info.Health = 0
+	run := func(t *testing.T, withSheep bool) []targetCast {
+		t.Helper()
+		f, s := newBrainTargetSession(t)
+		s.opts.spellTable = tab
+		s.spellData = nil
+		s.ownSpell = nil
+		s.spellbook().add(122)
+		s.syncKnown()
+		if withSheep {
+			sheep := unitGUID(551)
+			addBrainUnit(t, s, brainUnitSpec{guid: sheep, typ: objects.TypeUnit, x: 1004, y: 2001, z: 50,
+				entry: 6, faction: 0, inCombat: true, level: 16, health: 500, maxHealth: 500})
+			dispatchSpellPacket(t, s, wire.SMSGAuraUpdate, buildAuraUpdate(sheep, 1, 118))
 		}
-		return "success", nil
+		p := newPlayPlayer(context.Background(), s)
+		if err := p.useBrain("frost_mage", nil, "run-1"); err != nil {
+			t.Fatalf("useBrain: %v", err)
+		}
+		var casts []targetCast
+		p.castPort = func(_ context.Context, spell uint32, target wire.GUID) (string, error) {
+			casts = append(casts, targetCast{spell: spell, target: target})
+			return "success", nil
+		}
+		if err := p.Attack(f.target); err != nil {
+			t.Fatalf("Attack: %v", err)
+		}
+		for range 4 {
+			f.now = f.now.Add(time.Second)
+			if err := p.FightTick(context.Background(), f.target); err != nil {
+				t.Fatalf("FightTick: %v", err)
+			}
+		}
+		return casts
 	}
-	if err := p.FightTick(context.Background(), f.target); err != nil {
-		t.Fatalf("FightTick: %v", err)
-	}
-	if got := f.countCore(wire.CMSGAttackSwing); got != 0 {
-		t.Fatalf("sent %d CMSG_ATTACK_SWING after target died during cast, want 0", got)
-	}
-	if !p.target.IsZero() {
-		t.Fatalf("FightTick kept stale target %s after death during cast", p.target)
-	}
+	t.Run("without CC casts Frost Nova", func(t *testing.T) {
+		casts := run(t, false)
+		for _, c := range casts {
+			if c.spell == 122 {
+				return
+			}
+		}
+		t.Fatalf("expected Frost Nova without CC nearby, got casts=%+v", casts)
+	})
+	t.Run("with unknown-faction Polymorphed add skips Frost Nova", func(t *testing.T) {
+		casts := run(t, true)
+		for _, c := range casts {
+			if c.spell == 122 {
+				t.Fatalf("Frost Nova fired near unknown-faction Polymorphed add: casts=%+v", casts)
+			}
+		}
+		if len(casts) == 0 || casts[0].spell != 116 {
+			t.Fatalf("expected Frostbolt at skull when Nova is vetoed, got casts=%+v", casts)
+		}
+	})
 }

@@ -200,6 +200,10 @@ func unitCrowdControlled(c *Ctx, u *world.Unit) bool {
 	return false
 }
 
+func mayBeHostileMob(u *world.Unit) bool {
+	return u != nil && u.Type != "player" && u.NPCFlags == 0 && !u.Dead && !(u.MaxHealth > 0 && u.Health == 0) && !unitUnattackable(u)
+}
+
 func hostileMob(u *world.Unit) bool {
 	return u != nil && u.Type != "player" && u.Hostile && !u.Dead && !(u.MaxHealth > 0 && u.Health == 0) && !unitUnattackable(u)
 }
@@ -444,18 +448,18 @@ var ValConeMobs = &Value[int]{Name: "cone_mobs", Calc: func(c *Ctx) int {
 const NovaRange = 10
 
 // ValNovaMobs counts the living hostile mobs in combat within Frost Nova's radius of the player,
-// returning 0 when any crowd-controlled unit stands within range so Frost Nova will not break it.
+// returning 0 when any nearby crowd-controlled mob (including one with unknown faction reaction) stands inside the radius.
 var ValNovaMobs = &Value[int]{Name: "nova_mobs", Calc: func(c *Ctx) int {
 	n := 0
 	for i := range c.Units {
 		u := &c.Units[i]
-		if !hostileMob(u) || u.Distance < 0 || u.Distance > NovaRange {
+		if u.Distance < 0 || u.Distance > NovaRange {
 			continue
 		}
-		if unitCrowdControlled(c, u) {
+		if mayBeHostileMob(u) && unitCrowdControlled(c, u) {
 			return 0
 		}
-		if u.InCombat {
+		if hostileMob(u) && u.InCombat {
 			n++
 		}
 	}

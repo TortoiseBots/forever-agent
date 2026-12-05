@@ -1098,18 +1098,21 @@ func TestFrostNovaRadiusAndCooldownGuardTable(t *testing.T) {
 			})
 
 			t.Run("crowd-controlled mob inside radius vetoes Frost Nova beside valid target", func(t *testing.T) {
-				g := newFake(spFrostNova)
-				buffUp(g)
-				g.addUnit(mob(mobA, selfG), tc.maxDist, 0)
-				sheep := mob(mobB, selfG)
-				sheep.Auras = []world.Aura{{Name: "Polymorph", SpellID: spPolymorph, Harmful: true}}
-				g.addUnit(sheep, tc.maxDist, 0)
-				r := rigOn(t, &noCooldownFake{fakeGame: g}, g, Params{Strategies: []string{"frost_mage"}, Rotation: tc.rotation})
-				if d := r.tick(100 * time.Millisecond); d != nil && d.Action == "frost_nova" {
-					t.Fatalf("Frost Nova fired near Polymorphed mob: %+v", d)
-				}
-				if got := len(g.castList()); got != 0 {
-					t.Fatalf("got %d Frost Nova casts near CC, want 0", got)
+				for _, hostile := range []bool{true, false} {
+					g := newFake(spFrostNova)
+					buffUp(g)
+					g.addUnit(mob(mobA, selfG), tc.maxDist, 0)
+					sheep := mob(mobB, 0)
+					sheep.Hostile = hostile
+					sheep.Auras = []world.Aura{{Name: "Polymorph", SpellID: spPolymorph, Harmful: true}}
+					g.addUnit(sheep, tc.maxDist, 0)
+					r := rigOn(t, &noCooldownFake{fakeGame: g}, g, Params{Strategies: []string{"frost_mage"}, Rotation: tc.rotation})
+					if d := r.tick(100 * time.Millisecond); d != nil && d.Action == "frost_nova" {
+						t.Fatalf("hostile=%v: Frost Nova fired near Polymorphed mob: %+v", hostile, d)
+					}
+					if got := len(g.castList()); got != 0 {
+						t.Fatalf("hostile=%v: got %d Frost Nova casts near CC, want 0", hostile, got)
+					}
 				}
 			})
 

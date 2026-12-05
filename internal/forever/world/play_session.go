@@ -920,10 +920,11 @@ func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 			p.endSwing()
 			return nil
 		}
-		obj, ok = s.world.Object(target)
-		if !ok || obj.Dead || (obj.Info.Health <= 0 && obj.Info.MaxHealth > 0) {
+		live, err := s.liveUnit(target)
+		if err != nil {
 			return p.StopAttack()
 		}
+		obj = live
 	}
 
 	link := s.transport()
