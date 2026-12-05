@@ -55,7 +55,7 @@ func targetSpecificRefusal(outcome string) bool {
 	case "bad targets", "bad implicit targets", "targets dead", "target dead",
 		"out of range", "too close", "line of sight", "target not in line of sight",
 		"not infront", "not in front", "unit not infront", "unit not in front",
-		"immune", "target enemy", "target friendly":
+		"immune", "target enemy", "target friendly", "target gone":
 		return true
 	}
 	return false

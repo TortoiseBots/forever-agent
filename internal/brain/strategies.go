@@ -139,12 +139,20 @@ func ResolveFor(want []string, o ResolveOpts) (out []*Strategy, names []string, 
 type Fight struct {
 	Mob    *world.Unit
 	Tank   *world.Unit
-	Source string        // "tank" (the tank's target), "self" (a mob that attacks the player), "selected", or "loose" (a tanking player's add)
+	Source string        // "focus" (a driver's kill order), "tank" (the tank's target), "self" (a mob that attacks the player), "party" (a mob on another member), "selected", or "loose" (a tanking player's add)
 	Since  time.Duration // how long a mob has been there to fight, 0 when none
+	// Engaged is how long the tank has stood within its melee reach of the mob (once seen on that mob), 0 while it
+	// has not. The 1.12 client has no threat API, so this is the brain's stand-in for the tank's first hit on the
+	// pull: a tank in reach swings within one weapon speed, a tank still walking does not.
+	Engaged time.Duration
 }
 
 // quietGap is how long no mob may be there before the next one starts a new fight (and a new opening delay).
 const quietGap = 3 * time.Second
+
+// pullEngageWait bounds how long the tank's contact holds a harmful cast back: a tank the model never places next to
+// its mob (a chase, a bad position row) must not idle the whole group's damage for the rest of the fight.
+const pullEngageWait = 15 * time.Second
 
 // tankRank orders classes by how likely they are to be the tank: warrior, paladin, druid.
 func tankRank(class uint8) int {
@@ -390,11 +398,50 @@ var ValFight = &Value[Fight]{Name: "fight", Calc: func(c *Ctx) Fight {
 		}
 		m.lastMob = c.Now
 		f.Since = c.Now.Sub(m.fightStart)
+		if f.Tank != nil {
+			// The engagement is the fight's, not the mob's: a tank that switches to the pack's next mob is in
+			// contact the whole time, so the opening delay counts once per fight, from the moment the tank first
+			// stood in melee reach of what it fights.
+			if m.touchAt.IsZero() && tankContact(c, f.Tank, f.Mob) {
+				m.touchAt = c.Now
+			}
+			if !m.touchAt.IsZero() {
+				f.Engaged = c.Now.Sub(m.touchAt)
+			}
+		}
 	} else if !m.fightStart.IsZero() && c.Now.Sub(m.lastMob) > quietGap {
 		m.fightStart = time.Time{}
+		m.touchAt = time.Time{}
 	}
 	return f
 }}
+
+// tankContact reports whether the tank stands within melee reach of the unit it has taken — its swing is due, or has
+// just landed — or, when the model does not carry the tank's target, of the fight's mob. A tank still walking to a
+// ranged mob is not there: that is the live #353 shape where the mage's Fire Blast went 2.0 s before the tank's
+// first hit on a mob that was shooting it from range.
+func tankContact(c *Ctx, tank, mob *world.Unit) bool {
+	if tank == nil || tank.Dead || tank.Distance < 0 {
+		return false
+	}
+	if tank.Target != 0 {
+		if t, ok := c.Unit(tank.Target); ok && t.Type != "player" && inMeleeReach(tank, t) {
+			return true
+		}
+	}
+	return inMeleeReach(tank, mob)
+}
+
+// inMeleeReach reports whether two units stand within the brain's melee reach of each other (2D, like every other
+// reach test in the brain).
+func inMeleeReach(a, b *world.Unit) bool {
+	if a == nil || b == nil || a.Distance < 0 || b.Distance < 0 || b.Dead {
+		return false
+	}
+	dx := float64(a.X - b.X)
+	dy := float64(a.Y - b.Y)
+	return math.Hypot(dx, dy) <= meleeReach+rangeSlack
+}
 
 // ValMobOnMe is the nearest living hostile mob in combat whose target is the player.
 var ValMobOnMe = &Value[*world.Unit]{Name: "mob_on_me", Calc: func(c *Ctx) *world.Unit {
@@ -443,13 +490,22 @@ var ValConeMobs = &Value[int]{Name: "cone_mobs", Calc: func(c *Ctx) int {
 // makes the cast hit nothing.
 const NovaRange = 10
 
-// ValNovaMobs counts the living hostile mobs in combat within Frost Nova's radius of the player,
+// novaSlack is the room a nova's mob must leave inside its radius. The agent's model position leads the server's by
+// the movement lag, so a mob at the model's edge can be outside the core's radius when the instant nova resolves (the
+// live #353 row: the only engaged mob stood 8.6 yd off in the model while the mage ran at it, and the nova hit
+// nothing). A mob this close to the edge is not counted, and a farther one is.
+const novaSlack = 3
+
+// novaReach is the farthest a mob may be from the player for Frost Nova to count it.
+const novaReach = NovaRange - novaSlack
+
+// ValNovaMobs counts the living hostile mobs in combat inside Frost Nova's radius of the player,
 // returning 0 when any nearby crowd-controlled mob (including one with unknown faction reaction) stands inside the radius.
 var ValNovaMobs = &Value[int]{Name: "nova_mobs", Calc: func(c *Ctx) int {
 	n := 0
 	for i := range c.Units {
 		u := &c.Units[i]
-		if u.Distance < 0 || u.Distance > NovaRange {
+		if u.Distance < 0 || u.Distance > novaReach {
 			continue
 		}
 		if mayBeHostileMob(u) && unitCrowdControlled(c, u) {
@@ -470,7 +526,7 @@ func novaUseful(c *Ctx) bool {
 	}
 	for i := range c.Units {
 		u := &c.Units[i]
-		if hostileMob(u) && u.InCombat && u.Distance >= 0 && u.Distance <= NovaRange && !HasAura(u, "Frost Nova") {
+		if hostileMob(u) && u.InCombat && u.Distance >= 0 && u.Distance <= novaReach && !HasAura(u, "Frost Nova") {
 			return true
 		}
 	}
@@ -567,6 +623,17 @@ func combatDPS() *Strategy {
 					return 1 // a mob that attacks the player is fought at once
 				}
 				if f.Since < c.P.OpeningDelay {
+					return 0
+				}
+				// Threat is not readable in 1.12: the tank's own contact with the mob stands in for it. A run names
+				// its kill order before the tank has walked to it, and the mage opened 2.0 s before the tank's first
+				// hit on a mob that was shooting it from range (the live #353 rows), so the delay counts from the
+				// moment the tank reaches the mob, not from the moment the run named it. Only the ordered pull is
+				// held: a mob already attacking a party member (source "party") or the leader needs the help now.
+				if (f.Source == "focus" || f.Source == "tank") && f.Tank != nil && f.Since < pullEngageWait && f.Engaged < c.P.OpeningDelay {
+					if a.Target == nil || a.Target(c) == c.Self.GUID {
+						return 1 // a self-centred area cast (Frost Nova, Cone of Cold) opens on no pull's mob
+					}
 					return 0
 				}
 				return 1

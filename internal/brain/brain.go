@@ -152,6 +152,7 @@ type memory struct {
 	unknownAt   map[string]time.Time // actions whose spell the spellbook lacks, and when that was last said (unknownEvery)
 	fightStart  time.Time            // the fight began (the first mob to fight after a quiet spell)
 	lastMob     time.Time            // a mob to fight was last seen
+	touchAt     time.Time            // when the tank first stood in melee reach of the fight (Fight.Engaged counts from it)
 	ticks       uint64
 	acted       uint64
 	recent      []Decision

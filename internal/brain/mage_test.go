@@ -70,6 +70,33 @@ func TestFrostMageWaitsForTheTanksMobThenOpensWithFrostbolt(t *testing.T) {
 	}
 }
 
+// TestFrostMageWaitsForTheTankToReachTheMob: the run names its kill order before the tank has walked to the mob. The
+// opening delay counts from the moment the tank stands in reach of it, when its first hit is due, not from the
+// moment the run named it: the live #353 rows had the mage's Fire Blast 2.0 s before the tank's first hit on a mob
+// that was shooting the tank from range.
+func TestFrostMageWaitsForTheTankToReachTheMob(t *testing.T) {
+	r := frost(t)
+	r.g.addUnit(mob(mobA, tankG), 28, 0)
+	// The tank was ordered onto the mob but still stands 20 yd short of it.
+	r.g.mutate(tankG, func(u *world.Unit) { u.X = 8 })
+	if d := r.tick(100 * time.Millisecond); d != nil || len(r.g.castList()) != 0 {
+		t.Fatalf("opened before the tank reached the mob: %+v casts=%v", d, r.g.castList())
+	}
+	for _, dt := range []time.Duration{time.Second, time.Second, time.Second} {
+		if d := r.tick(dt); d != nil || len(r.g.castList()) != 0 {
+			t.Fatalf("opened while the tank was still walking: %+v casts=%v", d, r.g.castList())
+		}
+	}
+	// The tank closes on the mob: the delay counts from here.
+	r.g.mutate(tankG, func(u *world.Unit) { u.X = 27 })
+	if d := r.tick(100 * time.Millisecond); d != nil {
+		t.Fatalf("opened at the tank's first step into reach: %+v", d)
+	}
+	if d := r.tick(2100 * time.Millisecond); d == nil || d.Action != "frostbolt" || d.Target != mobA {
+		t.Fatalf("no cast after the tank held the mob for the opening delay: %+v idle %q", d, r.idle())
+	}
+}
+
 func TestFrostMageDoesNotOpenOnAMobTheTankHasNotEngaged(t *testing.T) {
 	r := frost(t)
 	idle := mob(mobA, 0)
@@ -84,12 +111,16 @@ func TestFrostMageDoesNotOpenOnAMobTheTankHasNotEngaged(t *testing.T) {
 func TestFrostMageStaysIdleOutOfRangeAndCastsOnceInRange(t *testing.T) {
 	r := frost(t)
 	r.g.addUnit(mob(mobA, tankG), 45, 0)
+	// The tank is on the mob it was ordered onto, 18 yd down the room (a mob out of the mage's range is still a
+	// mob the tank has reached).
+	r.g.mutate(tankG, func(u *world.Unit) { u.X = 43 })
 	r.tick(100 * time.Millisecond)
 	// The most relevant blocked spell is Fire Blast (its 20 yd); the bolt's 30 yd is what the second half proves.
 	if d := r.tick(2200 * time.Millisecond); d != nil || r.idle() != "not_possible:fire_blast:out_of_range" {
 		t.Fatalf("%+v idle %q", d, r.idle())
 	}
 	r.g.mutate(mobA, func(u *world.Unit) { u.X = 29 })
+	r.g.mutate(tankG, func(u *world.Unit) { u.X = 27 })
 	if d := r.tick(200 * time.Millisecond); d == nil || d.Action != "frostbolt" {
 		t.Fatalf("%+v", d)
 	}
@@ -156,8 +187,14 @@ func TestFrostMageNovasOnlyWithAMobInsideItsRadius(t *testing.T) {
 		t.Fatalf("a mob 12 yd away must not make a nova: %+v", d)
 	}
 	r.g.mutate(mobB, func(u *world.Unit) { u.X = 9 })
+	if d := r.tick(300 * time.Millisecond); d != nil || len(r.g.castList()) != 0 {
+		// At the model's edge of the radius the core's own radius may already be out of reach (the live #353 row);
+		// only a mob with room inside it is the nova's.
+		t.Fatalf("a mob at the model's edge of 10 yd must not make a nova: %+v casts=%v", d, r.g.castList())
+	}
+	r.g.mutate(mobB, func(u *world.Unit) { u.X = 6 })
 	if d := r.tick(300 * time.Millisecond); d == nil || d.Action != "frost_nova" || d.Target != selfG {
-		t.Fatalf("a mob inside 10 yd is the nova's: %+v", d)
+		t.Fatalf("a mob comfortably inside 10 yd is the nova's: %+v", d)
 	}
 }
 
@@ -255,7 +292,8 @@ func TestConeOfColdNeedsTwoInFrontAndNoLooseMob(t *testing.T) {
 	b.Auras = rooted
 	r.g.addUnit(a, 6, 1)
 	r.g.addUnit(b, 7, -1)
-	r.g.mutate(tankG, func(u *world.Unit) { u.Target = mobA })
+	// The tank holds the pack: it stands in melee reach of the mob it has taken.
+	r.g.mutate(tankG, func(u *world.Unit) { u.X, u.Y, u.Target = 5, 1, mobA })
 	r.tick(100 * time.Millisecond)
 	d := r.tick(2200 * time.Millisecond)
 	if d == nil || d.Action != "cone_of_cold" || d.Spell != spCone {
@@ -278,7 +316,7 @@ func TestConeOfColdIgnoresMobsBehind(t *testing.T) {
 	b.Auras = []world.Aura{{Name: "Frost Nova"}}
 	r.g.addUnit(a, -6, 1)
 	r.g.addUnit(b, -7, -1)
-	r.g.mutate(tankG, func(u *world.Unit) { u.Target = mobA })
+	r.g.mutate(tankG, func(u *world.Unit) { u.X, u.Y, u.Target = -5, 1, mobA })
 	r.tick(100 * time.Millisecond)
 	if d := r.tick(2200 * time.Millisecond); d == nil || d.Action == "cone_of_cold" {
 		t.Fatalf("%+v", d)
@@ -472,7 +510,8 @@ func TestOneRefusalHoldsOnlyOnce(t *testing.T) {
 
 func TestNotInFrontMakesTheMageFaceItsTarget(t *testing.T) {
 	r := frost(t)
-	r.g.addUnit(mob(mobA, tankG), 0, 28) // due north; the mage faces east
+	r.g.addUnit(mob(mobA, tankG), 0, 28)                        // due north; the mage faces east
+	r.g.mutate(tankG, func(u *world.Unit) { u.X, u.Y = 0, 26 }) // the tank is on it
 	r.tick(100 * time.Millisecond)
 	r.tick(2200 * time.Millisecond)
 	r.g.st.CastRefused(spFrostbolt, reasonOf(t, "not_infront"))
@@ -1095,7 +1134,7 @@ func TestFrostNovaRadiusAndCooldownGuardTable(t *testing.T) {
 		rotation string
 		maxDist  float32
 	}{
-		{name: "mage_frost", rotation: "", maxDist: 9},
+		{name: "mage_frost", rotation: "", maxDist: 7},
 		{name: "rot:frost_mage", rotation: "frost_mage", maxDist: 7},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1107,6 +1146,10 @@ func TestFrostNovaRadiusAndCooldownGuardTable(t *testing.T) {
 				wantCast bool
 			}{
 				{name: "mob outside 10 yd (11 yd)", dist: 11, health: 500, wantCast: false},
+				// The model position leads the server's by the movement lag, so a mob at the model's edge of the
+				// radius can stand outside the core's when the instant nova resolves (the live #353 row: 8.6 yd by
+				// the model, the nova hit nothing). Only a mob comfortably inside counts.
+				{name: "mob at the model's edge of the radius (9 yd)", dist: 9, health: 500, wantCast: false},
 				{name: "dead mob within 10 yd", dist: 5, health: 0, dead: true, wantCast: false},
 				{name: "zero-health mob within 10 yd", dist: 5, health: 0, wantCast: false},
 				{name: "live mob within radius", dist: tc.maxDist, health: 500, wantCast: true},

@@ -15,6 +15,7 @@ import (
 	"github.com/pjerra/forever-agent/internal/forever/combat"
 	"github.com/pjerra/forever-agent/internal/forever/objects"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
+	neutral "github.com/pjerra/forever-agent/internal/world"
 )
 
 // RangeWindow is the distance window a cast is allowed in, in yards. A zero Min has no lower bound and a zero Max no
@@ -101,6 +102,11 @@ const castQuarantineWindow = 3 * time.Second
 // castAbandonWait bounds the cleanup of a cast Cast gave up on: the cancel reaches the core, its answer is drained,
 // and the call returns. Two seconds is a slow round trip; a dead link ends the drain sooner.
 const castAbandonWait = 2 * time.Second
+
+// castCancelWait bounds the wait for the core's answer to the cancel a cast asks for when its target can no longer
+// take the spell. The handler answers at once (there is no cast time to run out), so a short window is enough; when
+// the answer does not match the generation, the abandon path below still ends the cast and quarantines it.
+const castCancelWait = 800 * time.Millisecond
 
 // maxStaleCastIDs and maxQuarantinedSpells bound the cast ids and spells a timed-out generation leaves behind for
 // exact drops; the quarantine window alone would do, but a packet that names the id is attributable whatever the
@@ -861,6 +867,19 @@ func (s *session) castAt(ctx context.Context, spellID int32, target wire.GUID, t
 			answered = true
 			return s.fight.castResult, nil
 		}
+		if !target.IsZero() {
+			// The core judges the target when the spell resolves, not when the request goes out: a mob the group
+			// kills inside a long cast answers "bad targets" after the whole cast (the live #353 rows: 24 of 49
+			// Frostbolts, every one finishing ~2.1 s after its request over a mob that died in that window), and
+			// one that walks around the caster answers "unit not in front" the same way. A target that can no
+			// longer take the cast ends it now; a living one that drifted out of the arc is turned to again.
+			if !allowDead && s.castTargetLost(target) {
+				answered = s.cancelInFlightCast(ctx, spellID, before)
+				s.fight.add("cast", fmt.Sprintf("spell %d cancelled: the target cannot take it", spellID), 0)
+				return "target gone", nil
+			}
+			s.faceInFlight(target, link.Now())
+		}
 		if ends := s.fight.castEnds; ends.After(deadline) {
 			deadline = ends.Add(2 * time.Second)
 			if deadline.After(hardDeadline) {
@@ -875,6 +894,61 @@ func (s *session) castAt(ctx context.Context, spellID int32, target wire.GUID, t
 			return "", err
 		}
 	}
+}
+
+// castTargetLost reports whether the unit a cast is aimed at can no longer take it: gone from the model, dead, at
+// zero health, or unattackable. It is the live-unit rule the request itself went through (castTarget), read again
+// while the cast runs.
+func (s *session) castTargetLost(target wire.GUID) bool {
+	_, err := s.liveUnit(target)
+	return err != nil
+}
+
+// cancelInFlightCast ends a cast whose target cannot take it, so its resolve never becomes the server's "bad
+// targets", and drains the core's answer to the cancel so it cannot close the next cast of the spell. The outcome
+// is not the core's: the caller returns "target gone", a target-specific answer, and the brain drops that target
+// instead of the spell. It reports whether the answer was drained; when it was not, the caller's abandon path
+// sends the cancel again and quarantines the generation.
+func (s *session) cancelInFlightCast(ctx context.Context, spellID int32, before uint64) bool {
+	link := s.transport()
+	id := s.fight.castID
+	if !s.fight.castStarted {
+		// The core has not begun the request: a cancel-cast does not reach a queued spell, the queue clear does.
+		id = s.fight.castClientID
+		_ = link.Send(wire.CMSGCancelQueuedSpell, nil)
+	}
+	_ = link.Send(wire.CMSGCancelCast, combat.BuildCancelCast(id, spellID))
+	deadline := link.Now().Add(castCancelWait)
+	for s.fight.castSeq <= before && link.Now().Before(deadline) {
+		if err := link.WaitUntil(ctx, link.Now().Add(100*time.Millisecond)); err != nil {
+			return false
+		}
+	}
+	// The cancel ends the cast here whatever the core answers: an answer the state does not recognise (a cancel does
+	// not always name the running cast the way a go or a failure does) must not leave the character reading as
+	// casting, which would refuse every later cast as a second cast. No failure is recorded: the run chose to stop it.
+	s.ownSpellState().CastStopped(uint32(spellID), neutral.CastFailureInterrupted, "interrupted", true)
+	return s.fight.castSeq > before
+}
+
+// faceInFlight turns the player back to the cast's target when it has drifted out of the front arc: the core judges
+// the bearing when the spell resolves, so a mob that circles a standing caster is answered "unit not in front"
+// after the whole cast (the live #353 row: a 2.1 s Frostbolt while three mobs walked around the mage 2 to 4 yd
+// away). The send's own 0.2 rad bound decides when a turn goes out, so a target already faced sends no packet.
+func (s *session) faceInFlight(target wire.GUID, now time.Time) {
+	if s.mover == nil {
+		return
+	}
+	o, ok := s.world.Object(target)
+	if !ok || !o.Info.HasUnit {
+		return
+	}
+	tx, ty, _ := o.Position(now)
+	want := objects.OrientationTo(s.MoverX(), s.MoverY(), tx, ty)
+	if absf(normalizeAngle(s.MoverO()-want)) <= 0.2 {
+		return
+	}
+	_ = s.mover.Face(want)
 }
 
 // CancelCast cancels the cast in progress (CMSG_CANCEL_CAST).

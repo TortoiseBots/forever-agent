@@ -484,7 +484,7 @@ func applyTargetRefusal(c *Ctx, m *memory, r CastRefusedError) bool {
 		return false
 	}
 	switch refusalKey(r.Reason) {
-	case "bad_targets", "bad_implicit_targets", "targets_dead", "target_dead", "target_friendly", "target_enemy":
+	case "bad_targets", "bad_implicit_targets", "targets_dead", "target_dead", "target_friendly", "target_enemy", "target_gone":
 		m.mu.Lock()
 		m.badTarget, m.badTargetUntil = r.Target, c.Now.Add(badTargetHold)
 		m.mu.Unlock()

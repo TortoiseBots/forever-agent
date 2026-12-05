@@ -160,6 +160,13 @@ table.
   bad spell cannot become a packet loop. A refusal the server names `bad targets` for a unit the run still sees alive
   also passes that unit over for 5 s; when the run's own model already has the unit dead (the group killed it inside a
   long cast), only the unit is passed over, and the spell is free for the fight's next live mob at once.
+- A running cast's **target is watched**: the core judges a spell's target when the spell resolves, so a unit that
+  dies, leaves the model or turns unattackable inside a long cast used to be answered `bad targets` only after the
+  whole cast (a live run lost half its two-second Frostbolts to mobs the group killed in that window), and one that
+  walked around a standing caster was answered `unit not in front` the same way. The run now ends such a cast at
+  once — it cancels it on the core and drains the answer, and the brain passes that unit over as `target gone`, not
+  the spell — and turns the character back to a living target that has drifted out of the front arc, so the cast
+  still lands. A target the run can no longer take ends the cast, never a whole cast's wait.
 - Two limits of this phase. The run's swing is the **melee** auto-attack it has always sent, and the brain does not
   move the character: the brain's cast goes out from where the leader stands *before* the tick's walk, but the walk
   into melee still follows it, so a shot with a minimum range (a hunter's 8 yd) is refused once the leader has closed

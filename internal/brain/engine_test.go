@@ -446,6 +446,7 @@ func TestApplyTargetRefusalTable(t *testing.T) {
 		"immune",
 		"target_enemy", "target enemy",
 		"target_friendly", "target friendly",
+		"target_gone", "target gone",
 	}
 	for _, reason := range targetReasons {
 		t.Run("target_specific_"+reason, func(t *testing.T) {
@@ -467,7 +468,7 @@ func TestApplyTargetRefusalTable(t *testing.T) {
 			}
 			ctx := r.b.newCtx(now)
 			switch refusalKey(reason) {
-			case "bad_targets", "bad_implicit_targets", "targets_dead", "target_dead", "target_friendly", "target_enemy":
+			case "bad_targets", "bad_implicit_targets", "targets_dead", "target_dead", "target_friendly", "target_enemy", "target_gone":
 				if _, bad := r.b.mem.badTargetHeld(mobA, now); !bad {
 					t.Fatalf("expected badTargetHeld for %q", reason)
 				}
