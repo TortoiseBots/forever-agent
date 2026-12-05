@@ -766,6 +766,11 @@ type session struct {
 	// fightSender is what Attack and Cast write through and wait on: nil means the session itself (the sockets).
 	// The tests set a fake so a fight runs on a fake clock.
 	fightSender objects.Sender
+	// hits is the last landed damage each attacker dealt each victim (hits.go): the play run's brain reads the
+	// tank's hit on the pull's mob as the evidence of its first hit. hitsMu guards it: the reader writes, the
+	// brain's goroutine reads.
+	hitsMu sync.Mutex
+	hits   map[hitPair]time.Time
 	// serve is the RPC loop's state when this session is serving (forever serve); nil for a one-shot run.
 	serveRT *serveRuntime
 	// mapRec is the map_snapshot recorder while this session serves: started when the session enters the world
@@ -2664,6 +2669,9 @@ func (s *session) handleCombat(p worldconn.Packet) {
 		// A swing that did not land normally names why (a miss, a dodge, a parry, an evade, an immune), and a full
 		// log copy carries the attacker's health and power.
 		s.combatRowLog("melee", now, int32(v.MeleeSpellID), v.Damage, v.Attacker, v.Victim, v.RoundReason(), v.LogData)
+		if v.Damage > 0 {
+			s.noteHit(v.Attacker, v.Victim) // a landed swing: the tank's first hit on a mob reads here
+		}
 		if v.Attacker == s.self || v.Victim == s.self {
 			s.fight.swing(v)
 		}
@@ -2748,6 +2756,9 @@ func (s *session) handleCombat(p worldconn.Packet) {
 			return
 		}
 		s.combatRowLog("spell_damage", now, v.SpellID, v.Damage, v.Caster, v.Me, "", v.LogData)
+		if v.Damage > 0 {
+			s.noteHit(v.Caster, v.Me) // a direct-damage spell that landed, the tank's opener included
+		}
 		switch {
 		case v.Me == s.self:
 			s.fight.damageTaken += v.Damage

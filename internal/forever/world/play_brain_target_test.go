@@ -740,7 +740,7 @@ func TestPlayCastBadTargetsDoNotAccumulateAcrossTargets(t *testing.T) {
 // TestPlayBrainTargetRefusalFallsThroughToNextMobImmediately verifies that target-specific refusals on one
 // target do not hold Frostbolt on the next tick for another eligible target.
 func TestPlayBrainBadTargetsRefusalFallsThroughToNextMobImmediately(t *testing.T) {
-	for _, reason := range []string{"bad targets", "target not in line of sight", "target friendly"} {
+	for _, reason := range []string{"bad targets", "target not in line of sight", "target friendly", "target gone"} {
 		t.Run(reason, func(t *testing.T) {
 			f, s := newBrainTargetSession(t)
 			healer := unitGUID(561)

@@ -330,6 +330,74 @@ func TestCastPortCancelsItsOwnCastStateWhenTheCoreDoesNotAnswerTheCancel(t *test
 	}
 }
 
+// TestCastPortDoesNotRepeatTheCancelOfATargetTheRunAlreadyDropped: the first cast ends when its target dies, and the
+// next attempt at that same unit is refused before any packet — no second CMSG_CAST_SPELL and no second cancel.
+func TestCastPortDoesNotRepeatTheCancelOfATargetTheRunAlreadyDropped(t *testing.T) {
+	f, s := portSession(t, 550)
+	f.castSpell = 550
+	f.castStartTime = 2000
+	f.castGoDelay = time.Hour
+	var once sync.Once
+	f.beforeWait = func(time.Time) {
+		if f.fight.castStarted {
+			once.Do(f.killTarget)
+		}
+	}
+	if outcome, err := s.CastPort(context.Background(), 550, f.target); err != nil || outcome != "target gone" {
+		t.Fatalf("first cast: outcome %q, error %v", outcome, err)
+	}
+	casts, cancels := f.countCore(wire.CMSGCastSpell), f.countCore(wire.CMSGCancelCast)
+	if _, err := s.CastPort(context.Background(), 550, f.target); !errors.Is(err, ErrTargetGone) {
+		t.Fatalf("the second attempt answered %v, want the target gone", err)
+	}
+	if got := f.countCore(wire.CMSGCastSpell); got != casts {
+		t.Fatalf("%d cast request(s) after the first, want none", got-casts)
+	}
+	if got := f.countCore(wire.CMSGCancelCast); got != cancels {
+		t.Fatalf("%d cancel(s) after the first, want none", got-cancels)
+	}
+}
+
+// TestCastPortPacesTheTurnOfACastTargetThatCircles: a mob that circles the caster is off the front arc on every 100 ms
+// pass. The run turns to it while the cast runs, but at most once per faceInFlightEvery — a turn per pass is not what
+// a client sends — and the cast still lands.
+func TestCastPortPacesTheTurnOfACastTargetThatCircles(t *testing.T) {
+	f, s := portSession(t, 116)
+	f.castSpell = 116
+	f.castStartTime = 2000
+	f.castGoDelay = 1500 * time.Millisecond
+	passes := 0
+	f.beforeWait = func(time.Time) {
+		if !f.fight.castStarted {
+			return
+		}
+		passes++
+		y := float32(1994) // south-east of the caster, then north-east: a different arc each pass
+		if passes%2 == 0 {
+			y = 2006
+		}
+		u, err := objects.ParseUpdateObject(patchFloats(t, f.targetCreate, 2000, y))
+		if err != nil {
+			t.Fatalf("the circling target's create: %v", err)
+		}
+		f.world.Apply(u, f.now)
+	}
+	outcome, err := s.CastPort(context.Background(), 116, f.target)
+	if err != nil || outcome != "success" {
+		t.Fatalf("the cast answered %q, %v; want success", outcome, err)
+	}
+	turns := f.countCore(wire.CMSGMoveSetFacing)
+	if passes < 10 {
+		t.Fatalf("the fake delivered %d passes, want at least 10", passes)
+	}
+	if max := passes/3 + 2; turns > max {
+		t.Fatalf("%d turns in %d passes, want at most %d (one per %v)", turns, passes, max, faceInFlightEvery)
+	}
+	if turns < 2 {
+		t.Fatalf("%d turn(s) in %d passes: the run never turned to the circling target", turns, passes)
+	}
+}
+
 // TestCastPortTurnsBackToACastTargetThatMovesBehind: the core judges the bearing when the spell resolves, so a mob
 // that walks around a standing caster answers "unit not in front" after the whole cast (the live #353 row: a
 // two-second Frostbolt while three mobs circled the mage 2 to 4 yd away). The cast's wait turns the player back the

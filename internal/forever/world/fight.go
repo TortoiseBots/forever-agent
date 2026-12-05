@@ -862,6 +862,7 @@ func (s *session) castAt(ctx context.Context, spellID int32, target wire.GUID, t
 	// generous because an instant cast still waits for its go and a lagging server answers after one or two ticks.
 	deadline := link.Now().Add(castWaitBase)
 	hardDeadline := link.Now().Add(castWaitMax)
+	var lastFace time.Time
 	for {
 		if s.fight.castSeq > before {
 			answered = true
@@ -878,7 +879,9 @@ func (s *session) castAt(ctx context.Context, spellID int32, target wire.GUID, t
 				s.fight.add("cast", fmt.Sprintf("spell %d cancelled: the target cannot take it", spellID), 0)
 				return "target gone", nil
 			}
-			s.faceInFlight(target, link.Now())
+			if now := link.Now(); now.Sub(lastFace) >= faceInFlightEvery && s.faceInFlight(target, now) {
+				lastFace = now
+			}
 		}
 		if ends := s.fight.castEnds; ends.After(deadline) {
 			deadline = ends.Add(2 * time.Second)
@@ -931,24 +934,29 @@ func (s *session) cancelInFlightCast(ctx context.Context, spellID int32, before 
 	return s.fight.castSeq > before
 }
 
-// faceInFlight turns the player back to the cast's target when it has drifted out of the front arc: the core judges
-// the bearing when the spell resolves, so a mob that circles a standing caster is answered "unit not in front"
-// after the whole cast (the live #353 row: a 2.1 s Frostbolt while three mobs walked around the mage 2 to 4 yd
-// away). The send's own 0.2 rad bound decides when a turn goes out, so a target already faced sends no packet.
-func (s *session) faceInFlight(target wire.GUID, now time.Time) {
+// faceInFlightEvery paces the turn a running cast sends: a mob circling the caster leaves the front arc on every
+// 100 ms pass, and one packet per pass is not what a client sends for a turn. At most one goes out per this window.
+const faceInFlightEvery = 300 * time.Millisecond
+
+// faceInFlight turns the player back to the cast's target when it has drifted out of the front arc, and reports whether
+// a turn went out: the core judges the bearing when the spell resolves, so a mob that circles a standing caster is
+// answered "unit not in front" after the whole cast (the live #353 row: a 2.1 s Frostbolt while three mobs walked
+// around the mage 2 to 4 yd away). The send's own 0.2 rad bound decides when a turn is due, so a target already faced
+// sends no packet.
+func (s *session) faceInFlight(target wire.GUID, now time.Time) bool {
 	if s.mover == nil {
-		return
+		return false
 	}
 	o, ok := s.world.Object(target)
 	if !ok || !o.Info.HasUnit {
-		return
+		return false
 	}
 	tx, ty, _ := o.Position(now)
 	want := objects.OrientationTo(s.MoverX(), s.MoverY(), tx, ty)
 	if absf(normalizeAngle(s.MoverO()-want)) <= 0.2 {
-		return
+		return false
 	}
-	_ = s.mover.Face(want)
+	return s.mover.Face(want) == nil
 }
 
 // CancelCast cancels the cast in progress (CMSG_CANCEL_CAST).

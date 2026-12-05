@@ -386,6 +386,16 @@ func (g *playBrainGame) Focus() neutral.GUID {
 	return g.guids.brain(g.p.target)
 }
 
+// Hit is the brain's HitGame over the session's own combat packets: the run has seen the tank land damage on the mob
+// its opening delay waits for.
+func (g *playBrainGame) Hit(attacker, victim neutral.GUID) bool {
+	a, b := g.guids.wire(attacker), g.guids.wire(victim)
+	if a.IsZero() || b.IsZero() {
+		return false
+	}
+	return g.p.s.Hit(a, b)
+}
+
 // Attack and Target are the run's: the fight tick starts the swing and holds the skull, and a brain that selected
 // another unit would fight beside the order the party was given. A cast names its own unit in its target block, so
 // neither call is needed for a spell.

@@ -70,31 +70,80 @@ func TestFrostMageWaitsForTheTanksMobThenOpensWithFrostbolt(t *testing.T) {
 	}
 }
 
-// TestFrostMageWaitsForTheTankToReachTheMob: the run names its kill order before the tank has walked to the mob. The
-// opening delay counts from the moment the tank stands in reach of it, when its first hit is due, not from the
-// moment the run named it: the live #353 rows had the mage's Fire Blast 2.0 s before the tank's first hit on a mob
-// that was shooting the tank from range.
-func TestFrostMageWaitsForTheTankToReachTheMob(t *testing.T) {
+// pullRig is the run's ordered pull: a mage at the origin, the warrior tank ordered onto mobA, and mobA standing
+// mobX yards off with mobTarget as its own target, the tank standing tankX yards from the mage.
+func pullRig(t *testing.T, tankX, mobX float32, mobTarget world.GUID) *rig {
+	t.Helper()
 	r := frost(t)
-	r.g.addUnit(mob(mobA, tankG), 28, 0)
-	// The tank was ordered onto the mob but still stands 20 yd short of it.
-	r.g.mutate(tankG, func(u *world.Unit) { u.X = 8 })
-	if d := r.tick(100 * time.Millisecond); d != nil || len(r.g.castList()) != 0 {
-		t.Fatalf("opened before the tank reached the mob: %+v casts=%v", d, r.g.castList())
-	}
-	for _, dt := range []time.Duration{time.Second, time.Second, time.Second} {
-		if d := r.tick(dt); d != nil || len(r.g.castList()) != 0 {
-			t.Fatalf("opened while the tank was still walking: %+v casts=%v", d, r.g.castList())
+	r.g.addUnit(mob(mobA, mobTarget), mobX, 0)
+	r.g.mutate(tankG, func(u *world.Unit) { u.X = tankX })
+	return r
+}
+
+// TestFrostMageWaitsForTheTanksContact: the run names its kill order before the tank has reached the mob, so the
+// opening delay counts from the tank's own contact: its landed damage on the mob, or the mob having taken the tank as
+// its target. Distance is only the fallback, at the server's 5 yd reach, so a tank still walking at 9 yd holds the
+// mage (the live #353 rows opened 2.0 s before the tank's first hit). The hold cannot outlast the pull's opening
+// (pullEngageWait), and a run without a tank never holds at all.
+func TestFrostMageWaitsForTheTanksContact(t *testing.T) {
+	t.Run("a tank walking at 9 yd with no hit holds the mage", func(t *testing.T) {
+		r := pullRig(t, 19, 28, 0) // 9 yd short of the mob, and the mob has not turned on it
+		for _, dt := range []time.Duration{100 * time.Millisecond, time.Second, time.Second, time.Second} {
+			if d := r.tick(dt); d != nil || len(r.g.castList()) != 0 {
+				t.Fatalf("opened before the tank's first hit: %+v casts=%v", d, r.g.castList())
+			}
 		}
-	}
-	// The tank closes on the mob: the delay counts from here.
-	r.g.mutate(tankG, func(u *world.Unit) { u.X = 27 })
-	if d := r.tick(100 * time.Millisecond); d != nil {
-		t.Fatalf("opened at the tank's first step into reach: %+v", d)
-	}
-	if d := r.tick(2100 * time.Millisecond); d == nil || d.Action != "frostbolt" || d.Target != mobA {
-		t.Fatalf("no cast after the tank held the mob for the opening delay: %+v idle %q", d, r.idle())
-	}
+		// The tank steps into the server's reach of the mob.
+		r.g.mutate(tankG, func(u *world.Unit) { u.X = 27 })
+		if d := r.tick(100 * time.Millisecond); d != nil {
+			t.Fatalf("opened at the tank's first step into reach: %+v", d)
+		}
+		if d := r.tick(2100 * time.Millisecond); d == nil || d.Action != "frostbolt" || d.Target != mobA {
+			t.Fatalf("no cast after the tank held the mob for the opening delay: %+v idle %q", d, r.idle())
+		}
+	})
+
+	t.Run("the tank's landed hit releases it", func(t *testing.T) {
+		r := pullRig(t, 19, 28, 0)
+		r.g.hit(tankG, mobA) // the swing the run saw the tank land on the mob
+		r.tick(100 * time.Millisecond)
+		if d := r.tick(2200 * time.Millisecond); d == nil || d.Action != "frostbolt" || d.Target != mobA {
+			t.Fatalf("no cast after the tank's hit: %+v idle %q", d, r.idle())
+		}
+	})
+
+	t.Run("the mob targeting the tank releases it", func(t *testing.T) {
+		r := pullRig(t, 19, 28, tankG) // the mob has taken the tank: threat is on it
+		r.tick(100 * time.Millisecond)
+		if d := r.tick(2200 * time.Millisecond); d == nil || d.Action != "frostbolt" || d.Target != mobA {
+			t.Fatalf("no cast with the mob on the tank: %+v idle %q", d, r.idle())
+		}
+	})
+
+	t.Run("the 15 s bound releases it", func(t *testing.T) {
+		r := pullRig(t, 19, 28, 0)
+		r.tick(100 * time.Millisecond)
+		for i := range 4 { // 12.1 s in: still the pull's opening
+			if d := r.tick(3 * time.Second); d != nil {
+				t.Fatalf("opened %ds in, inside the bound: %+v", 1+3*i, d)
+			}
+		}
+		if d := r.tick(3 * time.Second); d == nil || d.Action != "frostbolt" || d.Target != mobA {
+			t.Fatalf("no cast past the %v bound: %+v idle %q", pullEngageWait, d, r.idle())
+		}
+	})
+
+	t.Run("a run without a tank never holds", func(t *testing.T) {
+		g := newFake(spFrostbolt, spFireBlast, spFrostNova, spCone, spFrostArmor, spIntellect)
+		buffUp(g)
+		g.selected = mobA
+		g.addUnit(mob(mobA, 0), 28, 0)
+		r := newRig(t, g, Params{Strategies: []string{"frost_mage"}})
+		r.tick(100 * time.Millisecond)
+		if d := r.tick(2200 * time.Millisecond); d == nil || d.Action != "frostbolt" || d.Target != mobA {
+			t.Fatalf("a party with no tank waited for a contact that can never come: %+v idle %q", d, r.idle())
+		}
+	})
 }
 
 func TestFrostMageDoesNotOpenOnAMobTheTankHasNotEngaged(t *testing.T) {
@@ -195,6 +244,38 @@ func TestFrostMageNovasOnlyWithAMobInsideItsRadius(t *testing.T) {
 	r.g.mutate(mobB, func(u *world.Unit) { u.X = 6 })
 	if d := r.tick(300 * time.Millisecond); d == nil || d.Action != "frost_nova" || d.Target != selfG {
 		t.Fatalf("a mob comfortably inside 10 yd is the nova's: %+v", d)
+	}
+}
+
+// TestFrostNovaVetoesACrowdControlledMobInsideTheCoresRadius: the count keeps room inside the radius (novaReach),
+// but the crowd-control veto uses the core's own 10 yd: a nova breaks a sheep 8.5 yd off as surely as one at 2, so a
+// sheep there stops the cast at a hostile 5 yd off. Outside 10 yd the sheep is not in the nova's reach and the cast
+// goes.
+func TestFrostNovaVetoesACrowdControlledMobInsideTheCoresRadius(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		sheepAt  float32
+		wantCast bool
+	}{
+		{name: "a sheep 8.5 yd off stops the nova", sheepAt: 8.5, wantCast: false},
+		{name: "a sheep outside the 10 yd radius does not", sheepAt: 10.5, wantCast: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newFake(spFrostNova)
+			buffUp(g)
+			g.partyWithTank()
+			sheep := mob(mobB, selfG)
+			sheep.Auras = []world.Aura{{Name: "Polymorph", SpellID: spPolymorph, Harmful: true}}
+			g.addUnit(sheep, tc.sheepAt, 0)
+			g.addUnit(mob(mobA, tankG), 5, 0) // a hostile inside the counted reach
+			r := newRig(t, g, Params{Strategies: []string{"frost_mage"}})
+			r.tick(100 * time.Millisecond)
+			d := r.tick(2200 * time.Millisecond)
+			gotCast := d != nil && d.Action == "frost_nova" && d.Result == ResultOK
+			if gotCast != tc.wantCast {
+				t.Fatalf("nova=%v (decision %+v idle %q), want %v", gotCast, d, r.idle(), tc.wantCast)
+			}
+		})
 	}
 }
 
@@ -1150,6 +1231,7 @@ func TestFrostNovaRadiusAndCooldownGuardTable(t *testing.T) {
 				// radius can stand outside the core's when the instant nova resolves (the live #353 row: 8.6 yd by
 				// the model, the nova hit nothing). Only a mob comfortably inside counts.
 				{name: "mob at the model's edge of the radius (9 yd)", dist: 9, health: 500, wantCast: false},
+				{name: "mob just outside the counted reach (7.1 yd)", dist: 7.1, health: 500, wantCast: false},
 				{name: "dead mob within 10 yd", dist: 5, health: 0, dead: true, wantCast: false},
 				{name: "zero-health mob within 10 yd", dist: 5, health: 0, wantCast: false},
 				{name: "live mob within radius", dist: tc.maxDist, health: 500, wantCast: true},

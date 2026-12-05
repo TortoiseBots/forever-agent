@@ -400,8 +400,8 @@ var ValFight = &Value[Fight]{Name: "fight", Calc: func(c *Ctx) Fight {
 		f.Since = c.Now.Sub(m.fightStart)
 		if f.Tank != nil {
 			// The engagement is the fight's, not the mob's: a tank that switches to the pack's next mob is in
-			// contact the whole time, so the opening delay counts once per fight, from the moment the tank first
-			// stood in melee reach of what it fights.
+			// contact the whole time, so the opening delay counts once per fight, from the moment the tank's
+			// contact with it began (tankContact).
 			if m.touchAt.IsZero() && tankContact(c, f.Tank, f.Mob) {
 				m.touchAt = c.Now
 			}
@@ -416,31 +416,44 @@ var ValFight = &Value[Fight]{Name: "fight", Calc: func(c *Ctx) Fight {
 	return f
 }}
 
-// tankContact reports whether the tank stands within melee reach of the unit it has taken — its swing is due, or has
-// just landed — or, when the model does not carry the tank's target, of the fight's mob. A tank still walking to a
-// ranged mob is not there: that is the live #353 shape where the mage's Fire Blast went 2.0 s before the tank's
-// first hit on a mob that was shooting it from range.
-func tankContact(c *Ctx, tank, mob *world.Unit) bool {
-	if tank == nil || tank.Dead || tank.Distance < 0 {
-		return false
-	}
-	if tank.Target != 0 {
-		if t, ok := c.Unit(tank.Target); ok && t.Type != "player" && inMeleeReach(tank, t) {
-			return true
-		}
-	}
-	return inMeleeReach(tank, mob)
+// HitGame is a game that remembers which unit has landed damage on which. The play run implements it over the
+// session's own combat packets (hits.go); a game without it leaves the tank's contact to the mob's target and
+// distance.
+type HitGame interface {
+	// Hit reports whether attacker has landed melee or spell damage on victim recently.
+	Hit(attacker, victim world.GUID) bool
 }
 
-// inMeleeReach reports whether two units stand within the brain's melee reach of each other (2D, like every other
-// reach test in the brain).
-func inMeleeReach(a, b *world.Unit) bool {
-	if a == nil || b == nil || a.Distance < 0 || b.Distance < 0 || b.Dead {
+// tankReach is how close the tank must stand for its contact to stand in for a hit when neither its own damage nor the
+// mob's target says so: the server's melee reach (NOMINAL_MELEE_RANGE, 5 yd plus the two reaches), not the brain's 8
+// yd "in reach for an attack order" — a tank still walking at 9 yd is not hitting the mob yet.
+const tankReach = 5.0
+
+// tankContact reports whether the tank has engaged the mob: its own landed damage on it (the first hit's proof), the
+// mob having taken the tank as its target (threat on the tank), or, only when neither is known, the tank standing in
+// the server's melee reach of the mob. A tank still walking to a ranged mob is not in contact: that is the live #353
+// shape where the mage's Fire Blast went 2.0 s before the tank's first hit on a mob that was shooting it from range.
+func tankContact(c *Ctx, tank, mob *world.Unit) bool {
+	if tank == nil || tank.Dead || mob == nil {
+		return false
+	}
+	if g, ok := c.G.(HitGame); ok && g.Hit(tank.GUID, mob.GUID) {
+		return true
+	}
+	if mob.Target == tank.GUID {
+		return true
+	}
+	return inReach(tank, mob, tankReach)
+}
+
+// inReach reports whether two units stand within reach of each other (2D, like every other reach test in the brain).
+func inReach(a, b *world.Unit, reach float64) bool {
+	if a == nil || b == nil || a.Distance < 0 || b.Distance < 0 || a.Dead || b.Dead {
 		return false
 	}
 	dx := float64(a.X - b.X)
 	dy := float64(a.Y - b.Y)
-	return math.Hypot(dx, dy) <= meleeReach+rangeSlack
+	return math.Hypot(dx, dy) <= reach
 }
 
 // ValMobOnMe is the nearest living hostile mob in combat whose target is the player.
@@ -499,19 +512,20 @@ const novaSlack = 3
 // novaReach is the farthest a mob may be from the player for Frost Nova to count it.
 const novaReach = NovaRange - novaSlack
 
-// ValNovaMobs counts the living hostile mobs in combat inside Frost Nova's radius of the player,
-// returning 0 when any nearby crowd-controlled mob (including one with unknown faction reaction) stands inside the radius.
+// ValNovaMobs counts the living hostile mobs in combat inside Frost Nova's radius of the player. The core's radius is
+// NovaRange, and the crowd-control veto uses it whole: a nova breaks a sheep 8 yd off as surely as one at 2 yd. The
+// count needs room inside the radius (novaReach) so a model position at the edge does not spend the cast on nothing.
 var ValNovaMobs = &Value[int]{Name: "nova_mobs", Calc: func(c *Ctx) int {
 	n := 0
 	for i := range c.Units {
 		u := &c.Units[i]
-		if u.Distance < 0 || u.Distance > novaReach {
+		if u.Distance < 0 || u.Distance > NovaRange {
 			continue
 		}
 		if mayBeHostileMob(u) && unitCrowdControlled(c, u) {
 			return 0
 		}
-		if hostileMob(u) && u.InCombat {
+		if u.Distance <= novaReach && hostileMob(u) && u.InCombat {
 			n++
 		}
 	}
@@ -606,7 +620,7 @@ func baseStrategy() *Strategy {
 
 // combatDPS is the damage dealer's discipline, whatever the class: wait for the tank to hold the mob, do not
 // open on a pack the tank has not engaged, and do not pull loose mobs with an area spell. A 1.12 client has no
-// threat list; the opening delay and the mob's target stand in for it.
+// threat list; the opening delay and the tank's own contact with the mob stand in for it.
 func combatDPS() *Strategy {
 	return &Strategy{
 		Name: "combat_dps",
@@ -625,11 +639,10 @@ func combatDPS() *Strategy {
 				if f.Since < c.P.OpeningDelay {
 					return 0
 				}
-				// Threat is not readable in 1.12: the tank's own contact with the mob stands in for it. A run names
-				// its kill order before the tank has walked to it, and the mage opened 2.0 s before the tank's first
-				// hit on a mob that was shooting it from range (the live #353 rows), so the delay counts from the
-				// moment the tank reaches the mob, not from the moment the run named it. Only the ordered pull is
-				// held: a mob already attacking a party member (source "party") or the leader needs the help now.
+				// Threat is not readable in 1.12: the tank's own contact with the mob stands in for it — its landed
+				// damage on it, or the mob having turned on it (tankContact) — and the delay counts from there, not
+				// from the moment the run named the mob. Only the ordered pull is held: a mob already attacking a
+				// party member (source "party") or the leader needs the help now.
 				if (f.Source == "focus" || f.Source == "tank") && f.Tank != nil && f.Since < pullEngageWait && f.Engaged < c.P.OpeningDelay {
 					if a.Target == nil || a.Target(c) == c.Self.GUID {
 						return 1 // a self-centred area cast (Frost Nova, Cone of Cold) opens on no pull's mob
