@@ -897,8 +897,9 @@ func (p *playRun) travel(ctx context.Context) string {
 			}
 		}
 	}
-	if dist3(p.self, portal.Pos) > PlayArriveYd {
-		p.walkToStrict(ctx, portal.Pos, false, false)
+	reach := p.walkReach(portal.Pos)
+	if dist3(p.self, portal.Pos) > reach {
+		p.walkToWithin(ctx, portal.Pos, reach, false, false)
 		if p.stopReason != "" || p.stall != "" {
 			return ""
 		}

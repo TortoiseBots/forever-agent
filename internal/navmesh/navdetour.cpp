@@ -307,7 +307,7 @@ extern "C" int nd_nearest_candidates(void* h, const float* p, const float* ext, 
         const float d2 = dx * dx + dy * dy + dz * dz;
         int j;
         if (nc < max) {
-            j = nc++;
+            j = nc; // the slot is counted once, after it is written (see the ++nc below)
         } else {
             if (d2 >= cands[max - 1].d2)
                 continue; // farther than every kept candidate

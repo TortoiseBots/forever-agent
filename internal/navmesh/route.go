@@ -187,13 +187,18 @@ func makeRoute(f Format, eng *engine, from, to Vec3, filter Filter, snap bool, a
 // snapGoals lists where a runtime walk's off-mesh goal may be moved to, nearest first: the walkable points
 // within 4 yd round and 1 yd up or down (the goal's own floor), then those within 4 yd round and 6 yd up or
 // down. A point inside an avoid box is left out (the plan's ground that kills is not a place to walk to), and
-// so is one Detour's square box found but that stands over 4 yd away round (a diagonal corner). The caller
-// tries them in order and keeps the first it can route to; an empty list keeps PathTo's answer (Kind none).
+// so is one Detour's square box found but that stands over 4 yd away round (a diagonal corner). Detour's box
+// only says the polygon overlaps the extents: its closest point can stand above or below them (a sloped
+// floor), so each pass keeps its own height bound. The caller tries them in order and keeps the first it can
+// route to; an empty list keeps PathTo's answer (Kind none).
 func snapGoals(eng *engine, pt Vec3, f Filter, avoid []Box) []Vec3 {
 	var out []Vec3
 	for _, ext := range []Vec3{{4, 4, 1}, {4, 4, 6}} {
 		for _, c := range eng.nearestCandidates(pt, ext, f.Include, f.Exclude) {
 			if dist2D(pt, c) > 4 || inAvoid(avoid, c) {
+				continue
+			}
+			if dz := c[2] - pt[2]; dz > ext[2] || dz < -ext[2] {
 				continue
 			}
 			out = append(out, c)
