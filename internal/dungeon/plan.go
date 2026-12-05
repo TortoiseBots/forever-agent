@@ -1423,10 +1423,12 @@ func Parse(name string, data []byte) (*Plan, error) {
 			}
 			if rp.Portal.Center != nil {
 				center := c.point("portal.center", rp.Portal.Center)
+				dx, dy, dz := float64(p.Portal.X-center.X), float64(p.Portal.Y-center.Y), float64(p.Portal.Z-center.Z)
+				off := math.Sqrt(dx*dx + dy*dy + dz*dz)
 				switch {
 				case p.Portal.Reach == 0:
 					c.fail("portal.center", "needs portal.radius: the centre only says how the reach is measured")
-				case p.Portal.ReachFromPoint() <= 0:
+				case off >= p.Portal.Reach:
 					c.fail("portal.center", "the portal point is outside the trigger's %g yd reach of the centre %.1f %.1f %.1f, so no walk point is inside it",
 						p.Portal.Reach, center.X, center.Y, center.Z)
 				default:
