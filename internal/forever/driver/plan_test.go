@@ -61,6 +61,9 @@ func TestRouteRefusals(t *testing.T) {
 		{"equiv", func(p *dungeon.Plan) { p.Legs[0].PullGroups[0].Equiv = "a" }, "equiv"},
 		{"loot", func(p *dungeon.Plan) { p.Legs[0].Boss.LootItem = &dungeon.ItemRef{Entry: 9} }, "loot_item"},
 		{"wait_s", func(p *dungeon.Plan) { p.Legs[0].Boss.WaitS = 300 }, "wait_s"},
+		{"boss patrol", func(p *dungeon.Plan) {
+			p.Legs[0].Boss.Patrol = &dungeon.Patrol{Entries: []uint32{200}, Path: []dungeon.Point{{X: 0, Y: 30}, {X: 10, Y: 30}}, PeriodS: 30}
+		}, "patrol"},
 		{"phase_entries", func(p *dungeon.Plan) { p.Legs[0].Boss.PhaseEntries = []uint32{7} }, "phase_entries"},
 		{"boss stand_pull", func(p *dungeon.Plan) { p.Legs[0].Boss.StandPull = true }, "stand_pull"},
 		{"summon_open_step", func(p *dungeon.Plan) { p.Legs[0].Boss.SummonOpenStep = 1 }, "summon_open_step"},
@@ -180,6 +183,7 @@ func TestRouteStandPullNeedsThePlanField(t *testing.T) {
 func TestWatchRouteAcceptsTheModulesOwnSteps(t *testing.T) {
 	p := minimalPlan()
 	p.Legs[0].Boss.WaitS = 90
+	p.Legs[0].Boss.Patrol = &dungeon.Patrol{Entries: []uint32{200}, Path: []dungeon.Point{{X: 0, Y: 30}, {X: 10, Y: 30}}, PeriodS: 30}
 	p.Legs[0].Via = []dungeon.Waypoint{
 		{Point: dungeon.Point{X: 1, Y: 2, Z: 3}, Exact: true},
 		{Point: dungeon.Point{X: 1, Y: 4, Z: 3}, Direct: true},
@@ -188,7 +192,7 @@ func TestWatchRouteAcceptsTheModulesOwnSteps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the watch's route refused the module's own steps: %v", err)
 	}
-	if len(r.Legs[0].Via) != 2 || r.Legs[0].Boss == nil {
+	if len(r.Legs[0].Via) != 2 || r.Legs[0].Boss == nil || r.Legs[0].Boss.Patrol == nil {
 		t.Fatalf("route legs %+v", r.Legs)
 	}
 	_, err = NewRoute(p)
@@ -196,7 +200,7 @@ func TestWatchRouteAcceptsTheModulesOwnSteps(t *testing.T) {
 		t.Fatal("the run's route took the module's own steps")
 	}
 	fields := refusalFields(err)
-	for _, want := range []string{"wait_s", "via.exact", "via.direct"} {
+	for _, want := range []string{"wait_s", "patrol", "via.exact", "via.direct"} {
 		if !slices.Contains(fields, want) {
 			t.Fatalf("the run's refusal does not name %s: %v", want, fields)
 		}
@@ -205,6 +209,30 @@ func TestWatchRouteAcceptsTheModulesOwnSteps(t *testing.T) {
 	g.Legs[0].Via = []dungeon.Waypoint{{Point: dungeon.Point{X: 1, Y: 2, Z: 3}, Direct: true, GMCross: true}}
 	if _, err := NewWatchRoute(g); err == nil || !slices.Contains(refusalFields(err), "via.direct") {
 		t.Fatalf("the watch's route took a GM hop: %v", err)
+	}
+}
+
+// TestPlayerRouteTakesBossPatrol: a player run reads a boss's own beat (the roaming boss sweep), and its outside_route.
+func TestPlayerRouteTakesBossPatrol(t *testing.T) {
+	p := minimalPlan()
+	p.Portal = &dungeon.Portal{Map: 1, Point: dungeon.Point{X: 100}}
+	p.OutsideRoute = []dungeon.Point{{X: 50}, {X: 80}}
+	p.Legs[0].Boss.Patrol = &dungeon.Patrol{
+		Entries: []uint32{200}, PeriodS: 30,
+		Path: []dungeon.Point{{X: 0, Y: 30}, {X: 10, Y: 30}},
+	}
+	r, err := NewPlayRoute(p)
+	if err != nil {
+		t.Fatalf("the player route refused a boss patrol: %v", err)
+	}
+	if b := r.Legs[0].Boss; b == nil || b.Patrol == nil || len(b.Patrol.Path) != 2 || b.Patrol.PeriodS != 30 {
+		t.Fatalf("boss %+v", b)
+	}
+	if len(r.OutsideRoute) != 2 || r.OutsideRoute[1] != (Vec3{80, 0, 0}) {
+		t.Fatalf("outside route %+v", r.OutsideRoute)
+	}
+	if _, err := NewRoute(p); err == nil || !slices.Contains(refusalFields(err), "patrol") {
+		t.Fatalf("the run's route took a boss patrol: %v", err)
 	}
 }
 

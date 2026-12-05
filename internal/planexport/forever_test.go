@@ -812,8 +812,34 @@ func TestForeverDeadminesObjectRows(t *testing.T) {
 	}
 }
 
-// Wailing Caverns has no object step; the golden file is the export of the plan after the #301 plan round, so the
-// bytes stay pinned when a later plan edit is not meant to reach the rows.
+// TestForeverBossPatrolIsNotExported: a boss's own beat is a driver-side input; the run leader's rows have no patrol
+// column, so the same plan with and without it writes the same bytes.
+func TestForeverBossPatrolIsNotExported(t *testing.T) {
+	const base = `{"version":1,"name":"Tiny_Cave","map":70,"entrance":{"x":0,"y":0,"z":0},"legs":[
+	 {"name":"first","to":{"x":20,"y":0,"z":0},"boss":{"entry":6906,"position":{"x":30,"y":0,"z":0},"wait_s":30}}]}`
+	const patrol = `{"entries":[6906],"path":[{"x":30,"y":0,"z":0},{"x":50,"y":0,"z":0}],"period_s":30,"source":"spawn 7"}`
+	plain := parsePlan(t, base)
+	withPatrol := parsePlan(t, strings.Replace(base, `"wait_s":30`, `"wait_s":30,"patrol":`+patrol, 1))
+	if withPatrol.Legs[0].Boss.Patrol == nil {
+		t.Fatal("the test plan carries no patrol")
+	}
+	a, err := BuildForever(plain, Options{Source: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := BuildForever(withPatrol, Options{Source: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ga, gb := WriteForeverSQL([]ForeverReport{a}), WriteForeverSQL([]ForeverReport{b}); ga != gb {
+		_, diff := firstLineDiff(ga, gb)
+		t.Fatalf("boss.patrol reached the rows at line %d:\n  without: %q\n  with:    %q", diff.line, diff.want, diff.got)
+	}
+}
+
+// Wailing Caverns has no object step; the golden file is the export of the plan after the 2026-12-03 named stands (the #301
+// plan round and the 12 approach points added then), so the bytes stay pinned when a later plan edit is not meant to reach
+// the rows.
 func TestForeverWailingCavernsUnchanged(t *testing.T) {
 	p, err := dungeon.Load("../../dungeons/wailing_caverns.json")
 	if err != nil {
@@ -870,9 +896,9 @@ func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
 			packs++
 		}
 	}
-	if len(rep.Rows.Legs) != 13 || len(rep.Rows.Steps) != 157 || pulls != 89 || moves != 61 ||
+	if len(rep.Rows.Legs) != 13 || len(rep.Rows.Steps) != 169 || pulls != 89 || moves != 73 ||
 		packs != 184 || len(rep.Units) != 205 || len(rep.Bosses) != 7 {
-		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d unit rows, %d boss rows; want 13, 157 (89, 61), 184, 205, 7",
+		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d unit rows, %d boss rows; want 13, 169 (89, 73), 184, 205, 7",
 			len(rep.Rows.Legs), len(rep.Rows.Steps), pulls, moves, packs, len(rep.Units), len(rep.Bosses))
 	}
 

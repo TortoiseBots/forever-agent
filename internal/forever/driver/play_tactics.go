@@ -258,7 +258,7 @@ func (p *playRun) leaveCast(ctx context.Context, caster Unit, mo tactics.MoveOut
 		p.skipMoveOut(caster, spell, "direction")
 		return false, false
 	}
-	route, err := p.ports.Walker.Path(p.self, to)
+	route, err := p.walkGoal(p.self, to)
 	if err != nil {
 		if errors.Is(err, ErrLinkLost) {
 			p.linkLost()

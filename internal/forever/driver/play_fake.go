@@ -90,6 +90,13 @@ type PlayFake struct {
 	// Graveyard is where a released ghost stands, on the plan's portal map: the plan's portal, 40 yd out, unless a test
 	// scripts another point.
 	Graveyard Vec3
+	// ReleaseAlive makes Release answer like an instance's entrance graveyard: the character is put at the graveyard
+	// ALIVE instead of as a ghost (the core revives it at the teleport), so the recovery walks it back as a living
+	// character. ReviveAfter delays that answer: Release leaves the character dead for that long on the run's clock,
+	// the late revive the release's map change brings.
+	ReleaseAlive bool
+	ReviveAfter  time.Duration
+	releasedAt   time.Time
 
 	units []Unit
 	// objects is the scripted game objects the steps read back (Objects is the PlayerPort's view), and UseNoChange
@@ -163,9 +170,10 @@ type PlayFake struct {
 	Offer    *RezOffer
 	Used     []uint32
 	Gossips  []int
-	// TriggeredAt is when the entrance trigger was sent; TriggerFails makes it do nothing, so the agent never
-	// arrives on the plan's map.
+	// TriggeredAt is when the entrance trigger was last sent; Triggers counts every send; TriggerFails makes it do
+	// nothing, so the agent never arrives on the plan's map.
 	TriggeredAt  time.Time
+	Triggers     int
 	TriggerFails bool
 	// OnWalk, when set, is asked before a walk of that destination: a test scripts the party's state there.
 	OnWalk func(f *PlayFake, to Vec3)
@@ -175,8 +183,15 @@ type PlayFake struct {
 	// OnRest, when set, is asked before the party is sat down: the pre-boss gate's rows are scripted there, after the
 	// pull's gather and before the gate's first read.
 	OnRest func(f *PlayFake)
-	// PathFunc, when set, answers the walker's route: a test scripts a partial route (the navmesh's edge) or none.
-	PathFunc func(from, to Vec3) navmesh.Route
+	// PathFunc, when set, answers the walker's strict route (Walker.Path): a test scripts a partial route (the
+	// navmesh's edge) or none. PathGoalFunc answers a route goal (Walker.PathGoal) instead; both default to a
+	// straight line.
+	PathFunc     func(from, to Vec3) navmesh.Route
+	PathGoalFunc func(from, to Vec3) navmesh.Route
+	// PathCalls/PathGoalCalls count the routes asked of each method: a test pins that a goal walk takes PathGoal and
+	// a unit/portal goal takes Path.
+	PathCalls     int
+	PathGoalCalls int
 
 	// The fight. A unit the group is ordered onto turns on the tank (and its pack-mates on their own members) after
 	// AggroDelay, and loses playHitPerTick of its health on every FightTick until it dies. BotPower is a bot's power:
@@ -1246,12 +1261,28 @@ func (f *PlayFake) Rest(ctx context.Context, limit time.Duration) error {
 	return nil
 }
 
-// Phase is the character's state.
-func (f *PlayFake) Phase() PlayerPhase { return f.SelfPhase }
+// Phase is the character's state. A release whose answer is late (ReviveAfter) reads dead until the run's clock passes
+// the delay, then alive: the instance's entrance graveyard revives with the map change, a poll or two after the release.
+func (f *PlayFake) Phase() PlayerPhase {
+	if f.SelfPhase == PhaseDead && f.ReleaseAlive && f.ReviveAfter > 0 && !f.releasedAt.IsZero() &&
+		!f.Clock.Now().Before(f.releasedAt.Add(f.ReviveAfter)) {
+		f.SelfPhase = PhaseAlive
+	}
+	return f.SelfPhase
+}
 
-// Release makes the character a ghost at the graveyard on the plan's portal map.
+// Release makes the character a ghost at the graveyard on the plan's portal map, or alive there when ReleaseAlive
+// scripts an instance's entrance graveyard.
 func (f *PlayFake) Release() error {
-	f.Released, f.SelfPhase = true, PhaseGhost
+	f.Released = true
+	f.SelfPhase = PhaseGhost
+	if f.ReleaseAlive {
+		f.SelfPhase = PhaseAlive
+	}
+	if f.ReleaseAlive && f.ReviveAfter > 0 {
+		f.SelfPhase = PhaseDead
+		f.releasedAt = f.Clock.Now()
+	}
 	if p, mapID := f.portal(); p != nil {
 		f.SelfPos, f.GoldenOwner.SelfMap = f.Graveyard, mapID
 		f.trail = nil // a teleport is no walk: a trailing bot starts over from where the agent stands
@@ -1423,6 +1454,7 @@ func (f *PlayFake) PlayerGUIDOfCounter(uint64) (wire.GUID, bool) { return wire.G
 // EnterAreaTrigger takes the agent into the instance, and every bot that follows its owner with it.
 func (f *PlayFake) EnterAreaTrigger(id int32) error {
 	f.TriggeredAt = f.Clock.Now()
+	f.Triggers++
 	if f.TriggerFails {
 		return nil
 	}
@@ -1465,13 +1497,31 @@ func (f *PlayFake) EncounterOpen() bool { return false }
 
 // Path is a straight line: the fake does not use the map data. A test's PathFunc answers instead.
 func (f *PlayFake) Path(from, to Vec3) (navmesh.Route, error) {
+	f.PathCalls++
 	if f.PathFunc != nil {
 		return f.PathFunc(from, to), nil
 	}
+	return straightRoute(from, to), nil
+}
+
+// PathGoal is Path for a route goal: PathGoalFunc answers when a test sets it, else the same straight line.
+func (f *PlayFake) PathGoal(from, to Vec3) (navmesh.Route, error) {
+	f.PathGoalCalls++
+	if f.PathGoalFunc != nil {
+		return f.PathGoalFunc(from, to), nil
+	}
+	if f.PathFunc != nil {
+		return f.PathFunc(from, to), nil
+	}
+	return straightRoute(from, to), nil
+}
+
+// straightRoute is the fake walker's idle route: a straight line between the two points.
+func straightRoute(from, to Vec3) navmesh.Route {
 	return navmesh.Route{
 		Kind: navmesh.RouteComplete, Corners: 2, Start: from, End: to,
 		Points: []Vec3{from, to}, Length: float32(dist3(from, to)),
-	}, nil
+	}
 }
 
 // Walk moves the agent at 7 yd/s.

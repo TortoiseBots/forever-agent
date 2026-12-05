@@ -151,9 +151,14 @@ type EncounterEvent struct {
 }
 
 // Walker is the navmesh route and the walk. Path plans on the walking filter (ground, steep, water and road; lava and
-// slime avoided). Walk walks the polyline and returns ErrMapChange when a transfer interrupts it. Stop ends a walk.
+// slime avoided) to the goal exactly: it is the answer for a unit, boss, door, portal or quest object, whose distance
+// off the mesh is what the caller asks about. PathGoal plans to a route goal (a leg waypoint, a via, a stand): a goal
+// a little off the mesh is moved to the nearest walkable point within 4 yd round and 6 yd up or down, and
+// Route.GoalSnapped says how far. Walk walks the polyline and returns ErrMapChange when a transfer interrupts it. Stop
+// ends a walk.
 type Walker interface {
 	Path(from, to Vec3) (navmesh.Route, error)
+	PathGoal(from, to Vec3) (navmesh.Route, error)
 	Walk(ctx context.Context, pts [][3]float32) error
 	Stop() error
 }

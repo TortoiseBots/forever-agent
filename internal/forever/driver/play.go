@@ -449,6 +449,14 @@ type playRun struct {
 	// bosses is the clear's evidence: every plan boss, dead or not.
 	bosses map[string]bool
 	clear  bool
+	// bossSweepOn, bossSweepLeg and bossSweepAt are the roaming boss sweep in progress: the leg it belongs to and the
+	// point it walks next (a pack in the way resumes the sweep there). bossWaitFrom is when the boss's wait began, and
+	// bossMissed names the bosses a sweep did not find: their legs count them not killed and the run goes on.
+	bossSweepOn  bool
+	bossSweepLeg int
+	bossSweepAt  int
+	bossWaitFrom time.Time
+	bossMissed   map[uint32]bool
 
 	// added are the bots this run's own `.bot add` brought online, in order; left is set once LEAVE has done the
 	// end-of-run disband and logouts, so a failed run's cleanup does not repeat them.
@@ -531,7 +539,7 @@ func newPlayRun(route *Route, ports PlayPorts, cfg PlayConfig) *playRun {
 	p := &playRun{
 		cfg: cfg, route: route, ports: ports, lim: cfg.Limits.withDefaults(),
 		farSince: map[string]time.Time{}, farStopAt: map[string]time.Time{}, farStage: map[string]int{},
-		farSummon: newSummonWaiter(), bosses: map[string]bool{},
+		farSummon: newSummonWaiter(), bosses: map[string]bool{}, bossMissed: map[uint32]bool{},
 		pack: -1, pulled: map[int]bool{}, bossKilled: map[uint32]bool{}, encStarted: map[uint32]bool{}, bossEnc: map[uint32]bool{},
 		agentPulled: map[int]bool{}, agentPulledUnit: map[wire.GUID]bool{},
 		strangerPulls: map[wire.GUID]int{}, strangerGaveUp: map[wire.GUID]bool{}, strangerRetry: map[wire.GUID]time.Time{}, reaction: map[int32]bool{},
@@ -878,8 +886,24 @@ func (p *playRun) travel(ctx context.Context) string {
 		return ""
 	}
 	p.refreshSelf()
-	if dist3(p.self, portal.Pos) > PlayArriveYd {
-		p.walkTo(ctx, portal.Pos, false, false)
+	if p.selfMap == portal.Map {
+		// The step-wise ground is for a portal the navmesh does not reach in one route: a character already on the
+		// cave-mouth side (or at the portal) must not walk it backwards.
+		if len(p.route.OutsideRoute) > 0 && !p.portalInOneRoute(portal.Pos) {
+			for _, pt := range p.route.OutsideRoute {
+				if dist3(p.self, pt) <= PlayArriveYd {
+					continue
+				}
+				p.walkOutsidePoint(ctx, pt)
+				if p.stopReason != "" || p.stall != "" {
+					return ""
+				}
+			}
+		}
+	}
+	reach := p.walkReach(portal.Pos)
+	if dist3(p.self, portal.Pos) > reach {
+		p.walkToWithin(ctx, portal.Pos, reach, false, false)
 		if p.stopReason != "" || p.stall != "" {
 			return ""
 		}
@@ -1043,7 +1067,7 @@ func (p *playRun) legWalk(ctx context.Context) string {
 	if p.stepIdx < len(leg.Steps) {
 		return StateSteps
 	}
-	if leg.Boss != nil && !p.bossDone(leg.Boss.Entry) {
+	if leg.Boss != nil && !p.bossDone(leg.Boss.Entry) && !p.bossMissed[leg.Boss.Entry] {
 		return StateBoss
 	}
 	if p.legIdx >= p.lastLeg {
@@ -1099,11 +1123,23 @@ func (p *playRun) nextPack(leg *Leg) (int, bool) {
 // the walk), an avoid box stops the walk (the plan's ground that kills), and a live patrol of the leg near the way
 // holds it. A map change re-plans the rest of the walk. Every ending but an arrival sets the stop reason.
 func (p *playRun) walkTo(ctx context.Context, to Vec3, exact, direct bool) {
+	p.walkGoalTo(ctx, to, exact, direct, true)
+}
+
+// walkToStrict is walkTo for a goal the walk must not move: the portal's position (and a step measured from it). A
+// portal off the mesh keeps the old stop, walk:none, rather than a stand within 4 yd of it that may miss its reach.
+func (p *playRun) walkToStrict(ctx context.Context, to Vec3, exact, direct bool) {
+	p.walkGoalTo(ctx, to, exact, direct, false)
+}
+
+// walkGoalTo is walkTo's body: goal says the walk may snap an off-mesh goal to the nearest floor (Walker.PathGoal),
+// else it asks for the strict route (Walker.Path).
+func (p *playRun) walkGoalTo(ctx context.Context, to Vec3, exact, direct, goal bool) {
 	arrive := PlayArriveYd
 	if exact {
 		arrive = PlayExactYd
 	}
-	if !p.walkToWithin(ctx, to, arrive, direct) {
+	if !p.walkToWithin(ctx, to, arrive, direct, goal) {
 		return
 	}
 	if !direct {
@@ -1116,7 +1152,7 @@ func (p *playRun) walkTo(ctx context.Context, to Vec3, exact, direct bool) {
 // walkToWithin is walkTo's walk with the caller's own arrival tolerance: a point nearer than PlayArriveYd from where
 // the walk starts (the sight search's lead steps are one path sample each) is still walked, never swallowed. false is
 // a walk that did not arrive (a stop of the run's, a pack in the way, a map change that outlived its re-plans).
-func (p *playRun) walkToWithin(ctx context.Context, to Vec3, arrive float64, direct bool) bool {
+func (p *playRun) walkToWithin(ctx context.Context, to Vec3, arrive float64, direct, goal bool) bool {
 	p.refreshSelf()
 	if dist3(p.self, to) <= arrive {
 		return true
@@ -1132,7 +1168,13 @@ func (p *playRun) walkToWithin(ctx context.Context, to Vec3, arrive float64, dir
 	}
 	for range 3 {
 		p.refreshSelf()
-		route, err := p.ports.Walker.Path(p.self, to)
+		var route navmesh.Route
+		var err error
+		if goal {
+			route, err = p.walkGoal(p.self, to)
+		} else {
+			route, err = p.ports.Walker.Path(p.self, to)
+		}
 		if err != nil {
 			if errors.Is(err, ErrLinkLost) {
 				p.linkLost()
@@ -1156,6 +1198,68 @@ func (p *playRun) walkToWithin(ctx context.Context, to Vec3, arrive float64, dir
 	}
 	p.stop("walk:mapchange")
 	return false
+}
+
+// walkOutsidePoint walks one of the plan's outside_route points in a live run. A route that ends on the point is an
+// arrival: the mesh's components can meet without a link (a seam), and the recovery's own walk accepts the same end.
+// A route that ends short is walk:partial as for any plan walk, and the walk itself keeps the party checks.
+func (p *playRun) walkOutsidePoint(ctx context.Context, to Vec3) bool {
+	for range 3 {
+		p.refreshSelf()
+		route, err := p.walkGoal(p.self, to)
+		if err != nil {
+			if errors.Is(err, ErrLinkLost) {
+				p.linkLost()
+			} else {
+				p.stop("walk")
+			}
+			return false
+		}
+		if route.Kind != navmesh.RouteComplete {
+			end := to
+			if n := len(route.Points); n > 0 {
+				end = route.Points[n-1]
+			}
+			if dist3(end, to) > PlayArriveYd {
+				p.walkPartial(route, to, "walk")
+				p.stop("walk:" + string(route.Kind))
+				return false
+			}
+		}
+		switch p.walkSegments(ctx, SplitRoute(route.Points, PlaySegmentYd)) {
+		case walkStopped, walkPulling:
+			return false
+		case walkChanged:
+			continue
+		}
+		return true
+	}
+	p.stop("walk:mapchange")
+	return false
+}
+
+// walkGoal plans a route goal (a leg waypoint, a via, a stand) on the walker and records a goal the walker had to
+// snap to the navmesh, so the trace names the point the walk really goes to ("goal snapped <d> yd") instead of the
+// asked one. The walker moves a goal within 4 yd round and 6 yd up or down, so a stand a little off the floor is
+// walked to rather than ending the run walk:none. A unit, boss, door, portal or quest object is not a route goal:
+// its caller asks Walker.Path.
+func (p *playRun) walkGoal(from, to Vec3) (navmesh.Route, error) {
+	route, err := p.ports.Walker.PathGoal(from, to)
+	if err == nil && route.GoalSnapped > 0 {
+		at := route.End
+		if n := len(route.Points); n > 0 {
+			at = route.Points[n-1]
+		}
+		p.rec.Event(p.now(), "goal_snapped", map[string]any{
+			"text":   fmt.Sprintf("goal snapped %.1f yd", route.GoalSnapped),
+			"yd":     route.GoalSnapped,
+			"from_x": from[0], "from_y": from[1], "from_z": from[2],
+			"to_x": to[0], "to_y": to[1], "to_z": to[2],
+			"at_x": at[0], "at_y": at[1], "at_z": at[2],
+			"leg": p.legName(),
+		})
+	}
+	return route, err
 }
 
 // walkPartial records a route the mesh could not complete: the walk stops at "walk:partial" as before, and the event
