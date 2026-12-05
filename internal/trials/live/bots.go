@@ -1570,14 +1570,31 @@ func (p *Provisioner) settleBenchCombat(ctx context.Context, name string) string
 	defer cancel()
 	guid := p.benchGUIDOf(cctx, name)
 	if guid == "" {
-		return ""
+		return p.settleStateCombat(cctx, name)
 	}
 	inCombat, readable := p.waitBenchOutOfCombat(cctx, guid, p.teardownCombatWaitOf())
-	if !readable || !inCombat {
+	if !readable {
+		// The client's unit model holds 100 yd: a hire left beyond it (smoke 7
+		// row 1: 1236 yd) is read from its own state, so the settle row does not
+		// claim a calm the gear step is about to be refused for.
+		return p.settleStateCombat(cctx, name)
+	}
+	if !inCombat {
 		return ""
 	}
 	return fmt.Sprintf("%s is still in combat after the trial's summons were killed and a %.0f s wait; the gear step's own wait and .combatstop follow",
 		name, p.teardownCombatWaitOf().Seconds())
+}
+
+// settleStateCombat is settleBenchCombat's own-state read: it waits the hire's
+// `.tb state` out of combat and reports the same reason a still-fighting row
+// does. "" means the state reads out of combat or cannot be read.
+func (p *Provisioner) settleStateCombat(ctx context.Context, name string) string {
+	if why := p.waitHireStateOutOfCombat(ctx, name); why != "" {
+		return fmt.Sprintf("%s is still in combat after the trial's summons were killed and a %.0f s state wait; the gear step's own wait follows",
+			name, p.hireCombatWaitOf().Seconds())
+	}
+	return ""
 }
 
 // markStuck records that name's fight could not be ended and returns the
