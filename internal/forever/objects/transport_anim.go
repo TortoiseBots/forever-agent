@@ -7,6 +7,8 @@ package objects
 // and Level) and the client-side animation data. This file is that animation, pure maths: no socket, no session.
 
 import (
+	"errors"
+	"io/fs"
 	"math"
 	"path/filepath"
 	"sort"
@@ -105,8 +107,11 @@ func (t *TransportTable) Len() int {
 }
 
 // LoadTransportTable reads TransportAnimation.db2 and TransportRotation.db2 from dir (the server's dbc/<locale>
-// folder). A file with another client layout is refused rather than misread (db2.CheckLayout). A missing file is an
-// error; the caller logs it once and leaves elevators on their stationary position.
+// folder). A file with another client layout is refused rather than misread (db2.CheckLayout). A missing or empty
+// TransportAnimation.db2 is an error; the caller logs it once and leaves elevators on their stationary position.
+// TransportRotation.db2 is optional: the client ships it empty on Forever (a valid WDC5 table with no records), and
+// a missing file means the same, so transports keep their spawn (ParentRotation) orientation and still animate their
+// position from TransportAnimation.db2.
 func LoadTransportTable(dir string) (*TransportTable, error) {
 	animFile, err := db2.Open(filepath.Join(dir, "TransportAnimation.db2"))
 	if err != nil {
@@ -116,12 +121,15 @@ func LoadTransportTable(dir string) (*TransportTable, error) {
 	if err != nil {
 		return nil, err
 	}
+	var rotRows []db2.TransportRotationRow
 	rotFile, err := db2.Open(filepath.Join(dir, "TransportRotation.db2"))
-	if err != nil {
-		return nil, err
-	}
-	rotRows, _, err := rotFile.TransportRotations()
-	if err != nil {
+	switch {
+	case err == nil:
+		if rotRows, _, err = rotFile.TransportRotations(); err != nil {
+			return nil, err
+		}
+	case errors.Is(err, fs.ErrNotExist):
+	default:
 		return nil, err
 	}
 	return NewTransportTable(animRows, rotRows), nil

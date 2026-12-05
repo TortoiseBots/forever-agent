@@ -913,6 +913,12 @@ func registerServeMethods(srv *rpc.Server, st *serveState) {
 		}
 		return serveEmpty{}, s.serveFace(o)
 	}))
+	srv.Register("board", serveCallTyped(st, func(s *session, ctx context.Context, p serveBoardParams) (ServeBoard, error) {
+		return s.serveBoard(ctx, p)
+	}))
+	srv.Register("leave", serveCallTyped(st, func(s *session, ctx context.Context, p serveLeaveParams) (ServeLeave, error) {
+		return s.serveLeave(ctx, p)
+	}))
 	srv.Register("walk_to", serveCallTyped(st, func(s *session, ctx context.Context, p serveWalkParams) (ServeWalkTo, error) {
 		return s.serveWalkTo(ctx, p.X, p.Y, p.Z)
 	}))

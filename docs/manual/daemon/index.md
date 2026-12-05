@@ -21,6 +21,7 @@ calling it, what it can tell you, how it moves the character, and the two logs i
 # Moving
 
 * [Movement](movement.md) - Move the character with straight walks, navmesh routes and follow loops, ask the navmesh what ground is walkable, and check a walk live.
+* [Transports](transports.md) - Board a stopped lift, tram or ship, ride it with the transport block on every movement packet, and step off at a stop.
 * [Teleports and travel](travel.md) - Move the character with the GM teleport, area triggers, mounts and server-flown taxi flights, and check the map handling live.
 
 # Reference
