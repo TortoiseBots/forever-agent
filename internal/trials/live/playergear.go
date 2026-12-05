@@ -757,7 +757,7 @@ func (io *playerGearIO) equip(ctx context.Context, p playerGearPiece, landing *g
 	}
 	if io.Revive != nil {
 		if revErr := io.Revive(ctx, false); revErr != nil {
-			return "", false, fmt.Errorf("%w: %v", errPlayerDeadAtSetup, revErr)
+			return "", false, revErr
 		}
 	}
 	// The core refuses an armor or shield change in a fight, so the player
@@ -799,7 +799,7 @@ func (io *playerGearIO) equipWithRetry(ctx context.Context, send func() (Equippe
 			return res, fmt.Errorf("%w: %v", errPlayerDeadAtSetup, rerr)
 		}
 		if revErr := io.Revive(ctx, true); revErr != nil {
-			return res, fmt.Errorf("%w: %v", errPlayerDeadAtSetup, revErr)
+			return res, revErr
 		}
 		if why := io.leaveCombat(ctx); why != "" {
 			return res, fmt.Errorf("the move is not sent: %s", why)
@@ -975,7 +975,7 @@ func (io *playerGearIO) unequip(ctx context.Context, p playerGearPiece) (moved b
 	}
 	if io.Revive != nil {
 		if revErr := io.Revive(ctx, false); revErr != nil {
-			return false, "", nil, fmt.Errorf("%w: %v", errPlayerDeadAtSetup, revErr)
+			return false, "", nil, revErr
 		}
 	}
 	if why := io.leaveCombat(ctx); why != "" {
@@ -998,7 +998,7 @@ func (io *playerGearIO) unequip(ctx context.Context, p playerGearPiece) (moved b
 			return false, "", nil, fmt.Errorf("%w: %s", errPlayerDeadAtSetup, res.Why)
 		}
 		if revErr := io.Revive(ctx, true); revErr != nil {
-			return false, "", nil, fmt.Errorf("%w: %v", errPlayerDeadAtSetup, revErr)
+			return false, "", nil, revErr
 		}
 		if why := io.leaveCombat(ctx); why != "" {
 			return false, "", nil, fmt.Errorf("the unequip is not sent: %s", why)
@@ -1854,6 +1854,9 @@ func playerRevive(cl *Client, g *Guard, ledger *Ledger, name string, wait, poll 
 		poll = 500 * time.Millisecond
 	}
 	return func(ctx context.Context, force bool) error {
+		if ctx == nil {
+			ctx = context.Background()
+		}
 		st, err, _ := statusReadWithRetry(ctx, cl)
 		if err != nil {
 			// An unread status proves nothing about death: the put-back goes
@@ -1867,8 +1870,25 @@ func playerRevive(cl *Client, g *Guard, ledger *Ledger, name string, wait, poll 
 			return fmt.Errorf(".revive: %w", serr)
 		}
 		deadline := time.Now().Add(wait)
+		finish := func(rerr error, timedOut bool) error {
+			if rerr == nil {
+				if ledger != nil {
+					ledger.Add(map[string]any{"kind": "player_revived", "player": name, "ok": false,
+						"evidence": name + " is still dead after .revive"})
+				}
+				return fmt.Errorf("%w: still dead after .revive", errPlayerDeadAtSetup)
+			}
+			if ledger != nil {
+				ledger.Add(map[string]any{"kind": "player_revived", "player": name, "ok": false,
+					"evidence": name + " status after .revive: " + rerr.Error()})
+			}
+			if timedOut {
+				return errors.New(statusReadTimeoutReason)
+			}
+			return fmt.Errorf("status after .revive: %w", rerr)
+		}
 		for {
-			now, rerr, _ := statusReadWithRetry(ctx, cl)
+			now, rerr, timedOut := statusReadWithRetryUntil(ctx, cl, deadline)
 			if rerr == nil && !now.Dead {
 				if ledger != nil {
 					ledger.Add(map[string]any{"kind": "player_revived", "player": name, "ok": true,
@@ -1880,13 +1900,15 @@ func playerRevive(cl *Client, g *Guard, ledger *Ledger, name string, wait, poll 
 				return fmt.Errorf("the revive cannot be proved: %w", cerr)
 			}
 			if !time.Now().Before(deadline) {
-				if ledger != nil {
-					ledger.Add(map[string]any{"kind": "player_revived", "player": name, "ok": false,
-						"evidence": name + " is still dead after .revive"})
-				}
-				return fmt.Errorf("still dead after .revive")
+				return finish(rerr, timedOut)
 			}
-			sleepCtx(ctx, poll)
+			sleepPoll(ctx, poll, deadline)
+			if cerr := ctx.Err(); cerr != nil {
+				return fmt.Errorf("the revive cannot be proved: %w", cerr)
+			}
+			if !time.Now().Before(deadline) {
+				return finish(rerr, timedOut)
+			}
 		}
 	}
 }

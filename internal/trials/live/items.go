@@ -3373,7 +3373,8 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 				}
 			}
 			for _, g := range kit {
-				if strings.TrimSpace(g.GUID) == "" {
+				if instanceKey(g.GUID) == "" {
+					fail("item %d: kit copy has no recorded instance, so the restore cannot prove it off", g.Item)
 					continue
 				}
 				if _, worn := wornSlotByGUID(slots, g.GUID); worn {

@@ -606,23 +606,30 @@ func (s *LiveSetup) reviveWaitVal() time.Duration {
 	return playerReviveDefaultWait
 }
 
+// reviveDeadPlayer sends `.revive` for the session's own dead character and
+// waits within a short cap until alive, returning a failure reason if the
+// guard refuses or the character stays dead or unreadable.
+func (s *LiveSetup) reviveDeadPlayer(ctx context.Context, r *Repeat, cl *Client, guid string) string {
+	g := s.guardOr(r)
+	if g == nil {
+		return "no GM guard is wired, so .revive cannot be sent"
+	}
+	if serr := g.Send(ctx, "revive", TargetSelf, guid); serr != nil {
+		return ".revive: " + serr.Error()
+	}
+	return s.waitPlayerAlive(ctx, cl)
+}
+
 // ensurePlayerAlive checks if the player is dead before gear steps; if dead,
 // it sends `.revive` and waits within a short cap until alive, returning
-// playerDeadSetupReason if the death persists.
+// playerDeadSetupReason if the death persists or the error cause otherwise.
 func (s *LiveSetup) ensurePlayerAlive(ctx context.Context, r *Repeat) string {
 	cl := s.clientOr(r)
 	st, err, _ := statusReadWithRetry(ctx, cl)
 	if err != nil || !st.Dead {
 		return ""
 	}
-	g := s.guardOr(r)
-	if g == nil {
-		return playerDeadSetupReason
-	}
-	if serr := g.Send(ctx, "revive", TargetSelf, st.GUID); serr != nil {
-		return playerDeadSetupReason
-	}
-	return s.waitPlayerAlive(ctx, cl)
+	return s.reviveDeadPlayer(ctx, r, cl, st.GUID)
 }
 
 // isStatusTimeout reports whether err from StatusOf is a call timeout or
@@ -645,16 +652,40 @@ func isStatusTimeout(ctx context.Context, err error) bool {
 // fresh call when a read times out. timedOut is true when the last failure was
 // a timeout.
 func statusReadWithRetry(ctx context.Context, cl *Client) (Status, error, bool) {
+	return statusReadWithRetryUntil(ctx, cl, time.Time{})
+}
+
+// statusReadWithRetryUntil reads StatusOf up to statusSetupAttempts times,
+// bounding each read by deadline (when non-zero) and never starting a second
+// try once deadline has passed.
+func statusReadWithRetryUntil(ctx context.Context, cl *Client, deadline time.Time) (Status, error, bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var lastErr error
 	timedOut := false
 	for attempt := 0; attempt < statusSetupAttempts; attempt++ {
-		if ctx != nil && ctx.Err() != nil {
+		if ctx.Err() != nil {
 			if lastErr != nil {
 				return Status{}, lastErr, timedOut
 			}
 			return Status{}, ctx.Err(), false
 		}
-		st, err := cl.StatusOf(ctx)
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			if lastErr != nil {
+				return Status{}, lastErr, timedOut
+			}
+			return Status{}, context.DeadlineExceeded, true
+		}
+		readCtx := ctx
+		var cancel context.CancelFunc
+		if !deadline.IsZero() {
+			readCtx, cancel = context.WithDeadline(ctx, deadline)
+		}
+		st, err := cl.StatusOf(readCtx)
+		if cancel != nil {
+			cancel()
+		}
 		if err == nil {
 			return st, nil, false
 		}
@@ -663,8 +694,37 @@ func statusReadWithRetry(ctx context.Context, cl *Client) (Status, error, bool) 
 		if !timedOut {
 			return Status{}, err, false
 		}
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			return Status{}, lastErr, timedOut
+		}
 	}
 	return Status{}, lastErr, timedOut
+}
+
+func sleepPoll(ctx context.Context, poll time.Duration, deadline time.Time) {
+	if poll <= 0 {
+		return
+	}
+	if !deadline.IsZero() {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return
+		}
+		if rem < poll {
+			poll = rem
+		}
+	}
+	sleepCtx(ctx, poll)
+}
+
+func deadOrStatusReason(err error, timedOut bool) string {
+	if err == nil {
+		return playerDeadSetupReason
+	}
+	if timedOut {
+		return statusReadTimeoutReason
+	}
+	return "UNVERIFIED: the player's status cannot be read: " + err.Error()
 }
 
 // ensurePlayerReady revives the slot character when a dead read names it (the
@@ -689,14 +749,7 @@ func (s *LiveSetup) ensurePlayerReady(ctx context.Context, r *Repeat) map[string
 		name = s.playerOr(r)
 	}
 	if st.Dead {
-		g := s.guardOr(r)
-		if g == nil {
-			return rowOf("player_state", false, "dead", playerDeadSetupReason)
-		}
-		if serr := g.Send(ctx, "revive", TargetSelf, st.GUID); serr != nil {
-			return rowOf("player_state", false, "dead", playerDeadSetupReason)
-		}
-		if why := s.waitPlayerAlive(ctx, cl); why != "" {
+		if why := s.reviveDeadPlayer(ctx, r, cl, st.GUID); why != "" {
 			return rowOf("player_state", false, "dead", why)
 		}
 	}
@@ -708,16 +761,28 @@ func (s *LiveSetup) ensurePlayerReady(ctx context.Context, r *Repeat) map[string
 
 // waitPlayerAlive polls the player's own status until it is alive.
 func (s *LiveSetup) waitPlayerAlive(ctx context.Context, cl *Client) string {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	deadline := time.Now().Add(s.reviveWaitVal())
 	for {
-		st, err, _ := statusReadWithRetry(ctx, cl)
+		st, err, timedOut := statusReadWithRetryUntil(ctx, cl, deadline)
 		if err == nil && !st.Dead {
 			return ""
 		}
-		if !time.Now().Before(deadline) {
-			return playerDeadSetupReason
+		if cerr := ctx.Err(); cerr != nil {
+			return "the revive cannot be proved: " + cerr.Error()
 		}
-		sleepCtx(ctx, s.combatPollVal())
+		if !time.Now().Before(deadline) {
+			return deadOrStatusReason(err, timedOut)
+		}
+		sleepPoll(ctx, s.combatPollVal(), deadline)
+		if cerr := ctx.Err(); cerr != nil {
+			return "the revive cannot be proved: " + cerr.Error()
+		}
+		if !time.Now().Before(deadline) {
+			return deadOrStatusReason(err, timedOut)
+		}
 	}
 }
 
@@ -728,9 +793,12 @@ func (s *LiveSetup) waitPlayerAlive(ctx context.Context, cl *Client) string {
 // the wait gets one `.combatstop` through the guard (endOwnCombat) and a fresh
 // status read before the wait fails.
 func (s *LiveSetup) waitOwnCombat(ctx context.Context, cl *Client, g *Guard) string {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	deadline := time.Now().Add(s.combatWaitVal())
 	for {
-		st, err, timedOut := statusReadWithRetry(ctx, cl)
+		st, err, timedOut := statusReadWithRetryUntil(ctx, cl, deadline)
 		if err != nil {
 			if timedOut {
 				return statusReadTimeoutReason
@@ -740,7 +808,7 @@ func (s *LiveSetup) waitOwnCombat(ctx context.Context, cl *Client, g *Guard) str
 		if !st.InCombat {
 			return ""
 		}
-		if !time.Now().Before(deadline) {
+		endFight := func() string {
 			name := st.Character
 			if name == "" {
 				name = "the player"
@@ -750,7 +818,16 @@ func (s *LiveSetup) waitOwnCombat(ctx context.Context, cl *Client, g *Guard) str
 			}
 			return ""
 		}
-		sleepCtx(ctx, s.combatPollVal())
+		if !time.Now().Before(deadline) {
+			return endFight()
+		}
+		sleepPoll(ctx, s.combatPollVal(), deadline)
+		if cerr := ctx.Err(); cerr != nil {
+			return "UNVERIFIED: the player's status cannot be read: " + cerr.Error()
+		}
+		if !time.Now().Before(deadline) {
+			return endFight()
+		}
 	}
 }
 
@@ -760,6 +837,9 @@ func (s *LiveSetup) waitOwnCombat(ctx context.Context, cl *Client, g *Guard) str
 // status reads out of combat afterwards. The player's gear steps use it too
 // (playerGearIO.leaveCombat).
 func endOwnFight(ctx context.Context, cl *Client, g *Guard, st Status, wait, poll time.Duration) string {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if g == nil {
 		return "no GM guard is wired, so .combatstop cannot be sent"
 	}
@@ -771,7 +851,7 @@ func endOwnFight(ctx context.Context, cl *Client, g *Guard, st Status, wait, pol
 	}
 	deadline := time.Now().Add(wait)
 	for {
-		after, err, timedOut := statusReadWithRetry(ctx, cl)
+		after, err, timedOut := statusReadWithRetryUntil(ctx, cl, deadline)
 		if err != nil {
 			if timedOut {
 				return statusReadTimeoutReason
@@ -784,7 +864,13 @@ func endOwnFight(ctx context.Context, cl *Client, g *Guard, st Status, wait, pol
 		if !time.Now().Before(deadline) {
 			return "still in combat after .combatstop"
 		}
-		sleepCtx(ctx, poll)
+		sleepPoll(ctx, poll, deadline)
+		if cerr := ctx.Err(); cerr != nil {
+			return "the status cannot be read after .combatstop: " + cerr.Error()
+		}
+		if !time.Now().Before(deadline) {
+			return "still in combat after .combatstop"
+		}
 	}
 }
 
