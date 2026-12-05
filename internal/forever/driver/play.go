@@ -750,39 +750,73 @@ func (p *playRun) groupShape() string {
 	return ""
 }
 
+// raidFormHint is what a raid run says when the module refuses its `.bot add`: the module's `.bot add` is the five-man
+// login path, and it will not join a bot to a raid-leading master unless the server's own raid cap allows it. The raid
+// has to exist before the run starts (#358 round 6).
+const raidFormHint = "a player-led raid is formed before the run: a GM's `.tb login <bot> <master>` joins each bot to the " +
+	"leader's party as a raid, or TortoiseBots.Raid.Enable = 1 with TortoiseBots.Player.MaxBots above 4 lets `.bot add` " +
+	"fill one. The run's own `.bot add` is the five-man login, and the module refuses it (login-refused) while the " +
+	"master leads a raid"
+
+// raidMemberAlready says the bot is online in the group this character leads: a raid that was formed before the run
+// (the module's `.tb login`, or a server cap above four). `.bot add` is not sent for it, because the module answers a
+// raid-leading master with `login-refused` there.
+func (p *playRun) raidMemberAlready(name string) bool {
+	m, ok := p.member(name)
+	return ok && m.Online
+}
+
 // form adds the owner's bots in order, sets the loot method and reads the tank's health. A refusal stops the run by
 // its code: a run that formed half a group would fight with half a group. A raid is converted once its first bot stands
 // online — the core refuses a sixth member of a party — and its layout is applied after the last add.
+//
+// In raid mode a bot already online in the group is not added again: the raid was formed before the run (a GM's
+// `.tb login`, or a server cap above four), and a `.bot add` for it is a five-man login the module refuses while the
+// master leads a raid. If the module refuses a bot the run does have to add that way, the run stops `raid-login-refused`
+// with the way to form the raid in its notes and its `raid_form_refused` event, instead of reporting a bare code.
 func (p *playRun) form(ctx context.Context) string {
 	converted := p.cfg.Raid == nil
 	for i, name := range p.members() {
-		rep, err := p.add(ctx, name)
-		switch {
-		case err == nil:
-			p.added = append(p.added, name)
-			if !p.waitOnline(ctx, name, p.lim.Form) {
-				if p.stopReason == "" {
-					p.stop("bot-not-online")
+		if p.cfg.Raid != nil && p.raidMemberAlready(name) {
+			p.rec.Event(p.now(), "bot_added", map[string]any{"bot": p.slot(name), "already": true})
+		} else {
+			rep, err := p.add(ctx, name)
+			switch {
+			case err == nil:
+				p.added = append(p.added, name)
+				if !p.waitOnline(ctx, name, p.lim.Form) {
+					if p.stopReason == "" {
+						p.stop("bot-not-online")
+					}
+					return ""
 				}
+				p.rec.Event(p.now(), "bot_added", map[string]any{"bot": p.slot(name)})
+			case errors.Is(err, botcmd.ErrRefused):
+				switch {
+				case rep.Code == "already-online":
+					// Already in the world: fine only when it is already in this party.
+					if _, ok := p.member(name); !ok {
+						p.stop("bot-busy")
+						return ""
+					}
+				case p.cfg.Raid != nil && rep.Code == "login-refused":
+					p.rec.Event(p.now(), "raid_form_refused", map[string]any{
+						"bot": p.slot(name), "code": rep.Code, "how": raidFormHint,
+					})
+					p.notes = append(p.notes, raidFormHint)
+					p.stop("raid-login-refused")
+					return ""
+				default:
+					p.stop("form-refused:" + rep.Code)
+					return ""
+				}
+			default:
+				if p.fatal(err) {
+					return ""
+				}
+				p.stop("form")
 				return ""
 			}
-			p.rec.Event(p.now(), "bot_added", map[string]any{"bot": p.slot(name)})
-		case errors.Is(err, botcmd.ErrRefused):
-			if rep.Code != "already-online" {
-				p.stop("form-refused:" + rep.Code)
-				return ""
-			}
-			// Already in the world: fine only when it is already in this party.
-			if _, ok := p.member(name); !ok {
-				p.stop("bot-busy")
-				return ""
-			}
-		default:
-			if p.fatal(err) {
-				return ""
-			}
-			p.stop("form")
-			return ""
 		}
 		if !converted && i == 0 {
 			if !p.convertRaid(ctx) {

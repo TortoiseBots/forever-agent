@@ -143,7 +143,11 @@ func (p *playRun) afterDeath() string {
 }
 
 // ghostRun is the released character's way back: a ghost walks from the graveyard to the plan's portal, takes the
-// entrance, and the core raises it on arrival because its corpse is in the instance (§3.10).
+// entrance, and then stands inside next to its corpse. The core raises a ghost that arrives on the map its corpse
+// lies on (MovementHandler.cpp:381-388), but that raise is a side effect of the worldport and not an answer the client
+// can wait on: the live Zul'Gurub full wipe (#358 round 6) sent ghost_enter and then never saw the leader alive. So an
+// arrival that leaves the character a ghost is finished the way a player finishes it: the ghost runs to its corpse and
+// reclaims it (CMSG_RECLAIM_CORPSE), and only then does the run read the leader as alive inside.
 func (p *playRun) ghostRun(ctx context.Context) bool {
 	portal := p.route.Portal
 	if portal == nil {
@@ -164,17 +168,132 @@ func (p *playRun) ghostRun(ctx context.Context) bool {
 		p.rec.Event(p.now(), "ghost_enter", map[string]any{"map": p.route.Map})
 		if !p.waitMap(ctx, p.route.Map, p.lim.Enter) {
 			if p.stopReason == "" {
+				p.rec.Event(p.now(), "ghost_enter_failed", map[string]any{"map": p.selfMap, "want": p.route.Map})
 				p.stop("recover")
 			}
 			return false
 		}
 	}
-	if !p.waitAlive(ctx, p.lim.Rez) {
-		p.stop("recover")
-		return false
+	if p.ports.Player.Phase() != PhaseAlive {
+		if !p.waitAlive(ctx, ghostRaiseGrace) && !p.corpseRun(ctx) {
+			return false
+		}
 	}
+	p.rec.Event(p.now(), "alive_inside", map[string]any{"map": p.selfMap})
 	p.rec.Event(p.now(), "revived", nil)
 	return true
+}
+
+const (
+	// ghostRaiseGrace is how long the run lets the server's own arrival resurrection land once the worldport is done:
+	// the raise follows the add-to-map, so a character that is alive one poll later owes nothing to the corpse run.
+	ghostRaiseGrace = 3 * time.Second
+	// ghostReclaimWait bounds the corpse walk and the reclaim once the ghost stands inside the instance: the server's
+	// reclaim delay is at most 120 s (SMSG_CORPSE_RECLAIM_DELAY's table) and a delay it announces again restarts after
+	// it, so an early or refused reclaim is asked again on the next poll instead of ending the run. Only this budget
+	// ends the wait — the live full wipe stood a ghost for its whole revive wait with no reclaim line at all.
+	ghostReclaimWait = 5 * time.Minute
+	// playCorpseReach is how close the ghost stands to its corpse before the reclaim: the server accepts 39 yd
+	// (CORPSE_RECLAIM_RADIUS, Corpse.h:38), and the walk stops a few yards short of that so a position error cannot
+	// make the packet ignored.
+	playCorpseReach = 34.0
+)
+
+// corpseRun is the released leader's last step inside the instance: ask the server where the corpse lies, walk the
+// ghost to it and reclaim it. Every step is in the trace (corpse_query, corpse_reach, reclaim_wait, reclaim_sent,
+// alive_inside), so a run that fails again names the step that never happened. A reclaim the server ignores, refuses
+// as too early or answers from outside its radius is asked again on the next poll, and the walk is redone when the
+// ground says the ghost left the corpse's reach; the budget is the only reason the wait ends.
+func (p *playRun) corpseRun(ctx context.Context) bool {
+	deadline := p.now().Add(ghostReclaimWait)
+	var corpse PlayCorpse
+	have, reached := false, false
+	lastRefusal, lastQueryErr := "", ""
+	for {
+		p.refreshSelf()
+		if p.ports.Player.Phase() == PhaseAlive {
+			return true
+		}
+		if !have {
+			c, err := p.ports.Player.CorpseLocation(ctx)
+			if err != nil {
+				if errors.Is(err, ErrLinkLost) {
+					p.linkLost()
+					return false
+				}
+				if text := err.Error(); text != lastQueryErr {
+					p.rec.Event(p.now(), "corpse_query_failed", map[string]any{"error": text})
+					lastQueryErr = text
+				}
+			} else {
+				p.rec.Event(p.now(), "corpse_query", map[string]any{"map": c.Map, "pos": c.Pos})
+				switch {
+				case c.Map != p.selfMap:
+					// The corpse is on another map: no walk from here reaches it (the entry above is what puts the
+					// ghost on the corpse's own map).
+					p.rec.Event(p.now(), "corpse_off_map", map[string]any{
+						"map": c.Map, "show": c.ShowMap, "self": p.selfMap,
+					})
+					p.stop("recover")
+					return false
+				case c.ShowMap != c.Map:
+					// The point is a dungeon's entrance, not the corpse (the answer crossed the worldport): ask again
+					// on the next pass rather than walk to the entrance the ghost already stands on.
+					p.rec.Event(p.now(), "corpse_stale", map[string]any{"map": c.Map, "show": c.ShowMap})
+				default:
+					corpse, have, reached = c, true, false
+				}
+			}
+		}
+		if have && !reached {
+			if left := dist3(p.self, corpse.Pos); left > playCorpseReach {
+				p.rec.Event(p.now(), "corpse_walk", map[string]any{"left_yd": left})
+				if !p.ghostWalk(ctx, corpse.Pos) {
+					return false
+				}
+				p.refreshSelf()
+			}
+			p.rec.Event(p.now(), "corpse_reach", map[string]any{"left_yd": dist3(p.self, corpse.Pos)})
+			reached = true
+		}
+		if have {
+			if left := p.ports.Player.ReclaimDelay(); left > 0 {
+				p.rec.Event(p.now(), "reclaim_wait", map[string]any{"ms": left.Milliseconds()})
+				if !p.sleep(ctx, min(left+p.lim.Poll, 5*time.Second)) {
+					return false
+				}
+			} else {
+				p.rec.Event(p.now(), "reclaim_sent", nil)
+				err := p.ports.Player.ReclaimCorpse(ctx)
+				switch {
+				case err == nil:
+				case errors.Is(err, ErrLinkLost):
+					p.linkLost()
+					return false
+				default:
+					// Nothing was sent (the delay came back) or the server answered nothing: re-read the ground and
+					// ask again. A ghost that walked out of reach is walked back on the next pass. One event per
+					// distinct answer, so a server that refuses the same way for minutes does not fill the trace.
+					if text := err.Error(); text != lastRefusal {
+						p.rec.Event(p.now(), "reclaim_refused", map[string]any{"error": text})
+						lastRefusal = text
+					}
+					reached = false
+				}
+			}
+		}
+		if p.timeUp() {
+			p.stop("time")
+			return false
+		}
+		if !p.now().Before(deadline) {
+			p.stop("recover")
+			return false
+		}
+		if !p.sleep(ctx, p.lim.Poll) {
+			return false
+		}
+	}
 }
 
 // ghostTries is how many routes a released ghost walks for the portal: a partial route is walked to its end and the

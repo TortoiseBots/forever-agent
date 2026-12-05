@@ -62,7 +62,7 @@ pass.
 | `team` | either | `alliance` or `horde`, when some step only works for one team. The other team's run is refused before the first order. |
 | `map` | required | The instance map id. |
 | `entrance` | required | `{"x":..,"y":..,"z":..}` inside the instance. |
-| `entrance_trigger` | 0 | Area trigger id of the entrance portal; lets a ghost whose corpse lies inside be taken in and revived. |
+| `entrance_trigger` | 0 | Area trigger id of the entrance portal; lets a ghost whose corpse lies inside be taken in, where it runs to its corpse and reclaims it. |
 | `entrance_tele` | empty | `game_tele` row that puts a character at the entrance inside the instance (letters, digits, `_`). |
 | `outside_tele` | empty | `game_tele` row for the entrance outside, on the outer map. |
 | `portal` | absent | `{"map":N,"x":..,"y":..,"z":..}`: the entrance's area trigger centre on the outer map, where a run without GM rights walks to. |

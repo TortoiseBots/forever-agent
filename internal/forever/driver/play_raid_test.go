@@ -1528,3 +1528,149 @@ func TestPlayRaidWipeReviveLeaderDiesBetweenRaises(t *testing.T) {
 		t.Fatalf("revive lines = %d; want 1 (no raise by a dead leader)", n)
 	}
 }
+
+// --- the full wipe's ghost run (#358 round 6): the leader's own corpse ---
+
+// TestPlayRaidFullWipeRunsTheGhostToItsCorpse: a wipe leaves the leader dead too. The recovery releases it, the ghost
+// walks to the portal and into the instance, then runs to its corpse inside and reclaims it; only then does the revive
+// loop raise the bots, one `.bot revive <name> here` for every down member. The trace carries each step, in order:
+// corpse_reach, reclaim_sent, alive_inside before the first bot_revive.
+func TestPlayRaidFullWipeRunsTheGhostToItsCorpse(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	f := rig.fake
+	// The leader fell with the raid on the leg's point inside the instance: the corpse stays there, the release puts
+	// the ghost on the portal map.
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{40, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseDead
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if !f.Released {
+		t.Fatal("the leader never released")
+	}
+	if f.CorpseQueries == 0 || f.Reclaims != 1 {
+		t.Fatalf("corpse queries = %d, reclaims = %d; want the corpse asked for and reclaimed once", f.CorpseQueries, f.Reclaims)
+	}
+	if n := len(playReviveLines(f)); n != len(raidRosterNames(group)) {
+		t.Fatalf("revive lines = %d; want one per down bot of the raid (%d)", n, len(raidRosterNames(group)))
+	}
+	p.rec.Finish(p.now(), p.stopReason, "")
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	want := []string{"corpse_reach", "reclaim_sent", "alive_inside", "bot_revive"}
+	at := map[string]int{}
+	for i, ev := range tf.Events {
+		if _, seen := at[ev.Ev]; !seen {
+			at[ev.Ev] = i
+		}
+	}
+	for i := 1; i < len(want); i++ {
+		prev, ok := at[want[i-1]]
+		if !ok {
+			t.Fatalf("the trace has no %s event", want[i-1])
+		}
+		cur, ok := at[want[i]]
+		if !ok {
+			t.Fatalf("the trace has no %s event", want[i])
+		}
+		if cur < prev {
+			t.Fatalf("%s came before %s (events %v)", want[i], want[i-1], want)
+		}
+	}
+}
+
+// TestPlayRaidFullWipeWaitsOutTheReclaimDelay: the server announces a four-minute reclaim delay and ignores the first
+// reclaim after it; the ghost waits the delay out, asks again and comes back, and the revive loop still raises every
+// bot. A refused reclaim is a retry, never the end of the recovery.
+func TestPlayRaidFullWipeWaitsOutTheReclaimDelay(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{40, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseDead
+	f.ReclaimAfter = 4 * time.Minute // inside the recovery's five-minute reclaim budget, past any walk
+	f.ReclaimRefused = 1
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if f.Reclaims != 1 {
+		t.Fatalf("reclaims = %d; want the corpse reclaimed once", f.Reclaims)
+	}
+	if n := len(playReviveLines(f)); n != len(raidRosterNames(group)) {
+		t.Fatalf("revive lines = %d; want one per down bot of the raid (%d)", n, len(raidRosterNames(group)))
+	}
+	p.rec.Finish(p.now(), p.stopReason, "")
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	waited, refused := false, false
+	for _, ev := range events(tf, "reclaim_wait") {
+		if ms, _ := ev.D["ms"].(float64); ms >= float64((3 * time.Minute).Milliseconds()) {
+			waited = true
+		}
+	}
+	if n := len(events(tf, "reclaim_refused")); n > 0 {
+		refused = true
+	}
+	if !waited {
+		t.Fatal("the trace has no reclaim_wait covering the announced four-minute delay")
+	}
+	if !refused {
+		t.Fatal("the trace has no reclaim_refused for the reclaim the server ignored")
+	}
+	if n := len(events(tf, "alive_inside")); n != 1 {
+		t.Fatalf("alive_inside events = %d; want one", n)
+	}
+}
+
+// TestPlayRaidFormLoginRefusedNamesHow: the module refuses the run's own `.bot add` once the party became a raid (the
+// live #358 round 6 refusal). The run stops `raid-login-refused`, its notes and its raid_form_refused event say how a
+// raid is formed, and it sends no raise or other line afterwards.
+func TestPlayRaidFormLoginRefusedNamesHow(t *testing.T) {
+	rig := newRaidRig(t, raidGroup(6), true, func(f *PlayFake) { f.RaidAddRefused = true })
+	rig.cfg.Out = t.TempDir()
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "raid-login-refused" {
+		t.Fatalf("stop = %q; want raid-login-refused", res.Stop)
+	}
+	notes := strings.Join(res.Summary.Notes, "\n")
+	if !strings.Contains(notes, ".tb login") || !strings.Contains(notes, "MaxBots") {
+		t.Fatalf("the summary notes do not say how a raid is formed: %q", notes)
+	}
+	if n := playCountLines(rig.fake.Actions, ".bot revive "); n != 0 {
+		t.Fatalf("revive lines = %d; want none after a form that stopped", n)
+	}
+}
+
+// TestPlayRaidFormSkipsBotsAlreadyInTheRaid: a raid formed before the run (a GM's `.tb login`) is not added again: no
+// `.bot add` goes out for a bot already online in the group, so the module's raid refusal never fires and FORM reaches
+// TRAVEL. The conversion still happens, once.
+func TestPlayRaidFormSkipsBotsAlreadyInTheRaid(t *testing.T) {
+	group := raidGroup(4)
+	rig := newRaidRig(t, group, true, func(f *PlayFake) {
+		f.RaidAddRefused = true // any add now would be refused: a pre-formed raid never asks
+		for _, name := range raidRosterNames(group) {
+			b := f.bot(name)
+			b.Online, b.InParty, b.Map = true, true, f.Route.Map
+		}
+	})
+	p := newPlayRun(rig.route, rig.ports, rig.cfg)
+	if next := p.form(context.Background()); next != StateTravel {
+		t.Fatalf("form = %q; want %s (stop %q)", next, StateTravel, p.stopReason)
+	}
+	if n := playCountLines(rig.fake.Actions, ".bot add"); n != 0 {
+		t.Fatalf(".bot add lines = %d; want none for a raid that was already formed", n)
+	}
+	if rig.fake.ConvertCalls != 1 {
+		t.Fatalf("convert calls = %d; want the one conversion", rig.fake.ConvertCalls)
+	}
+	for _, name := range raidRosterNames(group) {
+		if n := playCountLines(rig.fake.Actions, ".bot revive "+name); n != 0 {
+			t.Fatalf("%s was raised during FORM", name)
+		}
+	}
+}

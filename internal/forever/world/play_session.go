@@ -1006,6 +1006,60 @@ func (p *playPlayer) AcceptRez() error { return playPortErr(p.s.AcceptResurrect(
 // DeclineRez refuses the offer that is up, so the next one may come.
 func (p *playPlayer) DeclineRez() error { return playPortErr(p.s.DeclineResurrect(p.ctx)) }
 
+// CorpseLocation asks the server where this character's corpse lies (the death watch's own query). The point is on
+// ShowMap: the corpse's own map once the ghost stands on it, the entrance map's entrance otherwise. A server with no
+// corpse for the character is ErrNoCorpse, an answer the recovery retries like a lost one.
+func (p *playPlayer) CorpseLocation(ctx context.Context) (driver.PlayCorpse, error) {
+	c, err := p.s.CorpseLocation(p.ctx)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrCorpseUnknown), errors.Is(err, ErrCorpseOnTransport), errors.Is(err, ErrNotReady):
+			return driver.PlayCorpse{}, driver.ErrNoCorpse
+		}
+		return driver.PlayCorpse{}, playPortErr(err)
+	}
+	return driver.PlayCorpse{
+		Pos:     driver.Vec3{c.X, c.Y, c.Z},
+		Map:     uint32(c.MapID),
+		ShowMap: uint32(c.ShowMapID),
+	}, nil
+}
+
+// ReclaimDelay is the server's announced corpse-reclaim delay still to run: a reclaim sent before it ends is ignored
+// in silence (MiscHandler.cpp:486-488). A delay beyond the model's own maximum is not waited out, so it reads as 0 and
+// the reclaim answers ErrReclaimTooEarly rather than leaving the ghost standing for days.
+func (p *playPlayer) ReclaimDelay() time.Duration {
+	s := p.s
+	now := s.transport().Now()
+	s.observeSelf(now)
+	d := s.deathState()
+	if d.phase != DeathGhost && d.phase != DeathResurrecting {
+		return 0
+	}
+	if !d.haveReclaim || d.reclaimBogus {
+		return 0
+	}
+	if left := d.reclaimEnd.Sub(now); left > 0 {
+		return left
+	}
+	return 0
+}
+
+// ReclaimCorpse sends CMSG_RECLAIM_CORPSE and waits for the resurrection. A character already alive has nothing to
+// reclaim (that is the state the call was after). The delay, the radius and the map are the death model's checks.
+func (p *playPlayer) ReclaimCorpse(ctx context.Context) error {
+	err := p.s.ReclaimCorpse(p.ctx)
+	switch {
+	case err == nil, errors.Is(err, ErrNotGhost):
+		return nil
+	case errors.Is(err, ErrReclaimTooEarly):
+		return driver.ErrReclaimTooEarly
+	case errors.Is(err, ErrCorpseTooFar):
+		return driver.ErrCorpseTooFar
+	}
+	return playPortErr(err)
+}
+
 // Loot opens one corpse or one game object's window, votes greed on every roll the window starts (D-9), takes
 // everything and closes it, all through the session's loot flow. A corpse the dynamic flag does not show lootable is
 // not tried (the server would only answer a refusal), and a window that never opens is ErrCannotLoot.

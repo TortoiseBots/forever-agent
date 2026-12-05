@@ -3,6 +3,7 @@ package driver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -132,6 +133,10 @@ type PlayFake struct {
 	// rule, so a layout the run cannot satisfy stops where the real core would.
 	Subgroups map[string]int
 	RaidSwaps []RaidSwap
+	// RaidAddRefused makes `.bot add` answer `login-refused` once the group is a raid, the way the module answers a
+	// five-man login under a raid-leading master when its own cap is four (#358 round 6): the run's own conversion is
+	// what takes the party past that point.
+	RaidAddRefused bool
 	// frozen is the roster served while it is set: what the party said when FreezeRoster took it. A stats request
 	// clears it, the way the server's SMSG_PARTY_MEMBER_FULL_STATE answers would.
 	frozen []PartyMember
@@ -162,8 +167,19 @@ type PlayFake struct {
 	Rezzed   bool
 	Declined int
 	Offer    *RezOffer
-	Used     []uint32
-	Gossips  []int
+	// CorpsePos and CorpseMap are where the character's corpse lies: its position and map when the spirit left, which
+	// Release records. ReclaimAfter is the server's announced reclaim delay, counted from the release; the fake answers
+	// a reclaim before it with ErrReclaimTooEarly. ReclaimRefused is how many reclaims the server ignores. Reclaims
+	// counts the reclaims that brought the character back, CorpseQueries the corpse-location asks.
+	CorpsePos      Vec3
+	CorpseMap      uint32
+	ReclaimAfter   time.Duration
+	ReclaimRefused int
+	Reclaims       int
+	CorpseQueries  int
+	reclaimAt      time.Time
+	Used           []uint32
+	Gossips        []int
 	// TriggeredAt is when the entrance trigger was sent; TriggerFails makes it do nothing, so the agent never
 	// arrives on the plan's map.
 	TriggeredAt  time.Time
@@ -639,6 +655,10 @@ type RaidSwap struct {
 // would make it larger than party.MaxPartyMembers is refused with `party-full`.
 func (m *PlayModule) Add(ctx context.Context, name string) (botcmd.Reply, error) {
 	m.f.send(botcmd.VerbAdd, name)
+	if m.f.RaidGroup && m.f.RaidAddRefused {
+		return m.GoldenOwner.refuse(botcmd.VerbAdd, name, "login-refused",
+			"the master leads a raid and this login keeps 5-man parties (.tb login <bot> <master> joins a raid)")
+	}
 	if !m.f.RaidGroup && m.f.partyMembers() >= party.MaxPartyMembers {
 		return m.GoldenOwner.refuse(botcmd.VerbAdd, name, "party-full", "your party is full: convert it to a raid first")
 	}
@@ -1285,8 +1305,11 @@ func (f *PlayFake) Rest(ctx context.Context, limit time.Duration) error {
 // Phase is the character's state.
 func (f *PlayFake) Phase() PlayerPhase { return f.SelfPhase }
 
-// Release makes the character a ghost at the graveyard on the plan's portal map.
+// Release makes the character a ghost at the graveyard on the plan's portal map. The corpse stays where the spirit
+// left (the character's position and map), and the server's reclaim delay starts then.
 func (f *PlayFake) Release() error {
+	f.CorpsePos, f.CorpseMap = f.SelfPos, f.GoldenOwner.SelfMap
+	f.reclaimAt = f.Clock.Now().Add(f.ReclaimAfter)
 	f.Released, f.SelfPhase = true, PhaseGhost
 	if p, mapID := f.portal(); p != nil {
 		f.SelfPos, f.GoldenOwner.SelfMap = f.Graveyard, mapID
@@ -1327,6 +1350,57 @@ func (f *PlayFake) DeclineRez() error {
 	f.Declined++
 	f.Offer = nil
 	f.act("decline-rez")
+	return nil
+}
+
+// CorpseLocation answers where the corpse lies: the server's last word is the corpse's own point once the ghost stands
+// on its map, and the entrance map's point for a corpse inside an instance the ghost is outside of (ShowMap differs).
+func (f *PlayFake) CorpseLocation(ctx context.Context) (PlayCorpse, error) {
+	f.CorpseQueries++
+	if f.SelfPhase == PhaseAlive {
+		return PlayCorpse{}, ErrNoCorpse
+	}
+	if f.CorpseMap == f.GoldenOwner.SelfMap {
+		return PlayCorpse{Pos: f.CorpsePos, Map: f.CorpseMap, ShowMap: f.CorpseMap}, nil
+	}
+	// The corpse is on another map: the answer is that map's entrance, which the ghost cannot walk to from here.
+	portal, _ := f.portal()
+	if portal == nil {
+		return PlayCorpse{}, ErrNoCorpse
+	}
+	return PlayCorpse{Pos: *portal, Map: f.CorpseMap, ShowMap: f.GoldenOwner.SelfMap}, nil
+}
+
+// ReclaimDelay is the reclaim delay still to run.
+func (f *PlayFake) ReclaimDelay() time.Duration {
+	if f.SelfPhase != PhaseGhost {
+		return 0
+	}
+	if left := f.reclaimAt.Sub(f.Clock.Now()); left > 0 {
+		return left
+	}
+	return 0
+}
+
+// ReclaimCorpse brings the character back when the ghost stands on its corpse past the delay; a reclaim the server
+// "ignores" (ReclaimRefused) answers an error and changes nothing.
+func (f *PlayFake) ReclaimCorpse(ctx context.Context) error {
+	if f.SelfPhase != PhaseGhost {
+		return nil
+	}
+	if left := f.ReclaimDelay(); left > 0 {
+		return ErrReclaimTooEarly
+	}
+	if dist3(f.SelfPos, f.CorpsePos) > playCorpseReach {
+		return ErrCorpseTooFar
+	}
+	if f.ReclaimRefused > 0 {
+		f.ReclaimRefused--
+		return errors.New("the server ignored the corpse reclaim")
+	}
+	f.Reclaims++
+	f.SelfPhase = PhaseAlive
+	f.act("reclaim-corpse")
 	return nil
 }
 
@@ -1456,7 +1530,9 @@ func (f *PlayFake) PlayerGUID(name string) (wire.GUID, bool) {
 // PlayerGUIDOfCounter knows no counters: the play run names no one by one.
 func (f *PlayFake) PlayerGUIDOfCounter(uint64) (wire.GUID, bool) { return wire.GUID{}, false }
 
-// EnterAreaTrigger takes the agent into the instance, and every bot that follows its owner with it.
+// EnterAreaTrigger takes the agent into the instance, and every bot that follows its owner with it. A ghost arrives as
+// a ghost: the core's own arrival raise is not the fake's to prove (the live full wipe of #358 round 6 stayed a ghost
+// after it), so the recovery's corpse run is what brings the character back here.
 func (f *PlayFake) EnterAreaTrigger(id int32) error {
 	f.TriggeredAt = f.Clock.Now()
 	if f.TriggerFails {
@@ -1465,10 +1541,6 @@ func (f *PlayFake) EnterAreaTrigger(id int32) error {
 	f.SelfPos = f.Route.Entrance
 	f.GoldenOwner.SelfMap = f.Route.Map
 	f.trail = nil // a teleport is no walk: a trailing bot starts over from where the agent stands
-	// The core resurrects a ghost whose corpse is in the instance the moment it arrives (§3.10).
-	if f.SelfPhase == PhaseGhost {
-		f.SelfPhase = PhaseAlive
-	}
 	f.epoch++
 	for _, b := range f.GoldenOwner.Bots {
 		if b.Online && b.InParty && b.Move != "stay" {
