@@ -65,7 +65,8 @@ pass.
 | `entrance_trigger` | 0 | Area trigger id of the entrance portal; lets a ghost whose corpse lies inside be taken in, where it runs to its corpse and reclaims it. |
 | `entrance_tele` | empty | `game_tele` row that puts a character at the entrance inside the instance (letters, digits, `_`). |
 | `outside_tele` | empty | `game_tele` row for the entrance outside, on the outer map. |
-| `portal` | absent | `{"map":N,"x":..,"y":..,"z":..}`: the entrance's area trigger centre on the outer map, where a run without GM rights walks to. |
+| `portal` | absent | `{"map":N,"x":..,"y":..,"z":..,"radius":R,"center":{"x":..,"y":..,"z":..}}`: the entrance's area trigger on the outer map, where a run without GM rights walks to. `radius` (optional, 1-100) is the trigger's reach: a walk that ends within it has entered the trigger, so the entrance is taken from there. `center` (optional, needs `radius`) is the trigger's own centre when the walkable point stands off it (the centre itself can lie on an isolated navmesh polygon): the reach is then measured from the centre, so a walk must end within `radius` less the distance from the point to the centre, and the loader refuses a centre that leaves the point outside the trigger. |
+| `outside_route` | absent | Points on the portal's map a run walks in order before the portal, each hop by the navmesh (`{"x":..,"y":..,"z":..}` each; needs `portal`): the step-wise ground when the mesh does not reach the portal in one route. Both `TRAVEL` and the recovery after a release walk it. |
 | `level_band` | absent | `[low, high]`, `1 <= low <= high <= 60`; the hired party takes the middle. |
 | `tank_min_hp` | absent | Least max health the hired tank should have; below it is a preflight warning. `100`-`20000`. |
 | `hire_composition` | built in | The hired party, one `class` or `class:role` per slot. |
@@ -214,7 +215,10 @@ tactics `kill_first` entries, then the boss, never the skull or cross on a `neve
 `ground` rule is not run; see [Boss tactics](boss-tactics.md) and
 [dungeon-play](dungeon-play.md#the-fights-plan-rules)), `needs_walk`, `radius` (search radius for a
 patrolling boss, default 30), `stand_pull`, `approach`, `hold`, `wait_s` (how long to wait at the point for a
-patrolling boss, 1-600), `skip_unreachable` (why the boss may stand out of reach), `no_spawn` (a non-blank reason the boss has no
+patrolling boss, 1-600), `patrol` (the boss's own beat, the same `entries`/`path`/`period_s`/`source` schema a pull
+group's patrol uses, its `entries` naming the boss: a player run waits at the point and then sweeps the path when the
+boss is not there; `plan-export` does not carry it, the run-leader rows have no patrol column),
+`skip_unreachable` (why the boss may stand out of reach), `no_spawn` (a non-blank reason the boss has no
 creature spawn row on the map: `plan-export --forever` then leaves out his own unit row and the boss row waits at his
 point for the summon; an explicit empty string is the same as leaving it out, and a `first` add on the same leg is
 refused — the module's boss search accepts any corpse on the step, so a static add's corpse would end the step as if

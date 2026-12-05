@@ -790,7 +790,7 @@ func (p *playRun) tankSightStand(ctx context.Context, group int, u Unit, budget 
 		// The stand walked to is the sample the server cleared: the arrival tolerance is the lead step's own, not the
 		// pull's PlayArriveYd (which could stop the agent short of the sample it asked about).
 		p.pullWalk = true
-		p.walkToWithin(ctx, at, PlaySightLeadArriveYd, false)
+		p.walkToWithin(ctx, at, PlaySightLeadArriveYd, false, true)
 		p.pullWalk = false
 		if p.stopReason != "" || p.stall != "" {
 			return false, true
@@ -838,7 +838,7 @@ func (p *playRun) tankSightStand(ctx context.Context, group int, u Unit, budget 
 			return false, true
 		}
 		p.pullWalk = true
-		p.walkToWithin(ctx, next, PlaySightLeadArriveYd, false)
+		p.walkToWithin(ctx, next, PlaySightLeadArriveYd, false, true)
 		p.pullWalk = false
 		if p.stopReason != "" || p.stall != "" {
 			return false, true
@@ -2089,7 +2089,7 @@ func (p *playRun) agentWalkTo(ctx context.Context, to Vec3, deadline time.Time) 
 	if dist3(p.self, to) <= PlayArriveYd {
 		return
 	}
-	route, err := p.ports.Walker.Path(p.self, to)
+	route, err := p.walkGoal(p.self, to)
 	if err != nil {
 		if errors.Is(err, ErrLinkLost) {
 			p.linkLost()
@@ -3041,7 +3041,10 @@ func (p *playRun) withGateBars(d map[string]any) map[string]any {
 }
 
 // boss is the leg's boss: the run walks to it (the plan's approach points first), waits for a patrolling boss that the
-// plan says waits, and pulls it. A boss the view never shows is not dead, so the run stops (bosses-alive).
+// plan says waits, and pulls it. A boss with a Patrol that the wait does not show is swept: the patrol path walked
+// point by point, forward and back to its first point, with the boss's unit checked at every point; seen, it is pulled
+// there. Still unseen after the sweep, the leg's boss is `boss_missed` and the run goes on (the clear stays false). A
+// boss without a Patrol is unchanged: the view never showing it stops the run (bosses-alive).
 func (p *playRun) boss(ctx context.Context) string {
 	// A player-led raid stops at the boss (SPEC #108 R4b): boss behaviour belongs to the server module's raid watch,
 	// never to the player's group. Onyxia's tunnel leg has no boss, so a run whose last leg is the tunnel ends at DONE.
@@ -3059,44 +3062,109 @@ func (p *playRun) boss(ctx context.Context) string {
 	if p.bossDone(b.Entry) {
 		return StateLegWalk
 	}
-	for _, wp := range append(append([]Vec3(nil), b.Approach...), b.Pos) {
-		p.walkTo(ctx, wp, false, false)
-		if p.stopReason != "" || p.stall != "" {
-			// #256: a death on the way to the boss is the regroup's; the boss walk resumes at the same point after it.
-			return ""
+	sweep := p.bossSweepOn && p.bossSweepLeg == leg.Index
+	if !sweep {
+		for _, wp := range append(append([]Vec3(nil), b.Approach...), b.Pos) {
+			// The boss's own points are not a route goal: the walk goes to them exactly, as a unit's position does.
+			p.walkToStrict(ctx, wp, false, false)
+			if p.stopReason != "" || p.stall != "" {
+				// #256: a death on the way to the boss is the regroup's; the boss walk resumes at the same point after it.
+				return ""
+			}
+			if p.pack >= 0 || !p.stranger.IsZero() {
+				return StatePull // a pack, or a hostile the plan does not know, in the way to the boss is fought first
+			}
 		}
-		if p.pack >= 0 || !p.stranger.IsZero() {
-			return StatePull // a pack, or a hostile the plan does not know, in the way to the boss is fought first
+		// A plan that says the boss waits 0 s means "it is there": the spawn's update can still trail the walk, so the
+		// look is given a pull's window rather than a single check. A roaming boss's own round is the window when its
+		// wait is unset: its point is empty for most of the beat.
+		wait := time.Duration(b.WaitS) * time.Second
+		switch {
+		case wait > 0:
+		case b.Patrol != nil:
+			wait = time.Duration(b.Patrol.PeriodS+30) * time.Second
+		default:
+			wait = p.lim.Pull
 		}
-	}
-	// A plan that says the boss waits 0 s means "it is there": the spawn's update can still trail the walk, so the
-	// look is given a pull's window rather than a single check.
-	wait := time.Duration(b.WaitS) * time.Second
-	if wait <= 0 {
-		wait = p.lim.Pull
-	}
-	deadline := p.now().Add(wait)
-	for {
-		if u, ok := p.bossUnit(b.Entry); ok {
-			// The pull begins here: the encounter starts the boss fight opens are this boss's (drainEncounters).
-			p.bossRun = true
-			p.bossGUID = u.GUID
-			p.bossSince = p.now()
-			clear(p.bossEnc)
-			return StatePull
+		p.bossWaitFrom = p.now()
+		deadline := p.now().Add(wait)
+		for {
+			if u, ok := p.bossUnit(b.Entry); ok {
+				return p.bossPull(u)
+			}
+			if !p.now().Before(deadline) {
+				break
+			}
+			if p.timeUp() {
+				p.stop("time")
+				return ""
+			}
+			if !p.sleep(ctx, p.lim.Poll) {
+				return ""
+			}
 		}
-		if !p.now().Before(deadline) {
+		if b.Patrol == nil {
 			p.stop("bosses-alive")
 			return ""
 		}
-		if p.timeUp() {
-			p.stop("time")
+		p.bossSweepOn, p.bossSweepLeg, p.bossSweepAt = true, leg.Index, 0
+	}
+	points := bossSweepPoints(b.Patrol.Path)
+	for p.bossSweepAt < len(points) {
+		// The patrol path is the boss's own: walked exactly, like the boss's position.
+		p.walkToStrict(ctx, points[p.bossSweepAt], false, false)
+		if p.stopReason != "" || p.stall != "" {
 			return ""
 		}
+		if p.pack >= 0 || !p.stranger.IsZero() {
+			return StatePull // the pack comes first; the sweep resumes at the same point after it
+		}
+		if u, ok := p.bossUnit(b.Entry); ok {
+			return p.bossPull(u)
+		}
+		// The wait between two points: the boss may walk into view while the run stands on this one.
 		if !p.sleep(ctx, p.lim.Poll) {
 			return ""
 		}
+		if u, ok := p.bossUnit(b.Entry); ok {
+			return p.bossPull(u)
+		}
+		p.bossSweepAt++
 	}
+	p.rec.Event(p.now(), "boss_missed", map[string]any{
+		"leg": p.legName(), "entry": b.Entry, "waited_s": p.now().Sub(p.bossWaitFrom).Seconds(), "swept_points": len(points),
+	})
+	p.bosses[bossKey(b.Entry)] = false
+	p.bossMissed[b.Entry] = true
+	p.bossSweepOn = false
+	return StateLegWalk
+}
+
+// bossPull starts the boss fight on the unit the view shows: the encounter starts the fight opens are this boss's
+// (drainEncounters), and the run pulls it.
+func (p *playRun) bossPull(u Unit) string {
+	p.bossRun = true
+	p.bossGUID = u.GUID
+	p.bossSince = p.now()
+	clear(p.bossEnc)
+	// The sweep that found him is spent: a boss whose fight resets starts its wait again, and the next pull is a wait
+	// at his point as any other, never a resume of the sweep that met him.
+	p.bossSweepOn = false
+	return StatePull
+}
+
+// bossSweepPoints is a patrol path as the sweep walks it: forward to its last point, then back to its first (the
+// shared last point is walked once).
+func bossSweepPoints(path []Vec3) []Vec3 {
+	if len(path) < 2 {
+		return append([]Vec3(nil), path...)
+	}
+	out := make([]Vec3, 0, 2*len(path)-1)
+	out = append(out, path...)
+	for i := len(path) - 2; i >= 0; i-- {
+		out = append(out, path[i])
+	}
+	return out
 }
 
 // --- the fight's small helpers ---

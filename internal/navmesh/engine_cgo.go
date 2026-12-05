@@ -83,6 +83,24 @@ func (e *engine) nearest(p, ext Vec3, include, exclude uint16) (Vec3, bool) {
 	return out, rc == 0
 }
 
+// nearestCandidates is the closest point of each walkable polygon to p within ext, nearest first (at most
+// candidates of them). The caller sees the order because the nearest may be refused (an avoid box, a walk the
+// walker cannot make) and the next tried.
+func (e *engine) nearestCandidates(p, ext Vec3, include, exclude uint16) []Vec3 {
+	const candidates = 16
+	var out [candidates * 3]float32
+	n := int(C.nd_nearest_candidates(e.h, cvec(&p), cvec(&ext), C.ushort(include), C.ushort(exclude),
+		(*C.float)(unsafe.Pointer(&out[0])), candidates))
+	if n <= 0 {
+		return nil
+	}
+	pts := make([]Vec3, n)
+	for i := range pts {
+		pts[i] = Vec3{out[3*i], out[3*i+1], out[3*i+2]}
+	}
+	return pts
+}
+
 // floors lists the surface heights at (x, y) between lo and hi with their polygon flags.
 func (e *engine) floors(x, y, lo, hi float32) ([]Floor, error) {
 	const most = 64 // nd_floors queries at most 64 polygons, so none is cut
