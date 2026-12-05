@@ -1309,6 +1309,9 @@ func TestReviveRouteClearChecksTheWholeRoute(t *testing.T) {
 	if !reviveRouteClear([]Vec3{from, {-40, 0, 0}}, from, []Unit{{Entry: 100, Pos: Vec3{15, 0, 0}}}) {
 		t.Fatal("a route from inside a pack's 20 yd that moves away from it was blocked")
 	}
+	if reviveRouteClear([]Vec3{from, {0, 50, 0}}, from, []Unit{{Entry: 100, Pos: Vec3{0, 4, 0}}}) {
+		t.Fatal("a route that crosses a hostile 4 yd ahead inside the leave stretch is clear; want it rejected")
+	}
 }
 
 // TestPlayRaidWipeReviveChecksTheGroundBeforeEveryRaise: the leader's ground was clear when the first raise went out
@@ -1385,6 +1388,47 @@ func TestPlayRaidWipeReviveLeaderDiesWhileWaiting(t *testing.T) {
 	}
 	if lines := playReviveLines(rig.fake); len(lines) != 0 {
 		t.Fatalf("revive lines = %v; want none after the leader died", lines)
+	}
+}
+
+// TestPlayRaidWipeReviveAStaleRosterRowIsNotADeath: the roster keeps every bot dead after its raise (the push lags a
+// corpse raise outside the leader's view); the module's `not dead` answer marks the row stale, so the watch does not
+// count the reads as deaths and the recovery does not stop in its loop.
+func TestPlayRaidWipeReviveAStaleRosterRowIsNotADeath(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	rig.fake.FreezeRoster() // every raise below sits behind these dead rows until a stats request
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if strings.HasPrefix(p.stopReason, "revive loop:") {
+		t.Fatalf("stop = %q; want no loop stop for a stale roster row", p.stopReason)
+	}
+	p.rec.Finish(p.now(), p.stopReason, "")
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	if n := len(events(tf, "revive_loop")); n != 0 {
+		t.Fatalf("revive_loop events = %d; want none", n)
+	}
+}
+
+// TestPlayRaidWipeReviveANoReplyIsAskedAgain: the module's answer to the first raise is lost; the driver asks again
+// after its retry wait, from its own check and pace, so the bot is still raised once and the raid recovered.
+func TestPlayRaidWipeReviveANoReplyIsAskedAgain(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	bot := group.Tanks[0] // the first member asked
+	rig.fake.ReviveNoReply = 1
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if n := playCountLines(rig.fake.Actions, ".bot revive "+bot+" here"); n != 2 {
+		t.Fatalf("%s got %d revive lines; want 2 (the lost reply, then the driver's retry)", bot, n)
+	}
+	if n := len(playReviveLines(rig.fake)); n != 20 {
+		t.Fatalf("revive lines = %d; want 20 (19 bots and one retry)", n)
 	}
 }
 

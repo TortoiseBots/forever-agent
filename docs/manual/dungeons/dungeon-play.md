@@ -221,8 +221,11 @@ like any packet — and each attempt is a `bot_revive` event (the member's slot,
 code). An in-combat, requester-dead or teleporting refusal is asked again after two seconds and a cooldown after the
 seconds its reply names; a `here` destination refusal (the codes the raise shares with `.bot summon`) is asked once
 more without `here`, which raises the bot at its corpse for the recovery's own follow/summon ladder to bring over. A
-raised bot is watched for 30 s: one that dies again inside it is raised again at the same spot, at most two extra
-times per wipe, and a third death stops the recovery named `revive loop: <bot> died 3 times`. Revive off, a hardcore
+lost reply is asked again by the recovery after the same two seconds, behind its fresh ground check (the port sends the
+line once). A raised bot is watched for 30 s: one that dies again inside it is raised again at the same spot, at most
+two extra times per wipe, and a third death stops the recovery named `revive loop: <bot> died 3 times`; a roster row
+that still says dead after the module answered `not dead` is a stale push, not another death, and is waited out.
+Revive off, a hardcore
 realm and a battleground leave the bot to the recovery's 10-minute deadline, which stops the run `wipe-unrecovered` as
 before. `gm_lines` stays 0: the raise is a player command.
 

@@ -55,7 +55,8 @@ const (
 
 // reviveTarget is one bot the recovery raises: its next attempt's time, whether that attempt leaves `here` off (the
 // raise at the corpse, after the destination refused), when its last raise succeeded (zero before it), how many times
-// the watch saw it die again, and whether it is finished.
+// the watch saw it die again, whether the module said it was up (a stale roster row is then no death), and whether it
+// is finished.
 type reviveTarget struct {
 	name      string
 	due       time.Time
@@ -63,6 +64,7 @@ type reviveTarget struct {
 	raisedAt  time.Time
 	downReads int
 	deaths    int
+	up        bool
 	done      bool
 }
 
@@ -139,6 +141,11 @@ func (p *playRun) reviveBots(ctx context.Context, names []string, deadline time.
 			// The bot was raised: a roster row that is still dead may be one push behind, so it is read, not trusted
 			// as a death on its first poll; the watch reads it again until the window closes.
 			if !p.downNamed(t.name) {
+				t.up, t.downReads, t.due = false, 0, now.Add(p.lim.Poll)
+				continue
+			}
+			if t.up {
+				// The module answered `not dead` after a dead row: the row is a stale push, not another death.
 				t.downReads, t.due = 0, now.Add(p.lim.Poll)
 				continue
 			}
@@ -183,6 +190,12 @@ func (p *playRun) reviveBots(ctx context.Context, names []string, deadline time.
 		sent++
 		here := !t.inPlace
 		r, err := p.reviveOne(ctx, t.name, here)
+		if errors.Is(err, botcmd.ErrNoReply) {
+			// The module's answer never came: the line may or may not have been read, so the next attempt is asked
+			// by the driver, behind the ground check and the pacing, not resent inside the port.
+			t.due = p.now().Add(reviveRetry)
+			continue
+		}
 		if err != nil && !errors.Is(err, botcmd.ErrRefused) {
 			if p.fatal(err) {
 				return false
@@ -214,10 +227,9 @@ func (p *playRun) reviveBots(ctx context.Context, names []string, deadline time.
 			t.due = now.Add(wait)
 		case botcmd.ReviveNotDead:
 			// A watch's re-raise that finds the bot up means the roster was a push behind, not that it died: the
-			// watch goes on from the raise it already had.
+			// dead rows are stale, the death count clears, and the watch runs out from the raise it already had.
 			if t.deaths > 0 {
-				// The bot is up: the watch goes on from this reading, not from a raise that never happened.
-				t.raisedAt, t.downReads, t.due = now, 0, now.Add(p.lim.Poll)
+				t.up, t.downReads, t.deaths, t.due = true, 0, 0, now.Add(p.lim.Poll)
 				continue
 			}
 			t.done = true
@@ -495,9 +507,9 @@ func (p *playRun) reviveWalk(ctx context.Context, to Vec3, until time.Time) (rea
 // reviveRouteClear reports whether a route keeps reviveRouteYd away from every live hostile after its own first
 // reviveLeaveYd: the leader standing inside a pack still has to walk out of it, and nothing after that may pass one.
 // Every stretch of the route is read, not only the navmesh's corners: a straight leg over a pack passes it. The pack
-// the leader already stands in (a hostile inside reviveRouteYd of from) is walked out of, not through: every stretch
-// keeps the distance the leader already holds to it (one yard of slack), so a route that closes in is not clear. The
-// stretch distances are 3-D: a hostile above or below the route is not on it.
+// the leader already stands in (a hostile inside reviveRouteYd of from) is walked out of, not through: every stretch,
+// the first leave stretch included, keeps the distance the leader already holds to it (one yard of slack), so a
+// route that closes in is not clear. The stretch distances are 3-D: a hostile above or below the route is not on it.
 func reviveRouteClear(points []Vec3, from Vec3, units []Unit) bool {
 	if len(points) < 2 {
 		// A lone point is a route of no length: its own ground still counts.
@@ -537,16 +549,15 @@ func reviveRouteClear(points []Vec3, from Vec3, units []Unit) bool {
 			if u.Dead || u.Friendly {
 				continue
 			}
-			d := distToSegment3(u.Pos, start, b)
 			if held := dist3(from, u.Pos); held < reviveRouteYd {
-				// The pack the leader stands in is walked out of, not through: no stretch comes closer to it
-				// than the leader already stands, one yard of slack aside.
-				if d < held-1 {
+				// The pack the leader stands in is walked out of, not through: no stretch of the route, the first
+				// leave stretch included, comes closer to it than the leader already stands, one yard aside.
+				if distToSegment3(u.Pos, a, b) < held-1 {
 					return false
 				}
 				continue
 			}
-			if d < reviveRouteYd {
+			if distToSegment3(u.Pos, start, b) < reviveRouteYd {
 				return false
 			}
 		}

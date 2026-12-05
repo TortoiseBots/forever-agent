@@ -485,7 +485,9 @@ func (o *playOwner) Summon(ctx context.Context, bot string) (botcmd.Reply, error
 }
 
 func (o *playOwner) Revive(ctx context.Context, bot string, here bool) (botcmd.Reply, error) {
-	r, err := retryBotNoReply(ctx, o, "revive", func() (botcmd.Reply, error) { return o.c.Revive(ctx, bot, here) })
+	// A raise is safety-gated line by line in the driver, so it is not resent here: a missing answer goes back to
+	// the driver, which asks again behind its own fresh ground check and pace (play_revive.go).
+	r, err := o.c.Revive(ctx, bot, here)
 	return r, dungeonPortErr(err)
 }
 

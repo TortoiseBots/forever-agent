@@ -961,6 +961,22 @@ func TestPlaySessionOwnerRetriesOnceOnUnrelatedChatNoReply(t *testing.T) {
 	}
 }
 
+func TestPlaySessionReviveIsNotResentWithoutTheDriversChecks(t *testing.T) {
+	s, sc := newPlaySession(t)
+	attempts := 0
+	sc.onSay = func(text string) {
+		if text == ".bot revive Botone here" {
+			attempts++
+			// No .bot line: the answer is lost, as when unrelated chat closes the collector.
+			sc.sys("Something unrelated happened")
+		}
+	}
+	o := newPlayOwner(s)
+	if _, err := o.Revive(context.Background(), "Botone", true); !errors.Is(err, botcmd.ErrNoReply) || attempts != 1 {
+		t.Fatalf("revive no-reply: err=%v sends=%d; want ErrNoReply after one send (the driver asks again)", err, attempts)
+	}
+}
+
 func TestPlaySessionGroupMarkRetriesAndIsNonFatal(t *testing.T) {
 	s, sc := newPlaySession(t)
 	partyScene(t, s)

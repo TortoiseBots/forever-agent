@@ -173,6 +173,9 @@ type PlayFake struct {
 	// OnRevive, when set, is asked after the module raised that bot: a test scripts a pack walking onto the ground
 	// the raise went out from.
 	OnRevive func(f *PlayFake, name string)
+	// ReviveNoReply is how many `.bot revive` calls answer no reply (the line is sent, the module answers nothing):
+	// a test scripts a lost reply the driver has to ask again for, behind its own checks.
+	ReviveNoReply int
 	// WalkBlock, when set, is the walk instead of the straight move: a test scripts a walker that blocks until its
 	// context ends (the walk-back bound's own case).
 	WalkBlock func(ctx context.Context) error
@@ -829,6 +832,11 @@ func (m *PlayModule) Revive(ctx context.Context, name string, here bool) (botcmd
 		arg = "here"
 	}
 	m.f.sendArg(botcmd.VerbRevive, name, arg)
+	if m.f.ReviveNoReply > 0 {
+		// The line went out; the module's answer was lost. The driver's own retry is the next attempt.
+		m.f.ReviveNoReply--
+		return botcmd.Reply{}, botcmd.ErrNoReply
+	}
 	if m.f.NoAnswer[strings.ToLower(name)] {
 		return m.GoldenOwner.refuse(botcmd.VerbRevive, name, "no-answer", "the bot does not answer the player's lines")
 	}
