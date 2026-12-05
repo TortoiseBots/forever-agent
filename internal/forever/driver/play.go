@@ -474,6 +474,11 @@ type playRun struct {
 	looted      map[wire.GUID]bool
 	// deadFrom is where the run goes back to once the character is up: the fight it died in.
 	deadFrom string
+	// reviveFights counts the hostiles the outside walk back has stopped for; PlayReviveFights bounds it, and it is
+	// reset when the leader starts a walk back from the graveyard.
+	reviveFights int
+	// reviveStatsErr records the rest's first failed member-stats request (as gateStatsErr does for the boss gate).
+	reviveStatsErr bool
 
 	// The record's evidence (play_record.go): who says each bot's class and level, inFight whether a fight is on (the
 	// frames' combat flag), the frames written and the combat log's cursor and counters.

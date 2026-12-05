@@ -1,5 +1,9 @@
 # Directory Update Log
 
+## 2026-12-06
+
+* **Fix**: [Wailing Caverns'](dungeons/plans.md) revive walk back survives its open-world road: before an alive character walks the plan's `outside_route` to the portal it rests at the graveyard (the class's own rest, up to 60 s) to 90 per cent health and mana and waits for the released party to stand beside it. A hostile that attacks the party is fought where it stands and the walk resumes from its hop, and one walk stops for at most three fights (`revive walk: fights spent`); the existing `revive walk: leader died` stop stays. [forever dungeon-play](dungeons/dungeon-play.md#the-recovery-after-a-release), [stop reasons](dungeons/stop-reasons.md).
+
 ## 2026-12-05
 
 * **Fix**: [Wailing Caverns'](dungeons/plans.md) graveyard walk back reaches the portal again: the map 1 v16 mesh has the entrance plateau and the sinkhole bowl as two components (no walkable polygon between z 50 and z 89 at the pit, so the upper spiral is not in the mesh), and the plan carries an `outside_route` point where the walk's own point lookup crosses the seam. `TRAVEL` and the recovery walk it, a character already at the portal (or on the cave-mouth side) skips it, and a leader killed on the alive walk back stops `revive walk: leader died` instead of walking on and sending the entrance trigger as a corpse. [forever dungeon-play](dungeons/dungeon-play.md), [stop reasons](dungeons/stop-reasons.md).

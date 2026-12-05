@@ -155,13 +155,18 @@ cases end differently:
   else `PlayArriveYd` (2 yd).
 - **The server revived the character ALIVE at the entrance graveyard** (an instance's entrance graveyard revives at
   the teleport): the run waits up to 5 s for the server's answer before choosing alive over ghost (the revive lands
-  with the map change), then records `revived_outside` (`map`) when the character is outside the instance's map, walks the
-  plan's `outside_route` points (only when its own route to the portal is not complete) and then the portal with its
-  normal walk, takes the entrance trigger, and carries on into the wipe/regroup flow. It re-reads the character's phase
-  after every point and leg: a leader killed on the way back stops `revive walk: leader died` and never sends the
-  entrance trigger as a corpse. It never makes a ghost walk for an alive character and never waits for the bots at the
-  portal (they are inside or down); after the map change it goes back to the fight it died in or to the party's
-  recovery, as after any death.
+  with the map change), then records `revived_outside` (`map`) when the character is outside the instance's map. Before
+  it walks it rests at the graveyard (the class's own rest): it waits up to 60 s for 90 per cent health (and mana, for
+  a mana class) and for the released party to stand on the graveyard ground within 40 yd, so the party walks together;
+  a bar or a member still short at the bound does not stop the walk. It then walks the plan's `outside_route` points
+  (only when its own route to the portal is not complete) and the portal with its normal walk, takes the entrance
+  trigger, and carries on into the wipe/regroup flow. A hostile that attacks the party on the way is not walked
+  through: the walk pauses, the party fights it where it stands, and the walk resumes from its hop; one walk stops for
+  at most three such fights (`revive walk: fights spent`). It re-reads the character's phase after every point and
+  leg: a leader killed on the way back stops `revive walk: leader died` and never sends the entrance trigger as a
+  corpse. It never makes a ghost walk for an alive character and never waits for the bots at the portal (they are
+  inside or down); after the map change it goes back to the fight it died in or to the party's recovery, as after any
+  death.
 
 A recovery that cannot reach the portal stops `recover:path` and writes `ghost_path_failed` (`from`, `to`, `left_yd`,
 `kind`, `alive` — whether the character was alive rather than a ghost — and `route_points`, the route's point count).
