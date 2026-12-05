@@ -848,8 +848,42 @@ func (p *Priority) action(swings []string) *Action {
 			}
 			return castFrostNova(ctx, c, sid)
 		}
+	} else if a.Do == nil && p.SpellID != 0 {
+		prevTarget := a.Target
+		a.Target = func(c *Ctx) world.GUID {
+			if isFrostNovaAction(c, a) || prevTarget == nil {
+				return c.Self.GUID
+			}
+			return prevTarget(c)
+		}
+		a.Possible = func(c *Ctx) bool {
+			if isFrostNovaAction(c, a) {
+				return ValNovaMobs.Get(c) > 0
+			}
+			return true
+		}
+		a.Do = func(ctx context.Context, c *Ctx) error {
+			sid, ok := a.spell(c)
+			if !ok {
+				return nil
+			}
+			if isFrostNovaAction(c, a) {
+				return castFrostNova(ctx, c, sid)
+			}
+			return c.cast(ctx, sid, a.Target(c))
+		}
 	}
 	return a
+}
+
+func isFrostNovaAction(c *Ctx, a *Action) bool {
+	if strings.EqualFold(a.Spell, "Frost Nova") {
+		return true
+	}
+	if id, ok := a.spell(c); ok && c.Data != nil {
+		return strings.EqualFold(c.Data.Name(id), "Frost Nova")
+	}
+	return false
 }
 
 // trigger builds the condition function of the entry.

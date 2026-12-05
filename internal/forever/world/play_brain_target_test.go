@@ -550,4 +550,127 @@ id	name
 			t.Fatalf("expected Frostbolt at skull when Nova is vetoed, got casts=%+v", casts)
 		}
 	})
+	t.Run("spell_id rotation Frost Nova also skips unknown-faction Polymorphed add", func(t *testing.T) {
+		const idRot = `{"version": 1, "name": "fa353_id_nova", "class": "mage", "spec": "frost",
+			"replaces": ["mage_frost"],
+			"priorities": [
+				{"id": "nova", "spell_id": 122, "level": 10, "target": "self", "band": "high", "threat": "aoe",
+				 "when": {"mobs_in_reach_min": 1, "mobs_lacking_aura": "Frost Nova"}},
+				{"id": "bolt", "spell_id": 116, "level": 4, "target": "fight"}
+			]}`
+		if _, err := brain.RotationNamed("fa353_id_nova"); err != nil {
+			r, err := brain.ParseRotationWith([]byte(idRot), portSpellSource{tab})
+			if err != nil {
+				t.Fatalf("ParseRotationWith: %v", err)
+			}
+			if err := brain.RegisterRotation(r); err != nil {
+				t.Fatalf("RegisterRotation: %v", err)
+			}
+		}
+		f, s := newBrainTargetSession(t)
+		s.opts.spellTable = tab
+		s.spellData = nil
+		s.ownSpell = nil
+		s.spellbook().add(122)
+		s.syncKnown()
+		sheep := unitGUID(552)
+		addBrainUnit(t, s, brainUnitSpec{guid: sheep, typ: objects.TypeUnit, x: 1004, y: 2001, z: 50,
+			entry: 6, faction: 0, inCombat: true, level: 16, health: 500, maxHealth: 500})
+		dispatchSpellPacket(t, s, wire.SMSGAuraUpdate, buildAuraUpdate(sheep, 1, 118))
+
+		p := newPlayPlayer(context.Background(), s)
+		if err := p.useBrain("rot:fa353_id_nova", nil, "run-1"); err != nil {
+			t.Fatalf("useBrain: %v", err)
+		}
+		var casts []targetCast
+		p.castPort = func(_ context.Context, spell uint32, target wire.GUID) (string, error) {
+			casts = append(casts, targetCast{spell: spell, target: target})
+			return "success", nil
+		}
+		if err := p.Attack(f.target); err != nil {
+			t.Fatalf("Attack: %v", err)
+		}
+		for range 4 {
+			f.now = f.now.Add(time.Second)
+			if err := p.FightTick(context.Background(), f.target); err != nil {
+				t.Fatalf("FightTick: %v", err)
+			}
+		}
+		for _, c := range casts {
+			if c.spell == 122 {
+				t.Fatalf("spell_id Frost Nova fired near unknown-faction Polymorphed add: casts=%+v", casts)
+			}
+		}
+		if len(casts) == 0 || casts[0].spell != 116 {
+			t.Fatalf("expected Frostbolt at skull when spell_id Nova is vetoed, got casts=%+v", casts)
+		}
+	})
+}
+
+// TestPlayCastBadTargetsDoNotAccumulateAcrossTargets verifies that dead/departed targets and consecutive
+// bad-target refusals across distinct targets do not trigger the 30 s spell-wide hold, while repeated
+// refusals on the same live target still do.
+func TestPlayCastBadTargetsDoNotAccumulateAcrossTargets(t *testing.T) {
+	ctx := context.Background()
+	t.Run("distinct live targets reset streak", func(t *testing.T) {
+		f, s := newBrainTargetSession(t)
+		p := newPlayPlayer(ctx, s)
+		p.castPort = func(context.Context, uint32, wire.GUID) (string, error) {
+			return "bad targets", nil
+		}
+		for i := range playCastRefusalLimit + 1 {
+			m := unitGUID(uint64(600 + i))
+			addBrainUnit(t, s, brainUnitSpec{guid: m, typ: objects.TypeUnit, x: 1005, y: 2000, z: 50,
+				entry: 6, faction: brainMobFaction, inCombat: true, level: 16, health: 500, maxHealth: 500})
+			if out, err := p.Cast(ctx, 116, m); err != nil || out != "bad targets" {
+				t.Fatalf("cast %d on distinct target %s: out=%q err=%v", i, m, out, err)
+			}
+		}
+		p.castPort = func(context.Context, uint32, wire.GUID) (string, error) {
+			return "success", nil
+		}
+		if out, err := p.Cast(ctx, 116, f.target); err != nil || out != "success" {
+			t.Fatalf("fresh target after distinct-target refusals: out=%q err=%v", out, err)
+		}
+	})
+
+	t.Run("dead targets excluded from streak", func(t *testing.T) {
+		f, s := newBrainTargetSession(t)
+		p := newPlayPlayer(ctx, s)
+		p.castPort = func(context.Context, uint32, wire.GUID) (string, error) {
+			return "bad targets", nil
+		}
+		for i := range playCastRefusalLimit + 1 {
+			m := unitGUID(uint64(620 + i))
+			addBrainUnit(t, s, brainUnitSpec{guid: m, typ: objects.TypeUnit, x: 1005, y: 2000, z: 50,
+				entry: 6, faction: brainMobFaction, inCombat: true, level: 16, health: 0, maxHealth: 500})
+			if out, err := p.Cast(ctx, 116, m); err != nil || out != "bad targets" {
+				t.Fatalf("cast %d on dead target: out=%q err=%v", i, out, err)
+			}
+		}
+		if _, err := p.Cast(ctx, 116, f.target); err != nil {
+			t.Fatalf("live target held after dead-target refusals: %v", err)
+		}
+	})
+
+	t.Run("same live target still holds on 6th refusal", func(t *testing.T) {
+		f, s := newBrainTargetSession(t)
+		p := newPlayPlayer(ctx, s)
+		calls := 0
+		p.castPort = func(context.Context, uint32, wire.GUID) (string, error) {
+			calls++
+			return "bad targets", nil
+		}
+		for i := range playCastRefusalLimit {
+			if out, err := p.Cast(ctx, 116, f.target); err != nil || out != "bad targets" {
+				t.Fatalf("cast %d: out=%q err=%v", i, out, err)
+			}
+		}
+		if _, err := p.Cast(ctx, 116, f.target); err == nil {
+			t.Fatal("same live target was not held after 5 refusals")
+		}
+		if calls != playCastRefusalLimit {
+			t.Fatalf("calls=%d, want %d", calls, playCastRefusalLimit)
+		}
+	})
 }

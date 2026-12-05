@@ -38,13 +38,27 @@ const (
 // castRefusal is the run's memory of one spell's refusals by the server.
 type castRefusal struct {
 	reason string
+	target wire.GUID
 	count  int
 	until  time.Time
 }
 
+func targetSpecificRefusal(outcome string) bool {
+	norm := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(outcome)), "_", " ")
+	switch norm {
+	case "bad targets", "bad implicit targets", "targets dead", "target dead",
+		"out of range", "too close", "line of sight", "target not in line of sight",
+		"not infront", "not in front", "unit not infront", "unit not in front",
+		"immune", "target enemy", "target friendly":
+		return true
+	}
+	return false
+}
+
 // Cast is the Player port's cast: one spell through the session's cast port, at target (zero is the caster). A
 // refusal the server names is the outcome; the fifth identical refusal in a row holds the spell, and a later call
-// answers an error before anything is sent.
+// answers an error before anything is sent. Target-specific refusals reset when the target changes and exclude
+// confirmed dead, departed, or unattackable targets so unrelated deaths do not disable a spell.
 func (p *playPlayer) Cast(ctx context.Context, spell uint32, target wire.GUID) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -52,7 +66,9 @@ func (p *playPlayer) Cast(ctx context.Context, spell uint32, target wire.GUID) (
 	s := p.s
 	now := s.Now()
 	if h, ok := p.castRefused[spell]; ok && !h.until.IsZero() && now.Before(h.until) {
-		return "", fmt.Errorf("cast: spell %d is held after %d refusals (%s)", spell, h.count, h.reason)
+		if !targetSpecificRefusal(h.reason) || h.target == target {
+			return "", fmt.Errorf("cast: spell %d is held after %d refusals (%s)", spell, h.count, h.reason)
+		}
 	}
 	outcome, err := p.castPort(ctx, spell, target)
 	if err != nil {
@@ -62,9 +78,15 @@ func (p *playPlayer) Cast(ctx context.Context, spell uint32, target wire.GUID) (
 		delete(p.castRefused, spell)
 		return outcome, nil
 	}
+	targetScoped := targetSpecificRefusal(outcome)
+	if targetScoped && !target.IsZero() && s.world != nil {
+		if _, liveErr := s.liveUnit(target); liveErr != nil {
+			return outcome, nil
+		}
+	}
 	h := p.castRefused[spell]
-	if h.reason != outcome {
-		h = castRefusal{reason: outcome}
+	if h.reason != outcome || (targetScoped && h.target != target) {
+		h = castRefusal{reason: outcome, target: target}
 	}
 	h.count++
 	if h.count >= playCastRefusalLimit {
