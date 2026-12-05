@@ -55,8 +55,8 @@ const (
 	// leader ended it at or above half health and the fight lasted no longer than 45 s. Either one missed counts it.
 	PlayReviveFightHP   = 50
 	PlayReviveFightTime = 45 * time.Second
-	// PlayReviveFightRearm is how far the leader must come toward the portal after a counted fight before the count is
-	// forgiven: a walk that made this much ground is not the walk the mobs pinned.
+	// PlayReviveFightRearm is how much of the recovery route the leader must walk after a counted fight before the
+	// count is forgiven: a walk that made this much ground is not the walk the mobs pinned.
 	PlayReviveFightRearm = 60.0
 	// PlayReviveFightRestHP is the health below which the walk rests again between its fights, out of combat: the
 	// same standing wait and PlayReviveRest cap as the graveyard's rest.
@@ -197,7 +197,7 @@ func (p *playRun) ghostRun(ctx context.Context) bool {
 		// or down and is not waited for. A run already at the portal has nothing to wait for.
 		if alive && dist3(p.self, portal.Pos) > p.walkReach(portal.Pos) {
 			p.reviveFights, p.reviveFightsCounted = 0, 0
-			p.reviveWalkFrom, p.reviveWalkFromSet = 0, false
+			p.reviveWalkYd, p.reviveRestAttacker = 0, wire.EmptyGUID
 			if !p.reviveRest(ctx) {
 				return false
 			}
@@ -325,7 +325,8 @@ func (p *playRun) reviveRest(ctx context.Context) bool {
 	deadline := started.Add(PlayReviveRest)
 	p.refreshSelf()
 	p.rec.Event(started, "revive_rest", p.reviveRestRow())
-	if err := p.ports.Player.Rest(ctx, PlayReviveRest); err != nil {
+	attacker, err := p.ports.Player.Rest(ctx, PlayReviveRest)
+	if err != nil {
 		if errors.Is(err, ErrLinkLost) {
 			p.linkLost()
 		} else {
@@ -333,9 +334,19 @@ func (p *playRun) reviveRest(ctx context.Context) bool {
 		}
 		return false
 	}
+	if !attacker.IsZero() {
+		// The rest ended on an attack the session saw before the unit's target field did: outsideAttacker picks it up
+		// by guid, so the walk fights it instead of resting through the hits.
+		p.reviveRestAttacker = attacker
+	}
 	statsAt := started
 	for {
 		now := p.now()
+		if p.ports.Player.Phase() != PhaseAlive {
+			// A corpse does not rest: the walk's own named loss, not the rest's cap.
+			p.stop("revive walk: leader died")
+			return false
+		}
 		if !now.Before(statsAt) {
 			if !p.reviveStats(ctx) {
 				return false
@@ -420,11 +431,27 @@ func (p *playRun) reviveStats(ctx context.Context) bool {
 
 // outsideAttacker is the nearest live hostile whose current target is a party member: the mob that attacked the walk
 // back. The outside map has no plan packs, so any hostile targeting the party is the walk's to fight, unlike the
-// instance's patrol hold, which only knows what the plan does.
+// instance's patrol hold, which only knows what the plan does. A unit the session's rest saw attack the character is
+// one the target field may not name yet, and it is that fight as well; the signal is used once.
 func (p *playRun) outsideAttacker() (Unit, bool) {
+	units := p.ports.World.Units()
+	if g := p.reviveRestAttacker; !g.IsZero() {
+		// The rest's unit is the walk's fight until it is dead or gone: it may have no party target yet, and the
+		// rest's own check and the walk's must both see the same unit.
+		for _, u := range units {
+			if u.GUID != g {
+				continue
+			}
+			if !u.Dead && !u.Friendly && !p.partyOwned(u) && !p.strangerGaveUp[u.GUID] {
+				return u, true
+			}
+			break
+		}
+		p.reviveRestAttacker = wire.EmptyGUID
+	}
 	var best Unit
 	bestD := math.Inf(1)
-	for _, u := range p.ports.World.Units() {
+	for _, u := range units {
 		if u.Dead || u.Friendly || p.partyOwned(u) || u.Target.IsZero() || !p.partyMember(u.Target) {
 			continue
 		}
@@ -520,7 +547,7 @@ func (p *playRun) restoreOutsidePull(s outsidePullState) {
 // here. The instance's pull fields are saved before it and put back after it, so the pack the leader died at is still
 // the pull afterDeath reads.
 func (p *playRun) outsideFight(ctx context.Context, u Unit) bool {
-	p.reviveWalkProgress()
+	p.reviveWalkRearm()
 	if p.reviveFightsCounted >= PlayReviveFights {
 		p.rec.Event(p.now(), "revive_fight_cap", map[string]any{
 			"fights": p.reviveFights, "counted": p.reviveFightsCounted, "guid": u.GUID.String(), "entry": u.Entry,
@@ -562,18 +589,15 @@ func (p *playRun) outsideFight(ctx context.Context, u Unit) bool {
 	if !p.aliveElseStop() {
 		return false
 	}
-	// The judgement reads the leader's bars, and the roster row is only as fresh as the server's last push.
-	if !p.reviveStats(ctx) {
-		return false
-	}
 	p.countOutsideFight(took)
 	return true
 }
 
 // countOutsideFight counts one walk-back fight against PlayReviveFights when it went badly: the leader ended it below
 // PlayReviveFightHP of its health, or it lasted past PlayReviveFightTime. A quick win above both bars does not count,
-// and neither does a bar the roster cannot read (the fight's length alone decides then). A counted fight moves the
-// line PlayReviveFightRearm's forgiveness is measured from.
+// and neither does a bar the roster cannot read (the fight's length alone decides then). The bars are sampled here, as
+// the fight's end, not after a stats round trip (regeneration would move them); selfMember prefers the model's own
+// health for the leader. A counted fight restarts the walked-route odometer.
 func (p *playRun) countOutsideFight(took time.Duration) {
 	bad := took > PlayReviveFightTime
 	row := map[string]any{"fight": p.reviveFights, "took_ms": took.Milliseconds()}
@@ -587,34 +611,21 @@ func (p *playRun) countOutsideFight(took time.Duration) {
 		return
 	}
 	p.reviveFightsCounted++
+	p.reviveWalkYd = 0
 	row["counted"] = p.reviveFightsCounted
-	if portal := p.route.Portal; portal != nil {
-		p.refreshSelf()
-		p.reviveWalkFrom, p.reviveWalkFromSet = dist3(p.self, portal.Pos), true
-	}
 	p.rec.Event(p.now(), "revive_fight_counted", row)
 }
 
-// reviveWalkProgress forgives the walk's counted fights once the leader has come PlayReviveFightRearm yards nearer
-// the portal since the last of them: a walk that made that much ground is not the walk the mobs pinned, so the cap
-// re-arms and the next bad fight is the first of a new count. Progress is the straight distance to the portal, which
-// is the walk's own direction (every leg of it heads there); the reference is the last counted fight's distance, so
-// ground made before a fight does not forgive it.
-func (p *playRun) reviveWalkProgress() {
-	portal := p.route.Portal
-	if portal == nil {
+// reviveWalkRearm forgives the walk's counted fights once the leader has walked PlayReviveFightRearm yards of its
+// recovery route since the last counted fight: a walk that made that much ground is not the walk the mobs pinned, so
+// the cap re-arms and the next bad fight is the first of a new count. The odometer counts the route the walk covers
+// (the plan's points, the navmesh legs between them, and the hop a fight's resume adds), not a straight line to the
+// portal: a route that curves away before it comes back still earns its progress.
+func (p *playRun) reviveWalkRearm() {
+	if p.reviveWalkYd < PlayReviveFightRearm {
 		return
 	}
-	p.refreshSelf()
-	d := dist3(p.self, portal.Pos)
-	if !p.reviveWalkFromSet {
-		p.reviveWalkFrom, p.reviveWalkFromSet = d, true
-		return
-	}
-	if p.reviveWalkFrom-d >= PlayReviveFightRearm {
-		p.reviveFightsCounted = 0
-		p.reviveWalkFrom = d
-	}
+	p.reviveFightsCounted, p.reviveWalkYd = 0, 0
 }
 
 // ghostTries is how many routes a released ghost walks for the portal: a partial route is walked to its end and the
@@ -704,6 +715,8 @@ func (p *playRun) walkAliveOutside(ctx context.Context, to Vec3) bool {
 				p.playerErr(err, "recover")
 				return false
 			}
+			// The route the walk covers is the cap's progress: a route that curves away from the portal still earned it.
+			p.reviveWalkYd += segYd(seg)
 			if !p.outsideClear(ctx) {
 				return false
 			}
@@ -716,6 +729,15 @@ func (p *playRun) walkAliveOutside(ctx context.Context, to Vec3) bool {
 			return failed(string(route.Kind), len(route.Points))
 		}
 	}
+}
+
+// segYd is the length of one walk segment: the route the walk actually covers.
+func segYd(seg [][3]float32) float64 {
+	var d float64
+	for i := 1; i < len(seg); i++ {
+		d += dist3(Vec3(seg[i-1]), Vec3(seg[i]))
+	}
+	return d
 }
 
 // resumeSegment trims a walk segment's leading hops to the one nearest the leader after a fight (or any other move

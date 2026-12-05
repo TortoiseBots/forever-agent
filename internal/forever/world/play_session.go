@@ -931,16 +931,17 @@ func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 
 // Rest waits, standing still, for the agent's own health to regenerate to the fight-check's bar and returns; it sends
 // no sit, eat or drink: the session has no call for any of them. The run reads the bars it needs itself (and waits for
-// the rest of the party where it does).
-func (p *playPlayer) Rest(ctx context.Context, limit time.Duration) error {
+// the rest of the party where it does). The unit that attacked the character during the wait is returned (empty when
+// none did), so the caller can fight it instead of standing in a fight it ignores.
+func (p *playPlayer) Rest(ctx context.Context, limit time.Duration) (wire.GUID, error) {
 	if err := p.s.linkDead(); err != nil {
-		return dungeonPortErr(err)
+		return wire.EmptyGUID, dungeonPortErr(err)
 	}
 	if p.s.mover == nil {
-		return nil
+		return wire.EmptyGUID, nil
 	}
-	p.s.rest(ctx, 0.8, limit)
-	return dungeonPortErr(p.s.linkDead())
+	attacker := p.s.rest(ctx, 0.8, limit)
+	return attacker, dungeonPortErr(p.s.linkDead())
 }
 
 // Phase is the character's own state, from the death watch (which derives it from the model on every look).

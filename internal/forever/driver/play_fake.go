@@ -258,6 +258,9 @@ type PlayFake struct {
 	NoAggro map[wire.GUID]int
 	// OnRezPoll is asked on every poll of the resurrect offer: a test scripts a death during the character's wait.
 	OnRezPoll func(f *PlayFake)
+	// RestAttacker is what Rest reports: the unit that attacked the character during the wait, as the live session's
+	// rest sees it before the unit's target field does.
+	RestAttacker wire.GUID
 	// OnUnits, when set, is asked before every read of the view: a test scripts a unit that leaves a snapshot or two (a
 	// delayed push, a range transition) with RemoveUnit and puts it back with AddUnit. The hook must not read the view.
 	OnUnits func(f *PlayFake)
@@ -1262,12 +1265,14 @@ func (f *PlayFake) friendTarget(g wire.GUID) bool {
 	return false
 }
 
-// Rest sits the agent down; the fake's party is always rested.
-func (f *PlayFake) Rest(ctx context.Context, limit time.Duration) error {
+// Rest sits the agent down; the fake's party is always rested. RestAttacker, when set, is the unit the rest reports
+// as having attacked the character during the wait: the live session's own signal, which can arrive before the unit's
+// target field names a party member.
+func (f *PlayFake) Rest(ctx context.Context, limit time.Duration) (wire.GUID, error) {
 	if f.OnRest != nil {
 		f.OnRest(f)
 	}
-	return nil
+	return f.RestAttacker, nil
 }
 
 // Phase is the character's state. A release whose answer is late (ReviveAfter) reads dead until the run's clock passes

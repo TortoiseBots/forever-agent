@@ -477,12 +477,13 @@ type playRun struct {
 	// reviveFights counts every hostile the outside walk back has stopped for, and reviveFightsCounted the ones
 	// that went badly enough to count against PlayReviveFights (the leader ended below PlayReviveFightHP or the
 	// fight passed PlayReviveFightTime). Both are reset when the leader starts a walk back from the graveyard.
-	// reviveWalkFrom is the leader's distance to the portal at the last counted fight, the line
-	// PlayReviveFightRearm's forgiveness is measured from.
+	// reviveWalkYd is the route the leader has walked since the last counted fight (PlayReviveFightRearm forgives
+	// the count when it reaches that many yards), and reviveRestAttacker is the unit the session's rest saw attacking
+	// the character, kept until the next outside attacker lookup can pick it up.
 	reviveFights        int
 	reviveFightsCounted int
-	reviveWalkFrom      float64
-	reviveWalkFromSet   bool
+	reviveWalkYd        float64
+	reviveRestAttacker  wire.GUID
 	// reviveStatsErr records the rest's first failed member-stats request (as gateStatsErr does for the boss gate).
 	reviveStatsErr bool
 

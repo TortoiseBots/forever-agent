@@ -2643,7 +2643,7 @@ func (p *playRun) rest(ctx context.Context) string {
 	started := p.now()
 	deadline := started.Add(p.lim.Rest)
 	p.rec.Event(started, "rest", map[string]any{"leg": p.legName()})
-	if err := p.ports.Player.Rest(ctx, p.lim.Rest); err != nil {
+	if _, err := p.ports.Player.Rest(ctx, p.lim.Rest); err != nil {
 		if errors.Is(err, ErrLinkLost) {
 			p.linkLost()
 		} else {
@@ -2693,7 +2693,7 @@ func (p *playRun) restWait(ctx context.Context) bool {
 				ev = "boss_rest_again"
 			}
 			p.rec.Event(started, ev, p.withGateBars(map[string]any{"leg": p.legName()}))
-			if err := p.ports.Player.Rest(ctx, p.lim.Rest); err != nil {
+			if _, err := p.ports.Player.Rest(ctx, p.lim.Rest); err != nil {
 				if errors.Is(err, ErrLinkLost) {
 					p.linkLost()
 				} else {

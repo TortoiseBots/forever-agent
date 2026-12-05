@@ -528,16 +528,30 @@ func TestPlayAliveReleaseWonFightsDoNotSpendTheCap(t *testing.T) {
 	}
 }
 
-// TestPlayAliveReleaseFightCapRearmsAfterSixtyYards: counted fights do not pin the walk when it makes ground. The
-// walk takes a bad fight at the graveyard, then walks 60 yd or more toward the portal, takes another, and repeats:
-// each stretch of PlayReviveFightRearm yards forgives the count before it, so four bad fights all run and the walk
-// still takes the entrance. Without the re-arm the third bad fight would spend the cap and the fourth would stop it.
+// TestPlayAliveReleaseFightCapRearmsAfterSixtyYards: counted fights do not pin the walk when it makes ground, even on
+// a route that first walks AWAY from the portal: the plan's outside_route point stands 100 yd beyond the graveyard, so
+// the straight distance to the portal grows while the walk earns its progress. The walk takes bad fights along the
+// outbound leg and on the way back, and each stretch of PlayReviveFightRearm yards walked forgives the count before
+// it, so all four run and the walk still takes the entrance. A straight-line measure would never re-arm here and the
+// fourth fight would stop the walk.
 func TestPlayAliveReleaseFightCapRearmsAfterSixtyYards(t *testing.T) {
 	plan := playFightPlan()
-	at := []float64{300, 220, 155, 140}
+	plan.OutsideRoute = []dungeon.Point{{X: 400}}
+	portal := Vec3{100, 0, 0}
 	var added []wire.GUID
+	add := func(f *PlayFake) {
+		g := fightGUID(uint64(70 + len(added)))
+		f.AddUnit(Unit{GUID: g, Entry: uint32(930 + len(added)), Pos: f.SelfPos, Target: f.selfGUID})
+		added = append(added, g)
+	}
 	rig := reviveWalkRig(t, plan, func(from, to Vec3) navmesh.Route {
-		return hopRoute(from, to)
+		r := hopRoute(from, to)
+		if to == portal && from[0] < 350 {
+			// The portal is not one route from the graveyard: the plan's outside_route point is the way (as the
+			// shipped open-world plans need), so the walk visits it first.
+			r.Kind = navmesh.RoutePartial
+		}
+		return r
 	}, func(f *PlayFake) {
 		f.Graveyard = Vec3{300, 0, 0}
 		f.OnWalk = func(f *PlayFake, to Vec3) {
@@ -549,12 +563,23 @@ func TestPlayAliveReleaseFightCapRearmsAfterSixtyYards(t *testing.T) {
 					return // the fight in hand is still on
 				}
 			}
-			if len(added) >= len(at) || float64(f.SelfPos[0]) > at[len(added)] {
-				return
+			x := float64(f.SelfPos[0])
+			switch len(added) {
+			case 0:
+				add(f) // at the graveyard
+			case 1:
+				if x >= 365 && x < 400 {
+					add(f) // 70 yd out along the detour
+				}
+			case 2:
+				if x >= 395 {
+					add(f) // at the outside_route point
+				}
+			case 3:
+				if x >= 335 && x <= 345 {
+					add(f) // 60 yd back toward the portal
+				}
 			}
-			g := fightGUID(uint64(70 + len(added)))
-			f.AddUnit(Unit{GUID: g, Entry: uint32(930 + len(added)), Pos: f.SelfPos, Target: f.selfGUID})
-			added = append(added, g)
 		}
 	}, func(f *PlayFake) {
 		if f.Released {
@@ -562,11 +587,11 @@ func TestPlayAliveReleaseFightCapRearmsAfterSixtyYards(t *testing.T) {
 		}
 	})
 	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
-	if len(added) != len(at) {
-		t.Fatalf("the walk met %d attackers; want four scripted", len(added))
+	if len(added) != 4 {
+		t.Fatalf("the walk met %d attackers; want four scripted (stop %q)", len(added), res.Stop)
 	}
 	if evs := playTraceEvents(t, res, "revive_fight"); len(evs) != 4 {
-		t.Fatalf("revive_fight events = %d; want four: 60 yd of progress re-arms the cap (stop %q)", len(evs), res.Stop)
+		t.Fatalf("revive_fight events = %d; want four: walked route progress re-arms the cap (stop %q)", len(evs), res.Stop)
 	}
 	if evs := playTraceEvents(t, res, "revive_fight_counted"); len(evs) != 4 {
 		t.Fatalf("revive_fight_counted events = %d; want four", len(evs))
@@ -666,6 +691,32 @@ func TestPlayWalkBackRestsBetweenFights(t *testing.T) {
 	}
 	if rig.fake.Triggers < 2 {
 		t.Fatalf("triggers = %d; want the entrance taken after the rest (stop %q)", rig.fake.Triggers, res.Stop)
+	}
+}
+
+// TestPlayWalkBackFightsTheAttackerTheRestSaw: the session's rest reports the unit that hit the leader before the
+// unit's target field names a party member. The walk fights that unit all the same (by the rest's guid) and takes
+// the entrance, instead of resting through the hits.
+func TestPlayWalkBackFightsTheAttackerTheRestSaw(t *testing.T) {
+	plan := playFightPlan()
+	attacker := Unit{GUID: fightGUID(85), Entry: 945, Pos: Vec3{200, 0, 0}} // target zero: only the rest names it
+	rig := reviveWalkRig(t, plan, func(from, to Vec3) navmesh.Route {
+		return hopRoute(from, to)
+	}, func(f *PlayFake) {
+		f.Graveyard = Vec3{200, 0, 0}
+		f.AddUnit(attacker)
+		f.RestAttacker = attacker.GUID
+	}, nil)
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	fights := playTraceEvents(t, res, "revive_fight")
+	if len(fights) != 1 {
+		t.Fatalf("revive_fight events = %d; want the rest's attacker fought (stop %q)", len(fights), res.Stop)
+	}
+	if u, ok := rig.fake.UnitOf(attacker.Entry); !ok || !u.Dead {
+		t.Fatalf("the attacker = %+v; want it fought by the guid the rest reported", u)
+	}
+	if rig.fake.Triggers < 2 {
+		t.Fatalf("triggers = %d; want the entrance taken after the fight (stop %q)", rig.fake.Triggers, res.Stop)
 	}
 }
 

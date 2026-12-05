@@ -166,7 +166,8 @@ cases end differently:
   badly — the leader ended it below 50 per cent health or it lasted longer than 45 s (the `revive_fight_counted` event
   carries `hp`, `max_hp` and `took_ms`) — and three counted fights spend the walk's cap, so the next hostile that
   attacks the party stops it (`revive walk: fights spent: <n> counted of <N>`). A quick win above both bars is free,
-  and the count re-arms once the leader has come 60 yd nearer the portal since the last counted fight. A fight that
+  and the count re-arms once the walk has covered 60 yd of its route since the last counted fight (the route it is
+  actually walking, a detour away from the portal included). A fight that
   leaves the leader below 70 per cent health with nothing on the party is followed by the same rest as the graveyard's
   (standing still, natural regeneration, up to 120 s; the `revive_walk_rest` event names it) before the walk goes on.
   That fight is the walk's, not the instance's: a bot down inside does not send it into the party's recovery, it never
