@@ -474,9 +474,15 @@ type playRun struct {
 	looted      map[wire.GUID]bool
 	// deadFrom is where the run goes back to once the character is up: the fight it died in.
 	deadFrom string
-	// reviveFights counts the hostiles the outside walk back has stopped for; PlayReviveFights bounds it, and it is
-	// reset when the leader starts a walk back from the graveyard.
-	reviveFights int
+	// reviveFights counts every hostile the outside walk back has stopped for, and reviveFightsCounted the ones
+	// that went badly enough to count against PlayReviveFights (the leader ended below PlayReviveFightHP or the
+	// fight passed PlayReviveFightTime). Both are reset when the leader starts a walk back from the graveyard.
+	// reviveWalkFrom is the leader's distance to the portal at the last counted fight, the line
+	// PlayReviveFightRearm's forgiveness is measured from.
+	reviveFights        int
+	reviveFightsCounted int
+	reviveWalkFrom      float64
+	reviveWalkFromSet   bool
 	// reviveStatsErr records the rest's first failed member-stats request (as gateStatsErr does for the boss gate).
 	reviveStatsErr bool
 

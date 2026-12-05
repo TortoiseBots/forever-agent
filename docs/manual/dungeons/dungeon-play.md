@@ -162,10 +162,16 @@ cases end differently:
   for. It then walks the plan's `outside_route` points (only when its own route to the portal is not complete) and the
   portal with its normal walk, takes the entrance trigger, and carries on into the wipe/regroup flow. A hostile that
   attacks the party on the way is not walked through: the walk pauses, the party fights it where it stands, and the
-  walk resumes from the hop nearest where the fight left the leader; one walk stops for at most three such fights
-  (`revive walk: fights spent`). That fight is the walk's, not the instance's: a bot down inside does not send it into
-  the party's recovery, it never marks the instance's pack pulled, and the pull the leader died in is still the pull
-  after the map change. It re-reads the character's phase after every point and leg: a leader killed on the way back
+  walk resumes from the hop nearest where the fight left the leader. A fight counts against the walk only when it went
+  badly — the leader ended it below 50 per cent health or it lasted longer than 45 s (the `revive_fight_counted` event
+  carries `hp`, `max_hp` and `took_ms`) — and three counted fights spend the walk's cap, so the next hostile that
+  attacks the party stops it (`revive walk: fights spent: <n> counted of <N>`). A quick win above both bars is free,
+  and the count re-arms once the leader has come 60 yd nearer the portal since the last counted fight. A fight that
+  leaves the leader below 70 per cent health with nothing on the party is followed by the same rest as the graveyard's
+  (standing still, natural regeneration, up to 120 s; the `revive_walk_rest` event names it) before the walk goes on.
+  That fight is the walk's, not the instance's: a bot down inside does not send it into the party's recovery, it never
+  marks the instance's pack pulled, and the pull the leader died in is still the pull after the map change. It
+  re-reads the character's phase after every point and leg: a leader killed on the way back
   stops `revive walk: leader died` and never sends the entrance trigger as a corpse. It never makes a ghost walk for an
   alive character and never waits for the bots at the portal (they are inside or down); after the map change it goes
   back to the fight it died in or to the party's recovery, as after any death.

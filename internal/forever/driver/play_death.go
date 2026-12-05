@@ -46,9 +46,21 @@ const (
 	PlayReviveRestMana = 80
 	// PlayReviveRest bounds the wait at the graveyard (120 s).
 	PlayReviveRest = 120 * time.Second
-	// PlayReviveFights is how many hostiles one outside walk may stop and fight before the run ends with its own reason:
-	// the open-world road to the portal is not a dungeon, and a walk that keeps meeting mobs cannot get back in.
+	// PlayReviveFights is how many of one outside walk's fights may COUNT before the run ends with its own reason: the
+	// open-world road to the portal is not a dungeon, and a walk that keeps meeting mobs cannot get back in. A fight
+	// counts only when it went badly (PlayReviveFightHP, PlayReviveFightTime): a clean win the walk could afford does
+	// not spend the cap.
 	PlayReviveFights = 3
+	// PlayReviveFightHP and PlayReviveFightTime are the bars a walk-back fight must stay inside to go uncounted: the
+	// leader ended it at or above half health and the fight lasted no longer than 45 s. Either one missed counts it.
+	PlayReviveFightHP   = 50
+	PlayReviveFightTime = 45 * time.Second
+	// PlayReviveFightRearm is how far the leader must come toward the portal after a counted fight before the count is
+	// forgiven: a walk that made this much ground is not the walk the mobs pinned.
+	PlayReviveFightRearm = 60.0
+	// PlayReviveFightRestHP is the health below which the walk rests again between its fights, out of combat: the
+	// same standing wait and PlayReviveRest cap as the graveyard's rest.
+	PlayReviveFightRestHP = 70
 	// reviveStatsEvery spaces the rest's member stats requests: the bars and positions are only as fresh as the
 	// server's last push.
 	reviveStatsEvery = time.Second
@@ -184,7 +196,8 @@ func (p *playRun) ghostRun(ctx context.Context) bool {
 		// regeneration to the walk's bars before the outside walk. It walks back alone by design: the party is inside
 		// or down and is not waited for. A run already at the portal has nothing to wait for.
 		if alive && dist3(p.self, portal.Pos) > p.walkReach(portal.Pos) {
-			p.reviveFights = 0
+			p.reviveFights, p.reviveFightsCounted = 0, 0
+			p.reviveWalkFrom, p.reviveWalkFromSet = 0, false
 			if !p.reviveRest(ctx) {
 				return false
 			}
@@ -443,7 +456,25 @@ func (p *playRun) outsideClear(ctx context.Context) bool {
 		if !p.aliveElseStop() {
 			return false
 		}
+		if !p.reviveRestBetweenFights(ctx) {
+			return false
+		}
 	}
+}
+
+// reviveRestBetweenFights rests the leader again between the walk's fights: below PlayReviveFightRestHP of its health
+// and out of combat it takes the graveyard's own wait (standing still, natural regeneration, PlayReviveRest's cap)
+// before the walk goes on. An attacker ends the wait early, and the walk fights it as any other.
+func (p *playRun) reviveRestBetweenFights(ctx context.Context) bool {
+	p.refreshSelf()
+	if m, ok := p.selfMember(); !ok || m.MaxHP <= 0 || m.HP*100 >= m.MaxHP*PlayReviveFightRestHP {
+		return true
+	}
+	if _, ok := p.outsideAttacker(); ok {
+		return true
+	}
+	p.rec.Event(p.now(), "revive_walk_rest", p.reviveRestRow())
+	return p.reviveRest(ctx)
 }
 
 // outsidePullState is the instance's pull state as the death left it. The outside fight runs the same fight machine,
@@ -484,15 +515,17 @@ func (p *playRun) restoreOutsidePull(s outsidePullState) {
 // outsideFight fights one hostile the outside walk met: the tank and the damage dealers are ordered onto it and the
 // run fights it as a pull, then the walk goes on. It is the walk's own fight, never the instance's: it ends when its
 // attackers are dead or gone (a win, and the walk goes on), when the leader dies (the named revive walk: leader died
-// stop), or at PlayReviveFights. A bot down inside is not its business, and the party's wipe is never entered from
+// stop), or at PlayReviveFights counted fights (countOutsideFight; a quick clean win does not count, and 60 yd of
+// progress re-arms the count). A bot down inside is not its business, and the party's wipe is never entered from
 // here. The instance's pull fields are saved before it and put back after it, so the pack the leader died at is still
 // the pull afterDeath reads.
 func (p *playRun) outsideFight(ctx context.Context, u Unit) bool {
-	if p.reviveFights >= PlayReviveFights {
+	p.reviveWalkProgress()
+	if p.reviveFightsCounted >= PlayReviveFights {
 		p.rec.Event(p.now(), "revive_fight_cap", map[string]any{
-			"fights": p.reviveFights, "guid": u.GUID.String(), "entry": u.Entry,
+			"fights": p.reviveFights, "counted": p.reviveFightsCounted, "guid": u.GUID.String(), "entry": u.Entry,
 		})
-		p.stop("revive walk: fights spent")
+		p.stop(fmt.Sprintf("revive walk: fights spent: %d counted of %d", p.reviveFightsCounted, p.reviveFights))
 		return false
 	}
 	p.reviveFights++
@@ -515,7 +548,9 @@ func (p *playRun) outsideFight(ctx context.Context, u Unit) bool {
 			return false
 		}
 	}
+	started := p.now()
 	next := p.fight(ctx, true)
+	took := p.now().Sub(started)
 	p.restoreOutsidePull(saved)
 	switch next {
 	case "":
@@ -524,7 +559,62 @@ func (p *playRun) outsideFight(ctx context.Context, u Unit) bool {
 		p.stop("revive walk: leader died")
 		return false
 	}
-	return p.aliveElseStop()
+	if !p.aliveElseStop() {
+		return false
+	}
+	// The judgement reads the leader's bars, and the roster row is only as fresh as the server's last push.
+	if !p.reviveStats(ctx) {
+		return false
+	}
+	p.countOutsideFight(took)
+	return true
+}
+
+// countOutsideFight counts one walk-back fight against PlayReviveFights when it went badly: the leader ended it below
+// PlayReviveFightHP of its health, or it lasted past PlayReviveFightTime. A quick win above both bars does not count,
+// and neither does a bar the roster cannot read (the fight's length alone decides then). A counted fight moves the
+// line PlayReviveFightRearm's forgiveness is measured from.
+func (p *playRun) countOutsideFight(took time.Duration) {
+	bad := took > PlayReviveFightTime
+	row := map[string]any{"fight": p.reviveFights, "took_ms": took.Milliseconds()}
+	if m, ok := p.selfMember(); ok && m.MaxHP > 0 {
+		row["hp"], row["max_hp"] = m.HP, m.MaxHP
+		if m.HP*100 < m.MaxHP*PlayReviveFightHP {
+			bad = true
+		}
+	}
+	if !bad {
+		return
+	}
+	p.reviveFightsCounted++
+	row["counted"] = p.reviveFightsCounted
+	if portal := p.route.Portal; portal != nil {
+		p.refreshSelf()
+		p.reviveWalkFrom, p.reviveWalkFromSet = dist3(p.self, portal.Pos), true
+	}
+	p.rec.Event(p.now(), "revive_fight_counted", row)
+}
+
+// reviveWalkProgress forgives the walk's counted fights once the leader has come PlayReviveFightRearm yards nearer
+// the portal since the last of them: a walk that made that much ground is not the walk the mobs pinned, so the cap
+// re-arms and the next bad fight is the first of a new count. Progress is the straight distance to the portal, which
+// is the walk's own direction (every leg of it heads there); the reference is the last counted fight's distance, so
+// ground made before a fight does not forgive it.
+func (p *playRun) reviveWalkProgress() {
+	portal := p.route.Portal
+	if portal == nil {
+		return
+	}
+	p.refreshSelf()
+	d := dist3(p.self, portal.Pos)
+	if !p.reviveWalkFromSet {
+		p.reviveWalkFrom, p.reviveWalkFromSet = d, true
+		return
+	}
+	if p.reviveWalkFrom-d >= PlayReviveFightRearm {
+		p.reviveFightsCounted = 0
+		p.reviveWalkFrom = d
+	}
 }
 
 // ghostTries is how many routes a released ghost walks for the portal: a partial route is walked to its end and the
