@@ -537,6 +537,33 @@ func TestPlayTravelStopsShortOfAnOutsidePoint(t *testing.T) {
 	}
 }
 
+// TestPlayTravelStopsOnAnEmptyOutsideRoute: a step-wise point the planner answers with no route is not walked past:
+// the run stops walk:none instead of taking the portal from the wrong side of the seam.
+func TestPlayTravelStopsOnAnEmptyOutsideRoute(t *testing.T) {
+	plan := playPlan()
+	plan.OutsideRoute = []dungeon.Point{{X: 90}}
+	portal := Vec3{100, 0, 0}
+	seam := Vec3{90, 0, 0}
+	route := mustPlayRoute(t, plan)
+	rig := newPlayRigOn(t, route, func(f *PlayFake) {
+		f.SelfPos = Vec3{140, 0, 0}
+		f.PathFunc = func(from, to Vec3) navmesh.Route {
+			if to == seam {
+				return navmesh.Route{Kind: navmesh.RouteNone}
+			}
+			if to == portal && f1(from, to) > 25 {
+				end := Vec3{125, 0, 0}
+				return navmesh.Route{Kind: navmesh.RoutePartial, Points: []Vec3{from, end}, Start: from, End: end}
+			}
+			return navmesh.Route{Kind: navmesh.RouteComplete, Points: []Vec3{from, to}, Start: from, End: to}
+		}
+	})
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "walk:none" {
+		t.Fatalf("stop = %q; want walk:none: the outside point has no route", res.Stop)
+	}
+}
+
 // TestPlayTravelSkipsTheOutsideRouteInOneRoute: a character whose own walk reaches the portal in one route (or stands
 // inside its reach) does not walk the step-wise ground, which would take it away from the portal.
 func TestPlayTravelSkipsTheOutsideRouteInOneRoute(t *testing.T) {

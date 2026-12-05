@@ -1227,6 +1227,13 @@ func (p *playRun) walkOutsidePoint(ctx context.Context, to Vec3) bool {
 			}
 			return false
 		}
+		if route.Kind == navmesh.RouteNone || (len(route.Points) == 0 && dist3(p.self, to) > PlayArriveYd) {
+			// A route with nothing to walk is not an arrival: the point was not reached, and skipping it would walk
+			// the rest of the way from the wrong side of the seam.
+			p.walkPartial(route, to, "walk")
+			p.stop("walk:" + string(route.Kind))
+			return false
+		}
 		if route.Kind != navmesh.RouteComplete {
 			end := to
 			if n := len(route.Points); n > 0 {
