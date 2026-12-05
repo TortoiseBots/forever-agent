@@ -509,8 +509,9 @@ func newRoute(p *dungeon.Plan, mode routeMode, lastLeg string) (*Route, error) {
 			}
 			// A patrol's own pull: the plan's stand_pull on the group that declares the patrol's loop. The party holds
 			// at the stand for the patrol and pulls it there (position); any other stand pull is a field this round
-			// does not run.
-			patrolPull := mode == modeRun && pg.Patrol != nil
+			// does not run. A group that merely declares a patrol (a pack guarded by a loop, no stand_pull) keeps the
+			// ordinary wait for the patrol to pass and is never a stand pull.
+			patrolPull := mode == modeRun && pg.StandPull && pg.Patrol != nil
 			if pg.StandPull {
 				switch {
 				case mode == modePlayRaid:

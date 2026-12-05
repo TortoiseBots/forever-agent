@@ -111,7 +111,7 @@ forever-agent forever dungeon-run --plan dungeons/ragefire_chasm.json \
 
 # What you see
 
-The order list, the run's counters, the states it passed and the files it wrote:
+The order list, the run's counters, the states it passed, the notes of the steps it skipped and the files it wrote:
 
 ```text
 orders:
@@ -119,6 +119,8 @@ orders:
      95.4s tank      pull      ...
 run: stop clear, 9 pulls, 0 wipes, 0 deaths, 0 practice revives, clear=true
 states: PREPARE TRAVEL ENTER LEG_WALK PICK PULL FIGHT REST ... BOSS LEAVE STOP
+notes:
+  patrol not met: 1234 after 120 s
 summary: runs/ragefire/r-20261124T203000-ab12.forever-run.json
 trace: runs/ragefire/r-20261124T203012-ab12.jsonl
 ```
@@ -127,7 +129,8 @@ With `--out` the run writes:
 
 - `<run_id>.jsonl`: the trace, one JSON record per line (frames, orders, events).
 - `<run_id>.forever-run.json`: the summary (`forever-run` version 1): `clear`, `stop_reason`, the bosses,
-  `wipes`, `deaths`, `practice`, `duration_s`, `last_leg`, `instance` and the pulls.
+  `wipes`, `deaths`, `practice`, `duration_s`, `last_leg`, `instance`, the pulls and the run's `notes` (the
+  same lines the command prints).
 
 A dry run with `--out` writes the same files. Without `--out` the run writes nothing.
 

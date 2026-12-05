@@ -148,6 +148,32 @@ func TestWatchRouteAcceptsTheFightFields(t *testing.T) {
 	}
 }
 
+// TestRouteStandPullNeedsThePlanField: a patrol block alone is patrol metadata (a pack guarded by a loop) and keeps
+// the ordinary wait for the patrol to pass; only the plan's stand_pull makes the group the patrol's own pull.
+func TestRouteStandPullNeedsThePlanField(t *testing.T) {
+	p := minimalPlan()
+	p.Legs[0].PullGroups[0].Patrol = &dungeon.Patrol{
+		Entries: []uint32{100},
+		Path:    []dungeon.Point{{X: 0, Y: 20, Z: 0}, {X: 0, Y: 40, Z: 0}},
+		PeriodS: 20,
+	}
+	r, err := NewRoute(p)
+	if err != nil {
+		t.Fatalf("NewRoute: %v", err)
+	}
+	if r.Legs[0].Groups[0].StandPull {
+		t.Fatal("a patrol block without stand_pull made the group a stand pull")
+	}
+	p.Legs[0].PullGroups[0].StandPull = true
+	r, err = NewRoute(p)
+	if err != nil {
+		t.Fatalf("NewRoute with stand_pull: %v", err)
+	}
+	if !r.Legs[0].Groups[0].StandPull {
+		t.Fatal("stand_pull on a patrol group did not make it the patrol's own pull")
+	}
+}
+
 // TestWatchRouteAcceptsTheModulesOwnSteps: a fragment shaped like the Wailing Caverns rows the server module runs by
 // itself (a boss wait for a patrolling boss, a stand-on-the-point hop into a straight-line hop) is a route for a
 // watch, and a run this client leads still refuses each of them by name. A GM hop is refused for both.
