@@ -139,6 +139,86 @@ const hireRetriedAfter = 15 * time.Second
 // mobs' melee on the player.
 const hireArenaRadius = 12.0
 
+// hireCombatWait bounds the wait for a hire to leave combat before its arena
+// teleport, and hireCombatPoll is one read interval of it. Smoke 7 (2026-12-05)
+// row 1: the hire was in combat when its teleport was sent, the module refused
+// it (`in-combat (tele)`), and the hire stayed fighting far from the arena,
+// where every gear step was then refused as in combat.
+var (
+	hireCombatWait = 20 * time.Second
+	hireCombatPoll = time.Second
+)
+
+// hireStateFight reads one hire's own `.tb state` row: whether it fights and
+// whether a row for it was read at all. Unlike the client's unit list (100
+// yd), the state answers wherever the hire stands.
+func hireStateFight(ctx context.Context, tb *tbcmd.Client, name string) (fighting, readable bool) {
+	states, err := tb.State(ctx, name)
+	if err != nil {
+		return false, false
+	}
+	for _, b := range states {
+		if strings.EqualFold(b.Name, name) {
+			return b.InCombat, true
+		}
+	}
+	return false, false
+}
+
+// stopHireOrders drops the hire's orders (`.tb order <hire> free`: no attack,
+// no follow), so a fight it picked up does not outlive the setup. The answer is
+// recorded, never read as a proof: the state read decides.
+func stopHireOrders(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSituation, name string) {
+	rep, err := tb.Free(ctx, name)
+	r.Marks.Add(map[string]any{"kind": "hire_combat_stop", "bot": name,
+		"queued": rep.Queued, "refused": rep.Refused, "error": errText(err)})
+	if err != nil {
+		sit.logf("stop order to %s refused (%v); its own state decides", name, err)
+	}
+}
+
+// clearHireSetupCombat waits a hire's fight out before its arena teleport: a
+// hire whose own state reads in combat is told to drop its orders and polled
+// out of combat for hireCombatWait, then teleported. It returns "" when the
+// hire reads out of combat or cannot be read (no proof of a fight: the
+// teleport's own answer decides), else the row's INVALID reason "hire <name>
+// in combat at setup" — the trial is not run, its teardown still restores the
+// kit.
+func clearHireSetupCombat(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSituation, name string) string {
+	fighting, readable := hireStateFight(ctx, tb, name)
+	if !readable || !fighting {
+		return ""
+	}
+	sit.logf("hire %s starts the row in combat; dropping its orders and waiting up to %s", name, hireCombatWait)
+	stopHireOrders(ctx, tb, r, sit, name)
+	deadline := time.Now().Add(hireCombatWait)
+	for time.Now().Before(deadline) && ctx.Err() == nil {
+		sleepCtx(ctx, hireCombatPoll)
+		if ctx.Err() != nil {
+			break
+		}
+		fighting, readable = hireStateFight(ctx, tb, name)
+		switch {
+		case !readable:
+			r.Marks.Add(map[string]any{"kind": "hire_combat", "bot": name, "ok": true,
+				"evidence": "the state read failed, so the teleport's own answer decides"})
+			return ""
+		case !fighting:
+			r.Marks.Add(map[string]any{"kind": "hire_combat", "bot": name, "ok": true,
+				"evidence": fmt.Sprintf("out of combat before the teleport (waited up to %s)", hireCombatWait)})
+			return ""
+		}
+	}
+	if ctx.Err() != nil {
+		return ""
+	}
+	why := fmt.Sprintf("hire %s in combat at setup", name)
+	r.Marks.Add(map[string]any{"kind": "hire_combat", "bot": name, "ok": false,
+		"evidence": fmt.Sprintf("%s: its own state still reads combat after a %s wait", why, hireCombatWait)})
+	sit.logf("%s", why)
+	return why
+}
+
 // bringHires puts every hire of the repeat in the arena and proves each within hireArenaRadius yards. Each hire is teleported by
 // name: `.tb tele party` with no leader is refused ambiguous-party as soon as the sender's character leads or
 // commands more than one party (live dummy bench), and a name-less party teleport would also move bots that are not
@@ -154,6 +234,9 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 	held := map[string]bool{}    // the module accepted the stay order after that teleport
 	if a != nil {
 		for _, h := range targets {
+			if why := clearHireSetupCombat(ctx, tb, r, sit, h.name); why != "" {
+				return why
+			}
 			if _, err := tb.Tele(ctx, h.name, uint32(a.Map), a.X, a.Y, a.Z); err != nil {
 				refused[h.name] = err
 				sit.logf("hire teleport of %s refused (%v); asking it to come", h.name, err)

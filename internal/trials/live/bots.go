@@ -1132,9 +1132,17 @@ func (p *Provisioner) equipBench(ctx context.Context, name, guid string) (tbcmd.
 	eres, err := p.equipBenchRaised(ctx, name, guid)
 	if botCombatRefusal(err, eres.Why) {
 		if why := p.endBenchFight(ctx, name); why != "" {
-			return eres, p.markStuck(name, why, err)
+			// The fight may be one the client's unit model cannot see (a hire
+			// left beyond 100 yd), so `.combatstop` cannot name it: wait its
+			// own state out, then send the one retry (smoke 7 row 1).
+			if why2 := p.waitHireStateOutOfCombatPhase(ctx, name); why2 != "" {
+				return eres, p.markStuck(name, why2, err)
+			}
 		}
 		eres, err = p.equipBenchRaised(ctx, name, guid)
+		if botCombatRefusal(err, eres.Why) {
+			return eres, p.markStuck(name, "still refused as in combat after the wait", err)
+		}
 	}
 	return p.equipAlreadyWorn(ctx, name, guid, eres, err)
 }
@@ -1224,9 +1232,18 @@ func (p *Provisioner) unequipBench(ctx context.Context, name, guid string) (tbcm
 		return ures, lines, err
 	}
 	if why := p.endBenchFight(ctx, name); why != "" {
-		return ures, lines, p.markStuck(name, why, err)
+		// The fight may be one the client's unit model cannot see (a hire left
+		// beyond 100 yd), so `.combatstop` cannot name it: wait its own state
+		// out, then send the one retry (smoke 7 row 1).
+		if why2 := p.waitHireStateOutOfCombatPhase(ctx, name); why2 != "" {
+			return ures, lines, p.markStuck(name, why2, err)
+		}
 	}
-	return p.unequipBenchRaised(ctx, name, guid)
+	ures, lines, err = p.unequipBenchRaised(ctx, name, guid)
+	if botCombatRefusal(err, ures.Why, strings.Join(lines, " ")) {
+		return ures, lines, p.markStuck(name, "still refused as in combat after the wait", err)
+	}
+	return ures, lines, err
 }
 
 // unequipBenchRaised is one unequip with the dead rule: a move refused as dead
@@ -1256,9 +1273,19 @@ func (p *Provisioner) removeBench(ctx context.Context, name, guid string) (tbcmd
 		return res, lines, err
 	}
 	if why := p.endBenchFight(ctx, name); why != "" {
-		return res, lines, p.markStuck(name, why, err)
+		// The fight may be one the client's unit model cannot see (a hire left
+		// beyond 100 yd), so `.combatstop` cannot name it: wait its own state
+		// out, then send the one retry (smoke 7 row 1: the teardown's kit
+		// removal was refused `cannot-unequip` for a hire 1236 yd away).
+		if why2 := p.waitHireStateOutOfCombatPhase(ctx, name); why2 != "" {
+			return res, lines, p.markStuck(name, why2, err)
+		}
 	}
-	return p.removeBenchRaised(ctx, name, guid)
+	res, lines, err = p.removeBenchRaised(ctx, name, guid)
+	if botCombatRefusal(err, strings.Join(lines, " ")) {
+		return res, lines, p.markStuck(name, "still refused as in combat after the wait", err)
+	}
+	return res, lines, err
 }
 
 // removeBenchRaised is one removal with the dead rule.
@@ -1380,12 +1407,70 @@ func (p *Provisioner) waitBenchOutOfCombat(ctx context.Context, guid string, wai
 	}
 }
 
+// hireCombatWaitOf bounds the wait for a hire to leave combat read from its own
+// state (used when the client's unit model does not hold it): 20 s, or
+// CombatWait when a test sets it.
+func (p *Provisioner) hireCombatWaitOf() time.Duration {
+	if p.CombatWait > 0 {
+		return p.CombatWait
+	}
+	return hireCombatWait
+}
+
+// hireStateFight reads the hire's own `.tb state` row under ctx: whether it
+// fights and whether a row for it was read at all.
+func (p *Provisioner) hireStateFight(ctx context.Context, name string) (bool, bool) {
+	if p.TB == nil {
+		return false, false
+	}
+	tctx, cancel := p.boundedOf(ctx)
+	defer cancel()
+	return hireStateFight(tctx, p.TB, name)
+}
+
+// waitHireStateOutOfCombat polls a hire's own `.tb state` out of combat for
+// hireCombatWaitOf. It returns "" when the hire reads out of combat, or when no
+// state row can be read (no proof of a fight: the step's own answer decides),
+// else the reason the fight is still on. The read works at any distance: the
+// client's unit model holds 100 yd, and smoke 7's row 1 hire stood 1236 yd away
+// when every gear step was refused as in combat.
+func (p *Provisioner) waitHireStateOutOfCombat(ctx context.Context, name string) string {
+	wait := p.hireCombatWaitOf()
+	deadline := time.Now().Add(wait)
+	for {
+		fighting, readable := p.hireStateFight(ctx, name)
+		switch {
+		case !readable:
+			return ""
+		case !fighting:
+			return ""
+		}
+		if !time.Now().Before(deadline) || ctx.Err() != nil {
+			break
+		}
+		sleepCtx(ctx, p.combatPollOf())
+	}
+	return fmt.Sprintf("%s is still in combat after a %.0f s wait; its own state reads combat, so the gear move is not proved",
+		name, wait.Seconds())
+}
+
+// waitHireStateOutOfCombatPhase runs waitHireStateOutOfCombat on a combat phase
+// context of its own, outside the gear step's budget (combatCtx).
+func (p *Provisioner) waitHireStateOutOfCombatPhase(ctx context.Context, name string) string {
+	cctx, cancel := p.combatCtx(ctx)
+	defer cancel()
+	return p.waitHireStateOutOfCombat(cctx, name)
+}
+
 // leaveCombatBench is the gear steps' fight rule: a bench character still in
 // combat is waited on for gearCombatWaitOf and then ended (endBenchCombat). It
 // returns "" when the character reads out of combat, or when no guid or row can
-// be read (no proof of a fight: the step's own answer decides), else the reason
-// the fight is still on. The wait and the end run on their own context
-// (combatCtx), outside any gear step's budget.
+// be read and its own state cannot be read either (no proof of a fight: the
+// step's own answer decides), else the reason the fight is still on. The wait
+// and the end run on their own context (combatCtx), outside any gear step's
+// budget. A character the client's unit model does not hold (beyond 100 yd: a
+// hire left where its master stood before the arena teleport) is read from its
+// own `.tb state`, which answers wherever it stands.
 func (p *Provisioner) leaveCombatBench(ctx context.Context, name string) string {
 	if p.Client == nil {
 		return ""
@@ -1394,9 +1479,12 @@ func (p *Provisioner) leaveCombatBench(ctx context.Context, name string) string 
 	defer cancel()
 	guid := p.benchGUIDOf(cctx, name)
 	if guid == "" {
-		return ""
+		return p.waitHireStateOutOfCombat(cctx, name)
 	}
-	inCombat, _ := p.waitBenchOutOfCombat(cctx, guid, p.gearCombatWaitOf())
+	inCombat, readable := p.waitBenchOutOfCombat(cctx, guid, p.gearCombatWaitOf())
+	if !readable {
+		return p.waitHireStateOutOfCombat(cctx, name)
+	}
 	if !inCombat {
 		return ""
 	}
@@ -1688,9 +1776,20 @@ func (p *Provisioner) waitOutOfCombatFor(ctx context.Context, name string) strin
 	defer cancel()
 	guid := p.benchGUIDOf(cctx, name)
 	if guid == "" {
-		return ""
+		msg := p.waitHireStateOutOfCombat(cctx, name)
+		if msg != "" {
+			p.markStuck(name, msg, nil)
+		}
+		return msg
 	}
-	inCombat, _ := p.waitBenchOutOfCombat(cctx, guid, p.combatWaitOf())
+	inCombat, readable := p.waitBenchOutOfCombat(cctx, guid, p.combatWaitOf())
+	if !readable {
+		msg := p.waitHireStateOutOfCombat(cctx, name)
+		if msg != "" {
+			p.markStuck(name, msg, nil)
+		}
+		return msg
+	}
 	if !inCombat {
 		return ""
 	}
