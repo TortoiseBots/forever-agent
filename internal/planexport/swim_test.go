@@ -95,7 +95,9 @@ func TestValidateRefusesTheSwimFlagOnAHold(t *testing.T) {
 }
 
 // TestForeverBlackfathomDeepsMigration pins the committed module migration: the deep-water plan exports its five legs
-// and 41 swim rows (18 move, 22 pull, 1 boss), and no direct kind carries the flag (the loader would drop the row).
+// and 126 swim rows (103 move, 22 pull, 1 boss), and no direct kind carries the flag (the loader would drop the row). The
+// 86 extra move rows are the water crossings' kept cut points and the wet pull and boss approach rows (85 of them
+// swim rows).
 func TestForeverBlackfathomDeepsMigration(t *testing.T) {
 	data, err := os.ReadFile("testdata/forever/blackfathom_deeps.sql")
 	if err != nil {
@@ -119,8 +121,8 @@ func TestForeverBlackfathomDeepsMigration(t *testing.T) {
 			}
 		}
 	}
-	if len(r.Rows.Legs) != 5 || len(r.Rows.Steps) != 299 || swims != 41 || kinds[KindMove] != 18 || kinds[KindPull] != 22 || kinds[KindBoss] != 1 {
-		t.Fatalf("%d legs, %d steps, %d swim rows (%v); want 5, 299, 41 (18 move, 22 pull, 1 boss)",
+	if len(r.Rows.Legs) != 5 || len(r.Rows.Steps) != 385 || swims != 126 || kinds[KindMove] != 103 || kinds[KindPull] != 22 || kinds[KindBoss] != 1 {
+		t.Fatalf("%d legs, %d steps, %d swim rows (%v); want 5, 385, 126 (103 move, 22 pull, 1 boss)",
 			len(r.Rows.Legs), len(r.Rows.Steps), swims, kinds)
 	}
 	if len(r.Units) != 149 || len(r.Bosses) != 5 {
@@ -206,5 +208,50 @@ func TestBuildWetExactHopFailsTheExport(t *testing.T) {
 	}})
 	if err == nil || !strings.Contains(err.Error(), "deep water") || !strings.Contains(err.Error(), "move_hop_exact") {
 		t.Fatalf("Build: %v, want the wet exact hop refused", err)
+	}
+}
+
+// TestBuildCutsAWetBossHopWithoutApproachHops: a boss whose point is in deep water farther than the run leader's reach gets
+// approach rows from the Forever export even without ApproachHops: the run leader's own approach hops walk, so an
+// un-cut hop across water stops it at the water's edge (Blackfathom Deeps leg 2: a 144-yd hop to a boss in the pool). A dry
+// boss keeps its one hop, which the run leader walks itself.
+func TestBuildCutsAWetBossHopWithoutApproachHops(t *testing.T) {
+	const doc = `{"version":1,"name":"wetboss","status":"live-checked (test)","map":48,
+ "entrance":{"x":0,"y":0,"z":0},"legs":[{"name":"one","to":{"x":10,"y":0,"z":0},
+ "boss":{"entry":200,"position":{"x":120,"y":0,"z":0}}}]}`
+	cut := func(_ uint32, from, to dungeon.Point) ([]dungeon.Point, []CutNote, error) {
+		if to.X != 120 || from.X != 10 {
+			t.Fatalf("cut from %+v to %+v, want the leg's move to the boss", from, to)
+		}
+		return []dungeon.Point{{X: 40, Y: 0, Z: 0}}, nil, nil
+	}
+	swim := func(_ uint32, at dungeon.Point) (bool, error) { return at.X == 120, nil }
+	res, err := Build(parsePlan(t, doc), Options{Source: "test", Cut: cut, Swim: swim})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := kinds(res.Rows, 0); strings.Join(got, " ") != "move move move boss" {
+		t.Fatalf("leg 0 rows %v, want move, move, move, boss (the cut approach to the wet boss)", got)
+	}
+	var approach []StepRow
+	for _, s := range res.Rows.Steps {
+		if s.Kind == KindMove && s.Comment == "approach path" {
+			approach = append(approach, s)
+		}
+	}
+	if len(approach) != 2 || approach[0].X != 40 || approach[len(approach)-1].X != 90 {
+		t.Fatalf("approach rows %+v, want 40 and 90 (the last within the run leader's reach of the boss)", approach)
+	}
+	last := approach[len(approach)-1]
+	if d := dist3(dungeon.Point{X: last.X, Y: last.Y, Z: last.Z}, dungeon.Point{X: 120, Y: 0, Z: 0}); d > dungeon.RunLeaderReachYd {
+		t.Fatalf("the last approach row is %.1f yd from the boss (at most %d)", d, dungeon.RunLeaderReachYd)
+	}
+	// The dry boss keeps its own hop: the run leader walks it.
+	dry, err := Build(parsePlan(t, doc), Options{Source: "test", Cut: cut, Swim: func(uint32, dungeon.Point) (bool, error) { return false, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(kinds(dry.Rows, 0), " "); got != "move boss" {
+		t.Fatalf("dry boss rows %s, want move, boss", got)
 	}
 }

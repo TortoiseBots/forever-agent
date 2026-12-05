@@ -65,8 +65,12 @@ states.
 
 Two options reshape the rows. `--mmaps DIR` cuts long hops into via points along the navmesh path (a hop over 60 yd
 between two moves is cut; with `--approach-hops` the hop to a pull, boss or hold is cut too) and marks every move, pull
-and boss row whose point the map probe finds in deep water with the swim flag. Without `--mmaps` no hop is cut and no
-swim flag is written: a plan whose route enters deep water then stays unmarked, and the module refuses the water move.
+and boss row whose point the map probe finds in deep water with the swim flag. In the `--forever` export a cut point
+that stands in or under water is kept, so a water crossing becomes a chain of swim rows at most 50 yd apart (the run
+swims each at the core's water surface) and the run leader's 60-yd approach reach is never asked for a hop across
+water; a pull, boss or hold whose point is in deep water is cut this way even without `--approach-hops`. The run-leader
+export drops those points and leaves one hop between the dry sides. Without `--mmaps` no hop is cut and no swim flag is
+written: a plan whose route enters deep water then stays unmarked, and the module refuses the water move.
 `--floor-aware` cuts the floor-aware way. Avoid boxes reroute hops around deadly ground when the mesh is given.
 
 # What the run leader cannot do

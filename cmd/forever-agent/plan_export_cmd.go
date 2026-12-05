@@ -247,6 +247,15 @@ type pathPlanner interface {
 }
 
 func cutWith(pl pathPlanner, floorAware bool) planexport.CutFunc {
+	return cutWithWater(pl, floorAware, false)
+}
+
+// cutWithWater is cutWith with the Forever swim rule: keepWater keeps a cut point that stands in or under water, where the
+// module's run swims it under the row's swim flag (ai::kPlanFlagSwimOk, DungeonRunSwim), instead of dropping it. Dropping the
+// wet points leaves one hop between the dry points either side, and the run leader's approach hops walk that hop (they cannot
+// swim): the first live Blackfathom Deeps run stopped at leg 2 seq 21 on a 126 yd hop across the pool, 99.6 yd short. Kept,
+// the crossing is a chain of swim rows no more than MoveGapCutYd apart.
+func cutWithWater(pl pathPlanner, floorAware, keepWater bool) planexport.CutFunc {
 	return func(mapID uint32, from, to dungeon.Point) ([]dungeon.Point, []planexport.CutNote, error) {
 		path, err := pl.Plan(mapID, navmesh.Vec3{from.X, from.Y, from.Z}, navmesh.Vec3{to.X, to.Y, to.Z})
 		if err != nil {
@@ -261,7 +270,7 @@ func cutWith(pl pathPlanner, floorAware bool) planexport.CutFunc {
 				if err != nil {
 					return nil, notes, err
 				}
-				via, notes, err = dropWetCut(real, mapID, via, &notes)
+				via, notes, err = keepWetCut(real, mapID, via, keepWater, &notes)
 				if err != nil {
 					return nil, notes, err
 				}
@@ -285,7 +294,7 @@ func cutWith(pl pathPlanner, floorAware bool) planexport.CutFunc {
 		}
 		var notes []planexport.CutNote
 		if real, ok := pl.(*navmesh.Planner); ok {
-			via, notes, err = dropWetCut(real, mapID, via, &notes)
+			via, notes, err = keepWetCut(real, mapID, via, keepWater, &notes)
 			if err != nil {
 				return nil, notes, err
 			}
@@ -356,11 +365,16 @@ func seamReached(q serverQuery, mapID uint32, from, to dungeon.Point) bool {
 	return navmesh.ServerMoveVerdict(sp, f, t, 0) == "ok" && cutDist(sp.ActualEnd, t) <= float64(navmesh.AtLeadYd)
 }
 
-// dropWetCut drops the cut points that stand in or under a liquid: the plan's move rows are the points the party stops at, and a
-// water stop is the audit's water rule (a chase or a fall lands in water, and the run leader's own walk can stall there). The
-// water stays a crossing: the hop between the dry points either side is one hop, which the run leader's own path takes.
-func dropWetCut(pl *navmesh.Planner, mapID uint32, via []dungeon.Point, notes *[]planexport.CutNote) ([]dungeon.Point, []planexport.CutNote, error) {
-	if len(via) == 0 {
+// keepWetCut handles the cut points that stand in or under a liquid. The run-leader export drops them (keep false): the
+// plan's move rows are the points the party stops at, and a water stop is the audit's water rule (a chase or a fall lands in
+// water, and the run leader's own walk can stall there); the water stays a crossing, one hop between the dry points either
+// side, which the run leader's own path takes. The Forever swim export keeps them (keep true), each at its navmesh point:
+// with the row's swim flag the module's run swims that point at the core's water surface (Facts::walkSwim, SwimGoalZ), so a
+// crossing made of such points needs no hop the approach hops would have to walk across water. The z is not raised to the
+// surface here: the module probes the core's liquid at the row's own point, and its plan points in a pool stand on the floor
+// (TbRunFacts.cpp reads the walk point's z); a point lifted off the mesh can read as above the water and lose the swim.
+func keepWetCut(pl *navmesh.Planner, mapID uint32, via []dungeon.Point, keep bool, notes *[]planexport.CutNote) ([]dungeon.Point, []planexport.CutNote, error) {
+	if len(via) == 0 || keep {
 		return via, *notes, nil
 	}
 	out := make([]dungeon.Point, 0, len(via))
@@ -369,16 +383,16 @@ func dropWetCut(pl *navmesh.Planner, mapID uint32, via []dungeon.Point, notes *[
 		if err != nil {
 			return nil, *notes, err
 		}
-		if liq.Wet {
-			what := "the point's own floor is NavWater"
-			if !liq.Own {
-				what = fmt.Sprintf("a NavWater floor stands %.1f yd above it within %g yd", liq.Z-p.Z, navmesh.LiquidNearYd)
-			}
-			*notes = append(*notes, planexport.CutNote{Old: p, Dropped: true,
-				Reason: fmt.Sprintf("%s: the water is crossed in one hop between dry points", what)})
+		if !liq.Wet {
+			out = append(out, p)
 			continue
 		}
-		out = append(out, p)
+		what := "the point's own floor is NavWater"
+		if !liq.Own {
+			what = fmt.Sprintf("a NavWater floor stands %.1f yd above it within %g yd", liq.Z-p.Z, navmesh.LiquidNearYd)
+		}
+		*notes = append(*notes, planexport.CutNote{Old: p, Dropped: true,
+			Reason: fmt.Sprintf("%s: the water is crossed in one hop between dry points", what)})
 	}
 	return out, *notes, nil
 }

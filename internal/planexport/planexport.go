@@ -1368,7 +1368,19 @@ func (b *builder) cutLongHops() error {
 	for i := range b.rows.Steps {
 		s := b.rows.Steps[i]
 		origin := b.origins[i]
-		if b.opt.ApproachHops && b.opt.Cut != nil && (s.Kind == KindPull || s.Kind == KindBoss || s.Kind == KindHold) && s.Flags&FlagStandPull == 0 {
+		approach := b.opt.ApproachHops && b.opt.Cut != nil
+		if !approach && b.opt.Cut != nil && b.opt.Swim != nil &&
+			(s.Kind == KindPull || s.Kind == KindBoss || s.Kind == KindHold) && s.Flags&FlagStandPull == 0 {
+			// A wet pull, boss or hold: the run leader's approach hops walk, so its last row must be inside its reach or the
+			// run stops at the water's edge (Blackfathom Deeps leg 2: the boss 144 yd away across the pool). The Forever
+			// export cuts that hop even without --approach-hops; a dry target keeps the run leader's own walks.
+			wet, err := b.opt.Swim(b.plan.Map, dungeon.Point{X: s.X, Y: s.Y, Z: s.Z})
+			if err != nil {
+				return fmt.Errorf("leg %d step %d (%s): the map probe: %w", s.Leg, s.Seq, s.Kind, err)
+			}
+			approach = wet
+		}
+		if approach && (s.Kind == KindPull || s.Kind == KindBoss || s.Kind == KindHold) && s.Flags&FlagStandPull == 0 {
 			a, c := dungeon.Point{X: prev.X, Y: prev.Y, Z: prev.Z}, dungeon.Point{X: s.X, Y: s.Y, Z: s.Z}
 			d := dist3(a, c)
 			if d > dungeon.RunLeaderReachYd || math.Abs(float64(a.Z-c.Z)) > approachDropYd {

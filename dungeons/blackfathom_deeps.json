@@ -3,7 +3,7 @@
   "name": "blackfathom_deeps",
   "kind": "dungeon",
   "status": "draft (not mapped, not live-checked)",
-  "forever_status": "exported (2026-12-05: the deep-water legs export for the module's swim support (TortoiseBotsForever #786). The v16 map probe finds 41 of the 299 rows in deep water: 18 move, 22 pull and 1 boss row carry the swim flag 524288, and the server needs AiPlayerbot.DungeonRunSwim = 1. plan-check --forever: 212 points, 0 issues; 89 walk hops planned and 23 exempt (19 swim points); 434 lints, 66 failing, none of them water or swim. plan-probe: 149 unit rows, 0 missing. The run counts are in the note below.)",
+  "forever_status": "exported (2026-12-05: the deep-water legs export for the module's swim support (TortoiseBotsForever #786). The v16 map probe finds 126 of the 385 rows in deep water: 103 move, 22 pull and 1 boss row carry the swim flag 524288, and the server needs AiPlayerbot.DungeonRunSwim = 1. A cut point that stands in water is kept, so each pool crossing is a chain of swim rows at most 50 yd apart, and a pull, boss or hold in deep water gets its hop cut even without --approach-hops, so the run leader's walk-only approach hops never have to cross water (the first live run stopped at leg 2 seq 21 on a 126-yd hop across the pool). plan-check --forever: 212 points, 0 issues; 89 walk hops planned and 23 exempt (19 swim points, 4 within the arrival radius); 755 lints, 64 failing, none of them water or swim. plan-probe: 149 unit rows, 0 missing. The run counts are in the note below.)",
   "map": 48,
   "entrance": {"x": -150.234, "y": 106.594, "z": -39.779},
   "entrance_trigger": 257,

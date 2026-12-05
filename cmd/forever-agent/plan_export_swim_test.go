@@ -1,11 +1,14 @@
 package main
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/pjerra/forever-agent/internal/dungeon"
+	"github.com/pjerra/forever-agent/internal/navmesh"
 	"github.com/pjerra/forever-agent/internal/navmesh/navfixture"
 	"github.com/pjerra/forever-agent/internal/planexport"
 )
@@ -98,7 +101,7 @@ func TestPlanExportForeverReportCountsSwimRows(t *testing.T) {
 }
 
 // TestPlanExportForeverBlackfathomDeepsSwimRows pins the real export of the deep-water plan on the Forever v16 tiles:
-// the row counts and the 41 swim rows (18 move, 22 pull, 1 boss). It runs where the tiles are (set FOREVER_MMAPS_DIR to a
+// the row counts and the 126 swim rows (103 move, 22 pull, 1 boss). It runs where the tiles are (set FOREVER_MMAPS_DIR to a
 // folder holding 0048.mmap and its tiles) and skips elsewhere; the plan file's forever_status carries the same numbers.
 func TestPlanExportForeverBlackfathomDeepsSwimRows(t *testing.T) {
 	dir := os.Getenv("FOREVER_MMAPS_DIR")
@@ -141,14 +144,129 @@ func TestPlanExportForeverBlackfathomDeepsSwimRows(t *testing.T) {
 			swimKinds[s.Kind]++
 		}
 	}
-	if len(r.Rows.Legs) != 5 || len(r.Rows.Steps) != 299 || pulls != 99 || moves != 189 || bosses != 5 {
-		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move, %d boss), want 5, 299 (99, 189, 5)",
+	if len(r.Rows.Legs) != 5 || len(r.Rows.Steps) != 385 || pulls != 99 || moves != 275 || bosses != 5 {
+		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move, %d boss), want 5, 385 (99, 275, 5)",
 			len(r.Rows.Legs), len(r.Rows.Steps), pulls, moves, bosses)
 	}
 	if len(r.Units) != 149 || len(r.Bosses) != 5 {
 		t.Fatalf("%d unit rows and %d boss rows, want 149 and 5", len(r.Units), len(r.Bosses))
 	}
-	if swims != 41 || swimKinds[planexport.KindMove] != 18 || swimKinds[planexport.KindPull] != 22 || swimKinds[planexport.KindBoss] != 1 {
-		t.Fatalf("%d swim rows (%v), want 41 (18 move, 22 pull, 1 boss)", swims, swimKinds)
+	if swims != 126 || swimKinds[planexport.KindMove] != 103 || swimKinds[planexport.KindPull] != 22 || swimKinds[planexport.KindBoss] != 1 {
+		t.Fatalf("%d swim rows (%v), want 126 (103 move, 22 pull, 1 boss)", swims, swimKinds)
 	}
+}
+
+// swimCrossingPlan is one leg whose walk crosses a 100-yd pool: the entrance and the pull stand on ground either side,
+// 120 yd apart, and the water lies between them with no plan point in it.
+const swimCrossingPlan = `{"version":1,"name":"swimcross","status":"live-checked (test)","map":48,
+ "entrance":{"x":-10,"y":0,"z":0},"legs":[{"name":"one","to":{"x":110,"y":0,"z":0},
+ "pull_groups":[{"entries":[4807],"positions":[{"x":110,"y":0,"z":0}],"radius":7}]}]}`
+
+// swimCrossingMmaps is ground, a 100-yd pool in two water polygons, and ground on the far side, all at z 0.
+func swimCrossingMmaps(t *testing.T) string {
+	t.Helper()
+	return navfixture.WriteForeverDir(t, 48, []navfixture.Poly{
+		navfixture.Square(-30, -10, 0, 10, 0),
+		navfixture.Square(0, -10, 50, 10, 0),
+		navfixture.Square(50, -10, 100, 10, 0),
+		navfixture.Square(100, -10, 130, 10, 0),
+	}, []uint16{1, 4, 4, 1})
+}
+
+// TestCutWithWaterKeepsTheCrossing: the run-leader cutter drops the cut points in the pool (its module cannot swim), while
+// the Forever cutter keeps them as the swim chain that crosses it. Without them the hop between the dry sides is 120 yd,
+// far over the module's 60-yd reach.
+func TestCutWithWaterKeepsTheCrossing(t *testing.T) {
+	pl := navmesh.NewForeverPlanner(swimCrossingMmaps(t), nil)
+	defer pl.Close()
+	from, to := dungeon.Point{X: -10, Y: 0, Z: 0}, dungeon.Point{X: 110, Y: 0, Z: 0}
+	dry, _, err := cutWith(pl, false)(48, from, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range dry {
+		if p.X > 0 && p.X < 100 {
+			t.Fatalf("the run-leader cutter kept the water point %+v", p)
+		}
+	}
+	wet, _, err := cutWithWater(pl, false, true)(48, from, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last, wetPoints := from, 0
+	for _, p := range wet {
+		d := distance(last, p)
+		if d > planexport.MoveGapCutYd+0.01 {
+			t.Errorf("hop %.1f %.1f %.1f -> %.1f %.1f %.1f is %.1f yd: over the cutter's %v", last.X, last.Y, last.Z, p.X, p.Y, p.Z, d, planexport.MoveGapCutYd)
+		}
+		if p.X > 0 && p.X < 100 {
+			wetPoints++
+			if p.Z != 0 {
+				t.Errorf("the water point %+v is off the flat fixture's mesh (z 0)", p)
+			}
+		}
+		last = p
+	}
+	if wetPoints < 2 {
+		t.Fatalf("%d water points kept: want the crossing's cut points (at least 2)", wetPoints)
+	}
+	if d := distance(last, to); d > planexport.MoveGapCutYd+0.01 {
+		t.Errorf("the last kept point is %.1f yd from the destination", d)
+	}
+}
+
+// TestPlanExportForeverKeepsTheWaterCrossing: the Forever export writes the pool crossing as a chain of swim rows on the
+// mesh, with no hop between two rows over the module's 60-yd approach reach; the gap is the one the first live
+// Blackfathom Deeps run stopped on at leg 2 seq 21.
+func TestPlanExportForeverKeepsTheWaterCrossing(t *testing.T) {
+	plans := t.TempDir()
+	if err := os.WriteFile(filepath.Join(plans, "swimcross.json"), []byte(swimCrossingPlan), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	code, stdout, stderr := runExport("--forever", "--dir", plans, "--mmaps", swimCrossingMmaps(t), "--out", out+"/", "swimcross")
+	if code != exitOK {
+		t.Fatalf("exit %d: %s\n%s", code, stderr, stdout)
+	}
+	data, err := os.ReadFile(filepath.Join(out, "plan_swimcross.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reports, err := planexport.ParseForever(string(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) != 1 {
+		t.Fatalf("%d plans in the migration, want 1", len(reports))
+	}
+	steps := reports[0].Rows.Steps
+	swims := 0
+	var last *planexport.StepRow
+	for i := range steps {
+		s := &steps[i]
+		if last != nil {
+			if d := distance(dungeon.Point{X: last.X, Y: last.Y, Z: last.Z}, dungeon.Point{X: s.X, Y: s.Y, Z: s.Z}); d > 60.0+0.01 {
+				t.Errorf("step %d.%d is %.1f yd from step %d.%d: over the module's 60-yd reach", s.Leg, s.Seq, d, last.Leg, last.Seq)
+			}
+		}
+		if s.Flags&planexport.FlagSwim != 0 {
+			swims++
+			if s.Z != 0 {
+				t.Errorf("step %d.%d (%.1f %.1f %.1f) is off the flat fixture's mesh (z 0)", s.Leg, s.Seq, s.X, s.Y, s.Z)
+			}
+			if s.X <= 0 || s.X >= 100 {
+				t.Errorf("step %d.%d (%.1f %.1f %.1f) carries the swim flag on dry ground", s.Leg, s.Seq, s.X, s.Y, s.Z)
+			}
+		}
+		last = s
+	}
+	if swims < 2 {
+		t.Fatalf("%d swim rows: want the crossing's kept cut points (at least 2)", swims)
+	}
+}
+
+// distance is the 3-D distance between two plan points.
+func distance(a, b dungeon.Point) float64 {
+	dx, dy, dz := float64(a.X-b.X), float64(a.Y-b.Y), float64(a.Z-b.Z)
+	return math.Sqrt(dx*dx + dy*dy + dz*dz)
 }

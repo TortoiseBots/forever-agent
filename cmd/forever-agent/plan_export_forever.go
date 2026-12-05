@@ -73,7 +73,9 @@ func planExportForever(a planExportForeverArgs) int {
 	if a.mmaps != "" {
 		planner = navmesh.NewForeverPlanner(a.mmaps, nil)
 		defer planner.Close()
-		opt.Cut = cutWith(planner, a.floorAware)
+		// The Forever export keeps a wet cut point: the module's run swims it under the row's swim flag, where the run
+		// leader's own walk would stop at the water.
+		opt.Cut = cutWithWater(planner, a.floorAware, true)
 		opt.Swim = deepWaterProbe(planner)
 		naive = navmesh.NewForeverPlanner(a.mmaps, nil)
 		defer naive.Close()

@@ -278,7 +278,11 @@ func planLints(p *dungeon.Plan, planner *navmesh.Planner, dir, spawnDir string, 
 			return planexport.Result{}, nil, fmt.Sprintf("lints skipped: forever_status %s", p.ForeverStatus), nil
 		}
 	}
-	opt := planexport.Options{Source: "plan-check", Cut: cutWith(planner, floorAware), ApproachHops: approachHops}
+	cut := cutWith(planner, floorAware)
+	if forever {
+		cut = cutWithWater(planner, floorAware, true) // the rows the export writes: a wet cut point stays
+	}
+	opt := planexport.Options{Source: "plan-check", Cut: cut, ApproachHops: approachHops}
 	if forever {
 		opt.Server = foreverServer
 		opt.Swim = deepWaterProbe(planner)
