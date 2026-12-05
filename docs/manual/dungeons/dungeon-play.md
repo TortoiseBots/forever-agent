@@ -66,7 +66,7 @@ role should, and the milestone's rule turns the run and the judge's findings int
 | `LEG_WALK` | Walks each leg in segments of at most 15 yd, staying out of the plan's avoid boxes, holding for a live patrol on the way (20 yd, 120 s, with a stillness test so a static hostile is not waited for forever). Before it leaves the stand a fight ended on, and between every segment, it checks the party ([below](#the-party-gate)). A live unit of a group's patrol counts as that group only when it stands on the patrol's path (10 yd, `PatrolPathYd`; the path is the loop the plan lists, its closing leg included): the same entry 100 yd off the path is another fight's add, not this patrol. A patrol the plan gives no path keeps the entry-only rule. |
 | `PULL` / `FIGHT` | Marks the skull, orders the attack, attacks itself 1.5 s after the tank has the skull, re-orders the tank if the skull breaks to a non-tank, and ends the fight when no living unit on a party member remains. |
 | `REST` / `LOOT` / `STEPS` | Rests between packs, loots the kills, and runs the plan's steps between the packs and the leg's boss. |
-| `DEAD_WAIT` / `WIPE` | A dead character waits for a resurrect offer or a healer's raise; a wipe is recovered (release, ghost run to the portal, the ghost run to its corpse inside and the reclaim) within 10 minutes. A player-led raid's recovery raises its bots with the module's player command instead of the release and corpse-run whispers ([below](#a-player-led-raid)); a five-bot party keeps the release and corpse-run whispers. |
+| `DEAD_WAIT` / `WIPE` | A dead character waits for a resurrect offer or a healer's raise; a wipe is recovered within 10 minutes: the release, then the way back the core's answer gives — the ghost's walk to the portal and the corpse run inside, or, on ForeverCore, the living walk from the entrance graveyard to the portal and the re-entry. A player-led raid's recovery raises its bots with the module's player command instead of the release and corpse-run whispers ([below](#a-player-led-raid)); a five-bot party keeps the release and corpse-run whispers. |
 | `BOSS` | Gathers the party within the pull distance, rests to the bars, marks the boss, kills its `first` entries and then the boss. A player-led raid stops here instead (`raid-boss-reached`). |
 | `DONE` / `LEAVE` | Checks that every boss up to `--last-leg` is dead, disbands if asked, logs the bots out. |
 
@@ -215,40 +215,47 @@ records how many bots were far at the start and the farthest whole yards, `raid_
 a raid already together at the entrance records neither. The gather also starts the first leg with a fresh party-gate
 episode, so the first pull's gather runs its own hold (`regroup_hold` with `why: "gather"`) instead of skipping it.
 
-A wipe leaves the leader dead too, and the leader is the agent's own character: the recovery releases it, walks the
-ghost from the graveyard to the plan's portal, takes the entrance and then — because the core's own raise when a ghost
-arrives where its corpse lies cannot be waited on — asks the server where the corpse lies and runs the ghost to it
-inside the instance, past the server's reclaim delay, and reclaims it (`CMSG_RECLAIM_CORPSE`). The walk stops at the
-first point within the reclaim radius that no live hostile stands within 40 yd of — a raise inside the pack that wiped
-the raid comes back down at once — and only walks on to the corpse itself when no point of the route is clear. The
-ground under the stand is read again before every reclaim, so a patrol that walks onto it during the delay sends the
-ghost to another clear point in reach — a stand behind the ghost counts, not only the corridor toward the corpse — or
-makes it wait the pack out (`corpse_pack`), and no reclaim goes out with a live hostile within 40 yd. A resurrect
-offer that arrives during that wait is answered as the dead wait answers one, on every poll: a party member's is
-accepted and the leader stands up with the recovery going on (`rez`), with no reclaim sent, and anyone else's is
-declined (`rez_declined`). Each step is a trace event: `corpse_query`, `corpse_walk` and `corpse_reach` with the yards
-left, `reclaim_wait` with the announced delay, one `reclaim_sent` per packet, and `alive_inside` once the leader stands
-alive on the instance's map. A reclaim the server ignores, answers too early or refuses from outside its radius is
-retried on the next poll — the walk is redone when the ground says the ghost left the corpse's reach — for up to five
-minutes; a corpse the server calls stale or unknown is asked for again from a new corpse query instead of the point the
-ghost remembers. A corpse on another map stops the run `recover`. The bots are raised with the module's player raise,
-not with the corpse run: the raid slice has no release or corpse-run answer, so once the leader is alive inside it first
-moves to cleared ground — the newest cleared plan point (a gather's stand, a pull's clear), regroup point or the entrance
-within 120 yd that holds no live hostile within
-40 yd, or where it already stands when that is clear. A point is only walked to when every stretch of its navmesh route
-stays 20 yd clear of every live hostile after the walk's own first 10 yd (a route through a pack drags it along, so the
-next point is tried; the pack the leader already stands in is walked out of, not through: no stretch comes closer to it
-than the leader already stands, one yard aside), and a point the walk does not
-reach — no route, an avoided one or a stalled partial route — is passed over for the next; the remaining route is read
-again against the live pack before every stretch, so a pack that walks onto it stops the walk and the point is
-replanned or passed over. A leader that dies on the way,
-or while the wait runs, stops the recovery named `revive walk: leader died`. With no clear point
-it waits up to 120 s for the pack to reset or evade, standing on the farthest point its route can reach without passing
-a pack — even when that point is not yet clear of the 40 yd — and every walk inside the wait is bounded by the same
-120 s. A raise never goes out with a live hostile within 40 yd of the leader — every line re-reads the leader's ground
-first, and a pack that moved in sends the recovery back to the spot search and wait — so a wait that ends with no clear
-point stops the run `revive: no safe spot (<yd>)` instead. The spot is a `revive_spot` event (`x`, `y`, `z` and the
-nearest hostile's yards) and a summary note `revive spot <x> <y> <z>, nearest hostile <yd>`.
+A wipe leaves the leader dead too, and the leader is the agent's own character: the recovery releases it and takes one
+of two ways back, whichever the core's answer to the release gave. A core that answers it with a ghost walks the ghost
+from the graveyard to the plan's portal, takes the entrance and then — because the core's own raise when a ghost arrives
+where its corpse lies cannot be waited on — asks the server where the corpse lies and runs the ghost to it inside the
+instance, past the server's reclaim delay, and reclaims it (`CMSG_RECLAIM_CORPSE`). A core that answers the release by
+reviving the leader **alive** at the instance's entrance graveyard (ForeverCore) sends it back on the living path
+instead: the shortest navmesh route from the graveyard to the plan's portal, walked alive, stepping aside from a live
+pack where the route runs into one and never stopping to fight — a leader attacked on the way keeps moving — then the
+entrance, and the bots' raise from inside exactly as a leader that never died is recovered. The living path's phases are
+trace events too: `graveyard_revive`, `graveyard_walk`, `graveyard_detour` and `graveyard_enter`, ending in the same
+`alive_inside`; a leader that dies on the walk stops the run `graveyard:leader-died`, and a route the navmesh cannot
+plan or a walk that gains no ground stops it `graveyard:path`. Both ways are bounded by the recovery's own deadline. The
+ghost's walk stops at the first point within the reclaim radius that no live hostile stands within 40 yd of — a raise
+inside the pack that wiped the raid comes back down at once — and only walks on to the corpse itself when no point of
+the route is clear. The ground under the stand is read again before every reclaim, so a patrol that walks onto it during
+the delay sends the ghost to another clear point in reach — a stand behind the ghost counts, not only the corridor
+toward the corpse — or makes it wait the pack out (`corpse_pack`), and no reclaim goes out with a live hostile within 40
+yd. A resurrect offer that arrives during that wait is answered as the dead wait answers one, on every poll: a party
+member's is accepted and the leader stands up with the recovery going on (`rez`), with no reclaim sent, and anyone
+else's is declined (`rez_declined`). Each step is a trace event: `corpse_query`, `corpse_walk` and `corpse_reach` with
+the yards left, `reclaim_wait` with the announced delay, one `reclaim_sent` per packet, and `alive_inside` once the
+leader stands alive on the instance's map. A reclaim the server ignores, answers too early or refuses from outside its
+radius is retried on the next poll — the walk is redone when the ground says the ghost left the corpse's reach — for up
+to five minutes; a corpse the server calls stale or unknown is asked for again from a new corpse query instead of the
+point the ghost remembers. A corpse on another map stops the run `recover`. The bots are raised with the module's player
+raise, not with the corpse run: the raid slice has no release or corpse-run answer, so once the leader is alive inside
+it first moves to cleared ground — the newest cleared plan point (a gather's stand, a pull's clear), regroup point or
+the entrance within 120 yd that holds no live hostile within 40 yd, or where it already stands when that is clear. A
+point is only walked to when every stretch of its navmesh route stays 20 yd clear of every live hostile after the walk's
+own first 10 yd (a route through a pack drags it along, so the next point is tried; the pack the leader already stands
+in is walked out of, not through: no stretch comes closer to it than the leader already stands, one yard aside), and a
+point the walk does not reach — no route, an avoided one or a stalled partial route — is passed over for the next; the
+remaining route is read again against the live pack before every stretch, so a pack that walks onto it stops the walk
+and the point is replanned or passed over. A leader that dies on the way, or while the wait runs, stops the recovery
+named `revive walk: leader died`. With no clear point it waits up to 120 s for the pack to reset or evade, standing on
+the farthest point its route can reach without passing a pack — even when that point is not yet clear of the 40 yd — and
+every walk inside the wait is bounded by the same 120 s. A raise never goes out with a live hostile within 40 yd of the
+leader — every line re-reads the leader's ground first, and a pack that moved in sends the recovery back to the spot
+search and wait — so a wait that ends with no clear point stops the run `revive: no safe spot (<yd>)` instead. The spot
+is a `revive_spot` event (`x`, `y`, `z` and the nearest hostile's yards) and a summary note `revive spot <x> <y> <z>,
+nearest hostile <yd>`.
 
 Every down bot then gets `.bot revive <bot> here` at that spot — at most four lines a second, a chat command counting
 like any packet — and each attempt is a `bot_revive` event (the member's slot, `ok` or `refused`, and the module's

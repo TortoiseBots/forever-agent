@@ -92,6 +92,10 @@ type PlayFake struct {
 	// Graveyard is where a released ghost stands, on the plan's portal map: the plan's portal, 40 yd out, unless a test
 	// scripts another point.
 	Graveyard Vec3
+	// GraveyardRevive is the core that answers a release by reviving the character alive at the instance's entrance
+	// graveyard (ForeverCore): Release leaves it alive at the Graveyard on the portal map instead of a ghost (#358
+	// round 8).
+	GraveyardRevive bool
 
 	units []Unit
 	// objects is the scripted game objects the steps read back (Objects is the PlayerPort's view), and UseNoChange
@@ -1310,7 +1314,8 @@ func (f *PlayFake) Rest(ctx context.Context, limit time.Duration) error {
 func (f *PlayFake) Phase() PlayerPhase { return f.SelfPhase }
 
 // Release makes the character a ghost at the graveyard on the plan's portal map. The corpse stays where the spirit
-// left (the character's position and map), and the server's reclaim delay starts then.
+// left (the character's position and map), and the server's reclaim delay starts then. With GraveyardRevive the core
+// revives it alive at that graveyard instead (ForeverCore, #358 round 8).
 func (f *PlayFake) Release() error {
 	f.CorpsePos, f.CorpseMap = f.SelfPos, f.GoldenOwner.SelfMap
 	f.reclaimAt = f.Clock.Now().Add(f.ReclaimAfter)
@@ -1318,6 +1323,9 @@ func (f *PlayFake) Release() error {
 	if p, mapID := f.portal(); p != nil {
 		f.SelfPos, f.GoldenOwner.SelfMap = f.Graveyard, mapID
 		f.trail = nil // a teleport is no walk: a trailing bot starts over from where the agent stands
+	}
+	if f.GraveyardRevive {
+		f.SelfPhase = PhaseAlive
 	}
 	f.act("release")
 	return nil

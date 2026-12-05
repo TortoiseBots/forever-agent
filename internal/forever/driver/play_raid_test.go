@@ -2075,3 +2075,109 @@ func TestPlayCorpseRunReQueriesAStaleCorpsePoint(t *testing.T) {
 		t.Fatalf("the reclaim went out %.1f yd from the corpse's new point; want within %.0f yd", left, playCorpseReach)
 	}
 }
+
+// TestPlayRaidGraveyardReviveWalksBackAlive: this core answers the release of a leader that died in the instance by
+// reviving it alive at the instance's entrance graveyard (ForeverCore, #358 round 8). The wipe is recovered on the
+// living path — the leader walks back to the portal alive and re-enters — and the bots are then raised inside as they
+// are for a leader that never died: no ghost, no corpse run, no reclaim.
+func TestPlayRaidGraveyardReviveWalksBackAlive(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{30, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseDead
+	f.GraveyardRevive = true
+	f.Graveyard = Vec3{0, 0, 0} // the entrance graveyard: 100 yd from the plan's portal, on its map
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if f.Reclaims != 0 {
+		t.Fatalf("reclaims = %d; want none: the leader came back alive, not a ghost", f.Reclaims)
+	}
+	if len(f.Walks) == 0 {
+		t.Fatal("the leader never walked back to the portal")
+	}
+	if n := len(playReviveLines(f)); n != len(raidRosterNames(group)) {
+		t.Fatalf("revive lines = %d; want one per down bot (%d)", n, len(raidRosterNames(group)))
+	}
+	if f.SelfMap != rig.route.Map {
+		t.Fatalf("the leader is on map %d after the recovery; want the instance's %d", f.SelfMap, rig.route.Map)
+	}
+	p.rec.Finish(p.now(), p.stopReason, "")
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	for _, ev := range []string{"graveyard_revive", "graveyard_walk", "graveyard_enter", "alive_inside", "revived"} {
+		if n := len(events(tf, ev)); n != 1 {
+			t.Fatalf("%s events = %d; want one", ev, n)
+		}
+	}
+	if n := len(events(tf, "ghost_enter")); n != 0 {
+		t.Fatalf("ghost_enter events = %d; want none: the leader was no ghost", n)
+	}
+	if n := len(events(tf, "bot_revive")); n != len(raidRosterNames(group)) {
+		t.Fatalf("bot_revive events = %d; want one per down bot (%d)", n, len(raidRosterNames(group)))
+	}
+}
+
+// TestPlayRaidGraveyardWalkKeepsMovingWhenAttacked: an open-world pack stands on the walk back with the leader as its
+// target. The walk steps aside from it and, attacked or not, keeps moving to the portal: no fight, no stop, no wait —
+// the recovery ends with the leader inside and the bots raised (#358 round 8).
+func TestPlayRaidGraveyardWalkKeepsMovingWhenAttacked(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{30, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseDead
+	f.GraveyardRevive = true
+	f.Graveyard = Vec3{0, -100, 0} // the entrance graveyard, on the portal map
+	// The pack stands on the shortest route back, out of reach of the instance's entrance: it attacks the leader, and
+	// the walk steps around it without stopping.
+	f.AddUnit(Unit{GUID: fightGUID(9), Entry: 11320, Pos: Vec3{50, -50, 0}, HP: 1000, MaxHP: 1000,
+		Combat: true, Target: f.SelfGUID()})
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q): an attack on the way must not stop the walk", next, StateRest, p.stopReason)
+	}
+	if f.SelfMap != rig.route.Map {
+		t.Fatalf("the leader is on map %d; want the instance's %d", f.SelfMap, rig.route.Map)
+	}
+	p.rec.Finish(p.now(), p.stopReason, "")
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	if n := len(events(tf, "graveyard_detour")); n != 1 {
+		t.Fatalf("graveyard_detour events = %d; want one: the route's hostile is stepped around", n)
+	}
+	if n := len(events(tf, "graveyard_died")); n != 0 {
+		t.Fatalf("graveyard_died events = %d; want none", n)
+	}
+}
+
+// TestPlayRaidWipeLeavesTheGhostPath: a core that answers the release with a ghost still recovers through the ghost
+// path: the ghost walks to the portal, enters, and reclaims its corpse. No graveyard event is written (#358 round 8).
+func TestPlayRaidWipeLeavesTheGhostPath(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{30, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseDead
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if f.Reclaims != 1 {
+		t.Fatalf("reclaims = %d; want the corpse reclaimed once", f.Reclaims)
+	}
+	p.rec.Finish(p.now(), p.stopReason, "")
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	if n := len(events(tf, "ghost_enter")); n != 1 {
+		t.Fatalf("ghost_enter events = %d; want one", n)
+	}
+	if n := len(events(tf, "graveyard_revive")); n != 0 {
+		t.Fatalf("graveyard_revive events = %d; want none for a ghost", n)
+	}
+}

@@ -158,13 +158,16 @@ func (p *playRun) afterDeath() string {
 	return StateLoot
 }
 
-// ghostRun is the released character's way back: a ghost walks from the graveyard to the plan's portal, takes the
-// entrance, and then stands inside next to its corpse. The core raises a ghost that arrives on the map its corpse
-// lies on (MovementHandler.cpp:381-388), but that raise is a side effect of the worldport and not an answer the client
-// can wait on: the live Zul'Gurub full wipe (#358 round 6) sent ghost_enter and then never saw the leader alive. So an
-// arrival that leaves the character a ghost is finished the way a player finishes it: the ghost runs to its corpse and
-// reclaims it (CMSG_RECLAIM_CORPSE), and only then does the run read the leader as alive inside. until is the run's own
-// deadline for the recovery (zero when the caller has none): no step of the corpse run starts past it.
+// ghostRun is the released character's way back. A release is answered one of two ways: a ghost at the graveyard, or —
+// on a core that revives a released character at an instance's entrance graveyard (ForeverCore, #358 round 8) — the
+// character alive where the release put it. A ghost walks to the plan's portal and takes the entrance; the core raises
+// a ghost that arrives on the map its corpse lies on (MovementHandler.cpp:381-388), but that raise is a side effect of
+// the worldport and not an answer the client can wait on: the live Zul'Gurub full wipe (#358 round 6) sent ghost_enter
+// and then never saw the leader alive. So an arrival that leaves the character a ghost is finished the way a player
+// finishes it: the ghost runs to its corpse and reclaims it (CMSG_RECLAIM_CORPSE), and only then does the run read the
+// leader as alive inside. A living character is no ghost: it walks back to the portal alive and re-enters (graveyardRun),
+// and the run reads it alive inside as before. until is the run's own deadline for the recovery (zero when the caller
+// has none): no step of the corpse run starts past it.
 func (p *playRun) ghostRun(ctx context.Context, until time.Time) bool {
 	portal := p.route.Portal
 	if portal == nil {
@@ -172,6 +175,12 @@ func (p *playRun) ghostRun(ctx context.Context, until time.Time) bool {
 		return false
 	}
 	p.refreshSelf()
+	// The release itself says which way back it gave: the port answers once the release is done, and a core that
+	// revives at the graveyard has the character alive outside the instance by then. That is its own phase, never a
+	// ghost's walk.
+	if p.ports.Player.Phase() == PhaseAlive && p.selfMap != p.route.Map {
+		return p.graveyardRun(ctx, until)
+	}
 	if p.selfMap == portal.Map && dist3(p.self, portal.Pos) > PlayArriveYd {
 		if !p.ghostWalk(ctx, portal.Pos) {
 			return false
@@ -201,6 +210,210 @@ func (p *playRun) ghostRun(ctx context.Context, until time.Time) bool {
 	return true
 }
 
+// graveyardRun is the way back for a release this core answers by reviving the character alive at the instance's
+// entrance graveyard (ForeverCore, #358 round 8): the character is no ghost, so it walks the plan's portal alive on the
+// shortest route (graveyardWalk) and takes the entrance, and the run reads it alive inside as any raise. The bots are
+// the caller's next step, as they are for a leader that never died. Every phase is in the trace (graveyard_revive,
+// graveyard_walk, graveyard_enter, alive_inside), and the whole way back is bounded by until (zero: none) and this
+// step's own five minutes.
+func (p *playRun) graveyardRun(ctx context.Context, until time.Time) bool {
+	portal := p.route.Portal
+	deadline := p.now().Add(ghostReclaimWait)
+	if !until.IsZero() && until.Before(deadline) {
+		deadline = until
+	}
+	p.rec.Event(p.now(), "graveyard_revive", map[string]any{"map": p.selfMap, "pos": p.self})
+	if p.selfMap != portal.Map {
+		// A release that revived the character on a map that is not the portal's own cannot be walked back: no route
+		// crosses a map.
+		p.rec.Event(p.now(), "graveyard_off_map", map[string]any{"map": p.selfMap, "want": portal.Map})
+		p.stop("recover")
+		return false
+	}
+	if !p.graveyardWalk(ctx, portal.Pos, deadline) {
+		if p.stopReason == "" {
+			p.stop("recover")
+		}
+		return false
+	}
+	if err := p.ports.World.EnterAreaTrigger(int32(p.route.Trigger)); err != nil {
+		p.playerErr(err, "recover")
+		return false
+	}
+	p.rec.Event(p.now(), "graveyard_enter", map[string]any{"map": p.route.Map})
+	if !p.waitMap(ctx, p.route.Map, p.lim.Enter) {
+		if p.stopReason == "" {
+			p.rec.Event(p.now(), "graveyard_enter_failed", map[string]any{"map": p.selfMap, "want": p.route.Map})
+			p.stop("recover")
+		}
+		return false
+	}
+	p.rec.Event(p.now(), "alive_inside", map[string]any{"map": p.selfMap})
+	p.rec.Event(p.now(), "revived", nil)
+	return true
+}
+
+// graveyardWalk walks the revived leader from the graveyard to the plan's portal alive: the navmesh route cut into
+// segments, read again from the leader's own ground after every try, and one step aside (graveyardDetour) when the
+// shortest route runs into a live pack. It never fights and never stops for one: a leader attacked on the way keeps
+// moving to the portal, and only a leader that dies there ends the walk, named `graveyard:leader-died`. Every step is
+// inside until (zero: none) and the run's own budget; a route the navmesh cannot plan, or one that gains no ground, is
+// `graveyard:path`. The open world is not the plan's ground, so the plan's avoid boxes are not read here.
+func (p *playRun) graveyardWalk(ctx context.Context, to Vec3, until time.Time) bool {
+	p.refreshSelf()
+	if p.ports.Player.Phase() != PhaseAlive {
+		p.stop("graveyard:leader-died")
+		return false
+	}
+	if dist3(p.self, to) <= PlayArriveYd {
+		return true
+	}
+	p.rec.Event(p.now(), "graveyard_walk", map[string]any{"from": p.self, "to": to, "left_yd": dist3(p.self, to)})
+	for try := 1; ; try++ {
+		from, left := p.self, dist3(p.self, to)
+		if left <= PlayArriveYd {
+			return true
+		}
+		if p.timeUp() {
+			p.stop("time")
+			return false
+		}
+		if !p.now().Before(until) {
+			return false
+		}
+		route, err := p.ports.Walker.Path(from, to)
+		if err != nil {
+			p.playerErr(err, "recover")
+			return false
+		}
+		if route.Kind == navmesh.RouteNone || len(route.Points) < 2 {
+			p.rec.Event(p.now(), "graveyard_path_failed", map[string]any{
+				"from": from, "to": to, "left_yd": left, "kind": string(route.Kind),
+			})
+			p.stop("graveyard:path")
+			return false
+		}
+		points := route.Points
+		if units := p.ports.World.Units(); !p.reviveRouteClear(points, from, units) {
+			if detour, ok := p.graveyardDetour(points, from, units); ok {
+				points = detour
+				p.rec.Event(p.now(), "graveyard_detour", map[string]any{"from": from, "at": detour[len(detour)-1]})
+			}
+		}
+		if !p.walkAliveSegments(ctx, points, until) {
+			p.refreshSelf()
+			if p.stopReason != "" {
+				return false
+			}
+			if p.ports.Player.Phase() != PhaseAlive {
+				p.rec.Event(p.now(), "graveyard_died", map[string]any{"map": p.selfMap, "pos": p.self})
+				p.stop("graveyard:leader-died")
+			}
+			return false
+		}
+		p.refreshSelf()
+		if p.ports.Player.Phase() != PhaseAlive {
+			p.rec.Event(p.now(), "graveyard_died", map[string]any{"map": p.selfMap, "pos": p.self})
+			p.stop("graveyard:leader-died")
+			return false
+		}
+		if p.selfMap == p.route.Map || dist3(p.self, to) <= PlayArriveYd {
+			return true
+		}
+		if dist3(from, p.self) < graveyardStepYd || try >= graveyardTries {
+			p.rec.Event(p.now(), "graveyard_path_failed", map[string]any{
+				"from": p.self, "to": to, "left_yd": dist3(p.self, to), "kind": "no-gain",
+			})
+			p.stop("graveyard:path")
+			return false
+		}
+	}
+}
+
+// walkAliveSegments walks one planned route alive, a segment at a time, each segment's own window the time left to
+// until, and reads the phase after every segment: a leader that died on the way ends the walk at once. It reports
+// whether the whole route was walked (false at the deadline, a lost link, a stopped run or a death).
+func (p *playRun) walkAliveSegments(ctx context.Context, points []Vec3, until time.Time) bool {
+	for _, seg := range SplitRoute(points, PlaySegmentYd) {
+		if p.timeUp() {
+			p.stop("time")
+			return false
+		}
+		if !p.now().Before(until) {
+			return false
+		}
+		opCtx, cancel := context.WithTimeout(ctx, until.Sub(p.now()))
+		err := p.ports.Walker.Walk(opCtx, seg)
+		expired := opCtx.Err() != nil
+		cancel()
+		if err != nil {
+			switch {
+			case errors.Is(err, ErrLinkLost):
+				p.linkLost()
+			case expired || errors.Is(err, context.DeadlineExceeded):
+				p.stop("recover")
+			default:
+				p.playerErr(err, "recover")
+			}
+			return false
+		}
+		p.refreshSelf()
+		if p.selfMap == p.route.Map {
+			return true // the walk crossed the entrance: nothing left to walk
+		}
+		if p.ports.Player.Phase() != PhaseAlive {
+			return false
+		}
+	}
+	return true
+}
+
+// graveyardDetour plans one step aside from the first live hostile the walk's route runs into: graveyardDetourYd to
+// either side of the route's own direction there, the first side whose own route from the leader stays clear of every
+// live hostile (reviveRouteClear). It answers the route to that point; ok is false when no hostile is that near or
+// neither side is clear, and the walk then keeps to its own route — an attacked leader keeps moving (#358 round 8).
+func (p *playRun) graveyardDetour(points []Vec3, from Vec3, units []Unit) ([]Vec3, bool) {
+	idx, best := -1, math.Inf(1)
+	var hostile Unit
+	for i := 1; i < len(points); i++ {
+		for _, u := range units {
+			if !p.reviveHostile(u) {
+				continue
+			}
+			if d := distToSegment3(u.Pos, points[i-1], points[i]); d < best && d < reviveRouteYd {
+				idx, hostile, best = i, u, d
+			}
+		}
+	}
+	if idx < 0 {
+		return nil, false
+	}
+	a, b := points[idx-1], points[idx]
+	dx, dy := float64(b[0]-a[0]), float64(b[1]-a[1])
+	n := math.Hypot(dx, dy)
+	if n < 0.01 {
+		return nil, false
+	}
+	aside := func(sign float64) Vec3 {
+		return Vec3{
+			hostile.Pos[0] - float32(sign*dy/n*graveyardDetourYd),
+			hostile.Pos[1] + float32(sign*dx/n*graveyardDetourYd),
+			hostile.Pos[2],
+		}
+	}
+	for _, via := range []Vec3{aside(1), aside(-1)} {
+		route, err := p.ports.Walker.Path(from, via)
+		if err != nil || route.Kind == navmesh.RouteNone || len(route.Points) < 2 {
+			continue
+		}
+		if !p.reviveRouteClear(route.Points, from, units) {
+			continue
+		}
+		return route.Points, true
+	}
+	return nil, false
+}
+
 const (
 	// ghostRaiseGrace is how long the run lets the server's own arrival resurrection land once the worldport is done:
 	// the raise follows the add-to-map, so a character that is alive one poll later owes nothing to the corpse run.
@@ -208,8 +421,18 @@ const (
 	// ghostReclaimWait bounds the corpse walk and the reclaim once the ghost stands inside the instance: the server's
 	// reclaim delay is at most 120 s (SMSG_CORPSE_RECLAIM_DELAY's table) and a delay it announces again restarts after
 	// it, so an early or refused reclaim is asked again on the next poll instead of ending the run. Only this budget
-	// ends the wait — the live full wipe stood a ghost for its whole revive wait with no reclaim line at all.
+	// ends the wait — the live full wipe stood a ghost for its whole revive wait with no reclaim line at all. The
+	// graveyard walk back is bounded by it too.
 	ghostReclaimWait = 5 * time.Minute
+	// graveyardDetourYd is how far aside from a live pack the graveyard walk steps when the shortest route runs into
+	// it: reviveRouteYd plus a step, so the detour's own route can stay clear.
+	graveyardDetourYd = reviveRouteYd + 10
+	// graveyardTries bounds the graveyard walk's replans: a partial route is walked to its end, and each step aside
+	// from a pack is one more plan. A walk that gains no ground in one try is the open world's own end.
+	graveyardTries = 8
+	// graveyardStepYd is the least ground one graveyard try must take for the walk to go on: a walker that moved
+	// nowhere is a walker that cannot.
+	graveyardStepYd = 0.5
 	// playCorpseReach is how close the ghost stands to its corpse before the reclaim: the server accepts 39 yd
 	// (CORPSE_RECLAIM_RADIUS, Corpse.h:38), and the walk stops a few yards short of that so a position error cannot
 	// make the packet ignored.
