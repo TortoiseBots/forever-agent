@@ -1135,7 +1135,9 @@ func reviveHostile(f *PlayFake, pos Vec3) wire.GUID {
 func TestPlayRaidWipeReviveWaitsForThePack(t *testing.T) {
 	rig, _ := raidWipeRig(t)
 	rig.fake.SelfPos = Vec3{10, 0, 0}
-	spot := Vec3{10, 50, 0}
+	// Behind the leader, so the walk never passes the pack at (10, 20, 0): 35 yd from it, still inside the raise's
+	// 40 yd, which is why the raise waits for the reset.
+	spot := Vec3{10, -15, 0}
 	rig.route.Legs[0].Start = spot
 	hostile := reviveHostile(rig.fake, Vec3{10, 20, 0})
 	rig.fake.Clock.After(30*time.Second, func() { rig.fake.MoveUnit(hostile, Vec3{10, -200, 0}) })
@@ -1161,7 +1163,8 @@ func TestPlayRaidWipeReviveWaitsForThePack(t *testing.T) {
 func TestPlayRaidWipeReviveNoSafeSpot(t *testing.T) {
 	rig, _ := raidWipeRig(t)
 	rig.fake.SelfPos = Vec3{10, 0, 0}
-	spot := Vec3{10, 50, 0}
+	// Behind the leader: 35 yd from the pack, so the walk there is clear and the ground is still not a raise's.
+	spot := Vec3{10, -15, 0}
 	rig.route.Legs[0].Start = spot
 	reviveHostile(rig.fake, Vec3{10, 20, 0})
 	rig.cfg.Limits.Recover = 5 * time.Minute
@@ -1170,8 +1173,8 @@ func TestPlayRaidWipeReviveNoSafeSpot(t *testing.T) {
 	if next := p.wipe(context.Background()); next != "" {
 		t.Fatalf("wipe = %q; want the recovery to stop with no safe spot", next)
 	}
-	if p.stopReason != "revive: no safe spot (30 yd)" {
-		t.Fatalf("stop = %q; want revive: no safe spot (30 yd)", p.stopReason)
+	if p.stopReason != "revive: no safe spot (35 yd)" {
+		t.Fatalf("stop = %q; want revive: no safe spot (35 yd)", p.stopReason)
 	}
 	if lines := playReviveLines(rig.fake); len(lines) != 0 {
 		t.Fatalf("revive lines = %v; want none inside the pack", lines)
@@ -1221,27 +1224,28 @@ func TestPlayRaidWipeReviveSafeYd(t *testing.T) {
 }
 
 // TestPlayRaidWipeReviveRouteClearYd: the 20 yd route rule on both sides. A cleared point 50 yd from the pack is
-// reached when its route passes 21 yd from the hostile, and passed over for the next cleared point when the route
+// reached when the route detours 21 yd from the hostile, and passed over for the next cleared point when the detour
 // passes 19 yd from it.
 func TestPlayRaidWipeReviveRouteClearYd(t *testing.T) {
 	for _, c := range []struct {
 		name string
-		mid  Vec3
+		bend float64
 		want Vec3
 	}{
-		{"19 yd is not clear", Vec3{10, 39, 0}, Vec3{-60, 0, 0}},
-		{"21 yd is clear", Vec3{10, 41, 0}, Vec3{10, 70, 0}},
+		{"19 yd is not clear", -9, Vec3{-60, 0, 0}},
+		{"21 yd is clear", -11, Vec3{10, 70, 0}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rig, _ := raidWipeRig(t)
 			rig.fake.SelfPos = Vec3{10, 0, 0}
 			reviveHostile(rig.fake, Vec3{10, 20, 0})
 			near, far := Vec3{10, 70, 0}, Vec3{-60, 0, 0}
-			mid := c.mid
+			bend := c.bend
 			rig.fake.PathFunc = func(from, to Vec3) navmesh.Route {
 				points := []Vec3{from, to}
 				if dist3(to, near) <= PlayArriveYd {
-					points = []Vec3{from, mid, to}
+					// West of the pack, then straight up: the vertical leg is |10-bend| yd from the hostile.
+					points = []Vec3{from, {float32(bend), 0, 0}, {float32(bend), 70, 0}, to}
 				}
 				return navmesh.Route{
 					Kind: navmesh.RouteComplete, Corners: len(points), Start: from, End: to,
@@ -1280,5 +1284,122 @@ func TestPlayRaidWipeReviveLeaderDiesOnTheWalk(t *testing.T) {
 	}
 	if lines := playReviveLines(rig.fake); len(lines) != 0 {
 		t.Fatalf("revive lines = %v; want none after the leader died on the walk", lines)
+	}
+}
+
+// TestReviveRouteClearChecksTheWholeRoute: a two-point route straight over a hostile 30 yd from both ends is not one
+// the raise walks: its corners are clear, the leg between them is not. A hostile the route only comes near inside the
+// leave stretch does not block it.
+func TestReviveRouteClearChecksTheWholeRoute(t *testing.T) {
+	from, to := Vec3{0, 0, 0}, Vec3{60, 0, 0}
+	route := []Vec3{from, to}
+	if reviveRouteClear(route, from, []Unit{{Entry: 100, Pos: Vec3{30, 0, 0}}}) {
+		t.Fatal("a route straight over a hostile 30 yd from both ends is clear; want it rejected")
+	}
+	if !reviveRouteClear(route, from, []Unit{{Entry: 100, Pos: Vec3{0, 19, 0}}}) {
+		t.Fatal("a hostile 19 yd from the leader but behind the leave stretch blocked the route")
+	}
+	if !reviveRouteClear(route, from, []Unit{{Entry: 100, Pos: Vec3{30, 21, 0}}}) {
+		t.Fatal("a hostile 21 yd from the leg blocked the route")
+	}
+}
+
+// TestPlayRaidWipeReviveChecksTheGroundBeforeEveryRaise: the leader's ground was clear when the first raise went out
+// and a pack walks onto it before the second: no bot is raised from there, and with no other cleared point the
+// recovery stops named instead.
+func TestPlayRaidWipeReviveChecksTheGroundBeforeEveryRaise(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	raised := 0
+	rig.fake.OnRevive = func(f *PlayFake, name string) {
+		raised++
+		if raised == 1 {
+			reviveHostile(f, Vec3{f.SelfPos[0] + 35, f.SelfPos[1], f.SelfPos[2]})
+		}
+	}
+	rig.cfg.Limits.Recover = 5 * time.Minute
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != "" {
+		t.Fatalf("wipe = %q; want the recovery to stop on the pack at its ground", next)
+	}
+	if p.stopReason != "revive: no safe spot (35 yd)" {
+		t.Fatalf("stop = %q; want revive: no safe spot (35 yd)", p.stopReason)
+	}
+	if n := len(playReviveLines(rig.fake)); n != 1 {
+		t.Fatalf("revive lines = %d; want 1 (the second bot never raised from the pack)", n)
+	}
+}
+
+// TestPlayRaidWipeReviveBackOffSkipsAStalledBestPoint: the point nearest clear ground is the best candidate, but the
+// walker finds no route to it; the recovery walks the next cleared point instead of staying in the pack.
+func TestPlayRaidWipeReviveBackOffSkipsAStalledBestPoint(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	rig.fake.SelfPos = Vec3{10, 0, 0}
+	best, second := Vec3{10, 59, 0}, Vec3{10, -15, 0} // 39 and 35 yd from the pack: neither holds a raise
+	rig.fake.PathFunc = func(from, to Vec3) navmesh.Route {
+		if dist3(to, best) <= PlayArriveYd {
+			return navmesh.Route{Kind: navmesh.RouteNone, Start: from, End: to}
+		}
+		points := []Vec3{from, to}
+		return navmesh.Route{
+			Kind: navmesh.RouteComplete, Corners: len(points), Start: from, End: to,
+			Points: points, Length: float32(dist3(from, to)),
+		}
+	}
+	reviveHostile(rig.fake, Vec3{10, 20, 0})
+	rig.cfg.Limits.Recover = 5 * time.Minute
+	p := raidWipeRun(rig)
+	p.safePoints = []Vec3{second, best} // newest last: best is the newer point and the farther from the pack
+	if next := p.wipe(context.Background()); next != "" {
+		t.Fatalf("wipe = %q; want the recovery to stop with no safe spot", next)
+	}
+	if p.stopReason != "revive: no safe spot (35 yd)" {
+		t.Fatalf("stop = %q; want revive: no safe spot (35 yd)", p.stopReason)
+	}
+	if d := dist3(rig.fake.SelfPos, Vec3{10, -15, 0}); d > PlayArriveYd {
+		t.Fatalf("the leader stands %.1f yd from the next cleared point; want it walked there", d)
+	}
+}
+
+// TestPlayRaidWipeReviveLeaderDiesWhileWaiting: the leader dies while the safe spot is waited for; the recovery stops
+// named and never raises a bot from the ground it no longer stands on.
+func TestPlayRaidWipeReviveLeaderDiesWhileWaiting(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	rig.fake.SelfPos = Vec3{10, 0, 0}
+	rig.route.Legs[0].Start = Vec3{10, 50, 0}
+	reviveHostile(rig.fake, Vec3{10, 20, 0})
+	rig.fake.Clock.After(10*time.Second, func() { rig.fake.SelfPhase = PhaseDead })
+	rig.cfg.Limits.Recover = 5 * time.Minute
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != "" {
+		t.Fatalf("wipe = %q; want the leader's death to stop the recovery", next)
+	}
+	if p.stopReason != "revive walk: leader died" {
+		t.Fatalf("stop = %q; want revive walk: leader died", p.stopReason)
+	}
+	if lines := playReviveLines(rig.fake); len(lines) != 0 {
+		t.Fatalf("revive lines = %v; want none after the leader died", lines)
+	}
+}
+
+// TestPlayRaidWipeReviveLeaderDiesBetweenRaises: the leader dies after the first raise while the pack is far away; the
+// next line is not sent by a dead requester and the recovery stops named.
+func TestPlayRaidWipeReviveLeaderDiesBetweenRaises(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	raised := 0
+	rig.fake.OnRevive = func(f *PlayFake, name string) {
+		raised++
+		if raised == 1 {
+			f.SelfPhase = PhaseDead
+		}
+	}
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != "" {
+		t.Fatalf("wipe = %q; want the leader's death to stop the recovery", next)
+	}
+	if p.stopReason != "revive walk: leader died" {
+		t.Fatalf("stop = %q; want revive walk: leader died", p.stopReason)
+	}
+	if n := len(playReviveLines(rig.fake)); n != 1 {
+		t.Fatalf("revive lines = %d; want 1 (no raise by a dead leader)", n)
 	}
 }

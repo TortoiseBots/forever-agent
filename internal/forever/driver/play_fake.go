@@ -170,6 +170,9 @@ type PlayFake struct {
 	TriggerFails bool
 	// OnWalk, when set, is asked before a walk of that destination: a test scripts the party's state there.
 	OnWalk func(f *PlayFake, to Vec3)
+	// OnRevive, when set, is asked after the module raised that bot: a test scripts a pack walking onto the ground
+	// the raise went out from.
+	OnRevive func(f *PlayFake, name string)
 	// WalkBlock, when set, is the walk instead of the straight move: a test scripts a walker that blocks until its
 	// context ends (the walk-back bound's own case).
 	WalkBlock func(ctx context.Context) error
@@ -832,6 +835,9 @@ func (m *PlayModule) Revive(ctx context.Context, name string, here bool) (botcmd
 	rep, err := m.GoldenOwner.Revive(ctx, name, here)
 	if err == nil && here {
 		m.f.Moved[strings.ToLower(name)] = true
+	}
+	if err == nil && m.f.OnRevive != nil {
+		m.f.OnRevive(m.f, name)
 	}
 	return rep, err
 }

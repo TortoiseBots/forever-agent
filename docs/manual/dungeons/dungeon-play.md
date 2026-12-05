@@ -203,14 +203,17 @@ episode, so the first pull's gather runs its own hold (`regroup_hold` with `why:
 A wipe is recovered with the module's player raise, not with the corpse run: the raid slice has no release or
 corpse-run answer, so once the leader is alive inside again it first moves to cleared ground — the newest cleared plan
 point (a gather's stand, a pull's clear), regroup point or the entrance within 120 yd that holds no live hostile within
-40 yd, or where it already stands when that is clear. A point is only walked to when its navmesh route stays 20 yd
-clear of every live hostile after the walk's own first 10 yd (a route through a pack drags it along, so the next point
-is tried), and a leader that dies on the way stops the recovery named `revive walk: leader died`. With no clear point
+40 yd, or where it already stands when that is clear. A point is only walked to when every stretch of its navmesh route
+stays 20 yd clear of every live hostile after the walk's own first 10 yd (a route through a pack drags it along, so the
+next point is tried; the pack the leader already stands in is walked out of, not passed), and a point the walk does not
+reach — no route, an avoided one or a stalled partial route — is passed over for the next. A leader that dies on the way,
+or while the wait runs, stops the recovery named `revive walk: leader died`. With no clear point
 it waits up to 120 s for the pack to reset or evade, standing on the farthest point its route can reach without passing
 a pack — even when that point is not yet clear of the 40 yd — and every walk inside the wait is bounded by the same
-120 s. A raise never goes out with a live hostile within 40 yd of the leader: a wait that ends with no clear point
-stops the run `revive: no safe spot (<yd>)` instead. The spot is a `revive_spot` event (`x`, `y`, `z` and the nearest
-hostile's yards) and a summary note `revive spot <x> <y> <z>, nearest hostile <yd>`.
+120 s. A raise never goes out with a live hostile within 40 yd of the leader — every line re-reads the leader's ground
+first, and a pack that moved in sends the recovery back to the spot search and wait — so a wait that ends with no clear
+point stops the run `revive: no safe spot (<yd>)` instead. The spot is a `revive_spot` event (`x`, `y`, `z` and the
+nearest hostile's yards) and a summary note `revive spot <x> <y> <z>, nearest hostile <yd>`.
 
 Every down bot then gets `.bot revive <bot> here` at that spot — at most four lines a second, a chat command counting
 like any packet — and each attempt is a `bot_revive` event (the member's slot, `ok` or `refused`, and the module's
