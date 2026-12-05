@@ -596,35 +596,56 @@ id	name
 				t.Fatalf("RegisterRotation: %v", err)
 			}
 		}
-		f, s := newBrainTargetSession(t)
-		s.opts.spellTable = tab
-		s.spellData = nil
-		s.ownSpell = nil
-		s.spellbook().add(122)
-		s.syncKnown()
-		sheep := unitGUID(552)
-		addBrainUnit(t, s, brainUnitSpec{guid: sheep, typ: objects.TypeUnit, x: 1004, y: 2001, z: 50,
-			entry: 6, faction: 0, inCombat: true, level: 16, health: 500, maxHealth: 500})
-		dispatchSpellPacket(t, s, wire.SMSGAuraUpdate, buildAuraUpdate(sheep, 1, 118))
+		run := func(t *testing.T, withSheep bool) []targetCast {
+			t.Helper()
+			f, s := newBrainTargetSession(t)
+			s.opts.spellTable = tab
+			s.spellData = nil
+			s.ownSpell = nil
+			s.spellbook().add(122)
+			s.syncKnown()
+			// The mage pulled the skull (as in the preset runs above): the damage dealer's area rule lets a cast
+			// reach a mob on the leader, so only the Polymorph itself can keep the spell_id Nova out.
+			dispatchSpellPacket(t, s, wire.SMSGUpdateObject, buildTargetValues(f.target, s.self))
+			if withSheep {
+				sheep := unitGUID(552)
+				addBrainUnit(t, s, brainUnitSpec{guid: sheep, typ: objects.TypeUnit, x: 1004, y: 2001, z: 50,
+					entry: 6, faction: 0, inCombat: true, level: 16, health: 500, maxHealth: 500})
+				dispatchSpellPacket(t, s, wire.SMSGAuraUpdate, buildAuraUpdate(sheep, 1, 118))
+			}
 
-		p := newPlayPlayer(context.Background(), s)
-		if err := p.useBrain("rot:fa353_id_nova", nil, "run-1"); err != nil {
-			t.Fatalf("useBrain: %v", err)
+			p := newPlayPlayer(context.Background(), s)
+			if err := p.useBrain("rot:fa353_id_nova", nil, "run-1"); err != nil {
+				t.Fatalf("useBrain: %v", err)
+			}
+			var casts []targetCast
+			p.castPort = func(_ context.Context, spell uint32, target wire.GUID) (string, error) {
+				casts = append(casts, targetCast{spell: spell, target: target})
+				return "success", nil
+			}
+			if err := p.Attack(f.target); err != nil {
+				t.Fatalf("Attack: %v", err)
+			}
+			for range 4 {
+				f.now = f.now.Add(time.Second)
+				if err := p.FightTick(context.Background(), f.target); err != nil {
+					t.Fatalf("FightTick: %v", err)
+				}
+			}
+			return casts
 		}
-		var casts []targetCast
-		p.castPort = func(_ context.Context, spell uint32, target wire.GUID) (string, error) {
-			casts = append(casts, targetCast{spell: spell, target: target})
-			return "success", nil
-		}
-		if err := p.Attack(f.target); err != nil {
-			t.Fatalf("Attack: %v", err)
-		}
-		for range 4 {
-			f.now = f.now.Add(time.Second)
-			if err := p.FightTick(context.Background(), f.target); err != nil {
-				t.Fatalf("FightTick: %v", err)
+		// The control is what makes the veto the reason: without the Polymorphed add the same rotation must nova.
+		control := run(t, false)
+		novad := false
+		for _, c := range control {
+			if c.spell == 122 {
+				novad = true
 			}
 		}
+		if !novad {
+			t.Fatalf("spell_id Nova did not fire on the control pull: casts=%+v", control)
+		}
+		casts := run(t, true)
 		for _, c := range casts {
 			if c.spell == 122 {
 				t.Fatalf("spell_id Frost Nova fired near unknown-faction Polymorphed add: casts=%+v", casts)
