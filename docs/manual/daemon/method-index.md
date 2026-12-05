@@ -86,6 +86,8 @@ Call shape, error codes and the `rpc` command are on [RPC basics](rpc-basics.md)
 
 | Method | Params | What it does | Page |
 |---|---|---|---|
+| `board` | `guid`, `x`, `y`, `z`, `o` | Walk onto a stopped transport's deck and send the boarding packet | [Transports](transports.md#board) |
+| `leave` | `x`, `y`, `z`, `force` | Step off a stopped transport and send movement without the block | [Transports](transports.md#leave) |
 | `walk_to` | `x`, `y`, `z` | One straight run | [Movement](movement.md#walk_to) |
 | `path_to` | `x`, `y`, `z` | Plan a navmesh route, move nothing | [Movement](movement.md#path_to) |
 | `walk_path` | `x`, `y`, `z` | Plan and walk a navmesh route | [Movement](movement.md#walk_path) |

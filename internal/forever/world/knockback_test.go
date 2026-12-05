@@ -6,7 +6,6 @@ package world
 
 import (
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -751,7 +750,8 @@ func transportTeleportPacket(guid wire.GUID, seq uint32, x, y, z float32, transp
 }
 
 // TestTransportTeleportDoesNotConfirmALanding: a transport teleport carries a deck offset, not a world point. The
-// refused teleport must not settle the height or confirm a pending self landing at the deck's coordinates.
+// teleport is acknowledged and the ride is seated, but it must not settle the height or confirm a pending self
+// landing at the deck offset's coordinates.
 func TestTransportTeleportDoesNotConfirmALanding(t *testing.T) {
 	s, rec := newTransferSession()
 	t0 := time.Unix(4600, 0)
@@ -770,9 +770,14 @@ func TestTransportTeleportDoesNotConfirmALanding(t *testing.T) {
 		t.Fatal("no landing is pending, so the regression cannot be observed")
 	}
 	transport := wire.GUID{Low: 0x52, High: 0xF110000000000000}
-	err := feed(t, s, sideInstance, wire.SMSGMoveTeleport, transportTeleportPacket(s.self, 9, 1, 2, 3, transport))
-	if err == nil || !strings.Contains(err.Error(), "teleport onto a transport") {
-		t.Fatalf("the transport teleport was not refused: %v", err)
+	if err := feed(t, s, sideInstance, wire.SMSGMoveTeleport, transportTeleportPacket(s.self, 9, 1, 2, 3, transport)); err != nil {
+		t.Fatalf("the transport teleport was refused: %v", err)
+	}
+	if _, aboard := s.mover.OnTransport(); !aboard {
+		t.Fatal("the transport teleport did not seat the ride")
+	}
+	if rec.count(wire.CMSGMoveTeleportAck) != 1 {
+		t.Fatalf("the teleport ack: %v", rec.cores())
 	}
 	if got := len(knockRows(s)); got != 1 {
 		t.Fatalf("the deck offset confirmed a landing: %d row(s)", got)

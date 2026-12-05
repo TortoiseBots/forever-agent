@@ -1028,7 +1028,15 @@ func (s *session) serveStatus(st *serveState) ServeStatus {
 			}
 		}
 	}
-	if s.world != nil {
+	// The mover is the client's own belief about the ride, which is what the character acts on: the model only
+	// learns one from a server block the server never echoes for a normal boarding, and it can keep the last block
+	// after the client stepped off. With a mover, its ride is the whole truth; without one (before the create), the
+	// model's block is.
+	if s.mover != nil {
+		if ride, aboard := s.mover.OnTransport(); aboard {
+			out.Transport = &ServeTransport{GUID: GUID(ride.GUID), X: ride.X, Y: ride.Y, Z: ride.Z, O: ride.O}
+		}
+	} else if s.world != nil {
 		if tr, ok := s.world.TransportOf(self); ok {
 			out.Transport = serveTransport(&tr)
 		}

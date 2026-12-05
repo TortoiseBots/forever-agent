@@ -1047,3 +1047,147 @@ func TestMoverTakesNoSampleAcrossATeleportOrAMapChange(t *testing.T) {
 		t.Fatalf("the packet after a reported one asked Samples %d times, want once", len(asked))
 	}
 }
+
+// TestMoverInterruptedLegOnARideSendsNoStop: a ride adopted inside the wait that interrupts a leg (a teleport onto
+// a transport, an own create on a deck, or their packet just before the cancellation) ends the leg with no ground
+// stop packet: that stop would carry the deck block at a ground position, the way ChaseTo already refused it.
+func TestMoverInterruptedLegOnARideSendsNoStop(t *testing.T) {
+	errWait := errors.New("the wait failed")
+	type leg func(ctx context.Context, m *Mover) error
+	moveTo := func(ctx context.Context, m *Mover) error { return m.MoveTo(ctx, 1000, 2060, 50) }
+	walkPath := func(ctx context.Context, m *Mover) error {
+		return m.WalkPath(ctx, [][3]float32{{1000, 2030, 50}, {1000, 2060, 50}})
+	}
+	chaseTo := func(ctx context.Context, m *Mover) error {
+		return m.ChaseTo(ctx, ChaseGoal{
+			Dest:    func(time.Time) (float32, float32, float32) { return 1000, 2060, 50 },
+			Arrived: func(time.Time) bool { return false },
+		})
+	}
+	cases := []struct {
+		name   string
+		run    leg
+		cancel bool // end the leg by cancelling the context in the wait instead of failing the wait
+	}{
+		{"MoveTo wait error", moveTo, false},
+		{"MoveTo cancelled", moveTo, true},
+		{"WalkPath wait error", walkPath, false},
+		{"WalkPath cancelled", walkPath, true},
+		{"ChaseTo wait error", chaseTo, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			start := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
+			sender := &fakeSender{now: start}
+			m := &Mover{
+				GUID:       wire.GUID{Low: 1},
+				Sender:     sender,
+				ClientTime: func(now time.Time) uint32 { return uint32(now.Sub(start).Milliseconds()) },
+				X:          1000, Y: 2000, Z: 50, RunSpeed: 7, Flags: FlagTouchingGround,
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			waits := 0
+			sender.onWait = func(time.Time) {
+				if waits++; waits == 2 {
+					m.ride = &Ride{GUID: wire.GUID{Low: 9, High: 0xF110000000000000}}
+					if c.cancel {
+						cancel()
+					}
+				}
+			}
+			if !c.cancel {
+				sender.waitErr = func(time.Time) error {
+					if waits >= 2 {
+						return errWait
+					}
+					return nil
+				}
+			}
+			err := c.run(ctx, m)
+			if !errors.Is(err, ErrOnTransport) {
+				t.Fatalf("the leg returned %v, want ErrOnTransport", err)
+			}
+			for _, p := range sender.sent {
+				if p.core == wire.CMSGMoveStop {
+					t.Fatalf("the leg sent a stop after the ride started (%d packets)", len(sender.sent))
+				}
+			}
+		})
+	}
+}
+
+// TestMoverInterruptedLegAfterRideEndKeepsServerPosition: a ride can start and end inside one wait (a transport
+// teleport, then a ground one that takes the character off it). The leg is interrupted with no ride to end it, and
+// the stop must carry the server's position, not an interpolated point on the abandoned ground line.
+func TestMoverInterruptedLegAfterRideEndKeepsServerPosition(t *testing.T) {
+	errWait := errors.New("the wait failed")
+	type leg func(ctx context.Context, m *Mover) error
+	moveTo := func(ctx context.Context, m *Mover) error { return m.MoveTo(ctx, 1000, 2060, 50) }
+	walkPath := func(ctx context.Context, m *Mover) error {
+		return m.WalkPath(ctx, [][3]float32{{1000, 2030, 50}, {1000, 2060, 50}})
+	}
+	cases := []struct {
+		name   string
+		run    leg
+		cancel bool
+	}{
+		{"MoveTo wait error", moveTo, false},
+		{"MoveTo cancelled", moveTo, true},
+		{"WalkPath wait error", walkPath, false},
+		{"WalkPath cancelled", walkPath, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			start := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
+			sender := &fakeSender{now: start}
+			m := &Mover{
+				GUID:       wire.GUID{Low: 1},
+				Sender:     sender,
+				ClientTime: func(now time.Time) uint32 { return uint32(now.Sub(start).Milliseconds()) },
+				X:          1000, Y: 2000, Z: 50, RunSpeed: 7, Flags: FlagTouchingGround,
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			waits := 0
+			sender.onWait = func(time.Time) {
+				if waits++; waits == 2 {
+					// A transport teleport, a ground teleport that ends the ride, both inside this one wait.
+					m.Board(Ride{GUID: wire.GUID{Low: 9, High: 0xF110000000000000}})
+					m.Leave()
+					m.SetTeleport(2000, 3000, 60, 1.5, 7)
+					if c.cancel {
+						cancel()
+					}
+				}
+			}
+			if !c.cancel {
+				sender.waitErr = func(time.Time) error {
+					if waits >= 2 {
+						return errWait
+					}
+					return nil
+				}
+			}
+			err := c.run(ctx, m)
+			if err == nil || errors.Is(err, ErrTeleported) {
+				t.Fatalf("the interrupted leg returned %v, want the wait's error or the cancellation", err)
+			}
+			if !near(m.X, 2000) || !near(m.Y, 3000) || !near(m.Z, 60) {
+				t.Fatalf("the interrupted leg left the character at %.2f %.2f %.2f, want the server's teleport",
+					m.X, m.Y, m.Z)
+			}
+			if len(sender.sent) == 0 {
+				t.Fatal("the leg sent nothing")
+			}
+			last := sender.sent[len(sender.sent)-1]
+			if last.core != wire.CMSGMoveStop {
+				t.Fatalf("the last packet is %s, want the stop", wire.ClientName(last.core))
+			}
+			mi := moveOf(t, last)
+			if !near(mi.X, 2000) || !near(mi.Y, 3000) || !near(mi.Z, 60) {
+				t.Fatalf("the stop carries %.2f %.2f %.2f, want the server's teleport", mi.X, mi.Y, mi.Z)
+			}
+		})
+	}
+}

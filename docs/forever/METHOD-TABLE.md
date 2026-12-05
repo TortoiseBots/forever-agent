@@ -139,6 +139,7 @@ sent is in the model.
 | `bank_deposit` | implemented |
 | `bank_list` | implemented |
 | `bank_withdraw` | implemented |
+| `board` | implemented |
 | `bot` | implemented |
 | `bot_view` | implemented |
 | `brain_start` | implemented |
@@ -195,6 +196,7 @@ sent is in the model.
 | `invite` | implemented |
 | `item_info` | implemented |
 | `join_channel` | implemented |
+| `leave` | implemented |
 | `leave_channel` | implemented |
 | `leave_group` | implemented |
 | `lfg_auto` | refused: the client dungeon finder is not built on Forever: the module's own finder fills the party and queues (forever fb-dungeon) |
