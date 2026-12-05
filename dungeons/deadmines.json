@@ -3,7 +3,7 @@
   "name": "deadmines",
   "kind": "dungeon",
   "status": "draft (not mapped, not live-checked)",
-  "forever_status": "refused (2026-11-24: the map-36 layout differs: 23 pull units stand beyond any ForeverCore spawn of their entry, the 8 Turtle-only Defias Companions (3450) have no spawn at all, and the hall route has no path on the Forever tiles)",
+  "forever_status": "exported (2026-12-05: the 8 Defias Companions (3450), the upper hall's four Turtle-only packs, the rows on a Turtle-only spawn and 39 duplicate patrol notes the module cannot place are dropped; the hall leg folded into gilnid and five computed stands got approach points; all 168 exported unit rows take a ForeverCore map-36 spawn of their entry (0 missing, 127/127 steps ok); plan-export --forever --report writes 14 legs, 171 steps (121 pull, 32 move, 6 boss), 168 unit rows and 6 boss rows and refuses no field; plan-check --forever reports 192 points with 0 issues and 0 walk hops failing (100 planned, 17 exempt); plan-scout --forever 27 ok, 8 warn, 136 fail of 171 steps; plan-probe --forever 110 ok, 58 warn, 2 bad segments and 1 missing unit (a 4418 patrol row 11 yd from its spawn, where its loop starts); the Karrz import adds no list entry (the source's entries conflict with the plan's own lists))",
   "map": 36,
   "entrance": {"x": -14.5732, "y": -385.475, "z": 62.4561},
   "entrance_trigger": 78,
@@ -37,7 +37,8 @@
     "The CC lists come from the spell lists and Wowhead's guide, not from a run: cc_priority the Wizard (4418: Chains of Ice, Fireball), the Evoker (1729: Flamestrike) and the Squallshaper (1732: Frost Nova, which Wowhead calls the most annoying and which is also the one to keep sheeped at Greenskin); kill_first the Blackguards (636, before Smite's 66 % and VanCleef's adds) and the Goblin Engineer (622: Summon Remote-Controlled Golem, stun the cast or kill the goblin first, the golem goes with it). Wowhead also names Melt Ore (the Craftsman's slowing fire DoT). fleers are the entries whose EventAI flees at 15 % health (command 47).",
     "Pack sizes, Deadmines r12-19z29 and r14-19z32 (2026-10-22, 202/202 steps, 14 then 10 deaths; the pack notes of 2026-10-22): the fights of the Harvester room (old-server-only leg, dropped here) and the Gilnid ramp were 2-10 times the plan's group math, from four causes: (1) patrolling units that pull rows did not count where they walk (the Engineer 622 spawn 79213 walks the whole Gilnid floor in 85 s; the Woodcarver 79207 walks to the Sneed door); (2) Summon Remote-Controlled Golem (3605) adds, 14 casts a run, which the plan cannot count; (3) fleeing runners (622 and 1731 flee at 15 %) that drag a fight into the next camp; (4) walks over uncleared ground. r14 (guard-budget and pet fixes in) went 4 to 0 deaths at the boss pull but killed 5 at step 90 (Harvester room, old-server-only: golem 61962, Engineers 622 and Craftsmen 1731, 10 units) and 5 at step 118 (the walk down the foundry spiral to the Craftsman 79247, whose firing stand lay on the floor at the spiral's foot, 15 yd from the terrace Engineer 79212), with the tank dead early in both and the mana users at 1-55 % at death (they entered the fights at 75-100 %: a rest row would not have helped, and the plan has no rest step the exporter can write). The plan now: cc_priority starts with 622 and 1731 and cc_always is 622 (sheep the Engineer that summons the golems; the run leader never sheeps the pull target, so a pack with a 622 beside another unit gets it); the Sneed leg pulls the patroller's group first; the hall pulls the Taskmaster over the west half of its beat (radius 12, not the boss side) and the south-middle pack (Craftsman, Engineer and golem, which does assist: same faction) from the west, 23 yd 3-D from the ledge Overseer's beat; the Gilnid ramp pulls the terrace Engineers from the terrace stand first, the Craftsman under the spiral from the floor, and the floor ring one camp at a time before the boss (see the legs' notes). Stands were chosen on the navmesh to keep 17 yd (3-D) from every spawn pulled later, and checked with a navmesh sight proxy (no walkable surface, a ramp, crosses the eye-height line to the first target; the cold review of 2026-10-22 found the spiral stand -195 -598 z 34.8 blind to 79247 by exactly that). The proxy is not a line-of-sight test (no vmaps here): only a live run shows it.",
     "Hall stands (2026-10-26, after the proof20d4 wipe at the 622 Engineers): the hall's golem pull and its two Engineer pulls carry approach stands on the west side, chosen so that each fight happens at the stand and 29 yd or more from the pack pulled after it (lostool line of sight on the server's map 36 vmaps; the server's exact path on the map 36 mmaps). See the hall leg's note for the run, the numbers and the old stand that failed.",
-    "Forever check (2026-11-24, issue #223 batch 1, ForeverCore world DB, tools/dungeongen/export-forever.sh map 36: 207 normal spawns): the 8 Defias Companion (3450) units (seven pack units and the Greenskin boss row's first add) stay in the plan because the Turtle stack needs them; ForeverCore's Deadmines scripts summon none and the core has no 3450 spawn, so this plan is refused for Forever rather than trimmed for it. The rows and findings below come from a comparison run with those 8 units left out; with them back, the probe's MISSING count grows by 8 units of 3450. plan-export --forever writes 15 legs, 172 steps, 126 pulls, 28 moves, 6 bosses and 6 boss rows and refuses no field; probe --forever on the Forever map-36 tiles reports 23 MISSING units and 7 bad segments - the hall's two 1731 Wizard packs, two 622 Engineer packs, its 634 Miner pack, mine_a's 634 Miner pack, deck_a's 1732 Squallshaper and 15 patrol path starts stand 6.7 to 71.4 yd from any ForeverCore spawn of their entry, and rows 78 to 84 and 161 to 162 report server NOPATH. plan-check --forever: 162 findings (130 fail: water 5, off-floor 2, edge 15, ledge 1, short hop 6, aggro 5, boss_aggro 1, patrol 2, climb 8) plus 117 joiner warnings; its 8 object steps resolve on the core's own door entries (13965, 17153/16400, 17154, 16399, 16397, 16398, 17155). trash-check: 171 segments, 137 danger, 14 patrol, 11 own (10 straight-line)."
+    "Forever check (2026-12-05, Karrz import batch 3, ForeverCore map-36 export: 207 normal spawns; v16 tiles): the plan exports. plan-export --forever --report writes 14 legs, 171 steps (121 pull, 32 move, 6 boss), 168 unit rows and 6 boss rows and refuses no field. plan-check --forever: 192 points, 0 issues, 100 walk hops planned (17 exempt inside the arrival radius) and 0 walk points the run's own walk cannot complete; 170 lint findings (127 fail the check: water 8, edge 21, ledge 2, short hop 7, aggro 7, boss_aggro 2, patrol 2, climb_anchor 4, joiners 117). All 168 unit rows take a ForeverCore map-36 spawn of their entry under the module's plan match (161 within 5 yd, 7 near within 15, 0 missing) and 127 of 127 steps with rows are the module's ok. plan-probe --forever: 171 steps, 170 segments, 110 ok, 58 warn, 2 bad, 168 units and 1 missing (a 4418 patrol row: its spawn stands 11 yd from the loop's first waypoint the row is written at; the module's 15-yd match finds it). plan-scout --forever: 27 ok, 8 warn, 136 fail of 171 steps. The upper hall's four Turtle-only packs (Defias Overseer 634, Goblin Craftsman 1731 and Goblin Engineer 622 at z 51; ForeverCore keeps those entries on the foundry floor), the 8 Defias Companions (3450, summoned only by the old server), the row on a Turtle-only spawn (the mine's 634 patrol, the factory's second 1729 and the ship's 1732) and 39 patrol notes that only repeated a wandering body the one-spawn-per-row match cannot place leave the plan; the hall leg folds into gilnid with its walk point as a via, and five computed stands that failed the run's own walk carry approach points. The import adds no list entry: the source's kill and CC entries conflict with the plan's own lists, which win. The plan stays a draft: no live run yet.",
+    "Tactics lists derived from Karrz's ForeverCore forever-bots (DungeonTacticsData_deadmines.cpp, commit b441bf74e0), GPL-2.0, used with permission. His route rows were walked and judged; no route point was used (every leg keeps our own walk)."
   ],
   "legs": [
     {
@@ -56,7 +57,10 @@
           "positions": [
             {"x": -49.1843, "y": -392.156, "z": 55.9103}
           ],
-          "radius": 6
+          "radius": 6,
+          "approach": [
+            {"x": -34.34, "y": -377.31, "z": 58.91}
+          ]
         },
         {
           "entries": [598, 598],
@@ -65,69 +69,16 @@
             {"x": -57.0594, "y": -406.745, "z": 55.1336}
           ],
           "radius": 6,
-          "patrol": {
-            "entries": [598],
-            "path": [
-              {"x": -49.1, "y": -380.2, "z": 54.9},
-              {"x": -44, "y": -383.4, "z": 55.5},
-              {"x": -48, "y": -391.3, "z": 55.9},
-              {"x": -52.5, "y": -401, "z": 55.6},
-              {"x": -59.2, "y": -403.2, "z": 54},
-              {"x": -69.1, "y": -401.6, "z": 54.7},
-              {"x": -68.7, "y": -397.9, "z": 55.1},
-              {"x": -58.5, "y": -392.7, "z": 54.1},
-              {"x": -53.7, "y": -382.1, "z": 54.7},
-              {"x": -49.8, "y": -373.6, "z": 55.3},
-              {"x": -57.1, "y": -367.6, "z": 55.3},
-              {"x": -62.9, "y": -358.6, "z": 54.3},
-              {"x": -62.8, "y": -349.7, "z": 56},
-              {"x": -63.6, "y": -358.6, "z": 54.3},
-              {"x": -63.7, "y": -366.9, "z": 55.1},
-              {"x": -68.8, "y": -369.2, "z": 55.7},
-              {"x": -75.2, "y": -373.7, "z": 55},
-              {"x": -76.8, "y": -378.6, "z": 55.2},
-              {"x": -67.5, "y": -383.8, "z": 53.7},
-              {"x": -60.7, "y": -384.7, "z": 53.7},
-              {"x": -53.5, "y": -377.2, "z": 54.3}
-            ],
-            "period_s": 107.5,
-            "source": "creature_movement of spawn 79144 (Defias Miner, 21 points, 178 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "approach": [
+            {"x": -43.162247, "y": -385.78497, "z": 55.83745}
+          ]
         },
         {
           "entries": [598],
           "positions": [
             {"x": -52.6469, "y": -368.032, "z": 55.5931}
           ],
-          "radius": 20,
-          "patrol": {
-            "entries": [598],
-            "path": [
-              {"x": -49.1, "y": -380.2, "z": 54.9},
-              {"x": -44, "y": -383.4, "z": 55.5},
-              {"x": -48, "y": -391.3, "z": 55.9},
-              {"x": -52.5, "y": -401, "z": 55.6},
-              {"x": -59.2, "y": -403.2, "z": 54},
-              {"x": -69.1, "y": -401.6, "z": 54.7},
-              {"x": -68.7, "y": -397.9, "z": 55.1},
-              {"x": -58.5, "y": -392.7, "z": 54.1},
-              {"x": -53.7, "y": -382.1, "z": 54.7},
-              {"x": -49.8, "y": -373.6, "z": 55.3},
-              {"x": -57.1, "y": -367.6, "z": 55.3},
-              {"x": -62.9, "y": -358.6, "z": 54.3},
-              {"x": -62.8, "y": -349.7, "z": 56},
-              {"x": -63.6, "y": -358.6, "z": 54.3},
-              {"x": -63.7, "y": -366.9, "z": 55.1},
-              {"x": -68.8, "y": -369.2, "z": 55.7},
-              {"x": -75.2, "y": -373.7, "z": 55},
-              {"x": -76.8, "y": -378.6, "z": 55.2},
-              {"x": -67.5, "y": -383.8, "z": 53.7},
-              {"x": -60.7, "y": -384.7, "z": 53.7},
-              {"x": -53.5, "y": -377.2, "z": 54.3}
-            ],
-            "period_s": 107.5,
-            "source": "creature_movement of spawn 79144 (Defias Miner, 21 points, 178 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 20
         },
         {
           "entries": [1729],
@@ -149,79 +100,21 @@
           "positions": [
             {"x": -70.8896, "y": -395.711, "z": 55.8013}
           ],
-          "radius": 8,
-          "patrol": {
-            "entries": [1729],
-            "path": [
-              {"x": -51.3, "y": -396.9, "z": 55.8},
-              {"x": -57.3, "y": -404.1, "z": 54.2},
-              {"x": -65.4, "y": -400.4, "z": 54.1},
-              {"x": -64.6, "y": -389.8, "z": 53.3},
-              {"x": -57.5, "y": -372.7, "z": 54.7},
-              {"x": -57.5, "y": -373.3, "z": 54.6},
-              {"x": -55.1, "y": -379.2, "z": 54.2},
-              {"x": -45.4, "y": -382.3, "z": 55.4}
-            ],
-            "period_s": 33,
-            "source": "creature_movement of spawn 79138 (Defias Evoker, 8 points, 81 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 8
         },
         {
-          "entries": [634, 598],
+          "entries": [598],
           "positions": [
-            {"x": -72.0739, "y": -411.361, "z": 55.0383},
             {"x": -73.1336, "y": -407.03, "z": 54.9728}
           ],
-          "radius": 8,
-          "patrol": {
-            "entries": [634],
-            "path": [
-              {"x": -72.1, "y": -411.4, "z": 55},
-              {"x": -87.9, "y": -442.1, "z": 55.7},
-              {"x": -96.9, "y": -453.7, "z": 55.1},
-              {"x": -90.7, "y": -475.7, "z": 55.6},
-              {"x": -97.2, "y": -451.5, "z": 55.4},
-              {"x": -88, "y": -442.3, "z": 55.6}
-            ],
-            "period_s": 58,
-            "source": "creature_movement of spawn 2583011 (Defias Overseer, 6 points, 145 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 8
         },
         {
           "entries": [598],
           "positions": [
             {"x": -79.0664, "y": -382.136, "z": 55.3884}
           ],
-          "radius": 10,
-          "patrol": {
-            "entries": [1729, 634],
-            "path": [
-              {"x": -105.9, "y": -386.1, "z": 57},
-              {"x": -99.2, "y": -380, "z": 58.7},
-              {"x": -90.7, "y": -377.5, "z": 58.2},
-              {"x": -81.9, "y": -378, "z": 56.2},
-              {"x": -72, "y": -382.1, "z": 55},
-              {"x": -61.5, "y": -383.7, "z": 53.7},
-              {"x": -52.6, "y": -380.7, "z": 54.7},
-              {"x": -44.9, "y": -379.5, "z": 55.6},
-              {"x": -53.3, "y": -379.2, "z": 54.4},
-              {"x": -61.5, "y": -381.7, "z": 53.9},
-              {"x": -70.3, "y": -380.6, "z": 54.2},
-              {"x": -81.8, "y": -375.5, "z": 56},
-              {"x": -91.6, "y": -375.2, "z": 58},
-              {"x": -100.6, "y": -378.5, "z": 58.1},
-              {"x": -107.2, "y": -385.3, "z": 57},
-              {"x": -111.2, "y": -390.3, "z": 56.9},
-              {"x": -118.9, "y": -396.4, "z": 57.1},
-              {"x": -126.7, "y": -402.7, "z": 58.7},
-              {"x": -131.9, "y": -405.9, "z": 57.5},
-              {"x": -124.9, "y": -404.5, "z": 58.8},
-              {"x": -117.3, "y": -397.7, "z": 57.3},
-              {"x": -109.4, "y": -391.6, "z": 57.2}
-            ],
-            "period_s": 81,
-            "source": "creature_movement of spawn 79188 (Defias Evoker, 22 points, 200 yd at 2.5 yd/s) with its formation members 79151; period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 10
         },
         {
           "entries": [598],
@@ -270,60 +163,18 @@
           "positions": [
             {"x": -100.509, "y": -372.996, "z": 59.22}
           ],
-          "radius": 7,
-          "patrol": {
-            "entries": [1729],
-            "path": [
-              {"x": -66.4, "y": -374.2, "z": 55.1},
-              {"x": -49.8, "y": -380.8, "z": 54.9},
-              {"x": -67, "y": -374, "z": 55.1},
-              {"x": -90.4, "y": -376, "z": 57.9},
-              {"x": -106, "y": -381.9, "z": 57},
-              {"x": -96.2, "y": -401.3, "z": 57.9},
-              {"x": -109.4, "y": -385.6, "z": 56.9},
-              {"x": -98.4, "y": -378.1, "z": 58.3},
-              {"x": -90.1, "y": -375.9, "z": 57.9}
-            ],
-            "period_s": 66.5,
-            "source": "creature_movement of spawn 79147 (Defias Evoker, 9 points, 165 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 7
         },
         {
           "entries": [598],
           "positions": [
             {"x": -98.282, "y": -383.228, "z": 59.2963}
           ],
-          "radius": 7,
-          "patrol": {
-            "entries": [1729, 634],
-            "path": [
-              {"x": -105.9, "y": -386.1, "z": 57},
-              {"x": -99.2, "y": -380, "z": 58.7},
-              {"x": -90.7, "y": -377.5, "z": 58.2},
-              {"x": -81.9, "y": -378, "z": 56.2},
-              {"x": -72, "y": -382.1, "z": 55},
-              {"x": -61.5, "y": -383.7, "z": 53.7},
-              {"x": -52.6, "y": -380.7, "z": 54.7},
-              {"x": -44.9, "y": -379.5, "z": 55.6},
-              {"x": -53.3, "y": -379.2, "z": 54.4},
-              {"x": -61.5, "y": -381.7, "z": 53.9},
-              {"x": -70.3, "y": -380.6, "z": 54.2},
-              {"x": -81.8, "y": -375.5, "z": 56},
-              {"x": -91.6, "y": -375.2, "z": 58},
-              {"x": -100.6, "y": -378.5, "z": 58.1},
-              {"x": -107.2, "y": -385.3, "z": 57},
-              {"x": -111.2, "y": -390.3, "z": 56.9},
-              {"x": -118.9, "y": -396.4, "z": 57.1},
-              {"x": -126.7, "y": -402.7, "z": 58.7},
-              {"x": -131.9, "y": -405.9, "z": 57.5},
-              {"x": -124.9, "y": -404.5, "z": 58.8},
-              {"x": -117.3, "y": -397.7, "z": 57.3},
-              {"x": -109.4, "y": -391.6, "z": 57.2}
-            ],
-            "period_s": 81,
-            "source": "creature_movement of spawn 79188 (Defias Evoker, 22 points, 200 yd at 2.5 yd/s) with its formation members 79151; period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 7
         }
+      ],
+      "notes": [
+        "walk: ours"
       ]
     },
     {
@@ -335,27 +186,7 @@
           "positions": [
             {"x": -108.016, "y": -403.976, "z": 60.0188}
           ],
-          "radius": 8,
-          "patrol": {
-            "entries": [634],
-            "path": [
-              {"x": -108.4, "y": -401.1, "z": 59.7},
-              {"x": -118.8, "y": -408, "z": 59.2},
-              {"x": -120.5, "y": -414.9, "z": 58.2},
-              {"x": -115.3, "y": -424.6, "z": 55.4},
-              {"x": -107.5, "y": -431.7, "z": 55.2},
-              {"x": -114.3, "y": -441.8, "z": 55},
-              {"x": -119.9, "y": -438.6, "z": 54.7},
-              {"x": -116.7, "y": -430, "z": 54.9},
-              {"x": -118.3, "y": -422.8, "z": 55.9},
-              {"x": -124.2, "y": -418.2, "z": 57.6},
-              {"x": -131.9, "y": -410.7, "z": 57.9},
-              {"x": -125.2, "y": -405.2, "z": 58.6},
-              {"x": -119.1, "y": -408.5, "z": 59}
-            ],
-            "period_s": 49.5,
-            "source": "creature_movement of spawn 79152 (Defias Overseer, 13 points, 124 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 8
         },
         {
           "entries": [634, 598],
@@ -363,27 +194,7 @@
             {"x": -116.45, "y": -406.916, "z": 59.5309},
             {"x": -116.78, "y": -411.297, "z": 58.8569}
           ],
-          "radius": 5,
-          "patrol": {
-            "entries": [634],
-            "path": [
-              {"x": -108.4, "y": -401.1, "z": 59.7},
-              {"x": -118.8, "y": -408, "z": 59.2},
-              {"x": -120.5, "y": -414.9, "z": 58.2},
-              {"x": -115.3, "y": -424.6, "z": 55.4},
-              {"x": -107.5, "y": -431.7, "z": 55.2},
-              {"x": -114.3, "y": -441.8, "z": 55},
-              {"x": -119.9, "y": -438.6, "z": 54.7},
-              {"x": -116.7, "y": -430, "z": 54.9},
-              {"x": -118.3, "y": -422.8, "z": 55.9},
-              {"x": -124.2, "y": -418.2, "z": 57.6},
-              {"x": -131.9, "y": -410.7, "z": 57.9},
-              {"x": -125.2, "y": -405.2, "z": 58.6},
-              {"x": -119.1, "y": -408.5, "z": 59}
-            ],
-            "period_s": 49.5,
-            "source": "creature_movement of spawn 79152 (Defias Overseer, 13 points, 124 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 5
         },
         {
           "entries": [598],
@@ -425,35 +236,7 @@
           "positions": [
             {"x": -153.941, "y": -395.623, "z": 57.0007}
           ],
-          "radius": 10,
-          "patrol": {
-            "entries": [1729, 634],
-            "path": [
-              {"x": -164.6, "y": -400.4, "z": 56.8},
-              {"x": -158.3, "y": -399.6, "z": 56.3},
-              {"x": -149.1, "y": -402.9, "z": 57},
-              {"x": -151.2, "y": -399.2, "z": 56.8},
-              {"x": -160.3, "y": -396.6, "z": 56.7},
-              {"x": -167.2, "y": -398.4, "z": 57.3},
-              {"x": -174.9, "y": -405.6, "z": 56.5},
-              {"x": -182.1, "y": -415.8, "z": 55},
-              {"x": -188.3, "y": -426.1, "z": 54},
-              {"x": -193.2, "y": -434.6, "z": 53.4},
-              {"x": -194.3, "y": -445.2, "z": 54.1},
-              {"x": -192.3, "y": -459.3, "z": 54.6},
-              {"x": -189.8, "y": -472.6, "z": 54},
-              {"x": -189.8, "y": -478.6, "z": 54},
-              {"x": -187.2, "y": -472.4, "z": 54},
-              {"x": -189.9, "y": -459.2, "z": 54.6},
-              {"x": -192.2, "y": -444.9, "z": 54.1},
-              {"x": -191.3, "y": -435.3, "z": 53.3},
-              {"x": -186.5, "y": -426.3, "z": 54},
-              {"x": -180, "y": -416.8, "z": 54.9},
-              {"x": -171.4, "y": -405.6, "z": 56.9}
-            ],
-            "period_s": 86.5,
-            "source": "creature_movement of spawn 79374 (Defias Evoker, 21 points, 215 yd at 2.5 yd/s) with its formation members 79373; period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 10
         },
         {
           "entries": [598, 598, 634, 1729, 598],
@@ -464,35 +247,7 @@
             {"x": -173.48, "y": -402.487, "z": 57.1029},
             {"x": -175.251, "y": -400.119, "z": 57.5643}
           ],
-          "radius": 8,
-          "patrol": {
-            "entries": [1729, 634],
-            "path": [
-              {"x": -164.6, "y": -400.4, "z": 56.8},
-              {"x": -158.3, "y": -399.6, "z": 56.3},
-              {"x": -149.1, "y": -402.9, "z": 57},
-              {"x": -151.2, "y": -399.2, "z": 56.8},
-              {"x": -160.3, "y": -396.6, "z": 56.7},
-              {"x": -167.2, "y": -398.4, "z": 57.3},
-              {"x": -174.9, "y": -405.6, "z": 56.5},
-              {"x": -182.1, "y": -415.8, "z": 55},
-              {"x": -188.3, "y": -426.1, "z": 54},
-              {"x": -193.2, "y": -434.6, "z": 53.4},
-              {"x": -194.3, "y": -445.2, "z": 54.1},
-              {"x": -192.3, "y": -459.3, "z": 54.6},
-              {"x": -189.8, "y": -472.6, "z": 54},
-              {"x": -189.8, "y": -478.6, "z": 54},
-              {"x": -187.2, "y": -472.4, "z": 54},
-              {"x": -189.9, "y": -459.2, "z": 54.6},
-              {"x": -192.2, "y": -444.9, "z": 54.1},
-              {"x": -191.3, "y": -435.3, "z": 53.3},
-              {"x": -186.5, "y": -426.3, "z": 54},
-              {"x": -180, "y": -416.8, "z": 54.9},
-              {"x": -171.4, "y": -405.6, "z": 56.9}
-            ],
-            "period_s": 86.5,
-            "source": "creature_movement of spawn 79374 (Defias Evoker, 21 points, 215 yd at 2.5 yd/s) with its formation members 79373; period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 8
         },
         {
           "entries": [598],
@@ -521,7 +276,8 @@
         }
       ],
       "notes": [
-        "Rhahk'Zor (644) stands at the Factory Door with two Defias Watchmen (1725) 10 yd to each side (Shoot); the Watchmen are killed first (boss.first), the boss has Rhahk'Zor Slam. His death opens the Factory Door 13965 (instance script). The Door Lever 101831 at -188.1 -460.3 behind the door also opens it for 15 s (gameobject_scripts 26188) and is not used. Wowhead: pull the Watchmen separately if possible, crowd-control one of them, and watch for patrolling elites (Defias Overseers and Evokers walk the mine on creature_movement) that join the pull or come from behind after the kill."
+        "Rhahk'Zor (644) stands at the Factory Door with two Defias Watchmen (1725) 10 yd to each side (Shoot); the Watchmen are killed first (boss.first), the boss has Rhahk'Zor Slam. His death opens the Factory Door 13965 (instance script). The Door Lever 101831 at -188.1 -460.3 behind the door also opens it for 15 s (gameobject_scripts 26188) and is not used. Wowhead: pull the Watchmen separately if possible, crowd-control one of them, and watch for patrolling elites (Defias Overseers and Evokers walk the mine on creature_movement) that join the pull or come from behind after the kill.",
+        "walk: ours"
       ]
     },
     {
@@ -529,11 +285,10 @@
       "to": {"x": -192.4, "y": -458.9, "z": 54.3},
       "pull_groups": [
         {
-          "entries": [1729, 634, 1729],
+          "entries": [1729, 634],
           "positions": [
             {"x": -189.848, "y": -479.181, "z": 54.045},
-            {"x": -191.73, "y": -483.36, "z": 54.0413},
-            {"x": -188.074, "y": -486.698, "z": 54.044}
+            {"x": -191.73, "y": -483.36, "z": 54.0413}
           ],
           "radius": 6
         },
@@ -598,34 +353,7 @@
           "positions": [
             {"x": -170.745, "y": -509.416, "z": 53.7236}
           ],
-          "radius": 8,
-          "patrol": {
-            "entries": [1729],
-            "path": [
-              {"x": -154, "y": -517.1, "z": 52.5},
-              {"x": -158.2, "y": -508.7, "z": 53.4},
-              {"x": -171.3, "y": -505.7, "z": 53.8},
-              {"x": -182.3, "y": -499.9, "z": 53.5},
-              {"x": -188.8, "y": -484.8, "z": 54},
-              {"x": -189.5, "y": -497.1, "z": 53.4},
-              {"x": -195.5, "y": -504.2, "z": 53.1},
-              {"x": -209.6, "y": -506, "z": 51.3},
-              {"x": -222.6, "y": -490.6, "z": 48.3},
-              {"x": -234.4, "y": -483.5, "z": 49},
-              {"x": -250.9, "y": -482.9, "z": 49.4},
-              {"x": -229.5, "y": -486.1, "z": 48.7},
-              {"x": -218.5, "y": -496.6, "z": 48.9},
-              {"x": -205.7, "y": -505.4, "z": 52},
-              {"x": -187.6, "y": -497.1, "z": 53.4},
-              {"x": -188.1, "y": -483.9, "z": 54},
-              {"x": -181.3, "y": -500.8, "z": 53.5},
-              {"x": -170, "y": -506.5, "z": 53.6},
-              {"x": -156.8, "y": -509, "z": 53.4},
-              {"x": -153.8, "y": -518.7, "z": 52.5}
-            ],
-            "period_s": 112.5,
-            "source": "creature_movement of spawn 79171 (Defias Evoker, 20 points, 280 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 8
         },
         {
           "entries": [598],
@@ -664,27 +392,7 @@
           "positions": [
             {"x": -207.559, "y": -499.156, "z": 51.04}
           ],
-          "radius": 9,
-          "patrol": {
-            "entries": [634, 1729],
-            "path": [
-              {"x": -190.1, "y": -480.9, "z": 54},
-              {"x": -187.5, "y": -492.9, "z": 53.6},
-              {"x": -194, "y": -504.1, "z": 53.1},
-              {"x": -209.7, "y": -506.3, "z": 51.3},
-              {"x": -220.8, "y": -492.1, "z": 48.2},
-              {"x": -235.9, "y": -483.6, "z": 49},
-              {"x": -244.6, "y": -482, "z": 48.9},
-              {"x": -229.8, "y": -484.6, "z": 48.8},
-              {"x": -217.8, "y": -497.9, "z": 49.2},
-              {"x": -206.1, "y": -505.6, "z": 51.9},
-              {"x": -191.2, "y": -503, "z": 52.9},
-              {"x": -187.3, "y": -492.5, "z": 53.6},
-              {"x": -189.2, "y": -483.4, "z": 54}
-            ],
-            "period_s": 70,
-            "source": "creature_movement of spawn 79170 (Defias Overseer, 13 points, 171 yd at 2.5 yd/s) with its formation members 79177; period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 9
         },
         {
           "entries": [598],
@@ -705,27 +413,7 @@
           "positions": [
             {"x": -233.461, "y": -490.313, "z": 49.5979}
           ],
-          "radius": 10,
-          "patrol": {
-            "entries": [634, 1729],
-            "path": [
-              {"x": -190.1, "y": -480.9, "z": 54},
-              {"x": -187.5, "y": -492.9, "z": 53.6},
-              {"x": -194, "y": -504.1, "z": 53.1},
-              {"x": -209.7, "y": -506.3, "z": 51.3},
-              {"x": -220.8, "y": -492.1, "z": 48.2},
-              {"x": -235.9, "y": -483.6, "z": 49},
-              {"x": -244.6, "y": -482, "z": 48.9},
-              {"x": -229.8, "y": -484.6, "z": 48.8},
-              {"x": -217.8, "y": -497.9, "z": 49.2},
-              {"x": -206.1, "y": -505.6, "z": 51.9},
-              {"x": -191.2, "y": -503, "z": 52.9},
-              {"x": -187.3, "y": -492.5, "z": 53.6},
-              {"x": -189.2, "y": -483.4, "z": 54}
-            ],
-            "period_s": 70,
-            "source": "creature_movement of spawn 79170 (Defias Overseer, 13 points, 171 yd at 2.5 yd/s) with its formation members 79177; period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 10
         },
         {
           "entries": [598],
@@ -757,7 +445,8 @@
         }
       ],
       "notes": [
-        "The Heavy Door 17153 at -262.7 -482.4 (spawn 26183, lock 86 = Quick Open, no key, no script, no lever) is the way to Sneed's Shredder: the plan clicks it. Not verified live: the walk (step 2) must try it, and see whether it stays open."
+        "The Heavy Door 17153 at -262.7 -482.4 (spawn 26183, lock 86 = Quick Open, no key, no script, no lever) is the way to Sneed's Shredder: the plan clicks it. Not verified live: the walk (step 2) must try it, and see whether it stays open.",
+        "walk: ours"
       ]
     },
     {
@@ -769,20 +458,7 @@
           "positions": [
             {"x": -277.256, "y": -494.085, "z": 49.5858}
           ],
-          "radius": 19,
-          "patrol": {
-            "entries": [641],
-            "path": [
-              {"x": -283.2, "y": -513.2, "z": 49.1},
-              {"x": -284.2, "y": -531.1, "z": 49.2},
-              {"x": -290.9, "y": -533.8, "z": 49.5},
-              {"x": -290.7, "y": -504.7, "z": 50},
-              {"x": -271.2, "y": -482.4, "z": 48.9},
-              {"x": -282.8, "y": -496, "z": 49.3}
-            ],
-            "period_s": 47.5,
-            "source": "creature_movement of spawn 79207 (Goblin Woodcarver, 6 points, 119 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 19
         },
         {
           "entries": [641, 641],
@@ -811,20 +487,7 @@
           "positions": [
             {"x": -294.264, "y": -506.217, "z": 49.2678}
           ],
-          "radius": 5,
-          "patrol": {
-            "entries": [641],
-            "path": [
-              {"x": -283.2, "y": -513.2, "z": 49.1},
-              {"x": -284.2, "y": -531.1, "z": 49.2},
-              {"x": -290.9, "y": -533.8, "z": 49.5},
-              {"x": -290.7, "y": -504.7, "z": 50},
-              {"x": -271.2, "y": -482.4, "z": 48.9},
-              {"x": -282.8, "y": -496, "z": 49.3}
-            ],
-            "period_s": 47.5,
-            "source": "creature_movement of spawn 79207 (Goblin Woodcarver, 6 points, 119 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 5
         },
         {
           "entries": [641],
@@ -873,7 +536,8 @@
       ],
       "notes": [
         "Sneed's Shredder (642, spawn 79223) walks a 15-point loop around its room (x -310.6 to -289.4, y -532.6 to -499.4; 134 yd, 72.0 s a lap with two 8 s waits, timed on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt); a boss fight searches 80 yd). When it dies, Eject Sneed (5141) puts Sneed (643, 3128 hp, Disarm 6430) in its place with a fresh threat table: he has no spawn row, so no plan field can name him; the wait for hostiles to be gone after the boss is what kills him. The Shredder casts Terrify (7399, instant) and Distracting Pain (3603). The Goblin Woodcarvers (641) Axe Toss (6466). Wowhead's guide and the DB agree that the whole room must be cleared of Woodcarvers first: Terrify sends a feared player into them (the leg pulls every Woodcarver within 45 yd of the Shredder).",
-        "The Woodcarver 79207 walks a 119 yd beat that comes within 10 yd of the door stand (-271.2 -482.4) every 47.5 s, and r12-19z29 step 50 (the move to the door stand, no pull yet) was engaged 2 s into the step by it and the pair beside it: 5 Woodcarvers, the Shredder and Sneed in one fight, the warrior dead. The group whose radius (19) covers that beat (spawn 79192 and the patroller) is therefore the leg's first pull: the party pulls it alone at the door instead of meeting it in a move. Nothing the plan can write holds the party back from the door itself."
+        "The Woodcarver 79207 walks a 119 yd beat that comes within 10 yd of the door stand (-271.2 -482.4) every 47.5 s, and r12-19z29 step 50 (the move to the door stand, no pull yet) was engaged 2 s into the step by it and the pair beside it: 5 Woodcarvers, the Shredder and Sneed in one fight, the warrior dead. The group whose radius (19) covers that beat (spawn 79192 and the patroller) is therefore the leg's first pull: the party pulls it alone at the door instead of meeting it in a move. Nothing the plan can write holds the party back from the door itself.",
+        "walk: ours"
       ]
     },
     {
@@ -966,32 +630,7 @@
           "positions": [
             {"x": -281.691, "y": -601.383, "z": 50.8434}
           ],
-          "radius": 10,
-          "patrol": {
-            "entries": [4417],
-            "path": [
-              {"x": -292.8, "y": -571.7, "z": 48.8},
-              {"x": -305, "y": -587.4, "z": 47.7},
-              {"x": -305.6, "y": -590.7, "z": 47.6},
-              {"x": -304.8, "y": -594.9, "z": 48},
-              {"x": -302.4, "y": -598.5, "z": 48.2},
-              {"x": -297.2, "y": -601, "z": 47.6},
-              {"x": -290.3, "y": -600.6, "z": 47.8},
-              {"x": -280.3, "y": -594.8, "z": 50.7},
-              {"x": -271.9, "y": -580.7, "z": 49.9},
-              {"x": -280.6, "y": -594.8, "z": 50.6},
-              {"x": -289.7, "y": -601, "z": 47.9},
-              {"x": -296.8, "y": -601.4, "z": 47.5},
-              {"x": -302, "y": -598.9, "z": 48.1},
-              {"x": -304.6, "y": -595.2, "z": 48.1},
-              {"x": -305.9, "y": -591, "z": 47.5},
-              {"x": -304.7, "y": -587.7, "z": 47.6},
-              {"x": -293.2, "y": -572.5, "z": 48.8},
-              {"x": -291.1, "y": -559.3, "z": 48.8}
-            ],
-            "period_s": 69.5,
-            "source": "creature_movement of spawn 79246 (Defias Taskmaster, 18 points, 171 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 10
         },
         {
           "entries": [4416, 4416],
@@ -999,23 +638,7 @@
             {"x": -280.811, "y": -588.13, "z": 51.0407},
             {"x": -272.938, "y": -589.211, "z": 50.9034}
           ],
-          "radius": 3,
-          "patrol": {
-            "entries": [4417],
-            "path": [
-              {"x": -270.3, "y": -583.6, "z": 50},
-              {"x": -275.5, "y": -592.5, "z": 51.3},
-              {"x": -278.7, "y": -592.4, "z": 50.9},
-              {"x": -279.3, "y": -588.7, "z": 50.8},
-              {"x": -275.3, "y": -581.1, "z": 50.3},
-              {"x": -269.3, "y": -575.1, "z": 50.3},
-              {"x": -258.2, "y": -574.3, "z": 51.2},
-              {"x": -252.4, "y": -579.8, "z": 51.1},
-              {"x": -261.2, "y": -582.2, "z": 50.7}
-            ],
-            "period_s": 29,
-            "source": "creature_movement of spawn 79233 (Defias Taskmaster, 9 points, 72 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 3
         },
         {
           "entries": [4416],
@@ -1043,23 +666,7 @@
           "positions": [
             {"x": -263.514, "y": -571.289, "z": 51.0459}
           ],
-          "radius": 9,
-          "patrol": {
-            "entries": [4417],
-            "path": [
-              {"x": -270.3, "y": -583.6, "z": 50},
-              {"x": -275.5, "y": -592.5, "z": 51.3},
-              {"x": -278.7, "y": -592.4, "z": 50.9},
-              {"x": -279.3, "y": -588.7, "z": 50.8},
-              {"x": -275.3, "y": -581.1, "z": 50.3},
-              {"x": -269.3, "y": -575.1, "z": 50.3},
-              {"x": -258.2, "y": -574.3, "z": 51.2},
-              {"x": -252.4, "y": -579.8, "z": 51.1},
-              {"x": -261.2, "y": -582.2, "z": 50.7}
-            ],
-            "period_s": 29,
-            "source": "creature_movement of spawn 79233 (Defias Taskmaster, 9 points, 72 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 9
         }
       ],
       "steps": [
@@ -1083,146 +690,16 @@
         }
       ],
       "notes": [
-        "Beyond the Heavy Door 26185 (opened by Sneed's death) the way turns west and south through the Defias Strip Miner cave, then east to the Heavy Door 17154 at -243.0 -578.6 (spawn 26184, no script and no lever, clicked open like the first one). Defias Taskmasters (4417) run away from their target and shoot (Piercing Shot 6685); the Wizard (4418) casts Chains of Ice 113 and Fireball 9053. The Wizard 79229 is no pull group of his own: he patrols 18 points (57.5 s) from his spawn point and is the patrol of west_area:2."
-      ]
-    },
-    {
-      "name": "hall",
-      "to": {"x": -245.5, "y": -575.8, "z": 51.2},
-      "pull_groups": [
-        {
-          "entries": [634, 634],
-          "positions": [
-            {"x": -209.76, "y": -548.723, "z": 51.2297},
-            {"x": -200.859, "y": -548.916, "z": 51.2297}
-          ],
-          "radius": 15,
-          "patrol": {
-            "entries": [4418, 4417, 4417],
-            "path": [
-              {"x": -228.812, "y": -569.757, "z": 51.2314},
-              {"x": -225.332, "y": -562.401, "z": 51.23},
-              {"x": -220.089, "y": -556.916, "z": 51.23},
-              {"x": -211.182, "y": -553.736, "z": 51.23},
-              {"x": -203.248, "y": -553.507, "z": 51.23},
-              {"x": -194.853, "y": -555.999, "z": 51.23},
-              {"x": -187.356, "y": -561.157, "z": 51.23},
-              {"x": -182.826, "y": -567.105, "z": 51.072},
-              {"x": -179.251, "y": -573.939, "z": 48.0013},
-              {"x": -179.25, "y": -581.854, "z": 45.0103},
-              {"x": -180.508, "y": -588.861, "z": 42.1844},
-              {"x": -185.547, "y": -596.173, "z": 38.7453},
-              {"x": -193.62, "y": -601.311, "z": 34.4809},
-              {"x": -202.36, "y": -605.164, "z": 30.8329},
-              {"x": -212.195, "y": -603.824, "z": 26.463},
-              {"x": -219.832, "y": -602.784, "z": 23.3996},
-              {"x": -226.192, "y": -596.772, "z": 20.6368},
-              {"x": -228.849, "y": -592.655, "z": 19.4674},
-              {"x": -222.017, "y": -602.068, "z": 22.7777},
-              {"x": -215.955, "y": -606.225, "z": 25.5062},
-              {"x": -206.392, "y": -607.716, "z": 28.9385},
-              {"x": -195.975, "y": -605.079, "z": 33.3159},
-              {"x": -190.92, "y": -602.234, "z": 35.448},
-              {"x": -186.186, "y": -599.686, "z": 37.3745},
-              {"x": -181.845, "y": -593.462, "z": 40.1753},
-              {"x": -179.362, "y": -585.189, "z": 43.6891},
-              {"x": -180.207, "y": -574.755, "z": 47.8364},
-              {"x": -183.317, "y": -567.58, "z": 51.0124},
-              {"x": -188.935, "y": -559.687, "z": 51.2296},
-              {"x": -195.706, "y": -554.703, "z": 51.2296},
-              {"x": -204.469, "y": -552.705, "z": 51.2296},
-              {"x": -213.906, "y": -554.141, "z": 51.2296},
-              {"x": -222.241, "y": -558.84, "z": 51.2296},
-              {"x": -227.752, "y": -566.248, "z": 51.2296},
-              {"x": -230.554, "y": -574.552, "z": 51.223},
-              {"x": -230.624, "y": -583.197, "z": 51.2233}
-            ],
-            "period_s": 130.5,
-            "source": "creature_movement of spawn 79284 (Defias Wizard, 36 points, 324 yd) with its formation members 79283, 79285; period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
-        },
-        {
-          "entries": [1731],
-          "positions": [
-            {"x": -205.669, "y": -531.166, "z": 51.2296}
-          ],
-          "radius": 14,
-          "patrol": {
-            "entries": [4418, 4417, 4417],
-            "path": [
-              {"x": -228.812, "y": -569.757, "z": 51.2314},
-              {"x": -225.332, "y": -562.401, "z": 51.23},
-              {"x": -220.089, "y": -556.916, "z": 51.23},
-              {"x": -211.182, "y": -553.736, "z": 51.23},
-              {"x": -203.248, "y": -553.507, "z": 51.23},
-              {"x": -194.853, "y": -555.999, "z": 51.23},
-              {"x": -187.356, "y": -561.157, "z": 51.23},
-              {"x": -182.826, "y": -567.105, "z": 51.072},
-              {"x": -179.251, "y": -573.939, "z": 48.0013},
-              {"x": -179.25, "y": -581.854, "z": 45.0103},
-              {"x": -180.508, "y": -588.861, "z": 42.1844},
-              {"x": -185.547, "y": -596.173, "z": 38.7453},
-              {"x": -193.62, "y": -601.311, "z": 34.4809},
-              {"x": -202.36, "y": -605.164, "z": 30.8329},
-              {"x": -212.195, "y": -603.824, "z": 26.463},
-              {"x": -219.832, "y": -602.784, "z": 23.3996},
-              {"x": -226.192, "y": -596.772, "z": 20.6368},
-              {"x": -228.849, "y": -592.655, "z": 19.4674},
-              {"x": -222.017, "y": -602.068, "z": 22.7777},
-              {"x": -215.955, "y": -606.225, "z": 25.5062},
-              {"x": -206.392, "y": -607.716, "z": 28.9385},
-              {"x": -195.975, "y": -605.079, "z": 33.3159},
-              {"x": -190.92, "y": -602.234, "z": 35.448},
-              {"x": -186.186, "y": -599.686, "z": 37.3745},
-              {"x": -181.845, "y": -593.462, "z": 40.1753},
-              {"x": -179.362, "y": -585.189, "z": 43.6891},
-              {"x": -180.207, "y": -574.755, "z": 47.8364},
-              {"x": -183.317, "y": -567.58, "z": 51.0124},
-              {"x": -188.935, "y": -559.687, "z": 51.2296},
-              {"x": -195.706, "y": -554.703, "z": 51.2296},
-              {"x": -204.469, "y": -552.705, "z": 51.2296},
-              {"x": -213.906, "y": -554.141, "z": 51.2296},
-              {"x": -222.241, "y": -558.84, "z": 51.2296},
-              {"x": -227.752, "y": -566.248, "z": 51.2296},
-              {"x": -230.554, "y": -574.552, "z": 51.223},
-              {"x": -230.624, "y": -583.197, "z": 51.2233}
-            ],
-            "period_s": 130.5,
-            "source": "creature_movement of spawn 79284 (Defias Wizard, 36 points, 324 yd) with its formation members 79283, 79285; period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
-        },
-        {
-          "entries": [622],
-          "positions": [
-            {"x": -170.372, "y": -535.159, "z": 51.2296}
-          ],
-          "radius": 9,
-          "approach": [
-            {"x": -186, "y": -533, "z": 51.31}
-          ]
-        },
-        {
-          "entries": [622, 1731],
-          "positions": [
-            {"x": -163.582, "y": -552.5, "z": 51.2296},
-            {"x": -160.796, "y": -558.182, "z": 51.2296}
-          ],
-          "radius": 11,
-          "approach": [
-            {"x": -176, "y": -544, "z": 51.26}
-          ]
-        }
-      ],
-      "skip": [3586],
-      "notes": [
-        "Stands (2026-10-26, after the proof20d4 wipe at the 622 Engineers): the hall's two Engineer pulls carry approach stands on the west side, chosen so that each fight happens at the stand and 29 yd or more from the pack pulled after it (lostool line of sight on the server's map 36 vmaps; the server's exact path on the map 36 mmaps). The Manufactured Golems (61962) the note used to describe exist only on the server the plan was written from and are dropped here with the harvester leg.",
-        "The goblin hall (z 51.2). Three Defias Overseers (634) stand on a catwalk at z 57.8 (spawn rows 2583051, 2583058, 2583061; the first PATROLS two points along y -584, x -92.5 to -64.5) with no mesh link to the floor: not pulled, 6.6 to 10.8 yd above the route in 3-D (walk 2026-10-15); whether they aggro cannot be seen from an invisible GM, so it stays a risk. Miner Johnson (3586, faction 14, rare, 7-day respawn) stands at -152.5 -532.1 and is skipped.",
-        "The pack of Wizard 79284 (Wizard 4418 with two Taskmasters 4417: spawns 79284, 79283, 79285) walks a 36-point, 312 yd path in 130.5 s (timed on the 2026-10-15 walk; the plan had the path of the follower 79283, 51 s). It is no pull group of its own: it is the patrol of hall:1 and hall:2. hall:1 lists two Defias Overseers (2583026, 2583027), static guards; the Taskmasters in its patrol block are that patrol, not members of the group, which is how patrol blocks are meant."
+        "Beyond the Heavy Door 26185 (opened by Sneed's death) the way turns west and south through the Defias Strip Miner cave, then east to the Heavy Door 17154 at -243.0 -578.6 (spawn 26184, no script and no lever, clicked open like the first one). Defias Taskmasters (4417) run away from their target and shoot (Piercing Shot 6685); the Wizard (4418) casts Chains of Ice 113 and Fireball 9053. The Wizard 79229 is no pull group of his own: he patrols 18 points (57.5 s) from his spawn point and is the patrol of west_area:2.",
+        "walk: ours"
       ]
     },
     {
       "name": "gilnid",
       "to": {"x": -199.7, "y": -551.4, "z": 51.3},
+      "via": [
+        {"x": -245.5, "y": -575.8, "z": 51.2}
+      ],
       "pull_groups": [
         {
           "entries": [1731, 1731],
@@ -1237,7 +714,10 @@
           "positions": [
             {"x": -188.734, "y": -600.466, "z": 36.5784}
           ],
-          "radius": 12
+          "radius": 12,
+          "approach": [
+            {"x": -202.26704, "y": -613.3668, "z": 30.63768}
+          ]
         },
         {
           "entries": [1731, 1731],
@@ -1275,32 +755,6 @@
             {"x": -232.502, "y": -569.785, "z": 19.3065}
           ],
           "radius": 9,
-          "patrol": {
-            "entries": [622],
-            "path": [
-              {"x": -234.4, "y": -589.6, "z": 19.3},
-              {"x": -235.6, "y": -576, "z": 19.3},
-              {"x": -230, "y": -563.7, "z": 19.3},
-              {"x": -220.8, "y": -555.8, "z": 19.3},
-              {"x": -210.3, "y": -552.7, "z": 19.3},
-              {"x": -198.9, "y": -552.1, "z": 19.3},
-              {"x": -188.2, "y": -556.4, "z": 19.3},
-              {"x": -180, "y": -566.5, "z": 19.3},
-              {"x": -177.2, "y": -586.1, "z": 19.3},
-              {"x": -177.5, "y": -584.1, "z": 19.3},
-              {"x": -178.3, "y": -584, "z": 19.3},
-              {"x": -179.9, "y": -567, "z": 19.3},
-              {"x": -189.4, "y": -555.2, "z": 19.3},
-              {"x": -197.5, "y": -551.9, "z": 19.3},
-              {"x": -210, "y": -552.6, "z": 19.3},
-              {"x": -220.5, "y": -555.8, "z": 19.3},
-              {"x": -229.2, "y": -563, "z": 19.3},
-              {"x": -234.7, "y": -575.3, "z": 19.3},
-              {"x": -233.7, "y": -588.7, "z": 19.3}
-            ],
-            "period_s": 85,
-            "source": "creature_movement of spawn 79213 (Goblin Engineer, 19 points, 213 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          },
           "approach": [
             {"x": -221, "y": -596, "z": 21.8}
           ]
@@ -1354,32 +808,6 @@
             {"x": -178.397, "y": -565.429, "z": 19.3065}
           ],
           "radius": 6,
-          "patrol": {
-            "entries": [622],
-            "path": [
-              {"x": -234.4, "y": -589.6, "z": 19.3},
-              {"x": -235.6, "y": -576, "z": 19.3},
-              {"x": -230, "y": -563.7, "z": 19.3},
-              {"x": -220.8, "y": -555.8, "z": 19.3},
-              {"x": -210.3, "y": -552.7, "z": 19.3},
-              {"x": -198.9, "y": -552.1, "z": 19.3},
-              {"x": -188.2, "y": -556.4, "z": 19.3},
-              {"x": -180, "y": -566.5, "z": 19.3},
-              {"x": -177.2, "y": -586.1, "z": 19.3},
-              {"x": -177.5, "y": -584.1, "z": 19.3},
-              {"x": -178.3, "y": -584, "z": 19.3},
-              {"x": -179.9, "y": -567, "z": 19.3},
-              {"x": -189.4, "y": -555.2, "z": 19.3},
-              {"x": -197.5, "y": -551.9, "z": 19.3},
-              {"x": -210, "y": -552.6, "z": 19.3},
-              {"x": -220.5, "y": -555.8, "z": 19.3},
-              {"x": -229.2, "y": -563, "z": 19.3},
-              {"x": -234.7, "y": -575.3, "z": 19.3},
-              {"x": -233.7, "y": -588.7, "z": 19.3}
-            ],
-            "period_s": 85,
-            "source": "creature_movement of spawn 79213 (Goblin Engineer, 19 points, 213 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          },
           "approach": [
             {"x": -203, "y": -568, "z": 21.1}
           ]
@@ -1408,7 +836,9 @@
       ],
       "notes": [
         "The leg first walks back from the hall to the top of the foundry ramp (-186.9 -569.9 z 51), then down the spiral (z 51 to 19) round the pit to Gilnid at -177.4 -574.5 z 19.3. Gilnid (1763) casts Molten Metal (list 17630), a debuff that cuts the tank's threat: the healer keeps the tank up while it lasts. His Goblin Craftsman (1731, spawn 79211) is killed first (Wowhead's guide says an Engineer stands beside him: the database has a Craftsman, so the plan follows the database). Keep the pull to Gilnid and that one add: more goblins join if the room is not cleared first, and an Engineer's golem (Summon Remote-Controlled Golem, 3605) is stopped by a stun in the cast or by killing the Engineer. His death opens the Heavy Door 26182 east of him, the way to the gunpowder and the cannon.",
-        "r14-19z32 step 118 (the Craftsman 79247 under the spiral) had its firing stand on the floor at the spiral's foot (-215 -589), where the walk down engaged the terrace Engineer 79212 (spawn z 21), then 79209, the Craftsman 79203, Gilnid's Craftsman 79211, the patrolling Engineer 79213 and Gilnid himself (5 dead); steps 119-124 were then instant 'pack cleared' rows (a radius-3 pull on the spawn point of the patrolling Engineer, camps already dead in the melee) and step 125/126 pulled the northern pairs 79196/79201 with the boss (they stood in cannon_a, after him) while 79197/79198 were in no group at all. The 79247 stand on the spiral (-195 -598 z 34.8) was tried first and is wrong: the spiral's navmesh surface at z 32-34 lies directly above 79247 (-198.9 -603.8 z 19.3), so the shot line has no sight and the run leader walks the tank down the 57 yd spiral to the first sighted point, the spiral's foot. The leg now goes: the spiral's pairs (groups 0-2), the two terrace Engineers 79212/79209 together from the terrace stand -195 -596 z 36.5 (lines to both cross the open pit; 19.3 yd 3-D from 79247, the nearest spawn pulled later), then the Craftsman 79247 from the floor at -215 -590 z 21.1 (21.2 yd from it, 22.5 yd from the nearest spawn pulled after it, the Craftsman 79203; the terrace Engineers are dead by then), then the west pair (Craftsman 79218 with the patrolling Engineer 79213 in one group with its patrol), the west-wall pair (79205/79208), the terrace Craftsman 79203, the two northern pairs (79197/79198 new, 79196/79201 moved up from cannon_a) and the Craftsman 79204 beside Gilnid, then the boss with its escort 79211. Each stand keeps 17 yd (3-D) from every spawn pulled after it; the boss approach is unchanged."
+        "r14-19z32 step 118 (the Craftsman 79247 under the spiral) had its firing stand on the floor at the spiral's foot (-215 -589), where the walk down engaged the terrace Engineer 79212 (spawn z 21), then 79209, the Craftsman 79203, Gilnid's Craftsman 79211, the patrolling Engineer 79213 and Gilnid himself (5 dead); steps 119-124 were then instant 'pack cleared' rows (a radius-3 pull on the spawn point of the patrolling Engineer, camps already dead in the melee) and step 125/126 pulled the northern pairs 79196/79201 with the boss (they stood in cannon_a, after him) while 79197/79198 were in no group at all. The 79247 stand on the spiral (-195 -598 z 34.8) was tried first and is wrong: the spiral's navmesh surface at z 32-34 lies directly above 79247 (-198.9 -603.8 z 19.3), so the shot line has no sight and the run leader walks the tank down the 57 yd spiral to the first sighted point, the spiral's foot. The leg now goes: the spiral's pairs (groups 0-2), the two terrace Engineers 79212/79209 together from the terrace stand -195 -596 z 36.5 (lines to both cross the open pit; 19.3 yd 3-D from 79247, the nearest spawn pulled later), then the Craftsman 79247 from the floor at -215 -590 z 21.1 (21.2 yd from it, 22.5 yd from the nearest spawn pulled after it, the Craftsman 79203; the terrace Engineers are dead by then), then the west pair (Craftsman 79218 with the patrolling Engineer 79213 in one group with its patrol), the west-wall pair (79205/79208), the terrace Craftsman 79203, the two northern pairs (79197/79198 new, 79196/79201 moved up from cannon_a) and the Craftsman 79204 beside Gilnid, then the boss with its escort 79211. Each stand keeps 17 yd (3-D) from every spawn pulled after it; the boss approach is unchanged.",
+        "walk: ours",
+        "The upper hall's four packs (Defias Overseer 634, Goblin Craftsman 1731 and Goblin Engineer 622 at z 51) are the Turtle placement of mobs ForeverCore keeps in the foundry: they left the plan and the hall leg folded into this one, so the run walks the hall and pulls the foundry packs here."
       ]
     },
     {
@@ -1448,44 +878,14 @@
           "positions": [
             {"x": -135.128, "y": -593.666, "z": 17.8968}
           ],
-          "radius": 6,
-          "patrol": {
-            "entries": [4417],
-            "path": [
-              {"x": -141.4, "y": -579.4, "z": 18.7},
-              {"x": -131.9, "y": -592.7, "z": 17.8},
-              {"x": -132.5, "y": -608.4, "z": 14.1},
-              {"x": -130.7, "y": -623.2, "z": 13.1},
-              {"x": -125.6, "y": -636.3, "z": 12.8},
-              {"x": -108.7, "y": -645, "z": 8.2},
-              {"x": -126.7, "y": -635.7, "z": 12.9},
-              {"x": -131.1, "y": -621.2, "z": 13.1}
-            ],
-            "period_s": 65,
-            "source": "creature_movement of spawn 79214 (Defias Taskmaster, 8 points, 160 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 6
         },
         {
           "entries": [4416],
           "positions": [
             {"x": -138.003, "y": -602.398, "z": 16.1097}
           ],
-          "radius": 6,
-          "patrol": {
-            "entries": [4417],
-            "path": [
-              {"x": -141.4, "y": -579.4, "z": 18.7},
-              {"x": -131.9, "y": -592.7, "z": 17.8},
-              {"x": -132.5, "y": -608.4, "z": 14.1},
-              {"x": -130.7, "y": -623.2, "z": 13.1},
-              {"x": -125.6, "y": -636.3, "z": 12.8},
-              {"x": -108.7, "y": -645, "z": 8.2},
-              {"x": -126.7, "y": -635.7, "z": 12.9},
-              {"x": -131.1, "y": -621.2, "z": 13.1}
-            ],
-            "period_s": 65,
-            "source": "creature_movement of spawn 79214 (Defias Taskmaster, 8 points, 160 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 6
         },
         {
           "entries": [4416],
@@ -1494,6 +894,9 @@
           ],
           "radius": 6
         }
+      ],
+      "notes": [
+        "walk: ours"
       ]
     },
     {
@@ -1505,20 +908,7 @@
           "positions": [
             {"x": -127.414, "y": -607.545, "z": 15.174}
           ],
-          "radius": 8,
-          "patrol": {
-            "entries": [4418],
-            "path": [
-              {"x": -132.4, "y": -624.1, "z": 13.3},
-              {"x": -132.2, "y": -589.3, "z": 18.4},
-              {"x": -141.5, "y": -578.9, "z": 18.7},
-              {"x": -132.8, "y": -588.3, "z": 18.4},
-              {"x": -131, "y": -628.7, "z": 13.2},
-              {"x": -123.9, "y": -637.7, "z": 12.8}
-            ],
-            "period_s": 52.5,
-            "source": "creature_movement of spawn 79260 (Defias Wizard, 6 points, 130 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 8
         },
         {
           "entries": [4416],
@@ -1547,20 +937,7 @@
           "positions": [
             {"x": -137.649, "y": -622.887, "z": 15.0423}
           ],
-          "radius": 6,
-          "patrol": {
-            "entries": [4418],
-            "path": [
-              {"x": -132.4, "y": -624.1, "z": 13.3},
-              {"x": -132.2, "y": -589.3, "z": 18.4},
-              {"x": -141.5, "y": -578.9, "z": 18.7},
-              {"x": -132.8, "y": -588.3, "z": 18.4},
-              {"x": -131, "y": -628.7, "z": 13.2},
-              {"x": -123.9, "y": -637.7, "z": 12.8}
-            ],
-            "period_s": 52.5,
-            "source": "creature_movement of spawn 79260 (Defias Wizard, 6 points, 130 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 6
         },
         {
           "entries": [4416],
@@ -1632,7 +1009,8 @@
         }
       ],
       "notes": [
-        "The Iron Clad Door (16397) at -100.5 -668.8 is the way to the ship. The Defias Gunpowder (17155, a chest, lock 57, loot 17155 = Defias Gunpowder item 5397, 100 %) at -106.4 -617.3 z 13.8 summons one Defias Overseer (634) from -131.3 -591.2 that runs to -115.3 -617.4 (go_defias_gunpowder, once per instance reset). The Defias Cannon (16398, goober, lock 83 = item 5397) at -107.6 -659.7: using it sets the Iron Clad Door to ACTIVE_ALTERNATIVE (state 2), the wait_for says active_alt. The Door Lever 101833 at -96.9 -670.6 (go_door_lever_dm) works only once the door is open (it then keeps the door open 300 s) and is not used. Mr. Smite says his alarm text 3 s after the cannon. The two Defias Strip Miners 3.7 and 3.9 yd from the chest (spawns 79255 and 79257) are the first group of this leg (cannon:2), pulled before the steps: they are dead before the loot."
+        "The Iron Clad Door (16397) at -100.5 -668.8 is the way to the ship. The Defias Gunpowder (17155, a chest, lock 57, loot 17155 = Defias Gunpowder item 5397, 100 %) at -106.4 -617.3 z 13.8 summons one Defias Overseer (634) from -131.3 -591.2 that runs to -115.3 -617.4 (go_defias_gunpowder, once per instance reset). The Defias Cannon (16398, goober, lock 83 = item 5397) at -107.6 -659.7: using it sets the Iron Clad Door to ACTIVE_ALTERNATIVE (state 2), the wait_for says active_alt. The Door Lever 101833 at -96.9 -670.6 (go_door_lever_dm) works only once the door is open (it then keeps the door open 300 s) and is not used. Mr. Smite says his alarm text 3 s after the cannon. The two Defias Strip Miners 3.7 and 3.9 yd from the chest (spawns 79255 and 79257) are the first group of this leg (cannon:2), pulled before the steps: they are dead before the loot.",
+        "walk: ours"
       ]
     },
     {
@@ -1644,44 +1022,14 @@
           "positions": [
             {"x": -123.156, "y": -681.324, "z": 10.5616}
           ],
-          "radius": 14,
-          "patrol": {
-            "entries": [657],
-            "path": [
-              {"x": -103.1, "y": -689.9, "z": 8.1},
-              {"x": -102.6, "y": -697, "z": 8.8},
-              {"x": -102.6, "y": -704.9, "z": 9.3},
-              {"x": -102.6, "y": -713.1, "z": 8.9},
-              {"x": -103.3, "y": -721.4, "z": 8.6},
-              {"x": -103.1, "y": -715.9, "z": 8.8},
-              {"x": -102.8, "y": -708.6, "z": 9.1},
-              {"x": -102.5, "y": -702.8, "z": 9.3}
-            ],
-            "period_s": 25,
-            "source": "creature_movement of spawn 79289 (Defias Pirate, 8 points, 63 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 14
         },
         {
           "entries": [3947],
           "positions": [
             {"x": -121.645, "y": -698.163, "z": 8.68659}
           ],
-          "radius": 14,
-          "patrol": {
-            "entries": [657],
-            "path": [
-              {"x": -103.1, "y": -689.9, "z": 8.1},
-              {"x": -102.6, "y": -697, "z": 8.8},
-              {"x": -102.6, "y": -704.9, "z": 9.3},
-              {"x": -102.6, "y": -713.1, "z": 8.9},
-              {"x": -103.3, "y": -721.4, "z": 8.6},
-              {"x": -103.1, "y": -715.9, "z": 8.8},
-              {"x": -102.8, "y": -708.6, "z": 9.1},
-              {"x": -102.5, "y": -702.8, "z": 9.3}
-            ],
-            "period_s": 25,
-            "source": "creature_movement of spawn 79289 (Defias Pirate, 8 points, 63 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 14
         },
         {
           "entries": [657],
@@ -1698,10 +1046,9 @@
           "radius": 11
         },
         {
-          "entries": [657, 3450],
+          "entries": [657],
           "positions": [
-            {"x": -95.1414, "y": -722.4, "z": 8.48278},
-            {"x": -92.74, "y": -722.4, "z": 8.48}
+            {"x": -95.1414, "y": -722.4, "z": 8.48278}
           ],
           "radius": 11
         },
@@ -1710,22 +1057,7 @@
           "positions": [
             {"x": -79.9682, "y": -729.441, "z": 8.94915}
           ],
-          "radius": 16,
-          "patrol": {
-            "entries": [657],
-            "path": [
-              {"x": -89.7, "y": -691.3, "z": 8.2},
-              {"x": -89.8, "y": -687, "z": 7.9},
-              {"x": -89.3, "y": -695.1, "z": 8.5},
-              {"x": -88.9, "y": -701.9, "z": 8.9},
-              {"x": -89.1, "y": -708.2, "z": 8.9},
-              {"x": -89, "y": -718, "z": 8.6},
-              {"x": -89.2, "y": -708.1, "z": 8.9},
-              {"x": -89, "y": -699.7, "z": 8.8}
-            ],
-            "period_s": 25,
-            "source": "creature_movement of spawn 79290 (Defias Pirate, 8 points, 62 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 16
         },
         {
           "entries": [1732],
@@ -1746,61 +1078,18 @@
           "positions": [
             {"x": -42.2427, "y": -732.088, "z": 9.04105}
           ],
-          "radius": 8,
-          "patrol": {
-            "entries": [1732],
-            "path": [
-              {"x": -74.2, "y": -730.1, "z": 8.7},
-              {"x": -77.2, "y": -729.5, "z": 9},
-              {"x": -69, "y": -731.8, "z": 8.1},
-              {"x": -58.8, "y": -731.5, "z": 9},
-              {"x": -46.9, "y": -729.3, "z": 9.1},
-              {"x": -36, "y": -729.3, "z": 8.8},
-              {"x": -23.5, "y": -732.3, "z": 8.4},
-              {"x": -16.3, "y": -736.5, "z": 8.7},
-              {"x": -9.6, "y": -743.5, "z": 9},
-              {"x": -3, "y": -752.8, "z": 8.8},
-              {"x": -12.4, "y": -740.9, "z": 9.1},
-              {"x": -22.1, "y": -731.9, "z": 8.4},
-              {"x": -31, "y": -727.8, "z": 8.5},
-              {"x": -43.2, "y": -727, "z": 8.9},
-              {"x": -53.4, "y": -729.1, "z": 9.3},
-              {"x": -61.1, "y": -731.6, "z": 8.8}
-            ],
-            "period_s": 68,
-            "source": "creature_movement of spawn 79302 (Defias Squallshaper, 16 points, 169 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 8
         },
         {
           "entries": [657],
           "positions": [
             {"x": -31.3801, "y": -727.911, "z": 8.47387}
           ],
-          "radius": 13,
-          "patrol": {
-            "entries": [1732],
-            "path": [
-              {"x": -74.2, "y": -730.1, "z": 8.7},
-              {"x": -77.2, "y": -729.5, "z": 9},
-              {"x": -69, "y": -731.8, "z": 8.1},
-              {"x": -58.8, "y": -731.5, "z": 9},
-              {"x": -46.9, "y": -729.3, "z": 9.1},
-              {"x": -36, "y": -729.3, "z": 8.8},
-              {"x": -23.5, "y": -732.3, "z": 8.4},
-              {"x": -16.3, "y": -736.5, "z": 8.7},
-              {"x": -9.6, "y": -743.5, "z": 9},
-              {"x": -3, "y": -752.8, "z": 8.8},
-              {"x": -12.4, "y": -740.9, "z": 9.1},
-              {"x": -22.1, "y": -731.9, "z": 8.4},
-              {"x": -31, "y": -727.8, "z": 8.5},
-              {"x": -43.2, "y": -727, "z": 8.9},
-              {"x": -53.4, "y": -729.1, "z": 9.3},
-              {"x": -61.1, "y": -731.6, "z": 8.8}
-            ],
-            "period_s": 68,
-            "source": "creature_movement of spawn 79302 (Defias Squallshaper, 16 points, 169 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 13
         }
+      ],
+      "notes": [
+        "walk: ours"
       ]
     },
     {
@@ -1822,10 +1111,9 @@
           "radius": 9
         },
         {
-          "entries": [657, 3450],
+          "entries": [657],
           "positions": [
-            {"x": -9.25067, "y": -740.91, "z": 8.91751},
-            {"x": -7.03, "y": -740.33, "z": 8.84}
+            {"x": -9.25067, "y": -740.91, "z": 8.91751}
           ],
           "radius": 11
         },
@@ -1836,31 +1124,9 @@
             {"x": -45.3096, "y": -787.028, "z": 18.452}
           ],
           "radius": 17,
-          "patrol": {
-            "entries": [1732],
-            "path": [
-              {"x": -47, "y": -783.4, "z": 18.4},
-              {"x": -57.6, "y": -781, "z": 18},
-              {"x": -67.9, "y": -780, "z": 17.7},
-              {"x": -78.7, "y": -780.8, "z": 17.4},
-              {"x": -88, "y": -783.3, "z": 17.2},
-              {"x": -99.8, "y": -787.7, "z": 17},
-              {"x": -117.3, "y": -795.7, "z": 16.8},
-              {"x": -121.2, "y": -790.9, "z": 17.1},
-              {"x": -128.6, "y": -793.8, "z": 17.2},
-              {"x": -123.1, "y": -796.6, "z": 16.8},
-              {"x": -120.1, "y": -799.2, "z": 16.8},
-              {"x": -107.5, "y": -791.9, "z": 16.9},
-              {"x": -98.2, "y": -786.1, "z": 17},
-              {"x": -90.2, "y": -783.2, "z": 17.2},
-              {"x": -82.6, "y": -782.1, "z": 17.3},
-              {"x": -76, "y": -780.1, "z": 17.5},
-              {"x": -63.7, "y": -780.9, "z": 17.8},
-              {"x": -56.1, "y": -782.5, "z": 18.1}
-            ],
-            "period_s": 71.5,
-            "source": "creature_movement of spawn 79313 (Defias Squallshaper, 18 points, 176 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "approach": [
+            {"x": -23.712957, "y": -794.97943, "z": 20.40445}
+          ]
         },
         {
           "entries": [657, 1732],
@@ -1884,7 +1150,10 @@
             {"x": 0.077364, "y": -781.616, "z": 9.97179}
           ],
           "ambush": true,
-          "radius": 26
+          "radius": 26,
+          "approach": [
+            {"x": -16.804134, "y": -764.4928, "z": 5.202259}
+          ]
         }
       ],
       "boss": {
@@ -1892,7 +1161,8 @@
         "position": {"x": -22.8471, "y": -797.283, "z": 20.3745}
       },
       "notes": [
-        "Mr. Smite (646, 5398 hp, script boss_mr_smite) stands on the main deck at -22.8 -797.3 z 20.4 and starts with Nimble Reflexes. Phase 1 to 66 % hp: Smite Stomp (6432) then he walks to Smite's Chest 144111 (2.7 -781.6) to swap to two axes: phase 2 with Thrash (3391, every 1.5-4 s); at 33 % Smite Stomp again, a hammer, and Smite Slam (6435, every 11 s). He does not fight for about 6 s at each swap. His two Defias Blackguards (636, stealth aura 1785, spawns 79345, 79346) stand at the foot of the gangway at -4.0 -777.1 and 0.1 -781.6 (z 10), 20 yd from him: an ambush group before him. Wowhead agrees: the two Blackguards sit at both ends of the bridge to the ship and attack when it is crossed; kill them before he reaches 66 % (Smite Stomp stuns the party for about 10 s while he runs to the chest, the Blackguards go on hitting). The plan's kill_first has the Blackguards (636) first. A stun on Smite just before 66 % (a paladin's Hammer of Justice) makes him fetch the weapon without stunning the party."
+        "Mr. Smite (646, 5398 hp, script boss_mr_smite) stands on the main deck at -22.8 -797.3 z 20.4 and starts with Nimble Reflexes. Phase 1 to 66 % hp: Smite Stomp (6432) then he walks to Smite's Chest 144111 (2.7 -781.6) to swap to two axes: phase 2 with Thrash (3391, every 1.5-4 s); at 33 % Smite Stomp again, a hammer, and Smite Slam (6435, every 11 s). He does not fight for about 6 s at each swap. His two Defias Blackguards (636, stealth aura 1785, spawns 79345, 79346) stand at the foot of the gangway at -4.0 -777.1 and 0.1 -781.6 (z 10), 20 yd from him: an ambush group before him. Wowhead agrees: the two Blackguards sit at both ends of the bridge to the ship and attack when it is crossed; kill them before he reaches 66 % (Smite Stomp stuns the party for about 10 s while he runs to the chest, the Blackguards go on hitting). The plan's kill_first has the Blackguards (636) first. A stun on Smite just before 66 % (a paladin's Hammer of Justice) makes him fetch the weapon without stunning the party.",
+        "walk: ours"
       ]
     },
     {
@@ -1900,10 +1170,9 @@
       "to": {"x": -59.4, "y": -786.3, "z": 18.2},
       "pull_groups": [
         {
-          "entries": [657, 3450],
+          "entries": [657],
           "positions": [
-            {"x": -79.6583, "y": -782.438, "z": 17.965},
-            {"x": -79.43, "y": -780.15, "z": 17.43}
+            {"x": -79.6583, "y": -782.438, "z": 17.965}
           ],
           "radius": 6,
           "patrol": {
@@ -1936,39 +1205,11 @@
           "positions": [
             {"x": -94.1737, "y": -787.372, "z": 17.1116}
           ],
-          "radius": 7,
-          "patrol": {
-            "entries": [1732],
-            "path": [
-              {"x": -79.8, "y": -783.4, "z": 26.5},
-              {"x": -84.7, "y": -787, "z": 26.2},
-              {"x": -98.4, "y": -791, "z": 27.8},
-              {"x": -104, "y": -792.6, "z": 28.2},
-              {"x": -92.1, "y": -786.3, "z": 27.1},
-              {"x": -83.4, "y": -782.9, "z": 26.5},
-              {"x": -84.1, "y": -776.5, "z": 26.8},
-              {"x": -88.6, "y": -777, "z": 26.4},
-              {"x": -97.1, "y": -778.5, "z": 22.3},
-              {"x": -102.9, "y": -781.5, "z": 22.1},
-              {"x": -112.9, "y": -786.5, "z": 17.3},
-              {"x": -118.5, "y": -790.7, "z": 17.2},
-              {"x": -109.9, "y": -784.4, "z": 18.4},
-              {"x": -102.7, "y": -780.8, "z": 22.2},
-              {"x": -95.9, "y": -778.5, "z": 22.3},
-              {"x": -86.3, "y": -776.9, "z": 26.8},
-              {"x": -82.7, "y": -776.5, "z": 26.8}
-            ],
-            "period_s": 58,
-            "source": "creature_movement of spawn 79310 (Defias Squallshaper, 17 points, 144 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
-        },
-        {
-          "entries": [1732],
-          "positions": [
-            {"x": -99.9396, "y": -778.266, "z": 22.3395}
-          ],
-          "radius": 8
+          "radius": 7
         }
+      ],
+      "notes": [
+        "walk: ours"
       ]
     },
     {
@@ -1981,68 +1222,19 @@
             {"x": -123.739, "y": -788.672, "z": 17.3131},
             {"x": -131.098, "y": -789.196, "z": 17.4008}
           ],
-          "radius": 14,
-          "patrol": {
-            "entries": [657],
-            "path": [
-              {"x": -120.6, "y": -803.3, "z": 16.9},
-              {"x": -109, "y": -794.6, "z": 16.9},
-              {"x": -98.7, "y": -790, "z": 17.1},
-              {"x": -87.9, "y": -787.1, "z": 17.2},
-              {"x": -76, "y": -785.2, "z": 17.5},
-              {"x": -64.6, "y": -783.8, "z": 17.8},
-              {"x": -54, "y": -784.9, "z": 18.1},
-              {"x": -46.2, "y": -784.5, "z": 18.4},
-              {"x": -38.5, "y": -787.7, "z": 18.8},
-              {"x": -31.5, "y": -795.9, "z": 19.1},
-              {"x": -40.4, "y": -786.5, "z": 18.7},
-              {"x": -47.9, "y": -784.1, "z": 18.4},
-              {"x": -57.4, "y": -784.7, "z": 18},
-              {"x": -67.8, "y": -782.5, "z": 17.7},
-              {"x": -84.9, "y": -784.8, "z": 17.3},
-              {"x": -99.9, "y": -789.3, "z": 17},
-              {"x": -111.1, "y": -795.2, "z": 16.9}
-            ],
-            "period_s": 80,
-            "source": "creature_movement of spawn 79322 (Defias Pirate, 17 points, 197 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 14
         },
         {
           "entries": [3947],
           "positions": [
             {"x": -122.837, "y": -806.022, "z": 16.8947}
           ],
-          "radius": 14,
-          "patrol": {
-            "entries": [657],
-            "path": [
-              {"x": -120.6, "y": -803.3, "z": 16.9},
-              {"x": -109, "y": -794.6, "z": 16.9},
-              {"x": -98.7, "y": -790, "z": 17.1},
-              {"x": -87.9, "y": -787.1, "z": 17.2},
-              {"x": -76, "y": -785.2, "z": 17.5},
-              {"x": -64.6, "y": -783.8, "z": 17.8},
-              {"x": -54, "y": -784.9, "z": 18.1},
-              {"x": -46.2, "y": -784.5, "z": 18.4},
-              {"x": -38.5, "y": -787.7, "z": 18.8},
-              {"x": -31.5, "y": -795.9, "z": 19.1},
-              {"x": -40.4, "y": -786.5, "z": 18.7},
-              {"x": -47.9, "y": -784.1, "z": 18.4},
-              {"x": -57.4, "y": -784.7, "z": 18},
-              {"x": -67.8, "y": -782.5, "z": 17.7},
-              {"x": -84.9, "y": -784.8, "z": 17.3},
-              {"x": -99.9, "y": -789.3, "z": 17},
-              {"x": -111.1, "y": -795.2, "z": 16.9}
-            ],
-            "period_s": 80,
-            "source": "creature_movement of spawn 79322 (Defias Pirate, 17 points, 197 yd at 2.5 yd/s); period_s measured on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)"
-          }
+          "radius": 14
         },
         {
-          "entries": [657, 3450],
+          "entries": [657],
           "positions": [
-            {"x": -114.177, "y": -796.366, "z": 16.8931},
-            {"x": -111.78, "y": -796.37, "z": 16.89}
+            {"x": -114.177, "y": -796.366, "z": 16.8931}
           ],
           "radius": 9
         },
@@ -2054,10 +1246,9 @@
           "radius": 8
         },
         {
-          "entries": [657, 3450],
+          "entries": [657],
           "positions": [
-            {"x": -74.8631, "y": -783.376, "z": 26.2465},
-            {"x": -76.8, "y": -784.78, "z": 26.38}
+            {"x": -74.8631, "y": -783.376, "z": 26.2465}
           ],
           "radius": 6
         },
@@ -2080,12 +1271,16 @@
           "positions": [
             {"x": -122.586, "y": -823.971, "z": 16.9447}
           ],
-          "radius": 9
+          "radius": 9,
+          "approach": [
+            {"x": -115.40357, "y": -804.2375, "z": 18.460413}
+          ]
         }
       ],
       "skip": [645],
       "notes": [
-        "Cookie (645, Cookie's Cooking 5174 heals him, Acid Splash) patrols the lower deck at -67.6 -853.7 z 17 and is skipped (optional; he flees at 15 %)."
+        "Cookie (645, Cookie's Cooking 5174 heals him, Acid Splash) patrols the lower deck at -67.6 -853.7 z 17 and is skipped (optional; he flees at 15 %).",
+        "walk: ours"
       ]
     },
     {
@@ -2122,18 +1317,16 @@
           "radius": 9
         },
         {
-          "entries": [657, 3450],
+          "entries": [657],
           "positions": [
-            {"x": -52.9977, "y": -791.268, "z": 38.6091},
-            {"x": -57.62, "y": -790.28, "z": 39.63}
+            {"x": -52.9977, "y": -791.268, "z": 38.6091}
           ],
           "radius": 6
         },
         {
-          "entries": [657, 3450],
+          "entries": [657],
           "positions": [
-            {"x": -40.2788, "y": -797.973, "z": 39.3257},
-            {"x": -40.59, "y": -795.6, "z": 39.41}
+            {"x": -40.2788, "y": -797.973, "z": 39.3257}
           ],
           "radius": 10
         }
@@ -2142,13 +1335,14 @@
       "boss": {
         "entry": 647,
         "position": {"x": -68.9846, "y": -807.998, "z": 40.7529},
-        "first": [3450, 657],
+        "first": [657],
         "tactics": {
           "interrupt": [5208]
         }
       },
       "notes": [
-        "Captain Greenskin (647, spawn 79333) walks a 9-point loop on the upper deck (x -101.2 to -57.9, y -832.7 to -807.9, z 38.2 to 41.8; 120 yd, 48.0 s a lap, timed on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)) with a Defias Pirate (657) and a Squallshaper (1732) (creature_groups 79333 formation, flags 15), at -69.0 -808.0 z 40.8: the Pirate is boss.first (it summons a Defias Companion 3450, a non-elite: kill it, then the Pirate, then Greenskin, with the Squallshaper crowd-controlled and killed last; the Squallshaper is not boss.first for that reason). He casts Cleave (face him away from the party) and Poisoned Harpoon (5208, 2.5 s), which the party interrupts. He is easy to pull by accident from the stairs: the packs of the lower decks join (Wowhead: pull from above, one pack at a time). His loop passes the stair Shipbuilders (captain_greenskin:0, -97.7 -805.6 z 30.7) at 4.0 yd on the ground and 8.8 yd in 3-D, and VanCleef's two Blackguards at 8.7 to 8.9 yd; the lower-deck packs stay 21.6 yd or more away in 3-D. Pull the stair pack when he is on the far end of his lap, more than 40 yd away. The Pirate, Squallshaper and a Defias Companion (3450) follow him."
+        "Captain Greenskin (647, spawn 79333) walks a 9-point loop on the upper deck (x -101.2 to -57.9, y -832.7 to -807.9, z 38.2 to 41.8; 120 yd, 48.0 s a lap, timed on the 2026-10-15 GM walk (tests/walk-dm/FINDINGS.txt)) with a Defias Pirate (657) and a Squallshaper (1732) (creature_groups 79333 formation, flags 15), at -69.0 -808.0 z 40.8: the Pirate is boss.first (it summons a Defias Companion 3450, a non-elite: kill it, then the Pirate, then Greenskin, with the Squallshaper crowd-controlled and killed last; the Squallshaper is not boss.first for that reason). He casts Cleave (face him away from the party) and Poisoned Harpoon (5208, 2.5 s), which the party interrupts. He is easy to pull by accident from the stairs: the packs of the lower decks join (Wowhead: pull from above, one pack at a time). His loop passes the stair Shipbuilders (captain_greenskin:0, -97.7 -805.6 z 30.7) at 4.0 yd on the ground and 8.8 yd in 3-D, and VanCleef's two Blackguards at 8.7 to 8.9 yd; the lower-deck packs stay 21.6 yd or more away in 3-D. Pull the stair pack when he is on the far end of his lap, more than 40 yd away. The Pirate, Squallshaper and a Defias Companion (3450) follow him.",
+        "walk: ours"
       ]
     },
     {
@@ -2171,7 +1365,8 @@
         "position": {"x": -87.369, "y": -819.895, "z": 39.3004}
       },
       "notes": [
-        "Edwin VanCleef (639, 4959 hp) at -87.4 -819.9 z 39.3 with two stealthed Defias Blackguards (636, spawns 79368, 79383), an ambush group. Thrash (3417); at 75, 50, 35 and 10 % he says a line, and at 50-36 % he casts VanCleef's Allies (5200) which summons two more Blackguards (636): crowd-control or burn them, do not chase them. Wowhead: send the tank up, kill the two Blackguards first (crowd-control one, mark the other), then VanCleef, who does by far the most damage; his adds at 50 % come in twos. Wowhead's comments say 50 % and 25 %; the EventAI has the cast once, at 50 to 36 %. No chest and no door: the dungeon ends here."
+        "Edwin VanCleef (639, 4959 hp) at -87.4 -819.9 z 39.3 with two stealthed Defias Blackguards (636, spawns 79368, 79383), an ambush group. Thrash (3417); at 75, 50, 35 and 10 % he says a line, and at 50-36 % he casts VanCleef's Allies (5200) which summons two more Blackguards (636): crowd-control or burn them, do not chase them. Wowhead: send the tank up, kill the two Blackguards first (crowd-control one, mark the other), then VanCleef, who does by far the most damage; his adds at 50 % come in twos. Wowhead's comments say 50 % and 25 %; the EventAI has the cast once, at 50 to 36 %. No chest and no door: the dungeon ends here.",
+        "walk: ours"
       ]
     }
   ]
