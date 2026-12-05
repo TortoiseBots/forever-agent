@@ -1936,3 +1936,27 @@ func TestPlayRaidFullWipeFallsBackToTheRouteStand(t *testing.T) {
 		t.Fatalf("corpse_path_failed events = %d; want none (the route to the corpse is walkable)", n)
 	}
 }
+
+// TestPlayCorpseWalkKeepsALinkLoss: a corpse walk that answers a lost link stops the run `link-lost`, not with a
+// recovery reason: the walk runs under the recovery's own window, and the link's loss outranks that window.
+func TestPlayCorpseWalkKeepsALinkLoss(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{60, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseDead
+	walks := 0
+	f.WalkBlock = func(ctx context.Context) error {
+		walks++
+		if walks >= 2 { // the portal walk is first; the corpse walk answers the lost link
+			return ErrLinkLost
+		}
+		return nil
+	}
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != "" {
+		t.Fatalf("wipe = %q; want the lost link to stop the recovery", next)
+	}
+	if p.stopReason != "link-lost" {
+		t.Fatalf("stop = %q; want link-lost", p.stopReason)
+	}
+}

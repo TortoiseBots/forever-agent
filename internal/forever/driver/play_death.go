@@ -368,13 +368,31 @@ func (p *playRun) corpseRun(ctx context.Context, until time.Time) bool {
 	}
 }
 
-// walkSegment walks one segment of a corpse-run route under the recovery deadline: the walk's own waits are bounded by
-// the time left and a walk the deadline ended is the budget's end (the run stops `recover`), never a link error. The
-// movement packets a walk sends go through the mover's Sender, whose Send has no context of its own (the session's
-// write deadline bounds those), so the deadline is enforced here at every segment, not inside a write.
+const (
+	// playGhostPace is the released ghost's own run speed (the release announces 8.75 yd/s, the capture's value): a
+	// segment needs at least its yards over this speed.
+	playGhostPace = 8.75
+	// playWalkReserve is kept free inside the deadline for the stop packet a walker sends when its walk ends or is cut
+	// off, so the last segment does not spend the whole budget on movement.
+	playWalkReserve = 100 * time.Millisecond
+)
+
+// walkSegment walks one segment of a corpse-run route under the recovery deadline: a segment the budget cannot finish
+// is the budget's end (the run stops `recover`), and the walk's own waits are bounded by the time left. The movement
+// packets a walk sends go through the mover's Sender, whose Send has no context of its own (the session's write
+// deadline bounds those), so the deadline is enforced here at every segment, not inside a write; a lost link the walk
+// reports is the link's, never the budget's, even when the segment's own window ended first.
 func (p *playRun) walkSegment(ctx context.Context, seg [][3]float32, deadline time.Time) bool {
 	left := deadline.Sub(p.now())
 	if left <= 0 {
+		p.stop("recover")
+		return false
+	}
+	var yd float64
+	for i := 1; i < len(seg); i++ {
+		yd += dist3(Vec3(seg[i-1]), Vec3(seg[i]))
+	}
+	if time.Duration(yd/playGhostPace*float64(time.Second))+playWalkReserve >= left {
 		p.stop("recover")
 		return false
 	}
@@ -383,6 +401,10 @@ func (p *playRun) walkSegment(ctx context.Context, seg [][3]float32, deadline ti
 	expired := opCtx.Err() != nil
 	cancel()
 	if err != nil {
+		if errors.Is(err, ErrLinkLost) {
+			p.linkLost()
+			return false
+		}
 		if expired || errors.Is(err, context.DeadlineExceeded) {
 			p.stop("recover")
 			return false
