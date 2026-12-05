@@ -4,6 +4,7 @@
 
 * **Fix**: A raid wipe in [dungeon play](dungeons/dungeon-play.md) raises only from ground with no live hostile within 40 yd, and a wait that ends without one stops `revive: no safe spot (<yd>)` instead of raising inside the pack; a cleared point is walked to only when its navmesh route stays 20 yd clear of every live hostile after the walk's own first 10 yd, and a leader that dies on the way stops the recovery `revive walk: leader died`. A five-bot party's wipe is the release and corpse-run whispers again, as before the raid raise was added: the player raise is the raid's alone.
 * **Fix**: The raid wipe's recovery re-reads the leader's ground before every `.bot revive` line, so a pack that moves in during the paced raises, a retry or the 30 s watch sends it back to the spot search instead of raising into the pack; the 20 yd route rule reads every stretch of the route, not only its navmesh corners; a back-off point the walk does not reach is passed over for the next cleared point; and a leader that dies during the wait or between the raises stops the recovery `revive walk: leader died` instead of waiting the 120 s out. [Dungeon play](dungeons/dungeon-play.md).
+* **Fix**: A route to the revive spot no longer runs through the pack the leader already stands within 20 yd of: every stretch must keep at least the distance the leader holds to that hostile (one yard of slack), so a route that closes in is passed over for the next point, and the route check reads the distance in three dimensions. [Dungeon play](dungeons/dungeon-play.md).
 
 ## 2026-12-04
 

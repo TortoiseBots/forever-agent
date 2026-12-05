@@ -495,8 +495,9 @@ func (p *playRun) reviveWalk(ctx context.Context, to Vec3, until time.Time) (rea
 // reviveRouteClear reports whether a route keeps reviveRouteYd away from every live hostile after its own first
 // reviveLeaveYd: the leader standing inside a pack still has to walk out of it, and nothing after that may pass one.
 // Every stretch of the route is read, not only the navmesh's corners: a straight leg over a pack passes it. The pack
-// the leader already stands in (a hostile inside reviveRouteYd of from) is walked out of, not passed: while the route
-// is still inside its radius the stretch is the leave's, and a route that turns back into it is not clear.
+// the leader already stands in (a hostile inside reviveRouteYd of from) is walked out of, not through: every stretch
+// keeps the distance the leader already holds to it (one yard of slack), so a route that closes in is not clear. The
+// stretch distances are 3-D: a hostile above or below the route is not on it.
 func reviveRouteClear(points []Vec3, from Vec3, units []Unit) bool {
 	if len(points) < 2 {
 		// A lone point is a route of no length: its own ground still counts.
@@ -536,10 +537,16 @@ func reviveRouteClear(points []Vec3, from Vec3, units []Unit) bool {
 			if u.Dead || u.Friendly {
 				continue
 			}
-			if dist3(from, u.Pos) < reviveRouteYd && dist3(start, u.Pos) < reviveRouteYd {
+			d := distToSegment3(u.Pos, start, b)
+			if held := dist3(from, u.Pos); held < reviveRouteYd {
+				// The pack the leader stands in is walked out of, not through: no stretch comes closer to it
+				// than the leader already stands, one yard of slack aside.
+				if d < held-1 {
+					return false
+				}
 				continue
 			}
-			if distToSegment(u.Pos, start, b) < reviveRouteYd {
+			if d < reviveRouteYd {
 				return false
 			}
 		}

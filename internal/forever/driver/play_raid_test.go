@@ -1289,10 +1289,11 @@ func TestPlayRaidWipeReviveLeaderDiesOnTheWalk(t *testing.T) {
 
 // TestReviveRouteClearChecksTheWholeRoute: a two-point route straight over a hostile 30 yd from both ends is not one
 // the raise walks: its corners are clear, the leg between them is not. A hostile the route only comes near inside the
-// leave stretch does not block it.
+// leave stretch does not block it. A hostile the leader already stands within 20 yd of is walked away from, never
+// through: a leg that crosses it is not clear, one that moves away is.
 func TestReviveRouteClearChecksTheWholeRoute(t *testing.T) {
-	from, to := Vec3{0, 0, 0}, Vec3{60, 0, 0}
-	route := []Vec3{from, to}
+	from := Vec3{0, 0, 0}
+	route := []Vec3{from, {60, 0, 0}}
 	if reviveRouteClear(route, from, []Unit{{Entry: 100, Pos: Vec3{30, 0, 0}}}) {
 		t.Fatal("a route straight over a hostile 30 yd from both ends is clear; want it rejected")
 	}
@@ -1301,6 +1302,12 @@ func TestReviveRouteClearChecksTheWholeRoute(t *testing.T) {
 	}
 	if !reviveRouteClear(route, from, []Unit{{Entry: 100, Pos: Vec3{30, 21, 0}}}) {
 		t.Fatal("a hostile 21 yd from the leg blocked the route")
+	}
+	if reviveRouteClear([]Vec3{from, {40, 0, 0}}, from, []Unit{{Entry: 100, Pos: Vec3{15, 0, 0}}}) {
+		t.Fatal("a route from inside a pack's 20 yd straight through it is clear; want it rejected")
+	}
+	if !reviveRouteClear([]Vec3{from, {-40, 0, 0}}, from, []Unit{{Entry: 100, Pos: Vec3{15, 0, 0}}}) {
+		t.Fatal("a route from inside a pack's 20 yd that moves away from it was blocked")
 	}
 }
 

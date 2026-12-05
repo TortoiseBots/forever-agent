@@ -205,7 +205,8 @@ corpse-run answer, so once the leader is alive inside again it first moves to cl
 point (a gather's stand, a pull's clear), regroup point or the entrance within 120 yd that holds no live hostile within
 40 yd, or where it already stands when that is clear. A point is only walked to when every stretch of its navmesh route
 stays 20 yd clear of every live hostile after the walk's own first 10 yd (a route through a pack drags it along, so the
-next point is tried; the pack the leader already stands in is walked out of, not passed), and a point the walk does not
+next point is tried; the pack the leader already stands in is walked out of, not through: no stretch comes closer to it
+than the leader already stands, one yard aside), and a point the walk does not
 reach — no route, an avoided one or a stalled partial route — is passed over for the next. A leader that dies on the way,
 or while the wait runs, stops the recovery named `revive walk: leader died`. With no clear point
 it waits up to 120 s for the pack to reset or evade, standing on the farthest point its route can reach without passing
