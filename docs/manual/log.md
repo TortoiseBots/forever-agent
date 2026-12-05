@@ -6,7 +6,10 @@
   core that answers the release by reviving the leader ALIVE outside (an instance's entrance graveyard revives at
   the teleport) is walked back as a living character (`revived_outside`, the plan's `outside_route` and the portal,
   then the entrance trigger), and the recovery then raises the bots inside with `.bot revive <bot> here` as it does
-  for a leader that never died; the ghost walk, the corpse run and the reclaim stay for cores that make a ghost.
+  for a leader that never died; the ghost walk, the corpse run and the reclaim stay for cores that make a ghost. A
+  raise that teleports the leader outside takes the same living walk back, only the instance's own map counts as
+  inside for a raise, and in a wipe the walk, the entrance trigger and the map wait are bounded by the recovery's
+  deadline.
   [Dungeon play](dungeons/dungeon-play.md).
 * **Fix**: [forever dungeon-play](dungeons/dungeon-play.md)'s travel takes the plan's trigger reach, not the walk's own 2 yd arrival, as where the portal counts as reached: a character between the two walks the last yards, so `ENTER` never sends the trigger from outside a narrow or offset trigger. A [plan's](dungeons/plans.md) `portal.center` is judged against the parsed centre (the check read the point's own full radius and accepted a centre that put the point outside the trigger). The walker's goal snap keeps each pass's own height bound, so a sloped polygon that only overlaps the search box cannot move a goal above the 6 yd it allows.
 * **Fix**: The [dungeon walk goal](dungeons/dungeon-play.md#the-walks-goal) snap is only for route goals (a leg's `to`, a via, a stand, a step, the move-out point, a walk back): a unit, boss, door, portal or quest object is asked exactly, so a mob 3.5 yd across a gap no longer counts as reachable and a portal keeps its own `walk:none`. A snapped point inside a plan avoid box is refused and the next nearest tried, and so is one the walker cannot route to (across a gap or a wall). A Wailing Caverns test on the map 43 tiles replays the 2026-12-02 stand and finds no floor in its box either (it stood over the cave's hole): the plan's `approach` row is what saves that walk, and the snap never invents a floor. [Stop reasons](dungeons/stop-reasons.md).

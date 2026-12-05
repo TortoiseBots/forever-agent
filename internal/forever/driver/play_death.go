@@ -166,8 +166,10 @@ func (p *playRun) afterDeath() string {
 // the server answered by reviving the character ALIVE outside (an instance's entrance graveyard revives at the teleport,
 // #358 round 8) is walked back as any alive character: the plan's outside route and the portal by the run's own walk,
 // then the entrance trigger. No ghost walk is made for an alive character, and the bots are not waited for at the
-// portal (they are inside or down; the regroup follows the map change). until is the run's own deadline for the
-// recovery (zero when the caller has none): no step of the corpse run starts past it.
+// portal (they are inside or down; the regroup follows the map change). A raise that lands a character outside after
+// the ghost entered (a party member's offer teleports it) takes the same living walk back, and only the instance's own
+// map is read as inside. until is the run's own deadline for the recovery (zero when the caller has none): no step of
+// the corpse run starts past it, and the walks, the entrance trigger and the map wait are bounded by it too.
 func (p *playRun) ghostRun(ctx context.Context, until time.Time) bool {
 	portal := p.route.Portal
 	if portal == nil {
@@ -183,47 +185,106 @@ func (p *playRun) ghostRun(ctx context.Context, until time.Time) bool {
 	if alive && p.selfMap != p.route.Map {
 		p.rec.Event(p.now(), "revived_outside", map[string]any{"map": p.selfMap})
 	}
+	if alive {
+		if !p.walkBackAlive(ctx, until) {
+			return false
+		}
+		p.rec.Event(p.now(), "alive_inside", map[string]any{"map": p.selfMap})
+		return true // the release already revived it; the dead wait reads the phase and carries on
+	}
 	if p.selfMap == portal.Map {
 		points := append(append([]Vec3(nil), p.route.OutsideRoute...), portal.Pos)
 		for _, pt := range points {
 			if dist3(p.self, pt) <= p.walkReach(pt) {
 				continue
 			}
-			if alive {
-				wctx, cancel := p.walkWindow(ctx, until)
-				ok := p.walkAliveOutside(wctx, pt)
-				cancel()
-				if !ok {
-					return false
-				}
-			} else if !p.ghostWalk(ctx, pt) {
+			gctx, cancel := p.deadlineWindow(ctx, until)
+			ok := p.ghostWalk(gctx, pt)
+			cancel()
+			if !ok {
 				return false
 			}
 		}
 	}
-	if p.selfMap != p.route.Map {
-		if err := p.ports.World.EnterAreaTrigger(int32(p.route.Trigger)); err != nil {
-			p.playerErr(err, "recover")
-			return false
-		}
-		p.rec.Event(p.now(), "ghost_enter", map[string]any{"map": p.route.Map})
-		if !p.waitMap(ctx, p.route.Map, p.lim.Enter) {
-			if p.stopReason == "" {
-				p.rec.Event(p.now(), "ghost_enter_failed", map[string]any{"map": p.selfMap, "want": p.route.Map})
-				p.stop("recover")
-			}
-			return false
-		}
-	}
-	if alive {
-		p.rec.Event(p.now(), "alive_inside", map[string]any{"map": p.selfMap})
-		return true // the release already revived it; the dead wait reads the phase and carries on
+	if !p.enterInstance(ctx, until) {
+		return false
 	}
 	if !p.waitAlive(ctx, ghostRaiseGrace) && !p.corpseRun(ctx, until) {
 		return false
 	}
+	p.refreshSelf()
+	if p.selfMap != p.route.Map {
+		// A raise can put the character back outside (a party member's offer teleports it): only the instance's own
+		// map is "inside" for the bots, so the way in is the same living walk the release's alive answer takes.
+		if p.ports.Player.Phase() != PhaseAlive {
+			p.stop("recover")
+			return false
+		}
+		p.rec.Event(p.now(), "revived_outside", map[string]any{"map": p.selfMap})
+		if !p.walkBackAlive(ctx, until) {
+			return false
+		}
+	}
 	p.rec.Event(p.now(), "alive_inside", map[string]any{"map": p.selfMap})
 	p.rec.Event(p.now(), "revived", nil)
+	return true
+}
+
+// walkBackAlive walks a character the server revived alive outside back onto the instance's map: the plan's outside
+// route and the portal by the run's own (living) walk, then the entrance trigger. Both the release's alive answer and
+// a raise that lands the character outside take it; the bots are inside or down while it runs, so nothing waits for
+// them at the portal. until is the recovery's own deadline (zero: none), and every step is bounded by it.
+func (p *playRun) walkBackAlive(ctx context.Context, until time.Time) bool {
+	portal := p.route.Portal
+	if portal == nil {
+		p.stop("recover")
+		return false
+	}
+	if p.selfMap == portal.Map {
+		points := append(append([]Vec3(nil), p.route.OutsideRoute...), portal.Pos)
+		for _, pt := range points {
+			if dist3(p.self, pt) <= p.walkReach(pt) {
+				continue
+			}
+			wctx, cancel := p.walkWindow(ctx, until)
+			ok := p.walkAliveOutside(wctx, pt)
+			cancel()
+			if !ok {
+				return false
+			}
+		}
+	}
+	return p.enterInstance(ctx, until)
+}
+
+// enterInstance takes the plan's entrance trigger and waits for the character's own map to become the instance's. It
+// sends nothing once the recovery's deadline has passed, and the map wait is capped to the time that is left, so a
+// slow or refused transfer cannot outlive the wipe. until is the recovery's own deadline (zero: none).
+func (p *playRun) enterInstance(ctx context.Context, until time.Time) bool {
+	p.refreshSelf()
+	if p.selfMap == p.route.Map {
+		return true
+	}
+	if p.recoveryOver(until) {
+		p.stop("recover")
+		return false
+	}
+	if err := p.ports.World.EnterAreaTrigger(int32(p.route.Trigger)); err != nil {
+		p.playerErr(err, "recover")
+		return false
+	}
+	p.rec.Event(p.now(), "ghost_enter", map[string]any{"map": p.route.Map})
+	limit := p.lim.Enter
+	if left := p.recoveryLeft(until); left > 0 && left < limit {
+		limit = left
+	}
+	if !p.waitMap(ctx, p.route.Map, limit) {
+		if p.stopReason == "" {
+			p.rec.Event(p.now(), "ghost_enter_failed", map[string]any{"map": p.selfMap, "want": p.route.Map})
+			p.stop("recover")
+		}
+		return false
+	}
 	return true
 }
 
@@ -263,11 +324,33 @@ func (p *playRun) walkWindow(ctx context.Context, until time.Time) (context.Cont
 	if until.IsZero() {
 		until = p.now().Add(ghostReclaimWait)
 	}
+	return p.deadlineWindow(ctx, until)
+}
+
+// deadlineWindow narrows a walk's context to the recovery's deadline; a zero deadline leaves the walk's own limits in
+// charge. The returned cancel is always the caller's to call.
+func (p *playRun) deadlineWindow(ctx context.Context, until time.Time) (context.Context, context.CancelFunc) {
+	if until.IsZero() {
+		return context.WithCancel(ctx)
+	}
 	left := until.Sub(p.now())
 	if left <= 0 {
 		left = time.Millisecond
 	}
 	return context.WithTimeout(ctx, left)
+}
+
+// recoveryLeft is the time left to the recovery's deadline: zero when the caller has no deadline of its own.
+func (p *playRun) recoveryLeft(until time.Time) time.Duration {
+	if until.IsZero() {
+		return 0
+	}
+	return until.Sub(p.now())
+}
+
+// recoveryOver reports whether the recovery's deadline has passed; a zero deadline never has.
+func (p *playRun) recoveryOver(until time.Time) bool {
+	return !until.IsZero() && !p.now().Before(until)
 }
 
 const (

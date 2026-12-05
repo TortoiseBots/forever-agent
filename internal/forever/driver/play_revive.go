@@ -178,10 +178,15 @@ func (p *playRun) reviveBots(ctx context.Context, names []string, deadline time.
 			continue
 		}
 		// The ground was read before the first line, but a pack can walk onto it between the raises, the retries
-		// and the watch: every line is sent only from ground that is clear right now, by a leader still alive.
+		// and the watch: every line is sent only from ground that is clear right now, by a leader still alive and
+		// standing on the instance's own map (`here` would otherwise raise the bot outside).
 		p.refreshSelf()
 		if p.ports.Player.Phase() != PhaseAlive {
 			p.stop("revive walk: leader died")
+			return false
+		}
+		if p.selfMap != p.route.Map {
+			p.stop("recover")
 			return false
 		}
 		if near := p.reviveNearestYd(p.self, p.ports.World.Units()); near <= reviveSafeYd {

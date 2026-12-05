@@ -2180,3 +2180,85 @@ func TestPlayRaidWipeLeavesTheGhostPath(t *testing.T) {
 		t.Fatalf("revived_outside events = %d; want none for a ghost", n)
 	}
 }
+
+// TestPlayRaidWipeRezOutsideWalksBackBeforeTheRaise: a party member's resurrection offer arrives while the ghost runs
+// to its corpse, and the server's teleport puts the leader back outside the instance. Only an arrival on the raid's
+// own map is "inside": the recovery walks the living leader in again before the first `.bot revive`, so no raise goes
+// out from outside (#358 round 8).
+func TestPlayRaidWipeRezOutsideWalksBackBeforeTheRaise(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{30, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseDead
+	f.OnRezPoll = func(f *PlayFake) {
+		if f.Released && f.SelfPhase == PhaseGhost && f.SelfMap == f.Route.Map {
+			f.Offer = &RezOffer{By: group.Healers[0]}
+		}
+	}
+	f.OnRezAccepted = func(f *PlayFake) {
+		// The offer's own teleport: alive again at the entrance graveyard, outside the instance.
+		f.SelfPos, f.GoldenOwner.SelfMap = Vec3{0, 0, 0}, 1
+	}
+	var aliveWalks []uint32
+	f.OnWalk = func(f *PlayFake, to Vec3) {
+		if f.Released && f.SelfPhase == PhaseAlive {
+			aliveWalks = append(aliveWalks, f.SelfMap)
+		}
+	}
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if f.Reclaims != 0 {
+		t.Fatalf("reclaims = %d; want none: the accepted offer ended the corpse run", f.Reclaims)
+	}
+	if f.SelfMap != rig.route.Map {
+		t.Fatalf("the leader is on map %d; want the instance's %d", f.SelfMap, rig.route.Map)
+	}
+	if len(aliveWalks) == 0 {
+		t.Fatal("no walk with the character alive after the offer; want the walk back in")
+	}
+	if n := len(playReviveLines(f)); n != len(raidRosterNames(group)) {
+		t.Fatalf("revive lines = %d; want one per down bot (%d)", n, len(raidRosterNames(group)))
+	}
+	p.rec.Finish(p.now(), p.stopReason, "")
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	if n := len(events(tf, "revived_outside")); n != 1 {
+		t.Fatalf("revived_outside events = %d; want one: the offer put the leader back outside", n)
+	}
+	if n := len(events(tf, "ghost_enter")); n != 2 {
+		t.Fatalf("ghost_enter events = %d; want two: the ghost in, then the raised leader again", n)
+	}
+	if n := len(events(tf, "bot_revive")); n != len(raidRosterNames(group)) {
+		t.Fatalf("bot_revive events = %d; want one per down bot (%d)", n, len(raidRosterNames(group)))
+	}
+}
+
+// TestPlayRaidWipeStopsAtTheRecoveryDeadline: the living walk back alone spends the wipe's whole recovery budget. The
+// entrance trigger and the map wait are bounded by the same deadline as the walk, so nothing is sent afterwards and
+// no bot is raised (#358 round 8).
+func TestPlayRaidWipeStopsAtTheRecoveryDeadline(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{30, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseDead
+	f.ReleaseAlive = true
+	f.Graveyard = Vec3{5000, 0, 0} // far enough that the walk alone outlasts the recovery
+	rig.cfg.Limits.Recover = 2 * time.Second
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != "" {
+		t.Fatalf("wipe = %q; want the run stopped at the recovery deadline", next)
+	}
+	if p.stopReason != "recover" {
+		t.Fatalf("stop = %q; want recover", p.stopReason)
+	}
+	if f.Triggers != 0 {
+		t.Fatalf("triggers = %d; want none: the walk spent the recovery budget", f.Triggers)
+	}
+	if n := len(playReviveLines(f)); n != 0 {
+		t.Fatalf("revive lines = %d; want none after the recovery deadline", n)
+	}
+}

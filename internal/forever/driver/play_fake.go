@@ -282,6 +282,9 @@ type PlayFake struct {
 	NoAggro map[wire.GUID]int
 	// OnRezPoll is asked on every poll of the resurrect offer: a test scripts a death during the character's wait.
 	OnRezPoll func(f *PlayFake)
+	// OnRezAccepted is asked once the offer is accepted and the character alive: a test scripts a raise that puts the
+	// character on another map (the server's own teleport follows the accept).
+	OnRezAccepted func(f *PlayFake)
 	// OnUnits, when set, is asked before every read of the view: a test scripts a unit that leaves a snapshot or two (a
 	// delayed push, a range transition) with RemoveUnit and puts it back with AddUnit. The hook must not read the view.
 	OnUnits func(f *PlayFake)
@@ -1365,6 +1368,9 @@ func (f *PlayFake) portal() (*Vec3, uint32) {
 // AcceptRez answers the offer that is up and brings the character back.
 func (f *PlayFake) AcceptRez() error {
 	f.Rezzed, f.SelfPhase, f.Offer = true, PhaseAlive, nil
+	if f.OnRezAccepted != nil {
+		f.OnRezAccepted(f)
+	}
 	f.act("accept-rez")
 	return nil
 }

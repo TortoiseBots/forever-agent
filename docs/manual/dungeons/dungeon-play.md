@@ -165,6 +165,12 @@ cases end differently:
   portal (they are inside or down); after the map change it goes back to the fight it died in or to the party's
   recovery, as after any death.
 
+A resurrect offer accepted while the ghost waits inside can teleport the character as well: a raise that lands it
+outside the instance takes the same living walk back, because only the instance's own map counts as inside and the
+bots are raised from its ground, never from outside. In a wipe the walk back (ghost or living), the entrance trigger
+and the wait for the map are bounded by the recovery's own deadline: a walk that spends the budget sends no trigger
+and no raise.
+
 A recovery that cannot reach the portal stops `recover:path` and writes `ghost_path_failed` (`from`, `to`, `left_yd`,
 `kind`, `alive` — whether the character was alive rather than a ghost — and `route_points`, the route's point count).
 `recover:path` is a stop, not a wipe: the run has nowhere to walk back from.
