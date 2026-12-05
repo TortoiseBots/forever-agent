@@ -656,3 +656,34 @@ func TestOwnSpellStateInstantGoAfterAbandonedOtherCast(t *testing.T) {
 		t.Fatalf("Frost Nova cooldown after SMSG_SPELL_GO = %v %q, want 25s %s", left, why, spellstate.WhyCooldown)
 	}
 }
+
+// A non-pending SMSG_SPELL_GO of another spell while a cast runs must keep the running cast id so a later
+// failure of that cast still stops it.
+func TestOwnSpellStateDifferentSpellGoKeepsRunningCast(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1700000000, 0)}
+	s, self := r6TestSession(t, 1, 8, clk)
+	target := feedTestTarget()
+	dispatchSpellPacket(t, s, wire.SMSGSendKnownSpells, r5KnownPayload([]int32{116, 122}, nil))
+
+	castID := combat.CastGUID(0, 116, 1)
+	dispatchSpellPacket(t, s, wire.SMSGSpellStart,
+		buildSpellStart(self, self, castID, 116, 3000, combat.SpellTarget{Unit: target}))
+
+	// A different spell's non-pending go arrives while Frostbolt 116 is still casting.
+	dispatchSpellPacket(t, s, wire.SMSGSpellGo,
+		buildSpellGo(self, self, combat.CastGUID(0, 122, 2), 122, 0, combat.SpellTarget{}))
+
+	st := s.ownSpellState()
+	if cs := st.CastState(); cs.Cast.State != "casting" || cs.Cast.SpellID != 116 {
+		t.Fatalf("different spell go stopped running cast: %+v", cs.Cast)
+	}
+	if left, why := st.Remaining(122); left <= 0 || why != spellstate.WhyCooldown {
+		t.Fatalf("different spell cooldown = %v %q, want >0 %s", left, why, spellstate.WhyCooldown)
+	}
+
+	// A failure of the running cast still stops it instead of leaving it casting until cast end.
+	dispatchSpellPacket(t, s, wire.SMSGSpellFailedOther, buildSpellFailedOther(self, castID, 116, 63))
+	if cs := st.CastState(); cs.Cast.State != "idle" || cs.Failures != 1 {
+		t.Fatalf("failure after different spell go: %+v", cs)
+	}
+}

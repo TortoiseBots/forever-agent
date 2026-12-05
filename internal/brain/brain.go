@@ -187,6 +187,12 @@ func (m *memory) hold(spell uint32, until time.Time, reason string) {
 	m.holds[spell] = hold{until: until, reason: reason}
 }
 
+func (m *memory) clearHold(spell uint32) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.holds, spell)
+}
+
 func (m *memory) held(spell uint32, now time.Time) (string, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -765,11 +771,13 @@ func castable(c *Ctx, a *Action, m *memory) (bool, string) {
 	if (u.Dead || (u.MaxHealth > 0 && u.Health == 0)) && !a.Dead {
 		return false, "target_dead"
 	}
-	if a.Harmful && (!u.Hostile || unitUnattackable(u)) {
-		return false, "target_not_hostile"
-	}
-	if clear, known := c.LineOfSight(u); known && !clear {
-		return false, "line_of_sight"
+	if a.Harmful {
+		if !u.Hostile || unitUnattackable(u) {
+			return false, "target_not_hostile"
+		}
+		if clear, known := c.LineOfSight(u); known && !clear {
+			return false, "line_of_sight"
+		}
 	}
 	if meta.RangeMax > 0 {
 		if u.Distance < 0 {

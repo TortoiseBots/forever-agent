@@ -163,10 +163,41 @@ const (
 	unitFlagNonAttackable  = 0x00000002
 	unitFlagNotAttackable  = 0x00000080
 	unitFlagNonAttackable2 = 0x00010000
+	unitFlagStunned        = 0x00040000
+	unitFlagConfused       = 0x00400000
 )
+
+var breakCCMechanics = map[uint8]bool{10: true, 13: true, 14: true, 17: true, 18: true, 20: true, 23: true, 30: true}
 
 func unitUnattackable(u *world.Unit) bool {
 	return u.Flags&(unitFlagNonAttackable|unitFlagNotAttackable|unitFlagNonAttackable2) != 0
+}
+
+func unitCrowdControlled(c *Ctx, u *world.Unit) bool {
+	if u == nil {
+		return false
+	}
+	if u.CrowdControlled() || u.Flags&(unitFlagStunned|unitFlagConfused) != 0 {
+		return true
+	}
+	for _, a := range u.Auras {
+		name := a.Name
+		if name == "" && c != nil && c.Data != nil {
+			name = c.Data.Name(a.SpellID)
+		}
+		if strings.EqualFold(name, "Gouge") {
+			continue
+		}
+		if strings.EqualFold(name, "Sleep") || strings.EqualFold(name, "Freezing Trap") {
+			return true
+		}
+		if c != nil {
+			if m, ok := c.Meta(a.SpellID); ok && breakCCMechanics[m.Mechanic] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func hostileMob(u *world.Unit) bool {
@@ -319,14 +350,18 @@ var ValFight = &Value[Fight]{Name: "fight", Calc: func(c *Ctx) Fight {
 		picked = setPick(tankTarget, "tank")
 	}
 	if !picked {
-		if u := ValMobOnMe.Get(c); u != nil {
+		if u := ValMobOnMe.Get(c); u != nil && !unitCrowdControlled(c, u) {
 			picked = setPick(u, "self")
 		}
+	}
+	if !picked && tankTarget != nil {
+		f.Mob, f.Source = tankTarget, "tank"
+		picked = true
 	}
 	if !picked {
 		for i := range c.Units {
 			u := &c.Units[i]
-			if !hostileMob(u) || !u.InCombat || neverTarget(c, u) || !isPartyMember(c, u.Target) {
+			if !hostileMob(u) || !u.InCombat || neverTarget(c, u) || unitCrowdControlled(c, u) || !isPartyMember(c, u.Target) {
 				continue
 			}
 			if setPick(u, "party") {

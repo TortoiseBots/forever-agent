@@ -89,16 +89,8 @@ func onSelf(c *Ctx) bool { return c.SelfOK && c.Self.PowerType == 0 }
 
 func inCombat(c *Ctx) bool { return c.Self.InCombat }
 
-const novaCooldown = 25 * time.Second
-
-func frostNovaCooldown(c *Ctx, id uint32) time.Duration {
-	if m, ok := c.Meta(id); ok {
-		if ms := max(m.CooldownMS, m.CategoryCDMS); ms > 0 {
-			return time.Duration(ms) * time.Millisecond
-		}
-	}
-	return novaCooldown
-}
+// novaCastHold prevents same-ms Frost Nova repeats until spellfeed records the real cooldown.
+const novaCastHold = 1500 * time.Millisecond
 
 func castFrostNova(ctx context.Context, c *Ctx, id uint32) error {
 	if ValNovaMobs.Get(c) <= 0 {
@@ -107,7 +99,7 @@ func castFrostNova(ctx context.Context, c *Ctx, id uint32) error {
 	if err := c.cast(ctx, id, c.Self.GUID); err != nil {
 		return err
 	}
-	c.mem.hold(id, c.Now.Add(frostNovaCooldown(c, id)), "cooldown")
+	c.mem.hold(id, c.Now.Add(novaCastHold), "cooldown")
 	return nil
 }
 

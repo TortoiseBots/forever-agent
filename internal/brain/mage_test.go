@@ -794,13 +794,43 @@ func TestFrostMageTargetPickTable(t *testing.T) {
 			wantID: mobB,
 		},
 		{
-			name: "tank target out of range falls back to party attacker in range",
+			name: "out-of-range focus falls back to party attacker in range without tank target",
+			setup: func(t *testing.T) (*rig, *fakeGame) {
+				g := newFake(spFrostbolt, spFireBlast, spFrostNova, spCone)
+				buffUp(g)
+				g.partyWithTank()
+				g.mutate(tankG, func(u *world.Unit) { u.Target = 0 })
+				g.party = append(g.party, Member{Name: "Hilda", GUID: healG, Online: true})
+				g.addUnit(world.Unit{GUID: healG, Type: "player", Name: "Hilda", Class: ClassPriest, InParty: true, Health: 700, MaxHealth: 700}, 10, 0)
+				g.addUnit(mob(mobA, tankG), 45, 0) // focus out of Frostbolt 30 yd range
+				g.addUnit(mob(mobB, healG), 22, 0) // in range attacking healer
+				cfg := DefaultConfig()
+				cfg.Now = g.clk.Now
+				b, err := New(focusGame{fakeGame: g, focus: mobA}, cfg, Params{Strategies: []string{"frost_mage"}, NoMove: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := &rig{t: t, g: g, b: b}
+				r.tick(100 * time.Millisecond)
+				r.g.clk.advance(2100 * time.Millisecond)
+				return r, g
+			},
+			wantID: mobB,
+		},
+		{
+			name: "party pick skips crowd-controlled and flagged mobs for un-CCd attacker",
 			setup: func(t *testing.T) (*rig, *fakeGame) {
 				r := frost(t)
+				r.g.mutate(tankG, func(u *world.Unit) { u.Target = 0 })
 				r.g.party = append(r.g.party, Member{Name: "Hilda", GUID: healG, Online: true})
 				r.g.addUnit(world.Unit{GUID: healG, Type: "player", Name: "Hilda", Class: ClassPriest, InParty: true, Health: 700, MaxHealth: 700}, 10, 0)
-				r.g.addUnit(mob(mobA, tankG), 45, 0) // out of Frostbolt 30 yd range
-				r.g.addUnit(mob(mobB, healG), 22, 0) // in range attacking healer
+				sheep := mob(mobA, healG)
+				sheep.Auras = []world.Aura{{Name: "Polymorph", SpellID: spPolymorph, Harmful: true}}
+				stunned := mob(world.GUID(102), healG)
+				stunned.Flags = unitFlagStunned
+				r.g.addUnit(sheep, 18, 0)
+				r.g.addUnit(stunned, 20, 0)
+				r.g.addUnit(mob(mobB, healG), 22, 0)
 				r.tick(100 * time.Millisecond)
 				r.g.clk.advance(2100 * time.Millisecond)
 				return r, r.g
@@ -844,6 +874,53 @@ func TestFrostMageTargetPickTable(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("tank target out of range is preferred over party attacker", func(t *testing.T) {
+		r := frost(t)
+		r.g.party = append(r.g.party, Member{Name: "Hilda", GUID: healG, Online: true})
+		r.g.addUnit(world.Unit{GUID: healG, Type: "player", Name: "Hilda", Class: ClassPriest, InParty: true, Health: 700, MaxHealth: 700}, 10, 0)
+		r.g.addUnit(mob(mobA, tankG), 45, 0) // out of Frostbolt range, still tank's target
+		r.g.addUnit(mob(mobB, healG), 22, 0) // in range attacking healer
+		r.tick(100 * time.Millisecond)
+		r.g.clk.advance(2100 * time.Millisecond)
+		ctx := r.b.newCtx(r.g.clk.Now())
+		if f := ValFight.Get(ctx); f.Mob == nil || f.Mob.GUID != mobA || f.Source != "tank" {
+			t.Fatalf("got fight %+v, want tank target mobA", f)
+		}
+		if d := r.tick(100 * time.Millisecond); d != nil {
+			t.Fatalf("cast %+v instead of holding tank target", d)
+		}
+	})
+
+	t.Run("party pick never breaks sheep, shackle, sap, sleep, or confused/stunned mobs", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			auras []world.Aura
+			flags uint32
+		}{
+			{name: "polymorph", auras: []world.Aura{{Name: "Polymorph", SpellID: spPolymorph, Harmful: true}}},
+			{name: "shackle", auras: []world.Aura{{Name: "Shackle Undead", Harmful: true}}},
+			{name: "sap", auras: []world.Aura{{Name: "Sap", Harmful: true}}},
+			{name: "sleep", auras: []world.Aura{{Name: "Sleep", Harmful: true}}},
+			{name: "confused flag without auras", flags: unitFlagConfused},
+			{name: "stunned flag without auras", flags: unitFlagStunned},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := frost(t)
+				r.g.mutate(tankG, func(u *world.Unit) { u.Target = 0 })
+				r.g.party = append(r.g.party, Member{Name: "Hilda", GUID: healG, Online: true})
+				r.g.addUnit(world.Unit{GUID: healG, Type: "player", Name: "Hilda", Class: ClassPriest, InParty: true, Health: 700, MaxHealth: 700}, 10, 0)
+				cc := mob(mobA, healG)
+				cc.Auras = tc.auras
+				cc.Flags = tc.flags
+				r.g.addUnit(cc, 22, 0)
+				r.tick(100 * time.Millisecond)
+				if d := r.tick(2200 * time.Millisecond); d != nil || len(r.g.castList()) != 0 {
+					t.Fatalf("broke %s CC: decision=%+v casts=%v", tc.name, d, r.g.castList())
+				}
+			})
+		}
+	})
 }
 
 func TestPreCastTargetChecksTable(t *testing.T) {
@@ -911,7 +988,26 @@ func TestPreCastTargetChecksTable(t *testing.T) {
 		})
 	}
 
-	t.Run("blocked tank target picks next live hostile in LoS and range", func(t *testing.T) {
+	t.Run("blocked party attacker picks next live hostile in LoS and range", func(t *testing.T) {
+		g := newFake(spFrostbolt)
+		pf := &posFake{fakeGame: g}
+		buffUp(g)
+		g.partyWithTank()
+		g.mutate(tankG, func(u *world.Unit) { u.Target = 0 })
+		g.party = append(g.party, Member{Name: "Hilda", GUID: healG, Online: true})
+		g.addUnit(world.Unit{GUID: healG, Type: "player", Name: "Hilda", Class: ClassPriest, InParty: true, Health: 700, MaxHealth: 700}, 0, 10)
+		g.addUnit(mob(mobA, healG), 22, 0)
+		g.addUnit(mob(mobB, healG), 0, 20)
+		pf.blocked = wallRect(10, -5, 12, 5) // blocks mobA at (22, 0), clear to mobB at (0, 20)
+		r := rigOn(t, pf, g, Params{Strategies: []string{"frost_mage"}, NoMove: true})
+		r.tick(100 * time.Millisecond)
+		d := r.tick(2200 * time.Millisecond)
+		if d == nil || d.Action != "frostbolt" || d.Target != mobB {
+			t.Fatalf("expected fallback cast at mobB, got %+v idle=%q", d, r.idle())
+		}
+	})
+
+	t.Run("blocked tank target is preferred over party attacker", func(t *testing.T) {
 		g := newFake(spFrostbolt)
 		pf := &posFake{fakeGame: g}
 		buffUp(g)
@@ -923,9 +1019,8 @@ func TestPreCastTargetChecksTable(t *testing.T) {
 		pf.blocked = wallRect(10, -5, 12, 5) // blocks mobA at (22, 0), clear to mobB at (0, 20)
 		r := rigOn(t, pf, g, Params{Strategies: []string{"frost_mage"}, NoMove: true})
 		r.tick(100 * time.Millisecond)
-		d := r.tick(2200 * time.Millisecond)
-		if d == nil || d.Action != "frostbolt" || d.Target != mobB {
-			t.Fatalf("expected fallback cast at mobB, got %+v idle=%q", d, r.idle())
+		if d := r.tick(2200 * time.Millisecond); d != nil || len(g.castList()) != 0 {
+			t.Fatalf("switched off blocked tank target: decision=%+v casts=%v", d, g.castList())
 		}
 	})
 }
@@ -978,7 +1073,7 @@ func TestFrostNovaRadiusAndCooldownGuardTable(t *testing.T) {
 				})
 			}
 
-			t.Run("at most once per cooldown even without spellstate cooldown", func(t *testing.T) {
+			t.Run("short client hold blocks same-ms repeat without masking real cooldown", func(t *testing.T) {
 				g := newFake(spFrostNova)
 				buffUp(g)
 				g.addUnit(mob(mobA, selfG), 5, 0)
@@ -987,18 +1082,48 @@ func TestFrostNovaRadiusAndCooldownGuardTable(t *testing.T) {
 				if d == nil || d.Action != "frost_nova" || d.Result != ResultOK {
 					t.Fatalf("first nova failed: %+v idle=%q", d, r.idle())
 				}
-				// Repeated ticks inside the 25 s cooldown (including 0 ms same-ms ticks) must not re-cast Frost Nova.
-				for _, dt := range []time.Duration{0, time.Millisecond, 500 * time.Millisecond, 5 * time.Second, 18 * time.Second} {
+				// Repeated ticks inside the ~1.5 s client hold (including 0 ms same-ms ticks) must not re-cast Frost Nova.
+				for _, dt := range []time.Duration{0, time.Millisecond, 500 * time.Millisecond, 900 * time.Millisecond} {
 					if d2 := r.tick(dt); d2 != nil && d2.Action == "frost_nova" {
-						t.Fatalf("repeated Frost Nova inside cooldown after +%v: %+v", dt, d2)
+						t.Fatalf("repeated Frost Nova inside client hold after +%v: %+v", dt, d2)
 					}
 				}
 				if got := len(g.castList()); got != 1 {
-					t.Fatalf("got %d Frost Nova casts inside cooldown, want 1", got)
+					t.Fatalf("got %d Frost Nova casts inside client hold, want 1", got)
 				}
-				// Once the 25 s cooldown elapses, Frost Nova may fire again.
-				if d3 := r.tick(2 * time.Second); d3 == nil || d3.Action != "frost_nova" || d3.Result != ResultOK {
-					t.Fatalf("after cooldown elapsed: %+v idle=%q", d3, r.idle())
+				// Once the short client hold elapses, spellstate's real cooldown decides (here none, so it fires again).
+				if d3 := r.tick(200 * time.Millisecond); d3 == nil || d3.Action != "frost_nova" || d3.Result != ResultOK {
+					t.Fatalf("after client hold elapsed: %+v idle=%q", d3, r.idle())
+				}
+			})
+
+			t.Run("shortened spellstate cooldown and Cold Snap reset allow Frost Nova", func(t *testing.T) {
+				const spColdSnap = 12472
+				g := newFake(spFrostNova, spColdSnap)
+				buffUp(g)
+				g.addUnit(mob(mobA, selfG), 5, 0)
+				r := rigOn(t, g, g, Params{Strategies: []string{"frost_mage"}, Rotation: tc.rotation})
+				d := r.tick(100 * time.Millisecond)
+				if d == nil || d.Action != "frost_nova" || d.Result != ResultOK {
+					t.Fatalf("first nova failed: %+v idle=%q", d, r.idle())
+				}
+				// Simulate Improved Frost Nova (21 s real cooldown in spellstate).
+				g.st.Clear(spFrostNova)
+				g.st.ServerCooldown(spFrostNova, 21_000)
+				if d2 := r.tick(20 * time.Second); d2 != nil && d2.Action == "frost_nova" {
+					t.Fatalf("Frost Nova fired before 21 s spellstate cooldown: %+v", d2)
+				}
+				if d3 := r.tick(1500 * time.Millisecond); d3 == nil || d3.Action != "frost_nova" || d3.Result != ResultOK {
+					t.Fatalf("Frost Nova blocked past 21 s real cooldown: %+v idle=%q", d3, r.idle())
+				}
+				// Inside the 1.5 s client hold, casting Cold Snap clears both the client hold and spellstate cooldown.
+				ctx := r.b.newCtx(g.clk.Now())
+				if err := ctx.cast(context.Background(), spColdSnap, selfG); err != nil {
+					t.Fatalf("Cold Snap cast: %v", err)
+				}
+				g.st.Clear(spFrostNova)
+				if d4 := r.tick(time.Millisecond); d4 == nil || d4.Action != "frost_nova" || d4.Result != ResultOK {
+					t.Fatalf("Frost Nova still held after Cold Snap: %+v idle=%q", d4, r.idle())
 				}
 			})
 		})

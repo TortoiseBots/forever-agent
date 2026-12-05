@@ -329,9 +329,35 @@ func TestPlayBrainDoesNotLoopARefusedCast(t *testing.T) {
 // before nextSkull picks another skull, StopAttack clears the stale target and the brain keeps attacking a
 // hostile mob fighting a party member.
 func TestPlayBrainAttacksPartyAttackerAfterSkullDies(t *testing.T) {
+	testPlayBrainAttacksPartyAttackerAfterSkullDies(t, brainMobFaction, true)
+}
+
+// TestPlayBrainAttacksUnknownFactionPartyAttackerAfterSkullDies is the live ForeverCore twin: faction data is
+// missing (faction 0 or an unprimed template), so only the in-combat party-targeting mob passes mayBeTheFight.
+func TestPlayBrainAttacksUnknownFactionPartyAttackerAfterSkullDies(t *testing.T) {
+	t.Run("faction 0", func(t *testing.T) {
+		testPlayBrainAttacksPartyAttackerAfterSkullDies(t, 0, true)
+	})
+	t.Run("unprimed faction template", func(t *testing.T) {
+		testPlayBrainAttacksPartyAttackerAfterSkullDies(t, 999999, false)
+	})
+}
+
+func testPlayBrainAttacksPartyAttackerAfterSkullDies(t *testing.T, mobFaction int32, primeSelf bool) {
+	t.Helper()
 	f, s := newBrainTargetSession(t)
+	if !primeSelf {
+		if o := s.selfObject(); o != nil {
+			o.Info.FactionTemplate = 0
+		}
+		if mobFaction != 0 {
+			s.dbCache().Put(tables.TableFactionTemplate, uint32(mobFaction), false, nil)
+		}
+	}
 	healer := unitGUID(541)
 	mob2 := unitGUID(542)
+	friendlyCombat := unitGUID(543)
+	idleUnknown := unitGUID(544)
 	s.party = party.NewState()
 	s.party.RosterValid = true
 	s.party.InParty = true
@@ -343,7 +369,14 @@ func TestPlayBrainAttacksPartyAttackerAfterSkullDies(t *testing.T) {
 	addBrainUnit(t, s, brainUnitSpec{guid: healer, typ: objects.TypeUnit, x: 1003, y: 2000, z: 50, entry: 6,
 		faction: brainFriendlyFaction, class: brain.ClassPriest, level: 16, health: 700, maxHealth: 700})
 	addBrainUnit(t, s, brainUnitSpec{guid: mob2, typ: objects.TypeUnit, x: 1015, y: 2000, z: 50, entry: 6,
-		faction: brainMobFaction, target: healer, inCombat: true, level: 16, health: 500, maxHealth: 500})
+		faction: mobFaction, target: healer, inCombat: true, level: 16, health: 500, maxHealth: 500})
+	addBrainUnit(t, s, brainUnitSpec{guid: idleUnknown, typ: objects.TypeUnit, x: 1012, y: 2000, z: 50, entry: 6,
+		faction: mobFaction, target: healer, inCombat: false, level: 16, health: 500, maxHealth: 500})
+	if primeSelf {
+		// Known-friendly unit in combat targeting a party member must never be marked hostile.
+		addBrainUnit(t, s, brainUnitSpec{guid: friendlyCombat, typ: objects.TypeUnit, x: 1010, y: 2000, z: 50, entry: 6,
+			faction: brainFriendlyFaction, target: healer, inCombat: true, level: 16, health: 500, maxHealth: 500})
+	}
 
 	p := newPlayPlayer(context.Background(), s)
 	if err := p.useBrain("frost_mage", nil, "run-1"); err != nil {
@@ -367,6 +400,15 @@ func TestPlayBrainAttacksPartyAttackerAfterSkullDies(t *testing.T) {
 	if obj, ok := s.world.Object(f.target); ok {
 		obj.Dead = true
 		obj.Info.Health = 0
+	}
+	g := newPlayBrainGame(p)
+	if row, ok := brainRow(g, idleUnknown); !ok || row.Hostile {
+		t.Fatalf("out-of-combat unknown-faction unit marked hostile: ok=%v row=%+v", ok, row)
+	}
+	if primeSelf {
+		if row, ok := brainRow(g, friendlyCombat); !ok || row.Hostile {
+			t.Fatalf("known-friendly unit marked hostile: ok=%v row=%+v", ok, row)
+		}
 	}
 	casts = nil
 	f.now = f.now.Add(2 * time.Second)

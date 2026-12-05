@@ -117,13 +117,16 @@ func (s *session) feedOwnSpellGo(v *combat.SpellCast) {
 		s.pendOwnCast(v.CastID)
 		return
 	}
+	st := s.ownSpellState()
 	if s.ownCastID != wire.EmptyGUID && v.CastID != s.ownCastID &&
-		v.SpellID == s.ownCastSpell && s.ownSpellState().CastState().Cast.State != "idle" {
+		v.SpellID == s.ownCastSpell && st.CastState().Cast.State != "idle" {
 		return
 	}
-	s.ownCastID = wire.EmptyGUID
-	s.ownCastSpell = 0
-	s.ownSpellState().CastWent(uint32(v.SpellID))
+	st.CastWent(uint32(v.SpellID))
+	if v.SpellID == s.ownCastSpell || st.CastState().Cast.State == "idle" {
+		s.ownCastID = wire.EmptyGUID
+		s.ownCastSpell = 0
+	}
 }
 
 // pendOwnCast remembers a visible triggered cast's id, dropping the oldest past the bound.

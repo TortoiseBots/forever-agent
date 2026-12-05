@@ -231,31 +231,58 @@ func (g *playBrainGame) Selected() neutral.GUID {
 	return g.brainGame.Selected()
 }
 
-// Units is the model's units with the run's own fight target marked as the fight: the driver's kill order is
-// authoritative, so the mob the run has named its target is hostile to it and in combat with the party even when the
-// snapshot cannot prove either (a server whose faction data answers nothing for the mob's template, a combat flag
-// no packet has set yet). Without this the brain saw no fight at all on live ForeverCore and cast only its self
-// buffs. The target counts from the moment the run names it, before the walk into the swing: a caster casts at it
-// from range. Every other unit keeps the reaction the server's own data gives it, and the kill order cannot force a
-// unit that is not a fight: a player, an interactive NPC (an escort, questgiver or vendor) or one the server
-// calls friendly or neutral stays out.
+// Units is the model's units with the run's own fight target and any in-combat unknown-reaction attacker of the party
+// marked as the fight: the driver's kill order is authoritative, and on live ForeverCore (empty faction data) a mob
+// attacking the player or a party member has no known reaction either. The run's target counts from the moment the
+// run names it, before the walk into the swing. A dead unit, a player, an interactive NPC, or a unit the server's
+// faction data calls friendly or neutral stays out.
 func (g *playBrainGame) Units() []neutral.Unit {
 	out := g.brainGame.Units()
-	if g.p.target.IsZero() {
-		return out
+	var targetID neutral.GUID
+	if !g.p.target.IsZero() {
+		targetID = g.guids.brain(g.p.target)
 	}
-	id := g.guids.brain(g.p.target)
+	party := g.partyTargetGUIDs(out)
 	for i := range out {
-		if out[i].GUID != id {
+		if targetID != 0 && out[i].GUID == targetID {
+			if g.mayBeTheFight(out[i]) {
+				out[i].Hostile = true
+				out[i].InCombat = true
+			}
 			continue
 		}
-		if g.mayBeTheFight(out[i]) {
+		if !out[i].Hostile && out[i].InCombat && party[out[i].Target] && g.mayBeTheFight(out[i]) {
 			out[i].Hostile = true
-			out[i].InCombat = true
 		}
-		break
 	}
 	return out
+}
+
+func (g *playBrainGame) partyTargetGUIDs(out []neutral.Unit) map[neutral.GUID]bool {
+	targets := map[neutral.GUID]bool{}
+	if self := g.p.s.selfOrMover(); !self.IsZero() {
+		targets[g.guids.brain(self)] = true
+	}
+	p := g.p.s.party
+	if p == nil || !p.RosterValid {
+		return targets
+	}
+	deadInView := map[neutral.GUID]bool{}
+	for i := range out {
+		if out[i].Dead || (out[i].MaxHealth > 0 && out[i].Health == 0) {
+			deadInView[out[i].GUID] = true
+		}
+	}
+	for _, m := range p.SnapshotOf() {
+		if !m.Connected || (m.Full && m.Health == 0) {
+			continue
+		}
+		id := g.guids.brain(m.GUID)
+		if !deadInView[id] {
+			targets[id] = true
+		}
+	}
+	return targets
 }
 
 // mayBeTheFight says whether the run's own target can be forced into the fight. A dead unit, a player, an

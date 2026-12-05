@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/pjerra/forever-agent/internal/spells"
@@ -224,11 +225,21 @@ func (c *Ctx) SpellName(id uint32) string {
 // cast sends a cast and remembers its target: the server's refusal names the spell but not the target, and a refusal for line of
 // sight is only a wall to the fight's mob when that was what the last cast aimed at (observeFailures). Every cast of the brain goes
 // through here (TestEveryCastGoesThroughCtxCast).
+func (c *Ctx) sendCast(ctx context.Context, spell uint32, target world.GUID) error {
+	return c.G.Cast(ctx, spell, target)
+}
+
 func (c *Ctx) cast(ctx context.Context, spell uint32, target world.GUID) error {
 	c.mem.mu.Lock()
 	c.mem.lastCastTarget = target
 	c.mem.mu.Unlock()
-	return c.G.Cast(ctx, spell, target)
+	err := c.sendCast(ctx, spell, target)
+	if err == nil && c.Data != nil && strings.EqualFold(c.Data.Name(spell), "Cold Snap") {
+		for _, id := range c.Data.IDsByName("Frost Nova") {
+			c.mem.clearHold(id)
+		}
+	}
+	return err
 }
 
 // Unit finds a unit by guid in the snapshot (the player included).
