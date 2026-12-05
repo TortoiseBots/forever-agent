@@ -380,7 +380,7 @@ var ValFight = &Value[Fight]{Name: "fight", Calc: func(c *Ctx) Fight {
 	}
 	if !picked && !hasFocusGame {
 		if mob, ok := c.Unit(c.G.Selected()); ok && hostileMob(mob) && mob.InCombat && !neverTarget(c, mob) {
-			picked = setPick(mob, "selected")
+			setPick(mob, "selected")
 		}
 	}
 	if f.Mob == nil && fallbackMob != nil {
