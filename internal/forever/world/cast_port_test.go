@@ -303,6 +303,36 @@ func TestCastPortCancelsACastWhoseTargetDiesInFlight(t *testing.T) {
 	}
 }
 
+// TestCastPortKeepsTheGoThatBeatsItsCancel: the target dies in flight, but the server's go for that cast was already
+// on its way and arrives while the port drains its cancel. The cast did land, so the port answers its success and the
+// fight log does not record a cancel over it: a decision record that says "target gone" over a landed spell would
+// disagree with the log the run reports.
+func TestCastPortKeepsTheGoThatBeatsItsCancel(t *testing.T) {
+	f, s := portSession(t, 116)
+	f.castSpell = 116
+	f.castStartTime = 2000
+	f.castGoDelay = 250 * time.Millisecond // due between the death's tick and the cancel drain's next wake
+	f.cancelNoAnswer = true                // the go is what the core sent; the cancel's own answer is still in flight
+	var once sync.Once
+	f.beforeWait = func(time.Time) {
+		if f.fight.castStarted {
+			once.Do(f.killTarget)
+		}
+	}
+	outcome, err := s.CastPort(context.Background(), 116, f.target)
+	if err != nil {
+		t.Fatalf("CastPort: %v", err)
+	}
+	if outcome != "success" {
+		t.Fatalf("the cast whose go beat its cancel answered %q, want success", outcome)
+	}
+	for _, e := range f.fight.events {
+		if strings.Contains(e.Detail, "cancelled") {
+			t.Fatalf("the fight log records a cancel over a cast that went off: %+v", e)
+		}
+	}
+}
+
 // TestCastPortCancelsItsOwnCastStateWhenTheCoreDoesNotAnswerTheCancel: the state must not wait for an answer to the
 // run's own cancel. A cancel answer that does not name the running cast (or never comes) would leave the character
 // reading as casting, and every later cast would be refused as a second cast: the cancel ends the state here.

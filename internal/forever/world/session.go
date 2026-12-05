@@ -2329,6 +2329,7 @@ func (s *session) handle(ctx context.Context, ev event) error {
 		}
 		s.noteSelfTaxi()
 		s.combatDeaths(now)
+		s.forgetCombatExits()
 		s.petCheck()
 		s.observeSelfIfTracking()
 	case wire.SMSGOnMonsterMove:

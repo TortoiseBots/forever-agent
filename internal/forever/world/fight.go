@@ -876,6 +876,12 @@ func (s *session) castAt(ctx context.Context, spellID int32, target wire.GUID, t
 			// longer take the cast ends it now; a living one that drifted out of the arc is turned to again.
 			if !allowDead && s.castTargetLost(target) {
 				answered = s.cancelInFlightCast(ctx, spellID, before)
+				if answered && s.fight.castResult == "success" {
+					// The go beat the cancel: the server completed the cast the run asked to end (the killing blow
+					// itself can be the update that took the target). The success is the answer the caller gets, and
+					// the fight log already says the spell went off.
+					return s.fight.castResult, nil
+				}
 				s.fight.add("cast", fmt.Sprintf("spell %d cancelled: the target cannot take it", spellID), 0)
 				return "target gone", nil
 			}
@@ -927,11 +933,16 @@ func (s *session) cancelInFlightCast(ctx context.Context, spellID int32, before 
 			return false
 		}
 	}
+	if s.fight.castSeq > before {
+		// The core answered: a go or a failure already resolved the cast state, and a cancel that lost the race must
+		// not write over the answer.
+		return true
+	}
 	// The cancel ends the cast here whatever the core answers: an answer the state does not recognise (a cancel does
 	// not always name the running cast the way a go or a failure does) must not leave the character reading as
 	// casting, which would refuse every later cast as a second cast. No failure is recorded: the run chose to stop it.
 	s.ownSpellState().CastStopped(uint32(spellID), neutral.CastFailureInterrupted, "interrupted", true)
-	return s.fight.castSeq > before
+	return false
 }
 
 // faceInFlightEvery paces the turn a running cast sends: a mob circling the caster leaves the front arc on every

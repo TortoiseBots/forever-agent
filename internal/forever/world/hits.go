@@ -62,3 +62,23 @@ func (s *session) Hit(attacker, victim wire.GUID) bool {
 	at, ok := s.hits[hitPair{attacker, victim}]
 	return ok && s.Now().Sub(at) < hitMemory
 }
+
+// forgetHits drops every record of damage landed on victim: the engagement that damage proved is over.
+func (s *session) forgetHits(victim wire.GUID) {
+	s.hitsMu.Lock()
+	defer s.hitsMu.Unlock()
+	for pair := range s.hits {
+		if pair.victim == victim {
+			delete(s.hits, pair)
+		}
+	}
+}
+
+// forgetCombatExits drops the record of damage landed on the units a merge just took out of combat. A mob that
+// evades or resets leaves combat, so a retry of the same mob cannot inherit the previous pull's contact through a
+// hit that is still inside hitMemory.
+func (s *session) forgetCombatExits() {
+	for _, g := range s.world.CombatExits() {
+		s.forgetHits(g)
+	}
+}
