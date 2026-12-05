@@ -90,8 +90,10 @@ func TestSharedPlansKeepTurtleContent(t *testing.T) {
 	}{
 		// Deadmines' Defias Companions (3450) are summoned by the old server's scripts; ForeverCore's summon none.
 		{"deadmines", map[uint32]int{3450: 8}},
-		// Sever (14682) and Prelate Ironmane (61969) are Turtle bosses, the Spectral Clerics (61970) the court's casters.
-		{"shadowfang_keep", map[uint32]int{14682: 1, 61969: 1, 61970: 9}},
+		// Shadowfang Keep's Turtle-only east upper court (Sever 14682, Prelate Ironmane 61969, the Spectral Clerics
+		// 61970 and its Rat 4075) was dropped by the 2026-12-01 Forever re-anchor: every row takes a ForeverCore spawn
+		// of its entry (TestForeverShadowfangKeepRowsMatchTheCoreSpawns), so the plan no longer keeps Turtle content.
+		{"shadowfang_keep", nil},
 		// Blackfathom Deeps' Turtle-only Velthelaxx the Defiler wing (62528/62529/62530 and its 4798/4799
 		// spawns) is not in the plan: the 2026-12-01 Forever round dropped it at the owner's instruction (the
 		// core has no spawn of the wing and no tiles there), so the plan now exports.
@@ -193,12 +195,13 @@ func TestSharedPlansKeepTurtleContent(t *testing.T) {
 		}
 		// A plan with Turtle-only units cannot be cleared for Forever, so it says refused. Wailing Caverns has no such
 		// unit, and its three core spawn rows and the off-tiles point were re-placed in the #301 plan round; the Naralex
-		// event (#314) has none either and exports since gossip and hold rows are carried. The 2026-12-02 Karrz import
-		// round dropped the two Scarlet Turtle bosses and re-anchored the other rows, so those three wings export too;
-		// Blackfathom Deeps matches the data but needs swimming, so it is blocked.
+		// event (#314) has none either and exports since gossip and hold rows are carried. Shadowfang Keep dropped its
+		// Turtle-only court rows in the 2026-12-01 re-anchor, and the 2026-12-02 Karrz import round dropped the two
+		// Scarlet Turtle bosses and re-anchored the other rows, so those three wings export too; Blackfathom Deeps
+		// matches the data but needs swimming, so it is blocked.
 		want := ForeverRefused
 		switch tc.plan {
-		case "wailing_caverns", "wailing_caverns-extra", "scarlet_library", "scarlet_armory", "scarlet_cathedral":
+		case "wailing_caverns", "wailing_caverns-extra", "shadowfang_keep", "scarlet_library", "scarlet_armory", "scarlet_cathedral":
 			want = ForeverExported
 		case "blackfathom_deeps":
 			want = ForeverBlocked

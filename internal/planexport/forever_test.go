@@ -916,6 +916,113 @@ func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
 	t.Logf("%d unit rows: %d matched, %d near, %d optional, %d missing; %d of %d steps ok", len(matches), matched, near, optional, missing, okSteps, steps)
 }
 
+// TestForeverShadowfangKeepRowsMatchTheCoreSpawns pins the 2026-12-05 Ragetooth patrol round: the plan exports 11 legs,
+// 126 steps without a navmesh (the courtyard door's stand and the patrol's own pull add a move row each), 125 pack unit
+// rows (the step-75 pack no longer lists 3859), 4 patrol unit rows (the Ragetooth loops, 2026-12-04), 6 boss.first rows,
+// 143 unit rows and 8 boss rows, and every unit row takes a free ForeverCore map-33 spawn of its entry under the
+// module's plan match (5 yd matched, 15 yd near: one spawn per row, nearest first). The Turtle-only east upper court is gone from the plan, so no row is optional and every step with
+// rows is the module's ok. The rows are checked against the committed ForeverCore export so a later plan edit that moves
+// a row off its spawn fails here, not only on a server. The stable's three Fel Steed/Shadow Charger pairs are
+// pools 3301-3303 at one point each: the match pins the catalog rows the module matches, while at a reset only one of
+// each pair is up, and the step's end rule reads live units and live pack residue, so an absent pool member cannot
+// hold the step open.
+func TestForeverShadowfangKeepRowsMatchTheCoreSpawns(t *testing.T) {
+	p, err := dungeon.Load("../../dungeons/shadowfang_keep.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := BuildForever(p, Options{Source: "test"})
+	if err != nil {
+		t.Fatalf("refused %v: %v", rep.Refused, err)
+	}
+	pulls, moves, packs, first := 0, 0, 0, 0
+	for _, s := range rep.Rows.Steps {
+		switch s.Kind {
+		case KindPull:
+			pulls++
+		case KindMove, KindMoveDirect, KindMoveHopExact:
+			moves++
+		}
+	}
+	for _, u := range rep.Units {
+		switch u.Role {
+		case UnitPack:
+			packs++
+		case UnitFirst:
+			first++
+		}
+	}
+	if len(rep.Rows.Legs) != 11 || len(rep.Rows.Steps) != 126 || pulls != 65 || moves != 49 ||
+		packs != 125 || first != 6 || len(rep.Units) != 143 || len(rep.Bosses) != 8 {
+		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d first adds, %d unit rows, %d boss rows; want 11, 126 (65, 49), 125, 6, 143, 8",
+			len(rep.Rows.Legs), len(rep.Rows.Steps), pulls, moves, packs, first, len(rep.Units), len(rep.Bosses))
+	}
+	w, _, err := worldspawn.LoadForeverDB("../../tools/dungeongen/testdata/map33-forever", 33)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matches := matchPlanUnitRows(rep.Units, w.Spawns)
+	missing, matched, near, optional := 0, 0, 0, 0
+	for _, m := range matches {
+		switch m.state {
+		case planMatched:
+			matched++
+		case planNear:
+			near++
+		case planOptional:
+			optional++
+		case planMissing:
+			missing++
+			best := math.Inf(1)
+			for _, s := range w.Spawns {
+				if s.Entry == m.unit.Entry {
+					best = math.Min(best, planUnitDist(m.unit, s))
+				}
+			}
+			t.Errorf("unit leg %d seq %d idx %d (%s entry %d at %.3f %.3f %.3f): no free spawn of the entry within %.0f yd (nearest %.2f)",
+				m.unit.Leg, m.unit.Seq, m.unit.Idx, m.unit.Role, m.unit.Entry, m.unit.X, m.unit.Y, m.unit.Z, planNearYd, best)
+		}
+	}
+	if missing != 0 || optional != 0 || matched != 135 || near != 8 {
+		t.Errorf("%d unit rows: %d matched, %d near, %d optional, %d missing; want 135 matched, 8 near, 0 optional, 0 missing",
+			len(matches), matched, near, optional, missing)
+	}
+	steps, okSteps, short := planStepTally(matches)
+	if short != 0 || steps != 73 || okSteps != 73 {
+		t.Errorf("%d of %d steps are short under the module's rule (%d ok); want 73 of 73 ok", short, steps, okSteps)
+	}
+	// The Turtle-only east upper court is not content a Forever run can clear: no row may name its entries.
+	for _, e := range []uint32{61969, 61970, 14682, 4075} {
+		for _, u := range rep.Units {
+			if u.Entry == e {
+				t.Errorf("leg %d seq %d idx %d: Turtle-only entry %d is still a unit row", u.Leg, u.Seq, u.Idx, e)
+			}
+		}
+	}
+}
+
+// TestForeverShadowfangKeepUnchanged pins the exported bytes: any plan edit that is not meant to reach the rows fails
+// here, and the courtyard gossip, the move rows and the two stair-seam direct hops stay visible in the diff.
+func TestForeverShadowfangKeepUnchanged(t *testing.T) {
+	p, err := dungeon.Load("../../dungeons/shadowfang_keep.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := BuildForever(p, Options{Source: "forever-agent TESTREV dungeons/shadowfang_keep.json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := WriteForeverSQL([]ForeverReport{rep})
+	want, err := os.ReadFile("testdata/forever/shadowfang_keep.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(want) {
+		_, a := firstLineDiff(string(want), got)
+		t.Fatalf("the export differs from the golden file at line %d:\n  golden: %q\n  export: %q", a.line, a.want, a.got)
+	}
+}
+
 // TestForeverWailingCavernsPooledBossRow: Lady Anacondra is one of four spawn rows in a pool with one up per reset. The
 // plan keeps her a pack member at all four spots (the pack that is up pulls and kills her) and carries the boss row the
 // module change (TBF #725) makes work: at cobrahn_a's spot 4, wait_s 5 (she is dead by the time the row runs) and radius
