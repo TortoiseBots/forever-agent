@@ -3,7 +3,7 @@
   "name": "razorfen_kraul",
   "kind": "dungeon",
   "status": "draft (not mapped, not live-checked)",
-  "forever_status": "refused (2026-11-25: 15 Turtle-only units (62501/62502/62503) have no ForeverCore map-47 spawn, 5 more stand 16.3-52.2 yd from any core spawn of their entry and 34 of 227 exported segments do not walk on the Forever tiles)",
+  "forever_status": "refused (2026-12-05: the Karrz import dropped the 15 Turtle-only units of 62501/62502/62503, removed the five rotthorn crypt groups and his Turtle boss, re-anchored the 6 misplaced rows onto their core spawns and merged the tactics lists; all 180 exported unit rows take a ForeverCore map-47 spawn of their entry. The run still stops at leg 0: from the first room's last stand (2018.6 1646.3 83.4) the route to the lower cave's first approach (2016 1554 81.2) answers walk:partial and ends at 2040.5 1590.7 76.5, so 65 of 273 points fail behind it; the v16 mesh has no corridor between the two rooms)",
   "map": 47,
   "entrance": {"x": 1942.27, "y": 1544.23, "z": 83.3055},
   "entrance_trigger": 244,
@@ -24,21 +24,32 @@
     "rogue:dps",
     "hunter:dps"
   ],
+  "fleers": [4427, 4435, 4436, 4437, 4438, 4440, 4442, 4515, 4516, 4517, 4518, 4519, 4520, 4522, 4523, 4525, 4530, 4531, 4532, 4623, 4842, 6035],
   "cc_priority": [4427, 4515, 4522, 4440],
   "cc_always": [4427],
+  "kill_first": [4427, 4517, 4516, 4520, 4523, 4525, 4842, 6168],
   "notes": [
     "DRAFT: a skeleton from the world database export of map 47 (tools/dungeongen, spec tools/dungeongen/plans.json). The boss order is the usual clear order, the packs are the spawn clusters nearest each boss; walls, doors, stairs and events are unknown to it. Not mapped, not live-checked: do the GM-invisible mapping walk and correct the route before the first run (AUTO-IMPROVE step 0); dungeon_run refuses it without allow_draft.",
     "A wait_for on a door a lever or key opens needs timeout_s 60 (the default): a linked door can open 30 s after the use.",
     "Needs: Agathelos' Ward (GO_AGATHELOS_WARD) is opened by the keep script before Agathelos the Raging",
     "Needs: Willix the Importer escort (optional)",
-    "Forever check (2026-11-25, issue #223 batch 2, ForeverCore world DB, tools/dungeongen/export-forever.sh map 47: 203 normal spawns): plan-export --forever writes 9 legs, 228 steps, 122 pulls, 99 moves, 195 units and 7 boss rows and refuses no field. plan-probe --forever on the Forever map-47 tiles reports 20 of the 195 units with no core spawn of their entry within the row's radius and 34 of 227 segments that do not walk (26 stop 2.6-112.6 yd short of the row, 8 find no floor within 5 yd of its z); plan-check --forever fails 64 of 287 points (63 re-anchored after the first) with 185 findings (99 edge, 34 short hop, 19 climb_anchor, 17 ledge, 9 hop_len, 5 patrol, 2 aggro) and 104 joiners; trash-check reports 136 danger, 27 own and 9 patrol segments of 227. The 15 Turtle-only units of 62501 (Bramblehide Rootshaper), 62502 (Gnarled Bramblehide) and 62503 (Rotthorn) have no map-47 spawn in the core, and 5 more (4442, 4511, 4514, 4515, 4541) stand 16.3-52.2 yd from any core spawn of their entry, so the plan is refused for Forever rather than trimmed for it."
+    "Forever check (2026-12-05, Karrz import batch 2, ForeverCore world DB, tools/dungeongen/export-forever.sh map 47: 203 normal spawns): the 15 Turtle-only units of 62501/62502/62503 and the five rotthorn crypt groups are dropped, the 6 misplaced rows take their core spawns, and the entrance ledge over the first room carries the plan's own direct+check_skip hop. plan-export --forever --report writes 9 legs, 222 steps without a navmesh (115 pull, 101 move, 6 boss), 180 unit rows and 6 boss rows and refuses no field; all 180 exported unit rows take a ForeverCore map-47 spawn of their entry (0 missing). plan-check --forever still fails 65 of 273 points (1 root, 64 re-anchored) and 1 walk hop of 8 planned (1 exempt): from leg 0's last room stand (2018.6 1646.3 83.4) the route to the lower cave's first approach (2016 1554 81.2) answers walk:partial and ends at 2040.5 1590.7 76.5, and the v16 mesh has no corridor between the rooms; the plan keeps `refused`. 5 warnings and 294 lints (113 fail: off-floor 4, edge 99, ledge 17, short hop 33, aggro 3, patrol 7, hop_len 7, climb_anchor 17, joiners 107); plan-scout --forever 37 ok, 110 warn and 122 fail of 269 steps. The plan stays draft (no live run).",
+    "Tactics lists derived from Karrz's ForeverCore forever-bots (DungeonTacticsData_rfk.cpp, commit b441bf74e0), GPL-2.0, used with permission. His route rows were walked and judged; no route point was used (every leg keeps our own walk)."
   ],
   "legs": [
     {
       "name": "roogug",
-      "to": {"x": 1994, "y": 1615, "z": 83.2},
+      "to": {"x": 2000, "y": 1635, "z": 81},
       "via": [
-        {"x": 1954.5, "y": 1582.3, "z": 82.61}
+        {"x": 1954.5, "y": 1582.3, "z": 82.61},
+        {"x": 1996.8, "y": 1615.5, "z": 84.3},
+        {
+          "x": 1998.9,
+          "y": 1627.1,
+          "z": 81.8,
+          "direct": true,
+          "check_skip": "the ledge over Razorfen Kraul's first room: the v16 mesh does not link the drop"
+        }
       ],
       "pull_groups": [
         {
@@ -157,7 +168,7 @@
         {
           "entries": [4442],
           "positions": [
-            {"x": 2080.18, "y": 1565.26, "z": 81.7072}
+            {"x": 2091.91, "y": 1548.27, "z": 80.9678}
           ]
         },
         {
@@ -257,7 +268,7 @@
           "entries": [4442, 4515],
           "positions": [
             {"x": 2194.78, "y": 1501.7, "z": 73.3301},
-            {"x": 2191.84, "y": 1498.61, "z": 73.4284}
+            {"x": 2188.08, "y": 1536.19, "z": 72.055}
           ]
         }
       ],
@@ -268,7 +279,8 @@
         "first": [4516, 4442]
       },
       "notes": [
-        "opening stand (r19-19z37 live run 1, stopped at step 4): the party stood at 1987.5 1600, where the formation slot's ground lookup finds the upper walkway at about z 95 (floors at 1988 1608: 95.0 and 1975 1600: 92.9). The two ranged bots walked the corridor west to the ramp foot at 1949.9 1594.4 and up it while idle after the fight (targets were themselves, activity 'formation station'), not chasing a runner: no mob of the run ever stood above z 83. The stand is now 1994 1615, a lower-floor pocket whose 2 yd ring has no upper polygon (1992-1996, 1613-1617 all z 83.0-83.7), so the formation slots do not pull the bots up. The ramp is STEEP-flagged above z 87 for the agent's filter; the server's own filter (steep included) paths both ways. Run 2 (r20-19z39, stopped at step 42 of 634): step 1 still fought at the corridor mouth (the Handler's summoned Tamed Battleboar 4535, and group 0's radius 25 owned both 4436 Quilguards of the next group as well), and pulls 39 (4532 at 2138.38 1630.94) and 42 (4440 at 2183.11 1596.42) paused with '8 approach hops did not bring the party within 60.0 yd of the pack' (nearest 61.0, 69.8 and 107.3 yd) while the run leader's own hops walked the long way round the west hall. Now the five corridor groups (0-5) all have radius 10 (group 0 was 25; group 5's default was 19.3), so each is pulled from the 1994 1615 stand on its own; group 4's approach 2000 1635 stays. Pull 39's pack has the approach stand 2110 1600 82.1: 42.0 yd from the pack, on the hall floor, 17.3 yd from the corridor point 2113 1617 where run 2's tank did pull it (navmesh probe 2026-10-22: complete path, same floor; the room east of x about 2135 is a navmesh pocket of its own and 710 yd by path from the corridor, so a stand inside it would only be walked the long way round). Pull 42's pack keeps radius 10 (its own unit only) and gets the approach stand 2180 1610 81.3: 14.0 yd 3-D from the pack, on the hall floor (probe: complete path, 14.0 yd to the pack), so the approach is not left to the run leader's 8 hops and the fight is not fought down the slope toward 2150 1475 67. The room floor east of x about 2115 is a navmesh pocket of its own: from the corridor's pocket the probe walks 640-730 yd round the west hall and the lower hall to reach either stand, the same route run 2's own hops tried; the packs in it are pulled from the west across the 15-25 yd gap (the mobs walk it, as they did live)."
+        "opening stand (r19-19z37 live run 1, stopped at step 4): the party stood at 1987.5 1600, where the formation slot's ground lookup finds the upper walkway at about z 95 (floors at 1988 1608: 95.0 and 1975 1600: 92.9). The two ranged bots walked the corridor west to the ramp foot at 1949.9 1594.4 and up it while idle after the fight (targets were themselves, activity 'formation station'), not chasing a runner: no mob of the run ever stood above z 83. The stand is now 1994 1615, a lower-floor pocket whose 2 yd ring has no upper polygon (1992-1996, 1613-1617 all z 83.0-83.7), so the formation slots do not pull the bots up. The ramp is STEEP-flagged above z 87 for the agent's filter; the server's own filter (steep included) paths both ways. Run 2 (r20-19z39, stopped at step 42 of 634): step 1 still fought at the corridor mouth (the Handler's summoned Tamed Battleboar 4535, and group 0's radius 25 owned both 4436 Quilguards of the next group as well), and pulls 39 (4532 at 2138.38 1630.94) and 42 (4440 at 2183.11 1596.42) paused with '8 approach hops did not bring the party within 60.0 yd of the pack' (nearest 61.0, 69.8 and 107.3 yd) while the run leader's own hops walked the long way round the west hall. Now the five corridor groups (0-5) all have radius 10 (group 0 was 25; group 5's default was 19.3), so each is pulled from the 1994 1615 stand on its own; group 4's approach 2000 1635 stays. Pull 39's pack has the approach stand 2110 1600 82.1: 42.0 yd from the pack, on the hall floor, 17.3 yd from the corridor point 2113 1617 where run 2's tank did pull it (navmesh probe 2026-10-22: complete path, same floor; the room east of x about 2135 is a navmesh pocket of its own and 710 yd by path from the corridor, so a stand inside it would only be walked the long way round). Pull 42's pack keeps radius 10 (its own unit only) and gets the approach stand 2180 1610 81.3: 14.0 yd 3-D from the pack, on the hall floor (probe: complete path, 14.0 yd to the pack), so the approach is not left to the run leader's 8 hops and the fight is not fought down the slope toward 2150 1475 67. The room floor east of x about 2115 is a navmesh pocket of its own: from the corridor's pocket the probe walks 640-730 yd round the west hall and the lower hall to reach either stand, the same route run 2's own hops tried; the packs in it are pulled from the west across the 15-25 yd gap (the mobs walk it, as they did live).",
+        "walk: ours"
       ]
     },
     {
@@ -402,7 +414,10 @@
       "boss": {
         "entry": 4424,
         "position": {"x": 2082.31, "y": 1463.54, "z": 73.1789}
-      }
+      },
+      "notes": [
+        "walk: ours (Karrz crumbs do not walk)"
+      ]
     },
     {
       "name": "death_speaker_jargba",
@@ -465,7 +480,10 @@
         "entry": 4428,
         "position": {"x": 2146.43, "y": 1411.24, "z": 73.9538},
         "first": [4515, 4523]
-      }
+      },
+      "notes": [
+        "walk: ours"
+      ]
     },
     {
       "name": "overlord_ramtusk",
@@ -538,7 +556,10 @@
         "entry": 4420,
         "position": {"x": 2203.13, "y": 1640.05, "z": 85.9022},
         "first": [4438]
-      }
+      },
+      "notes": [
+        "walk: ours"
+      ]
     },
     {
       "name": "rotthorn",
@@ -574,59 +595,6 @@
           }
         },
         {
-          "entries": [62501],
-          "positions": [
-            {"x": 2018.4, "y": 1685.54, "z": 67.7185}
-          ]
-        },
-        {
-          "entries": [62502, 62501, 62501],
-          "positions": [
-            {"x": 1981.83, "y": 1699.79, "z": 60.3062},
-            {"x": 1978.79, "y": 1700.15, "z": 59.5642},
-            {"x": 1982.02, "y": 1703.46, "z": 59.3463}
-          ],
-          "radius": 10
-        },
-        {
-          "entries": [62502],
-          "positions": [
-            {"x": 1985.56, "y": 1754.3, "z": 57.9887}
-          ]
-        },
-        {
-          "entries": [62502, 62501, 62501],
-          "positions": [
-            {"x": 1990.26, "y": 1769.43, "z": 55.3571},
-            {"x": 1990.71, "y": 1769.31, "z": 55.4114},
-            {"x": 1992.7, "y": 1771.78, "z": 55.1992}
-          ],
-          "radius": 10
-        },
-        {
-          "entries": [62501],
-          "positions": [
-            {"x": 1972.67, "y": 1800.18, "z": 51.607}
-          ]
-        },
-        {
-          "entries": [62502, 62501],
-          "positions": [
-            {"x": 1994, "y": 1809.72, "z": 50.9461},
-            {"x": 1993.54, "y": 1817.08, "z": 50.7325}
-          ],
-          "radius": 12
-        },
-        {
-          "entries": [62502, 62501, 62501],
-          "positions": [
-            {"x": 1996.69, "y": 1800.02, "z": 79.1142},
-            {"x": 2001.93, "y": 1800.87, "z": 80.002},
-            {"x": 1999.02, "y": 1797.51, "z": 80.2721}
-          ],
-          "radius": 11
-        },
-        {
           "entries": [4514, 4514],
           "positions": [
             {"x": 2038.64, "y": 1851.96, "z": 56.2026},
@@ -658,10 +626,9 @@
         }
       ],
       "skip": [4438, 4842],
-      "boss": {
-        "entry": 62503,
-        "position": {"x": 1974.23, "y": 1830.85, "z": 82.7131}
-      }
+      "notes": [
+        "walk: ours"
+      ]
     },
     {
       "name": "agathelos_the_raging",
@@ -732,7 +699,7 @@
         {
           "entries": [4539, 4538],
           "positions": [
-            {"x": 2104.03, "y": 1983.46, "z": 64.8704},
+            {"x": 2119.47, "y": 1982.97, "z": 64.1784},
             {"x": 2115.17, "y": 1983.69, "z": 65.5089}
           ]
         },
@@ -756,7 +723,8 @@
         "position": {"x": 1994.4, "y": 1976.44, "z": 63.292}
       },
       "notes": [
-        "door \"ward\" entry 21099 at 2060.4 2015.7 62.4"
+        "door \"ward\" entry 21099 at 2060.4 2015.7 62.4",
+        "walk: ours (Karrz crumbs do not walk)"
       ]
     },
     {
@@ -805,7 +773,10 @@
           ]
         }
       ],
-      "skip": [4438, 4842]
+      "skip": [4438, 4842],
+      "notes": [
+        "walk: ours"
+      ]
     },
     {
       "name": "charlga_pit",
@@ -904,14 +875,14 @@
         {
           "entries": [4511],
           "positions": [
-            {"x": 2137.51, "y": 1801.25, "z": 47.2841}
+            {"x": 2142.7, "y": 1832.58, "z": 47.3815}
           ]
         },
         {
           "entries": [4511, 4541, 4514],
           "positions": [
             {"x": 2122.35, "y": 1795.3, "z": 47.4118},
-            {"x": 2116.68, "y": 1791.75, "z": 47.8211},
+            {"x": 2133.88, "y": 1841.07, "z": 47.8439},
             {"x": 2112.07, "y": 1785.14, "z": 48.3863}
           ]
         },
@@ -953,7 +924,7 @@
         {
           "entries": [4514],
           "positions": [
-            {"x": 2032.57, "y": 1727.98, "z": 60.6265}
+            {"x": 2035.14, "y": 1745.79, "z": 60.3933}
           ],
           "approach": [
             {"x": 2039.57, "y": 1750.98, "z": 60.36}
@@ -1040,7 +1011,10 @@
           ]
         }
       ],
-      "skip": [4438, 4842]
+      "skip": [4438, 4842],
+      "notes": [
+        "walk: ours (Karrz crumbs do not walk)"
+      ]
     },
     {
       "name": "charlga_razorflank",
@@ -1108,7 +1082,10 @@
         "entry": 4421,
         "position": {"x": 2189.11, "y": 1860.55, "z": 79.056},
         "first": [4517]
-      }
+      },
+      "notes": [
+        "walk: ours"
+      ]
     }
   ]
 }
