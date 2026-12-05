@@ -746,7 +746,8 @@ type playPlayer struct {
 	brain *brain.Brain
 	// castRefused is what the cast port heard about each spell: a spell the server refused the same way five times in
 	// a row is held (handsOff), so the brain's retries send no packet until the hold ends.
-	castRefused map[uint32]castRefusal
+	castRefused       map[uint32]castRefusal
+	castTargetRefused map[castTargetKey]castRefusal
 	// castPort is the session's cast port. A test replaces it to script outcomes; production leaves it at the
 	// session's own (CastPort).
 	castPort func(context.Context, uint32, wire.GUID) (string, error)
@@ -777,7 +778,13 @@ func newPlayPlayer(ctx context.Context, s *session) *playPlayer {
 		s.fight = &fightLog{started: s.Now(), now: s.Now}
 	}
 	s.fight.self = s.self
-	p := &playPlayer{ctx: ctx, s: s, gaveUp: map[wire.GUID]bool{}, castRefused: map[uint32]castRefusal{}}
+	p := &playPlayer{
+		ctx:               ctx,
+		s:                 s,
+		gaveUp:            map[wire.GUID]bool{},
+		castRefused:       map[uint32]castRefusal{},
+		castTargetRefused: map[castTargetKey]castRefusal{},
+	}
 	p.castPort = s.CastPort
 	return p
 }
@@ -898,10 +905,11 @@ func (p *playPlayer) StopAttack() error {
 	return nil
 }
 
-// FightTick keeps the agent's own fight going for one tick: it closes in on the target, faces it, starts the swing
-// when it is in reach and casts the known spells between swings (the fight-check's own hook). It sends nothing when
-// the swing is already on and the target is in reach, so a tick costs no packet in the steady state. The server
-// ending the attack with no contact three times leaves the target to the bots; a dead target ends the swing.
+// FightTick keeps the agent's own fight going for one tick: with a brain it asks the brain for one action first (a
+// caster casts at the target from where it stands), then it closes in on the target, faces it, starts the swing when
+// it is in reach and, without a brain, casts the known spells between swings (the fight-check's own hook). It sends
+// nothing when the swing is already on and the target is in reach, so a tick costs no packet in the steady state.
+// The server ending the attack with no contact three times leaves the target to the bots; a dead target ends the swing.
 func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 	s := p.s
 	if target.IsZero() {
@@ -917,6 +925,9 @@ func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 		return errors.New("world: no mover (the character's create block never arrived)")
 	}
 	if p.gaveUp[target] {
+		if p.brain != nil {
+			p.tickBrain(ctx, true)
+		}
 		return nil
 	}
 	if p.target != target {
@@ -924,6 +935,9 @@ func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 			return err
 		}
 		if p.target != target {
+			if p.brain != nil {
+				p.tickBrain(ctx, true)
+			}
 			return nil // the target is gone: nothing to swing at
 		}
 	}
@@ -933,7 +947,11 @@ func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 	}
 	obj, ok := s.world.Object(target)
 	if !ok || obj.Dead || (obj.Info.Health <= 0 && obj.Info.MaxHealth > 0) {
-		return p.StopAttack()
+		err := p.StopAttack()
+		if err == nil && p.brain != nil {
+			p.tickBrain(ctx, true)
+		}
+		return err
 	}
 	if p.attacking && s.fight.attackStops > p.stopsAtSwing {
 		// The server ended the attack. With contact it is the end of a fight (an evade, a death on its way); with none
@@ -944,10 +962,41 @@ func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 				s.opts.logf("play: the server ended the swing on %s %d times with no contact; the bots take it", target, p.refused)
 				p.gaveUp[target] = true
 				p.endSwing()
+				if p.brain != nil {
+					p.tickBrain(ctx, true)
+				}
 				return nil
 			}
 		}
 		p.attacking = false
+	}
+	if p.brain != nil {
+		// The brain acts before the walk: a caster casts from where it stands, at the run's target, the way a player
+		// mage opens at range. Ticking only after the walk made every class walk into melee first; a mage then began
+		// its two-second bolt on a mob the group had nearly killed, and the bolt ended on a corpse ("bad targets").
+		// The swing below is still the run's, and a class rule that needs its range is refused by the spell's own.
+		p.tickBrain(ctx, true)
+		if err := ctx.Err(); err != nil {
+			return playPortErr(err)
+		}
+		if err := s.linkDead(); err != nil {
+			return dungeonPortErr(err)
+		}
+		if s.betweenMaps() {
+			return driver.ErrMapChange
+		}
+		if s.mover == nil {
+			return errors.New("world: no mover (the character's create block never arrived)")
+		}
+		if s.selfDead() {
+			p.endSwing()
+			return nil
+		}
+		live, err := s.liveUnit(target)
+		if err != nil {
+			return p.StopAttack()
+		}
+		obj = live
 	}
 
 	link := s.transport()
@@ -1002,15 +1051,10 @@ func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 		p.attacking = true
 		p.stopsAtSwing, p.contactAtSwing = s.fight.attackStops, s.fight.contact
 	}
-	if p.attacking {
-		if p.brain != nil {
-			// The brain's tick owns the casts; the swing above is the run's. A tick that cannot act is the brain's
-			// own record, never the fight's failure.
-			p.tickBrain(ctx, true)
-		} else if p.hook != nil {
-			if err := p.hook(ctx, s); err != nil {
-				return playPortErr(err)
-			}
+	if p.attacking && p.brain == nil && p.hook != nil {
+		// Without a brain the fight-check's own plan casts between swings; the brain ticked above, before the walk.
+		if err := p.hook(ctx, s); err != nil {
+			return playPortErr(err)
 		}
 	}
 	return nil

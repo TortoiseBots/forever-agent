@@ -392,6 +392,9 @@ func (p *Priority) validate(class string, src SpellSource) error {
 	if p.When.heal() && p.Target != "heal" {
 		return errors.New("when.heal_hp_below, heal_is_tank and heal_no_aura: only with target heal")
 	}
+	if strings.EqualFold(p.Spell, "Frost Nova") && (p.Kind == "next_swing" || p.Target == "heal") {
+		return errors.New("the Frost Nova spell cannot use kind next_swing or target heal")
+	}
 	if p.Band != "" {
 		if _, ok := bands[p.Band]; !ok {
 			return fmt.Errorf("band %q: use low, normal, high, move or emergency", p.Band)
@@ -407,6 +410,9 @@ func (p *Priority) validate(class string, src SpellSource) error {
 		if name = src.Name(p.SpellID); name == "" {
 			return fmt.Errorf("spell_id %d is not in the spell data", p.SpellID)
 		}
+	}
+	if strings.EqualFold(name, "Frost Nova") && (p.Kind == "next_swing" || p.Target == "heal") {
+		return errors.New("the Frost Nova spell cannot use kind next_swing or target heal")
 	}
 	if name != "" {
 		ids := src.IDsByName(name)
@@ -860,7 +866,52 @@ func (p *Priority) action(swings []string) *Action {
 			return c.cast(ctx, sid, fightTarget(c))
 		}
 	}
+	if a.Do == nil && strings.EqualFold(p.Spell, "Frost Nova") {
+		a.Target = func(c *Ctx) world.GUID { return c.Self.GUID }
+		a.Possible = func(c *Ctx) bool { return ValNovaMobs.Get(c) > 0 }
+		a.Do = func(ctx context.Context, c *Ctx) error {
+			sid, ok := a.spell(c)
+			if !ok {
+				return nil
+			}
+			return castFrostNova(ctx, c, sid)
+		}
+	} else if a.Do == nil && p.SpellID != 0 {
+		prevTarget := a.Target
+		a.Target = func(c *Ctx) world.GUID {
+			if isFrostNovaAction(c, a) || prevTarget == nil {
+				return c.Self.GUID
+			}
+			return prevTarget(c)
+		}
+		a.Possible = func(c *Ctx) bool {
+			if isFrostNovaAction(c, a) {
+				return ValNovaMobs.Get(c) > 0
+			}
+			return true
+		}
+		a.Do = func(ctx context.Context, c *Ctx) error {
+			sid, ok := a.spell(c)
+			if !ok {
+				return nil
+			}
+			if isFrostNovaAction(c, a) {
+				return castFrostNova(ctx, c, sid)
+			}
+			return c.cast(ctx, sid, a.Target(c))
+		}
+	}
 	return a
+}
+
+func isFrostNovaAction(c *Ctx, a *Action) bool {
+	if strings.EqualFold(a.Spell, "Frost Nova") {
+		return true
+	}
+	if id, ok := a.spell(c); ok && c.Data != nil {
+		return strings.EqualFold(c.Data.Name(id), "Frost Nova")
+	}
+	return false
 }
 
 // trigger builds the condition function of the entry.

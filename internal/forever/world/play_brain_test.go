@@ -413,3 +413,38 @@ func TestPlayPresetBrainAtSixteenCastsAtTheFightsMob(t *testing.T) {
 			f.castSeen, f.castSpellID, f.lastCastTarget.Unit, f.target, brainEventKinds(s))
 	}
 }
+
+// TestPlayBrainCastsAtTheRunTargetBeforeTheSwing: the run names its target at the fight's start, before the walk into
+// melee, and the brain casts at it from where the leader stands. The live #353 run ticked the brain only after the
+// mage had walked in and swung, so its two-second bolt began on a mob the group had nearly killed. The swing has not
+// started here (p.attacking false) and the brain still sees the fight.
+func TestPlayBrainCastsAtTheRunTargetBeforeTheSwing(t *testing.T) {
+	ctx := context.Background()
+	f, s := portSession(t, 116)
+	f.castSpell = 116
+	s.nowFn = f.Now
+	if o := s.selfObject(); o != nil {
+		o.Info.Class = brain.ClassMage
+		o.Info.Level = 16
+	}
+	if o, ok := s.world.Object(f.target); ok {
+		o.Info.FactionTemplate = 0
+		o.InCombat = false
+	}
+	p := newPlayPlayer(ctx, s)
+	if err := p.useBrain("frost_mage", nil, "run-1"); err != nil {
+		t.Fatalf("useBrain: %v", err)
+	}
+	p.target = f.target // the driver named the target; the walk and the swing have not started
+	for i := 0; i < 4 && !f.castSeen; i++ {
+		f.now = f.now.Add(time.Second)
+		p.tickBrain(ctx, true)
+	}
+	if !f.castSeen || f.castSpellID != 116 || f.lastCastTarget.Unit != f.target {
+		t.Fatalf("the brain cast %v (spell %d at %s), want Frostbolt 116 at the run's target %s (events: %s)",
+			f.castSeen, f.castSpellID, f.lastCastTarget.Unit, f.target, brainEventKinds(s))
+	}
+	if p.attacking {
+		t.Fatal("the swing started; the brain must act before the walk")
+	}
+}

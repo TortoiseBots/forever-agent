@@ -125,7 +125,11 @@ type World struct {
 	// deadSince holds the guids a merge just took to dead, in merge order, until a caller drains them: the combat
 	// log writes one death row per guid. It is appended to only on a death, never on a plain update.
 	deadSince []wire.GUID
-	unparsed  map[string]int
+	// leftCombat holds the guids a merge just took out of combat (its unit flags cleared UNIT_FLAG_IN_COMBAT), in
+	// merge order, until a caller drains them: a mob that evades or resets ends the engagement its damage proved.
+	// It is appended to only on that transition, never on a plain update.
+	leftCombat []wire.GUID
+	unparsed   map[string]int
 	// unparsedDetail keeps the parser's own text for the first block of each unparsed key, so the walk summary
 	// can name the failure without letting the server grow the summary: one string per key, never per block.
 	unparsedDetail map[string]string
@@ -369,8 +373,13 @@ func (w *World) Apply(u *Update, received time.Time) {
 			w.deadSince = append(w.deadSince, o.GUID)
 		}
 		if b.Info.f.Flags && o.Info.HasUnit {
-			// UNIT_FLAG_IN_COMBAT in the unit's flags is the server's own combat state for that unit.
-			o.InCombat = InCombatFromFlags(o.Info.Flags)
+			// UNIT_FLAG_IN_COMBAT in the unit's flags is the server's own combat state for that unit. A unit it takes
+			// out of combat is drained by CombatExits: the damage it took in that combat is over.
+			in := InCombatFromFlags(o.Info.Flags)
+			if o.InCombat && !in {
+				w.leftCombat = append(w.leftCombat, o.GUID)
+			}
+			o.InCombat = in
 		}
 		if mv := b.Movement; mv != nil {
 			if mv.MovementUpdate {
@@ -556,6 +565,52 @@ func (w *World) positionKnownLocked(o *Object, now time.Time) bool {
 		return ok && mapID == w.mapID
 	}
 	return st.PositionSource(o.Positioned) != "unknown"
+}
+
+// TransportPose is a transport's placed world pose at now: the position and facing a passenger's offset is added
+// to. The facing comes from a ship's path; a lift keeps its own orientation (the animation moves its path point, not
+// its facing). ok is false when the guid is not a transport this model can place on the current map.
+func (w *World) TransportPose(guid wire.GUID, now time.Time) (x, y, z, o float32, ok bool) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	t, found := w.objects[guid]
+	if !found || t.TransportState == nil {
+		return 0, 0, 0, 0, false
+	}
+	x, y, z, facing, hasFacing, ok := w.transportPoseLocked(t.TransportState, now)
+	if !ok {
+		return 0, 0, 0, 0, false
+	}
+	if !hasFacing {
+		facing = t.O
+	}
+	return x, y, z, facing, true
+}
+
+// transportStillWindow and transportStillYd judge a transport's stop from its placed pose: a boat with its stopped
+// flag, a lift resting on a stop frame and a lift without stop frames parked on a repeated animation node all hold
+// their position over the window, while every moving one travels well past transportStillYd in it.
+const (
+	transportStillWindow = 200 * time.Millisecond
+	transportStillYd     = 0.05
+)
+
+// TransportStopped reports whether a transport stands still at now, so a character can step onto its deck without
+// the deck leaving under it. known is false when the transport's position cannot be placed at all (an unplaced boat,
+// another map): a caller must refuse the ride then, not assume it is safe.
+func (w *World) TransportStopped(guid wire.GUID, now time.Time) (stopped, known bool) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	t, found := w.objects[guid]
+	if !found || t.TransportState == nil {
+		return false, false
+	}
+	x1, y1, z1, _, _, ok1 := w.transportPoseLocked(t.TransportState, now)
+	x2, y2, z2, _, _, ok2 := w.transportPoseLocked(t.TransportState, now.Add(transportStillWindow))
+	if !ok1 || !ok2 {
+		return false, false
+	}
+	return Distance(x1, y1, z1, x2, y2, z2) <= transportStillYd, true
 }
 
 // transportPoseLocked is a placed transport's world pose at now, but only while it is on this world's map: a ship's

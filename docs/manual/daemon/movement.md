@@ -83,8 +83,8 @@ and is refused with `objects: the character is between maps: the walk did not st
 an instance-portal volume the plans name arms that volume for the walk's own duration and removes it when the walk
 ends ([travel](travel.md#area_trigger_watch) says which volumes).
 
-Refusals: no mover (the character's create block never arrived), the character is airborne (a knockback), or a map
-change is in progress. A fall the character is in (a teleport above the ground answers at the fall's start) is
+Refusals: no mover (the character's create block never arrived), the character is airborne (a knockback), the
+character stands on a transport (leave it first, see [transports](transports.md)), or a map change is in progress. A fall the character is in (a teleport above the ground answers at the fall's start) is
 waited out first: `walk_to` and `walk_path` land the character before they walk, so a walk sent right after a
 teleport does not answer `the character is in the air`. No navmesh is needed.
 
@@ -208,7 +208,9 @@ forever-agent forever rpc ./slot los '{"a":"1.0,2.0,3.0","b":"4.0,5.0,6.0","map"
 
 # face
 
-Turns the character toward a unit: `guid` or `name`. Refused while airborne. Answers `{}`.
+Turns the character toward a unit: `guid` or `name`. Refused while airborne. A turn on a transport is allowed: the
+packet carries the transport block with the new orientation in the transport's frame, so a fight on a deck can turn;
+a transport whose position is unknown refuses with `objects: the transport's position is unknown`. Answers `{}`.
 
 # follow_start, follow_stop, follow_status
 

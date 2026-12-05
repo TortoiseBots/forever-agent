@@ -72,7 +72,7 @@ Walking, pulling and fighting:
 | `walk` | A navmesh path to the next point failed, or the walk did not finish. | Run [plan-check](plan-tools.md) on that leg. |
 | `path-blocked` | The way was held by an obstacle for 60 s. | Look at the point; the pack or a door may block it. |
 | `combat` | Combat started where the run did not expect it (a pack pulled early). | Check the route for a pack it wakes; see [trash-check](plan-tools.md). |
-| `patrol` | A patrol stayed within the pull's aggro for 120 s, so the pull could not go out. | Give the plan the patrol's path and period, or a `stand_pull` with `clear_yd`. |
+| `patrol` | A patrol stayed within the pull's aggro for 120 s, so the pull could not go out. A patrol's own pull (a `stand_pull` group with its `patrol`) never stops this way: a patrol that does not come is the note `patrol not met: <entry> after 120 s`. | Give the plan the patrol's path and period, or a `stand_pull` with `clear_yd`. |
 | `pull-refused:<code>` | The module refused the pull order, with its own code. | Read the code; a sight or a target problem. |
 | `lost-mob` | A mob left the fight's threat list and was not found for 60 s: the pack can never count as cleared. | Check the pack's `skip` and its positions. |
 | `fight-timeout` | A fight ran 600 s. | Check the pack's size and the party's damage; a genuinely long fight is rare. |

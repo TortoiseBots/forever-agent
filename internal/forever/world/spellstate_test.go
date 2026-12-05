@@ -21,6 +21,7 @@ const (
 	r6SpellsTSV = `# forever-spells v1 source=TEST-SCHEMA
 id	name	class	skill_line	rank	level	recovery_ms	category_recovery_ms	category	gcd_ms	gcd_category	mechanic	dispel	attr0
 116	Frostbolt	mage	6	1	4	0	0	0	1500	133	0	1	0
+122	Frost Nova	mage	6	1	10	25000	0	0	1500	133	0	0	0
 1752	Sinister Strike	rogue	38	0	1	0	0	0	1000	133	0	0	0
 1784	Stealth	rogue	39	1	1	10000	0	0	1000	133	0	0	33554432
 2136	Fire Blast	mage	8	1	6	0	8000	19	1500	133	0	0	0
@@ -30,6 +31,7 @@ id	name	class	skill_line	rank	level	recovery_ms	category_recovery_ms	category	gc
 	r6NamesTSV = `# forever-spell-names v1 source=TEST-SCHEMA
 id	name
 116	Frostbolt
+122	Frost Nova
 1752	Sinister Strike
 1784	Stealth
 2136	Fire Blast

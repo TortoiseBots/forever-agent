@@ -233,7 +233,8 @@ type Result struct {
 	// module may not have received the stop. It is a distinct outcome from a watch whose run reached stopped.
 	StopUnconfirmed bool
 	// Notes are what the run's plan carried without the run acting on it (a player run's crowd-control lists and
-	// boss tactics, D-8): said once, never dropped silently.
+	// boss tactics, D-8) and what a step left behind without pausing (a patrol's own pull whose patrol did not come):
+	// said once, never dropped silently.
 	Notes []string
 }
 
@@ -287,6 +288,8 @@ type Run struct {
 	group  int
 	boss   bool
 	forced int // a group a hazard put in front of the plan order
+	// notes are what a step left behind without pausing: a patrol's own pull skipped because it did not come.
+	notes []string
 
 	cleared map[int]bool
 	deaths  map[int]bool
@@ -494,12 +497,16 @@ func (r *Run) syncSummary() {
 	r.rec.sum.Deaths = r.deadTotal
 	r.rec.sum.Practice = r.practice
 	r.rec.sum.Instance = r.instance
+	if len(r.notes) > 0 {
+		r.rec.sum.Notes = append([]string(nil), r.notes...)
+	}
 }
 
 func (r *Run) result() Result {
 	res := Result{
 		States: append([]string(nil), r.states...), Orders: append([]Order(nil), r.orders...), Stop: r.stopReason,
 		FightUnresolved: r.fightUnresolved,
+		Notes:           append([]string(nil), r.notes...),
 	}
 	if r.rec != nil {
 		res.Summary = r.rec.sum

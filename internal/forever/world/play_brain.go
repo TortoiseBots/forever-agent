@@ -42,17 +42,50 @@ type castRefusal struct {
 	until  time.Time
 }
 
+type castTargetKey struct {
+	spell  uint32
+	target wire.GUID
+}
+
+const maxCastTargetRefusals = 64
+
+func targetSpecificRefusal(outcome string) bool {
+	norm := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(outcome)), "_", " ")
+	switch norm {
+	case "bad targets", "bad implicit targets", "targets dead", "target dead",
+		"out of range", "too close", "line of sight", "target not in line of sight",
+		"not infront", "not in front", "unit not infront", "unit not in front",
+		"immune", "target enemy", "target friendly", "target gone":
+		return true
+	}
+	return false
+}
+
 // Cast is the Player port's cast: one spell through the session's cast port, at target (zero is the caster). A
 // refusal the server names is the outcome; the fifth identical refusal in a row holds the spell, and a later call
-// answers an error before anything is sent.
+// answers an error before anything is sent. Target-specific refusals are tracked per (spell, target) and exclude
+// confirmed dead, departed, or unattackable targets so alternating targets or unrelated deaths do not defeat or
+// falsely trigger the spell-wide hold.
 func (p *playPlayer) Cast(ctx context.Context, spell uint32, target wire.GUID) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	s := p.s
 	now := s.Now()
-	if h, ok := p.castRefused[spell]; ok && !h.until.IsZero() && now.Before(h.until) {
-		return "", fmt.Errorf("cast: spell %d is held after %d refusals (%s)", spell, h.count, h.reason)
+	if h, ok := p.castRefused[spell]; ok && !h.until.IsZero() {
+		if now.Before(h.until) {
+			return "", fmt.Errorf("cast: spell %d is held after %d refusals (%s)", spell, h.count, h.reason)
+		}
+		delete(p.castRefused, spell)
+	}
+	tkey := castTargetKey{spell: spell, target: target}
+	if !target.IsZero() {
+		if h, ok := p.castTargetRefused[tkey]; ok && !h.until.IsZero() {
+			if now.Before(h.until) {
+				return "", fmt.Errorf("cast: spell %d is held on %s after %d refusals (%s)", spell, target, h.count, h.reason)
+			}
+			delete(p.castTargetRefused, tkey)
+		}
 	}
 	outcome, err := p.castPort(ctx, spell, target)
 	if err != nil {
@@ -60,7 +93,48 @@ func (p *playPlayer) Cast(ctx context.Context, spell uint32, target wire.GUID) (
 	}
 	if outcome == "success" {
 		delete(p.castRefused, spell)
+		if !target.IsZero() {
+			delete(p.castTargetRefused, tkey)
+		}
 		return outcome, nil
+	}
+	if targetSpecificRefusal(outcome) && !target.IsZero() {
+		if s.world != nil {
+			if _, liveErr := s.liveUnit(target); liveErr != nil {
+				return outcome, nil
+			}
+		}
+		if p.castTargetRefused == nil {
+			p.castTargetRefused = map[castTargetKey]castRefusal{}
+		}
+		h := p.castTargetRefused[tkey]
+		if h.reason != outcome {
+			h = castRefusal{reason: outcome}
+		}
+		h.count++
+		if h.count >= playCastRefusalLimit {
+			h.until = now.Add(playCastRefusalHold)
+			s.opts.logf("play: spell %d on %s: the server refused it %q %d times in a row; holding it for %s",
+				spell, target, outcome, h.count, playCastRefusalHold)
+		}
+		if len(p.castTargetRefused) >= maxCastTargetRefusals {
+			for k, v := range p.castTargetRefused {
+				if v.until.IsZero() || !now.Before(v.until) {
+					delete(p.castTargetRefused, k)
+				}
+			}
+			if len(p.castTargetRefused) >= maxCastTargetRefusals {
+				for k := range p.castTargetRefused {
+					delete(p.castTargetRefused, k)
+					break
+				}
+			}
+		}
+		p.castTargetRefused[tkey] = h
+		return outcome, nil
+	}
+	if !target.IsZero() {
+		delete(p.castTargetRefused, tkey)
 	}
 	h := p.castRefused[spell]
 	if h.reason != outcome {
@@ -98,6 +172,7 @@ func (p *playPlayer) tickBrain(ctx context.Context, longCast bool) {
 	if p.brain == nil {
 		return
 	}
+	p.brain.SetRestOK(!longCast)
 	p.brainLongCast = longCast
 	p.brain.Tick(ctx)
 	p.brainLongCast = false
@@ -273,30 +348,58 @@ func (g *playBrainGame) Selected() neutral.GUID {
 	return g.brainGame.Selected()
 }
 
-// Units is the model's units with the run's own fight target marked as the fight: the driver's kill order is
-// authoritative, so the mob the leader swings at is hostile to it and in combat with the party even when the
-// snapshot cannot prove either (a server whose faction data answers nothing for the mob's template, a combat flag
-// no packet has set yet). Without this the brain saw no fight at all on live ForeverCore and cast only its self
-// buffs. Every other unit keeps the reaction the server's own data gives it, and the kill order cannot force a
-// unit that is not a fight: a player, an interactive NPC (an escort, questgiver or vendor) or one the server
-// calls friendly or neutral stays out.
+// Units is the model's units with the run's own fight target and any in-combat unknown-reaction attacker of the party
+// marked as the fight: the driver's kill order is authoritative, and on live ForeverCore (empty faction data) a mob
+// attacking the player or a party member has no known reaction either. The run's target counts from the moment the
+// run names it, before the walk into the swing. A dead unit, a player, an interactive NPC, or a unit the server's
+// faction data calls friendly or neutral stays out.
 func (g *playBrainGame) Units() []neutral.Unit {
 	out := g.brainGame.Units()
-	if !g.p.attacking || g.p.target.IsZero() {
-		return out
+	var targetID neutral.GUID
+	if !g.p.target.IsZero() {
+		targetID = g.guids.brain(g.p.target)
 	}
-	id := g.guids.brain(g.p.target)
+	party := g.partyTargetGUIDs(out)
 	for i := range out {
-		if out[i].GUID != id {
+		if targetID != 0 && out[i].GUID == targetID {
+			if g.mayBeTheFight(out[i]) {
+				out[i].Hostile = true
+				out[i].InCombat = true
+			}
 			continue
 		}
-		if g.mayBeTheFight(out[i]) {
+		if !out[i].Hostile && out[i].InCombat && party[out[i].Target] && g.mayBeTheFight(out[i]) {
 			out[i].Hostile = true
-			out[i].InCombat = true
 		}
-		break
 	}
 	return out
+}
+
+func (g *playBrainGame) partyTargetGUIDs(out []neutral.Unit) map[neutral.GUID]bool {
+	targets := map[neutral.GUID]bool{}
+	if self := g.p.s.selfOrMover(); !self.IsZero() {
+		targets[g.guids.brain(self)] = true
+	}
+	p := g.p.s.party
+	if p == nil || !p.RosterValid {
+		return targets
+	}
+	deadInView := map[neutral.GUID]bool{}
+	for i := range out {
+		if out[i].Dead || (out[i].MaxHealth > 0 && out[i].Health == 0) {
+			deadInView[out[i].GUID] = true
+		}
+	}
+	for _, m := range p.SnapshotOf() {
+		if !m.Connected || (m.Full && m.Health == 0) {
+			continue
+		}
+		id := g.guids.brain(m.GUID)
+		if !deadInView[id] {
+			targets[id] = true
+		}
+	}
+	return targets
 }
 
 // mayBeTheFight says whether the run's own target can be forced into the fight. A dead unit, a player, an
@@ -304,7 +407,8 @@ func (g *playBrainGame) Units() []neutral.Unit {
 // the server does not name can: that is the live ForeverCore shape (empty faction data) where the run's own kill
 // order is the only evidence there is.
 func (g *playBrainGame) mayBeTheFight(u neutral.Unit) bool {
-	if u.Dead || (u.Health == 0 && u.MaxHealth > 0) || u.Type == "player" || u.NPCFlags != 0 {
+	if u.Dead || (u.Health == 0 && u.MaxHealth > 0) || u.Type == "player" || u.NPCFlags != 0 ||
+		u.Flags&(unitFlagNonAttackable|unitFlagNotAttackable|unitFlagNonAttackable2) != 0 {
 		return false
 	}
 	if u.Faction == 0 {
@@ -319,10 +423,20 @@ func (g *playBrainGame) mayBeTheFight(u neutral.Unit) bool {
 // selection, so ordinary damage and pet attacks stay on the skull the party was ordered onto. An interrupt or a heal
 // names its own unit in its cast.
 func (g *playBrainGame) Focus() neutral.GUID {
-	if !g.p.attacking || g.p.target.IsZero() {
+	if g.p.target.IsZero() {
 		return 0 // outside the run's fight (the REST tick): no skull to follow
 	}
 	return g.guids.brain(g.p.target)
+}
+
+// Hit is the brain's HitGame over the session's own combat packets: the run has seen the tank land damage on the mob
+// its opening delay waits for.
+func (g *playBrainGame) Hit(attacker, victim neutral.GUID) bool {
+	a, b := g.guids.wire(attacker), g.guids.wire(victim)
+	if a.IsZero() || b.IsZero() {
+		return false
+	}
+	return g.p.s.Hit(a, b)
 }
 
 // Attack and Target are the run's: the fight tick starts the swing and holds the skull, and a brain that selected
@@ -359,7 +473,7 @@ func (g *playBrainGame) Cast(ctx context.Context, spell uint32, target neutral.G
 		return err
 	}
 	if outcome != "success" {
-		return fmt.Errorf("cast: the server refused the spell: %s", outcome)
+		return brain.CastRefusedError{Spell: spell, Target: target, Reason: outcome}
 	}
 	return nil
 }
