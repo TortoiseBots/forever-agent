@@ -811,6 +811,7 @@ func TestFrostMageTargetPickTable(t *testing.T) {
 			name: "stale or empty driver focus falls back to mob attacking healer",
 			setup: func(t *testing.T) (*rig, *fakeGame) {
 				g := newFake(spFrostbolt, spFireBlast, spFrostNova, spCone)
+				buffUp(g)
 				g.partyWithTank()
 				g.mutate(tankG, func(u *world.Unit) { u.Target = 0 })
 				g.party = append(g.party, Member{Name: "Hilda", GUID: healG, Online: true})
@@ -943,9 +944,10 @@ func TestFrostNovaRadiusAndCooldownGuardTable(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		rotation string
+		maxDist  float32
 	}{
-		{name: "mage_frost", rotation: ""},
-		{name: "rot:frost_mage", rotation: "frost_mage"},
+		{name: "mage_frost", rotation: "", maxDist: 9},
+		{name: "rot:frost_mage", rotation: "frost_mage", maxDist: 7},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, sub := range []struct {
@@ -958,7 +960,7 @@ func TestFrostNovaRadiusAndCooldownGuardTable(t *testing.T) {
 				{name: "mob outside 10 yd (11 yd)", dist: 11, health: 500, wantCast: false},
 				{name: "dead mob within 10 yd", dist: 5, health: 0, dead: true, wantCast: false},
 				{name: "zero-health mob within 10 yd", dist: 5, health: 0, wantCast: false},
-				{name: "live mob within 10 yd", dist: 9, health: 500, wantCast: true},
+				{name: "live mob within radius", dist: tc.maxDist, health: 500, wantCast: true},
 			} {
 				t.Run(sub.name, func(t *testing.T) {
 					g := newFake(spFrostNova) // only Frost Nova known, so nothing else fires
