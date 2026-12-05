@@ -205,12 +205,18 @@ func TestPlayAliveReleaseWalksAndEnters(t *testing.T) {
 }
 
 // TestPlayAliveReleaseWalksTheOutsideRoute: the plan's outside_route points are walked in order, before the portal, by
-// an alive character walking back in.
+// an alive character walking back in, when the portal is not reachable in one route from the graveyard.
 func TestPlayAliveReleaseWalksTheOutsideRoute(t *testing.T) {
 	plan := playFightPlan()
 	plan.OutsideRoute = []dungeon.Point{{X: 90}, {X: 95}}
+	portal := Vec3{100, 0, 0}
 	var aliveWalks []Vec3
-	rig := aliveReleaseRig(t, plan, nil, func(f *PlayFake) {
+	rig := aliveReleaseRig(t, plan, func(from, to Vec3) navmesh.Route {
+		if to == portal && f1(from, to) > 25 {
+			return navmesh.Route{Kind: navmesh.RoutePartial, Points: []Vec3{from, {from[0] - 10, from[1], from[2]}}, Start: from, End: Vec3{from[0] - 10, from[1], from[2]}}
+		}
+		return navmesh.Route{Kind: navmesh.RouteComplete, Points: []Vec3{from, to}, Start: from, End: to}
+	}, func(f *PlayFake) {
 		f.Graveyard = Vec3{140, 0, 0}
 		f.OnWalk = func(f *PlayFake, to Vec3) {
 			if f.Released && f.SelfMap == 1 && f.SelfPhase == PhaseAlive {
@@ -230,6 +236,122 @@ func TestPlayAliveReleaseWalksTheOutsideRoute(t *testing.T) {
 		if dist3(aliveWalks[i], want[i]) > 0.5 {
 			t.Fatalf("alive walks = %v; want %v", aliveWalks, want)
 		}
+	}
+}
+
+// TestPlayAliveReleaseReachesThePortalByOutsideRoute: the plan's step-wise point is a mesh seam the direct route
+// cannot pass: the alive walk reaches the point (its route ends on it), and from there the portal is one complete
+// route, so the run walks back in instead of stopping recover:path.
+func TestPlayAliveReleaseReachesThePortalByOutsideRoute(t *testing.T) {
+	plan := playFightPlan()
+	bridge := Vec3{115, 0, 0}
+	plan.OutsideRoute = []dungeon.Point{{X: 115}}
+	portal := Vec3{100, 0, 0}
+	var aliveWalks []Vec3
+	rig := aliveReleaseRig(t, plan, func(from, to Vec3) navmesh.Route {
+		if to == bridge && f1(from, to) > 2 {
+			return navmesh.Route{Kind: navmesh.RoutePartial, Points: []Vec3{from, bridge}, Start: from, End: bridge}
+		}
+		if to == portal && f1(from, to) > 25 {
+			end := Vec3{125, 0, 0}
+			return navmesh.Route{Kind: navmesh.RoutePartial, Points: []Vec3{from, end}, Start: from, End: end}
+		}
+		return navmesh.Route{Kind: navmesh.RouteComplete, Points: []Vec3{from, to}, Start: from, End: to}
+	}, func(f *PlayFake) {
+		f.Graveyard = Vec3{140, 0, 0}
+		f.OnWalk = func(f *PlayFake, to Vec3) {
+			if f.Released && f.SelfMap == 1 && f.SelfPhase == PhaseAlive {
+				aliveWalks = append(aliveWalks, to)
+			}
+		}
+	})
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop == "recover:path" {
+		t.Fatal("the walk ended recover:path although the step-wise point reached the portal")
+	}
+	if evs := playTraceEvents(t, res, "ghost_path_failed"); len(evs) != 0 {
+		t.Fatalf("ghost_path_failed events = %v; want none", evs)
+	}
+	if len(aliveWalks) < 2 || dist3(aliveWalks[0], bridge) > 0.5 || dist3(aliveWalks[len(aliveWalks)-1], portal) > 0.5 {
+		t.Fatalf("alive walks = %v; want the step-wise point then the portal", aliveWalks)
+	}
+	if rig.fake.Triggers < 2 {
+		t.Fatalf("triggers = %d; want the entrance taken after the walk", rig.fake.Triggers)
+	}
+}
+
+// TestPlayAliveReleaseStopsWhenTheLeaderDiesOnTheWalkBack: a leader killed outside does not walk on and does not send
+// the entrance trigger as a corpse; the run stops with its own reason.
+func TestPlayAliveReleaseStopsWhenTheLeaderDiesOnTheWalkBack(t *testing.T) {
+	plan := playFightPlan()
+	bridge := Vec3{115, 0, 0}
+	plan.OutsideRoute = []dungeon.Point{{X: 115}}
+	portal := Vec3{100, 0, 0}
+	rig := aliveReleaseRig(t, plan, func(from, to Vec3) navmesh.Route {
+		if to == bridge && f1(from, to) > 2 {
+			return navmesh.Route{Kind: navmesh.RoutePartial, Points: []Vec3{from, bridge}, Start: from, End: bridge}
+		}
+		if to == portal && f1(from, to) > 25 {
+			end := Vec3{125, 0, 0}
+			return navmesh.Route{Kind: navmesh.RoutePartial, Points: []Vec3{from, end}, Start: from, End: end}
+		}
+		return navmesh.Route{Kind: navmesh.RouteComplete, Points: []Vec3{from, to}, Start: from, End: to}
+	}, func(f *PlayFake) {
+		f.Graveyard = Vec3{140, 0, 0}
+		f.OnWalk = func(f *PlayFake, to Vec3) {
+			if f.Released && dist3(to, bridge) < 0.5 {
+				f.SelfPhase = PhaseDead // killed on the way to the step-wise point
+			}
+		}
+	})
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "revive walk: leader died" {
+		t.Fatalf("stop = %q; want revive walk: leader died", res.Stop)
+	}
+	if rig.fake.Triggers != 1 {
+		t.Fatalf("triggers = %d; want only the entry before the death (no trigger sent as a corpse)", rig.fake.Triggers)
+	}
+	if evs := playTraceEvents(t, res, "ghost_path_failed"); len(evs) != 0 {
+		t.Fatalf("ghost_path_failed events = %v; want none: the death is its own stop", evs)
+	}
+}
+
+// TestPlayAliveReleaseStopsWhenALegGainsNothing: the live walk back's shape: the first route takes 20 yd off the
+// portal, the replan from its end gains nothing, and the run stops recover:path with alive true.
+func TestPlayAliveReleaseStopsWhenALegGainsNothing(t *testing.T) {
+	plan := playFightPlan()
+	portal := Vec3{100, 0, 0}
+	rig := aliveReleaseRig(t, plan, func(from, to Vec3) navmesh.Route {
+		if to != portal {
+			return navmesh.Route{Kind: navmesh.RouteComplete, Points: []Vec3{from, to}, Start: from, End: to}
+		}
+		if f1(from, to) <= 2 {
+			return navmesh.Route{Kind: navmesh.RouteComplete, Points: []Vec3{from, to}, Start: from, End: to}
+		}
+		endX := from[0] - 20
+		if endX < 120 {
+			endX = 120
+		}
+		end := Vec3{endX, from[1], from[2]}
+		return navmesh.Route{Kind: navmesh.RoutePartial, Points: []Vec3{from, end}, Start: from, End: end}
+	}, func(f *PlayFake) { f.Graveyard = Vec3{140, 0, 0} })
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "recover:path" {
+		t.Fatalf("stop = %q; want recover:path", res.Stop)
+	}
+	evs := playTraceEvents(t, res, "ghost_path_failed")
+	if len(evs) != 1 {
+		t.Fatalf("ghost_path_failed events = %v; want one", evs)
+	}
+	d := evs[0].D
+	if alive, _ := d["alive"].(bool); !alive {
+		t.Fatalf("ghost_path_failed = %v; want alive true", d)
+	}
+	if left, _ := d["left_yd"].(float64); left < 19 || left > 21 {
+		t.Fatalf("ghost_path_failed left_yd = %v; want about 20", d["left_yd"])
+	}
+	if kind, _ := d["kind"].(string); kind != "partial" {
+		t.Fatalf("ghost_path_failed kind = %v; want partial", d["kind"])
 	}
 }
 
@@ -306,15 +428,23 @@ func f1(a, b Vec3) float64 {
 	return math.Sqrt(dx*dx + dy*dy)
 }
 
-// TestPlayTravelWalksTheOutsideRoute: TRAVEL walks the plan's outside_route points in order before the portal, as the
-// recovery does.
+// TestPlayTravelWalksTheOutsideRoute: TRAVEL walks the plan's outside_route points in order before the portal when the
+// portal is not reachable in one route, as the recovery does.
 func TestPlayTravelWalksTheOutsideRoute(t *testing.T) {
 	plan := playPlan()
 	plan.OutsideRoute = []dungeon.Point{{X: 50}, {X: 80}}
+	portal := Vec3{100, 0, 0}
 	var walks []Vec3
 	route := mustPlayRoute(t, plan)
 	rig := newPlayRigOn(t, route, func(f *PlayFake) {
 		f.SelfPos = Vec3{40, 0, 0}
+		f.PathFunc = func(from, to Vec3) navmesh.Route {
+			if to == portal && f1(from, to) > 30 {
+				end := Vec3{from[0] + 5, from[1], from[2]}
+				return navmesh.Route{Kind: navmesh.RoutePartial, Points: []Vec3{from, end}, Start: from, End: end}
+			}
+			return navmesh.Route{Kind: navmesh.RouteComplete, Points: []Vec3{from, to}, Start: from, End: to}
+		}
 		f.OnWalk = func(f *PlayFake, to Vec3) {
 			if f.SelfMap == 1 && !f.Released {
 				walks = append(walks, to)
@@ -333,6 +463,101 @@ func TestPlayTravelWalksTheOutsideRoute(t *testing.T) {
 		if dist3(walks[i], want[i]) > 0.5 {
 			t.Fatalf("walks = %v; want %v", walks, want)
 		}
+	}
+}
+
+// TestPlayTravelWalksAPartialOutsidePoint: from the graveyard side the step-wise point's own route is partial and
+// ends on it (a mesh seam); TRAVEL walks it instead of stopping walk:partial, and then the portal, which is one
+// complete route from there. A route that ends short of an outside point keeps the walk:partial stop.
+func TestPlayTravelWalksAPartialOutsidePoint(t *testing.T) {
+	plan := playPlan()
+	plan.OutsideRoute = []dungeon.Point{{X: 90}}
+	portal := Vec3{100, 0, 0}
+	seam := Vec3{90, 0, 0}
+	var walks []Vec3
+	route := mustPlayRoute(t, plan)
+	rig := newPlayRigOn(t, route, func(f *PlayFake) {
+		f.SelfPos = Vec3{140, 0, 0}
+		f.PathFunc = func(from, to Vec3) navmesh.Route {
+			if to == seam && f1(from, to) > 2 {
+				return navmesh.Route{Kind: navmesh.RoutePartial, Points: []Vec3{from, seam}, Start: from, End: seam}
+			}
+			if to == portal && f1(from, to) > 25 {
+				end := Vec3{125, 0, 0}
+				return navmesh.Route{Kind: navmesh.RoutePartial, Points: []Vec3{from, end}, Start: from, End: end}
+			}
+			return navmesh.Route{Kind: navmesh.RouteComplete, Points: []Vec3{from, to}, Start: from, End: to}
+		}
+		f.OnWalk = func(f *PlayFake, to Vec3) {
+			if f.SelfMap == 1 && !f.Released {
+				walks = append(walks, to)
+			}
+		}
+	})
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "clear" {
+		t.Fatalf("stop = %q; want clear: the seam point's partial route ends on it\n%s", res.Stop, strings.Join(res.States, " "))
+	}
+	want := []Vec3{{90, 0, 0}, {100, 0, 0}}
+	if len(walks) != len(want) {
+		t.Fatalf("walks = %v; want %v", walks, want)
+	}
+	for i := range want {
+		if dist3(walks[i], want[i]) > 0.5 {
+			t.Fatalf("walks = %v; want %v", walks, want)
+		}
+	}
+}
+
+// TestPlayTravelStopsShortOfAnOutsidePoint: a route to a step-wise point that ends away from it is still
+// walk:partial: only a route that reaches the point (a seam) is an arrival.
+func TestPlayTravelStopsShortOfAnOutsidePoint(t *testing.T) {
+	plan := playPlan()
+	plan.OutsideRoute = []dungeon.Point{{X: 90}}
+	seam := Vec3{90, 0, 0}
+	portal := Vec3{100, 0, 0}
+	route := mustPlayRoute(t, plan)
+	rig := newPlayRigOn(t, route, func(f *PlayFake) {
+		f.SelfPos = Vec3{140, 0, 0}
+		f.PathFunc = func(from, to Vec3) navmesh.Route {
+			if to == seam {
+				end := Vec3{to[0] + 20, to[1], to[2]}
+				return navmesh.Route{Kind: navmesh.RoutePartial, Points: []Vec3{from, end}, Start: from, End: end}
+			}
+			if to == portal && f1(from, to) > 25 {
+				end := Vec3{125, 0, 0}
+				return navmesh.Route{Kind: navmesh.RoutePartial, Points: []Vec3{from, end}, Start: from, End: end}
+			}
+			return navmesh.Route{Kind: navmesh.RouteComplete, Points: []Vec3{from, to}, Start: from, End: to}
+		}
+	})
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "walk:partial" {
+		t.Fatalf("stop = %q; want walk:partial: the route ends 20 yd off the outside point", res.Stop)
+	}
+}
+
+// TestPlayTravelSkipsTheOutsideRouteInOneRoute: a character whose own walk reaches the portal in one route (or stands
+// inside its reach) does not walk the step-wise ground, which would take it away from the portal.
+func TestPlayTravelSkipsTheOutsideRouteInOneRoute(t *testing.T) {
+	plan := playPlan()
+	plan.OutsideRoute = []dungeon.Point{{X: 50}, {X: 80}}
+	var walks []Vec3
+	route := mustPlayRoute(t, plan)
+	rig := newPlayRigOn(t, route, func(f *PlayFake) {
+		f.SelfPos = Vec3{40, 0, 0}
+		f.OnWalk = func(f *PlayFake, to Vec3) {
+			if f.SelfMap == 1 && !f.Released {
+				walks = append(walks, to)
+			}
+		}
+	})
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "clear" {
+		t.Fatalf("stop = %q; want clear", res.Stop)
+	}
+	if len(walks) != 1 || dist3(walks[0], Vec3{100, 0, 0}) > 0.5 {
+		t.Fatalf("walks = %v; want only the portal (the direct route is complete)", walks)
 	}
 }
 

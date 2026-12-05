@@ -166,8 +166,18 @@ func (p *playRun) ghostRun(ctx context.Context) bool {
 		p.rec.Event(p.now(), "revived_outside", map[string]any{"map": p.selfMap})
 	}
 	if p.selfMap == portal.Map {
-		points := append(append([]Vec3(nil), p.route.OutsideRoute...), portal.Pos)
+		// The plan's step-wise ground is walked only when the portal is not reachable in one route from where the
+		// character stands: a revive at the cave mouth (or a run that starts there) would otherwise walk the ridge
+		// route backwards.
+		var points []Vec3
+		if len(p.route.OutsideRoute) > 0 && !p.portalInOneRoute(portal.Pos) {
+			points = append(points, p.route.OutsideRoute...)
+		}
+		points = append(points, portal.Pos)
 		for _, pt := range points {
+			if alive && !p.aliveElseStop() {
+				return false
+			}
 			if dist3(p.self, pt) <= p.walkReach(pt) {
 				continue
 			}
@@ -178,6 +188,9 @@ func (p *playRun) ghostRun(ctx context.Context) bool {
 			} else if !p.ghostWalk(ctx, pt) {
 				return false
 			}
+		}
+		if alive && !p.aliveElseStop() {
+			return false // no entrance trigger from a corpse
 		}
 	}
 	if p.selfMap != p.route.Map {
@@ -231,6 +244,27 @@ func (p *playRun) walkReach(to Vec3) float64 {
 		return p.route.Portal.ReachAt()
 	}
 	return PlayArriveYd
+}
+
+// portalInOneRoute says whether the character's own walk reaches the portal from where it stands, without the plan's
+// outside_route: a complete navmesh route, or already inside the portal's reach. The outside_route is the step-wise
+// ground for when it does not (docs/manual/dungeons/plans.md); the walker's error is the walk that follows' to report.
+func (p *playRun) portalInOneRoute(to Vec3) bool {
+	if dist3(p.self, to) <= p.walkReach(to) {
+		return true
+	}
+	route, err := p.ports.Walker.Path(p.self, to)
+	return err == nil && route.Kind == navmesh.RouteComplete
+}
+
+// aliveElseStop re-reads the character's phase during the alive walk back. A leader killed outside the instance must
+// not walk on (or send the entrance trigger as a corpse): the run stops with its own reason, not a generic recover.
+func (p *playRun) aliveElseStop() bool {
+	if p.ports.Player.Phase() == PhaseAlive {
+		return true
+	}
+	p.stop("revive walk: leader died")
+	return false
 }
 
 // ghostTries is how many routes a released ghost walks for the portal: a partial route is walked to its end and the
@@ -290,6 +324,9 @@ func (p *playRun) walkAliveOutside(ctx context.Context, to Vec3) bool {
 		return p.ghostPathFailed(to, kind, true, points)
 	}
 	for try := 1; ; try++ {
+		if !p.aliveElseStop() {
+			return false
+		}
 		from := p.self
 		left := dist3(from, to)
 		route, err := p.ports.Walker.Path(from, to)
@@ -304,6 +341,9 @@ func (p *playRun) walkAliveOutside(ctx context.Context, to Vec3) bool {
 			if err := p.ports.Walker.Walk(ctx, seg); err != nil {
 				p.playerErr(err, "recover")
 				return false
+			}
+			if !p.aliveElseStop() {
+				return false // a leader killed on the walk back does not walk on
 			}
 		}
 		p.refreshSelf()

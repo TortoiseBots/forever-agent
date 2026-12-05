@@ -887,13 +887,17 @@ func (p *playRun) travel(ctx context.Context) string {
 	}
 	p.refreshSelf()
 	if p.selfMap == portal.Map {
-		for _, pt := range p.route.OutsideRoute {
-			if dist3(p.self, pt) <= PlayArriveYd {
-				continue
-			}
-			p.walkTo(ctx, pt, false, false)
-			if p.stopReason != "" || p.stall != "" {
-				return ""
+		// The step-wise ground is for a portal the navmesh does not reach in one route: a character already on the
+		// cave-mouth side (or at the portal) must not walk it backwards.
+		if len(p.route.OutsideRoute) > 0 && !p.portalInOneRoute(portal.Pos) {
+			for _, pt := range p.route.OutsideRoute {
+				if dist3(p.self, pt) <= PlayArriveYd {
+					continue
+				}
+				p.walkOutsidePoint(ctx, pt)
+				if p.stopReason != "" || p.stall != "" {
+					return ""
+				}
 			}
 		}
 	}
@@ -1183,6 +1187,44 @@ func (p *playRun) walkToWithin(ctx context.Context, to Vec3, arrive float64, dir
 			p.walkPartial(route, to, "walk")
 			p.stop("walk:" + string(route.Kind))
 			return false
+		}
+		switch p.walkSegments(ctx, SplitRoute(route.Points, PlaySegmentYd)) {
+		case walkStopped, walkPulling:
+			return false
+		case walkChanged:
+			continue
+		}
+		return true
+	}
+	p.stop("walk:mapchange")
+	return false
+}
+
+// walkOutsidePoint walks one of the plan's outside_route points in a live run. A route that ends on the point is an
+// arrival: the mesh's components can meet without a link (a seam), and the recovery's own walk accepts the same end.
+// A route that ends short is walk:partial as for any plan walk, and the walk itself keeps the party checks.
+func (p *playRun) walkOutsidePoint(ctx context.Context, to Vec3) bool {
+	for range 3 {
+		p.refreshSelf()
+		route, err := p.walkGoal(p.self, to)
+		if err != nil {
+			if errors.Is(err, ErrLinkLost) {
+				p.linkLost()
+			} else {
+				p.stop("walk")
+			}
+			return false
+		}
+		if route.Kind != navmesh.RouteComplete {
+			end := to
+			if n := len(route.Points); n > 0 {
+				end = route.Points[n-1]
+			}
+			if dist3(end, to) > PlayArriveYd {
+				p.walkPartial(route, to, "walk")
+				p.stop("walk:" + string(route.Kind))
+				return false
+			}
 		}
 		switch p.walkSegments(ctx, SplitRoute(route.Points, PlaySegmentYd)) {
 		case walkStopped, walkPulling:

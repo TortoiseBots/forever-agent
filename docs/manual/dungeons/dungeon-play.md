@@ -57,7 +57,7 @@ role should, and the milestone's rule turns the run and the judge's findings int
 |---|---|
 | `PREPARE` | Reads its own character: alive, on the outer map and within 300 yd of the plan's portal, not already inside the instance. If a group is already formed, this character must lead it and be its only member that is not one of the named bots. |
 | `FORM` | Adds the four bots in order and waits for each to come online, then sets the loot method (group loot, uncommon threshold) and reads the tank's max health. A module refusal stops the run by its code. A raid group is converted after its first bot is online and laid out after its last add ([below](#a-player-led-raid)). |
-| `TRAVEL` | Walks the plan's `outside_route` points in order (when the plan carries them), then to the plan's portal — when the plan gives the trigger's `radius`, a character already inside it is not walked, one outside it is — and waits until every bot stands within 30 yd (a straggler gets a follow order at 20 s; the run stops at 60 s). |
+| `TRAVEL` | Walks the plan's `outside_route` points in order (when the plan carries them and the portal is not reachable in one route from where it stands), then to the plan's portal — when the plan gives the trigger's `radius`, a character already inside it is not walked, one outside it is — and waits until every bot stands within 30 yd (a straggler gets a follow order at 20 s; the run stops at 60 s). |
 | `ENTER` | Takes the entrance trigger, waits for the group on the plan's map, and summons any bot still outside (a summon on cooldown is waited out once). A player-led raid then gathers at the entrance, every living member within `PlayRaidEntryYd` (35 yd) of the leader, before its first walk ([below](#a-player-led-raid)). |
 | `LEG_WALK` | Walks each leg in segments of at most 15 yd, staying out of the plan's avoid boxes, holding for a live patrol on the way (20 yd, 120 s, with a stillness test so a static hostile is not waited for forever). Before it leaves the stand a fight ended on, and between every segment, it checks the party ([below](#the-party-gate)). A live unit of a group's patrol counts as that group only when it stands on the patrol's path (10 yd, `PatrolPathYd`; the path is the loop the plan lists, its closing leg included): the same entry 100 yd off the path is another fight's add, not this patrol. A patrol the plan gives no path keeps the entry-only rule. |
 | `PULL` / `FIGHT` | Marks the skull, orders the attack, attacks itself 1.5 s after the tank has the skull, re-orders the tank if the skull breaks to a non-tank, and ends the fight when no living unit on a party member remains. |
@@ -156,8 +156,10 @@ cases end differently:
 - **The server revived the character ALIVE at the entrance graveyard** (an instance's entrance graveyard revives at
   the teleport): the run waits up to 5 s for the server's answer before choosing alive over ghost (the revive lands
   with the map change), then records `revived_outside` (`map`) when the character is outside the instance's map, walks the
-  plan's `outside_route` points and then the portal with its normal walk, takes the entrance trigger, and carries on
-  into the wipe/regroup flow. It never makes a ghost walk for an alive character and never waits for the bots at the
+  plan's `outside_route` points (only when its own route to the portal is not complete) and then the portal with its
+  normal walk, takes the entrance trigger, and carries on into the wipe/regroup flow. It re-reads the character's phase
+  after every point and leg: a leader killed on the way back stops `revive walk: leader died` and never sends the
+  entrance trigger as a corpse. It never makes a ghost walk for an alive character and never waits for the bots at the
   portal (they are inside or down); after the map change it goes back to the fight it died in or to the party's
   recovery, as after any death.
 
