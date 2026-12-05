@@ -378,6 +378,58 @@ func TestPlayCastEndsForAMoveOutCast(t *testing.T) {
 	}
 }
 
+// TestPlayFightTickReadsTheMoveOutBeforeTheChase is the other half of the cast watch: the cast it ends must hand
+// the hazard to the fight loop before the swing's walk. A caster inside the boss cast's circle but outside melee
+// reach otherwise spends the tick walking toward the boss, and a cast that resolves in that window is never
+// answered.
+func TestPlayFightTickReadsTheMoveOutBeforeTheChase(t *testing.T) {
+	ctx := context.Background()
+	f, s := portSession(t, 116)
+	f.castSpell = 116
+	f.castNoAnswer = true // the leader's cast is parked until the watch ends it
+	s.nowFn = f.Now
+	if o := s.selfObject(); o != nil {
+		o.Info.Class = brain.ClassMage
+		o.Info.Level = 16
+	}
+	if o, ok := s.world.Object(f.target); ok {
+		o.Info.FactionTemplate = 0
+		o.InCombat = false
+	}
+	var once sync.Once
+	f.beforeWait = func(time.Time) {
+		once.Do(func() {
+			f.server(wire.SMSGSpellStart, buildSpellStart(f.target, f.target, combat.CastGUID(0, 116, 7), 116, 1500, combat.UnitTarget(f.self)))
+		})
+	}
+	p := newPlayPlayer(ctx, s)
+	p.moveOut = []tactics.MoveOut{{Cast: &tactics.SpellRef{Name: "Frostbolt"}, Yards: 10}}
+	s.castWatch = p.moveOutWatch
+	if err := p.useBrain("frost_mage", nil, "run-1"); err != nil {
+		t.Fatalf("useBrain: %v", err)
+	}
+	if err := p.Attack(f.target); err != nil {
+		t.Fatalf("Attack: %v", err)
+	}
+	// Start the fight's clock and pass its opening delay without a fight tick: only the cast is under test here.
+	p.tickBrain(ctx, true)
+	f.now = f.now.Add(2 * time.Second)
+	p.tickBrain(ctx, true)
+	if !f.castSeen {
+		t.Fatalf("the brain did not cast (events: %s)", brainEventKinds(s))
+	}
+	if !p.moveOutPending {
+		t.Fatal("the move_out cast did not reach the fight loop")
+	}
+	moved := f.countCore(wire.CMSGMoveStartForward)
+	if err := p.FightTick(ctx, f.target); err != nil {
+		t.Fatalf("FightTick: %v", err)
+	}
+	if n := f.countCore(wire.CMSGMoveStartForward); n != moved {
+		t.Fatalf("the tick chased %d time(s) after the move_out cast ended the leader's cast; the loop reads the hazard first", n-moved)
+	}
+}
+
 // TestPlayPresetBrainAtSixteenCastsAtTheFightsMob: the live arm that failed on 2026-12-02 was a level-16 leader with
 // `--brain <class default preset>`, not a rotation file, and the mob's template was one the server's faction data did
 // not name. The preset's own class rotation must still cast at the mob the run fights, through the cast port, on the

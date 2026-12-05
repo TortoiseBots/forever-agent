@@ -769,6 +769,9 @@ type playPlayer struct {
 	// moveOutDone is the cast id of the boss cast that already ended one leader cast: while that same cast still
 	// runs the watch lets the leader's casts go, so one hazard ends at most one of them.
 	moveOutDone wire.GUID
+	// moveOutPending says the watch just ended a cast for a boss move_out cast: the fight tick hands the loop the
+	// hazard before the swing's walk, so the leader walks out instead of chasing the boss back into the cast.
+	moveOutPending bool
 }
 
 func newPlayPlayer(ctx context.Context, s *session) *playPlayer {
@@ -889,6 +892,7 @@ func (p *playPlayer) moveOutWatch(now time.Time) bool {
 		return false // this boss cast already ended one leader cast: the next one goes
 	}
 	p.moveOutDone = hazard
+	p.moveOutPending = true // the fight tick reads the hazard before the chase
 	return true
 }
 
@@ -997,6 +1001,12 @@ func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 			return p.StopAttack()
 		}
 		obj = live
+	}
+	if p.moveOutPending {
+		// The brain's cast ended for a boss move_out cast: the loop reads that cast before the swing walks the
+		// leader back toward the boss, into the hazard the cast asks it to leave.
+		p.moveOutPending = false
+		return nil
 	}
 
 	link := s.transport()
