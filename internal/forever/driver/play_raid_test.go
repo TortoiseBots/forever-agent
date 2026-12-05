@@ -1849,3 +1849,30 @@ func TestPlayRaidFullWipeIgnoresAPartyPetAtTheRaise(t *testing.T) {
 		t.Fatalf("revive lines = %d; want one per down bot (%d)", n, len(raidRosterNames(group)))
 	}
 }
+
+// TestPlayRaidFullWipeFindsAClearStandBehindTheGhost: the corridor between the ghost and the corpse is the pack's; the
+// only clear ground inside the reclaim radius lies behind the ghost. The ghost steps back to it and reclaims there, and
+// it never gives up `recover:path` for a corpse the route cannot reach while it already stands in reclaim range.
+func TestPlayRaidFullWipeFindsAClearStandBehindTheGhost(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{60, 0, 0}, rig.route.Map // the corpse 50 yd inside
+	f.SelfPhase = PhaseDead
+	f.PathFunc = func(from, to Vec3) navmesh.Route { return corpseRoute(from, to, 4) }
+	// One hostile blocks the whole corridor toward the corpse; the ground behind the entrance-side stand is clear.
+	blocker := fightGUID(9)
+	f.AddUnit(Unit{GUID: blocker, Entry: 11320, Pos: Vec3{40, 0, 0}, HP: 1000, MaxHP: 1000})
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if f.Reclaims != 1 {
+		t.Fatalf("reclaims = %d; want the corpse reclaimed once", f.Reclaims)
+	}
+	if left := dist3(f.SelfPos, Vec3{60, 0, 0}); left > playCorpseReach {
+		t.Fatalf("the leader reclaimed %.1f yd from the corpse; want within %.0f yd", left, playCorpseReach)
+	}
+	if near := dist3(f.SelfPos, Vec3{40, 0, 0}); near < reviveSafeYd {
+		t.Fatalf("the leader was raised %.1f yd from the live hostile; want a clear stand (%.0f yd)", near, reviveSafeYd)
+	}
+}

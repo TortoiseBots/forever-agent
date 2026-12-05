@@ -222,8 +222,8 @@ inside the instance, past the server's reclaim delay, and reclaims it (`CMSG_REC
 first point within the reclaim radius that no live hostile stands within 40 yd of — a raise inside the pack that wiped
 the raid comes back down at once — and only walks on to the corpse itself when no point of the route is clear. The
 ground under the stand is read again before every reclaim, so a patrol that walks onto it during the delay sends the
-ghost to another clear point in reach, or makes it wait the pack out (`corpse_pack`), and no reclaim goes out with a
-live hostile within 40 yd. Each step is a trace event: `corpse_query`, `corpse_walk` and `corpse_reach` with the yards left, `reclaim_wait` with the announced delay,
+ghost to another clear point in reach — a stand behind the ghost counts, not only the corridor toward the corpse — or
+makes it wait the pack out (`corpse_pack`), and no reclaim goes out with a live hostile within 40 yd. Each step is a trace event: `corpse_query`, `corpse_walk` and `corpse_reach` with the yards left, `reclaim_wait` with the announced delay,
 one `reclaim_sent` per packet, and `alive_inside` once the leader stands alive on the instance's map. A reclaim the
 server ignores, answers too early or refuses from outside its radius is retried on the next poll — the walk is redone
 when the ground says the ghost left the corpse's reach — for up to five minutes; a corpse on another map stops the run

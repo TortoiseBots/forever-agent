@@ -290,7 +290,9 @@ func (p *playRun) corpseRun(ctx context.Context, until time.Time) bool {
 					p.rec.Event(p.now(), "corpse_pack", map[string]any{"near_yd": near})
 					lastPack = near
 				}
-				if !p.corpseWalk(ctx, corpse.Pos, deadline) {
+				// A clear stand may lie behind the ghost (the route back out of the corridor), not only between it
+				// and the corpse: the ring around the corpse is searched, not just the route in.
+				if !p.clearStandAround(ctx, corpse.Pos, deadline) {
 					return false
 				}
 				p.refreshSelf()
@@ -351,6 +353,59 @@ func (p *playRun) corpseRun(ctx context.Context, until time.Time) bool {
 			return false
 		}
 	}
+}
+
+// clearStandAround moves the ghost to a clear stand within the reclaim radius of its corpse when the ground it holds
+// has a live pack on it: eight points just inside the radius around the corpse, each clear of live hostiles and
+// reachable on the navmesh from where the ghost stands, nearest first — a stand behind the ghost counts as one. It
+// reports true when a clear stand was reached or none exists (the caller waits the pack out); false only on a lost
+// link or a spent budget.
+func (p *playRun) clearStandAround(ctx context.Context, corpse Vec3, deadline time.Time) bool {
+	p.refreshSelf()
+	units := p.ports.World.Units()
+	bestD := math.Inf(1)
+	var best navmesh.Route
+	for i := range 8 {
+		angle := float64(i) * math.Pi / 4
+		at := Vec3{
+			corpse[0] + float32(math.Cos(angle)*(playCorpseReach-2)),
+			corpse[1] + float32(math.Sin(angle)*(playCorpseReach-2)),
+			corpse[2],
+		}
+		if d := dist3(p.self, at); d >= bestD {
+			continue
+		}
+		route, err := p.ports.Walker.Path(p.self, at)
+		if err != nil {
+			p.playerErr(err, "recover")
+			return false
+		}
+		if route.Kind == navmesh.RouteNone || len(route.Points) == 0 {
+			continue
+		}
+		end := route.Points[len(route.Points)-1]
+		if dist3(end, corpse) > playCorpseReach || p.reviveNearestYd(end, units) <= reviveSafeYd {
+			continue
+		}
+		bestD, best = dist3(p.self, end), route
+	}
+	if math.IsInf(bestD, 1) {
+		return true // no clear stand is reachable: the caller waits the pack out
+	}
+	for _, seg := range SplitRoute(best.Points, PlaySegmentYd) {
+		if p.ports.Player.Phase() == PhaseAlive {
+			return true
+		}
+		if p.corpseExpired(deadline) {
+			return false
+		}
+		if err := p.ports.Walker.Walk(ctx, seg); err != nil {
+			p.playerErr(err, "recover")
+			return false
+		}
+	}
+	p.refreshSelf()
+	return true
 }
 
 // corpseQuery asks where the corpse lies, bounded by the corpse run's deadline so the answer cannot outlive it.
