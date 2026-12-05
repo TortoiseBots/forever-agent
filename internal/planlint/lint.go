@@ -18,6 +18,9 @@ import (
 // The lints.
 const (
 	LintWater    = "water"
+	// LintSwim is information only: a move, pull or boss row the map probe found in deep water, which the module's run
+	// swims at the surface with AiPlayerbot.DungeonRunSwim = 1. It never fails the check.
+	LintSwim     = "swim"
 	LintOffFloor = "off-floor"
 	LintEdge     = "edge"
 	LintLedge    = "ledge"
@@ -93,7 +96,7 @@ type Finding struct {
 	Step int    `json:"step"`
 	Leg  int    `json:"leg"`
 	Kind string `json:"kind"`
-	// Lint is LintWater, LintOffFloor, LintEdge, LintLedge, LintShortHop, LintAggro or LintPatrol.
+	// Lint is LintWater, LintSwim, LintOffFloor, LintEdge, LintLedge, LintShortHop, LintAggro or LintPatrol.
 	Lint  string        `json:"lint"`
 	Point dungeon.Point `json:"point"`
 	// From is the point before the row (the short hop's other end); nil for a lint of the point alone.
@@ -182,6 +185,7 @@ func Lint(rows planexport.Rows, nav Nav, opt Options) ([]Finding, error) {
 		out = append(out, c.checkClimbAnchor(i, s)...)
 		out = append(out, c.checkBothEndsWater(i, s)...)
 		out = append(out, c.checkRiverBelow(i, s)...)
+		out = append(out, c.checkSwim(i, s)...)
 		out = append(out, c.checkJoiners(i, s)...)
 	}
 	return out, nil
@@ -299,19 +303,21 @@ func (c *checker) point(i int, s planexport.StepRow, p dungeon.Point) ([]Finding
 	switch {
 	case liq.Own:
 		f := c.finding(i, s, LintWater, fmt.Sprintf("the floor %.1f %.1f %.1f is NavWater", p.X, p.Y, liq.Z))
-		if c.gather[i] {
+		if c.gather[i] && s.Flags&planexport.FlagSwim == 0 {
 			f.Severity = SeverityError // a stand, an approach end or a gather anchor in water is a fight the leader refuses
 		}
+		// A swim point (FlagSwim) is a point the run swims at the surface, so water there is information, not a failure.
 		// A plain walk onto the water's own floor is a wade: the module's instance liquid policy is None and its walker
 		// wades the shallows (wailing_caverns' river rows say so and the bot-led run walked them), so it stays a warning.
 		out = append(out, f)
 	case liq.Wet:
 		f := c.finding(i, s, LintWater, fmt.Sprintf("a NavWater floor stands %.1f yd above at %.1f %.1f %.1f within %g yd: the point is under a liquid surface",
 			liq.Z-p.Z, liq.Where[0], liq.Where[1], liq.Z, liq.Radius))
-		if c.gather[i] || (liq.Gap && wetWalkKind(s.Kind)) {
+		if s.Flags&planexport.FlagSwim == 0 && (c.gather[i] || (liq.Gap && wetWalkKind(s.Kind))) {
 			// A stand in water is refused; so is a walk to a point with no floor of its own (the live blackfathom_deeps
 			// refusal): the server's route to it is a swim, and no floor is under it to wade on. A point with its own
-			// floor that stands under a nearby surface is a wade and stays a warning.
+			// floor that stands under a nearby surface is a wade and stays a warning. A swim point is the export's own
+			// answer to that same walk: the run swims it at the surface, so it stays information.
 			f.Severity = SeverityError
 		}
 		out = append(out, f)

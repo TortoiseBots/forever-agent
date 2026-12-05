@@ -49,8 +49,8 @@ func TestEveryPlanHasForeverStatus(t *testing.T) {
 		switch {
 		case p.Name == "ragefire_chasm" && word != ForeverExported:
 			t.Errorf("%s: %q, want %s", f, p.ForeverStatus, ForeverExported)
-		case p.Name == "blackfathom_deeps" && (word != ForeverBlocked || !strings.Contains(p.ForeverStatus, "needs swimming")):
-			t.Errorf("%s: %q, want %s with the reason needs swimming", f, p.ForeverStatus, ForeverBlocked)
+		case p.Name == "blackfathom_deeps" && word != ForeverExported:
+			t.Errorf("%s: %q, want %s (the deep-water legs export with the swim flag)", f, p.ForeverStatus, ForeverExported)
 		case custom[p.Name] && word != ForeverNA:
 			t.Errorf("%s: %q, want %s", f, p.ForeverStatus, ForeverNA)
 		}
@@ -195,13 +195,13 @@ func TestSharedPlansKeepTurtleContent(t *testing.T) {
 		// unit, and its three core spawn rows and the off-tiles point were re-placed in the #301 plan round; the Naralex
 		// event (#314) has none either and exports since gossip and hold rows are carried. The 2026-12-02 Karrz import
 		// round dropped the two Scarlet Turtle bosses and re-anchored the other rows, so those three wings export too;
-		// Blackfathom Deeps matches the data but needs swimming, so it is blocked.
+		// Blackfathom Deeps' deep-water legs export with the swim flag (flag 524288) since 2026-12-05, so it is exported.
 		want := ForeverRefused
 		switch tc.plan {
 		case "wailing_caverns", "wailing_caverns-extra", "scarlet_library", "scarlet_armory", "scarlet_cathedral":
 			want = ForeverExported
 		case "blackfathom_deeps":
-			want = ForeverBlocked
+			want = ForeverExported
 		}
 		if word, _, _ := strings.Cut(p.ForeverStatus, " "); word != want {
 			t.Errorf("%s: forever_status %q, want %s", tc.plan, p.ForeverStatus, want)
