@@ -1266,13 +1266,16 @@ func (f *PlayFake) friendTarget(g wire.GUID) bool {
 }
 
 // Rest sits the agent down; the fake's party is always rested. RestAttacker, when set, is the unit the rest reports
-// as having attacked the character during the wait: the live session's own signal, which can arrive before the unit's
-// target field names a party member.
+// as having attacked the character during the wait, and the report is used once, as the live session's is: a later
+// rest the unit was not seen attacking returns none. The live signal can arrive before the unit's target field names
+// a party member.
 func (f *PlayFake) Rest(ctx context.Context, limit time.Duration) (wire.GUID, error) {
 	if f.OnRest != nil {
 		f.OnRest(f)
 	}
-	return f.RestAttacker, nil
+	g := f.RestAttacker
+	f.RestAttacker = wire.EmptyGUID
+	return g, nil
 }
 
 // Phase is the character's state. A release whose answer is late (ReviveAfter) reads dead until the run's clock passes

@@ -720,6 +720,29 @@ func TestPlayWalkBackFightsTheAttackerTheRestSaw(t *testing.T) {
 	}
 }
 
+// TestPlayWalkBackFightsTheRestsAttackerOnce: a unit the rest reported that the fight cannot finish (it never turns on
+// the party, so the fight drops it as idle) is the walk's fight once. The hint is spent when that fight starts, so the
+// walk does not select the same idle unit again and again on stale evidence.
+func TestPlayWalkBackFightsTheRestsAttackerOnce(t *testing.T) {
+	plan := playFightPlan()
+	attacker := Unit{GUID: fightGUID(86), Entry: 946, Pos: Vec3{260, 0, 0}} // target zero and out of the swing's reach
+	rig := reviveWalkRig(t, plan, func(from, to Vec3) navmesh.Route {
+		return hopRoute(from, to)
+	}, func(f *PlayFake) {
+		f.Graveyard = Vec3{200, 0, 0}
+		f.AddUnit(attacker)
+		f.NoAggro[attacker.GUID] = 100 // the bots' order never turns it on the party
+		f.RestAttacker = attacker.GUID
+	}, nil)
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if fights := playTraceEvents(t, res, "revive_fight"); len(fights) != 1 {
+		t.Fatalf("revive_fight events = %d; want one: the rest's hint selects its unit once (stop %q)", len(fights), res.Stop)
+	}
+	if rig.fake.Triggers < 2 {
+		t.Fatalf("triggers = %d; want the entrance taken after the fight (stop %q)", rig.fake.Triggers, res.Stop)
+	}
+}
+
 // rigUnit finds a scripted unit by guid.
 func rigUnit(f *PlayFake, guid wire.GUID) (Unit, bool) {
 	for _, u := range f.units {

@@ -436,8 +436,8 @@ func (p *playRun) reviveStats(ctx context.Context) bool {
 func (p *playRun) outsideAttacker() (Unit, bool) {
 	units := p.ports.World.Units()
 	if g := p.reviveRestAttacker; !g.IsZero() {
-		// The rest's unit is the walk's fight until it is dead or gone: it may have no party target yet, and the
-		// rest's own check and the walk's must both see the same unit.
+		// The rest's unit may have no party target yet, and the rest's own check and the walk's must see it the same
+		// way; the fight that takes it spends the hint (outsideFight), so it is never selected twice on stale evidence.
 		for _, u := range units {
 			if u.GUID != g {
 				continue
@@ -554,6 +554,11 @@ func (p *playRun) outsideFight(ctx context.Context, u Unit) bool {
 		})
 		p.stop(fmt.Sprintf("revive walk: fights spent: %d counted of %d", p.reviveFightsCounted, p.reviveFights))
 		return false
+	}
+	if u.GUID == p.reviveRestAttacker {
+		// The rest's signal picks the walk's next fight once: a unit this fight does not finish is selected again only
+		// by fresh evidence (its target naming a party member), never by the rest's hint.
+		p.reviveRestAttacker = wire.EmptyGUID
 	}
 	p.reviveFights++
 	p.rec.Event(p.now(), "revive_fight", map[string]any{
@@ -707,6 +712,7 @@ func (p *playRun) walkAliveOutside(ctx context.Context, to Vec3) bool {
 			// stands, not from the segment's old start.
 			p.refreshSelf()
 			seg = resumeSegment(seg, p.self)
+			from := p.self
 			err := p.ports.Walker.Walk(ctx, seg)
 			if !p.aliveElseStop() {
 				return false // a leader killed on the walk back stops before the walk's own error is read
@@ -715,8 +721,10 @@ func (p *playRun) walkAliveOutside(ctx context.Context, to Vec3) bool {
 				p.playerErr(err, "recover")
 				return false
 			}
-			// The route the walk covers is the cap's progress: a route that curves away from the portal still earned it.
-			p.reviveWalkYd += segYd(seg)
+			// The ground the character covered is the cap's progress: a route that curves away from the portal still
+			// earned it, and a hop the walker skipped earns nothing.
+			p.refreshSelf()
+			p.reviveWalkYd += dist3(from, p.self)
 			if !p.outsideClear(ctx) {
 				return false
 			}
@@ -729,15 +737,6 @@ func (p *playRun) walkAliveOutside(ctx context.Context, to Vec3) bool {
 			return failed(string(route.Kind), len(route.Points))
 		}
 	}
-}
-
-// segYd is the length of one walk segment: the route the walk actually covers.
-func segYd(seg [][3]float32) float64 {
-	var d float64
-	for i := 1; i < len(seg); i++ {
-		d += dist3(Vec3(seg[i-1]), Vec3(seg[i]))
-	}
-	return d
 }
 
 // resumeSegment trims a walk segment's leading hops to the one nearest the leader after a fight (or any other move
