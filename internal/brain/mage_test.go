@@ -1,6 +1,7 @@
 package brain
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -737,5 +738,267 @@ func TestABadTargetUnitHoldIsForHarmfulCastsOnly(t *testing.T) {
 	harm := &Action{Name: "bolt", Spell: "Frostbolt", Harmful: true, Target: func(*Ctx) world.GUID { return mobA }}
 	if ok, why := castable(ctx, harm, r.b.mem); ok || why != "bad_target" {
 		t.Fatalf("a harmful cast at the held mob: ok=%v why=%q", ok, why)
+	}
+}
+
+// ---- #353 round 6: target pick, pre-cast target checks and Frost Nova guards ----
+
+func TestFrostMageTargetPickTable(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		setup  func(t *testing.T) (*rig, *fakeGame)
+		wantID world.GUID
+	}{
+		{
+			name: "target kept after first mob dies and tank switches",
+			setup: func(t *testing.T) (*rig, *fakeGame) {
+				r := frost(t)
+				r.g.addUnit(mob(mobA, tankG), 22, 0)
+				r.g.addUnit(mob(mobB, tankG), 24, 0)
+				r.tick(100 * time.Millisecond)
+				r.tick(2200 * time.Millisecond) // bolt at mobA
+				r.g.mutate(mobA, func(u *world.Unit) { u.Dead, u.Health = true, 0 })
+				r.g.mutate(tankG, func(u *world.Unit) { u.Target = mobB })
+				return r, r.g
+			},
+			wantID: mobB,
+		},
+		{
+			name: "target kept after first mob dies with stale tank target via party attacker",
+			setup: func(t *testing.T) (*rig, *fakeGame) {
+				r := frost(t)
+				r.g.party = append(r.g.party, Member{Name: "Hilda", GUID: healG, Online: true})
+				r.g.addUnit(world.Unit{GUID: healG, Type: "player", Name: "Hilda", Class: ClassPriest, InParty: true, Health: 700, MaxHealth: 700}, 10, 0)
+				r.g.addUnit(mob(mobA, tankG), 22, 0)
+				r.g.addUnit(mob(mobB, healG), 22, 2)
+				r.tick(100 * time.Millisecond)
+				r.tick(2200 * time.Millisecond) // bolt at mobA
+				// First mob dies, tank still points at dead mobA, mobB is attacking healer.
+				r.g.mutate(mobA, func(u *world.Unit) { u.Dead, u.Health = true, 0 })
+				return r, r.g
+			},
+			wantID: mobB,
+		},
+		{
+			name: "mob attacking a healer counts without tank target",
+			setup: func(t *testing.T) (*rig, *fakeGame) {
+				r := frost(t)
+				r.g.mutate(tankG, func(u *world.Unit) { u.Target = 0 })
+				r.g.party = append(r.g.party, Member{Name: "Hilda", GUID: healG, Online: true})
+				r.g.addUnit(world.Unit{GUID: healG, Type: "player", Name: "Hilda", Class: ClassPriest, InParty: true, Health: 700, MaxHealth: 700}, 10, 0)
+				r.g.addUnit(mob(mobB, healG), 22, 0)
+				r.tick(100 * time.Millisecond)
+				r.g.clk.advance(2100 * time.Millisecond)
+				return r, r.g
+			},
+			wantID: mobB,
+		},
+		{
+			name: "tank target out of range falls back to party attacker in range",
+			setup: func(t *testing.T) (*rig, *fakeGame) {
+				r := frost(t)
+				r.g.party = append(r.g.party, Member{Name: "Hilda", GUID: healG, Online: true})
+				r.g.addUnit(world.Unit{GUID: healG, Type: "player", Name: "Hilda", Class: ClassPriest, InParty: true, Health: 700, MaxHealth: 700}, 10, 0)
+				r.g.addUnit(mob(mobA, tankG), 45, 0) // out of Frostbolt 30 yd range
+				r.g.addUnit(mob(mobB, healG), 22, 0) // in range attacking healer
+				r.tick(100 * time.Millisecond)
+				r.g.clk.advance(2100 * time.Millisecond)
+				return r, r.g
+			},
+			wantID: mobB,
+		},
+		{
+			name: "stale or empty driver focus falls back to mob attacking healer",
+			setup: func(t *testing.T) (*rig, *fakeGame) {
+				g := newFake(spFrostbolt, spFireBlast, spFrostNova, spCone)
+				g.partyWithTank()
+				g.mutate(tankG, func(u *world.Unit) { u.Target = 0 })
+				g.party = append(g.party, Member{Name: "Hilda", GUID: healG, Online: true})
+				g.addUnit(world.Unit{GUID: healG, Type: "player", Name: "Hilda", Class: ClassPriest, InParty: true, Health: 700, MaxHealth: 700}, 10, 0)
+				g.addUnit(mob(mobA, tankG), 22, 0)
+				g.mutate(mobA, func(u *world.Unit) { u.Dead, u.Health = true, 0 })
+				g.addUnit(mob(mobB, healG), 22, 2)
+				cfg := DefaultConfig()
+				cfg.Now = g.clk.Now
+				b, err := New(focusGame{fakeGame: g, focus: mobA}, cfg, Params{Strategies: []string{"frost_mage"}, NoMove: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := &rig{t: t, g: g, b: b}
+				r.tick(100 * time.Millisecond)
+				r.g.clk.advance(2100 * time.Millisecond)
+				return r, g
+			},
+			wantID: mobB,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, g := tc.setup(t)
+			d := r.tick(1600 * time.Millisecond)
+			if d == nil || d.Result != ResultOK || d.Target != tc.wantID {
+				t.Fatalf("got decision %+v (idle %q), want cast at %d", d, r.idle(), tc.wantID)
+			}
+			if c := g.lastCast(t); c.target != tc.wantID {
+				t.Fatalf("last cast targeted %d, want %d", c.target, tc.wantID)
+			}
+		})
+	}
+}
+
+func TestPreCastTargetChecksTable(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mutate  func(g *fakeGame, pf *posFake)
+		wantWhy string
+	}{
+		{
+			name:    "dead unit flag",
+			mutate:  func(g *fakeGame, _ *posFake) { g.mutate(mobA, func(u *world.Unit) { u.Dead = true }) },
+			wantWhy: "target_dead",
+		},
+		{
+			name:    "zero health with max health",
+			mutate:  func(g *fakeGame, _ *posFake) { g.mutate(mobA, func(u *world.Unit) { u.Health = 0 }) },
+			wantWhy: "target_dead",
+		},
+		{
+			name:    "friendly target",
+			mutate:  func(g *fakeGame, _ *posFake) { g.mutate(mobA, func(u *world.Unit) { u.Hostile = false }) },
+			wantWhy: "target_not_hostile",
+		},
+		{
+			name: "unattackable unit flag",
+			mutate: func(g *fakeGame, _ *posFake) {
+				g.mutate(mobA, func(u *world.Unit) { u.Flags = unitFlagNonAttackable })
+			},
+			wantWhy: "target_not_hostile",
+		},
+		{
+			name:    "out of range",
+			mutate:  func(g *fakeGame, _ *posFake) { g.mutate(mobA, func(u *world.Unit) { u.X = 45 }) },
+			wantWhy: "out_of_range",
+		},
+		{
+			name: "line of sight blocked",
+			mutate: func(_ *fakeGame, pf *posFake) {
+				pf.blocked = wallRect(10, -10, 12, 10)
+			},
+			wantWhy: "line_of_sight",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newFake(spFrostbolt)
+			pf := &posFake{fakeGame: g}
+			g.addUnit(mob(mobA, selfG), 22, 0)
+			cfg := DefaultConfig()
+			cfg.Now = g.clk.Now
+			b, err := New(pf, cfg, Params{Strategies: []string{"frost_mage"}, NoMove: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.mutate(g, pf)
+			ctx := b.newCtx(g.clk.Now())
+			bolt := &Action{Name: "frostbolt", Spell: "Frostbolt", Harmful: true, Target: func(*Ctx) world.GUID { return mobA }}
+			ok, why := castable(ctx, bolt, b.mem)
+			if ok || why != tc.wantWhy {
+				t.Fatalf("castable = (%v, %q), want (false, %q)", ok, why, tc.wantWhy)
+			}
+			// A full tick must send zero casts when the only target fails pre-cast checks.
+			if d := b.Tick(context.Background()); d != nil || len(g.castList()) != 0 {
+				t.Fatalf("expected no cast, got %+v casts=%v", d, g.castList())
+			}
+		})
+	}
+
+	t.Run("blocked tank target picks next live hostile in LoS and range", func(t *testing.T) {
+		g := newFake(spFrostbolt)
+		pf := &posFake{fakeGame: g}
+		buffUp(g)
+		g.partyWithTank()
+		g.party = append(g.party, Member{Name: "Hilda", GUID: healG, Online: true})
+		g.addUnit(world.Unit{GUID: healG, Type: "player", Name: "Hilda", Class: ClassPriest, InParty: true, Health: 700, MaxHealth: 700}, 0, 10)
+		g.addUnit(mob(mobA, tankG), 22, 0)
+		g.addUnit(mob(mobB, healG), 0, 20)
+		pf.blocked = wallRect(10, -5, 12, 5) // blocks mobA at (22, 0), clear to mobB at (0, 20)
+		r := rigOn(t, pf, g, Params{Strategies: []string{"frost_mage"}, NoMove: true})
+		r.tick(100 * time.Millisecond)
+		d := r.tick(2200 * time.Millisecond)
+		if d == nil || d.Action != "frostbolt" || d.Target != mobB {
+			t.Fatalf("expected fallback cast at mobB, got %+v idle=%q", d, r.idle())
+		}
+	})
+}
+
+// noCooldownFake forwards Cast without calling spellstate.CastWent, verifying the brain's client-side cooldown guard.
+type noCooldownFake struct{ *fakeGame }
+
+func (n *noCooldownFake) Cast(_ context.Context, spell uint32, target world.GUID) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.casts = append(n.casts, castCall{spell, target})
+	return nil
+}
+
+func TestFrostNovaRadiusAndCooldownGuardTable(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		rotation string
+	}{
+		{name: "mage_frost", rotation: ""},
+		{name: "rot:frost_mage", rotation: "frost_mage"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, sub := range []struct {
+				name     string
+				dist     float32
+				health   uint32
+				dead     bool
+				wantCast bool
+			}{
+				{name: "mob outside 10 yd (11 yd)", dist: 11, health: 500, wantCast: false},
+				{name: "dead mob within 10 yd", dist: 5, health: 0, dead: true, wantCast: false},
+				{name: "zero-health mob within 10 yd", dist: 5, health: 0, wantCast: false},
+				{name: "live mob within 10 yd", dist: 9, health: 500, wantCast: true},
+			} {
+				t.Run(sub.name, func(t *testing.T) {
+					g := newFake(spFrostNova) // only Frost Nova known, so nothing else fires
+					buffUp(g)
+					m := mob(mobA, selfG)
+					m.Health = sub.health
+					m.Dead = sub.dead
+					g.addUnit(m, sub.dist, 0)
+					r := rigOn(t, &noCooldownFake{fakeGame: g}, g, Params{Strategies: []string{"frost_mage"}, Rotation: tc.rotation})
+					d := r.tick(100 * time.Millisecond)
+					gotCast := d != nil && d.Action == "frost_nova" && d.Result == ResultOK
+					if gotCast != sub.wantCast {
+						t.Fatalf("cast=%v (decision %+v idle %q), want %v", gotCast, d, r.idle(), sub.wantCast)
+					}
+				})
+			}
+
+			t.Run("at most once per cooldown even without spellstate cooldown", func(t *testing.T) {
+				g := newFake(spFrostNova)
+				buffUp(g)
+				g.addUnit(mob(mobA, selfG), 5, 0)
+				r := rigOn(t, &noCooldownFake{fakeGame: g}, g, Params{Strategies: []string{"frost_mage"}, Rotation: tc.rotation})
+				d := r.tick(100 * time.Millisecond)
+				if d == nil || d.Action != "frost_nova" || d.Result != ResultOK {
+					t.Fatalf("first nova failed: %+v idle=%q", d, r.idle())
+				}
+				// Repeated ticks inside the 25 s cooldown (including 0 ms same-ms ticks) must not re-cast Frost Nova.
+				for _, dt := range []time.Duration{0, time.Millisecond, 500 * time.Millisecond, 5 * time.Second, 18 * time.Second} {
+					if d2 := r.tick(dt); d2 != nil && d2.Action == "frost_nova" {
+						t.Fatalf("repeated Frost Nova inside cooldown after +%v: %+v", dt, d2)
+					}
+				}
+				if got := len(g.castList()); got != 1 {
+					t.Fatalf("got %d Frost Nova casts inside cooldown, want 1", got)
+				}
+				// Once the 25 s cooldown elapses, Frost Nova may fire again.
+				if d3 := r.tick(2 * time.Second); d3 == nil || d3.Action != "frost_nova" || d3.Result != ResultOK {
+					t.Fatalf("after cooldown elapsed: %+v idle=%q", d3, r.idle())
+				}
+			})
+		})
 	}
 }

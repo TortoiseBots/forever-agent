@@ -853,6 +853,9 @@ func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 		return errors.New("world: no mover (the character's create block never arrived)")
 	}
 	if p.gaveUp[target] {
+		if p.brain != nil {
+			p.tickBrain(ctx, true)
+		}
 		return nil
 	}
 	if p.target != target {
@@ -860,6 +863,9 @@ func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 			return err
 		}
 		if p.target != target {
+			if p.brain != nil {
+				p.tickBrain(ctx, true)
+			}
 			return nil // the target is gone: nothing to swing at
 		}
 	}
@@ -869,7 +875,11 @@ func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 	}
 	obj, ok := s.world.Object(target)
 	if !ok || obj.Dead || (obj.Info.Health <= 0 && obj.Info.MaxHealth > 0) {
-		return p.StopAttack()
+		err := p.StopAttack()
+		if err == nil && p.brain != nil {
+			p.tickBrain(ctx, true)
+		}
+		return err
 	}
 	if p.attacking && s.fight.attackStops > p.stopsAtSwing {
 		// The server ended the attack. With contact it is the end of a fight (an evade, a death on its way); with none
@@ -880,6 +890,9 @@ func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 				s.opts.logf("play: the server ended the swing on %s %d times with no contact; the bots take it", target, p.refused)
 				p.gaveUp[target] = true
 				p.endSwing()
+				if p.brain != nil {
+					p.tickBrain(ctx, true)
+				}
 				return nil
 			}
 		}

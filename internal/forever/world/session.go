@@ -745,6 +745,7 @@ type session struct {
 	// already recorded for: the core sends the failure of one cast as SMSG_CAST_FAILED plus
 	// SMSG_SPELL_FAILURE and SMSG_SPELL_FAILED_OTHER with the same cast id, and the state counts it once.
 	ownCastID       wire.GUID
+	ownCastSpell    int32
 	ownFailedCastID wire.GUID
 	// ownPending is the cast ids of visible triggered spells (CAST_FLAG_PENDING) whose failure has not come:
 	// they are not the player's own cast and must not overwrite or end it. Failed ids leave the list; the rest

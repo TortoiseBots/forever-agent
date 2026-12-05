@@ -332,26 +332,35 @@ func TestFocusBeatsSelectionAndTank(t *testing.T) {
 		t.Fatalf("%+v", f)
 	}
 
-	// An unreadable focus is still authoritative: no tank fallback.
+	// An unreadable or stale focus falls back to the tank's target instead of dropping the fight.
 	g = newFake()
 	g.addUnit(mob(mobB, 0), 0, 5)
 	g.partyWithTank()
 	g.mutate(tankG, func(u *world.Unit) { u.Target = mobB })
 	b = newFocusRig(g, world.GUID(999))
 	c = b.b.newCtx(g.clk.Now())
-	if f := ValFight.Get(c); f.Mob != nil {
-		t.Fatalf("an unreadable focus fell back to %+v", f)
+	if f := ValFight.Get(c); f.Mob == nil || f.Mob.GUID != mobB || f.Source != "tank" {
+		t.Fatalf("an unreadable focus dropped the tank's target: %+v", f)
 	}
 
-	// An empty focus (the player run outside its fight) is no fight target even while the tank fights.
+	// An empty focus still falls back to the tank's target when the tank is fighting, but never picks Selection alone.
 	g = newFake()
 	g.addUnit(mob(mobB, 0), 0, 5)
 	g.partyWithTank()
 	g.mutate(tankG, func(u *world.Unit) { u.Target = mobB })
 	b = newFocusRig(g, 0)
 	c = b.b.newCtx(g.clk.Now())
-	if f := ValFight.Get(c); f.Mob != nil || f.Tank == nil {
-		t.Fatalf("an empty focus picked a fight: %+v", f)
+	if f := ValFight.Get(c); f.Mob == nil || f.Mob.GUID != mobB || f.Source != "tank" || f.Tank == nil {
+		t.Fatalf("an empty focus dropped the tank's fight: %+v", f)
+	}
+
+	g = newFake()
+	g.addUnit(mob(mobB, 0), 0, 5)
+	g.selected = mobB
+	b = newFocusRig(g, 0)
+	c = b.b.newCtx(g.clk.Now())
+	if f := ValFight.Get(c); f.Mob != nil {
+		t.Fatalf("an empty focus fell back to Selection: %+v", f)
 	}
 }
 

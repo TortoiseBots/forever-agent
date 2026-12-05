@@ -89,6 +89,28 @@ func onSelf(c *Ctx) bool { return c.SelfOK && c.Self.PowerType == 0 }
 
 func inCombat(c *Ctx) bool { return c.Self.InCombat }
 
+const novaCooldown = 25 * time.Second
+
+func frostNovaCooldown(c *Ctx, id uint32) time.Duration {
+	if m, ok := c.Meta(id); ok {
+		if ms := max(m.CooldownMS, m.CategoryCDMS); ms > 0 {
+			return time.Duration(ms) * time.Millisecond
+		}
+	}
+	return novaCooldown
+}
+
+func castFrostNova(ctx context.Context, c *Ctx, id uint32) error {
+	if ValNovaMobs.Get(c) <= 0 {
+		return nil
+	}
+	if err := c.cast(ctx, id, c.Self.GUID); err != nil {
+		return err
+	}
+	c.mem.hold(id, c.Now.Add(frostNovaCooldown(c, id)), "cooldown")
+	return nil
+}
+
 // mageFrost is the combat rotation of a frost mage in a party.
 func mageFrost() *Strategy {
 	return &Strategy{
@@ -99,10 +121,19 @@ func mageFrost() *Strategy {
 			// the global cooldown's group only when its own cooldown is up, so it goes ahead of the bolt whenever it is.
 			{Name: "fire_blast", Spell: "Fire Blast", Harmful: true, Threat: ThreatSingle, Target: fightTarget, Pre: []string{"face_target"}},
 			// Frost Nova hits everything within its own 10 yd: a mob that close is what makes the cast worth its
-			// cooldown, whether or not it has picked the mage. A nova with no mob in the radius hits nothing.
+			// cooldown, whether or not it has picked the mage. A nova with no mob in the radius hits nothing, and a
+			// client-side cooldown hold prevents repeating the cast before its cooldown runs out.
 			{Name: "frost_nova", Spell: "Frost Nova", Threat: ThreatAoE,
+				Target:   func(c *Ctx) world.GUID { return c.Self.GUID },
 				Possible: func(c *Ctx) bool { return ValNovaMobs.Get(c) > 0 },
-				Useful:   novaUseful},
+				Useful:   novaUseful,
+				Do: func(ctx context.Context, c *Ctx) error {
+					id, ok := c.Spells.Highest("Frost Nova")
+					if !ok {
+						return nil
+					}
+					return castFrostNova(ctx, c, id)
+				}},
 			{Name: "cone_of_cold", Spell: "Cone of Cold", Harmful: true, Threat: ThreatAoE,
 				Possible: func(c *Ctx) bool { return ValConeMobs.Get(c) >= 2 }},
 		},

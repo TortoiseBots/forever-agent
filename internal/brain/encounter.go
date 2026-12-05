@@ -86,6 +86,9 @@ func applyTactics(c *Ctx, f *Fight) {
 		if !hostileMob(u) || !u.InCombat || u.Distance < 0 || float64(u.Distance) > killFirstRange || !slices.Contains(t.KillFirst, u.Entry) {
 			continue
 		}
+		if f.Mob != nil && targetUsable(c, f.Mob) && !targetUsable(c, u) {
+			continue
+		}
 		if f.Mob == nil || f.Mob.GUID != u.GUID {
 			f.Mob, f.Source = u, "kill_first"
 		}

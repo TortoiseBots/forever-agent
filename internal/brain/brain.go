@@ -375,6 +375,11 @@ func (b *Brain) validate() error {
 // Strategies are the active strategy names, presets expanded.
 func (b *Brain) Strategies() []string { return slices.Clone(b.names) }
 
+// SetRestOK enables or disables out-of-combat upkeep ticks when the brain is driven directly without a Controller.
+func (b *Brain) SetRestOK(allow bool) {
+	b.restOK = func() bool { return allow }
+}
+
 // newCtx takes the snapshot of the game a tick decides on.
 func (b *Brain) newCtx(now time.Time) *Ctx {
 	b.tick++
@@ -634,7 +639,7 @@ func (b *Brain) observeFailures(c *Ctx) {
 			b.mem.mu.Lock()
 			b.mem.badTarget, b.mem.badTargetUntil = last, c.Now.Add(badTargetHold)
 			b.mem.mu.Unlock()
-			if u, ok := c.Unit(last); !ok || u.Dead {
+			if u, ok := c.Unit(last); !ok || u.Dead || (u.MaxHealth > 0 && u.Health == 0) {
 				d = 0
 			}
 		}
@@ -645,10 +650,11 @@ func (b *Brain) observeFailures(c *Ctx) {
 	if reason == "line_of_sight" {
 		// The mesh cannot see every wall; the server just did. Let the position rules know, so the player moves instead of
 		// casting into the wall again when the hold ends.
-		// The refusal does not say whom the cast aimed at: only a cast at the fight's mob is a wall to it (not a heal or a buff, or
-		// a spell at another mob).
-		if mob := ValFight.Get(c).Mob; mob != nil && mob.GUID == last {
-			markLOSBlocked(c, mob)
+		// The refusal does not say whom the cast aimed at: only a cast at a hostile mob is a wall to it (not a heal or a buff).
+		if last != 0 && last != c.Self.GUID {
+			if u, ok := c.Unit(last); ok && hostileMob(u) {
+				markLOSBlocked(c, u)
+			}
 		}
 	}
 	if reason == "not_infront" || reason == "unit_not_infront" {
@@ -756,11 +762,14 @@ func castable(c *Ctx, a *Action, m *memory) (bool, string) {
 	if !ok {
 		return false, "target_not_in_view"
 	}
-	if u.Dead && !a.Dead {
+	if (u.Dead || (u.MaxHealth > 0 && u.Health == 0)) && !a.Dead {
 		return false, "target_dead"
 	}
-	if a.Harmful && !u.Hostile {
+	if a.Harmful && (!u.Hostile || unitUnattackable(u)) {
 		return false, "target_not_hostile"
+	}
+	if clear, known := c.LineOfSight(u); known && !clear {
+		return false, "line_of_sight"
 	}
 	if meta.RangeMax > 0 {
 		if u.Distance < 0 {

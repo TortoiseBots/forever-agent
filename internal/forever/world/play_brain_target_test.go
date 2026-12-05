@@ -324,3 +324,65 @@ func TestPlayBrainDoesNotLoopARefusedCast(t *testing.T) {
 		t.Fatalf("%d refused casts of spell 116, want at most the port's %d", calls[116], playCastRefusalLimit)
 	}
 }
+
+// TestPlayBrainAttacksPartyAttackerAfterSkullDies verifies that when the run's skull dies and FightTick runs
+// before nextSkull picks another skull, StopAttack clears the stale target and the brain keeps attacking a
+// hostile mob fighting a party member.
+func TestPlayBrainAttacksPartyAttackerAfterSkullDies(t *testing.T) {
+	f, s := newBrainTargetSession(t)
+	healer := unitGUID(541)
+	mob2 := unitGUID(542)
+	s.party = party.NewState()
+	s.party.RosterValid = true
+	s.party.InParty = true
+	s.party.SelfGUID = s.self
+	s.party.Members = map[wire.GUID]*party.Member{
+		healer: {GUID: healer, Name: "Hilda", Connected: true, Full: true, Health: 700, MaxHealth: 700, Class: brain.ClassPriest},
+	}
+	s.party.Order = []wire.GUID{healer}
+	addBrainUnit(t, s, brainUnitSpec{guid: healer, typ: objects.TypeUnit, x: 1003, y: 2000, z: 50, entry: 6,
+		faction: brainFriendlyFaction, class: brain.ClassPriest, level: 16, health: 700, maxHealth: 700})
+	addBrainUnit(t, s, brainUnitSpec{guid: mob2, typ: objects.TypeUnit, x: 1015, y: 2000, z: 50, entry: 6,
+		faction: brainMobFaction, target: healer, inCombat: true, level: 16, health: 500, maxHealth: 500})
+
+	p := newPlayPlayer(context.Background(), s)
+	if err := p.useBrain("frost_mage", nil, "run-1"); err != nil {
+		t.Fatalf("useBrain: %v", err)
+	}
+	var casts []targetCast
+	p.castPort = func(_ context.Context, spell uint32, target wire.GUID) (string, error) {
+		casts = append(casts, targetCast{spell: spell, target: target})
+		return "success", nil
+	}
+	if err := p.Attack(f.target); err != nil {
+		t.Fatalf("Attack: %v", err)
+	}
+	// Advance past the 2 s opening delay on the first skull, then kill that skull.
+	for range 3 {
+		f.now = f.now.Add(time.Second)
+		if err := p.FightTick(context.Background(), f.target); err != nil {
+			t.Fatalf("FightTick: %v", err)
+		}
+	}
+	if obj, ok := s.world.Object(f.target); ok {
+		obj.Dead = true
+		obj.Info.Health = 0
+	}
+	casts = nil
+	f.now = f.now.Add(2 * time.Second)
+	if err := p.FightTick(context.Background(), f.target); err != nil {
+		t.Fatalf("FightTick after skull died: %v", err)
+	}
+	gotMob2 := false
+	for _, c := range casts {
+		if c.spell == 116 && c.target == mob2 {
+			gotMob2 = true
+		}
+		if c.target == f.target {
+			t.Fatalf("cast at dead skull %s: %+v", f.target, casts)
+		}
+	}
+	if !gotMob2 {
+		t.Fatalf("brain did not attack mob2 on healer after skull died: casts=%+v events=%s", casts, brainEventKinds(s))
+	}
+}

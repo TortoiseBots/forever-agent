@@ -838,6 +838,17 @@ func (p *Priority) action(swings []string) *Action {
 			return c.cast(ctx, sid, fightTarget(c))
 		}
 	}
+	if a.Do == nil && strings.EqualFold(p.Spell, "Frost Nova") {
+		a.Target = func(c *Ctx) world.GUID { return c.Self.GUID }
+		a.Possible = func(c *Ctx) bool { return ValNovaMobs.Get(c) > 0 }
+		a.Do = func(ctx context.Context, c *Ctx) error {
+			sid, ok := a.spell(c)
+			if !ok {
+				return nil
+			}
+			return castFrostNova(ctx, c, sid)
+		}
+	}
 	return a
 }
 

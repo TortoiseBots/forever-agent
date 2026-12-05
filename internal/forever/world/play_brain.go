@@ -98,6 +98,7 @@ func (p *playPlayer) tickBrain(ctx context.Context, longCast bool) {
 	if p.brain == nil {
 		return
 	}
+	p.brain.SetRestOK(!longCast)
 	p.brainLongCast = longCast
 	p.brain.Tick(ctx)
 	p.brainLongCast = false
@@ -262,7 +263,8 @@ func (g *playBrainGame) Units() []neutral.Unit {
 // the server does not name can: that is the live ForeverCore shape (empty faction data) where the run's own kill
 // order is the only evidence there is.
 func (g *playBrainGame) mayBeTheFight(u neutral.Unit) bool {
-	if u.Dead || (u.Health == 0 && u.MaxHealth > 0) || u.Type == "player" || u.NPCFlags != 0 {
+	if u.Dead || (u.Health == 0 && u.MaxHealth > 0) || u.Type == "player" || u.NPCFlags != 0 ||
+		u.Flags&(unitFlagNonAttackable|unitFlagNotAttackable|unitFlagNonAttackable2) != 0 {
 		return false
 	}
 	if u.Faction == 0 {

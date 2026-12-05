@@ -159,7 +159,72 @@ func tankRank(class uint8) int {
 	return 3
 }
 
-func hostileMob(u *world.Unit) bool { return u != nil && u.Type != "player" && u.Hostile && !u.Dead }
+const (
+	unitFlagNonAttackable  = 0x00000002
+	unitFlagNotAttackable  = 0x00000080
+	unitFlagNonAttackable2 = 0x00010000
+)
+
+func unitUnattackable(u *world.Unit) bool {
+	return u.Flags&(unitFlagNonAttackable|unitFlagNotAttackable|unitFlagNonAttackable2) != 0
+}
+
+func hostileMob(u *world.Unit) bool {
+	return u != nil && u.Type != "player" && u.Hostile && !u.Dead && !(u.MaxHealth > 0 && u.Health == 0) && !unitUnattackable(u)
+}
+
+// isPartyMember reports whether guid is the player or an online, living party member.
+func isPartyMember(c *Ctx, guid world.GUID) bool {
+	if guid == 0 {
+		return false
+	}
+	if guid == c.Self.GUID {
+		return true
+	}
+	for _, m := range c.Party {
+		if m.GUID != guid || !m.Online || m.Dead {
+			continue
+		}
+		if u, ok := c.Unit(m.GUID); ok && (u.Dead || (u.MaxHealth > 0 && u.Health == 0)) {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+func maxTargetRange(c *Ctx) float64 {
+	switch c.Class().ID {
+	case ClassHunter:
+		return 35 + rangeSlack
+	case ClassMage, ClassWarlock, ClassPriest, ClassShaman:
+		return 30 + rangeSlack
+	}
+	if c.P.NoMove {
+		return meleeReach
+	}
+	return 0
+}
+
+// targetUsable reports whether u is a target the player can cast at or fight now: alive, hostile, not held by a
+// "bad targets" refusal, in line of sight, and within the class's range when range-bound.
+func targetUsable(c *Ctx, u *world.Unit) bool {
+	if !hostileMob(u) {
+		return false
+	}
+	if _, bad := c.mem.badTargetHeld(u.GUID, c.Now); bad {
+		return false
+	}
+	if clear, known := c.LineOfSight(u); known && !clear {
+		return false
+	}
+	if maxR := maxTargetRange(c); maxR > 0 {
+		if u.Distance < 0 || float64(u.Distance) > maxR {
+			return false
+		}
+	}
+	return true
+}
 
 // FocusGame is a game whose driver owns the kill order: Focus is the unit it is fighting now. The brain takes that
 // unit before the tank's target, a mob on the player or the selection, and only a cast's own target can differ (an
@@ -168,33 +233,29 @@ type FocusGame interface {
 	Focus() world.GUID
 }
 
-// ValFight finds the mob to fight. A FocusGame's focus comes first; else the tank's target: the party member named by
-// Params.Tank, else the first of warrior, paladin and druid among the party members in view whose target is a living
-// hostile mob that is in combat. Without a tank, a mob that attacks the player is fought, and last the player's own
-// selected target when it is in combat. It also keeps the fight's clock for the opening delay.
+// ValFight finds the mob to fight. A FocusGame's focus comes first when it is a living combat mob; when the focus
+// is empty, stale or unusable, or without a FocusGame, it picks the tank's current target first, else any mob
+// attacking the player or a party member, and last (without a FocusGame) the player's own selected target when it
+// is in combat. It prefers a usable target (in range and line of sight, not refused) over one that cannot be hit,
+// and keeps the fight's clock for the opening delay.
 var ValFight = &Value[Fight]{Name: "fight", Calc: func(c *Ctx) Fight {
 	f := Fight{}
-	// A driver's focus is the kill order and authoritative: when it is set, no tank pick, mob on the player,
-	// selection or plan kill_first may replace it. A focus the snapshot cannot validate yet leaves the fight's mob
-	// empty rather than guessing another unit.
-	focused := false
+	var focusMob *world.Unit
+	hasFocusGame := false
 	if focus, ok := c.G.(FocusGame); ok {
-		// The driver owns the kill order, so its answer is authoritative even when it is empty: a game with no
-		// focus (the player run outside its fight, or before its skull is readable) has no fight target, and no
-		// tank, selection or kill_first fallback may invent one.
-		focused = true
+		hasFocusGame = true
 		if id := focus.Focus(); id != 0 {
 			if u, ok := c.Unit(id); ok && hostileMob(u) && u.InCombat && !neverTarget(c, u) {
-				f.Mob, f.Source = u, "focus"
+				focusMob = u
 			}
 		}
 	}
 	tankRole := c.P.Role == RoleTank
+	var roleTankMob *world.Unit
+	var roleTankSrc string
 	if tankRole { // the player holds the mobs: a loose add, then a mob on the player (roles.go)
 		f.Tank = &c.Self
-		if !focused && f.Mob == nil {
-			f.Mob, f.Source = tankMob(c)
-		}
+		roleTankMob, roleTankSrc = tankMob(c)
 	}
 	var tanks []*world.Unit
 	for _, m := range c.Party {
@@ -211,29 +272,78 @@ var ValFight = &Value[Fight]{Name: "fight", Calc: func(c *Ctx) Fight {
 		tanks = append(tanks, u)
 	}
 	sort.SliceStable(tanks, func(i, j int) bool { return tankRank(tanks[i].Class) < tankRank(tanks[j].Class) })
+	var tankTarget *world.Unit
 	for _, t := range tanks {
 		if mob, ok := c.Unit(t.Target); ok && hostileMob(mob) && mob.InCombat {
 			f.Tank = t
-			if !focused && f.Mob == nil {
-				f.Mob, f.Source = mob, "tank"
+			if !neverTarget(c, mob) {
+				tankTarget = mob
 			}
 			break
 		}
 	}
-	if !focused {
-		if neverTarget(c, f.Mob) { // the plan's never_target: left alone, unless it attacks the player (the next step)
-			f.Mob, f.Source = nil, ""
-		}
-		if f.Mob == nil {
-			if u := ValMobOnMe.Get(c); u != nil {
-				f.Mob, f.Source = u, "self"
+	if f.Tank == nil && len(tanks) > 0 {
+		for _, t := range tanks {
+			for i := range c.Units {
+				u := &c.Units[i]
+				if hostileMob(u) && u.InCombat && u.Target == t.GUID {
+					f.Tank = t
+					break
+				}
+			}
+			if f.Tank != nil {
+				break
 			}
 		}
-		if f.Mob == nil {
-			if mob, ok := c.Unit(c.G.Selected()); ok && hostileMob(mob) && mob.InCombat && !neverTarget(c, mob) {
-				f.Mob, f.Source = mob, "selected"
+	}
+	var fallbackMob *world.Unit
+	var fallbackSrc string
+	setPick := func(u *world.Unit, src string) bool {
+		if u == nil {
+			return false
+		}
+		if fallbackMob == nil {
+			fallbackMob, fallbackSrc = u, src
+		}
+		if targetUsable(c, u) {
+			f.Mob, f.Source = u, src
+			return true
+		}
+		return false
+	}
+	picked := setPick(focusMob, "focus")
+	if !picked && tankRole {
+		picked = setPick(roleTankMob, roleTankSrc)
+	}
+	if !picked {
+		picked = setPick(tankTarget, "tank")
+	}
+	if !picked {
+		if u := ValMobOnMe.Get(c); u != nil {
+			picked = setPick(u, "self")
+		}
+	}
+	if !picked {
+		for i := range c.Units {
+			u := &c.Units[i]
+			if !hostileMob(u) || !u.InCombat || neverTarget(c, u) || !isPartyMember(c, u.Target) {
+				continue
+			}
+			if setPick(u, "party") {
+				picked = true
+				break
 			}
 		}
+	}
+	if !picked && !hasFocusGame {
+		if mob, ok := c.Unit(c.G.Selected()); ok && hostileMob(mob) && mob.InCombat && !neverTarget(c, mob) {
+			picked = setPick(mob, "selected")
+		}
+	}
+	if f.Mob == nil && fallbackMob != nil {
+		f.Mob, f.Source = fallbackMob, fallbackSrc
+	}
+	if f.Source != "focus" {
 		applyTactics(c, &f)
 	}
 	m := c.mem

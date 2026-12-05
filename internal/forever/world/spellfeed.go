@@ -83,6 +83,7 @@ func (s *session) feedOwnSpellStart(v *combat.SpellCast) {
 		return
 	}
 	s.ownCastID = v.CastID
+	s.ownCastSpell = v.SpellID
 	s.ownFailedCastID = wire.EmptyGUID
 	s.ownSpellState().CastStarted(uint32(v.SpellID), v.CastTime, spellTargetGUID(v.Target.Unit))
 }
@@ -116,10 +117,12 @@ func (s *session) feedOwnSpellGo(v *combat.SpellCast) {
 		s.pendOwnCast(v.CastID)
 		return
 	}
-	if s.ownCastID != wire.EmptyGUID && v.CastID != s.ownCastID {
+	if s.ownCastID != wire.EmptyGUID && v.CastID != s.ownCastID &&
+		v.SpellID == s.ownCastSpell && s.ownSpellState().CastState().Cast.State != "idle" {
 		return
 	}
 	s.ownCastID = wire.EmptyGUID
+	s.ownCastSpell = 0
 	s.ownSpellState().CastWent(uint32(v.SpellID))
 }
 
@@ -187,6 +190,7 @@ func (s *session) feedOwnSpellFailure(core uint32, v combat.SpellFailure) {
 		if s.runningCast(v.CastID) {
 			st.CastStopped(uint32(v.SpellID), reason, name, true)
 			s.ownCastID = wire.EmptyGUID
+			s.ownCastSpell = 0
 		}
 		s.ownFailedCastID = v.CastID
 		return
@@ -205,6 +209,7 @@ func (s *session) feedOwnSpellFailure(core uint32, v combat.SpellFailure) {
 	st.CastStopped(uint32(v.SpellID), reason, name, false)
 	s.ownFailedCastID = v.CastID
 	s.ownCastID = wire.EmptyGUID
+	s.ownCastSpell = 0
 }
 
 // runningCast reports whether id names the cast the state is running.

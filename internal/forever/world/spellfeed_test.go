@@ -633,3 +633,26 @@ id	name
 		t.Fatal("the swap spell did not read ready after the GCD")
 	}
 }
+
+// An instant spell's SMSG_SPELL_GO (Frost Nova 122, no SMSG_SPELL_START) must still start its cooldown
+// even if an earlier cast of another spell left ownCastID set.
+func TestOwnSpellStateInstantGoAfterAbandonedOtherCast(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1700000000, 0)}
+	s, self := r6TestSession(t, 1, 8, clk)
+	target := feedTestTarget()
+	dispatchSpellPacket(t, s, wire.SMSGSendKnownSpells, r5KnownPayload([]int32{116, 122}, nil))
+
+	abandoned := combat.CastGUID(0, 116, 1)
+	dispatchSpellPacket(t, s, wire.SMSGSpellStart,
+		buildSpellStart(self, self, abandoned, 116, 2000, combat.SpellTarget{Unit: target}))
+	clk.Advance(3 * time.Second)
+
+	novaCast := combat.CastGUID(0, 122, 2)
+	dispatchSpellPacket(t, s, wire.SMSGSpellGo,
+		buildSpellGo(self, self, novaCast, 122, 0, combat.SpellTarget{}))
+
+	st := s.ownSpellState()
+	if left, why := st.Remaining(122); left <= 0 || why != spellstate.WhyCooldown {
+		t.Fatalf("Frost Nova cooldown after SMSG_SPELL_GO = %v %q, want 25s %s", left, why, spellstate.WhyCooldown)
+	}
+}
