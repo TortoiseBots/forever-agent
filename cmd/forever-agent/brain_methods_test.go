@@ -86,8 +86,9 @@ func TestBrainStartStopAndEvents(t *testing.T) {
 	}
 }
 
-// The leader plays: a wolf in combat with the leader stands 10 yards away, the spellbook has Frostbolt, and the brain
-// casts it; a decision event names the trigger and the spell, and brain_stop ends the casting.
+// The leader plays: a wolf in combat with the leader stands 10 yards away, and the brain casts at it. Fire Blast is
+// ready and goes ahead of the bolt at the fight's own mob (inside its 20 yd), so it is the first cast; a decision
+// event names the trigger and the spell, and brain_stop ends the brain.
 func TestBrainCastsOnAMobThatAttacksTheLeader(t *testing.T) {
 	r := newRig(t)
 	const wolf world.GUID = 0xF13000012B000001
@@ -124,8 +125,8 @@ func TestBrainCastsOnAMobThatAttacksTheLeader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := binary.LittleEndian.Uint32(p.Body); got != 7322 {
-		t.Fatalf("cast spell %d, want Frostbolt rank 4 (7322)", got)
+	if got := binary.LittleEndian.Uint32(p.Body); got != 2136 {
+		t.Fatalf("cast spell %d, want Fire Blast (2136)", got)
 	}
 	// The cast packet is on the wire before the decision is recorded: stopping now could cancel the cast's context and record "error".
 	r.eventually("brain_status", "{}", func(m map[string]any) bool {
@@ -142,7 +143,7 @@ func TestBrainCastsOnAMobThatAttacksTheLeader(t *testing.T) {
 	}
 	last := st["last_decisions"].([]any)
 	d := last[len(last)-1].(map[string]any)
-	if d["action"] != "frostbolt" || d["trigger"] != "fight_target" || d["result"] != "ok" || d["spell_id"] != float64(7322) || d["relevance"] != float64(10) {
+	if d["action"] != "fire_blast" || d["trigger"] != "fight_target" || d["result"] != "ok" || d["spell_id"] != float64(2136) || d["relevance"] != float64(12) {
 		t.Fatalf("%v", last)
 	}
 	ev := r.call("events", `{"since":0,"kinds":["brain_decision"]}`)["result"].(map[string]any)["events"].([]any)
@@ -150,7 +151,7 @@ func TestBrainCastsOnAMobThatAttacksTheLeader(t *testing.T) {
 		t.Fatal("no brain_decision event")
 	}
 	e := ev[0].(map[string]any)
-	if e["spell_id"] != float64(7322) || e["data"].(map[string]any)["action"] != "frostbolt" || e["data"].(map[string]any)["result"] != "ok" {
+	if e["spell_id"] != float64(2136) || e["data"].(map[string]any)["action"] != "fire_blast" || e["data"].(map[string]any)["result"] != "ok" {
 		t.Fatalf("%v", e)
 	}
 }
