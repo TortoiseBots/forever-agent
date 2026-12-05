@@ -349,7 +349,7 @@ func (r *Run) enter(ctx context.Context) string {
 		if r.route.Portal != nil && r.mapID != r.route.Map {
 			r.refreshSelf()
 			if dist3(r.pos, r.route.Portal.Pos) > ArrivedYd {
-				if res := r.walkTo(ctx, r.route.Portal.Pos, -1, false); res == walkStop {
+				if res := r.walkToStrict(ctx, r.route.Portal.Pos, -1, false); res == walkStop {
 					return ""
 				}
 			}
@@ -683,11 +683,47 @@ func (r *Run) legWalk(ctx context.Context) string {
 	}
 }
 
+// walkGoal plans one route goal and records a goal the walker had to snap to the navmesh ("goal snapped <d> yd"), as
+// a player run records it (playRun.walkGoal).
+func (r *Run) walkGoal(from, to Vec3) (navmesh.Route, error) {
+	route, err := r.walk.PathGoal(from, to)
+	if err == nil && route.GoalSnapped > 0 {
+		at := route.End
+		if n := len(route.Points); n > 0 {
+			at = route.Points[n-1]
+		}
+		d := map[string]any{
+			"text":   fmt.Sprintf("goal snapped %.1f yd", route.GoalSnapped),
+			"yd":     route.GoalSnapped,
+			"from_x": from[0], "from_y": from[1], "from_z": from[2],
+			"to_x": to[0], "to_y": to[1], "to_z": to[2],
+			"at_x": at[0], "at_y": at[1], "at_z": at[2],
+		}
+		if leg := r.leg(); leg != nil {
+			d["leg"] = leg.Name
+		}
+		r.rec.Event(r.now(), "goal_snapped", d)
+	}
+	return route, err
+}
+
 // walkTo plans one walk and cuts it into segments. Between segments the driver polls the party and looks for a
 // hostile of an uncleared group near the way; the next group found on the way becomes the next pull, any other group
 // holds the walk for a while and then stops it (its patrols do not move out of the way in time). A failed poll stops
 // the walker at once and no segment is walked until a good report is back; every stop path ends the walker too.
 func (r *Run) walkTo(ctx context.Context, to Vec3, target int, checkHazard bool) walkResult {
+	return r.walkGoalTo(ctx, to, target, checkHazard, true)
+}
+
+// walkToStrict is walkTo for a goal the walk must not move: the portal's position. An off-mesh portal keeps the old
+// stop instead of a stand within 4 yd of it that may miss the trigger's reach.
+func (r *Run) walkToStrict(ctx context.Context, to Vec3, target int, checkHazard bool) walkResult {
+	return r.walkGoalTo(ctx, to, target, checkHazard, false)
+}
+
+// walkGoalTo is walkTo's body: goal says the walk may snap an off-mesh route goal to the nearest floor
+// (Walker.PathGoal), else it asks for the strict route (Walker.Path).
+func (r *Run) walkGoalTo(ctx context.Context, to Vec3, target int, checkHazard, goal bool) walkResult {
 	r.walking = true
 	defer func() { r.walking = false }()
 	for range 3 {
@@ -696,7 +732,13 @@ func (r *Run) walkTo(ctx context.Context, to Vec3, target int, checkHazard bool)
 			return walkStop
 		}
 		r.refreshSelf()
-		route, err := r.walk.Path(r.pos, to)
+		var route navmesh.Route
+		var err error
+		if goal {
+			route, err = r.walkGoal(r.pos, to)
+		} else {
+			route, err = r.walk.Path(r.pos, to)
+		}
 		if err != nil {
 			r.stop("walk")
 			r.stopWalk()
@@ -2143,6 +2185,20 @@ func distToSegment(p, a, b Vec3) float64 {
 	t := ((px-ax)*dx + (py-ay)*dy) / l
 	t = max(0, min(1, t))
 	return dist2(Vec3{float32(px), float32(py), 0}, Vec3{float32(ax + t*dx), float32(ay + t*dy), 0})
+}
+
+// distToSegment3 is the distance from p to the segment a-b in space: a route check reads the ground a hostile
+// stands on, not only the route's horizontal line under it.
+func distToSegment3(p, a, b Vec3) float64 {
+	ax, ay, az := float64(a[0]), float64(a[1]), float64(a[2])
+	dx, dy, dz := float64(b[0]-a[0]), float64(b[1]-a[1]), float64(b[2]-a[2])
+	l := dx*dx + dy*dy + dz*dz
+	if l == 0 {
+		return dist3(p, a)
+	}
+	t := ((float64(p[0])-ax)*dx + (float64(p[1])-ay)*dy + (float64(p[2])-az)*dz) / l
+	t = max(0, min(1, t))
+	return dist3(p, Vec3{float32(ax + t*dx), float32(ay + t*dy), float32(az + t*dz)})
 }
 
 // patrolInView says whether one of the group's patrol members is in view.

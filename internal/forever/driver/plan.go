@@ -49,10 +49,25 @@ func (e *PlanRefusal) Error() string {
 	return fmt.Sprintf("%s: %s is not run by this round", e.Where, e.Field)
 }
 
-// Portal is the entrance portal on the outer map.
+// Portal is the entrance portal on the outer map. Reach is the plan's portal.radius (the area trigger's reach): a walk
+// that ends within ReachAt of Pos has entered the trigger, so the entrance may be taken from there.
 type Portal struct {
-	Map uint32
-	Pos Vec3
+	Map   uint32
+	Pos   Vec3
+	Reach float64
+	// Center is the trigger's own centre (the plan's portal.center), nil when Pos is the centre. Pos may stand off it: a
+	// walkable point is all a walk can reach, and the centre itself can lie on a polygon no walk reaches.
+	Center *Vec3
+}
+
+// ReachAt is the distance around Pos within which a character is inside the trigger: Reach when the plan gives no centre,
+// else Reach less how far Pos stands off the centre (dungeon.Portal.ReachFromPoint).
+func (p *Portal) ReachAt() float64 {
+	if p.Center == nil {
+		return p.Reach
+	}
+	dx, dy, dz := float64(p.Pos[0]-p.Center[0]), float64(p.Pos[1]-p.Center[1]), float64(p.Pos[2]-p.Center[2])
+	return math.Max(0, p.Reach-math.Sqrt(dx*dx+dy*dy+dz*dz))
 }
 
 // Box is a region the party must never stand in or walk through (the plan's avoid boxes: ground that kills although the
@@ -101,6 +116,9 @@ type Route struct {
 	EntranceTele string
 	OutsideTele  string
 	Portal       *Portal
+	// OutsideRoute are the plan's points on the portal's map, walked in order before the portal by TRAVEL and by the
+	// recovery after a release. Empty: straight to the portal.
+	OutsideRoute []Vec3
 	// LevelLo and LevelHi are the plan's level band; 0, 0 when the plan gives none.
 	LevelLo, LevelHi int
 	Fleers           map[uint32]bool
@@ -203,6 +221,8 @@ type Boss struct {
 	// WaitS is the plan's wait for a patrolling boss; a watch route keeps it (the module runs the wait), the run
 	// route refuses it.
 	WaitS float64
+	// Patrol is the boss's own beat: the player run sweeps it once the wait is up and the boss is not seen.
+	Patrol *Patrol
 	// Tactics is the plan's fight tactics for the boss, filled in the player modes only (the run mode refuses them):
 	// the player run orders its kill order and never_target, and leaves the cast's circle itself (move_out).
 	Tactics *tactics.Tactics
@@ -401,7 +421,14 @@ func newRoute(p *dungeon.Plan, mode routeMode, lastLeg string) (*Route, error) {
 		r.Fleers[f] = true
 	}
 	if p.Portal != nil {
-		r.Portal = &Portal{Map: p.Portal.Map, Pos: vec(p.Portal.Point)}
+		r.Portal = &Portal{Map: p.Portal.Map, Pos: vec(p.Portal.Point), Reach: p.Portal.Reach}
+		if p.Portal.Center != nil {
+			center := vec(*p.Portal.Center)
+			r.Portal.Center = &center
+		}
+	}
+	for _, pt := range p.OutsideRoute {
+		r.OutsideRoute = append(r.OutsideRoute, vec(pt))
 	}
 	for _, b := range p.Avoid {
 		r.Avoid = append(r.Avoid, Box{Min: vec(b.Min), Max: vec(b.Max)})
@@ -571,6 +598,9 @@ func newRoute(p *dungeon.Plan, mode routeMode, lastLeg string) (*Route, error) {
 				if mode == modeRun && pl.Boss.WaitS != 0 {
 					refuse(bw, "wait_s", "a boss wait for a patrolling boss is not run by this round")
 				}
+				if mode == modeRun && pl.Boss.Patrol != nil {
+					refuse(bw, "patrol", "a roaming boss's sweep is not run by this round")
+				}
 				if len(pl.Boss.PhaseEntries) > 0 {
 					refuse(bw, "phase_entries", "an encounter's phase entries are not run by this round")
 				}
@@ -602,6 +632,13 @@ func newRoute(p *dungeon.Plan, mode routeMode, lastLeg string) (*Route, error) {
 				}
 			}
 			l.Boss = &Boss{Leg: i, Entry: pl.Boss.Entry, Pos: vec(pl.Boss.Position), First: skipEntries(pl.Boss.First, l.Skip), Radius: pl.Boss.Radius, Tactics: bossTactics}
+			if pl.Boss.Patrol != nil {
+				pt := &Patrol{Entries: append([]uint32(nil), pl.Boss.Patrol.Entries...), PeriodS: float64(pl.Boss.Patrol.PeriodS)}
+				for _, pos := range pl.Boss.Patrol.Path {
+					pt.Path = append(pt.Path, vec(pos))
+				}
+				l.Boss.Patrol = pt
+			}
 			if mode != modeRun {
 				l.Boss.WaitS = float64(pl.Boss.WaitS)
 			}

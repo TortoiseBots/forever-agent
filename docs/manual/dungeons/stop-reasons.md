@@ -4,7 +4,7 @@ title: Stop reasons and verdicts
 description: Every reason a Forever dungeon run, watch or walk can end with, and the verdict each kind of report carries.
 tags: [dungeons, reference, errors, verdicts]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-25T10:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-05T00:30:00Z }
 sources:
   - id: driver-run
     resource: internal/forever/driver/run.go
@@ -18,6 +18,8 @@ sources:
     resource: internal/forever/driver/play_death.go
   - id: play-fight
     resource: internal/forever/driver/play_fight.go
+  - id: play-revive
+    resource: internal/forever/driver/play_revive.go
   - id: route-walk
     resource: internal/forever/world/route_walk.go
   - id: reportcard
@@ -81,7 +83,7 @@ Walking, pulling and fighting:
 | `straggler-behind-pack:<role>` | The commander could not walk back to a straggler behind an uncleared pack within 30 s. | Check the pack and the route. |
 | `boss-missing` | The boss was not at the plan's point within the state's wait (`Boss`, 60 s, plus `wait_s` for a patrolling boss). | Check the boss position and `wait_s`; a boss with no spawn row is summoned by an event and must not be a plain boss. |
 | `boss-not-ready` | Before a boss, after both rest windows, the party was still short: the healer under 50% mana or the tank under 70% health. The gate fails closed, so a tank or healer missing from the roster, dead, a ghost, or without a readable bar counts as short, and so does a healer whose power is not mana. | Let the party rest and pull again; check the named member's power type. |
-| `bosses-alive` | At the end, a boss of the run was still alive (a player run's check of every boss up to `--last-leg`). A boss a fight's view saw dead counts as killed even when it died as an add in another pack's fight. | The route or the boss order is wrong. |
+| `bosses-alive` | At the end, a boss of the run was still alive (a player run's check of every boss up to `--last-leg`). A boss a fight's view saw dead counts as killed even when it died as an add in another pack's fight. A roaming boss whose patrol sweep ended without finding him is `boss_missed` at his leg and the run goes on; he is still alive here at the end. | The route or the boss order is wrong. |
 
 Deaths, wipes and the end:
 
@@ -93,6 +95,9 @@ Deaths, wipes and the end:
 | `wipe` | A wipe with the practice switch off. | Turn practice on, or fix the wipe. |
 | `wipe:recover` | The wipe's recovery did not finish within 300 s. | Check the party's way back and the plan's `portal`. |
 | `wipe-unrecovered` | A player run's wipe was not recovered within 10 minutes. | Check the ghost run and the healer. |
+| `revive loop: <bot> died <n> times` | A bot raised by `.bot revive` died again inside the 30 s watch that follows its raise, and two extra raises were spent: the recovery stops instead of raising it into the same pack for ever. `<bot>` is the member's slot (`tank1`, `heal2`, `dps3`), `<n>` the deaths seen after its raises. | Check the `revive_spot` line and the pack left alive around it; a live pack came back to the spot after the raise. |
+| `revive walk: leader died` | The leader died on the walk to the revive spot, or while the spot's wait ran, so the recovery stopped rather than raise the bots for a dead requester. | Check what aggroed on the walk; the pack was not cleared. |
+| `revive: no safe spot (<yd>)` | A raid wipe's 120 s wait ended with no ground clear of live hostiles: no point within 40 yd of the leader, none reachable on a route that stays 20 yd clear of a pack, so the raise would have gone out inside the pack. `<yd>` is the nearest live hostile's distance to the leader. | Let the pack reset and retry, or pull it away from the recovery's ground first. |
 | `practice-budget` | The practice revive budget (8) was spent. | Investigate the deaths; the party is not surviving. |
 | `clear` | The plan's work is done. Success. | — |
 | `leave` | The party could not leave and reset the instance within 120 s. | Check the exit and the reset (`--reset`). |
@@ -143,7 +148,7 @@ Deaths, wipes and the end:
 | `time` | The run's own clock (`MaxMinutes`) ran out inside a wait. | Same as `budget`. |
 | `enter` | The entrance trigger or the map change failed. | Check the plan's entrance and the connection. |
 | `bot-not-entered` | A bot did not get into the instance, even after the summon. | Check the bot's placement and the summon cooldown. |
-| `walk`, `walk:<kind>`, `walk:mapchange` | A walk failed; `<kind>` is the navmesh route's answer. A route that is not complete also writes one `walk_partial` event before the stop, with `kind`, `reason`, `from_x/y/z` (where the walk stood), `to_x/y/z` (where it was going), `end_x/y/z` and `end_yd` (the mesh point the route reached and how far it stands off the mesh), `leg` and `state` (`walk` for a leg or step walk, `pull` for the pull's own approach). The leading player's own approach is not one of these: a route it cannot complete fails the pull (`no-path` with `detail: path`), and only its retreat to the party and its walk back stop the run here. | Plan-check the point. |
+| `walk`, `walk:<kind>`, `walk:mapchange` | A walk failed; `<kind>` is the navmesh route's answer. A route goal the mesh cannot place is first snapped to the nearest walkable point within 4 yd round and 6 yd up or down (its own floor first), logged as a `goal_snapped` event (`text` `goal snapped <d> yd`, `yd`, `to_x/y/z` the asked point, `at_x/y/z` the point walked to, `leg`); a candidate inside a plan avoid box or one the walker cannot reach is refused and the next nearest tried, and the drop is only for a goal with no walkable candidate in that box. A unit, boss, door, portal or quest object is not a route goal and is never snapped. A route that is not complete also writes one `walk_partial` event before the stop, with `kind`, `reason`, `from_x/y/z` (where the walk stood), `to_x/y/z` (where it was going), `end_x/y/z` and `end_yd` (the mesh point the route reached and how far it stands off the mesh), `leg` and `state` (`walk` for a leg or step walk, `pull` for the pull's own approach). The leading player's own approach is not one of these: a route it cannot complete fails the pull (`no-path` with `detail: path`), and only its retreat to the party and its walk back stop the run here. | Plan-check the point. |
 | `exact` | The character could not stand on an `exact` waypoint (1.5 yd). | Check the point's ground. |
 | `avoid` | The character stood in one of the plan's avoid boxes. | The point is wrong; fix the plan or the box. |
 | `straggler:<slot>@<n>yd` | A bot fell behind a walk of a player run for 150 s, even after the party gate's wait, follow order and walk back. The stop names every bot still behind and its distance, nearest first (`straggler:tank@97yd,dps2@103yd`). | Check the bot and how far it stands; the trace's `regroup_hold`/`regroup_back` and `order` events say what was tried. |
@@ -154,8 +159,9 @@ Deaths, wipes and the end:
 | `rest` | Resting failed. | Check the character's state. |
 | `step:<kind>` | A plan step could not be done; the trace records its leg, index, kind and the reason. | Read the trace's `step_failed` event. |
 | `whisper`, `send` | A line could not be sent (a bad whisper word, or a send error). | Check the module's chat grammar and the link. |
-| `recover`, `recover:path` | The ghost run or the raise failed; `recover:path` means the ghost could not get closer to the portal on a walk. | Check the plan's portal and `entrance_trigger`. |
+| `recover`, `recover:path` | The way back or the raise failed; `recover:path` means the walk could not get within the portal's reach, for a ghost or a character the release revived alive outside (`ghost_path_failed` says whether the character was alive and how many points the route had). A full wipe's corpse reclaim that never took within five minutes also ends here. | Check the plan's `portal` and `entrance_trigger`, and the plan's `outside_route` when the navmesh does not reach the portal in one route; the trace's `corpse_*`/`reclaim_*` events name a ghost's own failure. |
 | `raid-convert` | A player-led raid's party would not become a raid: the convert before the second add was refused or never read back. Nothing is walked. | The character must lead the group it owns; check the module and the connection. |
+| `raid-login-refused` | A player-led raid's `.bot add` was refused with `login-refused`: the module's add is the five-man login and will not join a bot to a raid-leading master unless the server's raid cap allows it. Nothing is walked. The summary notes and the `raid_form_refused` event say how the raid is formed. | Form the raid before the run (a GM's `.tb login <bot> <master>` per bot), or raise the module's `Player.MaxBots` above 4 with `Raid.Enable = 1`. |
 | `raid-move` | A player-led raid's `--layout` could not be applied: a move was refused, or the roster cannot satisfy the layout (more than five members named into one subgroup, a name the party does not hold, one member named for two subgroups; a member the layout does not name may be swapped into the mover's old subgroup, so a full target subgroup is never itself a reason). Nothing is walked. | Fix the layout; the trace's `raid_layout_refused` names the reason, and a move's `raid_move` event names the member and subgroup. |
 | `raid-group-unsupported` | The session's group layer cannot convert a party to a raid or move a raid member (a build without the raid group calls). The run stops before the sixth add. | Use a build that has the raid group calls. |
 | `raid-boss-reached` | A player-led raid reached a leg's living boss and stopped there — or a boss that aggroed on the party by itself ended its joined fight, in which case the `raid_boss_reached` event carries `after_fight: true`. A party that boss wiped is a wipe (regroup, counted), not this stop. The boss fight is the module's raid watch, not the player's group. | Start the module's run (or `raid-watch`) from the boss. |

@@ -360,6 +360,9 @@ type playRun struct {
 	// self is the agent's own position and map, refreshed before every decision that needs them.
 	self    Vec3
 	selfMap uint32
+	// safePoints is the cleared ground a wipe may raise from, newest last: a gather's stand, a pull's clear. The revive
+	// spot is the newest of them that is still clear of live hostiles (#358).
+	safePoints []Vec3
 
 	legIdx int
 	// lastLeg is the leg the run ends on (-1 when --last-leg names no leg of the plan): its end is DONE, and only
@@ -449,6 +452,14 @@ type playRun struct {
 	// bosses is the clear's evidence: every plan boss, dead or not.
 	bosses map[string]bool
 	clear  bool
+	// bossSweepOn, bossSweepLeg and bossSweepAt are the roaming boss sweep in progress: the leg it belongs to and the
+	// point it walks next (a pack in the way resumes the sweep there). bossWaitFrom is when the boss's wait began, and
+	// bossMissed names the bosses a sweep did not find: their legs count them not killed and the run goes on.
+	bossSweepOn  bool
+	bossSweepLeg int
+	bossSweepAt  int
+	bossWaitFrom time.Time
+	bossMissed   map[uint32]bool
 
 	// added are the bots this run's own `.bot add` brought online, in order; left is set once LEAVE has done the
 	// end-of-run disband and logouts, so a failed run's cleanup does not repeat them.
@@ -531,7 +542,7 @@ func newPlayRun(route *Route, ports PlayPorts, cfg PlayConfig) *playRun {
 	p := &playRun{
 		cfg: cfg, route: route, ports: ports, lim: cfg.Limits.withDefaults(),
 		farSince: map[string]time.Time{}, farStopAt: map[string]time.Time{}, farStage: map[string]int{},
-		farSummon: newSummonWaiter(), bosses: map[string]bool{},
+		farSummon: newSummonWaiter(), bosses: map[string]bool{}, bossMissed: map[uint32]bool{},
 		pack: -1, pulled: map[int]bool{}, bossKilled: map[uint32]bool{}, encStarted: map[uint32]bool{}, bossEnc: map[uint32]bool{},
 		agentPulled: map[int]bool{}, agentPulledUnit: map[wire.GUID]bool{},
 		strangerPulls: map[wire.GUID]int{}, strangerGaveUp: map[wire.GUID]bool{}, strangerRetry: map[wire.GUID]time.Time{}, reaction: map[int32]bool{},
@@ -747,39 +758,73 @@ func (p *playRun) groupShape() string {
 	return ""
 }
 
+// raidFormHint is what a raid run says when the module refuses its `.bot add`: the module's `.bot add` is the five-man
+// login path, and it will not join a bot to a raid-leading master unless the server's own raid cap allows it. The raid
+// has to exist before the run starts (#358 round 6).
+const raidFormHint = "a player-led raid is formed before the run: a GM's `.tb login <bot> <master>` joins each bot to the " +
+	"leader's party as a raid, or TortoiseBots.Raid.Enable = 1 with TortoiseBots.Player.MaxBots above 4 lets `.bot add` " +
+	"fill one. The run's own `.bot add` is the five-man login, and the module refuses it (login-refused) while the " +
+	"master leads a raid"
+
+// raidMemberAlready says the bot is online in the group this character leads: a raid that was formed before the run
+// (the module's `.tb login`, or a server cap above four). `.bot add` is not sent for it, because the module answers a
+// raid-leading master with `login-refused` there.
+func (p *playRun) raidMemberAlready(name string) bool {
+	m, ok := p.member(name)
+	return ok && m.Online
+}
+
 // form adds the owner's bots in order, sets the loot method and reads the tank's health. A refusal stops the run by
 // its code: a run that formed half a group would fight with half a group. A raid is converted once its first bot stands
 // online — the core refuses a sixth member of a party — and its layout is applied after the last add.
+//
+// In raid mode a bot already online in the group is not added again: the raid was formed before the run (a GM's
+// `.tb login`, or a server cap above four), and a `.bot add` for it is a five-man login the module refuses while the
+// master leads a raid. If the module refuses a bot the run does have to add that way, the run stops `raid-login-refused`
+// with the way to form the raid in its notes and its `raid_form_refused` event, instead of reporting a bare code.
 func (p *playRun) form(ctx context.Context) string {
 	converted := p.cfg.Raid == nil
 	for i, name := range p.members() {
-		rep, err := p.add(ctx, name)
-		switch {
-		case err == nil:
-			p.added = append(p.added, name)
-			if !p.waitOnline(ctx, name, p.lim.Form) {
-				if p.stopReason == "" {
-					p.stop("bot-not-online")
+		if p.cfg.Raid != nil && p.raidMemberAlready(name) {
+			p.rec.Event(p.now(), "bot_added", map[string]any{"bot": p.slot(name), "already": true})
+		} else {
+			rep, err := p.add(ctx, name)
+			switch {
+			case err == nil:
+				p.added = append(p.added, name)
+				if !p.waitOnline(ctx, name, p.lim.Form) {
+					if p.stopReason == "" {
+						p.stop("bot-not-online")
+					}
+					return ""
 				}
+				p.rec.Event(p.now(), "bot_added", map[string]any{"bot": p.slot(name)})
+			case errors.Is(err, botcmd.ErrRefused):
+				switch {
+				case rep.Code == "already-online":
+					// Already in the world: fine only when it is already in this party.
+					if _, ok := p.member(name); !ok {
+						p.stop("bot-busy")
+						return ""
+					}
+				case p.cfg.Raid != nil && rep.Code == "login-refused":
+					p.rec.Event(p.now(), "raid_form_refused", map[string]any{
+						"bot": p.slot(name), "code": rep.Code, "how": raidFormHint,
+					})
+					p.notes = append(p.notes, raidFormHint)
+					p.stop("raid-login-refused")
+					return ""
+				default:
+					p.stop("form-refused:" + rep.Code)
+					return ""
+				}
+			default:
+				if p.fatal(err) {
+					return ""
+				}
+				p.stop("form")
 				return ""
 			}
-			p.rec.Event(p.now(), "bot_added", map[string]any{"bot": p.slot(name)})
-		case errors.Is(err, botcmd.ErrRefused):
-			if rep.Code != "already-online" {
-				p.stop("form-refused:" + rep.Code)
-				return ""
-			}
-			// Already in the world: fine only when it is already in this party.
-			if _, ok := p.member(name); !ok {
-				p.stop("bot-busy")
-				return ""
-			}
-		default:
-			if p.fatal(err) {
-				return ""
-			}
-			p.stop("form")
-			return ""
 		}
 		if !converted && i == 0 {
 			if !p.convertRaid(ctx) {
@@ -878,8 +923,20 @@ func (p *playRun) travel(ctx context.Context) string {
 		return ""
 	}
 	p.refreshSelf()
-	if dist3(p.self, portal.Pos) > PlayArriveYd {
-		p.walkTo(ctx, portal.Pos, false, false)
+	if p.selfMap == portal.Map {
+		for _, pt := range p.route.OutsideRoute {
+			if dist3(p.self, pt) <= PlayArriveYd {
+				continue
+			}
+			p.walkTo(ctx, pt, false, false)
+			if p.stopReason != "" || p.stall != "" {
+				return ""
+			}
+		}
+	}
+	reach := p.walkReach(portal.Pos)
+	if dist3(p.self, portal.Pos) > reach {
+		p.walkToWithin(ctx, portal.Pos, reach, false, false)
 		if p.stopReason != "" || p.stall != "" {
 			return ""
 		}
@@ -1043,7 +1100,7 @@ func (p *playRun) legWalk(ctx context.Context) string {
 	if p.stepIdx < len(leg.Steps) {
 		return StateSteps
 	}
-	if leg.Boss != nil && !p.bossDone(leg.Boss.Entry) {
+	if leg.Boss != nil && !p.bossDone(leg.Boss.Entry) && !p.bossMissed[leg.Boss.Entry] {
 		return StateBoss
 	}
 	if p.legIdx >= p.lastLeg {
@@ -1099,11 +1156,23 @@ func (p *playRun) nextPack(leg *Leg) (int, bool) {
 // the walk), an avoid box stops the walk (the plan's ground that kills), and a live patrol of the leg near the way
 // holds it. A map change re-plans the rest of the walk. Every ending but an arrival sets the stop reason.
 func (p *playRun) walkTo(ctx context.Context, to Vec3, exact, direct bool) {
+	p.walkGoalTo(ctx, to, exact, direct, true)
+}
+
+// walkToStrict is walkTo for a goal the walk must not move: the portal's position (and a step measured from it). A
+// portal off the mesh keeps the old stop, walk:none, rather than a stand within 4 yd of it that may miss its reach.
+func (p *playRun) walkToStrict(ctx context.Context, to Vec3, exact, direct bool) {
+	p.walkGoalTo(ctx, to, exact, direct, false)
+}
+
+// walkGoalTo is walkTo's body: goal says the walk may snap an off-mesh goal to the nearest floor (Walker.PathGoal),
+// else it asks for the strict route (Walker.Path).
+func (p *playRun) walkGoalTo(ctx context.Context, to Vec3, exact, direct, goal bool) {
 	arrive := PlayArriveYd
 	if exact {
 		arrive = PlayExactYd
 	}
-	if !p.walkToWithin(ctx, to, arrive, direct) {
+	if !p.walkToWithin(ctx, to, arrive, direct, goal) {
 		return
 	}
 	if !direct {
@@ -1116,7 +1185,7 @@ func (p *playRun) walkTo(ctx context.Context, to Vec3, exact, direct bool) {
 // walkToWithin is walkTo's walk with the caller's own arrival tolerance: a point nearer than PlayArriveYd from where
 // the walk starts (the sight search's lead steps are one path sample each) is still walked, never swallowed. false is
 // a walk that did not arrive (a stop of the run's, a pack in the way, a map change that outlived its re-plans).
-func (p *playRun) walkToWithin(ctx context.Context, to Vec3, arrive float64, direct bool) bool {
+func (p *playRun) walkToWithin(ctx context.Context, to Vec3, arrive float64, direct, goal bool) bool {
 	p.refreshSelf()
 	if dist3(p.self, to) <= arrive {
 		return true
@@ -1132,7 +1201,13 @@ func (p *playRun) walkToWithin(ctx context.Context, to Vec3, arrive float64, dir
 	}
 	for range 3 {
 		p.refreshSelf()
-		route, err := p.ports.Walker.Path(p.self, to)
+		var route navmesh.Route
+		var err error
+		if goal {
+			route, err = p.walkGoal(p.self, to)
+		} else {
+			route, err = p.ports.Walker.Path(p.self, to)
+		}
 		if err != nil {
 			if errors.Is(err, ErrLinkLost) {
 				p.linkLost()
@@ -1156,6 +1231,30 @@ func (p *playRun) walkToWithin(ctx context.Context, to Vec3, arrive float64, dir
 	}
 	p.stop("walk:mapchange")
 	return false
+}
+
+// walkGoal plans a route goal (a leg waypoint, a via, a stand) on the walker and records a goal the walker had to
+// snap to the navmesh, so the trace names the point the walk really goes to ("goal snapped <d> yd") instead of the
+// asked one. The walker moves a goal within 4 yd round and 6 yd up or down, so a stand a little off the floor is
+// walked to rather than ending the run walk:none. A unit, boss, door, portal or quest object is not a route goal:
+// its caller asks Walker.Path.
+func (p *playRun) walkGoal(from, to Vec3) (navmesh.Route, error) {
+	route, err := p.ports.Walker.PathGoal(from, to)
+	if err == nil && route.GoalSnapped > 0 {
+		at := route.End
+		if n := len(route.Points); n > 0 {
+			at = route.Points[n-1]
+		}
+		p.rec.Event(p.now(), "goal_snapped", map[string]any{
+			"text":   fmt.Sprintf("goal snapped %.1f yd", route.GoalSnapped),
+			"yd":     route.GoalSnapped,
+			"from_x": from[0], "from_y": from[1], "from_z": from[2],
+			"to_x": to[0], "to_y": to[1], "to_z": to[2],
+			"at_x": at[0], "at_y": at[1], "at_z": at[2],
+			"leg": p.legName(),
+		})
+	}
+	return route, err
 }
 
 // walkPartial records a route the mesh could not complete: the walk stops at "walk:partial" as before, and the event
@@ -1802,12 +1901,24 @@ func (p *playRun) logout(ctx context.Context, bot string) (botcmd.Reply, error) 
 }
 
 // sendBot builds one request line and admits it through the gate.
-func (p *playRun) sendBot(v botcmd.Verb, bot string) error {
-	line, err := botcmd.Line(v, bot, "")
+func (p *playRun) sendBot(v botcmd.Verb, bot string) error { return p.sendBotArg(v, bot, "") }
+
+// sendBotArg is sendBot with the verb's one optional argument (only revive's `here`).
+func (p *playRun) sendBotArg(v botcmd.Verb, bot, arg string) error {
+	line, err := botcmd.Line(v, bot, arg)
 	if err != nil {
 		return err
 	}
 	return p.sendLine(line)
+}
+
+// sendRevive admits `.bot revive <bot> [here]`: the raise the wipe recovery and the party fallback send.
+func (p *playRun) sendRevive(bot string, here bool) error {
+	arg := ""
+	if here {
+		arg = "here"
+	}
+	return p.sendBotArg(botcmd.VerbRevive, bot, arg)
 }
 
 // sendLine is the run's one send gate (D-3): a bot-commands v1 line (`.bot <verb>` of the contract's closed set) or one
@@ -1834,6 +1945,10 @@ func (p *playRun) sendLine(line string) error {
 	switch v {
 	case botcmd.VerbHelp, botcmd.VerbWho:
 		if len(words) != 1 {
+			return fmt.Errorf("driver: %q is not a bot-commands v1 line", line)
+		}
+	case botcmd.VerbRevive:
+		if len(words) != 2 && !(len(words) == 3 && words[2] == "here") {
 			return fmt.Errorf("driver: %q is not a bot-commands v1 line", line)
 		}
 	default:
@@ -1920,7 +2035,12 @@ func (p *playRun) refreshSelf() {
 }
 
 // roster is the party as the run last read it.
-func (p *playRun) roster() []PartyMember { return p.ports.Group.Roster() }
+func (p *playRun) roster() []PartyMember {
+	if p.ports.Group == nil {
+		return nil // a run without a group port (a unit test of a rule) has no roster
+	}
+	return p.ports.Group.Roster()
+}
 
 // member finds a party member by name, case-insensitively.
 func (p *playRun) member(name string) (PartyMember, bool) {

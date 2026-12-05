@@ -32,6 +32,8 @@ var unexpressedWhy = map[string]string{
 	"companions_loot false (the chests exported)": "not carried: turn the bots' looting off for this leg (setup), or a module with the trapped-chest rule; the setup of the carrier run: looting off for every bot, party loot method free-for-all, the Executioner's Key 8444 on the lead bot, at least 16 free bag slots on the lead bot, a fresh instance (a looted grave respawns after 2 h); flag 256 needs a TortoiseBots module with the gone-is-done step flag: an older module ignores it and pauses on a despawned grave after a wipe (then a .bot run skip skips the row)",
 	"needs_walk":                  "the point was not snapped to the navmesh by a mapping walk; the run leader walks to it as given",
 	"patrol":                      "no patrol path or period: the run leader pulls the pack where it stands when it comes",
+	"boss.patrol":                 "no patrol path or period on a boss row: the run leader stands at the boss's point for wait_s",
+	"outside_route":               "no rows: getting outside the instance is the caller's, the run leader starts inside",
 	"boss.tactics":                "the plan's tactics are the agent's; a bound party uses the module's boss tactics (docs/guides/boss-tactics.md)",
 	"boss.companions_loot":        "no column; the bots loot the boss as they like",
 	"stand (loot_object, ritual)": "no stand point in the row: the bots walk to the object themselves",
@@ -95,6 +97,9 @@ func unexpressed(p *dungeon.Plan, opt Options, upto int) []string {
 	if p.Watchdog != nil {
 		add("watchdog", "plan")
 	}
+	if len(p.OutsideRoute) > 0 {
+		add("outside_route", "plan")
+	}
 	if len(p.Avoid) > 0 && opt.Route == nil {
 		add("avoid", fmt.Sprintf("plan, %d boxes", len(p.Avoid)))
 	}
@@ -140,6 +145,9 @@ func unexpressed(p *dungeon.Plan, opt Options, upto int) []string {
 		if b := l.Boss; b != nil {
 			if b.Tactics != nil {
 				add("boss.tactics", fmt.Sprintf("%s boss %d", leg, b.Entry))
+			}
+			if b.Patrol != nil {
+				add("boss.patrol", fmt.Sprintf("%s boss %d", leg, b.Entry))
 			}
 			if b.CompanionsLoot != nil {
 				add("boss.companions_loot", fmt.Sprintf("%s boss %d", leg, b.Entry))

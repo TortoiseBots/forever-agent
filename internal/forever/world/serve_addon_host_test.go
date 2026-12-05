@@ -1304,8 +1304,18 @@ func TestServeAddonHostStartAndStopLeaveTheSessionListAsItWas(t *testing.T) {
 		}
 	}
 	a.mustCall(t, "addon_stop", nil)
-	if after, _ := hook.registration(); len(after) != 0 {
-		t.Fatalf("after the stop the session holds %v, want the list it started with (none)", after)
+	// The unregister is a packet the fake reads on its own socket: wait for it to arrive (a loaded runner's reader
+	// thread lags the call by more than a read), and fail only when it never does.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		after, _ := hook.registration()
+		if len(after) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after the stop the session holds %v, want the list it started with (none)", after)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	a.stop(t)
 	f.wait(t)

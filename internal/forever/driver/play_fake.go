@@ -3,6 +3,7 @@ package driver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -81,8 +82,9 @@ type PlayFake struct {
 	trailAt []time.Time
 	// Stuck names the bots whose follow order does not move them: the run has to summon those.
 	Stuck map[string]bool
-	// NoAnswer names the bots (by lower-cased name, like Moved) that do not answer the corpse-run whisper: they stay
-	// ghosts, and a recovery that needs them cannot finish (§3.10's wipe-unrecovered).
+	// NoAnswer names the bots (by lower-cased name, like Moved) that do not answer the run's chat at all: the whispers
+	// leave them as they are and a `.bot revive` is refused ("no-answer"), so a recovery that needs them cannot finish
+	// (§3.10's wipe-unrecovered).
 	NoAnswer map[string]bool
 	// RosterOffline names the bots (by lower-cased name) whose party row stays while the roster pushes it offline: the
 	// row is there, the member is not. The owner table still has the bot; only the roster's last push disagrees.
@@ -90,6 +92,13 @@ type PlayFake struct {
 	// Graveyard is where a released ghost stands, on the plan's portal map: the plan's portal, 40 yd out, unless a test
 	// scripts another point.
 	Graveyard Vec3
+	// ReleaseAlive makes Release answer like an instance's entrance graveyard: the character is put at the graveyard
+	// ALIVE instead of as a ghost (the core revives it at the teleport), so the recovery walks it back as a living
+	// character. ReviveAfter delays that answer: Release leaves the character dead for that long on the run's clock,
+	// the late revive the release's map change brings.
+	ReleaseAlive bool
+	ReviveAfter  time.Duration
+	releasedAt   time.Time
 
 	units []Unit
 	// objects is the scripted game objects the steps read back (Objects is the PlayerPort's view), and UseNoChange
@@ -131,6 +140,10 @@ type PlayFake struct {
 	// rule, so a layout the run cannot satisfy stops where the real core would.
 	Subgroups map[string]int
 	RaidSwaps []RaidSwap
+	// RaidAddRefused makes `.bot add` answer `login-refused` once the group is a raid, the way the module answers a
+	// five-man login under a raid-leading master when its own cap is four (#358 round 6): the run's own conversion is
+	// what takes the party past that point.
+	RaidAddRefused bool
 	// frozen is the roster served while it is set: what the party said when FreezeRoster took it. A stats request
 	// clears it, the way the server's SMSG_PARTY_MEMBER_FULL_STATE answers would.
 	frozen []PartyMember
@@ -161,22 +174,51 @@ type PlayFake struct {
 	Rezzed   bool
 	Declined int
 	Offer    *RezOffer
+	// CorpsePos and CorpseMap are where the character's corpse lies: its position and map when the spirit left, which
+	// Release records. ReclaimAfter is the server's announced reclaim delay, counted from the release; the fake answers
+	// a reclaim before it with ErrReclaimTooEarly. ReclaimRefused is how many reclaims the server ignores. Reclaims
+	// counts the reclaims that brought the character back, CorpseQueries the corpse-location asks.
+	CorpsePos      Vec3
+	CorpseMap      uint32
+	ReclaimAfter   time.Duration
+	ReclaimRefused int
+	Reclaims       int
+	ReclaimedAt    time.Time // when the reclaim that brought the character back went out
+	CorpseQueries  int
+	reclaimAt      time.Time
+	// LinkDown is the session's dead link, as LinkDead reports it: a test scripts it when a call's own deadline is what
+	// ended the call (the link died in the same instant, and the call's error is the context's).
+	LinkDown bool
 	Used     []uint32
 	Gossips  []int
-	// TriggeredAt is when the entrance trigger was sent; TriggerFails makes it do nothing, so the agent never
-	// arrives on the plan's map.
+	// TriggeredAt is when the entrance trigger was last sent; Triggers counts every send; TriggerFails makes it do
+	// nothing, so the agent never arrives on the plan's map.
 	TriggeredAt  time.Time
+	Triggers     int
 	TriggerFails bool
 	// OnWalk, when set, is asked before a walk of that destination: a test scripts the party's state there.
 	OnWalk func(f *PlayFake, to Vec3)
+	// OnRevive, when set, is asked after the module raised that bot: a test scripts a pack walking onto the ground
+	// the raise went out from.
+	OnRevive func(f *PlayFake, name string)
+	// ReviveNoReply is how many `.bot revive` calls answer no reply (the line is sent, the module answers nothing):
+	// a test scripts a lost reply the driver has to ask again for, behind its own checks.
+	ReviveNoReply int
 	// WalkBlock, when set, is the walk instead of the straight move: a test scripts a walker that blocks until its
 	// context ends (the walk-back bound's own case).
 	WalkBlock func(ctx context.Context) error
 	// OnRest, when set, is asked before the party is sat down: the pre-boss gate's rows are scripted there, after the
 	// pull's gather and before the gate's first read.
 	OnRest func(f *PlayFake)
-	// PathFunc, when set, answers the walker's route: a test scripts a partial route (the navmesh's edge) or none.
-	PathFunc func(from, to Vec3) navmesh.Route
+	// PathFunc, when set, answers the walker's strict route (Walker.Path): a test scripts a partial route (the
+	// navmesh's edge) or none. PathGoalFunc answers a route goal (Walker.PathGoal) instead; both default to a
+	// straight line.
+	PathFunc     func(from, to Vec3) navmesh.Route
+	PathGoalFunc func(from, to Vec3) navmesh.Route
+	// PathCalls/PathGoalCalls count the routes asked of each method: a test pins that a goal walk takes PathGoal and
+	// a unit/portal goal takes Path.
+	PathCalls     int
+	PathGoalCalls int
 
 	// The fight. A unit the group is ordered onto turns on the tank (and its pack-mates on their own members) after
 	// AggroDelay, and loses playHitPerTick of its health on every FightTick until it dies. BotPower is a bot's power:
@@ -576,8 +618,11 @@ func (f *PlayFake) packOf(guid wire.GUID) []wire.GUID {
 }
 
 // send records the line a bot command of v and name builds.
-func (f *PlayFake) send(v botcmd.Verb, name string) {
-	line, err := botcmd.Line(v, name, "")
+func (f *PlayFake) send(v botcmd.Verb, name string) { f.sendArg(v, name, "") }
+
+// sendArg is send with the verb's one optional argument (only revive's `here`).
+func (f *PlayFake) sendArg(v botcmd.Verb, name, arg string) {
+	line, err := botcmd.Line(v, name, arg)
 	if err != nil {
 		return
 	}
@@ -629,6 +674,10 @@ type RaidSwap struct {
 // would make it larger than party.MaxPartyMembers is refused with `party-full`.
 func (m *PlayModule) Add(ctx context.Context, name string) (botcmd.Reply, error) {
 	m.f.send(botcmd.VerbAdd, name)
+	if m.f.RaidGroup && m.f.RaidAddRefused {
+		return m.GoldenOwner.refuse(botcmd.VerbAdd, name, "login-refused",
+			"the master leads a raid and this login keeps 5-man parties (.tb login <bot> <master> joins a raid)")
+	}
 	if !m.f.RaidGroup && m.f.partyMembers() >= party.MaxPartyMembers {
 		return m.GoldenOwner.refuse(botcmd.VerbAdd, name, "party-full", "your party is full: convert it to a raid first")
 	}
@@ -812,6 +861,32 @@ func (m *PlayModule) Whisper(ctx context.Context, name, word string) error {
 		m.f.Moved[key] = true // it runs back to its owner's side
 	}
 	return nil
+}
+
+// Revive is `.bot revive`: the golden owner's raise on the fake's bot table, and a bot named NoAnswer refuses it the
+// way it ignores the whispers (it does not answer the run's chat).
+func (m *PlayModule) Revive(ctx context.Context, name string, here bool) (botcmd.Reply, error) {
+	arg := ""
+	if here {
+		arg = "here"
+	}
+	m.f.sendArg(botcmd.VerbRevive, name, arg)
+	if m.f.ReviveNoReply > 0 {
+		// The line went out; the module's answer was lost. The driver's own retry is the next attempt.
+		m.f.ReviveNoReply--
+		return botcmd.Reply{}, botcmd.ErrNoReply
+	}
+	if m.f.NoAnswer[strings.ToLower(name)] {
+		return m.GoldenOwner.refuse(botcmd.VerbRevive, name, "no-answer", "the bot does not answer the player's lines")
+	}
+	rep, err := m.GoldenOwner.Revive(ctx, name, here)
+	if err == nil && here {
+		m.f.Moved[strings.ToLower(name)] = true
+	}
+	if err == nil && m.f.OnRevive != nil {
+		m.f.OnRevive(m.f, name)
+	}
+	return rep, err
 }
 
 // Who is `.bot who`.
@@ -1246,12 +1321,31 @@ func (f *PlayFake) Rest(ctx context.Context, limit time.Duration) error {
 	return nil
 }
 
-// Phase is the character's state.
-func (f *PlayFake) Phase() PlayerPhase { return f.SelfPhase }
+// Phase is the character's state. A release whose answer is late (ReviveAfter) reads dead until the run's clock passes
+// the delay, then alive: the instance's entrance graveyard revives with the map change, a poll or two after the release.
+func (f *PlayFake) Phase() PlayerPhase {
+	if f.SelfPhase == PhaseDead && f.ReleaseAlive && f.ReviveAfter > 0 && !f.releasedAt.IsZero() &&
+		!f.Clock.Now().Before(f.releasedAt.Add(f.ReviveAfter)) {
+		f.SelfPhase = PhaseAlive
+	}
+	return f.SelfPhase
+}
 
-// Release makes the character a ghost at the graveyard on the plan's portal map.
+// Release makes the character a ghost at the graveyard on the plan's portal map, or alive there when ReleaseAlive
+// scripts an instance's entrance graveyard. The corpse stays where the spirit left (the character's position and map),
+// and the server's reclaim delay starts then.
 func (f *PlayFake) Release() error {
-	f.Released, f.SelfPhase = true, PhaseGhost
+	f.CorpsePos, f.CorpseMap = f.SelfPos, f.GoldenOwner.SelfMap
+	f.reclaimAt = f.Clock.Now().Add(f.ReclaimAfter)
+	f.Released = true
+	f.SelfPhase = PhaseGhost
+	if f.ReleaseAlive {
+		f.SelfPhase = PhaseAlive
+	}
+	if f.ReleaseAlive && f.ReviveAfter > 0 {
+		f.SelfPhase = PhaseDead
+		f.releasedAt = f.Clock.Now()
+	}
 	if p, mapID := f.portal(); p != nil {
 		f.SelfPos, f.GoldenOwner.SelfMap = f.Graveyard, mapID
 		f.trail = nil // a teleport is no walk: a trailing bot starts over from where the agent stands
@@ -1291,6 +1385,66 @@ func (f *PlayFake) DeclineRez() error {
 	f.Declined++
 	f.Offer = nil
 	f.act("decline-rez")
+	return nil
+}
+
+// CorpseLocation answers where the corpse lies: the server's last word is the corpse's own point once the ghost stands
+// on its map, and the entrance map's point for a corpse inside an instance the ghost is outside of (ShowMap differs).
+func (f *PlayFake) CorpseLocation(ctx context.Context) (PlayCorpse, error) {
+	f.CorpseQueries++
+	if f.SelfPhase == PhaseAlive {
+		return PlayCorpse{}, ErrNoCorpse
+	}
+	if f.CorpseMap == f.GoldenOwner.SelfMap {
+		return PlayCorpse{Pos: f.CorpsePos, Map: f.CorpseMap, ShowMap: f.CorpseMap}, nil
+	}
+	// The corpse is on another map: the answer is that map's entrance, which the ghost cannot walk to from here.
+	portal, _ := f.portal()
+	if portal == nil {
+		return PlayCorpse{}, ErrNoCorpse
+	}
+	return PlayCorpse{Pos: *portal, Map: f.CorpseMap, ShowMap: f.GoldenOwner.SelfMap}, nil
+}
+
+// LinkDead is the link state a test scripted (LinkDown): a call the run's own deadline ended answers that deadline's
+// error, so the driver asks the link before it reads the spent budget as the recovery's.
+func (f *PlayFake) LinkDead() bool { return f.LinkDown }
+
+// ReclaimDelay is the reclaim delay still to run.
+func (f *PlayFake) ReclaimDelay() time.Duration {
+	if f.SelfPhase != PhaseGhost {
+		return 0
+	}
+	if left := f.reclaimAt.Sub(f.Clock.Now()); left > 0 {
+		return left
+	}
+	return 0
+}
+
+// ReclaimCorpse brings the character back when the ghost stands on its corpse past the delay; a reclaim the server
+// "ignores" (ReclaimRefused) answers an error and changes nothing. sent runs as the packet goes out, so a call refused
+// by the client's own delay or radius check never runs it.
+func (f *PlayFake) ReclaimCorpse(ctx context.Context, sent func()) error {
+	if f.SelfPhase != PhaseGhost {
+		return nil
+	}
+	if left := f.ReclaimDelay(); left > 0 {
+		return ErrReclaimTooEarly
+	}
+	if dist3(f.SelfPos, f.CorpsePos) > playCorpseReach {
+		return ErrCorpseTooFar
+	}
+	if sent != nil {
+		sent()
+	}
+	if f.ReclaimRefused > 0 {
+		f.ReclaimRefused--
+		return errors.New("the server ignored the corpse reclaim")
+	}
+	f.Reclaims++
+	f.ReclaimedAt = f.Clock.Now()
+	f.SelfPhase = PhaseAlive
+	f.act("reclaim-corpse")
 	return nil
 }
 
@@ -1420,19 +1574,18 @@ func (f *PlayFake) PlayerGUID(name string) (wire.GUID, bool) {
 // PlayerGUIDOfCounter knows no counters: the play run names no one by one.
 func (f *PlayFake) PlayerGUIDOfCounter(uint64) (wire.GUID, bool) { return wire.GUID{}, false }
 
-// EnterAreaTrigger takes the agent into the instance, and every bot that follows its owner with it.
+// EnterAreaTrigger takes the agent into the instance, and every bot that follows its owner with it. A ghost arrives as
+// a ghost: the core's own arrival raise is not the fake's to prove (the live full wipe of #358 round 6 stayed a ghost
+// after it), so the recovery's corpse run is what brings the character back here.
 func (f *PlayFake) EnterAreaTrigger(id int32) error {
 	f.TriggeredAt = f.Clock.Now()
+	f.Triggers++
 	if f.TriggerFails {
 		return nil
 	}
 	f.SelfPos = f.Route.Entrance
 	f.GoldenOwner.SelfMap = f.Route.Map
 	f.trail = nil // a teleport is no walk: a trailing bot starts over from where the agent stands
-	// The core resurrects a ghost whose corpse is in the instance the moment it arrives (§3.10).
-	if f.SelfPhase == PhaseGhost {
-		f.SelfPhase = PhaseAlive
-	}
 	f.epoch++
 	for _, b := range f.GoldenOwner.Bots {
 		if b.Online && b.InParty && b.Move != "stay" {
@@ -1465,13 +1618,31 @@ func (f *PlayFake) EncounterOpen() bool { return false }
 
 // Path is a straight line: the fake does not use the map data. A test's PathFunc answers instead.
 func (f *PlayFake) Path(from, to Vec3) (navmesh.Route, error) {
+	f.PathCalls++
 	if f.PathFunc != nil {
 		return f.PathFunc(from, to), nil
 	}
+	return straightRoute(from, to), nil
+}
+
+// PathGoal is Path for a route goal: PathGoalFunc answers when a test sets it, else the same straight line.
+func (f *PlayFake) PathGoal(from, to Vec3) (navmesh.Route, error) {
+	f.PathGoalCalls++
+	if f.PathGoalFunc != nil {
+		return f.PathGoalFunc(from, to), nil
+	}
+	if f.PathFunc != nil {
+		return f.PathFunc(from, to), nil
+	}
+	return straightRoute(from, to), nil
+}
+
+// straightRoute is the fake walker's idle route: a straight line between the two points.
+func straightRoute(from, to Vec3) navmesh.Route {
 	return navmesh.Route{
 		Kind: navmesh.RouteComplete, Corners: 2, Start: from, End: to,
 		Points: []Vec3{from, to}, Length: float32(dist3(from, to)),
-	}, nil
+	}
 }
 
 // Walk moves the agent at 7 yd/s.

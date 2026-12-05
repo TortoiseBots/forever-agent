@@ -955,7 +955,7 @@ func (s *session) CorpseLocation(ctx context.Context) (CorpsePoint, error) {
 	now := s.transport().Now()
 	d := s.deathState()
 	before := d.corpseAnswers
-	if err := s.transport().Send(wire.CMSGQueryCorpseLocation, death.BuildCorpseLocationQuery(s.self)); err != nil {
+	if err := s.SendCtx(ctx, wire.CMSGQueryCorpseLocation, death.BuildCorpseLocationQuery(s.self)); err != nil {
 		return CorpsePoint{}, fmt.Errorf("death-check: CMSG_QUERY_CORPSE_LOCATION_FROM_CLIENT: %w", err)
 	}
 	s.deathStep(now, "asked the server where the corpse is")
@@ -1045,7 +1045,11 @@ func (s *session) RunToCorpse(ctx context.Context) error {
 // MiscHandler.cpp:486-488), checks CORPSE_RECLAIM_RADIUS (Corpse.h:38), sends CMSG_RECLAIM_CORPSE and waits for the
 // resurrection. A server that answers with nothing is ErrReclaimRefused; a wait cut short by the caller is
 // ErrReclaimTooEarly, naming the delay.
-func (s *session) ReclaimCorpse(ctx context.Context) error {
+func (s *session) ReclaimCorpse(ctx context.Context) error { return s.reclaimCorpse(ctx, nil) }
+
+// reclaimCorpse is ReclaimCorpse with a hook the caller runs as CMSG_RECLAIM_CORPSE goes out (the player run's step
+// event): sent is nil for the callers that keep no trace of the packet.
+func (s *session) reclaimCorpse(ctx context.Context, sent func()) error {
 	now := s.transport().Now()
 	s.observeSelf(now)
 	d := s.deathState()
@@ -1097,9 +1101,12 @@ func (s *session) ReclaimCorpse(ctx context.Context) error {
 	}
 	corpseGUID, _ := s.world.CorpseGUID(s.self)
 	d.expectRevive = "corpse"
-	if err := s.transport().Send(wire.CMSGReclaimCorpse, death.BuildReclaimCorpse(corpseGUID)); err != nil {
+	if err := s.SendCtx(ctx, wire.CMSGReclaimCorpse, death.BuildReclaimCorpse(corpseGUID)); err != nil {
 		d.expectRevive = ""
 		return fmt.Errorf("death-check: CMSG_RECLAIM_CORPSE: %w", err)
+	}
+	if sent != nil {
+		sent()
 	}
 	s.deathStep(now, "reclaimed the corpse (CMSG_RECLAIM_CORPSE)")
 	err := s.waitDeath(ctx, "the reclaim", reclaimAnswerWait, ErrReclaimRefused, func() bool {

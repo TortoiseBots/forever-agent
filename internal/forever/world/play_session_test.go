@@ -256,6 +256,11 @@ func TestPlaySessionLinkAdmitsOnlyBotLines(t *testing.T) {
 		".bot add Botone\\.gm on":   false,
 		".bot add 12345":            false,
 		".bot summon Bottwo":        true,
+		".bot revive Botone":        true,
+		".bot revive Botone here":   true,
+		".bot revive Botone now":    false,
+		".bot revive Botone here x": false,
+		".bot revive":               false,
 		".bot help":                 true,
 		".tb run start":             false,
 		".gm on":                    false,
@@ -953,6 +958,22 @@ func TestPlaySessionOwnerRetriesOnceOnUnrelatedChatNoReply(t *testing.T) {
 	}
 	if _, err := o.Follow(context.Background(), "Botone"); !errors.Is(err, botcmd.ErrNoReply) || attempts != 2 {
 		t.Fatalf("persistent no-reply: err=%v attempts=%d; want ErrNoReply after 2 attempts", err, attempts)
+	}
+}
+
+func TestPlaySessionReviveIsNotResentWithoutTheDriversChecks(t *testing.T) {
+	s, sc := newPlaySession(t)
+	attempts := 0
+	sc.onSay = func(text string) {
+		if text == ".bot revive Botone here" {
+			attempts++
+			// No .bot line: the answer is lost, as when unrelated chat closes the collector.
+			sc.sys("Something unrelated happened")
+		}
+	}
+	o := newPlayOwner(s)
+	if _, err := o.Revive(context.Background(), "Botone", true); !errors.Is(err, botcmd.ErrNoReply) || attempts != 1 {
+		t.Fatalf("revive no-reply: err=%v sends=%d; want ErrNoReply after one send (the driver asks again)", err, attempts)
 	}
 }
 

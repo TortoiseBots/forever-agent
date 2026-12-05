@@ -621,3 +621,21 @@ func TestLogoutRealmLossAfterTheResponseIsStillALoss(t *testing.T) {
 		t.Fatalf("the report: complete %v, link lost %v on %q", report.LogoutComplete, report.LinkLost, report.LinkLostSide)
 	}
 }
+
+// TestPartialFrameWriteIsALinkLossEvenWhenTheContextEnded: a frame the socket took only in part leaves the stream
+// unusable whatever ended the write — the operation's own deadline included — so the link is marked dead and the send
+// answers ErrLinkLost, never nil (the corpse run's deadline-bounded writes depend on it).
+func TestPartialFrameWriteIsALinkLossEvenWhenTheContextEnded(t *testing.T) {
+	_, s := deadSession(t, 3)
+	err := fmt.Errorf("worldconn: sending CMSG_RECLAIM_CORPSE: %w: %w", worldconn.ErrPartialWrite, context.Canceled)
+	if !isLinkIOError(err) {
+		t.Fatal("a partially written frame is not classified as a link loss")
+	}
+	s.setLinkDead(sideInstance, err)
+	if !s.report.LinkLost || s.report.LinkLostSide != "instance" {
+		t.Fatalf("the report does not name the lost socket: %+v", s.report)
+	}
+	if dead := s.deadErrorExcept(-1); !errors.Is(dead, ErrLinkLost) {
+		t.Fatalf("the death record's error = %v; want ErrLinkLost", dead)
+	}
+}

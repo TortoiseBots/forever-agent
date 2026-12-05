@@ -1614,10 +1614,12 @@ func (f *Fake) EnterAreaTrigger(id int32) error {
 
 // Path is a straight line: the fake does not use the map data.
 func (f *Fake) Path(from, to Vec3) (navmesh.Route, error) {
-	return navmesh.Route{
-		Kind: navmesh.RouteComplete, Corners: 2, Start: from, End: to,
-		Points: []Vec3{from, to}, Length: float32(dist3(from, to)),
-	}, nil
+	return straightRoute(from, to), nil
+}
+
+// PathGoal is Path: the fake never snaps a goal.
+func (f *Fake) PathGoal(from, to Vec3) (navmesh.Route, error) {
+	return straightRoute(from, to), nil
 }
 
 // Walk moves the commander at 7 yd/s.

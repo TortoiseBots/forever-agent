@@ -1088,8 +1088,11 @@ func linkSideName(side int) string {
 // setLinkDead records one socket's reader error (or a silent peer) and closes that socket's channel; a socket that
 // was already marked stays marked.
 func (s *session) setLinkDead(side int, err error) {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return // this run's own deadline, not the peer
+	// A frame written in part is the peer's loss whatever ended the write: the stream holds a truncated frame and no
+	// later frame can be trusted. An operation's own deadline that ended a write that emitted nothing is not.
+	if !errors.Is(err, worldconn.ErrPartialWrite) &&
+		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		return
 	}
 	s.deadMu.Lock()
 	defer s.deadMu.Unlock()
@@ -3261,9 +3264,13 @@ func (s *session) sendOnCtx(ctx context.Context, side int, core uint32, payload 
 	}
 	if err != nil && isLinkIOError(err) {
 		// A write that fails on the socket is the same loss as a read that fails: name it, so the run reports
-		// "connection lost" instead of a bare "broken pipe".
+		// "connection lost" instead of a bare "broken pipe". A failed write never answers nil, even when the death
+		// record could not be read back.
 		s.setLinkDead(side, err)
-		return s.deadErrorExcept(-1)
+		if dead := s.deadErrorExcept(-1); dead != nil {
+			return dead
+		}
+		return fmt.Errorf("world: %s: %w", wire.ClientName(core), err)
 	}
 	return err
 }
@@ -3274,7 +3281,10 @@ func isLinkIOError(err error) bool {
 	var opErr *net.OpError
 	return errors.As(err, &opErr) || errors.Is(err, net.ErrClosed) ||
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)
+		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) ||
+		// A frame written in part leaves the stream unusable whatever ended the write: the connection is lost, not
+		// the operation (a context that ran out during a backpressured write included).
+		errors.Is(err, worldconn.ErrPartialWrite)
 }
 
 var errWaitTimeout = errors.New("world: wait timed out")

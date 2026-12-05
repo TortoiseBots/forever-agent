@@ -1307,3 +1307,27 @@ func TestPlayStrangerOutsideTheInstanceIsNotHeld(t *testing.T) {
 		t.Fatalf("patrol_hold at %d ms; want none outside the instance", hold)
 	}
 }
+
+// TestPlayTravelUsesThePortalReach: a portal whose trigger is narrower than the walk's own 2 yd arrival is walked to
+// when the character stands between the two, so ENTER never sends the trigger from outside the trigger's reach.
+func TestPlayTravelUsesThePortalReach(t *testing.T) {
+	plan := playPlan()
+	plan.Portal.Reach = 1
+	route := mustPlayRoute(t, plan)
+	rig := newPlayRigOn(t, route, func(f *PlayFake) {
+		f.SelfPos = Vec3{101.5, 0, 0} // 1.5 yd from the point: inside PlayArriveYd, outside the 1 yd trigger
+	})
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "clear" {
+		t.Fatalf("stop = %q; want clear (states %v)", res.Stop, res.States)
+	}
+	atPortal := false
+	for _, w := range rig.fake.Walks {
+		if len(w) > 0 && dist3(Vec3(w[len(w)-1]), Vec3{100, 0, 0}) <= 0.5 {
+			atPortal = true
+		}
+	}
+	if !atPortal {
+		t.Fatalf("no walk ended at the portal point: the run skipped a walk to a trigger it stood outside (walks %v)", rig.fake.Walks)
+	}
+}

@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"github.com/pjerra/forever-agent/internal/dungeon"
+	"github.com/pjerra/forever-agent/internal/forever/command/botcmd"
 	"github.com/pjerra/forever-agent/internal/forever/party"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
+	"github.com/pjerra/forever-agent/internal/navmesh"
 	"github.com/pjerra/forever-agent/internal/trace"
 )
 
@@ -878,5 +880,1303 @@ func TestPlayRaidFirstPullGatherAfterSpentEpisode(t *testing.T) {
 	}
 	if !gathered {
 		t.Fatal("the first pull's gather skipped its hold after the spent episode")
+	}
+}
+
+// --- the raid wipe's recovery (#108 R5): the player's `.bot revive ... here` ---
+
+// raidWipeRig is a player-led raid inside the instance with every bot down where it stands and the leader alive: the
+// state wipe() finds after its own ghost walk and healer wait. It uses the 19-bot group a twenty-member raid allows.
+func raidWipeRig(t *testing.T) (*playRig, *PlayRaid) {
+	t.Helper()
+	group := raidGroup(14) // two tanks, three healers and fourteen damage dealers: nineteen bots
+	rig := newRaidRig(t, group, true, nil)
+	rig.fake.SelfPos, rig.fake.GoldenOwner.SelfMap = rig.route.Entrance, rig.route.Map
+	for _, name := range raidRosterNames(group) {
+		b := rig.fake.bot(name)
+		b.Online, b.InParty, b.Dead, b.Ghost = true, true, true, false
+		b.Map = rig.route.Map
+	}
+	rig.cfg.Out = t.TempDir()
+	return rig, group
+}
+
+// raidWipeRun opens the run in the state wipe() is entered from after a wipe: the mark that the whole party was down
+// (the leader has since been raised) is set, so the budget is spent as it is in the run.
+func raidWipeRun(rig *playRig) *playRun {
+	p := newPlayRun(rig.route, rig.ports, rig.cfg)
+	p.wipeLatched = true
+	return p
+}
+
+// playReviveLines are the `.bot revive` lines the fake module got, in order.
+func playReviveLines(f *PlayFake) []PlaySend {
+	return f.Lines(".bot revive ")
+}
+
+// playRevivePaced fails when more than per of the lines fall inside any one-second window: a chat command is a
+// packet, and the core throttles them like any other.
+func playRevivePaced(t *testing.T, lines []PlaySend, per int) {
+	t.Helper()
+	for i := range lines {
+		n := 0
+		for j := range lines {
+			if !lines[j].At.Before(lines[i].At) && lines[j].At.Sub(lines[i].At) < time.Second {
+				n++
+			}
+		}
+		if n > per {
+			t.Fatalf("%d revive lines fell in the second from %v (line %d of %v)", n, lines[i].At, i, len(lines))
+		}
+	}
+}
+
+// TestPlayRaidWipeRevivesEveryBot: the raid slice has no corpse run, so a wipe is recovered with `.bot revive <bot>
+// here` for every down bot, paced at four a second, and the recovery ends as `recovered`.
+func TestPlayRaidWipeRevivesEveryBot(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	lines := playReviveLines(rig.fake)
+	if len(lines) != 19 {
+		t.Fatalf("revive lines = %d; want 19 (one per down bot of the raid)", len(lines))
+	}
+	for _, name := range raidRosterNames(group) {
+		if n := playCountLines(rig.fake.Actions, ".bot revive "+name+" here"); n != 1 {
+			t.Fatalf("%s got %d `.bot revive ... here` lines; want one", name, n)
+		}
+	}
+	if whispers := playWhispers(rig.fake); len(whispers) != 0 {
+		t.Fatalf("whispers = %v; want none in the raid slice (the corpse run does nothing there)", whispers)
+	}
+	playRevivePaced(t, lines, revivePerSecond)
+	if pr := p.playRecord(p.now()); pr.LinesByPrefix[".bot revive"] != 19 || pr.GMLines != 0 {
+		t.Fatalf("play record = %d `.bot revive` lines, %d gm lines; want 19 and 0", pr.LinesByPrefix[".bot revive"], pr.GMLines)
+	}
+	p.rec.Finish(p.now(), p.stopReason, "")
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	if n := len(events(tf, "recovered")); n != 1 {
+		t.Fatalf("recovered events = %d; want one", n)
+	}
+	if n := len(events(tf, "bot_revive")); n != 19 {
+		t.Fatalf("bot_revive events = %d; want one per raise", n)
+	}
+	for _, e := range events(tf, "bot_revive") {
+		if got, _ := e.D["result"].(string); got != "ok" {
+			t.Fatalf("bot_revive = %v; want every raise ok", e.D)
+		}
+	}
+}
+
+// TestPlayRaidWipeReviveRetriesInCombat: an in-combat refusal is asked again after the retry wait and then succeeds,
+// while every other bot is raised once.
+func TestPlayRaidWipeReviveRetriesInCombat(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	blocked := group.Tanks[0] // the first member asked, so the refusal lands before the clock clears it
+	rig.fake.bot(blocked).InCombat = true
+	rig.fake.Clock.After(time.Second, func() { rig.fake.bot(blocked).InCombat = false })
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if n := playCountLines(rig.fake.Actions, ".bot revive "+blocked+" here"); n != 2 {
+		t.Fatalf("%s got %d revive lines; want 2 (the in-combat refusal, then the raise)", blocked, n)
+	}
+	if n := len(playReviveLines(rig.fake)); n != 20 {
+		t.Fatalf("revive lines = %d; want 20 (19 bots and one retry)", n)
+	}
+	if b := rig.fake.bot(blocked); b.Dead || b.Ghost {
+		t.Fatalf("%s is still down after the retry", blocked)
+	}
+}
+
+// TestPlayRaidWipeReviveOffLeavesTheDeadline: revive off refuses every raise at once; the recovery stays as it is and
+// stops on its own deadline.
+func TestPlayRaidWipeReviveOffLeavesTheDeadline(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	rig.fake.ReviveOff = true
+	rig.cfg.Limits.Recover = 10 * time.Second
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != "" {
+		t.Fatalf("wipe = %q; want it to end on the deadline", next)
+	}
+	if p.stopReason != "wipe-unrecovered" {
+		t.Fatalf("stop = %q; want wipe-unrecovered", p.stopReason)
+	}
+	if n := len(playReviveLines(rig.fake)); n != 19 {
+		t.Fatalf("revive lines = %d; want 19 (one refusal each, no retries)", n)
+	}
+	p.rec.Finish(p.now(), p.stopReason, "")
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	for _, e := range events(tf, "bot_revive") {
+		if code, _ := e.D["code"].(string); code != botcmd.ReviveOff {
+			t.Fatalf("bot_revive = %v; want the revive-off code", e.D)
+		}
+	}
+}
+
+// TestPlayRaidWipeReviveHereRefusedRaisesInPlace: a destination refusal of `here` gets one more attempt without it,
+// which raises the bot at its corpse; the recovery's own ladder brings it over.
+func TestPlayRaidWipeReviveHereRefusedRaisesInPlace(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	bot := group.DPS[0]
+	rig.fake.bot(bot).HereRefused = true
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if n := playCountLines(rig.fake.Actions, ".bot revive "+bot+" here"); n != 1 {
+		t.Fatalf("%s got %d `here` lines; want one", bot, n)
+	}
+	if n := playCountLines(rig.fake.Actions, ".bot revive "+bot); n != 2 {
+		t.Fatalf("%s got %d revive lines; want 2 (here refused, then the raise at the corpse)", bot, n)
+	}
+	if b := rig.fake.bot(bot); b.Dead || b.Ghost {
+		t.Fatalf("%s is still down after the in-place raise", bot)
+	}
+}
+
+// TestPlayRaidWipeReviveWalksToASafeSpotFirst: the leader stands in the pack a wipe left alive, so no raise goes out
+// from there: the leader walks back to the last cleared plan point first, and the first `.bot revive` comes after it.
+func TestPlayRaidWipeReviveWalksToASafeSpotFirst(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	spot := Vec3{-50, 0, 0}
+	rig.route.Legs[0].Start = spot
+	rig.fake.SelfPos = Vec3{40, 20, 0} // the pull group's own position: in the pack
+	rig.fake.AddUnit(Unit{GUID: fightGUID(90), Entry: 100, Pos: Vec3{43, 20, 0}})
+	var walkedAt time.Time
+	rig.fake.OnWalk = func(f *PlayFake, to Vec3) {
+		if dist3(to, spot) <= PlayArriveYd {
+			walkedAt = f.Clock.Now()
+		}
+	}
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	lines := playReviveLines(rig.fake)
+	if len(lines) != 19 {
+		t.Fatalf("revive lines = %d; want 19 (one per down bot of the raid)", len(lines))
+	}
+	if walkedAt.IsZero() {
+		t.Fatal("the leader never walked to the safe spot")
+	}
+	if d := dist3(rig.fake.SelfPos, spot); d > PlayArriveYd {
+		t.Fatalf("the leader stands %.1f yd from the safe spot; want it there before the raise", d)
+	}
+	if lines[0].At.Before(walkedAt) {
+		t.Fatalf("the first revive came %v before the walk reached the safe spot", walkedAt.Sub(lines[0].At))
+	}
+	p.rec.Finish(p.now(), p.stopReason, "")
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	evs := events(tf, "revive_spot")
+	if len(evs) != 1 {
+		t.Fatalf("revive_spot events = %d; want one", len(evs))
+	}
+	if near, _ := evs[0].D["nearest"].(float64); near <= reviveSafeYd {
+		t.Fatalf("revive spot nearest hostile = %.1f yd; want it clear of the pack", near)
+	}
+}
+
+// TestPlayRaidWipeReviveRaisesABotThatDiesAgain: a bot that dies 5 s after its raise is raised again, at most two extra
+// times: its third death inside the watch stops the recovery with the loop's named reason.
+func TestPlayRaidWipeReviveRaisesABotThatDiesAgain(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	bot := group.Tanks[0]
+	b := rig.fake.bot(bot)
+	deaths := 0
+	var kill func()
+	kill = func() {
+		deaths++
+		b.Dead, b.Ghost = true, false
+		if deaths < 3 {
+			rig.fake.Clock.After(5*time.Second, kill)
+		}
+	}
+	rig.fake.Clock.After(5*time.Second, kill)
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != "" {
+		t.Fatalf("wipe = %q; want the revive loop to stop the recovery", next)
+	}
+	want := "revive loop: " + p.slot(bot) + " died 3 times"
+	if p.stopReason != want {
+		t.Fatalf("stop = %q; want %q", p.stopReason, want)
+	}
+	if n := len(playReviveLines(rig.fake)); n != 21 {
+		t.Fatalf("revive lines = %d; want 21 (the 19 first raises and two extras)", n)
+	}
+	if n := playCountLines(rig.fake.Actions, ".bot revive "+bot+" here"); n != 3 {
+		t.Fatalf("%s revive lines = %d; want 3 (the first raise and two extras)", bot, n)
+	}
+}
+
+// reviveHostile puts one live hostile in the fake's view and returns its guid.
+func reviveHostile(f *PlayFake, pos Vec3) wire.GUID {
+	g := fightGUID(uint64(90 + len(f.units)))
+	f.AddUnit(Unit{GUID: g, Entry: 100, Pos: pos})
+	return g
+}
+
+// TestPlayRaidWipeReviveWaitsForThePack: no cleared point holds 40 yd of the living pack when the recovery starts, so
+// the leader steps back to the farthest cleared point its route reaches (not yet clear of the pack) and waits there;
+// when the pack resets 30 s later it raises from that point. A recovery that stops instead of waiting leaves every
+// bot down and fails here.
+func TestPlayRaidWipeReviveWaitsForThePack(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	rig.fake.SelfPos = Vec3{10, 0, 0}
+	// Behind the leader, so the walk never passes the pack at (10, 20, 0): 35 yd from it, still inside the raise's
+	// 40 yd, which is why the raise waits for the reset.
+	spot := Vec3{10, -15, 0}
+	rig.route.Legs[0].Start = spot
+	hostile := reviveHostile(rig.fake, Vec3{10, 20, 0})
+	rig.fake.Clock.After(30*time.Second, func() { rig.fake.MoveUnit(hostile, Vec3{10, -200, 0}) })
+	start := rig.fake.Clock.Now()
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	lines := playReviveLines(rig.fake)
+	if len(lines) != 19 {
+		t.Fatalf("revive lines = %d; want 19 (one per down bot of the raid)", len(lines))
+	}
+	if d := dist3(rig.fake.SelfPos, spot); d > PlayArriveYd {
+		t.Fatalf("the leader stands %.1f yd from the stepped-back point; want it waited there", d)
+	}
+	if d := lines[0].At.Sub(start); d < 30*time.Second {
+		t.Fatalf("the first revive came %v after the wipe; want it after the pack reset at 30 s", d)
+	}
+}
+
+// TestPlayRaidWipeReviveNoSafeSpot: the pack never resets, so no ground is ever clear of it. The leader waits the
+// 120 s out on the farthest point it can reach and the recovery stops named, with no raise inside the pack.
+func TestPlayRaidWipeReviveNoSafeSpot(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	rig.fake.SelfPos = Vec3{10, 0, 0}
+	// Behind the leader: 35 yd from the pack, so the walk there is clear and the ground is still not a raise's.
+	spot := Vec3{10, -15, 0}
+	rig.route.Legs[0].Start = spot
+	reviveHostile(rig.fake, Vec3{10, 20, 0})
+	rig.cfg.Limits.Recover = 5 * time.Minute
+	start := rig.fake.Clock.Now()
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != "" {
+		t.Fatalf("wipe = %q; want the recovery to stop with no safe spot", next)
+	}
+	if p.stopReason != "revive: no safe spot (35 yd)" {
+		t.Fatalf("stop = %q; want revive: no safe spot (35 yd)", p.stopReason)
+	}
+	if lines := playReviveLines(rig.fake); len(lines) != 0 {
+		t.Fatalf("revive lines = %v; want none inside the pack", lines)
+	}
+	if d := dist3(rig.fake.SelfPos, spot); d > PlayArriveYd {
+		t.Fatalf("the leader stands %.1f yd from the stepped-back point; want it waited there", d)
+	}
+	if d := p.now().Sub(start); d < reviveSpotWait {
+		t.Fatalf("the recovery stopped after %v; want the wait's %v", d, reviveSpotWait)
+	}
+}
+
+// TestPlayRaidWipeReviveSafeYd: the 40 yd rule on both sides. A hostile at 39 yd makes the leader's own ground
+// unsafe, so no raise goes out; at 41 yd it is clear, and the raise goes out at once without a walk.
+func TestPlayRaidWipeReviveSafeYd(t *testing.T) {
+	t.Run("39 yd is not clear", func(t *testing.T) {
+		rig, _ := raidWipeRig(t)
+		rig.fake.SelfPos = Vec3{10, 0, 0}
+		reviveHostile(rig.fake, Vec3{49, 0, 0})
+		rig.cfg.Limits.Recover = 5 * time.Minute
+		p := raidWipeRun(rig)
+		if next := p.wipe(context.Background()); next != "" {
+			t.Fatalf("wipe = %q; want the recovery to stop with no safe spot", next)
+		}
+		if p.stopReason != "revive: no safe spot (39 yd)" {
+			t.Fatalf("stop = %q; want revive: no safe spot (39 yd)", p.stopReason)
+		}
+		if lines := playReviveLines(rig.fake); len(lines) != 0 {
+			t.Fatalf("revive lines = %v; want none with a hostile 39 yd away", lines)
+		}
+	})
+	t.Run("41 yd is clear", func(t *testing.T) {
+		rig, _ := raidWipeRig(t)
+		rig.fake.SelfPos = Vec3{10, 0, 0}
+		reviveHostile(rig.fake, Vec3{51, 0, 0})
+		p := raidWipeRun(rig)
+		if next := p.wipe(context.Background()); next != StateRest {
+			t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+		}
+		if n := len(playReviveLines(rig.fake)); n != 19 {
+			t.Fatalf("revive lines = %d; want 19 (the leader's own ground is clear)", n)
+		}
+		if n := len(rig.fake.Walks); n != 0 {
+			t.Fatalf("walks = %d; want none (the raise stays where the leader stands)", n)
+		}
+	})
+}
+
+// TestPlayRaidWipeReviveRouteClearYd: the 20 yd route rule on both sides. A cleared point 50 yd from the pack is
+// reached when the route detours 21 yd from the hostile, and passed over for the next cleared point when the detour
+// passes 19 yd from it.
+func TestPlayRaidWipeReviveRouteClearYd(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		bend float64
+		want Vec3
+	}{
+		{"19 yd is not clear", -9, Vec3{-60, 0, 0}},
+		{"21 yd is clear", -11, Vec3{10, 70, 0}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rig, _ := raidWipeRig(t)
+			rig.fake.SelfPos = Vec3{10, 0, 0}
+			reviveHostile(rig.fake, Vec3{10, 20, 0})
+			near, far := Vec3{10, 70, 0}, Vec3{-60, 0, 0}
+			bend := c.bend
+			rig.fake.PathFunc = func(from, to Vec3) navmesh.Route {
+				points := []Vec3{from, to}
+				if dist3(to, near) <= PlayArriveYd {
+					// West of the pack, then straight up: the vertical leg is |10-bend| yd from the hostile.
+					points = []Vec3{from, {float32(bend), 0, 0}, {float32(bend), 70, 0}, to}
+				}
+				return navmesh.Route{
+					Kind: navmesh.RouteComplete, Corners: len(points), Start: from, End: to,
+					Points: points, Length: float32(dist3(from, to)),
+				}
+			}
+			p := raidWipeRun(rig)
+			p.safePoints = []Vec3{far, near} // newest last: the near point is tried first
+			if next := p.wipe(context.Background()); next != StateRest {
+				t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+			}
+			if d := dist3(rig.fake.SelfPos, c.want); d > PlayArriveYd {
+				t.Fatalf("the leader stands %.1f yd from %v; want %v", d, rig.fake.SelfPos, c.want)
+			}
+			if n := len(playReviveLines(rig.fake)); n != 19 {
+				t.Fatalf("revive lines = %d; want 19", n)
+			}
+		})
+	}
+}
+
+// TestPlayRaidWipeReviveLeaderDiesOnTheWalk: the leader dies while walking to the safe spot; the recovery stops
+// named and never raises from there.
+func TestPlayRaidWipeReviveLeaderDiesOnTheWalk(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	rig.fake.SelfPos = Vec3{10, 0, 0}
+	rig.route.Legs[0].Start = Vec3{-60, 0, 0}
+	reviveHostile(rig.fake, Vec3{10, 20, 0})
+	rig.fake.OnWalk = func(f *PlayFake, to Vec3) { f.SelfPhase = PhaseDead }
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != "" {
+		t.Fatalf("wipe = %q; want the walk's death to stop the recovery", next)
+	}
+	if p.stopReason != "revive walk: leader died" {
+		t.Fatalf("stop = %q; want revive walk: leader died", p.stopReason)
+	}
+	if lines := playReviveLines(rig.fake); len(lines) != 0 {
+		t.Fatalf("revive lines = %v; want none after the leader died on the walk", lines)
+	}
+}
+
+// TestReviveRouteClearChecksTheWholeRoute: a two-point route straight over a hostile 30 yd from both ends is not one
+// the raise walks: its corners are clear, the leg between them is not. A hostile the route only comes near inside the
+// leave stretch does not block it. A hostile the leader already stands within 20 yd of is walked away from, never
+// through: a leg that crosses it is not clear, one that moves away is.
+func TestReviveRouteClearChecksTheWholeRoute(t *testing.T) {
+	from := Vec3{0, 0, 0}
+	reviewRun := &playRun{} // no roster and no reactions port: every live unit the test names is a hostile
+	route := []Vec3{from, {60, 0, 0}}
+	if reviewRun.reviveRouteClear(route, from, []Unit{{Entry: 100, Pos: Vec3{30, 0, 0}}}) {
+		t.Fatal("a route straight over a hostile 30 yd from both ends is clear; want it rejected")
+	}
+	if !reviewRun.reviveRouteClear(route, from, []Unit{{Entry: 100, Pos: Vec3{0, 19, 0}}}) {
+		t.Fatal("a hostile 19 yd from the leader but behind the leave stretch blocked the route")
+	}
+	if !reviewRun.reviveRouteClear(route, from, []Unit{{Entry: 100, Pos: Vec3{30, 21, 0}}}) {
+		t.Fatal("a hostile 21 yd from the leg blocked the route")
+	}
+	if reviewRun.reviveRouteClear([]Vec3{from, {40, 0, 0}}, from, []Unit{{Entry: 100, Pos: Vec3{15, 0, 0}}}) {
+		t.Fatal("a route from inside a pack's 20 yd straight through it is clear; want it rejected")
+	}
+	if !reviewRun.reviveRouteClear([]Vec3{from, {-40, 0, 0}}, from, []Unit{{Entry: 100, Pos: Vec3{15, 0, 0}}}) {
+		t.Fatal("a route from inside a pack's 20 yd that moves away from it was blocked")
+	}
+	if reviewRun.reviveRouteClear([]Vec3{from, {0, 50, 0}}, from, []Unit{{Entry: 100, Pos: Vec3{0, 4, 0}}}) {
+		t.Fatal("a route that crosses a hostile 4 yd ahead inside the leave stretch is clear; want it rejected")
+	}
+	if reviewRun.reviveRouteClear([]Vec3{from, {0, 9, 0}, {0, 50, 0}}, from, []Unit{{Entry: 100, Pos: Vec3{0, 4, 0}}}) {
+		t.Fatal("a route with a corner inside the leave stretch that crosses a hostile 4 yd ahead is clear; want it rejected")
+	}
+	if !reviewRun.reviveRouteClear([]Vec3{from, {0, -9, 0}, {0, -50, 0}}, from, []Unit{{Entry: 100, Pos: Vec3{0, 4, 0}}}) {
+		t.Fatal("a route with a corner inside the leave stretch that moves away from the hostile was blocked")
+	}
+}
+
+// TestPlayRaidWipeReviveChecksTheGroundBeforeEveryRaise: the leader's ground was clear when the first raise went out
+// and a pack walks onto it before the second: no bot is raised from there, and with no other cleared point the
+// recovery stops named instead.
+func TestPlayRaidWipeReviveChecksTheGroundBeforeEveryRaise(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	raised := 0
+	rig.fake.OnRevive = func(f *PlayFake, name string) {
+		raised++
+		if raised == 1 {
+			reviveHostile(f, Vec3{f.SelfPos[0] + 35, f.SelfPos[1], f.SelfPos[2]})
+		}
+	}
+	rig.cfg.Limits.Recover = 5 * time.Minute
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != "" {
+		t.Fatalf("wipe = %q; want the recovery to stop on the pack at its ground", next)
+	}
+	if p.stopReason != "revive: no safe spot (35 yd)" {
+		t.Fatalf("stop = %q; want revive: no safe spot (35 yd)", p.stopReason)
+	}
+	if n := len(playReviveLines(rig.fake)); n != 1 {
+		t.Fatalf("revive lines = %d; want 1 (the second bot never raised from the pack)", n)
+	}
+}
+
+// TestPlayRaidWipeReviveBackOffSkipsAStalledBestPoint: the point nearest clear ground is the best candidate, but the
+// walker finds no route to it; the recovery walks the next cleared point instead of staying in the pack.
+func TestPlayRaidWipeReviveBackOffSkipsAStalledBestPoint(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	rig.fake.SelfPos = Vec3{10, 0, 0}
+	best, second := Vec3{10, 59, 0}, Vec3{10, -15, 0} // 39 and 35 yd from the pack: neither holds a raise
+	rig.fake.PathFunc = func(from, to Vec3) navmesh.Route {
+		if dist3(to, best) <= PlayArriveYd {
+			return navmesh.Route{Kind: navmesh.RouteNone, Start: from, End: to}
+		}
+		points := []Vec3{from, to}
+		return navmesh.Route{
+			Kind: navmesh.RouteComplete, Corners: len(points), Start: from, End: to,
+			Points: points, Length: float32(dist3(from, to)),
+		}
+	}
+	reviveHostile(rig.fake, Vec3{10, 20, 0})
+	rig.cfg.Limits.Recover = 5 * time.Minute
+	p := raidWipeRun(rig)
+	p.safePoints = []Vec3{second, best} // newest last: best is the newer point and the farther from the pack
+	if next := p.wipe(context.Background()); next != "" {
+		t.Fatalf("wipe = %q; want the recovery to stop with no safe spot", next)
+	}
+	if p.stopReason != "revive: no safe spot (35 yd)" {
+		t.Fatalf("stop = %q; want revive: no safe spot (35 yd)", p.stopReason)
+	}
+	if d := dist3(rig.fake.SelfPos, Vec3{10, -15, 0}); d > PlayArriveYd {
+		t.Fatalf("the leader stands %.1f yd from the next cleared point; want it walked there", d)
+	}
+}
+
+// TestPlayRaidWipeReviveLeaderDiesWhileWaiting: the leader dies while the safe spot is waited for; the recovery stops
+// named and never raises a bot from the ground it no longer stands on.
+func TestPlayRaidWipeReviveLeaderDiesWhileWaiting(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	rig.fake.SelfPos = Vec3{10, 0, 0}
+	rig.route.Legs[0].Start = Vec3{10, 50, 0}
+	reviveHostile(rig.fake, Vec3{10, 20, 0})
+	rig.fake.Clock.After(10*time.Second, func() { rig.fake.SelfPhase = PhaseDead })
+	rig.cfg.Limits.Recover = 5 * time.Minute
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != "" {
+		t.Fatalf("wipe = %q; want the leader's death to stop the recovery", next)
+	}
+	if p.stopReason != "revive walk: leader died" {
+		t.Fatalf("stop = %q; want revive walk: leader died", p.stopReason)
+	}
+	if lines := playReviveLines(rig.fake); len(lines) != 0 {
+		t.Fatalf("revive lines = %v; want none after the leader died", lines)
+	}
+}
+
+// TestPlayRaidWipeReviveAStaleRosterRowIsNotADeath: the roster keeps every bot dead after its raise (the push lags a
+// corpse raise outside the leader's view); the module's `not dead` answer marks the row stale, so the watch does not
+// count the reads as deaths and the recovery does not stop in its loop.
+func TestPlayRaidWipeReviveAStaleRosterRowIsNotADeath(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	rig.fake.FreezeRoster() // every raise below sits behind these dead rows until a stats request
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if strings.HasPrefix(p.stopReason, "revive loop:") {
+		t.Fatalf("stop = %q; want no loop stop for a stale roster row", p.stopReason)
+	}
+	p.rec.Finish(p.now(), p.stopReason, "")
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	if n := len(events(tf, "revive_loop")); n != 0 {
+		t.Fatalf("revive_loop events = %d; want none", n)
+	}
+}
+
+// TestPlayRaidWipeReviveANoReplyIsAskedAgain: the module's answer to the first raise is lost; the driver asks again
+// after its retry wait, from its own check and pace, so the bot is still raised once and the raid recovered.
+func TestPlayRaidWipeReviveANoReplyIsAskedAgain(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	bot := group.Tanks[0] // the first member asked
+	rig.fake.ReviveNoReply = 1
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if n := playCountLines(rig.fake.Actions, ".bot revive "+bot+" here"); n != 2 {
+		t.Fatalf("%s got %d revive lines; want 2 (the lost reply, then the driver's retry)", bot, n)
+	}
+	if n := len(playReviveLines(rig.fake)); n != 20 {
+		t.Fatalf("revive lines = %d; want 20 (19 bots and one retry)", n)
+	}
+}
+
+// TestPlayRaidWipeReviveANotDeadAnswerKeepsTheWatch: a stale row makes the watch re-raise and the module answer
+// `not dead`; the fresh member stats resume the original 30 s window, so a real death inside it is raised again
+// instead of being missed.
+func TestPlayRaidWipeReviveANotDeadAnswerKeepsTheWatch(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	bot := group.Tanks[0]
+	rig.fake.FreezeRoster() // the rows lag the raises until a stats request
+	// After the 19 paced raises, the watch reads the stale row twice and re-raises, which the module answers not dead;
+	// the real death comes after that cycle so the fresh stats have to keep the original window open.
+	rig.fake.Clock.After(10*time.Second, func() {
+		b := rig.fake.bot(bot)
+		b.Dead, b.Ghost = true, false
+	})
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if b := rig.fake.bot(bot); b.Dead || b.Ghost {
+		t.Fatalf("%s is still down after its real re-death inside the watch", bot)
+	}
+	if n := playCountLines(rig.fake.Actions, ".bot revive "+bot+" here"); n != 3 {
+		t.Fatalf("%s got %d revive lines; want 3 (the raise, the stale not-dead, the real re-death)", bot, n)
+	}
+}
+
+// TestPlayRaidWipeReviveAPackThatMovesIntoTheWalk: the route is clear when the walk starts and a live hostile walks
+// onto its second stretch; the rest of the route is read again, so the leader walks no further through it and the walk
+// reports the route blocked instead of reaching the spot.
+func TestPlayRaidWipeReviveAPackThatMovesIntoTheWalk(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	rig.fake.SelfPos = Vec3{10, 0, 0}
+	hostile := reviveHostile(rig.fake, Vec3{10, -60, 0})
+	// A navmesh route's corners: points every 10 yd, so the walk has stretches to recheck (a default two-point
+	// route is one piece, walked before any recheck can run).
+	rig.fake.PathFunc = func(from, to Vec3) navmesh.Route {
+		points := []Vec3{from}
+		if d := dist3(from, to); d > 10 {
+			n := int(d / 10)
+			for i := 1; i < n; i++ {
+				t := float32(10*i) / float32(d)
+				points = append(points, Vec3{
+					from[0] + t*(to[0]-from[0]),
+					from[1] + t*(to[1]-from[1]),
+					from[2] + t*(to[2]-from[2]),
+				})
+			}
+			points = append(points, to)
+		} else {
+			points = append(points, to)
+		}
+		return navmesh.Route{
+			Kind: navmesh.RouteComplete, Corners: len(points), Start: from, End: to,
+			Points: points, Length: float32(dist3(from, to)),
+		}
+	}
+	moved := false
+	rig.fake.OnWalk = func(f *PlayFake, to Vec3) {
+		if !moved {
+			moved = true
+			f.MoveUnit(hostile, Vec3{10, 50, 0})
+		}
+	}
+	p := raidWipeRun(rig)
+	if reached, clear := p.reviveWalk(context.Background(), Vec3{10, 100, 0}, p.now().Add(time.Minute)); reached || clear {
+		t.Fatalf("reviveWalk = reached %v, clear %v; want the moved pack to block the route", reached, clear)
+	}
+}
+
+// TestPlayRaidWipeReviveLeaderDiesBetweenRaises: the leader dies after the first raise while the pack is far away; the
+// next line is not sent by a dead requester and the recovery stops named.
+func TestPlayRaidWipeReviveLeaderDiesBetweenRaises(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	raised := 0
+	rig.fake.OnRevive = func(f *PlayFake, name string) {
+		raised++
+		if raised == 1 {
+			f.SelfPhase = PhaseDead
+		}
+	}
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != "" {
+		t.Fatalf("wipe = %q; want the leader's death to stop the recovery", next)
+	}
+	if p.stopReason != "revive walk: leader died" {
+		t.Fatalf("stop = %q; want revive walk: leader died", p.stopReason)
+	}
+	if n := len(playReviveLines(rig.fake)); n != 1 {
+		t.Fatalf("revive lines = %d; want 1 (no raise by a dead leader)", n)
+	}
+}
+
+// --- the full wipe's ghost run (#358 round 6): the leader's own corpse ---
+
+// TestPlayRaidFullWipeRunsTheGhostToItsCorpse: a wipe leaves the leader dead too. The recovery releases it, the ghost
+// walks to the portal and into the instance, then runs to its corpse inside and reclaims it; only then does the revive
+// loop raise the bots, one `.bot revive <name> here` for every down member. The trace carries each step, in order:
+// corpse_reach, reclaim_sent, alive_inside before the first bot_revive.
+func TestPlayRaidFullWipeRunsTheGhostToItsCorpse(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	f := rig.fake
+	// The leader fell with the raid on the leg's point inside the instance: the corpse stays there, the release puts
+	// the ghost on the portal map.
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{40, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseDead
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if !f.Released {
+		t.Fatal("the leader never released")
+	}
+	if f.CorpseQueries == 0 || f.Reclaims != 1 {
+		t.Fatalf("corpse queries = %d, reclaims = %d; want the corpse asked for and reclaimed once", f.CorpseQueries, f.Reclaims)
+	}
+	if n := len(playReviveLines(f)); n != len(raidRosterNames(group)) {
+		t.Fatalf("revive lines = %d; want one per down bot of the raid (%d)", n, len(raidRosterNames(group)))
+	}
+	p.rec.Finish(p.now(), p.stopReason, "")
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	want := []string{"corpse_reach", "reclaim_sent", "alive_inside", "bot_revive"}
+	at := map[string]int{}
+	for i, ev := range tf.Events {
+		if _, seen := at[ev.Ev]; !seen {
+			at[ev.Ev] = i
+		}
+	}
+	if _, ok := at["corpse_reach"]; !ok {
+		var names []string
+		for _, ev := range tf.Events {
+			names = append(names, ev.Ev)
+		}
+		t.Fatalf("the trace has no corpse_reach event: %v", names)
+	}
+	for i := 1; i < len(want); i++ {
+		prev, ok := at[want[i-1]]
+		if !ok {
+			t.Fatalf("the trace has no %s event", want[i-1])
+		}
+		cur, ok := at[want[i]]
+		if !ok {
+			t.Fatalf("the trace has no %s event", want[i])
+		}
+		if cur < prev {
+			t.Fatalf("%s came before %s (events %v)", want[i], want[i-1], want)
+		}
+	}
+}
+
+// TestPlayRaidFullWipeWaitsOutTheReclaimDelay: the server announces a four-minute reclaim delay and ignores the first
+// reclaim after it; the ghost waits the delay out, asks again and comes back, and the revive loop still raises every
+// bot. A refused reclaim is a retry, never the end of the recovery.
+func TestPlayRaidFullWipeWaitsOutTheReclaimDelay(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{40, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseDead
+	f.ReclaimAfter = 4 * time.Minute // inside the recovery's five-minute reclaim budget, past any walk
+	f.ReclaimRefused = 1
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if f.Reclaims != 1 {
+		t.Fatalf("reclaims = %d; want the corpse reclaimed once", f.Reclaims)
+	}
+	if n := len(playReviveLines(f)); n != len(raidRosterNames(group)) {
+		t.Fatalf("revive lines = %d; want one per down bot of the raid (%d)", n, len(raidRosterNames(group)))
+	}
+	p.rec.Finish(p.now(), p.stopReason, "")
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	waited, refused := false, false
+	for _, ev := range events(tf, "reclaim_wait") {
+		if ms, _ := ev.D["ms"].(float64); ms >= float64((3 * time.Minute).Milliseconds()) {
+			waited = true
+		}
+	}
+	if n := len(events(tf, "reclaim_refused")); n > 0 {
+		refused = true
+	}
+	if !waited {
+		t.Fatal("the trace has no reclaim_wait covering the announced four-minute delay")
+	}
+	if !refused {
+		t.Fatal("the trace has no reclaim_refused for the reclaim the server ignored")
+	}
+	if n := len(events(tf, "alive_inside")); n != 1 {
+		t.Fatalf("alive_inside events = %d; want one", n)
+	}
+}
+
+// TestPlayRaidFormLoginRefusedNamesHow: the module refuses the run's own `.bot add` once the party became a raid (the
+// live #358 round 6 refusal). The run stops `raid-login-refused`, its notes and its raid_form_refused event say how a
+// raid is formed, and it sends no raise or other line afterwards.
+func TestPlayRaidFormLoginRefusedNamesHow(t *testing.T) {
+	rig := newRaidRig(t, raidGroup(6), true, func(f *PlayFake) { f.RaidAddRefused = true })
+	rig.cfg.Out = t.TempDir()
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "raid-login-refused" {
+		t.Fatalf("stop = %q; want raid-login-refused", res.Stop)
+	}
+	notes := strings.Join(res.Summary.Notes, "\n")
+	if !strings.Contains(notes, ".tb login") || !strings.Contains(notes, "MaxBots") {
+		t.Fatalf("the summary notes do not say how a raid is formed: %q", notes)
+	}
+	if n := playCountLines(rig.fake.Actions, ".bot revive "); n != 0 {
+		t.Fatalf("revive lines = %d; want none after a form that stopped", n)
+	}
+}
+
+// TestPlayRaidFormSkipsBotsAlreadyInTheRaid: a raid formed before the run (a GM's `.tb login`) is not added again: no
+// `.bot add` goes out for a bot already online in the group, so the module's raid refusal never fires and FORM reaches
+// TRAVEL. The conversion still happens, once.
+func TestPlayRaidFormSkipsBotsAlreadyInTheRaid(t *testing.T) {
+	group := raidGroup(4)
+	rig := newRaidRig(t, group, true, func(f *PlayFake) {
+		f.RaidAddRefused = true // any add now would be refused: a pre-formed raid never asks
+		for _, name := range raidRosterNames(group) {
+			b := f.bot(name)
+			b.Online, b.InParty, b.Map = true, true, f.Route.Map
+		}
+	})
+	p := newPlayRun(rig.route, rig.ports, rig.cfg)
+	if next := p.form(context.Background()); next != StateTravel {
+		t.Fatalf("form = %q; want %s (stop %q)", next, StateTravel, p.stopReason)
+	}
+	if n := playCountLines(rig.fake.Actions, ".bot add"); n != 0 {
+		t.Fatalf(".bot add lines = %d; want none for a raid that was already formed", n)
+	}
+	if rig.fake.ConvertCalls != 1 {
+		t.Fatalf("convert calls = %d; want the one conversion", rig.fake.ConvertCalls)
+	}
+	for _, name := range raidRosterNames(group) {
+		if n := playCountLines(rig.fake.Actions, ".bot revive "+name); n != 0 {
+			t.Fatalf("%s was raised during FORM", name)
+		}
+	}
+}
+
+// corpseRoute is a navmesh-shaped route from to: a point every step yards, as the server's mesh answers.
+func corpseRoute(from, to Vec3, step float64) navmesh.Route {
+	points := []Vec3{from}
+	dist := dist3(from, to)
+	n := int(dist / step)
+	for i := 1; i <= n; i++ {
+		t := float64(i) * step / dist
+		points = append(points, Vec3{
+			float32(float64(from[0]) + (float64(to[0])-float64(from[0]))*t),
+			float32(float64(from[1]) + (float64(to[1])-float64(from[1]))*t),
+			float32(float64(from[2]) + (float64(to[2])-float64(from[2]))*t),
+		})
+	}
+	points = append(points, to)
+	return navmesh.Route{Kind: navmesh.RouteComplete, Corners: len(points), Start: from, End: to,
+		Points: points, Length: float32(dist)}
+}
+
+// TestPlayRaidFullWipeReclaimsFromClearGround: the corpse lies 30 yd from a live hostile, and the route toward it has
+// points within the reclaim radius that are clear of that hostile; the ghost stops at the first clear one instead of
+// walking the whole way in, and reclaims from there (a raise inside the pack comes back down at once).
+func TestPlayRaidFullWipeReclaimsFromClearGround(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{60, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseDead
+	hostile := fightGUID(9)
+	f.AddUnit(Unit{GUID: hostile, Entry: 11320, Pos: Vec3{60, 30, 0}, HP: 1000, MaxHP: 1000})
+	f.PathFunc = func(from, to Vec3) navmesh.Route { return corpseRoute(from, to, 4) }
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if f.Reclaims != 1 {
+		t.Fatalf("reclaims = %d; want the corpse reclaimed once", f.Reclaims)
+	}
+	if left := dist3(f.SelfPos, Vec3{60, 0, 0}); left > playCorpseReach {
+		t.Fatalf("the leader reclaimed %.1f yd from the corpse; want within %.0f yd", left, playCorpseReach)
+	}
+	if near := dist3(f.SelfPos, Vec3{60, 30, 0}); near < reviveSafeYd {
+		t.Fatalf("the leader was raised %.1f yd from the live hostile; want a clear stand (%.0f yd)", near, reviveSafeYd)
+	}
+}
+
+// TestPlayRaidFullWipeStopsTheWalkWhenTheArrivalRaiseLands: the core's delayed arrival resurrection arrives during the
+// corpse walk; the walk stops at once and no reclaim is sent — the leader is alive, so there is nothing to run to.
+func TestPlayRaidFullWipeStopsTheWalkWhenTheArrivalRaiseLands(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{60, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseDead
+	f.PathFunc = func(from, to Vec3) navmesh.Route { return corpseRoute(from, to, 4) }
+	f.OnWalk = func(f *PlayFake, to Vec3) {
+		if f.SelfMap == f.Route.Map {
+			f.SelfPhase = PhaseAlive // the worldport's own raise lands now
+		}
+	}
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if f.Reclaims != 0 {
+		t.Fatalf("reclaims = %d; want none (the leader was alive before the reclaim)", f.Reclaims)
+	}
+	if n := len(playReviveLines(f)); n != len(raidRosterNames(group)) {
+		t.Fatalf("revive lines = %d; want one per down bot (%d)", n, len(raidRosterNames(group)))
+	}
+	p.rec.Finish(p.now(), p.stopReason, "")
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	if n := len(events(tf, "alive_inside")); n != 1 {
+		t.Fatalf("alive_inside events = %d; want one", n)
+	}
+	if n := len(events(tf, "reclaim_sent")); n != 0 {
+		t.Fatalf("reclaim_sent events = %d; want none", n)
+	}
+}
+
+// TestPlayRaidFullWipeNeverReclaimsInsideAPack: the ghost arrives already within reclaim reach of its corpse, and the
+// pack that wiped the raid stands on that ground. No reclaim goes out from it: the ghost waits, and the reclaim comes
+// only once the pack moved away.
+func TestPlayRaidFullWipeNeverReclaimsInsideAPack(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{30, 0, 0}, rig.route.Map // 20 yd from the entrance
+	f.SelfPhase = PhaseDead
+	pack := fightGUID(9)
+	f.AddUnit(Unit{GUID: pack, Entry: 11320, Pos: Vec3{30, 0, 0}, HP: 1000, MaxHP: 1000})
+	start := f.Clock.Now()
+	f.Clock.After(30*time.Second, func() { f.MoveUnit(pack, Vec3{0, 200, 0}) })
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if f.Reclaims != 1 {
+		t.Fatalf("reclaims = %d; want the corpse reclaimed once", f.Reclaims)
+	}
+	if when := f.ReclaimedAt.Sub(start); when < 30*time.Second {
+		t.Fatalf("the reclaim went out %v after the release; want only after the pack moved (30 s)", when)
+	}
+	if n := len(playReviveLines(f)); n != len(raidRosterNames(group)) {
+		t.Fatalf("revive lines = %d; want one per down bot (%d)", n, len(raidRosterNames(group)))
+	}
+}
+
+// TestPlayRaidFullWipeReReadsTheGroundDuringTheDelay: a patrol walks onto the stand while the announced reclaim delay
+// runs. The reclaim is not sent while it stands there; the ground is read again, and the reclaim goes out once it left.
+func TestPlayRaidFullWipeReReadsTheGroundDuringTheDelay(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{60, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseDead
+	f.PathFunc = func(from, to Vec3) navmesh.Route { return corpseRoute(from, to, 4) }
+	f.ReclaimAfter = 2 * time.Minute
+	patrol := fightGUID(9)
+	start := f.Clock.Now()
+	f.AddUnit(Unit{GUID: patrol, Entry: 11320, Pos: Vec3{0, 200, 0}, HP: 1000, MaxHP: 1000})
+	f.Clock.After(60*time.Second, func() {
+		f.MoveUnit(patrol, Vec3{26, 0, 10}) // on the clear stand the walk picked, 10 s after it got there
+	})
+	f.Clock.After(90*time.Second, func() { f.MoveUnit(patrol, Vec3{0, 200, 0}) })
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if f.Reclaims != 1 {
+		t.Fatalf("reclaims = %d; want the corpse reclaimed once", f.Reclaims)
+	}
+	if when := f.ReclaimedAt.Sub(start); when < 90*time.Second {
+		t.Fatalf("the reclaim went out %v after the release; want after the patrol left (90 s)", when)
+	}
+	p.rec.Finish(p.now(), p.stopReason, "")
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	if n := len(events(tf, "corpse_pack")); n == 0 {
+		t.Fatal("the trace has no corpse_pack event for the patrol on the stand")
+	}
+	if n := len(events(tf, "reclaim_wait")); n == 0 {
+		t.Fatal("the trace has no reclaim_wait event for the announced delay")
+	}
+}
+
+// TestPlayRaidFullWipeIgnoresAPartyPetAtTheRaise: a hunter's pet and a critter stand next to the leader when the wipe's
+// raise goes out. Neither aggroes on the party (the pet is the raid's own, the critter never fights), so the raise's
+// ground is clear and every bot is raised; a bare Friendly flag would have stopped the recovery `revive: no safe spot`.
+func TestPlayRaidFullWipeIgnoresAPartyPetAtTheRaise(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{40, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseDead
+	f.AddUnit(Unit{GUID: wire.GUID{High: 0xF130000000000000, Low: 0x90001}, Entry: 1,
+		Pos: Vec3{45, 0, 0}, HP: 100, MaxHP: 100, Owner: f.botGUID(group.Tanks[0])})
+	f.AddUnit(Unit{GUID: wire.GUID{High: 0xF130000000000000, Low: 0x90002}, Entry: 1,
+		Pos: Vec3{43, 0, 0}, HP: 100, MaxHP: 100, Critter: true})
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if n := len(playReviveLines(f)); n != len(raidRosterNames(group)) {
+		t.Fatalf("revive lines = %d; want one per down bot (%d)", n, len(raidRosterNames(group)))
+	}
+}
+
+// TestPlayRaidFullWipeFindsAClearStandBehindTheGhost: the corridor between the ghost and the corpse is the pack's; the
+// only clear ground inside the reclaim radius lies behind the ghost. The ghost steps back to it and reclaims there, and
+// it never gives up `recover:path` for a corpse the route cannot reach while it already stands in reclaim range.
+func TestPlayRaidFullWipeFindsAClearStandBehindTheGhost(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{60, 0, 0}, rig.route.Map // the corpse 50 yd inside
+	f.SelfPhase = PhaseDead
+	f.PathFunc = func(from, to Vec3) navmesh.Route { return corpseRoute(from, to, 4) }
+	// One hostile blocks the whole corridor toward the corpse; the ground behind the entrance-side stand is clear.
+	blocker := fightGUID(9)
+	f.AddUnit(Unit{GUID: blocker, Entry: 11320, Pos: Vec3{40, 0, 0}, HP: 1000, MaxHP: 1000})
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if f.Reclaims != 1 {
+		t.Fatalf("reclaims = %d; want the corpse reclaimed once", f.Reclaims)
+	}
+	if left := dist3(f.SelfPos, Vec3{60, 0, 0}); left > playCorpseReach {
+		t.Fatalf("the leader reclaimed %.1f yd from the corpse; want within %.0f yd", left, playCorpseReach)
+	}
+	if near := dist3(f.SelfPos, Vec3{40, 0, 0}); near < reviveSafeYd {
+		t.Fatalf("the leader was raised %.1f yd from the live hostile; want a clear stand (%.0f yd)", near, reviveSafeYd)
+	}
+}
+
+// TestPlayRaidFullWipeFallsBackToTheRouteStand: the pack walks onto the stand after the walk chose it, and the navmesh
+// has no route to any point around the corpse (the ring's probes all answer none) while the route to the corpse itself
+// is walkable and a point of it is clear. The ghost walks that point and reclaims: the ring is a second search, never
+// the only one.
+func TestPlayRaidFullWipeFallsBackToTheRouteStand(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{60, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseDead
+	corpse := Vec3{60, 0, 0}
+	portal := rig.route.Portal.Pos
+	f.PathFunc = func(from, to Vec3) navmesh.Route {
+		if to == corpse || to == portal {
+			return corpseRoute(from, to, 4)
+		}
+		return navmesh.Route{Kind: navmesh.RouteNone}
+	}
+	f.ReclaimAfter = 60 * time.Second
+	start := f.Clock.Now()
+	// The walk stops at the first clear point inside the reach (26 yd); the pack then takes that ground while the
+	// announced delay runs, leaving the corpse's own approach clear.
+	f.Clock.After(20*time.Second, func() {
+		f.AddUnit(Unit{GUID: fightGUID(9), Entry: 11320, Pos: Vec3{26, -30, 0}, HP: 1000, MaxHP: 1000})
+	})
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		p.rec.Finish(p.now(), p.stopReason, "")
+		var names []string
+		if tf, err := trace.Read(p.rec.TracePath()); err == nil {
+			for _, ev := range tf.Events {
+				if ev.Ev == "corpse_path_failed" || ev.Ev == "corpse_query" || ev.Ev == "corpse_pack" || ev.Ev == "corpse_reach" {
+					names = append(names, fmt.Sprint(ev.Ev, ev.D))
+				}
+			}
+		}
+		t.Fatalf("wipe = %q; want %s (stop %q): %v", next, StateRest, p.stopReason, names)
+	}
+	if f.Reclaims != 1 {
+		t.Fatalf("reclaims = %d; want the corpse reclaimed once", f.Reclaims)
+	}
+	if f.ReclaimedAt.Sub(start) < 20*time.Second {
+		t.Fatalf("the reclaim went out before the pack arrived: %v", f.ReclaimedAt)
+	}
+	p.rec.Finish(p.now(), p.stopReason, "")
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	if n := len(events(tf, "corpse_pack")); n == 0 {
+		var names []string
+		for _, ev := range tf.Events {
+			names = append(names, fmt.Sprint(ev.Ev, ev.D))
+		}
+		t.Fatalf("the trace has no corpse_pack event for the pack that took the stand: %v", names)
+	}
+	if n := len(events(tf, "corpse_path_failed")); n != 0 {
+		t.Fatalf("corpse_path_failed events = %d; want none (the route to the corpse is walkable)", n)
+	}
+}
+
+// TestPlayCorpseWalkKeepsALinkLoss: a corpse walk whose segment's own window ends while the link dies stops the run
+// `link-lost`, not with a recovery reason: the walk runs under the recovery's own window, and the link's loss outranks
+// that window even when both end in the same instant (#358 round 7).
+func TestPlayCorpseWalkKeepsALinkLoss(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{10, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseGhost
+	corpse := Vec3{45, 0, 0} // 35 yd on: too far to stand and reclaim, so the ghost walks
+	// A route whose first stand is half a yard on, so that segment fits the short window below.
+	f.PathFunc = func(from, to Vec3) navmesh.Route {
+		at := Vec3{from[0] + 0.5, from[1], from[2]}
+		return navmesh.Route{Kind: navmesh.RouteComplete, Points: []Vec3{from, at}}
+	}
+	p := raidWipeRun(rig)
+	until := p.now().Add(250 * time.Millisecond)
+	f.WalkBlock = func(ctx context.Context) error {
+		f.Clock.Advance(time.Minute) // by the time the link answers, the corpse run's budget is long spent
+		<-ctx.Done()
+		return ErrLinkLost
+	}
+	if p.corpseWalk(context.Background(), corpse, until) {
+		t.Fatal("corpseWalk = true; want the lost link to end it")
+	}
+	if p.stopReason != "link-lost" {
+		t.Fatalf("stop = %q; want link-lost", p.stopReason)
+	}
+}
+
+// TestPlayRaidCorpseRunAnswersARezOffer: a raise offered while the corpse run waits a pack out is answered the way a
+// dead character answers it. A party member's offer is accepted and ends the run revived, with no reclaim; a stranger's
+// is refused, and the run goes on waiting for the ground to clear (#358 round 7).
+func TestPlayRaidCorpseRunAnswersARezOffer(t *testing.T) {
+	rigFor := func(t *testing.T) (*playRig, *PlayFake, wire.GUID) {
+		t.Helper()
+		rig, _ := raidWipeRig(t)
+		f := rig.fake
+		f.SelfPos, f.GoldenOwner.SelfMap = Vec3{30, 0, 0}, rig.route.Map
+		f.SelfPhase = PhaseGhost
+		f.CorpsePos, f.CorpseMap = Vec3{30, 0, 0}, rig.route.Map
+		pack := fightGUID(9)
+		f.AddUnit(Unit{GUID: pack, Entry: 11320, Pos: Vec3{30, 0, 0}, HP: 1000, MaxHP: 1000})
+		return rig, f, pack
+	}
+	t.Run("a member's offer", func(t *testing.T) {
+		rig, f, _ := rigFor(t)
+		healer := rig.cfg.Raid.Healers[0]
+		f.Clock.After(10*time.Second, func() { f.Offer = &RezOffer{By: healer} })
+		p := raidWipeRun(rig)
+		if !p.corpseRun(context.Background(), p.now().Add(time.Minute)) {
+			t.Fatalf("corpseRun = false (stop %q); want the member's offer to end it revived", p.stopReason)
+		}
+		if !f.Rezzed {
+			t.Fatal("the member's offer was not accepted")
+		}
+		if f.Reclaims != 0 {
+			t.Fatalf("reclaims = %d; want none: the raise was offered, not reclaimed", f.Reclaims)
+		}
+		if f.Declined != 0 {
+			t.Fatalf("declined = %d; want none: the offer came from a party member", f.Declined)
+		}
+		if f.SelfPhase != PhaseAlive {
+			t.Fatalf("phase = %q; want alive after the accepted offer", f.SelfPhase)
+		}
+	})
+	t.Run("a stranger's offer", func(t *testing.T) {
+		rig, f, pack := rigFor(t)
+		f.Clock.After(10*time.Second, func() { f.Offer = &RezOffer{By: "Astranger"} })
+		f.Clock.After(20*time.Second, func() { f.MoveUnit(pack, Vec3{0, 200, 0}) })
+		p := raidWipeRun(rig)
+		if !p.corpseRun(context.Background(), p.now().Add(time.Minute)) {
+			t.Fatalf("corpseRun = false (stop %q); want the pack waited out and the corpse reclaimed", p.stopReason)
+		}
+		if f.Rezzed {
+			t.Fatal("the stranger's offer was accepted")
+		}
+		if f.Declined != 1 {
+			t.Fatalf("declined = %d; want the stranger's offer refused once", f.Declined)
+		}
+		if f.Reclaims != 1 {
+			t.Fatalf("reclaims = %d; want the corpse reclaimed once the pack left", f.Reclaims)
+		}
+	})
+}
+
+// TestPlayCorpseRunReportsALostLinkAtTheDeadline: the corpse run's budget ends in the same instant the link dies. The
+// reclaim answers the deadline's own error, so the refusal alone cannot say which it was; the link's state does, and
+// the run stops `link-lost` rather than `recover` (#358 round 7).
+func TestPlayCorpseRunReportsALostLinkAtTheDeadline(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{30, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseGhost
+	f.CorpsePos, f.CorpseMap = Vec3{30, 0, 0}, rig.route.Map
+	f.ReclaimRefused = 1 << 30 // the server never answers: the run waits its whole budget out
+	window := 30 * time.Second
+	f.Clock.After(window-time.Second, func() { f.LinkDown = true })
+	p := raidWipeRun(rig)
+	if p.corpseRun(context.Background(), p.now().Add(window)) {
+		t.Fatal("corpseRun = true; want the lost link to end the recovery")
+	}
+	if p.stopReason != "link-lost" {
+		t.Fatalf("stop = %q; want link-lost (a spent deadline must not hide the dead link)", p.stopReason)
+	}
+	if f.Reclaims != 0 {
+		t.Fatalf("reclaims = %d; want none", f.Reclaims)
+	}
+}
+
+// TestPlayCorpseRunReQueriesAStaleCorpsePoint: the server's corpse point moves while the announced reclaim delay runs,
+// so the reclaim is refused as too far. The run asks where the corpse lies again instead of retrying the old point:
+// the new answer is walked to and reclaimed (#358 round 7).
+func TestPlayCorpseRunReQueriesAStaleCorpsePoint(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{60, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseDead
+	f.ReclaimAfter = 2 * time.Second // the announced delay: the point moves while it runs
+	if err := f.Release(); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{60, 0, 0}, rig.route.Map // back on the corpse's own ground
+	moved := Vec3{60, 100, 0}
+	f.Clock.After(time.Second, func() { f.CorpsePos = moved })
+	p := raidWipeRun(rig)
+	if !p.corpseRun(context.Background(), p.now().Add(time.Minute)) {
+		t.Fatalf("corpseRun = false (stop %q); want the corpse's new point walked to and reclaimed", p.stopReason)
+	}
+	if f.CorpseQueries < 2 {
+		t.Fatalf("corpse queries = %d; want the corpse asked for again after the stale point was refused", f.CorpseQueries)
+	}
+	if f.Reclaims != 1 {
+		t.Fatalf("reclaims = %d; want the corpse reclaimed once", f.Reclaims)
+	}
+	if left := dist3(f.SelfPos, moved); left > playCorpseReach {
+		t.Fatalf("the reclaim went out %.1f yd from the corpse's new point; want within %.0f yd", left, playCorpseReach)
+	}
+}
+
+// TestPlayRaidGraveyardReviveWalksBackAlive: this core answers the release of a leader that died in the raid by
+// reviving it ALIVE at the instance's entrance graveyard (ForeverCore, #358 round 8). The full wipe is recovered on the
+// living path the release recovery already has: the leader walks back to the portal alive (`revived_outside`), takes
+// the entrance, and the bots are raised inside as they are for a leader that never died. No ghost, no corpse run and
+// no reclaim.
+func TestPlayRaidGraveyardReviveWalksBackAlive(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{30, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseDead
+	f.ReleaseAlive = true
+	f.Graveyard = Vec3{0, 0, 0} // the entrance graveyard: 100 yd from the plan's portal, on its map
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if f.Reclaims != 0 {
+		t.Fatalf("reclaims = %d; want none: the leader came back alive, not a ghost", f.Reclaims)
+	}
+	if n := len(playReviveLines(f)); n != len(raidRosterNames(group)) {
+		t.Fatalf("revive lines = %d; want one per down bot (%d)", n, len(raidRosterNames(group)))
+	}
+	if f.SelfMap != rig.route.Map {
+		t.Fatalf("the leader is on map %d after the recovery; want the instance's %d", f.SelfMap, rig.route.Map)
+	}
+	p.rec.Finish(p.now(), p.stopReason, "")
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	if n := len(events(tf, "revived_outside")); n != 1 {
+		t.Fatalf("revived_outside events = %d; want one: the release revived the leader alive outside", n)
+	}
+	if n := len(events(tf, "ghost_enter")); n != 1 {
+		t.Fatalf("ghost_enter events = %d; want one: the leader took the entrance again", n)
+	}
+	if n := len(events(tf, "bot_revive")); n != len(raidRosterNames(group)) {
+		t.Fatalf("bot_revive events = %d; want one per down bot (%d)", n, len(raidRosterNames(group)))
+	}
+	if n := len(events(tf, "ghost_path_failed")); n != 0 {
+		t.Fatalf("ghost_path_failed events = %d; want none", n)
+	}
+}
+
+// TestPlayRaidGraveyardWalkKeepsMovingWhenAttacked: an open-world pack stands on the walk back with the leader as its
+// target. The living walk back never fights and never waits: it keeps moving to the portal, and the wipe recovers with
+// the leader inside and the bots raised (#358 round 8).
+func TestPlayRaidGraveyardWalkKeepsMovingWhenAttacked(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{30, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseDead
+	f.ReleaseAlive = true
+	f.Graveyard = Vec3{0, -100, 0} // the entrance graveyard, on the portal map
+	// A pack with the leader as its target trails it the whole way: the living walk back never stops for an attack.
+	// It starts far behind, so the raise's own 40 yd ground rule is not what this test reads.
+	f.AddUnit(Unit{GUID: fightGUID(9), Entry: 11320, Pos: Vec3{0, -400, 0}, HP: 1000, MaxHP: 1000,
+		Combat: true, Target: f.SelfGUID()})
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q): an attack on the way must not stop the walk", next, StateRest, p.stopReason)
+	}
+	if f.SelfMap != rig.route.Map {
+		t.Fatalf("the leader is on map %d; want the instance's %d", f.SelfMap, rig.route.Map)
+	}
+	if n := len(playReviveLines(f)); n != len(raidRosterNames(group)) {
+		t.Fatalf("revive lines = %d; want one per down bot (%d)", n, len(raidRosterNames(group)))
+	}
+	p.rec.Finish(p.now(), p.stopReason, "")
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	if n := len(events(tf, "ghost_path_failed")); n != 0 {
+		t.Fatalf("ghost_path_failed events = %d; want none", n)
+	}
+}
+
+// TestPlayRaidWipeLeavesTheGhostPath: a core that answers the release with a ghost still recovers through the ghost
+// path: the ghost walks to the portal, enters, and reclaims its corpse. No outside revive is recorded (#358 round 8).
+func TestPlayRaidWipeLeavesTheGhostPath(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{30, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseDead
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if f.Reclaims != 1 {
+		t.Fatalf("reclaims = %d; want the corpse reclaimed once", f.Reclaims)
+	}
+	p.rec.Finish(p.now(), p.stopReason, "")
+	tf, err := trace.Read(p.rec.TracePath())
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	if n := len(events(tf, "ghost_enter")); n != 1 {
+		t.Fatalf("ghost_enter events = %d; want one", n)
+	}
+	if n := len(events(tf, "revived_outside")); n != 0 {
+		t.Fatalf("revived_outside events = %d; want none for a ghost", n)
 	}
 }
