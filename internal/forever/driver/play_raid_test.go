@@ -2262,3 +2262,173 @@ func TestPlayRaidWipeStopsAtTheRecoveryDeadline(t *testing.T) {
 		t.Fatalf("revive lines = %d; want none after the recovery deadline", n)
 	}
 }
+
+// --- the raid's wipe AS THE SESSION REACHES IT (#358 round 9): through Play(), in both orders ---
+
+// raidAliveWalk is one walk the leader made with the character alive outside the instance, on the way back in.
+type raidAliveWalk struct {
+	at time.Time
+	to Vec3
+}
+
+// raidAliveReleaseRig is a raid rig whose release is answered by reviving the leader ALIVE at the entrance graveyard,
+// on the plan's portal map: the rig the round 8 full-wipe tests take p.wipe() for, driven here as the session drives
+// it. walks collects the living walks back outside, maps the map each `.bot revive` was sent on.
+func raidAliveReleaseRig(t *testing.T, group *PlayRaid, script func(f *PlayFake)) (*playRig, *[]raidAliveWalk, *[]uint32) {
+	t.Helper()
+	walks, maps := &[]raidAliveWalk{}, &[]uint32{}
+	rig := newRaidRig(t, group, true, func(f *PlayFake) {
+		f.SpawnPacks()
+		f.ReleaseAlive = true
+		f.Graveyard = Vec3{0, 0, 0} // the entrance graveyard: 100 yd from the plan's portal, on its map
+		f.OnWalk = func(f *PlayFake, to Vec3) {
+			if f.Released && f.SelfPhase == PhaseAlive && f.SelfMap != f.Route.Map {
+				*walks = append(*walks, raidAliveWalk{at: f.Clock.Now(), to: to})
+			}
+		}
+		f.OnRevive = func(f *PlayFake, name string) {
+			*maps = append(*maps, f.SelfMap)
+		}
+		if script != nil {
+			script(f)
+		}
+	})
+	rig.cfg.Out = t.TempDir()
+	return rig, walks, maps
+}
+
+// raidPackEvades drops every living unit from the view: the pack resets once the raid is down, so the recovery's raise
+// never stands next to a live hostile. The plan's dead boss stays: it is the clear's evidence.
+func raidPackEvades(f *PlayFake) {
+	guids := make([]wire.GUID, 0, len(f.Units()))
+	for _, u := range f.Units() {
+		if !u.Dead {
+			guids = append(guids, u.GUID)
+		}
+	}
+	for _, g := range guids {
+		f.RemoveUnit(g)
+	}
+}
+
+// assertRaidAliveWipe is the recovery both orders must land: the release revived the leader outside, the leader walked
+// the portal map back in and took the entrance, and every down bot got exactly one `.bot revive <bot> here`, sent on
+// the raid's own map, with the wipe state ending in the rest.
+func assertRaidAliveWipe(t *testing.T, rig *playRig, res *Result, group *PlayRaid, walks *[]raidAliveWalk, maps *[]uint32) {
+	t.Helper()
+	f := rig.fake
+	if evs := playTraceEvents(t, res, "revived_outside"); len(evs) != 1 {
+		t.Fatalf("revived_outside events = %v; want one (stop %q, states %v)", evs, res.Stop, res.States)
+	}
+	if len(*walks) == 0 {
+		t.Fatalf("no walk with the character alive outside (stop %q); want the walk back in", res.Stop)
+	}
+	if f.Triggers != 2 {
+		t.Fatalf("triggers = %d; want two: the entry and the living walk back in", f.Triggers)
+	}
+	names := raidRosterNames(group)
+	if lines := playReviveLines(f); len(lines) != len(names) {
+		t.Fatalf("revive lines = %d; want one per down bot (%d)", len(lines), len(names))
+	}
+	for _, name := range names {
+		if n := playCountLines(f.Actions, ".bot revive "+name+" here"); n != 1 {
+			t.Fatalf("%s got %d `.bot revive ... here` lines; want one", name, n)
+		}
+	}
+	if len(*maps) != len(names) {
+		t.Fatalf("revives recorded = %d; want one per bot (%d)", len(*maps), len(names))
+	}
+	for i, m := range *maps {
+		if m != rig.route.Map {
+			t.Fatalf("revive %d was sent on map %d; want the raid's own %d", i, m, rig.route.Map)
+		}
+	}
+	if n := len(playTraceEvents(t, res, "bot_revive")); n != len(names) {
+		t.Fatalf("bot_revive events = %d; want one per bot (%d)", n, len(names))
+	}
+	if i := slices.Index(res.States, StateWipe); i < 0 || i+1 >= len(res.States) || res.States[i+1] != StateRest {
+		t.Fatalf("states = %q; want the wipe state to end in %s", strings.Join(res.States, " "), StateRest)
+	}
+	if f.SelfMap != rig.route.Map {
+		t.Fatalf("the leader is on map %d at the end; want the raid's %d", f.SelfMap, rig.route.Map)
+	}
+}
+
+// TestPlayRaidFullWipeAliveReleaseThroughPlay: order (a) as the session reaches it. The whole raid falls together on
+// the fight's first tick, the fight hands straight to the wipe, the release revives the leader alive outside, and the
+// recovery walks back in and raises every bot on the raid's map, then rests (#358 round 9).
+func TestPlayRaidFullWipeAliveReleaseThroughPlay(t *testing.T) {
+	group := raidGroup(14) // two tanks, three healers and fourteen damage dealers: nineteen bots
+	fell := false
+	rig, walks, maps := raidAliveReleaseRig(t, group, func(f *PlayFake) {
+		f.OnFightTick = func(f *PlayFake) {
+			if fell {
+				return
+			}
+			fell = true
+			f.SelfPhase = PhaseDead
+			for _, b := range f.GoldenOwner.Bots {
+				b.Dead = true
+			}
+			raidPackEvades(f)
+		}
+	})
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if !fell {
+		t.Fatalf("the fight never ticked (stop %q, states %v)", res.Stop, res.States)
+	}
+	if i := slices.Index(res.States, StateWipe); i < 0 || i == 0 || res.States[i-1] != StateFight {
+		t.Fatalf("states = %q; want the fight to hand straight to the wipe", strings.Join(res.States, " "))
+	}
+	assertRaidAliveWipe(t, rig, res, group, walks, maps)
+}
+
+// TestPlayRaidLeaderDiesFirstThenReleaseRevivesOutside: order (b), the likely Zul'Gurub one, as the session reaches
+// it. The leader dies first in the fight and holds for a healer's offer; the bots die during the hold, and the release
+// revives the leader alive outside. The dead wait's own way back walks the leader in, the fight's wipe is counted, and
+// every bot is raised once on the raid's map before the rest (#358 round 9).
+func TestPlayRaidLeaderDiesFirstThenReleaseRevivesOutside(t *testing.T) {
+	group := raidGroup(14)
+	var killAt time.Time
+	fell := false
+	rig, walks, maps := raidAliveReleaseRig(t, group, func(f *PlayFake) {
+		f.OnFightTick = func(f *PlayFake) {
+			if fell {
+				return
+			}
+			fell = true
+			f.SelfPhase = PhaseDead
+			// The bots fall two seconds into the hold: well after the leader, well before the hold ends.
+			f.Clock.After(2*time.Second, func() {
+				killAt = f.Clock.Now()
+				for _, b := range f.GoldenOwner.Bots {
+					b.Dead = true
+				}
+				raidPackEvades(f)
+			})
+		}
+	})
+	rig.cfg.Limits.RezHold = 20 * time.Second
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if !fell {
+		t.Fatalf("the fight never ticked (stop %q, states %v)", res.Stop, res.States)
+	}
+	wait, wipe := slices.Index(res.States, StateDeadWait), slices.Index(res.States, StateWipe)
+	if wait < 0 || wipe < 0 || wait > wipe {
+		t.Fatalf("states = %q; want the dead wait before the wipe", strings.Join(res.States, " "))
+	}
+	if evs := playTraceEvents(t, res, "rez"); len(evs) != 0 {
+		t.Fatalf("rez events = %v; want none: the hold ran out and the release revived the leader", evs)
+	}
+	if evs := playTraceEvents(t, res, "release"); len(evs) != 1 {
+		t.Fatalf("release events = %v; want one: the dead wait's own release", evs)
+	}
+	if killAt.IsZero() || len(*walks) == 0 || !killAt.Before((*walks)[0].at) {
+		t.Fatalf("the bots fell at %v and the first walk back was at %v; want the bots down before the release's walk",
+			killAt, (*walks))
+	}
+	if i := playActionAt(rig.fake.Actions, ".bot revive "); i < 0 || rig.fake.Actions[i].At.Before(killAt) {
+		t.Fatalf("the bots were raised before they fell (kill at %v, actions %v)", killAt, rig.fake.Actions)
+	}
+	assertRaidAliveWipe(t, rig, res, group, walks, maps)
+}

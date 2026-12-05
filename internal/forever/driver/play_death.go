@@ -54,7 +54,8 @@ func playMaxWipes(n int) int {
 // else's, and releases when the wait is up. With the party's healer alive the hold lasts past the party's fight: the
 // Rez clock starts once no roster member is in combat, and RezHold caps the whole wait from the death. A released
 // ghost walks back through the portal, where the core raises it because its corpse is in the instance, and the run
-// goes on (§3.10).
+// goes on (§3.10). The way back is one recovery under the wipe's own total deadline (Recover), so a release answered
+// alive outside, a ghost walk and a corpse run all spend one budget, never one per step (#108 R9).
 func (p *playRun) deadWait(ctx context.Context) string {
 	p.rec.Event(p.now(), "dead_wait", map[string]any{"from": p.deadFrom})
 	released := false
@@ -90,7 +91,10 @@ func (p *playRun) deadWait(ctx context.Context) string {
 				}
 				released = true
 				p.rec.Event(p.now(), "release", nil)
-				if !p.ghostRun(ctx, time.Time{}) {
+				// The way back is one recovery, and it spends the same total the wipe's does (#108 R9): a release
+				// whose answer is a living character outside, a ghost walking the outside route or a corpse run all
+				// run under one deadline, so no single walk, trigger or map wait can outlive the recovery.
+				if !p.ghostRun(ctx, p.now().Add(p.lim.Recover)) {
 					return ""
 				}
 				p.latchWipe()
@@ -967,9 +971,10 @@ func (p *playRun) wipe(ctx context.Context) string {
 		}
 	}
 	if p.cfg.Raid != nil {
-		// The raid slice has no corpse run: the player's own raise is the recovery, one `.bot revive <bot> here` per
-		// down bot, paced, until each is up or the deadline passes. The leader first walks to cleared ground, because
-		// a raise next to the live pack comes back down at once (#358).
+		// The leader's own way in is the corpse run above; only the raid's bots skip it, and their recovery is the
+		// player's own raise, one `.bot revive <bot> here` per down bot, paced, until each is up or the deadline
+		// passes. The leader first walks to cleared ground, because a raise next to the live pack comes back down at
+		// once (#358).
 		if down := p.downBots(); len(down) > 0 {
 			if !p.reviveSafeSpot(ctx, deadline) {
 				return ""

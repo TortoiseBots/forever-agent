@@ -2,6 +2,10 @@
 
 ## 2026-12-05
 
+* **Fix**: A dead character's own release in [dungeon play](dungeons/dungeon-play.md) spends one recovery budget, the
+  same ten-minute total a wipe does: the walk back (`outside_route` and the portal), the entrance trigger and the map
+  wait all run under one deadline instead of each outside point taking its own five minutes, so a release that is
+  answered alive outside cannot hold the run past the recovery.
 * **Fix**: A player-led raid's full wipe recovers its leader through the release recovery instead of the ghost path: a
   core that answers the release by reviving the leader ALIVE outside (an instance's entrance graveyard revives at
   the teleport) is walked back as a living character (`revived_outside`, the plan's `outside_route` and the portal,
