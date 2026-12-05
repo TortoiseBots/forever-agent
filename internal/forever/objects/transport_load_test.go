@@ -58,9 +58,9 @@ func transportAnimationDB2(t *testing.T, entry uint32, rows []animRow) []byte {
 	u32(0)      // string table size
 	u32(0x1234) // table hash
 	u32(fixtureAnimationLayoutHash)
-	u32(0) // min id
-	u32(0) // max id
-	u32(1) // locale
+	u32(0)   // min id
+	u32(0)   // max id
+	u32(1)   // locale
 	u16(0x4) // the ids are in the ID list
 	u16(0)   // id index
 	u32(uint32(len(fields)))

@@ -540,6 +540,12 @@ func (m *Mover) MoveTo(ctx context.Context, tx, ty, tz float32) error {
 				// gone and no stop packet goes out, because it would carry the deck block at a ground position.
 				return ErrOnTransport
 			}
+			if m.teleported {
+				// The same wait also moved the character (a teleport, even one that ended a ride it had just
+				// started): the stop carries the server's position, never a point on the abandoned line.
+				_ = m.send(wire.CMSGMoveStop, base)
+				return err
+			}
 			// Interrupted: leave the client where the interpolation is, send the stop there, never snap.
 			m.advance(sx, sy, sz, tx, ty, tz, dist, start, m.Sender.Now())
 			_ = m.send(wire.CMSGMoveStop, base)
@@ -552,6 +558,11 @@ func (m *Mover) MoveTo(ctx context.Context, tx, ty, tz float32) error {
 			if m.ride != nil {
 				// The wait that answered the cancellation also placed the character on a transport: no ground stop.
 				return ErrOnTransport
+			}
+			if m.teleported {
+				// The wait also moved the character: the stop stays at the server's position.
+				_ = m.send(wire.CMSGMoveStop, base)
+				return ctx.Err()
 			}
 			m.advance(sx, sy, sz, tx, ty, tz, dist, start, m.Sender.Now())
 			_ = m.send(wire.CMSGMoveStop, base)
@@ -793,6 +804,11 @@ func (m *Mover) WalkPath(ctx context.Context, corners [][3]float32) error {
 				// goes out (the server carries the passenger).
 				return ErrOnTransport
 			}
+			if m.teleported {
+				// The same wait moved the character: the stop stays at the server's position.
+				_ = m.send(wire.CMSGMoveStop, base)
+				return err
+			}
 			place(float32(m.Sender.Now().Sub(start).Seconds()) * m.RunSpeed)
 			_ = m.send(wire.CMSGMoveStop, base)
 			return err
@@ -806,6 +822,11 @@ func (m *Mover) WalkPath(ctx context.Context, corners [][3]float32) error {
 			if m.ride != nil {
 				// The wait that answered the cancellation also started a ride: no ground stop goes out.
 				return ErrOnTransport
+			}
+			if m.teleported {
+				// The wait also moved the character: the stop stays at the server's position.
+				_ = m.send(wire.CMSGMoveStop, base)
+				return ctx.Err()
 			}
 			place(float32(m.Sender.Now().Sub(start).Seconds()) * m.RunSpeed)
 			_ = m.send(wire.CMSGMoveStop, base)

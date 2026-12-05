@@ -41,7 +41,7 @@ func emptyWDC5(t *testing.T, totalFields, recordSize int, layout uint32) []byte 
 	u32(0) // sections
 	for range totalFields {
 		binary.Write(&b, binary.LittleEndian, int16(32)) // a zero-width column
-		u16(uint16(recordSize))                         // past the record, as the client writes it
+		u16(uint16(recordSize))                          // past the record, as the client writes it
 	}
 	if want := 204 + 4*totalFields; b.Len() != want {
 		t.Fatalf("the fixture is %d bytes, want %d", b.Len(), want)
@@ -87,19 +87,24 @@ func TestEmptyWDC5EveryLayout(t *testing.T) {
 		fields  int
 		record  int
 		layout  uint32
+		check   uint32 // 0: check c.layout
 		table   string
 		wantErr bool
 	}{
-		{"TransportAnimation", transportAnimationFields, 20, transportAnimationLayoutHash, "TransportAnimation.db2", false},
-		{"TransportRotation", transportRotationFields, 16, transportRotationLayoutHash, "TransportRotation.db2", false},
-		{"Map", 26, 44, mapLayoutHash, "Map.db2", false},
-		{"other layout", transportRotationFields, 16, transportRotationLayoutHash + 1, "TransportRotation.db2", true},
+		{"TransportAnimation", transportAnimationFields, 20, transportAnimationLayoutHash, 0, "TransportAnimation.db2", false},
+		{"TransportRotation", transportRotationFields, 16, transportRotationLayoutHash, 0, "TransportRotation.db2", false},
+		{"Map", 26, 44, mapLayoutHash, 0, "Map.db2", false},
+		{"other layout", transportRotationFields, 16, transportRotationLayoutHash + 1, transportRotationLayoutHash, "TransportRotation.db2", true},
 	} {
 		f, err := writeAndOpen(t, c.name+".db2", emptyWDC5(t, c.fields, c.record, c.layout))
 		if err != nil {
 			t.Fatalf("%s: an empty table was refused: %v", c.name, err)
 		}
-		err = f.CheckLayout(c.table, c.layout, c.fields)
+		check := c.check
+		if check == 0 {
+			check = c.layout
+		}
+		err = f.CheckLayout(c.table, check, c.fields)
 		if (err != nil) != c.wantErr {
 			t.Fatalf("%s: CheckLayout error = %v, want error %v", c.name, err, c.wantErr)
 		}
