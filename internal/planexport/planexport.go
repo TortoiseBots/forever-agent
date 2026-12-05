@@ -108,11 +108,12 @@ const (
 	// refuses it on any other kind, and on a hold done by instance data, an object or a value.
 	FlagEscortNpc = 65536
 	// FlagSwim marks a move, pull or boss row whose point the map probe finds in deep water (ocean or water at any depth;
-	// lava, slime and dark water are never marked). With AiPlayerbot.DungeonRunSwim = 1 the module's run swims such a point
+	// lava and slime are never marked). With AiPlayerbot.DungeonRunSwim = 1 the module's run swims such a point
 	// at the water's surface instead of refusing the move (TortoiseBotsForever #786, DungeonPlanPolicy.h kPlanFlagSwim =
 	// 524288). Without that setting the module still refuses the move, so the rows and the setting go together.
-	// A move_hop_exact never carries the flag: the loader refuses every flag on that kind, and the exact move before it
-	// carries the flag of the point it launches from.
+	// The loader accepts the flag on a move, pull or boss row only: a direct hop is never flagged. A move_direct whose point
+	// is in deep water is exported as a plain move (the same point), and a move_hop_exact is refused, since the exact move
+	// before it stays its launch point.
 	FlagSwim = 524288
 	// EncounterDone is the encounter state DONE: a hold's param.
 	EncounterDone = 3
@@ -1258,7 +1259,7 @@ func Validate(r Rows) error {
 		if s.Flags&FlagDeadNpcIsDone != 0 && s.Kind != KindGossip {
 			return bad("the dead-npc-is-done flag is for a gossip row (the loader refuses it on a %s)", s.Kind)
 		}
-		if s.Flags&FlagSwim != 0 && s.Kind != KindMove && s.Kind != KindMoveDirect && s.Kind != KindPull && s.Kind != KindBoss {
+		if s.Flags&FlagSwim != 0 && s.Kind != KindMove && s.Kind != KindPull && s.Kind != KindBoss {
 			return bad("the swim flag is for a move, pull or boss row (the loader refuses it on a %s)", s.Kind)
 		}
 		if s.Flags&FlagResetToGossip != 0 && s.Kind != KindHold {
@@ -1536,8 +1537,10 @@ func (b *builder) routeAroundAvoid() error {
 
 // swimPoints marks the rows the map probe finds in deep water: every move, pull and boss row whose point is in or under
 // ocean or water carries FlagSwim, so the module's run swims it at the surface (AiPlayerbot.DungeonRunSwim = 1) instead
-// of refusing the move. A move_hop_exact is left alone: the loader refuses every flag on that kind, and the exact move
-// before it carries the flag. A nil probe marks nothing, which is the export without a navmesh.
+// of refusing the move. The loader accepts the flag on those three kinds only, so a wet move_direct is written as a plain
+// move at the same point (there is no flagged direct hop), and a wet move_hop_exact fails the export: its exact move
+// stays its launch point, so it cannot become a plain move either. A nil probe marks nothing, which is the export without
+// a navmesh.
 func (b *builder) swimPoints() error {
 	if b.opt.Swim == nil {
 		return nil
@@ -1545,16 +1548,34 @@ func (b *builder) swimPoints() error {
 	for i := range b.rows.Steps {
 		s := &b.rows.Steps[i]
 		switch s.Kind {
-		case KindMove, KindMoveDirect, KindPull, KindBoss:
-		default:
-			continue
-		}
-		wet, err := b.opt.Swim(b.plan.Map, dungeon.Point{X: s.X, Y: s.Y, Z: s.Z})
-		if err != nil {
-			return fmt.Errorf("leg %d step %d (%s): the map probe: %w", s.Leg, s.Seq, s.Kind, err)
-		}
-		if wet {
-			s.Flags |= FlagSwim
+		case KindMove, KindPull, KindBoss:
+			wet, err := b.opt.Swim(b.plan.Map, dungeon.Point{X: s.X, Y: s.Y, Z: s.Z})
+			if err != nil {
+				return fmt.Errorf("leg %d step %d (%s): the map probe: %w", s.Leg, s.Seq, s.Kind, err)
+			}
+			if wet {
+				s.Flags |= FlagSwim
+			}
+		case KindMoveDirect:
+			wet, err := b.opt.Swim(b.plan.Map, dungeon.Point{X: s.X, Y: s.Y, Z: s.Z})
+			if err != nil {
+				return fmt.Errorf("leg %d step %d (%s): the map probe: %w", s.Leg, s.Seq, s.Kind, err)
+			}
+			if wet {
+				// The loader drops a move_direct row that carries the swim flag, so the hop would vanish without a word:
+				// a plain move at the same point is the flagged form the run swims, and it is what the row means here.
+				s.Kind = KindMove
+				s.Flags |= FlagSwim
+				b.warnings = append(b.warnings, fmt.Sprintf("leg %d step %d: the direct hop %.1f %.1f %.1f is in deep water: exported as a plain move with the swim flag (the loader refuses the swim flag on move_direct)", s.Leg, s.Seq, s.X, s.Y, s.Z))
+			}
+		case KindMoveHopExact:
+			wet, err := b.opt.Swim(b.plan.Map, dungeon.Point{X: s.X, Y: s.Y, Z: s.Z})
+			if err != nil {
+				return fmt.Errorf("leg %d step %d (%s): the map probe: %w", s.Leg, s.Seq, s.Kind, err)
+			}
+			if wet {
+				return fmt.Errorf("leg %d step %d: the direct hop after the exact move is in deep water (%.1f %.1f %.1f): the loader refuses the swim flag on move_hop_exact and the exact move before it cannot launch a plain move, so the leg needs another route", s.Leg, s.Seq, s.X, s.Y, s.Z)
+			}
 		}
 	}
 	return nil

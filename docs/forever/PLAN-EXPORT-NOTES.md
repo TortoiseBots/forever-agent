@@ -42,8 +42,10 @@ forever-agent plan-check --forever --mmaps /path/to/mmaps --spawns rfc-spawns.ts
 - A move, pull or boss row whose point the tiles put in deep water (ocean or water at any depth) carries step flag
   `524288` (the swim flag): the module's run swims that point at the water's surface instead of refusing the move, with
   `AiPlayerbot.DungeonRunSwim = 1` on the server. Lava, slime and dark water are never marked; the run still refuses
-  them. `plan-check --forever` builds the same rows, reports them as `swim` findings and lists the hops to them as walk
-  exemptions naming the setting.
+  them. A direct hop never carries the flag: a `move_direct` whose point is in deep water is written as a plain `move`
+  at the same point (the loader drops a flagged `move_direct`), and a wet `move_hop_exact` fails the export. `plan-check
+  --forever` builds the same rows, reports them as `swim` findings and lists the hops to them as walk exemptions naming
+  the setting.
 
 ## What the rows say
 

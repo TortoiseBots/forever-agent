@@ -4,7 +4,7 @@ title: Plan tools
 description: Check, lint, probe, stage, export, scout and compare a dungeon plan offline, before it costs a run.
 tags: [dungeons, tools, checks, export]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-01T21:30:00Z }
+generated: { by: forever-agent docs, at: 2026-12-05T04:45:00Z }
 sources:
   - id: plan-check
     resource: cmd/forever-agent/plan_check_cmd.go
@@ -307,7 +307,7 @@ forever-agent plan-export --forever --report [--dir dungeons] [--last-leg NAME] 
 | `--out` | required | The migration file, or a folder: the file is then named `<stamp>_world.sql`. |
 | `--all-live` | off | Export every plan whose `status` starts with `live-checked`. |
 | `--allow-draft` | off | Export a named `draft` plan (refused without). |
-| `--mmaps` | none | Cut a hop over 60 yd between two moves into via points along the mesh, and mark every move, pull and boss row whose point is in deep water with the swim flag (524288); without it the long hops are only listed and no swim flag is written. |
+| `--mmaps` | none | Cut a hop over 60 yd between two moves into via points along the mesh, and mark every move, pull and boss row whose point is in deep water with the swim flag (524288); a wet `move_direct` is written as a plain `move` at the same point (no direct hop is flagged) and a wet `move_hop_exact` fails the export; without it the long hops are only listed and no swim flag is written. |
 | `--floor-aware` | off | Cut hops the floor-aware way: up to 110 yd stays whole, tight corners and shallow turns get no row, kept corners are pushed 3 yd off walls, and split points take their z from the floor. |
 | `--approach-hops` | off | Also cut the hop to a pull, boss or hold that is over 50 yd from the anchor before it into move rows. |
 | `--skip-legs` / `--with-optional` / `--with-legs` | none | Leave leg names out / write optional leg names in anyway / write `skip_export` leg names in anyway; each with a warning, an unknown name refused. |

@@ -92,3 +92,84 @@ func TestValidateRefusesTheSwimFlagOnAHold(t *testing.T) {
 		t.Fatalf("Validate: %v, want the swim flag refused on a hold", err)
 	}
 }
+
+// TestValidateRefusesTheSwimFlagOnADirectHop: no direct kind carries the swim flag (the loader drops a move_direct row
+// that does, and refuses every flag on move_hop_exact), so the exporter refuses it there too.
+func TestValidateRefusesTheSwimFlagOnADirectHop(t *testing.T) {
+	for _, kind := range []string{KindMoveDirect, KindMoveHopExact} {
+		rows := Rows{
+			Plan: PlanRow{Plan: "p", Map: 48},
+			Legs: []LegRow{{Plan: "p", Leg: 0, Name: "one"}},
+			Steps: []StepRow{
+				{Plan: "p", Leg: 0, Seq: 0, Kind: kind, Flags: FlagSwim, X: 1, Y: 2, Z: 3},
+			},
+		}
+		err := Validate(rows)
+		if err == nil || !strings.Contains(err.Error(), "swim flag") {
+			t.Errorf("Validate on a %s: %v, want the swim flag refused", kind, err)
+		}
+	}
+}
+
+// swimDirectDoc is swimDoc with a direct via: the plain via at x=5, the direct hop at x=15, then the leg's to at x=20.
+const swimDirectDoc = `{"version":1,"name":"swimdirect","status":"live-checked (test)","map":48,
+ "entrance":{"x":0,"y":0,"z":0},"legs":[{"name":"one",
+ "via":[{"x":5,"y":0,"z":0},{"x":15,"y":0,"z":0,"direct":true}],"to":{"x":20,"y":0,"z":0},
+ "pull_groups":[{"entries":[100],"positions":[{"x":30,"y":0,"z":0}]}],
+ "boss":{"entry":200,"position":{"x":40,"y":0,"z":0}}}]}`
+
+// TestBuildWetDirectBecomesPlainMove: a direct hop whose point is in deep water is written as a plain move at the same
+// point, carrying the swim flag; the loader would drop a flagged move_direct. The exporter warns about the change.
+func TestBuildWetDirectBecomesPlainMove(t *testing.T) {
+	p := parsePlan(t, swimDirectDoc)
+	wet := map[dungeon.Point]bool{{X: 15, Y: 0, Z: 0}: true}
+	res, err := Build(p, Options{Source: "test", Swim: func(_ uint32, at dungeon.Point) (bool, error) {
+		return wet[at], nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got *StepRow
+	for i := range res.Rows.Steps {
+		s := &res.Rows.Steps[i]
+		if s.X == 15 && s.Y == 0 && s.Z == 0 {
+			if got != nil {
+				t.Fatalf("two rows at the direct point")
+			}
+			got = s
+		}
+		if s.Kind != KindMove && s.Kind != KindPull && s.Kind != KindBoss && s.Flags&FlagSwim != 0 {
+			t.Errorf("step %d (%s) carries the swim flag", s.Seq, s.Kind)
+		}
+	}
+	if got == nil {
+		t.Fatal("no row at the direct point")
+	}
+	if got.Kind != KindMove || got.Flags&FlagSwim == 0 {
+		t.Fatalf("the wet direct point is %s with flags %d, want a move with the swim flag", got.Kind, got.Flags)
+	}
+	warned := false
+	for _, w := range res.Warnings {
+		if strings.Contains(w, "direct hop") && strings.Contains(w, "plain move") {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Fatalf("no warning about the rewritten direct hop: %q", res.Warnings)
+	}
+}
+
+// TestBuildWetExactHopFailsTheExport: a move_hop_exact cannot become a plain move (the exact move before it only launches
+// that kind) and carries no flag, so the export refuses the wet hop with its point instead of writing a row a run stops at.
+func TestBuildWetExactHopFailsTheExport(t *testing.T) {
+	p := parsePlan(t, `{"version":1,"name":"swimexact","status":"live-checked (test)","map":48,
+ "entrance":{"x":0,"y":0,"z":0},"legs":[{"name":"one",
+ "via":[{"x":5,"y":0,"z":0,"exact":true},{"x":15,"y":0,"z":0,"direct":true}],"to":{"x":20,"y":0,"z":0},
+ "pull_groups":[{"entries":[100],"positions":[{"x":30,"y":0,"z":0}]}]}]}`)
+	_, err := Build(p, Options{Source: "test", Swim: func(_ uint32, at dungeon.Point) (bool, error) {
+		return at == (dungeon.Point{X: 15, Y: 0, Z: 0}), nil
+	}})
+	if err == nil || !strings.Contains(err.Error(), "deep water") || !strings.Contains(err.Error(), "move_hop_exact") {
+		t.Fatalf("Build: %v, want the wet exact hop refused", err)
+	}
+}

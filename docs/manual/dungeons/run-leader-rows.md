@@ -4,7 +4,7 @@ title: From plan to run leader rows
 description: What plan-export writes into the bot module's run leader tables, which plan fields the rows carry, and which they cannot.
 tags: [dungeons, plans, export, run-leader]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-24T21:46:00Z }
+generated: { by: forever-agent docs, at: 2026-12-05T04:45:00Z }
 sources:
   - id: planexport
     resource: internal/planexport/planexport.go
@@ -58,7 +58,7 @@ The step flags tell the module what to honor:
 | stand-pull | 8192 | The party pulls from its stand; the row carries `clear_yd` in its param. |
 | reset-to-gossip | 16384 | A units hold whose event the script resets. |
 | dead-gossip-ok | 32768 | A units hold whose starting NPC may already be dead. |
-| swim | 524288 | A move, pull or boss row whose point the map probe found in deep water: with `AiPlayerbot.DungeonRunSwim = 1` the run swims it at the water's surface instead of refusing the move. Lava, slime and dark water are never marked. |
+| swim | 524288 | A move, pull or boss row whose point the map probe found in deep water: with `AiPlayerbot.DungeonRunSwim = 1` the run swims it at the water's surface instead of refusing the move. Lava, slime and dark water are never marked. A direct hop never carries it: a `move_direct` whose point is in deep water is written as a plain `move` at the same point (the module drops a flagged `move_direct`), and a wet direct step after an exact point fails the export. |
 
 Flag 8 and flag 32 are often set together (40) for a hold that is done by instance data in the encounter's own
 states.
