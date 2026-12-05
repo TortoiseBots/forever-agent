@@ -833,10 +833,11 @@ func (p *playPlayer) StopAttack() error {
 	return nil
 }
 
-// FightTick keeps the agent's own fight going for one tick: it closes in on the target, faces it, starts the swing
-// when it is in reach and casts the known spells between swings (the fight-check's own hook). It sends nothing when
-// the swing is already on and the target is in reach, so a tick costs no packet in the steady state. The server
-// ending the attack with no contact three times leaves the target to the bots; a dead target ends the swing.
+// FightTick keeps the agent's own fight going for one tick: with a brain it asks the brain for one action first (a
+// caster casts at the target from where it stands), then it closes in on the target, faces it, starts the swing when
+// it is in reach and, without a brain, casts the known spells between swings (the fight-check's own hook). It sends
+// nothing when the swing is already on and the target is in reach, so a tick costs no packet in the steady state.
+// The server ending the attack with no contact three times leaves the target to the bots; a dead target ends the swing.
 func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 	s := p.s
 	if target.IsZero() {
@@ -883,6 +884,13 @@ func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 			}
 		}
 		p.attacking = false
+	}
+	if p.brain != nil {
+		// The brain acts before the walk: a caster casts from where it stands, at the run's target, the way a player
+		// mage opens at range. Ticking only after the walk made every class walk into melee first; a mage then began
+		// its two-second bolt on a mob the group had nearly killed, and the bolt ended on a corpse ("bad targets").
+		// The swing below is still the run's, and a class rule that needs its range is refused by the spell's own.
+		p.tickBrain(ctx, true)
 	}
 
 	link := s.transport()
@@ -937,15 +945,10 @@ func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 		p.attacking = true
 		p.stopsAtSwing, p.contactAtSwing = s.fight.attackStops, s.fight.contact
 	}
-	if p.attacking {
-		if p.brain != nil {
-			// The brain's tick owns the casts; the swing above is the run's. A tick that cannot act is the brain's
-			// own record, never the fight's failure.
-			p.tickBrain(ctx, true)
-		} else if p.hook != nil {
-			if err := p.hook(ctx, s); err != nil {
-				return playPortErr(err)
-			}
+	if p.attacking && p.brain == nil && p.hook != nil {
+		// Without a brain the fight-check's own plan casts between swings; the brain ticked above, before the walk.
+		if err := p.hook(ctx, s); err != nil {
+			return playPortErr(err)
 		}
 	}
 	return nil

@@ -84,7 +84,8 @@ func TestFrostMageStaysIdleOutOfRangeAndCastsOnceInRange(t *testing.T) {
 	r := frost(t)
 	r.g.addUnit(mob(mobA, tankG), 45, 0)
 	r.tick(100 * time.Millisecond)
-	if d := r.tick(2200 * time.Millisecond); d != nil || r.idle() != "not_possible:frostbolt:out_of_range" {
+	// The most relevant blocked spell is Fire Blast (its 20 yd); the bolt's 30 yd is what the second half proves.
+	if d := r.tick(2200 * time.Millisecond); d != nil || r.idle() != "not_possible:fire_blast:out_of_range" {
 		t.Fatalf("%+v idle %q", d, r.idle())
 	}
 	r.g.mutate(mobA, func(u *world.Unit) { u.X = 29 })
@@ -95,32 +96,64 @@ func TestFrostMageStaysIdleOutOfRangeAndCastsOnceInRange(t *testing.T) {
 
 func TestFrostMageNeedsManaForTheSpell(t *testing.T) {
 	r := frost(t)
-	r.g.addUnit(mob(mobA, tankG), 28, 0)
-	r.g.setSelf(func(u *world.Unit) { u.Power = 60 }) // Frostbolt rank 4 costs 65
+	r.g.addUnit(mob(mobA, tankG), 18, 0)
+	r.g.setSelf(func(u *world.Unit) { u.Power = 10 }) // both of the rotation's nukes need more (Fire Blast 40, Frostbolt 65)
 	r.tick(100 * time.Millisecond)
-	if d := r.tick(2200 * time.Millisecond); d != nil || r.idle() != "not_possible:frostbolt:no_power" {
+	if d := r.tick(2200 * time.Millisecond); d != nil || r.idle() != "not_possible:fire_blast:no_power" {
 		t.Fatalf("%+v idle %q", d, r.idle())
 	}
 }
 
-func TestFrostMageAnswersAMobInMeleeWithNovaThenFireBlastThenFrostbolt(t *testing.T) {
+// TestFrostMageAnswersAMobInNovaRangeWithNovaThenTheBolt: Fire Blast is a nuke at the fight's own mob and goes ahead
+// of the bolt while it is ready; Frost Nova waits for a mob inside its 10 yd, whether or not that mob has the mage.
+func TestFrostMageAnswersAMobInNovaRangeWithNovaThenTheBolt(t *testing.T) {
 	r := frost(t)
-	r.g.addUnit(mob(mobA, tankG), 28, 0)
+	r.g.addUnit(mob(mobA, tankG), 18, 0) // inside Fire Blast's 20 yd
 	r.tick(100 * time.Millisecond)
-	r.tick(2200 * time.Millisecond) // Frostbolt on the tank's mob
-	r.g.addUnit(mob(mobB, selfG), 4, 0)
-	if d := r.tick(1600 * time.Millisecond); d == nil || d.Action != "frost_nova" || d.Trigger != "mob_in_melee" || d.Target != selfG {
-		t.Fatalf("Nova first: %+v", d)
+	if d := r.tick(2200 * time.Millisecond); d == nil || d.Action != "fire_blast" || d.Spell != spFireBlast || d.Target != mobA {
+		t.Fatalf("Fire Blast first at the fight's mob: %+v", d)
+	}
+	r.g.addUnit(mob(mobB, tankG), 4, 0) // on the tank, inside Nova's radius
+	if d := r.tick(1600 * time.Millisecond); d == nil || d.Action != "frost_nova" || d.Trigger != "mob_in_nova" || d.Target != selfG {
+		t.Fatalf("Nova on the mob inside its radius: %+v", d)
 	}
 	r.g.mutate(mobB, func(u *world.Unit) { u.Auras = []world.Aura{{Name: "Frost Nova"}} }) // it is rooted
-	if d := r.tick(1600 * time.Millisecond); d == nil || d.Action != "fire_blast" || d.Target != mobB {
-		t.Fatalf("then Fire Blast on the mob that stands on the mage: %+v", d)
+	if d := r.tick(1600 * time.Millisecond); d == nil || d.Action != "frostbolt" || d.Target != mobA {
+		t.Fatalf("Fire Blast cooling: the bolt at the tank's mob: %+v", d)
+	}
+	if got := spellSeq(r.g); !eq(got, []uint32{spFireBlast, spFrostNova, spFrostbolt}) {
+		t.Fatalf("%v", got)
+	}
+}
+
+// TestFrostMageCastsFireBlastAtTheFightsMobWhenItIsReady: Fire Blast is in the frost rotation (it is a frost mage's
+// instant nuke as much as a fire mage's) and must fire while off cooldown at a mob in range; the live run cast it
+// never because only a mob standing on the mage offered it.
+func TestFrostMageCastsFireBlastAtTheFightsMobWhenItIsReady(t *testing.T) {
+	r := frost(t)
+	r.g.addUnit(mob(mobA, tankG), 18, 0)
+	r.tick(100 * time.Millisecond)
+	if d := r.tick(2200 * time.Millisecond); d == nil || d.Action != "fire_blast" || d.Target != mobA {
+		t.Fatalf("Fire Blast at the fight's mob: %+v", d)
 	}
 	if d := r.tick(1600 * time.Millisecond); d == nil || d.Action != "frostbolt" || d.Target != mobA {
-		t.Fatalf("both are cooling down: Frostbolt on the tank's mob: %+v", d)
+		t.Fatalf("off cooldown the bolt is the filler: %+v", d)
 	}
-	if got := spellSeq(r.g); !eq(got, []uint32{spFrostbolt, spFrostNova, spFireBlast, spFrostbolt}) {
-		t.Fatalf("%v", got)
+}
+
+// TestFrostMageNovasOnlyWithAMobInsideItsRadius: Frost Nova hits whatever stands within its own 10 yd. A mob 12 yd
+// away must not spend the cast, and one inside the radius must (one live nova in the #353 run hit nothing).
+func TestFrostMageNovasOnlyWithAMobInsideItsRadius(t *testing.T) {
+	r := frost(t)
+	r.g.addUnit(mob(mobA, tankG), 45, 0) // the fight's mob is out of every attack spell's range
+	r.tick(100 * time.Millisecond)
+	r.g.addUnit(mob(mobB, tankG), 12, 0) // near, but outside Nova's radius
+	if d := r.tick(3 * time.Second); d != nil || len(r.g.castList()) != 0 {
+		t.Fatalf("a mob 12 yd away must not make a nova: %+v", d)
+	}
+	r.g.mutate(mobB, func(u *world.Unit) { u.X = 9 })
+	if d := r.tick(300 * time.Millisecond); d == nil || d.Action != "frost_nova" || d.Target != selfG {
+		t.Fatalf("a mob inside 10 yd is the nova's: %+v", d)
 	}
 }
 
@@ -130,14 +163,15 @@ func TestFrostMageDoesNotNovaAMobThatIsAlreadyRooted(t *testing.T) {
 	m.Auras = []world.Aura{{Name: "Frost Nova"}}
 	r.g.addUnit(m, 4, 0)
 	r.g.addUnit(mob(mobA, tankG), 28, 0)
-	// The mob on the mage needs no opening delay; Nova would be wasted on it.
-	if d := r.tick(100 * time.Millisecond); d == nil || d.Action != "fire_blast" {
+	// The mob on the mage needs no opening delay, but Nova would be wasted on it: the bolt at the tank's mob is the
+	// answer. Fire Blast is out of its 20 yd here.
+	if d := r.tick(100 * time.Millisecond); d == nil || d.Action != "frostbolt" || d.Target != mobA {
 		t.Fatalf("%+v", d)
 	}
 }
 
 func TestAMobOnTheMageIsFoughtAtOnceAndNeedsNoTank(t *testing.T) {
-	g := newFake(spFrostbolt, spFireBlast)
+	g := newFake(spFrostbolt) // the bolt alone: Fire Blast would go first at this range, and this is the no-delay case
 	buffUp(g)
 	g.addUnit(mob(mobA, selfG), 20, 0)
 	r := newRig(t, g, Params{Strategies: []string{"frost_mage"}})
@@ -210,8 +244,13 @@ func TestTheFightEndsWhenTheMobsAreGoneAndTheNextOneWaitsAgain(t *testing.T) {
 
 func TestConeOfColdNeedsTwoInFrontAndNoLooseMob(t *testing.T) {
 	r := frost(t)
-	r.g.addUnit(mob(mobA, tankG), 6, 1)
-	r.g.addUnit(mob(mobB, tankG), 7, -1)
+	rooted := []world.Aura{{Name: "Frost Nova"}} // rooted already: Nova would be wasted, so the cone is next
+	a := mob(mobA, tankG)
+	a.Auras = rooted
+	b := mob(mobB, tankG)
+	b.Auras = rooted
+	r.g.addUnit(a, 6, 1)
+	r.g.addUnit(b, 7, -1)
 	r.g.mutate(tankG, func(u *world.Unit) { u.Target = mobA })
 	r.tick(100 * time.Millisecond)
 	d := r.tick(2200 * time.Millisecond)
@@ -222,18 +261,22 @@ func TestConeOfColdNeedsTwoInFrontAndNoLooseMob(t *testing.T) {
 	r.g.addUnit(world.Unit{GUID: 102, Type: "creature", Hostile: true, Health: 10, MaxHealth: 10}, 9, 0)
 	r.g.st.Clear(spCone)
 	d = r.tick(1600 * time.Millisecond)
-	if d == nil || d.Action != "frostbolt" || r.idle() != "" && false {
-		t.Fatalf("vetoed AoE falls back to the filler: %+v", d)
+	if d == nil || d.Action != "fire_blast" {
+		t.Fatalf("a vetoed AoE falls back to the instant nuke: %+v", d)
 	}
 }
 
 func TestConeOfColdIgnoresMobsBehind(t *testing.T) {
 	r := frost(t)
-	r.g.addUnit(mob(mobA, tankG), -6, 1)
-	r.g.addUnit(mob(mobB, tankG), -7, -1)
+	a := mob(mobA, tankG)
+	a.Auras = []world.Aura{{Name: "Frost Nova"}} // rooted: Nova is not the answer, the cone is
+	b := mob(mobB, tankG)
+	b.Auras = []world.Aura{{Name: "Frost Nova"}}
+	r.g.addUnit(a, -6, 1)
+	r.g.addUnit(b, -7, -1)
 	r.g.mutate(tankG, func(u *world.Unit) { u.Target = mobA })
 	r.tick(100 * time.Millisecond)
-	if d := r.tick(2200 * time.Millisecond); d == nil || d.Action != "frostbolt" {
+	if d := r.tick(2200 * time.Millisecond); d == nil || d.Action == "cone_of_cold" {
 		t.Fatalf("%+v", d)
 	}
 }
@@ -583,5 +626,93 @@ func TestFrostNovaCountsAsAnAreaSpell(t *testing.T) {
 	r.g.st.Clear(spFireBlast)
 	if d := r.tick(1600 * time.Millisecond); d == nil || d.Action != "frost_nova" {
 		t.Fatalf("%+v", d)
+	}
+}
+
+// ---- refusals of a cast (#353 round 5, live) ----
+
+// TestAForeverRefusalNameFindsTheBrainsHold: the live player run sends the Forever core's refusal names, which spell
+// reasons with spaces ("bad targets", "line of sight"); the brain's hold table is the 1.12 layer's underscore names.
+// Both layers must find the same hold.
+func TestAForeverRefusalNameFindsTheBrainsHold(t *testing.T) {
+	r := frost(t)
+	for _, c := range []struct {
+		name string
+		held time.Duration
+	}{
+		{"out of range", 1500 * time.Millisecond},
+		{"bad targets", 2 * time.Second},
+		{"line of sight", 3 * time.Second},
+		{"not in front", 400 * time.Millisecond},
+	} {
+		r.g.clk.advance(time.Minute)
+		r.g.st.CastRefusedAs(spFrostbolt, world.CastFailureUnmapped, c.name)
+		ctx := r.b.newCtx(r.g.clk.Now())
+		r.b.observeFailures(ctx)
+		if _, held := r.b.mem.held(spFrostbolt, ctx.Now.Add(c.held-time.Millisecond)); !held {
+			t.Errorf("%q: not held for %v", c.name, c.held)
+		}
+		if _, held := r.b.mem.held(spFrostbolt, ctx.Now.Add(c.held+time.Millisecond)); held {
+			t.Errorf("%q: held past %v", c.name, c.held)
+		}
+	}
+}
+
+// TestAMobKilledInsideTheBoltIsNotTheBoltsFault replays the live #353 row: a 2.2 s Frostbolt whose mob the group
+// kills ends with the server's "bad targets". The bolt is not at fault and must go at the fight's next live mob;
+// only the dead unit stays off.
+func TestAMobKilledInsideTheBoltIsNotTheBoltsFault(t *testing.T) {
+	g := newFake(spFrostbolt)
+	g.partyWithTank()
+	buffUp(g)
+	g.addUnit(mob(mobA, tankG), 20, 0)
+	r := newRig(t, g, Params{Strategies: []string{"frost_mage"}})
+	r.tick(100 * time.Millisecond)
+	if d := r.tick(2200 * time.Millisecond); d == nil || d.Action != "frostbolt" || d.Target != mobA {
+		t.Fatalf("%+v", d)
+	}
+	g.mutate(mobA, func(u *world.Unit) { u.Dead, u.Health = true, 0 }) // the group's damage lands inside the cast
+	r.b.mem.mu.Lock()
+	r.b.mem.lastCastTarget = mobA
+	r.b.mem.mu.Unlock()
+	g.st.CastRefusedAs(spFrostbolt, world.CastFailureUnmapped, "bad targets")
+	ctx := r.b.newCtx(g.clk.Now())
+	r.b.observeFailures(ctx)
+	if _, held := r.b.mem.held(spFrostbolt, ctx.Now.Add(time.Second)); held {
+		t.Fatal("the bolt was held after a target died inside its cast")
+	}
+	if _, held := r.b.mem.badTargetHeld(mobA, ctx.Now.Add(time.Second)); !held {
+		t.Fatal("the dead mob was not kept off as a cast target")
+	}
+	// The next live mob of the pack is the bolt's target at once.
+	g.addUnit(mob(mobB, tankG), 20, 0)
+	g.mutate(tankG, func(u *world.Unit) { u.Target = mobB })
+	r.g.clk.advance(1600 * time.Millisecond) // the refusal's GCD
+	if d := r.tick(0); d == nil || d.Action != "frostbolt" || d.Target != mobB {
+		t.Fatalf("%+v idle %q", d, r.idle())
+	}
+}
+
+// TestALivingMobsBadTargetsHoldsTheSpellAndThatMob: when the server calls a still-living unit a bad target (it is
+// unattackable, tapped or in another phase), the spell waits its hold and that one unit is passed over.
+func TestALivingMobsBadTargetsHoldsTheSpellAndThatMob(t *testing.T) {
+	g := newFake(spFrostbolt)
+	g.partyWithTank()
+	buffUp(g)
+	g.addUnit(mob(mobA, tankG), 20, 0)
+	r := newRig(t, g, Params{Strategies: []string{"frost_mage"}})
+	r.tick(100 * time.Millisecond)
+	r.tick(2200 * time.Millisecond)
+	r.b.mem.mu.Lock()
+	r.b.mem.lastCastTarget = mobA
+	r.b.mem.mu.Unlock()
+	g.st.CastRefusedAs(spFrostbolt, world.CastFailureUnmapped, "bad targets")
+	ctx := r.b.newCtx(g.clk.Now())
+	r.b.observeFailures(ctx)
+	if _, held := r.b.mem.held(spFrostbolt, ctx.Now.Add(time.Second)); !held {
+		t.Fatal("the spell was not held after a bad target")
+	}
+	if _, held := r.b.mem.badTargetHeld(mobA, ctx.Now.Add(time.Second)); !held {
+		t.Fatal("the refused unit was not kept off")
 	}
 }

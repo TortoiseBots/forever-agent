@@ -198,6 +198,7 @@ func TestSliceAndDiceIsCastAtTheComboMobNotAtThePlayer(t *testing.T) {
 
 func TestBadTargetsOfACastAtThePlayerBacksOffForLong(t *testing.T) {
 	r, _ := newRogueRig(t, Params{})
+	r.g.addUnit(mob(mobA, selfG), 4, 0) // the mob the first case named is still alive and in view
 	r.tick(100 * time.Millisecond)
 	bad := reasonOf(t, "bad_targets")
 	for _, c := range []struct {

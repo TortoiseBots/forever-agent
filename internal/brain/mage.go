@@ -95,18 +95,22 @@ func mageFrost() *Strategy {
 		Name: "mage_frost",
 		Actions: []*Action{
 			{Name: "frostbolt", Spell: "Frostbolt", Harmful: true, Threat: ThreatSingle, Target: fightTarget, Pre: []string{"face_target"}},
-			{Name: "fire_blast", Spell: "Fire Blast", Harmful: true, Threat: ThreatSingle, Target: meleeMobGUID, Pre: []string{"face_target"}},
-			{Name: "frost_nova", Spell: "Frost Nova", Threat: ThreatAoE, // it hits everything within 10 yd
-				Possible: func(c *Ctx) bool { return ValMeleeMob.Get(c) != nil },
-				Useful:   func(c *Ctx) bool { return !HasAura(ValMeleeMob.Get(c), "Frost Nova") }},
+			// Fire Blast is a nuke at the fight's mob, not only at one that stands on the mage: it is instant and off
+			// the global cooldown's group only when its own cooldown is up, so it goes ahead of the bolt whenever it is.
+			{Name: "fire_blast", Spell: "Fire Blast", Harmful: true, Threat: ThreatSingle, Target: fightTarget, Pre: []string{"face_target"}},
+			// Frost Nova hits everything within its own 10 yd: a mob that close is what makes the cast worth its
+			// cooldown, whether or not it has picked the mage. A nova with no mob in the radius hits nothing.
+			{Name: "frost_nova", Spell: "Frost Nova", Threat: ThreatAoE,
+				Possible: func(c *Ctx) bool { return ValNovaMobs.Get(c) > 0 },
+				Useful:   novaUseful},
 			{Name: "cone_of_cold", Spell: "Cone of Cold", Harmful: true, Threat: ThreatAoE,
 				Possible: func(c *Ctx) bool { return ValConeMobs.Get(c) >= 2 }},
 		},
 		Rules: []Rule{
 			{Trigger: Trigger{Name: "fight_target", Active: func(c *Ctx) bool { return ValFight.Get(c).Mob != nil }},
-				Do: []Next{{"frostbolt", RelNormal}}},
-			{Trigger: Trigger{Name: "mob_in_melee", Active: func(c *Ctx) bool { return ValMeleeMob.Get(c) != nil }},
-				Do: []Next{{"frost_nova", RelHigh}, {"fire_blast", RelNormal + 2}}},
+				Do: []Next{{"fire_blast", RelNormal + 2}, {"frostbolt", RelNormal}}},
+			{Trigger: Trigger{Name: "mob_in_nova", Active: func(c *Ctx) bool { return ValNovaMobs.Get(c) > 0 }},
+				Do: []Next{{"frost_nova", RelHigh}}},
 			{Trigger: Trigger{Name: "mobs_in_cone", Active: func(c *Ctx) bool { return ValConeMobs.Get(c) >= 2 }},
 				Do: []Next{{"cone_of_cold", RelNormal + 5}}},
 		},

@@ -132,17 +132,19 @@ name that is both a preset and a rotation uses the preset; `rot:` names the rota
 (`--brain rot:frost_mage`). The brain reads the server's own spell data, so its rules never read the Turtle spell
 table.
 
-- The run's fight tick keeps the **auto-attack swing**: it closes in, faces and swings exactly as without the brain,
-  then asks the brain for one action (a cast, a heal, a buff, an interrupt) on the same tick. Once the run's REST has
-  sat the party down, the brain gets one out-of-combat tick too, when the character is alive, out of combat and the
-  rest's budget still has time: that is where its pet calls (Call Pet, Revive Pet) and upkeep run, and a cast there
-  keeps the rest's remaining deadline. The brain has no thread of its own, and its movement is off: the run's walker
-  owns where the leader stands.
+- The run's fight tick keeps the **auto-attack swing**: it asks the brain for one action (a cast, a heal, a buff, an
+  interrupt) *before* it closes in, then faces and swings exactly as without the brain. A caster therefore casts at
+  the target from where it stands — the mage's Frostbolt opens at range instead of after walking into melee — and a
+  melee class's own abilities are held to their reach by the spell's range. Once the run's REST has sat the party
+  down, the brain gets one out-of-combat tick too, when the character is alive, out of combat and the rest's budget
+  still has time: that is where its pet calls (Call Pet, Revive Pet) and upkeep run, and a cast there keeps the
+  rest's remaining deadline. The brain has no thread of its own, and its movement is off: the run's walker owns where
+  the leader stands.
 - The brain's fight target is the run's **skull**: the driver's target comes before the tank's pick, the player's
   selection or a mob on the player, and an empty target (outside the run's fight) is no fight at all, so the REST tick
   starts nothing. The run's own target is the fight even when the model cannot prove it hostile or in combat (a server
-  whose faction data answers nothing for the mob's template, a combat flag no packet has set yet): the leader is
-  swinging at it, so the class rules run on it. A player, an interactive NPC (an escort, a questgiver, a vendor) or a
+  whose faction data answers nothing for the mob's template, a combat flag no packet has set yet), from the moment the
+  run names it, before the walk into the swing. A player, an interactive NPC (an escort, a questgiver, a vendor) or a
   unit the server's own faction data calls friendly or neutral is never forced into that fight, even if the driver's
   target named it. An action that names its own unit keeps it — an interrupt names the
   caster, a heal its ally, and a rotation row written for `melee_mob` names the mob on the leader.
@@ -155,12 +157,15 @@ table.
   session's own pet action. A character without the class spells simply has no such rule to run.
 - A spell the server refuses the same way **five times in a row** is held for **30 s**: the sixth attempt sends no
   packet, and the hold ends by itself. This is the run's own guard under the brain's shorter per-refusal holds, so one
-  bad spell cannot become a packet loop.
+  bad spell cannot become a packet loop. A refusal the server names `bad targets` for a unit the run still sees alive
+  also passes that unit over for 5 s; when the run's own model already has the unit dead (the group killed it inside a
+  long cast), only the unit is passed over, and the spell is free for the fight's next live mob at once.
 - Two limits of this phase. The run's swing is the **melee** auto-attack it has always sent, and the brain does not
-  move the character: a ranged class still stands in melee reach, so a shot with a minimum range (a hunter's 8 yd) is
-  refused and held, and only spells usable there land; a ranged engagement band is later work. A cast is waited for on
-  the fight tick, as the fixed plan's casts were, so the fight reads the world again when the server answers: a boss
-  `move_out` hazard that starts and ends inside a long leader cast is not walked out of.
+  move the character: the brain's cast goes out from where the leader stands *before* the tick's walk, but the walk
+  into melee still follows it, so a shot with a minimum range (a hunter's 8 yd) is refused once the leader has closed
+  in, and a ranged engagement band that keeps it there is later work. A cast is waited for on the fight tick, as the
+  fixed plan's casts were, so the fight reads the world again when the server answers: a boss `move_out` hazard that
+  starts and ends inside a long leader cast is not walked out of.
 - The value is checked before a login: an unknown preset or rotation is a usage error. `--dry` is refused with
   `--brain`, because the dry world has no cast port. With `--serve-dir`, a `brain_start` that is already driving the
   character in that daemon is refused (`brain_stop it first`): one driver at a time, the same rule the daemon applies

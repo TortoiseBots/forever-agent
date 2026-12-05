@@ -231,15 +231,16 @@ func (g *playBrainGame) Selected() neutral.GUID {
 }
 
 // Units is the model's units with the run's own fight target marked as the fight: the driver's kill order is
-// authoritative, so the mob the leader swings at is hostile to it and in combat with the party even when the
+// authoritative, so the mob the run has named its target is hostile to it and in combat with the party even when the
 // snapshot cannot prove either (a server whose faction data answers nothing for the mob's template, a combat flag
 // no packet has set yet). Without this the brain saw no fight at all on live ForeverCore and cast only its self
-// buffs. Every other unit keeps the reaction the server's own data gives it, and the kill order cannot force a
+// buffs. The target counts from the moment the run names it, before the walk into the swing: a caster casts at it
+// from range. Every other unit keeps the reaction the server's own data gives it, and the kill order cannot force a
 // unit that is not a fight: a player, an interactive NPC (an escort, questgiver or vendor) or one the server
 // calls friendly or neutral stays out.
 func (g *playBrainGame) Units() []neutral.Unit {
 	out := g.brainGame.Units()
-	if !g.p.attacking || g.p.target.IsZero() {
+	if g.p.target.IsZero() {
 		return out
 	}
 	id := g.guids.brain(g.p.target)
@@ -276,7 +277,7 @@ func (g *playBrainGame) mayBeTheFight(u neutral.Unit) bool {
 // selection, so ordinary damage and pet attacks stay on the skull the party was ordered onto. An interrupt or a heal
 // names its own unit in its cast.
 func (g *playBrainGame) Focus() neutral.GUID {
-	if !g.p.attacking || g.p.target.IsZero() {
+	if g.p.target.IsZero() {
 		return 0 // outside the run's fight (the REST tick): no skull to follow
 	}
 	return g.guids.brain(g.p.target)

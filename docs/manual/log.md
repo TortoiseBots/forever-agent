@@ -2,6 +2,9 @@
 
 ## 2026-12-05
 
+* **Fix**: A player-led run's `--brain` asks the brain for its action **before** the fight tick walks the leader into melee, and the run's target counts as the fight from the moment the driver names it, not only once the swing is on. A mage leader now opens with its bolt at range; it used to walk in first and begin a two-second Frostbolt on a mob the group had nearly killed, whose death at the cast's end the server answered `bad targets` (the live 3-of-7-pulls row). A `bad targets` refusal at a unit the run already sees dead now passes only that unit over for 5 s, and the spell is free for the fight's next live mob at once; both layers' refusal names (`bad targets` and `bad_targets`) find the brain's own holds, which the Forever spelling never matched before. [forever dungeon-play](dungeons/dungeon-play.md#the-leaders-class-brain---brain), [client brain](turtle/combat/concept-brain-engine.md).
+* **Update**: The frost mage's class rotation casts **Fire Blast** at the fight's mob while it is ready and in range (it only ever fired at a mob that stood on the mage, and the live run cast it never), and **Frost Nova** only with a hostile mob inside its own 10 yd radius — any mob, not only one that has picked the mage — and only when one of them is not rooted yet. [forever dungeon-play](dungeons/dungeon-play.md#the-leaders-class-brain---brain), [client brain](turtle/combat/concept-brain-engine.md).
+
 * **Fix**: A player-led run's `--brain` never treats the driver's target as the fight when it cannot be one: a player, an interactive NPC (an escort, a questgiver, a vendor) or a unit the server's faction data calls friendly or neutral is left out, while a mob whose template the server's data does not name still becomes the fight from the run's own skull. [forever dungeon-play](dungeons/dungeon-play.md#the-leaders-class-brain---brain).
 
 ## 2026-12-04

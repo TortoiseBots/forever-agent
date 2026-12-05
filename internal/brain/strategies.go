@@ -294,6 +294,34 @@ var ValConeMobs = &Value[int]{Name: "cone_mobs", Calc: func(c *Ctx) int {
 	return n
 }}
 
+// NovaRange is Frost Nova's radius: the spell damages and roots every enemy within it, so a mob farther than this
+// makes the cast hit nothing.
+const NovaRange = 10
+
+// ValNovaMobs counts the living hostile mobs in combat within Frost Nova's radius of the player.
+var ValNovaMobs = &Value[int]{Name: "nova_mobs", Calc: func(c *Ctx) int {
+	n := 0
+	for i := range c.Units {
+		u := &c.Units[i]
+		if hostileMob(u) && u.InCombat && u.Distance >= 0 && u.Distance <= NovaRange {
+			n++
+		}
+	}
+	return n
+}}
+
+// novaUseful reports whether one of the mobs in Frost Nova's radius does not carry its root yet: a nova that would
+// only root mobs already rooted spends the cooldown for nothing.
+func novaUseful(c *Ctx) bool {
+	for i := range c.Units {
+		u := &c.Units[i]
+		if hostileMob(u) && u.InCombat && u.Distance >= 0 && u.Distance <= NovaRange && !HasAura(u, "Frost Nova") {
+			return true
+		}
+	}
+	return false
+}
+
 // angleDiff is the signed difference a-b between two bearings, in (-pi, pi].
 func angleDiff(a, b float32) float64 {
 	d := math.Mod(float64(a)-float64(b), 2*math.Pi)
