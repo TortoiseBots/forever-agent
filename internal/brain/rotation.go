@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/pjerra/forever-agent/internal/foreverspells"
 	"github.com/pjerra/forever-agent/internal/spells"
@@ -358,9 +359,12 @@ func (r *Rotation) ValidateWith(src SpellSource) error {
 
 func (p *Priority) validate(class string, src SpellSource) error {
 	switch p.Kind {
-	case "", "cast", "next_swing":
+	case "", "cast", "next_swing", "auto":
 		if (p.Spell == "") == (p.SpellID == 0) {
 			return errors.New("name the spell by name or by spell_id")
+		}
+		if p.Kind == "auto" && p.Target != "" && p.Target != "fight" {
+			return errors.New("auto: the ranged auto-repeat is cast at the fight's mob")
 		}
 	case "attack":
 		if p.Spell != "" || p.SpellID != 0 {
@@ -376,7 +380,7 @@ func (p *Priority) validate(class string, src SpellSource) error {
 			}
 		}
 	default:
-		return fmt.Errorf("kind %q: use cast, attack, next_swing or stance", p.Kind)
+		return fmt.Errorf("kind %q: use cast, attack, next_swing, auto or stance", p.Kind)
 	}
 	switch p.Target {
 	case "", "fight", "melee_mob", "self", "heal":
@@ -820,6 +824,8 @@ func (p *Priority) action(swings []string) *Action {
 		return swingAction(p.ID, fightMob)
 	case "stance":
 		return homeStanceAction(p.ID, p.Stances...)
+	case "auto":
+		return p.autoRepeatAction()
 	}
 	a := &Action{Name: p.ID, Spell: p.Spell, Harmful: harmful, Threat: threat, Alt: p.Alt}
 	if p.SpellID != 0 {
@@ -900,6 +906,47 @@ func (p *Priority) action(swings []string) *Action {
 			}
 			return c.cast(ctx, sid, a.Target(c))
 		}
+	}
+	return a
+}
+
+// autoRepeatAction is a ranged auto-repeat spell (the hunter's Auto Shot, a wand's Shoot): the spell is sent once at
+// the fight's mob and taken as running while its shots are seen, so a rotation does not re-send it on every tick.
+// A refusal of it ends the run at once, and a shot the server answers keeps it alive, as the Go hunter's Auto Shot
+// rule does. The hold is the hunter strategy's own key: no other class names a ranged auto-repeat.
+func (p *Priority) autoRepeatAction() *Action {
+	a := &Action{Name: p.ID, Spell: p.Spell, Harmful: true, Threat: ThreatSingle, Target: fightTarget, Pre: []string{"face_target"}}
+	if p.SpellID != 0 {
+		id := p.SpellID
+		a.Resolve = func(c *Ctx) (uint32, bool) { return id, c.Spells.Known(id) }
+	} else if p.Rank > 0 {
+		name, rank := p.Spell, p.Rank
+		a.Resolve = func(c *Ctx) (uint32, bool) { return knownRank(c, name, rank) }
+	}
+	a.Useful = func(c *Ctx) bool {
+		m := fightMob(c)
+		sid, ok := a.spell(c)
+		if m == nil || !ok {
+			return false
+		}
+		cs := c.Spells.CastState()
+		if f := cs.LastFailure; f != nil && f.SpellID == sid && f.AgoMS < 1000 {
+			setKey(c, keyAutoShot, 0, "")
+			return true
+		}
+		if l := cs.LastCast; l != nil && l.SpellID == sid && l.AgoMS < int64(autoShotLive/time.Millisecond) {
+			setKey(c, keyAutoShot, autoShotLive, guidStr(m.GUID))
+		}
+		return !shootingAt(c, m)
+	}
+	a.Do = func(ctx context.Context, c *Ctx) error {
+		sid, ok := a.spell(c)
+		m := fightMob(c)
+		if !ok || m == nil {
+			return nil
+		}
+		setKey(c, keyAutoShot, autoShotLive, guidStr(m.GUID))
+		return c.cast(ctx, sid, m.GUID)
 	}
 	return a
 }

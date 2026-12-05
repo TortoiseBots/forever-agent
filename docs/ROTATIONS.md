@@ -27,7 +27,8 @@ strategy it replaces. The full reference is [Rotation file format](manual/turtle
   that works".
 - An entry: `id` (its name in `brain_decision` events), `spell` (a name; the highest known rank is cast) or `spell_id`, `level` (the level of the first
   rank, checked against the Turtle spell data; `talent: true` for a talent), `target` (`fight`, `melee_mob`, `self`), `kind` (`cast`, `attack`, `next_swing`,
-  `stance`), `threat`, `alt`, and `when`.
+  `auto`, `stance`), `threat`, `alt`, and `when`. A `kind: "auto"` entry is a ranged auto-repeat (Auto Shot, Shoot): it is sent once at the fight's mob
+  and not re-sent while its shots are seen.
 - `when` is a closed set of conditions, all of which must hold: state (`combat`, `rest`, `any`), mobs and distances, health and power percents, auras on the
   character or the mob (`self_aura`, `no_self_aura`, `self_aura_missing`, `mob_aura`, `no_mob_aura`, `mob_stacks_below`, `mobs_lacking_aura`), `moving`,
   `stance`, `after` a dodge or an avoided hit, `combo_points_min`. The full list is in [Rotation file format](manual/turtle/combat/reference-rotation-format.md). An unknown field is an error.

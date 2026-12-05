@@ -6,12 +6,18 @@
   "replaces": [
     "hunter_marksman"
   ],
-  "notes": "Ported from kb_marksmanship_hunter.json to the Forever spell data. Steady Shot and the Lock and Load proc (aimed_shot_locked) are Turtle-only: the Forever data has no castable row for them. Aspect of the Viper has a row with no level and no rank, so the data's hunter cannot learn it and it is left out with the same reason. The KB list carries no Auto Shot row: the Go hunter_marksman this file replaces sends the auto-repeat itself, and the rotation engine has no ranged auto attack, so the file plays the KB's shots only.",
+  "notes": "Ported from kb_marksmanship_hunter.json to the Forever spell data. Steady Shot and the Lock and Load proc (aimed_shot_locked) are Turtle-only: the Forever data has no castable row for them. Aspect of the Viper has a row with no level and no rank, so the data's hunter cannot learn it and it is left out with the same reason. The KB list carries no Auto Shot row: the entry with kind auto starts the ranged auto-repeat (sent once, and not re-sent while its shots are seen), which the Go hunter_marksman this file replaces used to send itself.",
   "sources": [
     "internal/brain/rotations/kb_marksmanship_hunter.json (the Turtle knowledge base rotation this was ported from)",
     "ForeverCore spell data"
   ],
   "priorities": [
+    {
+      "id": "auto_shot",
+      "kind": "auto",
+      "spell": "Auto Shot",
+      "level": 1
+    },
     {
       "id": "aimed_shot",
       "spell": "Aimed Shot",

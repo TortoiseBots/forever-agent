@@ -43,7 +43,7 @@ Version 1. `rotation check` enforces all of this against the spell data. Unknown
 | Field | What it does | Default | Example |
 |---|---|---|---|
 | `id` | Entry name in `brain_decision` events | Required | `"fire_blast"` |
-| `kind` | `cast`, `attack`, `next_swing` or `stance` | `cast` | `"attack"` |
+| `kind` | `cast`, `attack`, `next_swing`, `auto` or `stance` | `cast` | `"attack"` |
 | `spell` | Spell name; the highest known rank is cast | One of `spell` / `spell_id` | `"Fire Blast"` |
 | `spell_id` | Spell id instead of a name | One of `spell` / `spell_id` | `10199` |
 | `level` | Level of the first rank, checked against the spell data | Optional | `6` |
@@ -57,6 +57,10 @@ Version 1. `rotation check` enforces all of this against the spell data. Unknown
 | `stances` | Stances this entry plays in | All | `["Battle Stance"]` |
 | `note` | Human note | Optional | `"..."` |
 | `when` | Conditions, all of which must hold | Empty: state default only | See below |
+
+`kind: "auto"` is a ranged auto-repeat (Auto Shot, a wand's Shoot): the spell is sent once at the fight's mob, and the
+engine takes it as running while its shots are seen, so the entry is not re-sent on every tick; a refusal ends that run
+at once. It names a `spell` or `spell_id` and always targets the fight's mob.
 
 ## Conditions (`when`)
 

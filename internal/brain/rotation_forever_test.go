@@ -256,6 +256,22 @@ func TestForeverRotationsPlayTheFightAtSixteen(t *testing.T) {
 			t.Fatalf("the rotation's first decision was %+v (idle %q), want Frostbolt at the fight's mob", d, r.idle())
 		}
 	})
+	t.Run("forever_marksmanship_hunter", func(t *testing.T) {
+		g := newFake(spAutoShot)
+		g.self.Class, g.self.Level = ClassHunter, 16
+		g.selected = mobA
+		g.addUnit(mob(mobA, selfG), 20, 0)
+		r := newRig(t, g, Params{Strategies: []string{"marksman_hunter"}, Rotation: "forever_marksmanship_hunter"})
+		d := r.tick(100 * time.Millisecond)
+		if d == nil || d.Result != ResultOK || d.Spell != spAutoShot || d.Target != mobA {
+			t.Fatalf("the rotation's first decision was %+v (idle %q), want Auto Shot at the fight's mob", d, r.idle())
+		}
+		// The repeat is taken as running while its shot is seen: two seconds on, past the global cooldown, the
+		// rotation must not send it again.
+		if d := r.tick(2 * time.Second); d != nil && d.Spell == spAutoShot {
+			t.Fatalf("the rotation re-sent Auto Shot while its shot is seen: %+v", d)
+		}
+	})
 	t.Run("forever_arms_warrior", func(t *testing.T) {
 		g := newFake(warriorSpells...)
 		g.self.Class, g.self.Level = ClassWarrior, 16
