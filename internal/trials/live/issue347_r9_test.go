@@ -170,18 +170,19 @@ func TestSetupReviveSendErrorAndNonDeadCauseKeepEvidence(t *testing.T) {
 		f.status = map[string]any{"state": "in_world", "guid": gTester, "character": "Acmd", "level": 40,
 			"mono_ms": 1000, "health": 0, "max_health": 2000, "power": 100, "max_power": 100,
 			"dead": true, "in_combat": false}
-		s.CombatWait = 20 * time.Millisecond
-		s.CombatPoll = time.Millisecond
+		// The ensurePlayer* steps are LiveSetup methods; the fake supplies only the
+		// client and status port, so the wait bounds are set on a LiveSetup here.
+		ls := &LiveSetup{CombatWait: 20 * time.Millisecond, CombatPoll: time.Millisecond}
 
 		// Nil guard.
-		row := s.ensurePlayerReady(context.Background(), &Repeat{Client: s.runner.client})
+		row := ls.ensurePlayerReady(context.Background(), &Repeat{Client: s.runner.client})
 		if rowOK(row) {
 			t.Fatalf("dead player with no guard must fail: %v", row)
 		}
 		if ev := rowEvidence(row); ev == playerDeadSetupReason || !strings.Contains(ev, "no GM guard") {
 			t.Fatalf("row evidence must name missing guard, got %q", ev)
 		}
-		if why := s.ensurePlayerAlive(context.Background(), &Repeat{Client: s.runner.client}); why == playerDeadSetupReason || !strings.Contains(why, "no GM guard") {
+		if why := ls.ensurePlayerAlive(context.Background(), &Repeat{Client: s.runner.client}); why == playerDeadSetupReason || !strings.Contains(why, "no GM guard") {
 			t.Fatalf("ensurePlayerAlive must name missing guard, got %q", why)
 		}
 
@@ -191,14 +192,14 @@ func TestSetupReviveSendErrorAndNonDeadCauseKeepEvidence(t *testing.T) {
 		f.errMsg["gm"] = "revive blocked by guard"
 		f.mu.Unlock()
 		rep := &Repeat{Client: s.runner.client, Guard: NewGuard(s.runner.client, GuardOptions{PlayerGUID: gTester})}
-		row = s.ensurePlayerReady(context.Background(), rep)
+		row = ls.ensurePlayerReady(context.Background(), rep)
 		if rowOK(row) {
 			t.Fatalf("dead player with failed .revive must fail: %v", row)
 		}
 		if ev := rowEvidence(row); ev == playerDeadSetupReason || !strings.Contains(ev, "revive blocked by guard") {
 			t.Fatalf("row evidence must keep .revive send error, got %q", ev)
 		}
-		if why := s.ensurePlayerAlive(context.Background(), rep); why == playerDeadSetupReason || !strings.Contains(why, "revive blocked by guard") {
+		if why := ls.ensurePlayerAlive(context.Background(), rep); why == playerDeadSetupReason || !strings.Contains(why, "revive blocked by guard") {
 			t.Fatalf("ensurePlayerAlive must keep .revive send error, got %q", why)
 		}
 	})
