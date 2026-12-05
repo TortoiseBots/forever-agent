@@ -251,7 +251,7 @@ func cutWith(pl pathPlanner, floorAware bool) planexport.CutFunc {
 }
 
 // cutWithWater is cutWith with the Forever swim rule: keepWater keeps a cut point that stands in or under water, where the
-// module's run swims it under the row's swim flag (ai::kPlanFlagSwimOk, DungeonRunSwim), instead of dropping it. Dropping the
+// module's run swims it under the plan's swim flag (with the server's swim setting on), instead of dropping it. Dropping the
 // wet points leaves one hop between the dry points either side, and the run leader's approach hops walk that hop (they cannot
 // swim): the first live Blackfathom Deeps run stopped at leg 2 seq 21 on a 126 yd hop across the pool, 99.6 yd short. Kept,
 // the crossing is a chain of swim rows no more than MoveGapCutYd apart.
@@ -381,10 +381,10 @@ func seamReached(q serverQuery, mapID uint32, from, to dungeon.Point) bool {
 // plan's move rows are the points the party stops at, and a water stop is the audit's water rule (a chase or a fall lands in
 // water, and the run leader's own walk can stall there); the water stays a crossing, one hop between the dry points either
 // side, which the run leader's own path takes. The Forever swim export keeps them (keep true), each at its navmesh point:
-// with the row's swim flag the module's run swims that point at the core's water surface (Facts::walkSwim, SwimGoalZ), so a
+// with the row's swim flag the module's run swims that point at the core's water surface (its swim walk), so a
 // crossing made of such points needs no hop the approach hops would have to walk across water. The z is not raised to the
 // surface here: the module probes the core's liquid at the row's own point, and its plan points in a pool stand on the floor
-// (TbRunFacts.cpp reads the walk point's z); a point lifted off the mesh can read as above the water and lose the swim.
+// (the module reads the walk point's z); a point lifted off the mesh can read as above the water and lose the swim.
 func keepWetCut(pl *navmesh.Planner, mapID uint32, via []dungeon.Point, keep bool, notes *[]planexport.CutNote) ([]dungeon.Point, []planexport.CutNote, error) {
 	if len(via) == 0 || keep {
 		return via, *notes, nil

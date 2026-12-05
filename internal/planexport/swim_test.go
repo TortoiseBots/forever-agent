@@ -2,6 +2,7 @@ package planexport
 
 import (
 	"errors"
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -127,6 +128,42 @@ func TestForeverBlackfathomDeepsMigration(t *testing.T) {
 	}
 	if len(r.Units) != 149 || len(r.Bosses) != 5 {
 		t.Fatalf("%d unit rows and %d boss rows, want 149 and 5", len(r.Units), len(r.Bosses))
+	}
+}
+
+// TestForeverBlackfathomDeepsSwimHops: every consecutive hop into or out of a swim row in the committed migration stays
+// inside the run leader's 60-yd reach, measured in 3-D. The first live run stopped on the pool crossing this pins: the
+// export then left one 126-yd hop between the dry sides of leg 2.
+func TestForeverBlackfathomDeepsSwimHops(t *testing.T) {
+	data, err := os.ReadFile("testdata/forever/blackfathom_deeps.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reports, err := ParseForever(string(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) != 1 {
+		t.Fatalf("%d plans in the migration, want 1", len(reports))
+	}
+	steps := reports[0].Rows.Steps
+	checked := 0
+	for i := 1; i < len(steps); i++ {
+		a, b := steps[i-1], steps[i]
+		if a.Leg != b.Leg || b.Seq != a.Seq+1 {
+			continue
+		}
+		if a.Flags&FlagSwim == 0 && b.Flags&FlagSwim == 0 {
+			continue
+		}
+		checked++
+		dx, dy, dz := float64(a.X-b.X), float64(a.Y-b.Y), float64(a.Z-b.Z)
+		if d := math.Sqrt(dx*dx + dy*dy + dz*dz); d > 60.0+0.01 {
+			t.Errorf("step %d.%d to %d.%d is %.1f yd: over the run leader's 60-yd reach", a.Leg, a.Seq, b.Leg, b.Seq, d)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no hop touches a swim row: the migration lost its swim rows")
 	}
 }
 

@@ -109,8 +109,8 @@ const (
 	FlagEscortNpc = 65536
 	// FlagSwim marks a move, pull or boss row whose point the map probe finds in deep water (ocean or water at any depth;
 	// lava and slime are never marked). With AiPlayerbot.DungeonRunSwim = 1 the module's run swims such a point
-	// at the water's surface instead of refusing the move (TortoiseBotsForever #786, DungeonPlanPolicy.h kPlanFlagSwim =
-	// 524288). Without that setting the module still refuses the move, so the rows and the setting go together.
+	// at the water's surface instead of refusing the move (the module's swim plan-step flag = 524288). Without that
+	// setting the module still refuses the move, so the rows and the setting go together.
 	// The loader accepts the flag on a move, pull or boss row only: a direct hop is never flagged. A move_direct whose point
 	// is in deep water is exported as a plain move (the same point), and a move_hop_exact is refused, since the exact move
 	// before it stays its launch point.
