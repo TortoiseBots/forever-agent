@@ -18,7 +18,7 @@ import (
 // fightBench is the bench guid the fixture creature fights in the fight-end
 // tests. The daemon only proves a kill against a target registered through
 // trial_units, so the tests register it.
-var fightBench = GUID{Low: 0x4242}
+var fightBench = wire.GUID{Low: 0x4242}
 
 func TestServeFightUnitsOnlyOpenTheFightEnd(t *testing.T) {
 	f, a, creature, _ := gmHands(t, func(f *fakeServer) {
@@ -72,7 +72,7 @@ func TestServeFightUnitsOnlyOpenTheFightEnd(t *testing.T) {
 	// cannot otherwise leave by killing the creature that keeps it on, but only
 	// while the fight end has it registered and the daemon's own model still
 	// shows it fighting a unit of this trial (trial_units).
-	a.mustCall(t, "trial_units", map[string]any{"guids": []GUID{fightBench}})
+	a.mustCall(t, "trial_units", map[string]any{"guids": []GUID{GUID(fightBench)}})
 	a.mustCall(t, "fight_units", map[string]any{"guids": []GUID{creature.GUID}})
 	var kill ServeCommand
 	json.Unmarshal(a.mustCall(t, "gm_kill", map[string]any{"guid": creature.GUID}), &kill)
@@ -93,14 +93,14 @@ func TestServeFightUnitsOnlyOpenTheFightEnd(t *testing.T) {
 // selection is confirmed (the update arrives on the wait's own collect) is
 // refused and no `.die` goes out, even though it is still registered.
 func TestServeFightKillRechecksTheModelAfterTheSelection(t *testing.T) {
-	outsider := GUID{Low: 0x7777}
+	outsider := wire.GUID{Low: 0x7777}
 	f, a, creature, _ := gmHands(t, func(f *fakeServer) {
 		f.serveCreatureInCombat = true
 		f.serveCreatureTarget = fightBench
 		f.serveCreatureTargetOnSelect = outsider
 	})
 	defer f.close()
-	a.mustCall(t, "trial_units", map[string]any{"guids": []GUID{fightBench}})
+	a.mustCall(t, "trial_units", map[string]any{"guids": []GUID{GUID(fightBench)}})
 	a.mustCall(t, "fight_units", map[string]any{"guids": []GUID{creature.GUID}})
 	before, selBefore := gapLines(f)
 	a.mustFail(t, "gm_kill", map[string]any{"guid": creature.GUID}, rpc.CodeForbidden, "no longer targets a unit of this trial")
