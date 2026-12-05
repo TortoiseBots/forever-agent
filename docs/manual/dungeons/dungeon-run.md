@@ -47,7 +47,7 @@ The run is a state machine over the plan. Each state does one thing and returns 
 | `TRAVEL` | Teleports the commander (its GM teleport, else its own move) and the party to the plan's portal on the outer map, orders the follow, and waits until every member stands there. |
 | `ENTER` | Takes the party in: `tele` (the default) has the module bring the party in and then moves the commander to the tank; `portal` walks the commander into the entrance trigger; `none` expects the party placed. |
 | `LEG_WALK` | Walks each leg's `via` points and `to` on the navmesh, keeping out of the avoid boxes, through the direct and exact waypoints, and the holds. |
-| `PICK` / `POSITION` / `PULL` | Picks the next pack, walks to where the party fights it, sends the pull and waits for the tank's aggro. |
+| `PICK` / `POSITION` / `PULL` | Picks the next pack, walks to where the party fights it, sends the pull and waits for the tank's aggro. A patrol's own pull (a `stand_pull` group with its `patrol`) holds at the stand until the patrol comes within the group's radius, then pulls it there; a patrol that does not come within the patrol budget is skipped with the note `patrol not met: <entry> after 120 s` and the run goes on. |
 | `FIGHT` | Runs the fight: kill order, crowd control, runners, patrols that come by, adds, a long-fight note, a fight cap. |
 | `REST` | Waits out the rest gates between packs. |
 | `DEAD_WAIT` / `WIPE` | Waits for a dead member, then for a wipe's recovery; the practice revives are the last resort. |
@@ -111,7 +111,7 @@ forever-agent forever dungeon-run --plan dungeons/ragefire_chasm.json \
 
 # What you see
 
-The order list, the run's counters, the states it passed and the files it wrote:
+The order list, the run's counters, the states it passed, the notes of the steps it skipped and the files it wrote:
 
 ```text
 orders:
@@ -119,6 +119,8 @@ orders:
      95.4s tank      pull      ...
 run: stop clear, 9 pulls, 0 wipes, 0 deaths, 0 practice revives, clear=true
 states: PREPARE TRAVEL ENTER LEG_WALK PICK PULL FIGHT REST ... BOSS LEAVE STOP
+notes:
+  patrol not met: 1234 after 120 s
 summary: runs/ragefire/r-20261124T203000-ab12.forever-run.json
 trace: runs/ragefire/r-20261124T203012-ab12.jsonl
 ```
@@ -127,7 +129,8 @@ With `--out` the run writes:
 
 - `<run_id>.jsonl`: the trace, one JSON record per line (frames, orders, events).
 - `<run_id>.forever-run.json`: the summary (`forever-run` version 1): `clear`, `stop_reason`, the bosses,
-  `wipes`, `deaths`, `practice`, `duration_s`, `last_leg`, `instance` and the pulls.
+  `wipes`, `deaths`, `practice`, `duration_s`, `last_leg`, `instance`, the pulls and the run's `notes` (the
+  same lines the command prints).
 
 A dry run with `--out` writes the same files. Without `--out` the run writes nothing.
 

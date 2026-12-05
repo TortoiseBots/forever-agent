@@ -185,6 +185,12 @@ func printDungeonResult(stdout io.Writer, res *driver.Result) {
 	fmt.Fprintf(stdout, "run: stop %s, %d pulls, %d wipes, %d deaths, %d practice revives, clear=%v\n",
 		res.Stop, len(res.Summary.Pulls), res.Summary.Wipes, res.Summary.Deaths, res.Summary.Practice, res.Clear)
 	fmt.Fprintf(stdout, "states: %s\n", strings.Join(res.States, " "))
+	if len(res.Notes) > 0 {
+		fmt.Fprintln(stdout, "notes:")
+		for _, n := range res.Notes {
+			fmt.Fprintf(stdout, "  %s\n", n)
+		}
+	}
 	if res.SummaryFile != "" {
 		fmt.Fprintf(stdout, "summary: %s\n", res.SummaryFile)
 	}
