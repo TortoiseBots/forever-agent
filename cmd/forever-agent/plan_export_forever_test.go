@@ -56,7 +56,7 @@ func TestPlanExportForeverReport(t *testing.T) {
 	if code != exitOK {
 		t.Fatalf("exit %d: %s", code, errs)
 	}
-	if !strings.Contains(out, "plan=ragefire_chasm map=389 status=exported legs=9 steps=73 pulls=51 moves=18 bosses=4 units=103 boss_rows=4") {
+	if !strings.Contains(out, "plan=ragefire_chasm map=389 status=exported legs=9 steps=73 pulls=51 moves=18 bosses=4 swims=0 units=103 boss_rows=4") {
 		t.Fatalf("stdout %q", out)
 	}
 	for _, want := range []string{"dropped legs[3].skip", "entries 11834", `dropped avoid[0] (plan, box "lava basin of the trogg cave")`} {

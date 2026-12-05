@@ -82,8 +82,8 @@ const (
 	// the points it relies on. The free text names the reason.
 	ForeverRefused = "refused"
 	// ForeverBlocked is a plan whose points and packs match ForeverCore data (it is not refused) but which the module cannot
-	// run as the plan format stands: the reason in the free text names the missing capability, e.g. "needs swimming" (no
-	// walk leg may enter deep water and the format has no swim leg). Its runnable legs are cut from the exported rows.
+	// run as the plan format stands: the reason in the free text names the missing capability (a module without the swim
+	// flag the plan's water needs, a server setting the run needs). Its runnable legs are cut from the exported rows.
 	ForeverBlocked = "blocked"
 	// ForeverLiveChecked is a plan that has been run on a Forever server.
 	ForeverLiveChecked = "live-checked"

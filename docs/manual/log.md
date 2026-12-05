@@ -1,5 +1,10 @@
 # Directory Update Log
 
+## 2026-12-05
+
+* **Update**: [`plan-export --forever` and `plan-check --forever`](dungeons/plan-tools.md#plan-export) keep a leg that enters deep water and mark every move, pull and boss row whose point the v16 map probe finds in deep water with plan step flag **524288** (the swim flag); with `AiPlayerbot.DungeonRunSwim = 1` the module's run swims those points at the water's surface, while lava, slime and dark water are still refused. `plan-check --forever` reports the marked points as `swim` information and lists their walk hops as exemptions naming the setting, where a wet walk row used to fail. [Run leader rows](dungeons/run-leader-rows.md), [dungeon plans](dungeons/plans.md).
+* **Update**: `blackfathom_deeps` is `exported` for Forever: the five legs write 299 steps with 41 swim rows, `plan-check --forever` reports 212 points with 0 issues, 89 walk hops planned and 23 exempt (19 swim points), and no failing water or swim finding, and `plan-probe --forever` finds all 149 unit rows with 0 missing. The server needs `AiPlayerbot.DungeonRunSwim = 1` for the entrance pool, the Ghamoo-ra basin and the later pools.
+
 ## 2026-12-04
 
 * **Fix**: The serve `gm` and `bot` reply timing never leaves a waited reply's late line for the next command: a `wait_ms` under the default quiet window (with no `quiet_ms`) now arms the same drain a short `quiet_ms` does, the drain restarts its quiet timer on each late system line (ordinary chat does not) so a reply that spans more than one window is dropped whole, and a tail still arriving after 30 s fails the next command with the drain-cap error instead of sending into it. [Method index](daemon/method-index.md), [Scenarios](testing/scenarios.md).

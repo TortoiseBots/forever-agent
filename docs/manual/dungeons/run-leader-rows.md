@@ -58,13 +58,16 @@ The step flags tell the module what to honor:
 | stand-pull | 8192 | The party pulls from its stand; the row carries `clear_yd` in its param. |
 | reset-to-gossip | 16384 | A units hold whose event the script resets. |
 | dead-gossip-ok | 32768 | A units hold whose starting NPC may already be dead. |
+| swim | 524288 | A move, pull or boss row whose point the map probe found in deep water: with `AiPlayerbot.DungeonRunSwim = 1` the run swims it at the water's surface instead of refusing the move. Lava, slime and dark water are never marked. |
 
 Flag 8 and flag 32 are often set together (40) for a hold that is done by instance data in the encounter's own
 states.
 
 Two options reshape the rows. `--mmaps DIR` cuts long hops into via points along the navmesh path (a hop over 60 yd
-between two moves is cut; with `--approach-hops` the hop to a pull, boss or hold is cut too). `--floor-aware` cuts the
-floor-aware way. Avoid boxes reroute hops around deadly ground when the mesh is given.
+between two moves is cut; with `--approach-hops` the hop to a pull, boss or hold is cut too) and marks every move, pull
+and boss row whose point the map probe finds in deep water with the swim flag. Without `--mmaps` no hop is cut and no
+swim flag is written: a plan whose route enters deep water then stays unmarked, and the module refuses the water move.
+`--floor-aware` cuts the floor-aware way. Avoid boxes reroute hops around deadly ground when the mesh is given.
 
 # What the run leader cannot do
 
