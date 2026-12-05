@@ -77,14 +77,16 @@ func TestPackLinkOracle(t *testing.T) {
 	}
 }
 
-// packSpreadFlagged and packSpreadPlans pin the list below: 164 pull groups in 34 of the 48 plans whose map has a
+// packSpreadFlagged and packSpreadPlans pin the list below: 160 pull groups in 34 of the 48 plans whose map has a
 // world export in the tree. The plans are not changed (the issue's pull request carries the list); a rule, an export or
 // a plan that moves the list has to move the pin with its reason, so it cannot drift silently. The #301 plan round moved
 // wailing_caverns' two Druid of the Fang rows to their ForeverCore spawns (5 -> 7 flagged packs), and the fix round
-// split each far member into a pull of its own at its spawn (7 -> 5). The #360 Ruins of Lordaeron plan adds a world
-// export with no flagged pack, so the plan count alone moves (47 -> 48).
+// split each far member into a pull of its own at its spawn (7 -> 5). The 2026-12-01 Shadowfang Keep round dropped the
+// Turtle-only east upper court and split the tower legs (7 -> 4 there, 164 -> 161 in all); the fix round's stable split
+// (the formation alone plus the two Moonwalkers) drops one more (3 there, 160 in all). The #360 Ruins of Lordaeron plan
+// adds a world export with no flagged pack, so the plan count alone moves (47 -> 48).
 const (
-	packSpreadFlagged = 164
+	packSpreadFlagged = 160
 	packSpreadPlans   = 48
 )
 
@@ -112,7 +114,7 @@ var packSpreadEveryPlan = map[string]int{
 	"scarlet_cathedral":     1,
 	"scarlet_graveyard":     2,
 	"scholomance":           2,
-	"shadowfang_keep":       7,
+	"shadowfang_keep":       3, // 2026-12-01 fix round: the stable pull is the 6-member formation alone (linked, no spread) and its two lone Moonwalkers are one 18.6 yd pull, so one spread finding is gone (was 4).
 	"stormwind_stockade":    2,
 	"stormwrought_ruins":    3,
 	"stratholme_live":       3,
