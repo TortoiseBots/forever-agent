@@ -449,11 +449,12 @@ func reviveNearestYd(at Vec3, units []Unit) float64 {
 }
 
 // reviveWalk walks the leader to a cleared point on the recovery's own terms: the navmesh route is cut into segments,
-// no party polling (the bots are down) and no pull, a partial route walked to its end and replanned (each try must gain
-// ghostGainYd), and every step stays inside until. A route that passes within reviveRouteYd of a live hostile is not
-// walked; a leader that dies on the way stops the recovery named `revive walk: leader died`. It reports whether the
-// leader stands at to, and whether the route was clear at all: a blocked route is the point's, not the leader's, and
-// the recovery tries the next cleared point.
+// no party polling (the bots are down) and no pull, the remaining route read again against the live pack before every
+// stretch (a pack that walks into it replans from where the leader stands), a partial route walked to its end and
+// replanned (each try must gain ghostGainYd), and every step stays inside until. A route that passes within
+// reviveRouteYd of a live hostile is not walked; a leader that dies on the way stops the recovery named
+// `revive walk: leader died`. It reports whether the leader stands at to, and whether the route was clear at all: a
+// blocked route is the point's, not the leader's, and the recovery tries the next cleared point.
 func (p *playRun) reviveWalk(ctx context.Context, to Vec3, until time.Time) (reached, clear bool) {
 	p.refreshSelf()
 	if p.ports.Player.Phase() != PhaseAlive {
@@ -487,9 +488,18 @@ func (p *playRun) reviveWalk(ctx context.Context, to Vec3, until time.Time) (rea
 		if !reviveRouteClear(route.Points, from, p.ports.World.Units()) {
 			return false, false
 		}
-		for _, seg := range SplitRoute(route.Points, PlaySegmentYd) {
+		pieces := SplitRoute(route.Points, PlaySegmentYd)
+		blocked := false
+		for i, seg := range pieces {
 			if !p.now().Before(until) {
 				return false, true
+			}
+			// A pack can walk into the rest of the route while the leader walks it: the remaining route is read
+			// again before every stretch, and a route that is no longer clear is replanned from where it stands.
+			p.refreshSelf()
+			if !reviveRouteClear(reviveRemaining(pieces[i:]), from, p.ports.World.Units()) {
+				blocked = true
+				break
 			}
 			if err := p.ports.Walker.Walk(ctx, seg); err != nil {
 				if errors.Is(err, ErrLinkLost) {
@@ -504,6 +514,9 @@ func (p *playRun) reviveWalk(ctx context.Context, to Vec3, until time.Time) (rea
 				return false, true
 			}
 		}
+		if blocked {
+			continue // the next try replans from the leader's ground
+		}
 		p.refreshSelf()
 		if route.Kind == navmesh.RouteComplete {
 			return true, true
@@ -512,6 +525,16 @@ func (p *playRun) reviveWalk(ctx context.Context, to Vec3, until time.Time) (rea
 			return false, true
 		}
 	}
+}
+
+// reviveRemaining is the rest of a split route from one stretch on as one polyline: the pieces share their ends, and
+// reviveRouteClear skips a zero-length segment.
+func reviveRemaining(pieces [][]Vec3) []Vec3 {
+	out := make([]Vec3, 0, 2*len(pieces)+2)
+	for _, piece := range pieces {
+		out = append(out, piece...)
+	}
+	return out
 }
 
 // reviveRouteClear reports whether a route keeps reviveRouteYd away from every live hostile after its own first

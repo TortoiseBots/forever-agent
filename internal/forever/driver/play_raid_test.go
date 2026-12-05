@@ -1463,6 +1463,49 @@ func TestPlayRaidWipeReviveANotDeadAnswerKeepsTheWatch(t *testing.T) {
 	}
 }
 
+// TestPlayRaidWipeReviveAPackThatMovesIntoTheWalk: the route is clear when the walk starts and a live hostile walks
+// onto its second stretch; the rest of the route is read again, so the leader walks no further through it and the walk
+// reports the route blocked instead of reaching the spot.
+func TestPlayRaidWipeReviveAPackThatMovesIntoTheWalk(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	rig.fake.SelfPos = Vec3{10, 0, 0}
+	hostile := reviveHostile(rig.fake, Vec3{10, -60, 0})
+	// A navmesh route's corners: points every 10 yd, so the walk has stretches to recheck (a default two-point
+	// route is one piece, walked before any recheck can run).
+	rig.fake.PathFunc = func(from, to Vec3) navmesh.Route {
+		points := []Vec3{from}
+		if d := dist3(from, to); d > 10 {
+			n := int(d / 10)
+			for i := 1; i < n; i++ {
+				t := float32(10*i) / float32(d)
+				points = append(points, Vec3{
+					from[0] + t*(to[0]-from[0]),
+					from[1] + t*(to[1]-from[1]),
+					from[2] + t*(to[2]-from[2]),
+				})
+			}
+			points = append(points, to)
+		} else {
+			points = append(points, to)
+		}
+		return navmesh.Route{
+			Kind: navmesh.RouteComplete, Corners: len(points), Start: from, End: to,
+			Points: points, Length: float32(dist3(from, to)),
+		}
+	}
+	moved := false
+	rig.fake.OnWalk = func(f *PlayFake, to Vec3) {
+		if !moved {
+			moved = true
+			f.MoveUnit(hostile, Vec3{10, 50, 0})
+		}
+	}
+	p := raidWipeRun(rig)
+	if reached, clear := p.reviveWalk(context.Background(), Vec3{10, 100, 0}, p.now().Add(time.Minute)); reached || clear {
+		t.Fatalf("reviveWalk = reached %v, clear %v; want the moved pack to block the route", reached, clear)
+	}
+}
+
 // TestPlayRaidWipeReviveLeaderDiesBetweenRaises: the leader dies after the first raise while the pack is far away; the
 // next line is not sent by a dead requester and the recovery stops named.
 func TestPlayRaidWipeReviveLeaderDiesBetweenRaises(t *testing.T) {

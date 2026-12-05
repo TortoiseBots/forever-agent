@@ -207,7 +207,9 @@ point (a gather's stand, a pull's clear), regroup point or the entrance within 1
 stays 20 yd clear of every live hostile after the walk's own first 10 yd (a route through a pack drags it along, so the
 next point is tried; the pack the leader already stands in is walked out of, not through: no stretch comes closer to it
 than the leader already stands, one yard aside), and a point the walk does not
-reach — no route, an avoided one or a stalled partial route — is passed over for the next. A leader that dies on the way,
+reach — no route, an avoided one or a stalled partial route — is passed over for the next; the remaining route is read
+again against the live pack before every stretch, so a pack that walks onto it stops the walk and the point is
+replanned or passed over. A leader that dies on the way,
 or while the wait runs, stops the recovery named `revive walk: leader died`. With no clear point
 it waits up to 120 s for the pack to reset or evade, standing on the farthest point its route can reach without passing
 a pack — even when that point is not yet clear of the 40 yd — and every walk inside the wait is bounded by the same
