@@ -1,5 +1,9 @@
 # Directory Update Log
 
+## 2026-12-05
+
+* **Fix**: [Transports](daemon/transports.md) load on Forever again: `TransportRotation.db2` ships as a valid WDC5 table with no records, and the DB2 reader now reads a table with 0 records and 0 sections as empty instead of refusing its field layout, so `--db2 DIR` no longer stops every lift on its stationary position. A lift's position comes from `TransportAnimation.db2`; an empty or missing rotation table means no extra rotation keys (the transport keeps its spawn orientation) and is not an error.
+
 ## 2026-12-02
 
 * **Update**: Transports phase 3 adds [transports](daemon/transports.md): the `board` and `leave` daemon methods walk onto a stopped lift, tram or ship's deck and send the transport block, and step off at a stop with movement that carries no block. While aboard, every movement packet carries the transport block with its offset and the world position follows the transport's placed position, a server teleport onto a transport sets the ride, ordinary walking is refused, and `face` is allowed with the transport block. `leave` takes `force` to step off a transport whose position is unknown or that is moving. The server never echoes the character's own movement, so `board` waits three seconds for an update naming the character and otherwise reports `confirmed: false`, `note: boarding unconfirmed` instead of claiming success.

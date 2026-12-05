@@ -4,7 +4,7 @@ title: Transports
 description: Board a stopped lift, tram or ship, ride it with the transport block on every movement packet, and step off at a stop.
 tags: [daemon, transports, lifts, ships, boarding]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-02T18:36:00Z }
+generated: { by: forever-agent docs, at: 2026-12-05T01:14:00Z }
 sources:
   - id: serve-transport
     resource: internal/forever/world/serve_transport_methods.go
@@ -31,7 +31,10 @@ the passenger, and every read follows the transport.
 
 A transport is placed on its animation path or rebuilt ship path, which needs the client's data on the daemon:
 `--db2 DIR` (the server's `dbc/<locale>` folder). Without it a lift keeps its create block's stationary position,
-and a boat's position is unknown, so `board` refuses it. [Status and world reads](status-and-world-reads.md#gameobjects)
+and a boat's position is unknown, so `board` refuses it. A lift's position comes from `TransportAnimation.db2`;
+`TransportRotation.db2` is optional there (a missing file is no error), and the Forever client ships it as a valid
+table with no records, which is normal and means no extra rotation keys: the transport keeps its spawn orientation
+(`ParentRotation`) and its position still animates. [Status and world reads](status-and-world-reads.md#gameobjects)
 lists a placed transport's `transport_kind`, `period_ms`, `path_ms`, `stopped` and `position_source`; read the row
 before boarding, because both methods refuse a moving transport and a transport whose position is unknown.
 
