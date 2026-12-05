@@ -15,6 +15,7 @@ import (
 
 	"github.com/pjerra/forever-agent/internal/events"
 	"github.com/pjerra/forever-agent/internal/forever/combat"
+	"github.com/pjerra/forever-agent/internal/forever/objects"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
 	"github.com/pjerra/forever-agent/internal/forever/worldconn"
 	"github.com/pjerra/forever-agent/internal/foreverspells"
@@ -269,6 +270,196 @@ func TestCastPortCancelsTheServerCastWhenTheCallerGivesUp(t *testing.T) {
 	}
 	if n := f.countCore(wire.CMSGCancelCast); n != 1 {
 		t.Fatalf("%d cancel packet(s), want 1", n)
+	}
+}
+
+// TestCastPortCancelsACastWhoseTargetDiesInFlight: the core judges a long cast's target when the spell resolves, so
+// a mob the group kills inside the cast is answered "bad targets" only after the whole cast (the live #353 rows: 24
+// of the mage's 49 two-second Frostbolts). Cast ends it as soon as the model holds the death: cancel on the core,
+// drain the answer, and answer the target gone at once, so the brain aims the next cast at the next mob.
+func TestCastPortCancelsACastWhoseTargetDiesInFlight(t *testing.T) {
+	f, s := portSession(t, 116)
+	f.castSpell = 116
+	f.castStartTime = 2000
+	f.castGoDelay = time.Hour // the resolve would answer "bad targets" after the full cast
+	var once sync.Once
+	f.beforeWait = func(time.Time) {
+		if f.fight.castStarted {
+			once.Do(f.killTarget) // the group's damage lands: the model has the death before the spell resolves
+		}
+	}
+	outcome, err := s.CastPort(context.Background(), 116, f.target)
+	if err != nil {
+		t.Fatalf("CastPort: %v", err)
+	}
+	if outcome != "target gone" {
+		t.Fatalf("the cast over a target that died answered %q, want target gone", outcome)
+	}
+	if n := f.countCore(wire.CMSGCancelCast); n != 1 {
+		t.Fatalf("%d cancel packet(s), want 1", n)
+	}
+	if _, held := f.fight.quarantinedUntil(116, f.now); held {
+		t.Fatal("the cancelled cast is quarantined, so the next Frostbolt would wait the window out")
+	}
+}
+
+// TestCastPortKeepsTheGoThatBeatsItsCancel: the target dies in flight, but the server's go for that cast was already
+// on its way and arrives while the port drains its cancel. The cast did land, so the port answers its success and the
+// fight log does not record a cancel over it: a decision record that says "target gone" over a landed spell would
+// disagree with the log the run reports.
+func TestCastPortKeepsTheGoThatBeatsItsCancel(t *testing.T) {
+	f, s := portSession(t, 116)
+	f.castSpell = 116
+	f.castStartTime = 2000
+	f.castGoDelay = 250 * time.Millisecond // due between the death's tick and the cancel drain's next wake
+	f.cancelNoAnswer = true                // the go is what the core sent; the cancel's own answer is still in flight
+	var once sync.Once
+	f.beforeWait = func(time.Time) {
+		if f.fight.castStarted {
+			once.Do(f.killTarget)
+		}
+	}
+	outcome, err := s.CastPort(context.Background(), 116, f.target)
+	if err != nil {
+		t.Fatalf("CastPort: %v", err)
+	}
+	if outcome != "success" {
+		t.Fatalf("the cast whose go beat its cancel answered %q, want success", outcome)
+	}
+	for _, e := range f.fight.events {
+		if strings.Contains(e.Detail, "cancelled") {
+			t.Fatalf("the fight log records a cancel over a cast that went off: %+v", e)
+		}
+	}
+}
+
+// TestCastPortCancelsItsOwnCastStateWhenTheCoreDoesNotAnswerTheCancel: the state must not wait for an answer to the
+// run's own cancel. A cancel answer that does not name the running cast (or never comes) would leave the character
+// reading as casting, and every later cast would be refused as a second cast: the cancel ends the state here.
+func TestCastPortCancelsItsOwnCastStateWhenTheCoreDoesNotAnswerTheCancel(t *testing.T) {
+	f, s := portSession(t, 116)
+	f.castSpell = 116
+	f.castStartTime = 2000
+	f.castGoDelay = time.Hour
+	f.cancelNoAnswer = true
+	var once sync.Once
+	f.beforeWait = func(time.Time) {
+		if f.fight.castStarted {
+			once.Do(f.killTarget)
+		}
+	}
+	outcome, err := s.CastPort(context.Background(), 116, f.target)
+	if err != nil {
+		t.Fatalf("CastPort: %v", err)
+	}
+	if outcome != "target gone" {
+		t.Fatalf("the cast's outcome is %q, want target gone", outcome)
+	}
+	if state := s.ownSpellState().CastState().Cast.State; state != "idle" {
+		t.Fatalf("the cast state reads %q after the run cancelled it, want idle", state)
+	}
+}
+
+// TestCastPortDoesNotRepeatTheCancelOfATargetTheRunAlreadyDropped: the first cast ends when its target dies, and the
+// next attempt at that same unit is refused before any packet — no second CMSG_CAST_SPELL and no second cancel.
+func TestCastPortDoesNotRepeatTheCancelOfATargetTheRunAlreadyDropped(t *testing.T) {
+	f, s := portSession(t, 550)
+	f.castSpell = 550
+	f.castStartTime = 2000
+	f.castGoDelay = time.Hour
+	var once sync.Once
+	f.beforeWait = func(time.Time) {
+		if f.fight.castStarted {
+			once.Do(f.killTarget)
+		}
+	}
+	if outcome, err := s.CastPort(context.Background(), 550, f.target); err != nil || outcome != "target gone" {
+		t.Fatalf("first cast: outcome %q, error %v", outcome, err)
+	}
+	casts, cancels := f.countCore(wire.CMSGCastSpell), f.countCore(wire.CMSGCancelCast)
+	if _, err := s.CastPort(context.Background(), 550, f.target); !errors.Is(err, ErrTargetGone) {
+		t.Fatalf("the second attempt answered %v, want the target gone", err)
+	}
+	if got := f.countCore(wire.CMSGCastSpell); got != casts {
+		t.Fatalf("%d cast request(s) after the first, want none", got-casts)
+	}
+	if got := f.countCore(wire.CMSGCancelCast); got != cancels {
+		t.Fatalf("%d cancel(s) after the first, want none", got-cancels)
+	}
+}
+
+// TestCastPortPacesTheTurnOfACastTargetThatCircles: a mob that circles the caster is off the front arc on every 100 ms
+// pass. The run turns to it while the cast runs, but at most once per faceInFlightEvery — a turn per pass is not what
+// a client sends — and the cast still lands.
+func TestCastPortPacesTheTurnOfACastTargetThatCircles(t *testing.T) {
+	f, s := portSession(t, 116)
+	f.castSpell = 116
+	f.castStartTime = 2000
+	f.castGoDelay = 1500 * time.Millisecond
+	passes := 0
+	f.beforeWait = func(time.Time) {
+		if !f.fight.castStarted {
+			return
+		}
+		passes++
+		y := float32(1994) // south-east of the caster, then north-east: a different arc each pass
+		if passes%2 == 0 {
+			y = 2006
+		}
+		u, err := objects.ParseUpdateObject(patchFloats(t, f.targetCreate, 2000, y))
+		if err != nil {
+			t.Fatalf("the circling target's create: %v", err)
+		}
+		f.world.Apply(u, f.now)
+	}
+	outcome, err := s.CastPort(context.Background(), 116, f.target)
+	if err != nil || outcome != "success" {
+		t.Fatalf("the cast answered %q, %v; want success", outcome, err)
+	}
+	turns := f.countCore(wire.CMSGMoveSetFacing)
+	if passes < 10 {
+		t.Fatalf("the fake delivered %d passes, want at least 10", passes)
+	}
+	if max := passes/3 + 2; turns > max {
+		t.Fatalf("%d turns in %d passes, want at most %d (one per %v)", turns, passes, max, faceInFlightEvery)
+	}
+	if turns < 2 {
+		t.Fatalf("%d turn(s) in %d passes: the run never turned to the circling target", turns, passes)
+	}
+}
+
+// TestCastPortTurnsBackToACastTargetThatMovesBehind: the core judges the bearing when the spell resolves, so a mob
+// that walks around a standing caster answers "unit not in front" after the whole cast (the live #353 row: a
+// two-second Frostbolt while three mobs circled the mage 2 to 4 yd away). The cast's wait turns the player back the
+// moment the bearing leaves the front arc, without ending the cast.
+func TestCastPortTurnsBackToACastTargetThatMovesBehind(t *testing.T) {
+	f, s := portSession(t, 116)
+	f.castSpell = 116
+	f.castStartTime = 1500
+	f.castGoDelay = 700 * time.Millisecond
+	moved := false
+	f.beforeWait = func(time.Time) {
+		if !f.fight.castStarted || moved {
+			return
+		}
+		moved = true
+		// Six yards south of the caster: the bearing turns from east (the mover's own facing) to south-east.
+		payload := patchFloats(t, f.targetCreate, 2000, 1994)
+		u, err := objects.ParseUpdateObject(payload)
+		if err != nil {
+			t.Fatalf("the moved target's create: %v", err)
+		}
+		f.world.Apply(u, f.now)
+	}
+	outcome, err := s.CastPort(context.Background(), 116, f.target)
+	if err != nil {
+		t.Fatalf("CastPort: %v", err)
+	}
+	if outcome != "success" {
+		t.Fatalf("the cast's outcome is %q, want success (the target only moved)", outcome)
+	}
+	if n := f.countCore(wire.CMSGMoveSetFacing); n != 1 {
+		t.Fatalf("%d facing packet(s) while the target circled, want 1", n)
 	}
 }
 

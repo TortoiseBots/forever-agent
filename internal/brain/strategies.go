@@ -139,12 +139,20 @@ func ResolveFor(want []string, o ResolveOpts) (out []*Strategy, names []string, 
 type Fight struct {
 	Mob    *world.Unit
 	Tank   *world.Unit
-	Source string        // "tank" (the tank's target), "self" (a mob that attacks the player), "selected", or "loose" (a tanking player's add)
+	Source string        // "focus" (a driver's kill order), "tank" (the tank's target), "self" (a mob that attacks the player), "party" (a mob on another member), "selected", or "loose" (a tanking player's add)
 	Since  time.Duration // how long a mob has been there to fight, 0 when none
+	// Engaged is how long the tank has stood within its melee reach of the mob (once seen on that mob), 0 while it
+	// has not. The 1.12 client has no threat API, so this is the brain's stand-in for the tank's first hit on the
+	// pull: a tank in reach swings within one weapon speed, a tank still walking does not.
+	Engaged time.Duration
 }
 
 // quietGap is how long no mob may be there before the next one starts a new fight (and a new opening delay).
 const quietGap = 3 * time.Second
+
+// pullEngageWait bounds how long the tank's contact holds a harmful cast back: a tank the model never places next to
+// its mob (a chase, a bad position row) must not idle the whole group's damage for the rest of the fight.
+const pullEngageWait = 15 * time.Second
 
 // tankRank orders classes by how likely they are to be the tank: warrior, paladin, druid.
 func tankRank(class uint8) int {
@@ -159,18 +167,138 @@ func tankRank(class uint8) int {
 	return 3
 }
 
-func hostileMob(u *world.Unit) bool { return u != nil && u.Type != "player" && u.Hostile && !u.Dead }
+const (
+	unitFlagNonAttackable  = 0x00000002
+	unitFlagNotAttackable  = 0x00000080
+	unitFlagNonAttackable2 = 0x00010000
+	unitFlagStunned        = 0x00040000
+	unitFlagConfused       = 0x00400000
+)
 
-// ValFight finds the mob to fight. The tank's target comes first: the party member named by Params.Tank, else the
-// first of warrior, paladin and druid among the party members in view whose target is a living hostile mob that is
-// in combat. Without a tank, a mob that attacks the player is fought, and last the player's own selected target
-// when it is in combat. It also keeps the fight's clock for the opening delay.
+var breakCCMechanics = map[uint8]bool{10: true, 13: true, 14: true, 17: true, 18: true, 20: true, 23: true, 30: true}
+
+func unitUnattackable(u *world.Unit) bool {
+	return u.Flags&(unitFlagNonAttackable|unitFlagNotAttackable|unitFlagNonAttackable2) != 0
+}
+
+func unitCrowdControlled(c *Ctx, u *world.Unit) bool {
+	if u == nil {
+		return false
+	}
+	if u.CrowdControlled() || u.Flags&unitFlagConfused != 0 {
+		return true
+	}
+	for _, a := range u.Auras {
+		name := a.Name
+		if name == "" && c != nil && c.Data != nil {
+			name = c.Data.Name(a.SpellID)
+		}
+		if strings.EqualFold(name, "Gouge") {
+			continue
+		}
+		if strings.EqualFold(name, "Sleep") || strings.EqualFold(name, "Freezing Trap") {
+			return true
+		}
+		if c != nil {
+			if m, ok := c.Meta(a.SpellID); ok && breakCCMechanics[m.Mechanic] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func mayBeHostileMob(u *world.Unit) bool {
+	return u != nil && u.Type != "player" && u.NPCFlags == 0 && !u.Dead && !(u.MaxHealth > 0 && u.Health == 0) && !unitUnattackable(u)
+}
+
+func hostileMob(u *world.Unit) bool {
+	return u != nil && u.Type != "player" && u.Hostile && !u.Dead && !(u.MaxHealth > 0 && u.Health == 0) && !unitUnattackable(u)
+}
+
+// isPartyMember reports whether guid is the player or an online, living party member.
+func isPartyMember(c *Ctx, guid world.GUID) bool {
+	if guid == 0 {
+		return false
+	}
+	if guid == c.Self.GUID {
+		return true
+	}
+	for _, m := range c.Party {
+		if m.GUID != guid || !m.Online || m.Dead {
+			continue
+		}
+		if u, ok := c.Unit(m.GUID); ok && (u.Dead || (u.MaxHealth > 0 && u.Health == 0)) {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+func maxTargetRange(c *Ctx) float64 {
+	switch c.Class().ID {
+	case ClassHunter:
+		return 35 + rangeSlack
+	case ClassMage, ClassWarlock, ClassPriest, ClassShaman:
+		return 30 + rangeSlack
+	}
+	if c.P.NoMove {
+		return meleeReach
+	}
+	return 0
+}
+
+// targetUsable reports whether u is a target the player can cast at or fight now: alive, hostile, not held by a
+// "bad targets" refusal, in line of sight, and within the class's range when range-bound.
+func targetUsable(c *Ctx, u *world.Unit) bool {
+	if !hostileMob(u) {
+		return false
+	}
+	if _, bad := c.mem.badTargetHeld(u.GUID, c.Now); bad {
+		return false
+	}
+	if clear, known := c.LineOfSight(u); known && !clear {
+		return false
+	}
+	if maxR := maxTargetRange(c); maxR > 0 {
+		if u.Distance < 0 || float64(u.Distance) > maxR {
+			return false
+		}
+	}
+	return true
+}
+
+// FocusGame is a game whose driver owns the kill order: Focus is the unit it is fighting now. The brain takes that
+// unit before the tank's target, a mob on the player or the selection, and only a cast's own target can differ (an
+// interrupt names the caster, a heal the ally). The player run implements it with its skull.
+type FocusGame interface {
+	Focus() world.GUID
+}
+
+// ValFight finds the mob to fight. A FocusGame's focus comes first when it is a living combat mob; when the focus
+// is empty, stale or unusable, or without a FocusGame, it picks the tank's current target first, else any mob
+// attacking the player or a party member, and last (without a FocusGame) the player's own selected target when it
+// is in combat. It prefers a usable target (in range and line of sight, not refused) over one that cannot be hit,
+// and keeps the fight's clock for the opening delay.
 var ValFight = &Value[Fight]{Name: "fight", Calc: func(c *Ctx) Fight {
 	f := Fight{}
+	var focusMob *world.Unit
+	hasFocusGame := false
+	if focus, ok := c.G.(FocusGame); ok {
+		hasFocusGame = true
+		if id := focus.Focus(); id != 0 {
+			if u, ok := c.Unit(id); ok && hostileMob(u) && u.InCombat && !neverTarget(c, u) {
+				focusMob = u
+			}
+		}
+	}
 	tankRole := c.P.Role == RoleTank
+	var roleTankMob *world.Unit
+	var roleTankSrc string
 	if tankRole { // the player holds the mobs: a loose add, then a mob on the player (roles.go)
 		f.Tank = &c.Self
-		f.Mob, f.Source = tankMob(c)
+		roleTankMob, roleTankSrc = tankMob(c)
 	}
 	var tanks []*world.Unit
 	for _, m := range c.Party {
@@ -187,26 +315,80 @@ var ValFight = &Value[Fight]{Name: "fight", Calc: func(c *Ctx) Fight {
 		tanks = append(tanks, u)
 	}
 	sort.SliceStable(tanks, func(i, j int) bool { return tankRank(tanks[i].Class) < tankRank(tanks[j].Class) })
+	var tankTarget *world.Unit
 	for _, t := range tanks {
 		if mob, ok := c.Unit(t.Target); ok && hostileMob(mob) && mob.InCombat {
-			f.Tank, f.Mob, f.Source = t, mob, "tank"
+			f.Tank = t
+			if !neverTarget(c, mob) {
+				tankTarget = mob
+			}
 			break
 		}
 	}
-	if neverTarget(c, f.Mob) { // the plan's never_target: left alone, unless it attacks the player (the next step)
-		f.Mob, f.Source = nil, ""
-	}
-	if f.Mob == nil {
-		if u := ValMobOnMe.Get(c); u != nil {
-			f.Mob, f.Source = u, "self"
+	if f.Tank == nil && len(tanks) > 0 {
+		for _, t := range tanks {
+			for i := range c.Units {
+				u := &c.Units[i]
+				if hostileMob(u) && u.InCombat && u.Target == t.GUID {
+					f.Tank = t
+					break
+				}
+			}
+			if f.Tank != nil {
+				break
+			}
 		}
 	}
-	if f.Mob == nil {
+	var fallbackMob *world.Unit
+	var fallbackSrc string
+	setPick := func(u *world.Unit, src string) bool {
+		if u == nil {
+			return false
+		}
+		if fallbackMob == nil {
+			fallbackMob, fallbackSrc = u, src
+		}
+		if targetUsable(c, u) {
+			f.Mob, f.Source = u, src
+			return true
+		}
+		return false
+	}
+	picked := setPick(focusMob, "focus")
+	if !picked && tankRole {
+		picked = setPick(roleTankMob, roleTankSrc)
+	}
+	if !picked {
+		picked = setPick(tankTarget, "tank")
+	}
+	if !picked {
+		if u := ValMobOnMe.Get(c); u != nil && !unitCrowdControlled(c, u) {
+			picked = setPick(u, "self")
+		}
+	}
+	if !picked {
+		for i := range c.Units {
+			u := &c.Units[i]
+			if !hostileMob(u) || !u.InCombat || neverTarget(c, u) || unitCrowdControlled(c, u) || !isPartyMember(c, u.Target) {
+				continue
+			}
+			if setPick(u, "party") {
+				picked = true
+				break
+			}
+		}
+	}
+	if !picked && !hasFocusGame {
 		if mob, ok := c.Unit(c.G.Selected()); ok && hostileMob(mob) && mob.InCombat && !neverTarget(c, mob) {
-			f.Mob, f.Source = mob, "selected"
+			picked = setPick(mob, "selected")
 		}
 	}
-	applyTactics(c, &f)
+	if f.Mob == nil && fallbackMob != nil {
+		f.Mob, f.Source = fallbackMob, fallbackSrc
+	}
+	if f.Source != "focus" {
+		applyTactics(c, &f)
+	}
 	m := c.mem
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -216,11 +398,63 @@ var ValFight = &Value[Fight]{Name: "fight", Calc: func(c *Ctx) Fight {
 		}
 		m.lastMob = c.Now
 		f.Since = c.Now.Sub(m.fightStart)
+		if f.Tank != nil {
+			// The engagement is the fight's, not the mob's: a tank that switches to the pack's next mob is in
+			// contact the whole time, so the opening delay counts once per fight, from the moment the tank's
+			// contact with it began (tankContact).
+			if m.touchAt.IsZero() && tankContact(c, f.Tank, f.Mob) {
+				m.touchAt = c.Now
+			}
+			if !m.touchAt.IsZero() {
+				f.Engaged = c.Now.Sub(m.touchAt)
+			}
+		}
 	} else if !m.fightStart.IsZero() && c.Now.Sub(m.lastMob) > quietGap {
 		m.fightStart = time.Time{}
+		m.touchAt = time.Time{}
 	}
 	return f
 }}
+
+// HitGame is a game that remembers which unit has landed damage on which. The play run implements it over the
+// session's own combat packets (hits.go); a game without it leaves the tank's contact to the mob's target and
+// distance.
+type HitGame interface {
+	// Hit reports whether attacker has landed melee or spell damage on victim recently.
+	Hit(attacker, victim world.GUID) bool
+}
+
+// tankReach is how close the tank must stand for its contact to stand in for a hit when neither its own damage nor the
+// mob's target says so: the server's melee reach (NOMINAL_MELEE_RANGE, 5 yd plus the two reaches), not the brain's 8
+// yd "in reach for an attack order" — a tank still walking at 9 yd is not hitting the mob yet.
+const tankReach = 5.0
+
+// tankContact reports whether the tank has engaged the mob: its own landed damage on it (the first hit's proof), the
+// mob having taken the tank as its target (threat on the tank), or, only when neither is known, the tank standing in
+// the server's melee reach of the mob. A tank still walking to a ranged mob is not in contact: that is the live #353
+// shape where the mage's Fire Blast went 2.0 s before the tank's first hit on a mob that was shooting it from range.
+func tankContact(c *Ctx, tank, mob *world.Unit) bool {
+	if tank == nil || tank.Dead || mob == nil {
+		return false
+	}
+	if g, ok := c.G.(HitGame); ok && g.Hit(tank.GUID, mob.GUID) {
+		return true
+	}
+	if mob.Target == tank.GUID {
+		return true
+	}
+	return inReach(tank, mob, tankReach)
+}
+
+// inReach reports whether two units stand within reach of each other (2D, like every other reach test in the brain).
+func inReach(a, b *world.Unit, reach float64) bool {
+	if a == nil || b == nil || a.Distance < 0 || b.Distance < 0 || a.Dead || b.Dead {
+		return false
+	}
+	dx := float64(a.X - b.X)
+	dy := float64(a.Y - b.Y)
+	return math.Hypot(dx, dy) <= reach
+}
 
 // ValMobOnMe is the nearest living hostile mob in combat whose target is the player.
 var ValMobOnMe = &Value[*world.Unit]{Name: "mob_on_me", Calc: func(c *Ctx) *world.Unit {
@@ -264,6 +498,54 @@ var ValConeMobs = &Value[int]{Name: "cone_mobs", Calc: func(c *Ctx) int {
 	}
 	return n
 }}
+
+// NovaRange is Frost Nova's radius: the spell damages and roots every enemy within it, so a mob farther than this
+// makes the cast hit nothing.
+const NovaRange = 10
+
+// novaSlack is the room a nova's mob must leave inside its radius. The agent's model position leads the server's by
+// the movement lag, so a mob at the model's edge can be outside the core's radius when the instant nova resolves (the
+// live #353 row: the only engaged mob stood 8.6 yd off in the model while the mage ran at it, and the nova hit
+// nothing). A mob this close to the edge is not counted, and a farther one is.
+const novaSlack = 3
+
+// novaReach is the farthest a mob may be from the player for Frost Nova to count it.
+const novaReach = NovaRange - novaSlack
+
+// ValNovaMobs counts the living hostile mobs in combat inside Frost Nova's radius of the player. The core's radius is
+// NovaRange, and the crowd-control veto uses it whole: a nova breaks a sheep 8 yd off as surely as one at 2 yd. The
+// count needs room inside the radius (novaReach) so a model position at the edge does not spend the cast on nothing.
+var ValNovaMobs = &Value[int]{Name: "nova_mobs", Calc: func(c *Ctx) int {
+	n := 0
+	for i := range c.Units {
+		u := &c.Units[i]
+		if u.Distance < 0 || u.Distance > NovaRange {
+			continue
+		}
+		if mayBeHostileMob(u) && unitCrowdControlled(c, u) {
+			return 0
+		}
+		if u.Distance <= novaReach && hostileMob(u) && u.InCombat {
+			n++
+		}
+	}
+	return n
+}}
+
+// novaUseful reports whether one of the mobs in Frost Nova's radius does not carry its root yet: a nova that would
+// only root mobs already rooted spends the cooldown for nothing.
+func novaUseful(c *Ctx) bool {
+	if ValNovaMobs.Get(c) <= 0 {
+		return false
+	}
+	for i := range c.Units {
+		u := &c.Units[i]
+		if hostileMob(u) && u.InCombat && u.Distance >= 0 && u.Distance <= novaReach && !HasAura(u, "Frost Nova") {
+			return true
+		}
+	}
+	return false
+}
 
 // angleDiff is the signed difference a-b between two bearings, in (-pi, pi].
 func angleDiff(a, b float32) float64 {
@@ -338,7 +620,7 @@ func baseStrategy() *Strategy {
 
 // combatDPS is the damage dealer's discipline, whatever the class: wait for the tank to hold the mob, do not
 // open on a pack the tank has not engaged, and do not pull loose mobs with an area spell. A 1.12 client has no
-// threat list; the opening delay and the mob's target stand in for it.
+// threat list; the opening delay and the tank's own contact with the mob stand in for it.
 func combatDPS() *Strategy {
 	return &Strategy{
 		Name: "combat_dps",
@@ -355,6 +637,16 @@ func combatDPS() *Strategy {
 					return 1 // a mob that attacks the player is fought at once
 				}
 				if f.Since < c.P.OpeningDelay {
+					return 0
+				}
+				// Threat is not readable in 1.12: the tank's own contact with the mob stands in for it — its landed
+				// damage on it, or the mob having turned on it (tankContact) — and the delay counts from there, not
+				// from the moment the run named the mob. Only the ordered pull is held: a mob already attacking a
+				// party member (source "party") or the leader needs the help now.
+				if (f.Source == "focus" || f.Source == "tank") && f.Tank != nil && f.Since < pullEngageWait && f.Engaged < c.P.OpeningDelay {
+					if a.Target == nil || a.Target(c) == c.Self.GUID {
+						return 1 // a self-centred area cast (Frost Nova, Cone of Cold) opens on no pull's mob
+					}
 					return 0
 				}
 				return 1

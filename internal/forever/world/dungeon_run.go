@@ -165,6 +165,15 @@ func (s *session) dungeonPlay(ctx context.Context, o *PlayRunOptions) (*driver.R
 	}
 	ports := newPlayPorts(ctx, s)
 	ports.Combat = dungeonCombat{s: s}
+	if c.Brain != "" {
+		player, ok := ports.Player.(*playPlayer)
+		if !ok {
+			return nil, errors.New("world: dungeon-play: --brain needs the live player port")
+		}
+		if err := player.useBrain(c.Brain, route, c.RunID); err != nil {
+			return nil, fmt.Errorf("world: dungeon-play: --brain: %w", err)
+		}
+	}
 	s.opts.logf("dungeon-play: plan %s, map %d, %d leg(s)", route.Name, route.Map, len(route.Legs))
 	res := driver.Play(ctx, route, ports, c)
 	s.opts.logf("dungeon-play: stop %s, %d pull(s), %d wipe(s), %d death(s), clear=%v", res.Stop,

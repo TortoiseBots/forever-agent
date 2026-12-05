@@ -362,6 +362,8 @@ func (s *session) combatDeaths(now time.Time) {
 	dead := s.world.Deaths()
 	for _, g := range dead {
 		s.combatRow("death", now, 0, 0, wire.EmptyGUID, g, "")
+		// The engagement the dead unit took damage in is over; a respawn must not inherit its pull's contact.
+		s.forgetHits(g)
 	}
 	s.bgOnDeaths(dead)
 }
