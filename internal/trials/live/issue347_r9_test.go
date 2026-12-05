@@ -254,7 +254,9 @@ func TestSetupReviveSendErrorAndNonDeadCauseKeepEvidence(t *testing.T) {
 		gw.wearOwnGear(0)
 		gw.wear(16, 2222)
 		// Stale status says alive, module refuses unequip with player_dead, and
-		// forced `.revive` fails via RPC error.
+		// forced `.revive` fails via RPC error. Every revive is refused and a
+		// refused revive does not raise the character, so the cause stays the
+		// RPC error (the row's retry cannot find it alive by accident).
 		gw.f.statusFn = func() map[string]any {
 			gw.mu.Lock()
 			target := gw.target
@@ -264,11 +266,20 @@ func TestSetupReviveSendErrorAndNonDeadCauseKeepEvidence(t *testing.T) {
 		}
 		gw.mu.Lock()
 		gw.dead = true
+		gw.reviveFails = true
 		gw.mu.Unlock()
 		gw.f.mu.Lock()
-		gw.f.errCodes["gm"] = []int{-32000, -32000}
 		gw.f.errMsg["gm"] = "revive refused on shield unequip"
 		gw.f.mu.Unlock()
+		innerHook := gw.f.hook
+		gw.f.hook = func(method string, params map[string]any) {
+			if method == "gm" {
+				gw.f.mu.Lock()
+				gw.f.errCodes["gm"] = append(gw.f.errCodes["gm"], -32000)
+				gw.f.mu.Unlock()
+			}
+			innerHook(method, params)
+		}
 
 		trial := kitTrial("warrior", "dps", 40, "player_no_shield")
 		rows := s.playerGearRows(context.Background(), rep, trial, map[string]bool{"player_no_shield": true})

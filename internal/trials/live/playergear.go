@@ -1887,19 +1887,30 @@ func playerRevive(cl *Client, g *Guard, ledger *Ledger, name string, wait, poll 
 			}
 			return fmt.Errorf("status after .revive: %w", rerr)
 		}
+		var last Status
+		known := false
 		for {
 			now, rerr, timedOut := statusReadWithRetryUntil(ctx, cl, deadline)
-			if rerr == nil && !now.Dead {
-				if ledger != nil {
-					ledger.Add(map[string]any{"kind": "player_revived", "player": name, "ok": true,
-						"evidence": name + " is alive after .revive, before the gear put-back"})
+			if rerr == nil {
+				last, known = now, true
+				if !now.Dead {
+					if ledger != nil {
+						ledger.Add(map[string]any{"kind": "player_revived", "player": name, "ok": true,
+							"evidence": name + " is alive after .revive, before the gear put-back"})
+					}
+					return nil
 				}
-				return nil
 			}
 			if cerr := ctx.Err(); cerr != nil {
 				return fmt.Errorf("the revive cannot be proved: %w", cerr)
 			}
 			if !time.Now().Before(deadline) {
+				// A read the deadline cut cannot undo the death the last
+				// answer proved: after the cap that is the persistent death,
+				// not a timeout.
+				if known && last.Dead && timedOut {
+					return finish(nil, false)
+				}
 				return finish(rerr, timedOut)
 			}
 			sleepPoll(ctx, poll, deadline)
@@ -1907,6 +1918,9 @@ func playerRevive(cl *Client, g *Guard, ledger *Ledger, name string, wait, poll 
 				return fmt.Errorf("the revive cannot be proved: %w", cerr)
 			}
 			if !time.Now().Before(deadline) {
+				if known && last.Dead && timedOut {
+					return finish(nil, false)
+				}
 				return finish(rerr, timedOut)
 			}
 		}

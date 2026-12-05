@@ -765,15 +765,26 @@ func (s *LiveSetup) waitPlayerAlive(ctx context.Context, cl *Client) string {
 		ctx = context.Background()
 	}
 	deadline := time.Now().Add(s.reviveWaitVal())
+	var last Status
+	known := false
 	for {
 		st, err, timedOut := statusReadWithRetryUntil(ctx, cl, deadline)
-		if err == nil && !st.Dead {
-			return ""
+		if err == nil {
+			last, known = st, true
+			if !st.Dead {
+				return ""
+			}
 		}
 		if cerr := ctx.Err(); cerr != nil {
 			return "the revive cannot be proved: " + cerr.Error()
 		}
 		if !time.Now().Before(deadline) {
+			// A read the deadline cut cannot undo the death the last answer
+			// proved: after the cap that is the persistent death, not a
+			// timeout.
+			if known && last.Dead && timedOut {
+				return playerDeadSetupReason
+			}
 			return deadOrStatusReason(err, timedOut)
 		}
 		sleepPoll(ctx, s.combatPollVal(), deadline)
@@ -781,6 +792,9 @@ func (s *LiveSetup) waitPlayerAlive(ctx context.Context, cl *Client) string {
 			return "the revive cannot be proved: " + cerr.Error()
 		}
 		if !time.Now().Before(deadline) {
+			if known && last.Dead && timedOut {
+				return playerDeadSetupReason
+			}
 			return deadOrStatusReason(err, timedOut)
 		}
 	}
@@ -797,36 +811,45 @@ func (s *LiveSetup) waitOwnCombat(ctx context.Context, cl *Client, g *Guard) str
 		ctx = context.Background()
 	}
 	deadline := time.Now().Add(s.combatWaitVal())
+	var last Status
+	known := false
+	endFight := func(st Status) string {
+		name := st.Character
+		if name == "" {
+			name = "the player"
+		}
+		if why := endOwnFight(ctx, cl, g, st, s.combatWaitVal(), s.combatPollVal()); why != "" {
+			return name + " is still in combat after " + s.combatWaitVal().String() + " and .combatstop did not end it (" + why + "); nothing is equipped while a bench character fights"
+		}
+		return ""
+	}
 	for {
 		st, err, timedOut := statusReadWithRetryUntil(ctx, cl, deadline)
 		if err != nil {
+			// The loop's own deadline cuts the read: a fight the last read
+			// proved is still the reason the wait failed, so it is ended and
+			// named instead of being reported as a status timeout.
+			if known && last.InCombat && ctx.Err() == nil && !time.Now().Before(deadline) {
+				return endFight(last)
+			}
 			if timedOut {
 				return statusReadTimeoutReason
 			}
 			return "UNVERIFIED: the player's status cannot be read: " + err.Error()
 		}
+		last, known = st, true
 		if !st.InCombat {
 			return ""
 		}
-		endFight := func() string {
-			name := st.Character
-			if name == "" {
-				name = "the player"
-			}
-			if why := endOwnFight(ctx, cl, g, st, s.combatWaitVal(), s.combatPollVal()); why != "" {
-				return name + " is still in combat after " + s.combatWaitVal().String() + " and .combatstop did not end it (" + why + "); nothing is equipped while a bench character fights"
-			}
-			return ""
-		}
 		if !time.Now().Before(deadline) {
-			return endFight()
+			return endFight(st)
 		}
 		sleepPoll(ctx, s.combatPollVal(), deadline)
 		if cerr := ctx.Err(); cerr != nil {
 			return "UNVERIFIED: the player's status cannot be read: " + cerr.Error()
 		}
 		if !time.Now().Before(deadline) {
-			return endFight()
+			return endFight(st)
 		}
 	}
 }

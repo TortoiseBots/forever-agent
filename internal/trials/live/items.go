@@ -326,11 +326,17 @@ func (g *grantFile) load() ([]ItemGrant, error) {
 			out = append(out, rec)
 			continue
 		}
+		// A record that names no instance is kept: it cannot be acted on, so
+		// the restore reports it as an unproved kit copy instead of the whole
+		// journal failing to load and hiding every other record.
+		//
 		// Validation only: the record keeps the form the give's answer named
 		// (the module's counter), so a read followed by a write leaves the
 		// file byte for byte as it was.
-		if _, err := tbcmd.ItemInstanceGUID(rec.GUID); err != nil {
-			return nil, fmt.Errorf("%s: record %d: %w", g.path, i+1, err)
+		if strings.TrimSpace(rec.GUID) != "" {
+			if _, err := tbcmd.ItemInstanceGUID(rec.GUID); err != nil {
+				return nil, fmt.Errorf("%s: record %d: %w", g.path, i+1, err)
+			}
 		}
 		out = append(out, rec)
 	}
@@ -3085,6 +3091,13 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 		notes = append(notes, fmt.Sprintf(format, args...))
 	}
 	for _, g := range kit {
+		// A record that names no instance cannot be proved off the body, and
+		// no read can look it up: the proof fails with its own note before
+		// anything is read or moved for it.
+		if instanceKey(g.GUID) == "" {
+			fail("item %d: kit copy has no recorded instance, so the restore cannot prove it off", g.Item)
+			continue
+		}
 		slots, serr := p.gearSlots(ctx, character)
 		if serr != nil {
 			fail("item %d (instance %s): the gear read that must prove what the character wears failed (%s); nothing is touched",
@@ -3374,7 +3387,8 @@ func (p *Provisioner) restoreKitWear(ctx context.Context, character string) (boo
 			}
 			for _, g := range kit {
 				if instanceKey(g.GUID) == "" {
-					fail("item %d: kit copy has no recorded instance, so the restore cannot prove it off", g.Item)
+					// Already failed before the moves: nothing was read or
+					// touched for it, and the note is in the evidence once.
 					continue
 				}
 				if _, worn := wornSlotByGUID(slots, g.GUID); worn {
