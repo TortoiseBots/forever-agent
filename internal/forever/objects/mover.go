@@ -535,6 +535,11 @@ func (m *Mover) MoveTo(ctx context.Context, tx, ty, tz float32) error {
 				// old-map coordinates onto the new map, so the wait's own error decides first.
 				return ErrMapChange
 			}
+			if m.ride != nil {
+				// A teleport or an own create put the character on a transport during the wait: the leg's ground is
+				// gone and no stop packet goes out, because it would carry the deck block at a ground position.
+				return ErrOnTransport
+			}
 			// Interrupted: leave the client where the interpolation is, send the stop there, never snap.
 			m.advance(sx, sy, sz, tx, ty, tz, dist, start, m.Sender.Now())
 			_ = m.send(wire.CMSGMoveStop, base)
@@ -544,6 +549,10 @@ func (m *Mover) MoveTo(ctx context.Context, tx, ty, tz float32) error {
 			// Cancelled while the wait answered server packets: stop at once, before another heartbeat, so no
 			// movement packet follows the stop. Between maps the stop is refused as well (sendAt), so a cancelled
 			// leg that met a transfer sends nothing on the old map.
+			if m.ride != nil {
+				// The wait that answered the cancellation also placed the character on a transport: no ground stop.
+				return ErrOnTransport
+			}
 			m.advance(sx, sy, sz, tx, ty, tz, dist, start, m.Sender.Now())
 			_ = m.send(wire.CMSGMoveStop, base)
 			return ctx.Err()
@@ -684,6 +693,11 @@ func (m *Mover) WalkPath(ctx context.Context, corners [][3]float32) error {
 		if m.airborne {
 			return ErrAirborne
 		}
+		if m.ride != nil {
+			// The wait answered a teleport or an own create that placed the character on a transport: its deck
+			// block and the ground line's stop do not belong in one packet.
+			return ErrOnTransport
+		}
 		if m.teleported {
 			if m.settleTeleport() {
 				zShift += m.Z - m.teleportFrom[2]
@@ -774,6 +788,11 @@ func (m *Mover) WalkPath(ctx context.Context, corners [][3]float32) error {
 				// no stop packet.
 				return ErrAirborne
 			}
+			if m.ride != nil {
+				// The wait also put the character on a transport: the route's ground is over and no stop packet
+				// goes out (the server carries the passenger).
+				return ErrOnTransport
+			}
 			place(float32(m.Sender.Now().Sub(start).Seconds()) * m.RunSpeed)
 			_ = m.send(wire.CMSGMoveStop, base)
 			return err
@@ -783,6 +802,10 @@ func (m *Mover) WalkPath(ctx context.Context, corners [][3]float32) error {
 			// maps the stop is refused too (sendAt), so no old-map packet goes out.
 			if m.airborne {
 				return ErrAirborne
+			}
+			if m.ride != nil {
+				// The wait that answered the cancellation also started a ride: no ground stop goes out.
+				return ErrOnTransport
 			}
 			place(float32(m.Sender.Now().Sub(start).Seconds()) * m.RunSpeed)
 			_ = m.send(wire.CMSGMoveStop, base)
@@ -822,6 +845,10 @@ func (m *Mover) WalkPath(ctx context.Context, corners [][3]float32) error {
 					}
 					if m.airborne {
 						return ErrAirborne
+					}
+					if m.ride != nil {
+						// A ride started inside the wait for the stop's slot: the ground stop is gone with it.
+						return ErrOnTransport
 					}
 					_ = m.send(wire.CMSGMoveStop, base)
 					return err
