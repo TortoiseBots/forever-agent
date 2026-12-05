@@ -644,7 +644,7 @@ func (p *playRun) state(ctx context.Context, st string) string {
 	case StatePull:
 		return p.pull(ctx)
 	case StateFight:
-		return p.fight(ctx)
+		return p.fight(ctx, false)
 	case StateRest:
 		return p.rest(ctx)
 	case StateLoot:

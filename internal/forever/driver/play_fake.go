@@ -60,6 +60,9 @@ type PlayFake struct {
 	SelfPhase PlayerPhase
 	selfGUID  wire.GUID
 	selfHP    [2]int
+	// selfPower is the agent's own pool as the roster row carries it: the type (0 mana, 1 rage, 2 focus, 3 energy),
+	// its value and its maximum. Zero is no pool at all, as a warrior's row reads it.
+	selfPower [3]int
 
 	// BotPos is where a bot stands before it is told to follow, by normalised name; a bot the map lacks stands at
 	// the agent's side. BotHP is a bot's health and max health (900/900 when the map lacks it).
@@ -317,6 +320,11 @@ func (f *PlayFake) SetBotHP(name string, hp, maxHP int) {
 
 // SetSelfHP gives the agent's own character its health and max health (the roster row the agent's own pull reads).
 func (f *PlayFake) SetSelfHP(hp, maxHP int) { f.selfHP = [2]int{hp, maxHP} }
+
+// SetSelfPower gives the agent's own character its pool (the rest gate reads mana as 0): its type, value and maximum.
+func (f *PlayFake) SetSelfPower(ptype, power, maxPower int) {
+	f.selfPower = [3]int{ptype, power, maxPower}
+}
 
 // ClearBosses puts one dead unit of every plan boss in the view: the run's clear is every boss dead.
 func (f *PlayFake) ClearBosses() {
@@ -850,8 +858,9 @@ func (f *PlayFake) Roster() []PartyMember {
 func (f *PlayFake) rosterLive() []PartyMember {
 	out := []PartyMember{{
 		Name: f.SelfName, GUID: f.selfGUID, Online: true, Dead: f.SelfPhase != PhaseAlive,
-		Ghost: f.SelfPhase == PhaseGhost, HP: f.selfHP[0], MaxHP: f.selfHP[1], Pos: f.SelfPos, Map: f.SelfMap,
-		Subgroup: f.raidSubgroupOf(f.SelfName),
+		Ghost: f.SelfPhase == PhaseGhost, HP: f.selfHP[0], MaxHP: f.selfHP[1],
+		PowerType: f.selfPower[0], Power: f.selfPower[1], MaxPower: f.selfPower[2],
+		Pos: f.SelfPos, Map: f.SelfMap, Subgroup: f.raidSubgroupOf(f.SelfName),
 	}}
 	for _, b := range f.GoldenOwner.Bots {
 		key := strings.ToLower(b.Name)

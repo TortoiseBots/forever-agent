@@ -929,8 +929,9 @@ func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 	return nil
 }
 
-// Rest sits the agent's own health back up to the bar (the fight-check's rest) and returns; the run waits for the
-// rest of the party itself.
+// Rest waits, standing still, for the agent's own health to regenerate to the fight-check's bar and returns; it sends
+// no sit, eat or drink: the session has no call for any of them. The run reads the bars it needs itself (and waits for
+// the rest of the party where it does).
 func (p *playPlayer) Rest(ctx context.Context, limit time.Duration) error {
 	if err := p.s.linkDead(); err != nil {
 		return dungeonPortErr(err)

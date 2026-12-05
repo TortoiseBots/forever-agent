@@ -39,12 +39,13 @@ const (
 	// reviveAnswerWait bounds the wait for the server's answer to a release: the phase may still read dead for a poll
 	// or two after the release, because the revive at an instance's entrance graveyard lands with the map change.
 	reviveAnswerWait = 5 * time.Second
-	// PlayReviveRestHP and PlayReviveRestMana are the bars the leader rests to before the outside walk back: 90 per
-	// cent of its health and, for a mana user, of its pool. The class's own rest is what fills them.
+	// PlayReviveRestHP and PlayReviveRestMana are the bars the leader waits for before the outside walk back: 90 per
+	// cent of its health and, for a mana user, 80 per cent of its pool. It stands still and the client's natural
+	// regeneration fills them; the session has no sit, eat or drink call.
 	PlayReviveRestHP   = 90
-	PlayReviveRestMana = 90
-	// PlayReviveRest bounds the rest at the graveyard, the wait for the released party included (60 s).
-	PlayReviveRest = 60 * time.Second
+	PlayReviveRestMana = 80
+	// PlayReviveRest bounds the wait at the graveyard (120 s).
+	PlayReviveRest = 120 * time.Second
 	// PlayReviveFights is how many hostiles one outside walk may stop and fight before the run ends with its own reason:
 	// the open-world road to the portal is not a dungeon, and a walk that keeps meeting mobs cannot get back in.
 	PlayReviveFights = 3
@@ -179,9 +180,9 @@ func (p *playRun) ghostRun(ctx context.Context) bool {
 		p.rec.Event(p.now(), "revived_outside", map[string]any{"map": p.selfMap})
 	}
 	if p.selfMap == portal.Map {
-		// The server's revive leaves the leader at half health on the graveyard: it rests there before the outside
-		// walk (the class's own rest, to the walk's bars), and the released party is waited for on the same ground so
-		// it walks together. A run already at the portal has nothing to rest for.
+		// The server's revive leaves the leader at half health on the graveyard: it waits there for natural
+		// regeneration to the walk's bars before the outside walk. It walks back alone by design: the party is inside
+		// or down and is not waited for. A run already at the portal has nothing to wait for.
 		if alive && dist3(p.self, portal.Pos) > p.walkReach(portal.Pos) {
 			p.reviveFights = 0
 			if !p.reviveRest(ctx) {
@@ -300,12 +301,12 @@ func (p *playRun) selfMember() (PartyMember, bool) {
 	return PartyMember{}, false
 }
 
-// reviveRest is the rest the leader takes at the graveyard before the outside walk back: the server's revive leaves
+// reviveRest is the wait the leader takes at the graveyard before the outside walk back: the server's revive leaves
 // it at half health, and the open-world ground between the graveyard and the portal is no place to start short. The
-// run sits the character down (the class's own rest) and waits, up to PlayReviveRest, for PlayReviveRestHP health and
-// PlayReviveRestMana mana, and for the released party to stand on the graveyard map within PlayRecoverYd so it walks
-// together. A bar or a member still short at the bound is no stop: the walk goes on with what the rest brought. An
-// attacker ends the rest early and the walk fights it.
+// session has no sit, eat or drink call, so the wait is natural regeneration while the character stands still: up to
+// PlayReviveRest for PlayReviveRestHP health and, for a mana class, PlayReviveRestMana of its pool. A bar still short
+// at the bound is no stop: the walk goes on with what regeneration brought. An attacker ends the rest early and the
+// walk fights it.
 func (p *playRun) reviveRest(ctx context.Context) bool {
 	started := p.now()
 	deadline := started.Add(PlayReviveRest)
@@ -328,7 +329,7 @@ func (p *playRun) reviveRest(ctx context.Context) bool {
 			}
 			statsAt = now.Add(reviveStatsEvery)
 		}
-		if p.reviveRested() && p.reviveGathered() {
+		if p.reviveRested() {
 			p.rec.Event(now, "revive_rest_end", p.reviveRestRow())
 			return true
 		}
@@ -350,9 +351,9 @@ func (p *playRun) reviveRest(ctx context.Context) bool {
 	}
 }
 
-// reviveRested says whether the leader's bars are the rest's: PlayReviveRestHP of its health, and PlayReviveRestMana
-// of its pool for a mana user (a class with no mana pool rests its health alone). A row the roster cannot read yet is
-// not rested: the rest's window may still bring the push.
+// reviveRested says whether the leader's bars are the wait's: PlayReviveRestHP of its health, and PlayReviveRestMana
+// of its pool for a mana user (a class with no mana pool waits on its health alone). A row the roster cannot read yet
+// is not rested: the wait's window may still bring the next push.
 func (p *playRun) reviveRested() bool {
 	m, ok := p.selfMember()
 	if !ok || m.MaxHP <= 0 {
@@ -367,19 +368,7 @@ func (p *playRun) reviveRested() bool {
 	return true
 }
 
-// reviveGathered says whether every one of the run's bots stands on the graveyard map within PlayRecoverYd of the
-// leader: the released party walks together from here.
-func (p *playRun) reviveGathered() bool {
-	for _, name := range p.members() {
-		m, ok := p.member(name)
-		if !ok || m.Map != p.selfMap || dist3(m.Pos, p.self) > PlayRecoverYd {
-			return false
-		}
-	}
-	return true
-}
-
-// reviveRestRow is the rest's event payload: the leader's bars and the bots still away from the graveyard, by slot.
+// reviveRestRow is the rest's event payload: the leader's bars.
 func (p *playRun) reviveRestRow() map[string]any {
 	row := map[string]any{"leg": p.legName()}
 	if m, ok := p.selfMember(); ok {
@@ -387,17 +376,6 @@ func (p *playRun) reviveRestRow() map[string]any {
 		if m.PowerType == 0 && m.MaxPower > 0 {
 			row["mana"], row["max_mana"] = m.Power, m.MaxPower
 		}
-	}
-	var far []string
-	for _, name := range p.members() {
-		m, ok := p.member(name)
-		if ok && m.Map == p.selfMap && dist3(m.Pos, p.self) <= PlayRecoverYd {
-			continue
-		}
-		far = append(far, p.slot(name))
-	}
-	if len(far) > 0 {
-		row["far"] = far
 	}
 	return row
 }
@@ -468,10 +446,47 @@ func (p *playRun) outsideClear(ctx context.Context) bool {
 	}
 }
 
+// outsidePullState is the instance's pull state as the death left it. The outside fight runs the same fight machine,
+// whose loop and end clear the skull and the pull's set, clear the Moon and the move-out casts and mark the pack; the
+// walk's fight is not the instance's, so every field it writes is put back when the fight is over. An unfought pack
+// stays unpulled and afterDeath still finds the fight inside.
+type outsidePullState struct {
+	pack           int
+	skull          wire.GUID
+	pullSet        []wire.GUID
+	pullGone       []wire.GUID
+	bossRun        bool
+	skullPick      wire.GUID
+	moon           wire.GUID
+	moveOutCast    map[wire.GUID]uint32
+	raidBossFought bool
+}
+
+// saveOutsidePull copies the instance's pull fields, the two slices included: the fight's own setup reuses their
+// backing arrays.
+func (p *playRun) saveOutsidePull() outsidePullState {
+	return outsidePullState{
+		pack: p.pack, skull: p.skull,
+		pullSet:  append([]wire.GUID(nil), p.pullSet...),
+		pullGone: append([]wire.GUID(nil), p.pullGone...),
+		bossRun:  p.bossRun, skullPick: p.skullPick, moon: p.moon,
+		moveOutCast: p.moveOutCast, raidBossFought: p.raidBossFought,
+	}
+}
+
+// restoreOutsidePull puts the instance's pull fields back exactly as saveOutsidePull found them.
+func (p *playRun) restoreOutsidePull(s outsidePullState) {
+	p.pack, p.skull, p.pullSet, p.pullGone = s.pack, s.skull, s.pullSet, s.pullGone
+	p.bossRun, p.skullPick, p.moon = s.bossRun, s.skullPick, s.moon
+	p.moveOutCast, p.raidBossFought = s.moveOutCast, s.raidBossFought
+}
+
 // outsideFight fights one hostile the outside walk met: the tank and the damage dealers are ordered onto it and the
-// run fights it as a pull, then the walk goes on. PlayReviveFights bounds the stops of one walk; a leader killed in
-// the fight ends the walk with its own reason, and a bot down goes through the run's own recovery before the walk
-// goes on.
+// run fights it as a pull, then the walk goes on. It is the walk's own fight, never the instance's: it ends when its
+// attackers are dead or gone (a win, and the walk goes on), when the leader dies (the named revive walk: leader died
+// stop), or at PlayReviveFights. A bot down inside is not its business, and the party's wipe is never entered from
+// here. The instance's pull fields are saved before it and put back after it, so the pack the leader died at is still
+// the pull afterDeath reads.
 func (p *playRun) outsideFight(ctx context.Context, u Unit) bool {
 	if p.reviveFights >= PlayReviveFights {
 		p.rec.Event(p.now(), "revive_fight_cap", map[string]any{
@@ -485,27 +500,29 @@ func (p *playRun) outsideFight(ctx context.Context, u Unit) bool {
 		"guid": u.GUID.String(), "entry": u.Entry, "yd": dist3(u.Pos, p.self),
 		"x": u.Pos[0], "y": u.Pos[1], "z": u.Pos[2], "fight": p.reviveFights,
 	})
+	saved := p.saveOutsidePull()
 	p.pullSet = append(p.pullSet[:0], u.GUID)
 	p.pullGone = p.pullGone[:0]
 	p.skull = u.GUID
 	// The open-world mob is no instance boss: a pull the death interrupted must not judge this fight by its boss.
 	p.bossRun = false
+	// The instance's group is not this fight's: no end of it may count that pack fought.
+	p.pack = -1
 	p.rec.PullStart(p.now(), PullRecord{Leg: p.legName(), Group: -1, Entries: []uint32{u.Entry}, Mobs: 1})
 	if len(p.cfg.Bots) > 0 {
 		if !p.order(ctx, p.cfg.Bots[0], u.GUID) {
+			p.restoreOutsidePull(saved)
 			return false
 		}
 	}
-	switch next := p.fight(ctx); next {
+	next := p.fight(ctx, true)
+	p.restoreOutsidePull(saved)
+	switch next {
 	case "":
 		return false
 	case StateDeadWait:
 		p.stop("revive walk: leader died")
 		return false
-	case StateWipe:
-		if p.wipe(ctx) == "" {
-			return false
-		}
 	}
 	return p.aliveElseStop()
 }
@@ -585,6 +602,10 @@ func (p *playRun) walkAliveOutside(ctx context.Context, to Vec3) bool {
 			if !p.outsideClear(ctx) {
 				return false
 			}
+			// The fight can move the leader off the segment's line: the walk resumes from the hop nearest where it now
+			// stands, not from the segment's old start.
+			p.refreshSelf()
+			seg = resumeSegment(seg, p.self)
 			err := p.ports.Walker.Walk(ctx, seg)
 			if !p.aliveElseStop() {
 				return false // a leader killed on the walk back stops before the walk's own error is read
@@ -605,6 +626,26 @@ func (p *playRun) walkAliveOutside(ctx context.Context, to Vec3) bool {
 			return failed(string(route.Kind), len(route.Points))
 		}
 	}
+}
+
+// resumeSegment trims a walk segment's leading hops to the one nearest the leader after a fight (or any other move
+// off the segment's line): the segment is walked from where the leader now stands, to the nearest hop, and on from
+// there, instead of walking back to the segment's old start. A leader still at the segment's first hop walks it
+// unchanged.
+func resumeSegment(seg [][3]float32, at Vec3) [][3]float32 {
+	if len(seg) == 0 || dist3(at, Vec3(seg[0])) <= PlayArriveYd {
+		return seg
+	}
+	near := 0
+	for i := 1; i < len(seg); i++ {
+		// Ties take the later hop: a leader that stands between two hops walks on, not back.
+		if dist3(Vec3(seg[i]), at) <= dist3(Vec3(seg[near]), at) {
+			near = i
+		}
+	}
+	out := make([][3]float32, 0, len(seg)-near+1)
+	out = append(out, [3]float32{float32(at[0]), float32(at[1]), float32(at[2])})
+	return append(out, seg[near:]...)
 }
 
 // ghostPathFailed writes the recovery's failure and stops the run: where it stood, where it was going, how far it came

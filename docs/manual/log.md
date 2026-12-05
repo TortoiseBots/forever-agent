@@ -2,7 +2,7 @@
 
 ## 2026-12-06
 
-* **Fix**: [Wailing Caverns'](dungeons/plans.md) revive walk back survives its open-world road: before an alive character walks the plan's `outside_route` to the portal it rests at the graveyard (the class's own rest, up to 60 s) to 90 per cent health and mana and waits for the released party to stand beside it. A hostile that attacks the party is fought where it stands and the walk resumes from its hop, and one walk stops for at most three fights (`revive walk: fights spent`); the existing `revive walk: leader died` stop stays. [forever dungeon-play](dungeons/dungeon-play.md#the-recovery-after-a-release), [stop reasons](dungeons/stop-reasons.md).
+* **Fix**: [Wailing Caverns'](dungeons/plans.md) revive walk back survives its open-world road: before an alive character walks the plan's `outside_route` to the portal it waits at the graveyard for natural regeneration (standing still, no sit/eat/drink; up to 120 s) to 90 per cent health and, for a mana class, 80 per cent mana. It walks back alone — the released party is not waited for. A hostile that attacks the party is fought where it stands as the walk's own fight (never the party's wipe), the walk resumes from the hop nearest where the fight left the leader, and one walk stops for at most three fights (`revive walk: fights spent`); the existing `revive walk: leader died` stop stays. [forever dungeon-play](dungeons/dungeon-play.md#the-recovery-after-a-release), [stop reasons](dungeons/stop-reasons.md).
 
 ## 2026-12-05
 

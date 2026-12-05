@@ -2405,7 +2405,12 @@ func (p *playRun) orderDamage(ctx context.Context, target wire.GUID) bool {
 // himself 1.5 s later, a dead skull moves to the cross and the cross to the next living unit (with both damage dealers
 // re-ordered), the tank is ordered back onto a skull that took the pack off it, and the fight ends when no living unit
 // has targeted a party member for the quiet window. The fight's cap stops the run.
-func (p *playRun) fight(ctx context.Context) string {
+//
+// outside is the walk back from a revive's fight: the party inside the instance may be down while the leader fights on
+// the outer map, and that is not the instance's fight or its recovery. Such a fight ends when its attackers are dead
+// or gone (a win), when the leader dies (StateDeadWait, the walk's own named stop), or at the fight's cap. A bot down
+// inside is ignored, and the fight never hands the run to a wipe.
+func (p *playRun) fight(ctx context.Context, outside bool) string {
 	p.refreshSelf()
 	p.inFight = true
 	p.raidBossFought = false
@@ -2447,12 +2452,21 @@ func (p *playRun) fight(ctx context.Context) string {
 		p.noteRaidBoss(units)
 		p.noteBossSummons(units)
 		p.latchDeadBosses(units)
-		if p.wiped() {
-			return p.endFight(ctx, adds, units)
-		}
-		if p.ports.Player.Phase() != PhaseAlive {
-			p.deadFrom = StateFight
-			return StateDeadWait
+		if outside {
+			// The instance's party is not this fight's: a leader killed on the outer map is the walk's own loss (the
+			// named revive-walk stop), and bots down inside never send the walk into the party's recovery.
+			if p.ports.Player.Phase() != PhaseAlive {
+				p.deadFrom = StateFight
+				return StateDeadWait
+			}
+		} else {
+			if p.wiped() {
+				return p.endFight(ctx, adds, units, false)
+			}
+			if p.ports.Player.Phase() != PhaseAlive {
+				p.deadFrom = StateFight
+				return StateDeadWait
+			}
 		}
 		// A boss's cast that asks the leader to leave its circle: the leader stops swinging and walks out, then the
 		// loop swings again at once. A skipped move leaves the swing and the view alone. A walk that began but did not
@@ -2478,7 +2492,7 @@ func (p *playRun) fight(ctx context.Context) string {
 				calm = now
 			}
 			if now.Sub(calm) >= p.lim.FightQuiet {
-				return p.endFight(ctx, adds, units)
+				return p.endFight(ctx, adds, units, outside)
 			}
 		default:
 			// Nothing of the pull is on the party and one of its units still stands: a member that never aggroed (a
@@ -2551,7 +2565,11 @@ func (p *playRun) fight(ctx context.Context) string {
 
 // endFight closes a fight: the agent stops swinging, the instance's encounters are read, the pull's record is written
 // and every bot is told to follow again. A boss fight whose boss the evidence does not count dead stops the run.
-func (p *playRun) endFight(ctx context.Context, adds int, units []Unit) string {
+//
+// An outside fight (the walk back from a revive) is only the walk's: its attackers are dead or gone, so it is the
+// walk's win whatever the instance's party is doing, and it goes on with StateLoot. It never decides a wipe for the
+// party inside, never follows the bots and never marks the instance's pack pulled.
+func (p *playRun) endFight(ctx context.Context, adds int, units []Unit, outside bool) string {
 	_ = p.ports.Player.StopAttack()
 	p.drainEncounters()
 	// The boss's kill is read before a wipe or a bot's corpse can take the run off the fight: the view is the last
@@ -2562,6 +2580,11 @@ func (p *playRun) endFight(ctx context.Context, adds int, units []Unit) string {
 	p.noteDeaths()
 	boss := p.bossRun
 	down := p.pullDown(units)
+	if outside {
+		// The walk's fight is won: its attackers are dead or gone. The instance's pull state, every field of it, is the
+		// caller's to put back; this end must not mark the pack, follow the party or pick a recovery state.
+		return StateLoot
+	}
 	// A raid never walks past a boss, and a boss that aggroed by itself is fought through the joined fight like any
 	// hostile on the party: the run stops as soon as that fight ends, not after the walk to the boss's own pull. A
 	// party the boss wiped is not a raid that reached it: the wipe goes through the regroup below and is counted.
