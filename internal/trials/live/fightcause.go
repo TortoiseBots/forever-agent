@@ -10,11 +10,13 @@ package live
 //
 //  1. every creature the trial itself spawned is killed (the ledgered summons,
 //     the guard's trial_units hand);
-//  2. every other hostile creature that is in combat, within 40 yd, and has a
-//     bench character in its attack list (its own target is a bench character,
-//     or a bench character targets it) is killed through the guard's fight hand
+//  2. every other world creature that is in combat, within 40 yd, and whose
+//     OWN current target is a bench character's guid (a bench selection of the
+//     creature is never enough, and a pet, guardian or any owned or charmed
+//     unit is skipped) is killed through the guard's fight hand
 //     (fight_units + gm_kill), one named log line and one ledger row per kill
-//     with its entry and guid;
+//     with its entry and guid, and only after a fresh read still proves it
+//     alive, in combat and targeting the bench;
 //  3. then `.combatstop` on the bench character, and a wait of up to 20 s
 //     polling the character's own combat state (unit row and `.tb state`).
 //
@@ -103,12 +105,13 @@ func isPlayerType(t string) bool {
 }
 
 // findFightCauses reads the unit rows and returns the living creatures that
-// are in combat within causeRange and have a bench character in their attack
-// list. The bench is the guard's own scope (player, hire, extras and the
+// are in combat within causeRange and whose own current target is a bench
+// character. The bench is the guard's own scope (player, hire, extras and the
 // characters named through AddBench); the player's row comes from the status
-// read, which `units` never lists. A selection alone proves nothing: the
-// creature must itself be in combat and either target a bench character or be
-// targeted by one.
+// read, which `units` never lists. A selection alone proves nothing (a bench
+// character may select a creature that fights someone else), and a pet,
+// guardian or any unit with an owner or charmer is its owner's fight, never a
+// world creature the bench may kill.
 func findFightCauses(ctx context.Context, cl *Client, g *Guard) ([]fightCause, error) {
 	return findFightCausesWith(ctx, cl, g, nil)
 }
@@ -130,6 +133,9 @@ func findFightCausesWith(ctx context.Context, cl *Client, g *Guard, own *Status)
 	for _, b := range g.BenchGUIDs() {
 		bench[normGUIDOf(b)] = true
 	}
+	// By guid, for the player's own row and for the bench's positions. The
+	// attack list is read from each creature's own target, never widened by a
+	// bench character's selection.
 	byGUID := map[string]Unit{}
 	for _, u := range rows {
 		if v := normGUIDOf(u.GUID); v != "" {
@@ -145,15 +151,6 @@ func findFightCausesWith(ctx context.Context, cl *Client, g *Guard, own *Status)
 				if st, serr := cl.StatusOf(ctx); serr == nil && normGUIDOf(st.GUID) == pg {
 					byGUID[pg] = Unit{GUID: st.GUID, Type: "player", InCombat: st.InCombat, Target: st.Target}
 				}
-			}
-		}
-	}
-	// benchTarget: the creatures a bench character is fighting.
-	benchTarget := map[string]bool{}
-	for v, u := range byGUID {
-		if bench[v] {
-			if t := normGUIDOf(u.Target); t != "" {
-				benchTarget[t] = true
 			}
 		}
 	}
@@ -179,7 +176,12 @@ func findFightCausesWith(ctx context.Context, cl *Client, g *Guard, own *Status)
 		if v == "" || bench[v] || isPlayerType(u.Type) || u.Dead || !u.InCombat {
 			continue
 		}
-		if !bench[normGUIDOf(u.Target)] && !benchTarget[v] {
+		if u.Owner != "" {
+			// A pet, guardian or charmed unit is its owner's fight; killing
+			// it would hit a real player's hand, not the world.
+			continue
+		}
+		if !bench[normGUIDOf(u.Target)] {
 			continue
 		}
 		if !near(u) {
@@ -223,6 +225,10 @@ func removeFightCausesWith(ctx context.Context, cl *Client, g *Guard, own *Statu
 		}
 		cancel()
 	}()
+	bench := map[string]bool{}
+	for _, b := range g.BenchGUIDs() {
+		bench[normGUIDOf(b)] = true
+	}
 	var sent []fightCause
 	for i, c := range causes {
 		if i >= maxCauseKills || ctx.Err() != nil {
@@ -230,16 +236,27 @@ func removeFightCausesWith(ctx context.Context, cl *Client, g *Guard, own *Statu
 			continue
 		}
 		// The snapshot is not enough for an irreversible hand: the creature is
-		// read again and must still be alive and in combat.
+		// read again and the kill goes out only when that read succeeds and
+		// still proves it alive, in combat, unowned and targeting a bench
+		// character. A read that fails (a timeout included) is never a proof:
+		// nothing is sent, and the creature is named in the reason.
 		tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		fresh, ferr := cl.Unit(tctx, c.GUID)
 		cancel()
-		if ferr == nil && (fresh.Dead || !fresh.InCombat) {
+		switch {
+		case ferr != nil && notInView(ferr):
+			continue
+		case ferr != nil:
+			why := "the read before the kill failed: " + trimReason(ferr.Error())
 			g.ledgerRow(map[string]any{"kind": "fight_cause", "action": "skip", "guid": c.GUID, "entry": c.Entry,
-				"ok": true, "evidence": c.label() + " no longer reads alive and in combat; nothing was sent"})
+				"ok": false, "evidence": c.label() + " " + why + "; nothing was sent"})
+			g.Logf("fight cause NOT killed: %s: %s", c.label(), why)
+			res.Remaining = append(res.Remaining, c)
 			continue
 		}
-		if ferr != nil && notInView(ferr) {
+		if fresh.Dead || !fresh.InCombat || fresh.Owner != "" || !bench[normGUIDOf(fresh.Target)] {
+			g.ledgerRow(map[string]any{"kind": "fight_cause", "action": "skip", "guid": c.GUID, "entry": c.Entry,
+				"ok": true, "evidence": c.label() + " no longer reads alive, unowned, in combat and targeting the bench; nothing was sent"})
 			continue
 		}
 		if g.where(c.GUID) != TargetSummon {

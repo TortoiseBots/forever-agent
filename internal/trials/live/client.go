@@ -212,6 +212,11 @@ type Unit struct {
 	InCombat  bool             `json:"in_combat"`
 	Dead      bool             `json:"dead"`
 	Target    string           `json:"target"`
+	// Owner is whichever of the unit's SummonedBy, CreatedBy and CharmedBy
+	// fields names its owner, and OwnerKind says which field it was: a pet,
+	// guardian or charmed unit carries one, a world creature does not.
+	Owner     string           `json:"owner"`
+	OwnerKind string           `json:"owner_kind"`
 	X         float32          `json:"x"`
 	Y         float32          `json:"y"`
 	Z         float32          `json:"z"`
@@ -304,6 +309,8 @@ func unitFrom(raw map[string]any) Unit {
 	u.InCombat = boolOf(raw["in_combat"])
 	u.Dead = boolOf(raw["dead"])
 	u.Target = normGUID(raw["target"])
+	u.Owner = normGUID(raw["owner"])
+	u.OwnerKind, _ = raw["owner_kind"].(string)
 	if x, ok := numOf(raw["x"]); ok {
 		u.X = float32(x)
 	}

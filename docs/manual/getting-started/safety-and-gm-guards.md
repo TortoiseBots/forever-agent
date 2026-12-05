@@ -122,8 +122,13 @@ A fight end that has to remove the cause of a fight a world mob keeps alive (the
 `fight_units` *replaces* the list and answers `{guids}` in registration order, refuses a zero guid and is refused
 without `--allow-gm-units` like `trial_units`; an empty list clears it. **Only `gm_evade` and `gm_kill` accept a
 guid from this list** — every other unit hand still requires `trial_units`, so a creature registered for the fight end
-can be made to evade or be killed and nothing else. The bench clears the list when the fight end is done, and the next
-`trial_units` replaces it anyway.
+can be made to evade or be killed and nothing else. Only a creature whose own current target is a bench character's
+guid, that is in combat and that names no owner or charmer (the row's `owner`) is registered: a creature a bench
+character merely has selected, and any pet, guardian or summoned or charmed unit, is never handed to the list. The
+creature is read again right before its kill and the kill goes out only when that read succeeds and still shows it
+alive, in combat, unowned and targeting the bench; a read that fails (a timeout included) registers and kills nothing.
+The bench clears the list when the fight end is done (a failed clear is retried once; a clear that still fails is
+reported and the guard keeps the list for a later attempt), and the next `trial_units` replaces it anyway.
 
 ## Which raw lines are guarded
 
