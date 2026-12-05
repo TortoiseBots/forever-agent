@@ -716,3 +716,26 @@ func TestALivingMobsBadTargetsHoldsTheSpellAndThatMob(t *testing.T) {
 		t.Fatal("the refused unit was not kept off")
 	}
 }
+
+// TestABadTargetUnitHoldIsForHarmfulCastsOnly: a unit the server refused as a harmful cast's target stays off harmful
+// casts, but a heal or resurrection at the same unit is another cast — an ally a refused resurrection named is not a
+// bad target for the heal that saves it.
+func TestABadTargetUnitHoldIsForHarmfulCastsOnly(t *testing.T) {
+	r := frost(t) // the tank's row stands 25 yd away and alive
+	r.g.addUnit(mob(mobA, selfG), 4, 0)
+	ctx := r.b.newCtx(r.g.clk.Now())
+	r.b.mem.mu.Lock()
+	r.b.mem.badTarget, r.b.mem.badTargetUntil = tankG, ctx.Now.Add(time.Minute)
+	r.b.mem.mu.Unlock()
+	heal := &Action{Name: "heal", Spell: "Frostbolt", Target: func(*Ctx) world.GUID { return tankG }}
+	if ok, why := castable(ctx, heal, r.b.mem); !ok {
+		t.Fatalf("a friendly cast at the held unit was refused: %s", why)
+	}
+	r.b.mem.mu.Lock()
+	r.b.mem.badTarget, r.b.mem.badTargetUntil = mobA, ctx.Now.Add(time.Minute)
+	r.b.mem.mu.Unlock()
+	harm := &Action{Name: "bolt", Spell: "Frostbolt", Harmful: true, Target: func(*Ctx) world.GUID { return mobA }}
+	if ok, why := castable(ctx, harm, r.b.mem); ok || why != "bad_target" {
+		t.Fatalf("a harmful cast at the held mob: ok=%v why=%q", ok, why)
+	}
+}

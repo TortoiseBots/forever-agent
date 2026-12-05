@@ -639,7 +639,9 @@ func (b *Brain) observeFailures(c *Ctx) {
 			}
 		}
 	}
-	b.mem.hold(f.SpellID, c.Now.Add(d), f.ReasonName)
+	if d > 0 {
+		b.mem.hold(f.SpellID, c.Now.Add(d), f.ReasonName)
+	}
 	if reason == "line_of_sight" {
 		// The mesh cannot see every wall; the server just did. Let the position rules know, so the player moves instead of
 		// casting into the wall again when the hold ends.
@@ -742,8 +744,13 @@ func castable(c *Ctx, a *Action, m *memory) (bool, string) {
 	if tg == c.Self.GUID {
 		return true, ""
 	}
-	if why, bad := m.badTargetHeld(tg, c.Now); bad {
-		return false, why
+	if a.Harmful {
+		// A unit the server refused as a harmful cast's target stays off harmful casts only: a heal or a
+		// resurrection at the same unit is another cast, and an ally a refused resurrection named is not a bad
+		// target for the heal that saves it.
+		if why, bad := m.badTargetHeld(tg, c.Now); bad {
+			return false, why
+		}
 	}
 	u, ok := c.Unit(tg)
 	if !ok {
