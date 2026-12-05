@@ -44,19 +44,21 @@ export untouched instead of a mixed generation. The staging directory is removed
 ## Shared plan files
 
 A plan file serves both stacks. A Forever check never deletes a Turtle spawn, leg or step of its own: where ForeverCore lacks
-content a plan uses (Deadmines' Defias Companions; Shadowfang Keep's Sever/Prelate Ironmane/Mistblade Rippers;
+content a plan uses (Shadowfang Keep's Sever/Prelate Ironmane/Mistblade Rippers;
 Blackfathom Deeps' Velthelaxx wing; Razorfen Kraul's Bramblehide Rootshaper, Gnarled Bramblehide and Rotthorn;
 Scarlet Graveyard's Scarlet Jailer pack, Duke Dreadmoore and Scorn; Scarlet Library's Brother Wystan; Scarlet
-Armory's Quartermaster Daghelm; Scarlet Cathedral's Mograine hold, which the module has no hold row for; Razorfen
-Downs' Death's Head Worshipper, Servitor and Battleguard packs and Death Prophet Rakameg; Zul'Farrak's Zel'jeb the
-Ancient wing, the Farraki Arena, Gahz'rilla, Sezz'ziz and Nekrum Gutchewer; Blackrock Depths' Shan-xi Watershaper;
+Armory's Quartermaster Daghelm; Scarlet Cathedral's Mograine hold, which the module has no hold row for;
+Zul'Farrak's Zel'jeb the Ancient wing, the Farraki Arena, Gahz'rilla, Sezz'ziz and Nekrum Gutchewer; Blackrock Depths' Shan-xi Watershaper;
 Scholomance's Lord Blackwood), the plan
 keeps it, `forever_status` says `refused` with the missing content named,
 and `alt_entries` is the only per-server field (object entries at one position). The owner accepted one exception on
 2026-12-02: the Turtle-only bosses 61983 (Scarlet Library) and 61982 (Scarlet Armory) and rows with no core spawn of
-their entry were dropped from those shared plans so the wings export; PLAN-STATUS records it and the plans stay draft. The plans that can be cleared for
-Forever say `exported`; a plan whose Forever data does not match says `refused` with the field or spawns named
-(Uldaman's item, ritual and hold rows, Sunken Temple's unit wait and hold, Maraudon Purple's spawn positions and one
+their entry were dropped from those shared plans so the wings export; PLAN-STATUS records it and the plans stay draft.
+The owner accepted the same exception for the 2026-12-05 Karrz import: Deadmines' 8 Defias Companions (3450), its
+upper hall's four Turtle-only Overseer/Craftsman/Engineer packs and the rows that stood on a Turtle-only spawn left
+the plan, and Razorfen Downs' Death's Head Worshipper, Servitor and Battleguard packs and Death Prophet Rakameg did
+too, so both dungeons export. The plans that can be cleared for Forever say `exported`; a plan whose Forever data does not match says `refused` with the field or spawns named
+(Uldaman's item and ritual rows, Sunken Temple's unit wait and hold, Maraudon Purple's spawn positions and one
 segment, and the batch-4 spawn positions, holds, unit waits and gossip are the examples).
 
 ## What it writes
