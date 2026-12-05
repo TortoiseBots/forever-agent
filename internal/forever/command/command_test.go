@@ -924,6 +924,41 @@ func TestSessionDrainsTheLateLinesOfAShortQuietReply(t *testing.T) {
 	}
 }
 
+// TestSessionBeforeSendRunsAfterTheDrain: the hook runs on the channel after
+// an earlier reply's tail was drained and before the line is written; an error
+// sends nothing, so a caller can re-prove the world on the latest model.
+func TestSessionBeforeSendRunsAfterTheDrainAndCanStopTheLine(t *testing.T) {
+	clock := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	now := func() time.Time { return clock }
+	tr := &timedTransport{clock: &clock, step: 10 * time.Millisecond, answers: map[string][]timedLine{
+		".first":  {{after: 100 * time.Millisecond, text: "FIRST one"}},
+		".second": {{after: 50 * time.Millisecond, text: "SECOND one"}},
+	}}
+	q := NewSession(tr)
+	short := Options{Quiet: 150 * time.Millisecond, TailQuiet: 1500 * time.Millisecond, Deadline: 5 * time.Second, Now: now}
+	if _, err := q.Run(context.Background(), ".first", short); err != nil {
+		t.Fatal(err)
+	}
+	checked := false
+	opts := short
+	opts.BeforeSend = func() error {
+		checked = true
+		if d := clock.Sub(tr.sentAt[0]); d < 1500*time.Millisecond {
+			t.Errorf("BeforeSend ran %v after the first send, before the drain window ended", d)
+		}
+		return errors.New("the fight is no longer proved")
+	}
+	if _, err := q.Run(context.Background(), ".second", opts); err == nil || !strings.Contains(err.Error(), "no longer proved") {
+		t.Fatalf("BeforeSend's error must end the run without a send: %v", err)
+	}
+	if !checked {
+		t.Fatal("BeforeSend did not run")
+	}
+	if len(tr.sentAt) != 1 {
+		t.Fatalf(".second was sent after BeforeSend refused it: %d sends", len(tr.sentAt))
+	}
+}
+
 // TestSessionExclusiveRunWaitsTheDrainWithoutPumping: ExclusiveRun's caller is off the packet loop's goroutine, so it
 // waits a pending drain window out instead of pumping, and its fn starts only after the window.
 func TestSessionExclusiveRunWaitsTheDrainWithoutPumping(t *testing.T) {

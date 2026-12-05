@@ -1758,7 +1758,24 @@ func (s *session) serveGMKill(ctx context.Context, p serveUnitParams) (ServeComm
 			return ServeCommand{}, err
 		}
 	}
-	return s.serveGMResult(ctx, ".die")
+	// The command channel pumps an earlier reply's tail before it writes, and
+	// that pump applies world updates. The selection and the fight proof are
+	// therefore read again at that boundary, not only here.
+	atSend := func() error {
+		me, ok := s.world.Object(s.selfOrMover())
+		if !ok || me.Info.Target != o.GUID {
+			return serveGMRefused("gm_kill", fmt.Sprintf("%s is no longer the selected unit", o.GUID))
+		}
+		cur, ok := s.world.Object(o.GUID)
+		if !ok {
+			return serveGMRefused("gm_kill", fmt.Sprintf("%s is no longer in view", o.GUID))
+		}
+		if _, trial := s.serveRT.st.gmUnits[cur.GUID]; trial {
+			return nil
+		}
+		return s.serveFightProof(cur, "gm_kill")
+	}
+	return s.serveGMResultWith(ctx, ".die", command.Options{BeforeSend: atSend})
 }
 
 // serveGMConfirm confirms the account's GM permission before a unit hand whose
