@@ -376,6 +376,9 @@ func (p *Priority) validate(class string, src SpellSource) error {
 	if p.When.heal() && p.Target != "heal" {
 		return errors.New("when.heal_hp_below, heal_is_tank and heal_no_aura: only with target heal")
 	}
+	if strings.EqualFold(p.Spell, "Frost Nova") && (p.Kind == "next_swing" || p.Target == "heal") {
+		return errors.New("Frost Nova cannot use kind next_swing or target heal")
+	}
 	if p.Band != "" {
 		if _, ok := bands[p.Band]; !ok {
 			return fmt.Errorf("band %q: use low, normal, high, move or emergency", p.Band)
@@ -391,6 +394,9 @@ func (p *Priority) validate(class string, src SpellSource) error {
 		if name = src.Name(p.SpellID); name == "" {
 			return fmt.Errorf("spell_id %d is not in the spell data", p.SpellID)
 		}
+	}
+	if strings.EqualFold(name, "Frost Nova") && (p.Kind == "next_swing" || p.Target == "heal") {
+		return errors.New("Frost Nova cannot use kind next_swing or target heal")
 	}
 	if name != "" {
 		ids := src.IDsByName(name)

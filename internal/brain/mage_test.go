@@ -1147,4 +1147,14 @@ func TestFrostNovaRadiusAndCooldownGuardTable(t *testing.T) {
 			})
 		})
 	}
+	t.Run("incompatible Frost Nova rotation rows are rejected", func(t *testing.T) {
+		for _, body := range []string{
+			`{"version":1,"name":"bad_nova_swing","class":"mage","spec":"frost","replaces":["mage_frost"],"priorities":[{"id":"nova","spell":"Frost Nova","kind":"next_swing","level":10}]}`,
+			`{"version":1,"name":"bad_nova_id_heal","class":"mage","spec":"frost","replaces":["mage_frost"],"priorities":[{"id":"nova","spell_id":122,"target":"heal","level":10}]}`,
+		} {
+			if _, err := ParseRotation([]byte(body)); err == nil {
+				t.Fatalf("expected ParseRotation to reject %s", body)
+			}
+		}
+	})
 }

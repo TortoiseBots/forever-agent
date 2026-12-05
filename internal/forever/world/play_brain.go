@@ -38,10 +38,16 @@ const (
 // castRefusal is the run's memory of one spell's refusals by the server.
 type castRefusal struct {
 	reason string
-	target wire.GUID
 	count  int
 	until  time.Time
 }
+
+type castTargetKey struct {
+	spell  uint32
+	target wire.GUID
+}
+
+const maxCastTargetRefusals = 64
 
 func targetSpecificRefusal(outcome string) bool {
 	norm := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(outcome)), "_", " ")
@@ -57,8 +63,9 @@ func targetSpecificRefusal(outcome string) bool {
 
 // Cast is the Player port's cast: one spell through the session's cast port, at target (zero is the caster). A
 // refusal the server names is the outcome; the fifth identical refusal in a row holds the spell, and a later call
-// answers an error before anything is sent. Target-specific refusals reset when the target changes and exclude
-// confirmed dead, departed, or unattackable targets so unrelated deaths do not disable a spell.
+// answers an error before anything is sent. Target-specific refusals are tracked per (spell, target) and exclude
+// confirmed dead, departed, or unattackable targets so alternating targets or unrelated deaths do not defeat or
+// falsely trigger the spell-wide hold.
 func (p *playPlayer) Cast(ctx context.Context, spell uint32, target wire.GUID) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -66,8 +73,12 @@ func (p *playPlayer) Cast(ctx context.Context, spell uint32, target wire.GUID) (
 	s := p.s
 	now := s.Now()
 	if h, ok := p.castRefused[spell]; ok && !h.until.IsZero() && now.Before(h.until) {
-		if !targetSpecificRefusal(h.reason) || h.target == target {
-			return "", fmt.Errorf("cast: spell %d is held after %d refusals (%s)", spell, h.count, h.reason)
+		return "", fmt.Errorf("cast: spell %d is held after %d refusals (%s)", spell, h.count, h.reason)
+	}
+	tkey := castTargetKey{spell: spell, target: target}
+	if !target.IsZero() {
+		if h, ok := p.castTargetRefused[tkey]; ok && !h.until.IsZero() && now.Before(h.until) {
+			return "", fmt.Errorf("cast: spell %d is held on %s after %d refusals (%s)", spell, target, h.count, h.reason)
 		}
 	}
 	outcome, err := p.castPort(ctx, spell, target)
@@ -76,17 +87,49 @@ func (p *playPlayer) Cast(ctx context.Context, spell uint32, target wire.GUID) (
 	}
 	if outcome == "success" {
 		delete(p.castRefused, spell)
+		if !target.IsZero() {
+			delete(p.castTargetRefused, tkey)
+		}
 		return outcome, nil
 	}
-	targetScoped := targetSpecificRefusal(outcome)
-	if targetScoped && !target.IsZero() && s.world != nil {
-		if _, liveErr := s.liveUnit(target); liveErr != nil {
-			return outcome, nil
+	if targetSpecificRefusal(outcome) && !target.IsZero() {
+		if s.world != nil {
+			if _, liveErr := s.liveUnit(target); liveErr != nil {
+				return outcome, nil
+			}
 		}
+		if p.castTargetRefused == nil {
+			p.castTargetRefused = map[castTargetKey]castRefusal{}
+		}
+		h := p.castTargetRefused[tkey]
+		if h.reason != outcome {
+			h = castRefusal{reason: outcome}
+		}
+		h.count++
+		if h.count >= playCastRefusalLimit {
+			h.until = now.Add(playCastRefusalHold)
+			s.opts.logf("play: spell %d on %s: the server refused it %q %d times in a row; holding it for %s",
+				spell, target, outcome, h.count, playCastRefusalHold)
+		}
+		if len(p.castTargetRefused) >= maxCastTargetRefusals {
+			for k, v := range p.castTargetRefused {
+				if v.until.IsZero() || !now.Before(v.until) {
+					delete(p.castTargetRefused, k)
+				}
+			}
+			if len(p.castTargetRefused) >= maxCastTargetRefusals {
+				for k := range p.castTargetRefused {
+					delete(p.castTargetRefused, k)
+					break
+				}
+			}
+		}
+		p.castTargetRefused[tkey] = h
+		return outcome, nil
 	}
 	h := p.castRefused[spell]
-	if h.reason != outcome || (targetScoped && h.target != target) {
-		h = castRefusal{reason: outcome, target: target}
+	if h.reason != outcome {
+		h = castRefusal{reason: outcome}
 	}
 	h.count++
 	if h.count >= playCastRefusalLimit {

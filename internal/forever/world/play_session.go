@@ -745,7 +745,8 @@ type playPlayer struct {
 	brain *brain.Brain
 	// castRefused is what the cast port heard about each spell: a spell the server refused the same way five times in
 	// a row is held (handsOff), so the brain's retries send no packet until the hold ends.
-	castRefused map[uint32]castRefusal
+	castRefused       map[uint32]castRefusal
+	castTargetRefused map[castTargetKey]castRefusal
 	// castPort is the session's cast port. A test replaces it to script outcomes; production leaves it at the
 	// session's own (CastPort).
 	castPort func(context.Context, uint32, wire.GUID) (string, error)
@@ -769,7 +770,13 @@ func newPlayPlayer(ctx context.Context, s *session) *playPlayer {
 		s.fight = &fightLog{started: s.Now(), now: s.Now}
 	}
 	s.fight.self = s.self
-	p := &playPlayer{ctx: ctx, s: s, gaveUp: map[wire.GUID]bool{}, castRefused: map[uint32]castRefusal{}}
+	p := &playPlayer{
+		ctx:               ctx,
+		s:                 s,
+		gaveUp:            map[wire.GUID]bool{},
+		castRefused:       map[uint32]castRefusal{},
+		castTargetRefused: map[castTargetKey]castRefusal{},
+	}
 	p.castPort = s.CastPort
 	return p
 }

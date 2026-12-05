@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/pjerra/forever-agent/internal/brain"
+	"github.com/pjerra/forever-agent/internal/forever/combat"
 	"github.com/pjerra/forever-agent/internal/forever/objects"
 	"github.com/pjerra/forever-agent/internal/forever/party"
 	"github.com/pjerra/forever-agent/internal/forever/tables"
@@ -673,4 +674,66 @@ func TestPlayCastBadTargetsDoNotAccumulateAcrossTargets(t *testing.T) {
 			t.Fatalf("calls=%d, want %d", calls, playCastRefusalLimit)
 		}
 	})
+
+	t.Run("alternating refused targets reach hold independently without resetting each other", func(t *testing.T) {
+		f, s := newBrainTargetSession(t)
+		p := newPlayPlayer(ctx, s)
+		other := unitGUID(640)
+		addBrainUnit(t, s, brainUnitSpec{guid: other, typ: objects.TypeUnit, x: 1005, y: 2000, z: 50,
+			entry: 6, faction: brainMobFaction, inCombat: true, level: 16, health: 500, maxHealth: 500})
+		p.castPort = func(context.Context, uint32, wire.GUID) (string, error) {
+			return "out_of_range", nil
+		}
+		for i := range playCastRefusalLimit {
+			if _, err := p.Cast(ctx, 116, f.target); err != nil {
+				t.Fatalf("target A %d: %v", i, err)
+			}
+			if _, err := p.Cast(ctx, 116, other); err != nil {
+				t.Fatalf("target B %d: %v", i, err)
+			}
+		}
+		if _, err := p.Cast(ctx, 116, f.target); err == nil {
+			t.Fatal("target A hold defeated by alternating with target B")
+		}
+		if _, err := p.Cast(ctx, 116, other); err == nil {
+			t.Fatal("target B hold defeated by alternating with target A")
+		}
+	})
+}
+
+// TestPlayBrainServerLOSBlockSuppressesRetryAfterSpellHold verifies that even without a Sight provider,
+// a server line-of-sight refusal keeps the stationary target blocked past the 3 s spell hold.
+func TestPlayBrainServerLOSBlockSuppressesRetryAfterSpellHold(t *testing.T) {
+	f, s := newBrainTargetSession(t)
+	p := newPlayPlayer(context.Background(), s)
+	if err := p.useBrain("frost_mage", nil, "run-1"); err != nil {
+		t.Fatalf("useBrain: %v", err)
+	}
+	if err := p.Attack(f.target); err != nil {
+		t.Fatalf("Attack: %v", err)
+	}
+	calls := 0
+	p.castPort = func(_ context.Context, spell uint32, _ wire.GUID) (string, error) {
+		calls++
+		dispatchSpellPacket(t, s, wire.SMSGCastFailed, buildCastFailed(combat.CastGUID(0, int32(spell), uint32(calls)), int32(spell), 71))
+		return "line of sight", nil
+	}
+	// Advance past opening delay and trigger the first cast + failure observation.
+	for range 4 {
+		f.now = f.now.Add(time.Second)
+		if err := p.FightTick(context.Background(), f.target); err != nil {
+			t.Fatalf("FightTick: %v", err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("initial calls=%d, want 1", calls)
+	}
+	// Advance 3.5 s: past the 3 s spell hold, still inside the 5 s server LoS block.
+	f.now = f.now.Add(3500 * time.Millisecond)
+	if err := p.FightTick(context.Background(), f.target); err != nil {
+		t.Fatalf("FightTick after spell hold: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("retried cast into server LoS block after spell hold expired: calls=%d", calls)
+	}
 }
