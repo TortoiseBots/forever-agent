@@ -352,6 +352,73 @@ func TestTeardownRefusedRemoveFallsBackToSwapRestoresGearNotProven(t *testing.T)
 	}
 }
 
+// TestTeardownSwapFallbackDoesNotDisplaceUnrelatedItemAfterUnequipTimeout
+// verifies that if unequip times out after moving the kit copy and the bot's
+// poll fills the slot with an unrelated piece, the fallback re-reads worn gear
+// and refuses to swap out the unrelated occupant.
+func TestTeardownSwapFallbackDoesNotDisplaceUnrelatedItemAfterUnequipTimeout(t *testing.T) {
+	prov, s, bags := bagProv(t)
+	prov.OnBench = func(string) bool { return true }
+	prov.Baseline = NewRunBaseline()
+	prov.CombatWait, prov.CombatPoll = 20*time.Millisecond, time.Millisecond
+	s.runner.now = jumpClock(time.Second)
+
+	const kitItem, ownItem, unrelatedItem = uint32(19507), uint32(6098), uint32(7720)
+	slot := kitSlotIndex("shoulder")
+	kit, own := stageKitWorn(bags, kitItem, ownItem, slot)
+	bags.mu.Lock()
+	unrelated := bags.newItemLocked(unrelatedItem, 255, bags.freeBagSlotLocked(), 1, false)
+	bags.inv[unrelatedItem]++
+	bags.itemSlot[unrelatedItem] = slot
+	bags.mu.Unlock()
+	writeGrants(t, prov.GrantPath, []ItemGrant{{
+		Server: "test2", Character: "Bnpri", Item: kitItem, GUID: kit.guid, Units: 1, Baseline: 0,
+		Worn: true, EquipSlot: slot + 1, Displaced: own.guid,
+	}})
+	prov.runBaseline().MarkGiven("Bnpri", kitItem)
+
+	equipOwnSent := false
+	inner := s.tbFn
+	s.tbFn = func(line string) []string {
+		fields := strings.Fields(line)
+		if len(fields) >= 3 && fields[0] == ".tb" {
+			switch fields[1] {
+			case "state":
+				return benchStateAnswer(fields[2], "non-combat", 1500, 1500)
+			case "removeitem":
+				if len(fields) >= 5 && fields[3] == "guid" && fields[4] == kit.guid {
+					return []string{"TortoiseBots: " + fields[2] + ": remove refused."}
+				}
+			case "unequip":
+				if len(fields) >= 5 && fields[3] == "guid" && fields[4] == kit.guid {
+					// Simulate unequip landing server-side while its reply is lost,
+					// and the poll wearing the unrelated piece into that slot.
+					bags.mu.Lock()
+					_ = bags.wearBagCopyLocked(unrelated.guid)
+					bags.mu.Unlock()
+					return nil
+				}
+			case "equip":
+				if len(fields) >= 5 && fields[3] == "guid" && fields[4] == own.guid {
+					equipOwnSent = true
+				}
+			}
+		}
+		return inner(line)
+	}
+
+	ev, ok := prov.ClearGiven(context.Background(), "Bnpri")
+	if ok {
+		t.Fatalf("teardown must NOT be marked proven: %s", ev)
+	}
+	if equipOwnSent {
+		t.Fatalf("must not equip own piece over an unrelated replacement in the slot (%s)", ev)
+	}
+	if got := bags.wornAt(slot); got != unrelatedItem {
+		t.Fatalf("unrelated item %d must not be displaced without a record, slot holds %d", unrelatedItem, got)
+	}
+}
+
 // TestSetupDeadPlayerBeforeEquipRevivesAndEquips verifies both dead-player
 // setup guards: (1) when status reports dead before playerGearRows, setup
 // revives and waits until alive before equipping; (2) when status is stale and

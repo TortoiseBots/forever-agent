@@ -1140,7 +1140,7 @@ func (p *Provisioner) equipBench(ctx context.Context, name, guid string) (tbcmd.
 			}
 		}
 		eres, err = p.equipBenchRaised(ctx, name, guid)
-		if botCombatRefusal(err, eres.Why) {
+		if botCombatRefusal(err, eres.Why) && p.hireInCombatNow(ctx, name) {
 			return eres, p.markStuck(name, "still refused as in combat after the wait", err)
 		}
 	}
@@ -1240,7 +1240,7 @@ func (p *Provisioner) unequipBench(ctx context.Context, name, guid string) (tbcm
 		}
 	}
 	ures, lines, err = p.unequipBenchRaised(ctx, name, guid)
-	if botCombatRefusal(err, ures.Why, strings.Join(lines, " ")) {
+	if botCombatRefusal(err, ures.Why, strings.Join(lines, " ")) && p.hireInCombatNow(ctx, name) {
 		return ures, lines, p.markStuck(name, "still refused as in combat after the wait", err)
 	}
 	return ures, lines, err

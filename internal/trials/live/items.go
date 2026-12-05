@@ -3415,19 +3415,42 @@ func (p *Provisioner) unequipOrSwapBenchKit(ctx context.Context, character strin
 		return true
 	}
 	if strings.TrimSpace(displaced) != "" && destSlot >= 0 {
-		eres, eerr := p.equipBench(ctx, character, displaced)
-		if p.Ledger != nil {
-			p.Ledger.Add(map[string]any{"kind": "kit_restore", "bot": character, "item_id": g.Item,
-				"item_guid": displaced, "step": "swap_displaced", "result": eres.Result, "why": eres.Why,
-				"error": errText(eerr)})
-		}
-		if eerr == nil && eres.Result == "equipped" {
-			after, aerr := p.gearSlots(ctx, character)
-			if aerr == nil {
-				_, kitStillWorn := wornSlotByGUID(after, g.GUID)
-				_, ownWorn := wornSlotByGUID(after, displaced)
-				if !kitStillWorn && ownWorn {
-					return true
+		// Re-read worn gear first: if an aborted unequip actually landed, or
+		// the bot's item-push poll put another piece into destSlot, never
+		// swap blindly and displace a piece this record never moved.
+		curSlots, cerr := p.gearSlots(ctx, character)
+		if cerr == nil {
+			if _, kitStillWorn := wornSlotByGUID(curSlots, g.GUID); !kitStillWorn {
+				return true
+			}
+			cur, occ := curSlots[destSlot]
+			if occ && sameDisplacedPiece(cur, g.GUID) {
+				eres, eerr := p.equipBench(ctx, character, displaced)
+				if p.Ledger != nil {
+					p.Ledger.Add(map[string]any{"kind": "kit_restore", "bot": character, "item_id": g.Item,
+						"item_guid": displaced, "step": "swap_displaced", "result": eres.Result, "why": eres.Why,
+						"error": errText(eerr)})
+				}
+				if eerr == nil && eres.Result == "equipped" {
+					if eres.HasDisplaced && strings.TrimSpace(eres.Displaced) != "" &&
+						!sameDisplacedPiece(tbcmd.GearSlot{GUID: eres.Displaced}, g.GUID) {
+						fail("item %d: swapping %s back displaced instance %s instead of the kit copy %s; left for a human",
+							g.Item, displaced, eres.Displaced, g.GUID)
+						return false
+					}
+					if eres.HasDisplacedOffhand && strings.TrimSpace(eres.DisplacedOffhand) != "" {
+						fail("item %d: swapping %s back displaced off-hand instance %s; left for a human",
+							g.Item, displaced, eres.DisplacedOffhand)
+						return false
+					}
+					after, aerr := p.gearSlots(ctx, character)
+					if aerr == nil {
+						_, kitStillWorn := wornSlotByGUID(after, g.GUID)
+						ownSlot, ownWorn := wornSlotByGUID(after, displaced)
+						if !kitStillWorn && ownWorn && ownSlot == destSlot {
+							return true
+						}
+					}
 				}
 			}
 		}
