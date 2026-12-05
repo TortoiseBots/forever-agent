@@ -274,6 +274,12 @@ func cutWithWater(pl pathPlanner, floorAware, keepWater bool) planexport.CutFunc
 				if err != nil {
 					return nil, notes, err
 				}
+				if keepWater {
+					via, err = spaceWetCut(real, mapID, from, via, to)
+					if err != nil {
+						return nil, notes, err
+					}
+				}
 				return seamFix(pl, mapID, from, via, &notes), notes, nil
 			}
 		}
@@ -297,6 +303,12 @@ func cutWithWater(pl pathPlanner, floorAware, keepWater bool) planexport.CutFunc
 			via, notes, err = keepWetCut(real, mapID, via, keepWater, &notes)
 			if err != nil {
 				return nil, notes, err
+			}
+			if keepWater {
+				via, err = spaceWetCut(real, mapID, from, via, to)
+				if err != nil {
+					return nil, notes, err
+				}
 			}
 		}
 		return seamFix(pl, mapID, from, via, &notes), notes, nil
@@ -396,6 +408,78 @@ func keepWetCut(pl *navmesh.Planner, mapID uint32, via []dungeon.Point, keep boo
 	}
 	return out, *notes, nil
 }
+
+// spaceWetCut splits a span the cutter left longer than MoveGapCutYd when it crosses water. The non-floor-aware cutter
+// already splits every path segment at MoveGapCutYd, but --floor-aware keeps a hop of up to FloorAwareHopYd (110 yd) whole,
+// and a straight wet span of that length would leave the Forever run one row between its ends: the run leader's approach
+// reach is kSeeYd (60 yd), its walk-only hops stall on the water. A span is split when its start, middle or end stands in
+// water; the split points take the mesh floor nearest the straight line, as the floor-aware cutter's own splits do (a linear
+// z would leave a point over a deep pool in midair, where the module's liquid probe reads it dry), and the swim flag follows
+// them in swimPoints.
+func spaceWetCut(pl *navmesh.Planner, mapID uint32, from dungeon.Point, via []dungeon.Point, to dungeon.Point) ([]dungeon.Point, error) {
+	pts := make([]dungeon.Point, 0, len(via)+2)
+	pts = append(pts, from)
+	pts = append(pts, via...)
+	pts = append(pts, to)
+	out := make([]dungeon.Point, 0, len(via)+4)
+	for i := 1; i < len(pts); i++ {
+		a, b := pts[i-1], pts[i]
+		d := cutDist(vec3(a), vec3(b))
+		if d > wetSpanSplitYd {
+			wet, err := wetSpan(pl, mapID, a, b)
+			if err != nil {
+				return nil, err
+			}
+			if wet {
+				n := int(math.Ceil(d / planexport.MoveGapCutYd))
+				for k := 1; k < n; k++ {
+					f := float32(k) / float32(n)
+					p := dungeon.Point{X: a.X + (b.X-a.X)*f, Y: a.Y + (b.Y-a.Y)*f, Z: a.Z + (b.Z-a.Z)*f}
+					lo, hi := min(a.Z, b.Z)-planexport.FloorAwareFloorYd, max(a.Z, b.Z)+planexport.FloorAwareFloorYd
+					floors, err := pl.Floors(mapID, p.X, p.Y, lo, hi)
+					if err != nil {
+						return nil, err
+					}
+					best, bestD := p.Z, float32(math.MaxFloat32)
+					for _, fl := range floors {
+						if d := float32(math.Abs(float64(fl.Z - p.Z))); d < bestD {
+							best, bestD = fl.Z, d
+						}
+					}
+					p.Z = best
+					out = append(out, p)
+				}
+			}
+		}
+		if i < len(pts)-1 {
+			out = append(out, b)
+		}
+	}
+	return out, nil
+}
+
+// wetSpanSplitYd is the span length spaceWetCut splits at: the cutter's own MoveGapCutYd plus a hair, because a point it placed
+// 50 yd out is stored as float32 coordinates and measures a ten-thousandth over 50 when the span is measured again (a second
+// split of that hair would add a row for nothing).
+const wetSpanSplitYd = planexport.MoveGapCutYd + 0.01
+
+// wetSpan says whether any of a span's start, middle and end stands in or under water.
+func wetSpan(pl *navmesh.Planner, mapID uint32, a, b dungeon.Point) (bool, error) {
+	mid := dungeon.Point{X: (a.X + b.X) / 2, Y: (a.Y + b.Y) / 2, Z: (a.Z + b.Z) / 2}
+	for _, p := range []dungeon.Point{a, mid, b} {
+		liq, err := navmesh.LiquidAt(pl, mapID, navmesh.Vec3{p.X, p.Y, p.Z})
+		if err != nil {
+			return false, err
+		}
+		if liq.Wet {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// vec3 is a plan point as the cutter's distance helpers take it.
+func vec3(p dungeon.Point) navmesh.Vec3 { return navmesh.Vec3{p.X, p.Y, p.Z} }
 
 // floorAwareCut is cutWith's --floor-aware route: the path's corners are merged (under FloorAwareMergeYd), unneeded (a turn under
 // FloorAwareTurnDeg) or pushed FloorAwarePushYd off the nearest wall, then the kept points are joined in hops of at most
