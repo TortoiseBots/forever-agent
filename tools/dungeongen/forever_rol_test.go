@@ -263,3 +263,71 @@ func TestForeverRuinsOfLordaeronPatrols(t *testing.T) {
 		t.Errorf("%d declared 250689 patrol pulls, want 3 (spawns 21300240, 21300242 and 21300243)", declared)
 	}
 }
+
+// TestForeverRuinsOfLordaeronStatueOrder: the 2026-12-05 split only reorders rows. The live run's waves started in
+// step 122, the last courtyard pull (the 250654 pack at 1566.45 366.51); steps 120-122 are the courtyard leg's last
+// three rows (250654 at 1590.97 383.49, 1579.89 377.95 and 1566.45 366.51), and the statue leg follows them. No
+// courtyard pull point or run-leader stand lies inside the stalker's 25 yd start reach (the closest both are 42.0 yd:
+// pull group 42's point, which is also pull group 43's stand), so the notes say the waves started from those rows'
+// fight drift and the split cannot be more than a reorder.
+func TestForeverRuinsOfLordaeronStatueOrder(t *testing.T) {
+	p := loadRuinsOfLordaeron(t)
+	const stalkerX, stalkerY = 1601.36, 341.842
+	const reach = 25.0
+	courtyard, statue := -1, -1
+	for i := range p.Legs {
+		switch p.Legs[i].Name {
+		case "courtyard":
+			courtyard = i
+		case "the_abandoned":
+			statue = i
+		}
+	}
+	if courtyard < 0 || statue != courtyard+1 {
+		t.Fatalf("courtyard leg %d, statue leg %d: the statue leg must follow the courtyard leg", courtyard, statue)
+	}
+	if b := p.Legs[courtyard].Boss; b != nil {
+		t.Errorf("the courtyard leg has boss %d: the split leaves it bossless", b.Entry)
+	}
+	groups := p.Legs[courtyard].PullGroups
+	if len(groups) < 3 {
+		t.Fatalf("%d courtyard pull groups, want at least the last three", len(groups))
+	}
+	want := []dungeon.Point{{X: 1590.97, Y: 383.49}, {X: 1579.89, Y: 377.95}, {X: 1566.45, Y: 366.51}}
+	for k, at := range want {
+		gi := len(groups) - 3 + k
+		g := groups[gi]
+		if !slices.Equal(g.Entries, []uint32{250654}) {
+			t.Errorf("courtyard pull group %d entries = %v, want the 250654 pack", gi, g.Entries)
+		}
+		if len(g.Positions) != 1 || math.Abs(float64(g.Positions[0].X-at.X)) > 0.01 || math.Abs(float64(g.Positions[0].Y-at.Y)) > 0.01 {
+			t.Errorf("courtyard pull group %d position = %v, want %.2f %.2f (the live step %d row)", gi, g.Positions, at.X, at.Y, 120+k)
+		}
+	}
+	// The run leader's stand (30 yd short of the pull point, toward where the party was before) is what has to stay
+	// out of the reach as well, not only the row's own point.
+	prev := p.Legs[courtyard].To
+	nearest, nearestAt := math.Inf(1), -1
+	for gi, g := range groups {
+		c := g.Positions[0]
+		stand := prev
+		if n := len(g.Approach); n > 0 {
+			stand = g.Approach[n-1]
+		} else if d := math.Hypot(float64(c.X-prev.X), float64(c.Y-prev.Y)); d > 30 {
+			f := (d - 30) / d
+			stand = dungeon.Point{X: prev.X + float32(f*float64(c.X-prev.X)), Y: prev.Y + float32(f*float64(c.Y-prev.Y)), Z: c.Z}
+		}
+		for _, q := range []dungeon.Point{c, stand} {
+			if d := math.Hypot(float64(q.X)-stalkerX, float64(q.Y)-stalkerY); d < nearest {
+				nearest, nearestAt = d, gi
+			}
+		}
+		prev = c
+	}
+	if nearest <= reach {
+		t.Errorf("courtyard pull group %d stands %.1f yd from the stalker: every row must stay out of its %g yd start reach", nearestAt, nearest, reach)
+	}
+	if math.Abs(nearest-42.0) > 0.2 || nearestAt != 42 {
+		t.Errorf("closest courtyard point or stand = %.1f yd at pull group %d, want 42.0 yd at pull group 42 (the note's number)", nearest, nearestAt)
+	}
+}
