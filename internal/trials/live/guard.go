@@ -347,9 +347,9 @@ func (g *Guard) isBench(guid string) bool {
 }
 
 // AddFightCreature names a creature the trial teardown proved to be fighting a
-// bench character, so the fight end may make it leave combat. The creature is
-// not a trial unit: it is only in the GM-unit allowlist the serve is told, and
-// only the fight end's gm_evade accepts this class (where returns TargetFight
+// bench character, so the fight end may kill it. The creature is not a trial
+// unit: it is only in the allowlist the serve is told through fight_units, and
+// only the fight end's gm_kill accepts this class (where returns TargetFight
 // for it, which no other hand asks for). An empty guid, a guid already named
 // and any guid in the trial's own scope change nothing.
 func (g *Guard) AddFightCreature(guid string) {
@@ -541,7 +541,7 @@ func (g *Guard) ensureUnits(ctx context.Context) error {
 
 // fightScope is the fight-end allowlist: the creatures a teardown proved to be
 // fighting a trial character. It is NOT part of the trial scope: those units
-// reach the serve through fight_units, where only gm_evade accepts them, and
+// reach the serve through fight_units, where only gm_kill accepts them, and
 // the teardown clears the list when it is done.
 func (g *Guard) fightScope() []string {
 	g.mu.Lock()
@@ -784,28 +784,13 @@ func (g *Guard) KillFightCreature(ctx context.Context, guid string) error {
 	return g.fightHandAs(ctx, kind, v, func() error { return g.client.GMKill(ctx, v) })
 }
 
-// EvadeFightCreature makes one creature a bench character is fighting leave
-// combat, walk home and reset (the serve's gm_evade hand, `.npc evade`). Only
-// a guid the teardown named through AddFightCreature is accepted, and only
-// through the fight allowlist (fight_units): no other GM hand can reach it.
-func (g *Guard) EvadeFightCreature(ctx context.Context, guid string) error {
-	return g.fightHand(ctx, guid, func() error {
-		return g.client.GMEvade(ctx, normGUIDOf(guid))
-	})
-}
-
-// fightHand is the body of the fight end's evade hand: the abort check, the
-// fight list, the fight allowlist registration, the ledger row, the call. It
-// never uses the trial allowlist, so a fight creature can never be reached by
-// another hand through a stale registration.
-func (g *Guard) fightHand(ctx context.Context, guid string, call func() error) error {
-	return g.fightHandAs(ctx, "gm_evade", guid, call)
-}
-
-// fightHandAs is fightHand for one named fight-end hand (gm_evade, gm_kill).
+// fightHandAs is the fight end's kill hand: the abort check, the fight list,
+// the trial scope and fight allowlist registration, the ledger row, the call.
 // It registers the trial's own scope first (trial_units), because the daemon
 // proves a fight kill against it: a creature may be killed only while its own
-// target is still a unit of this trial (serveGMKill).
+// target is still a unit of this trial (serveGMKill). It never uses the trial
+// allowlist as its authority, so a fight creature can never be reached by
+// another hand through a stale registration.
 func (g *Guard) fightHandAs(ctx context.Context, kind, guid string, call func() error) error {
 	v := normGUIDOf(guid)
 	if !g.isFight(v) {

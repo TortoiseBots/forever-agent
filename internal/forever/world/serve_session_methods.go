@@ -548,7 +548,7 @@ type ServeTrialUnits struct {
 }
 
 // serveFightUnitsParams is fight_units' call: the creatures a trial teardown proved to be fighting one of its units.
-// It replaces the previous list (an empty list clears it). Only gm_evade and gm_kill accept these guids.
+// It replaces the previous list (an empty list clears it). Only gm_kill accepts these guids.
 type serveFightUnitsParams struct {
 	GUIDs []GUID `json:"guids"`
 }
@@ -1380,11 +1380,11 @@ func (s *session) serveGMUnit(o *objects.Object, method string) error {
 	}
 	if _, ok := rt.st.gmUnits[o.GUID]; !ok {
 		// A fight creature (fight_units) is a world unit the bench proved to be
-		// fighting a bench character: only the fight end's hands (gm_evade, and
-		// gm_kill, which ends the fight by removing its cause) may act on it, and
-		// only while the fight end has it registered. Every other unit hand
-		// still needs the trial's own allowlist.
-		if method != "gm_evade" && method != "gm_kill" {
+		// fighting a bench character: only gm_kill, which ends the fight by
+		// removing its cause, may act on it, and only while the fight end has it
+		// registered. Every other unit hand (gm_evade included) still needs the
+		// trial's own allowlist.
+		if method != "gm_kill" {
 			return serveGMRefused(method, fmt.Sprintf("%s is not registered for the trial", o.GUID))
 		}
 		if _, ok := rt.st.fightUnits[o.GUID]; !ok {
@@ -1698,7 +1698,7 @@ func (st *serveState) serveTrialUnits(p serveTrialUnitsParams) (ServeTrialUnits,
 }
 
 // serveFightUnits replaces the fight-end allowlist with the creatures a teardown proved to be fighting a trial unit.
-// Only gm_evade and gm_kill accept them (serveGMUnit): the fight end removes the cause of a fight a bench character
+// Only gm_kill accepts them (serveGMUnit): the fight end removes the cause of a fight a bench character
 // cannot leave, and no other GM hand reaches a world creature through this list. It is refused without
 // --allow-gm-units like trial_units, and an empty list clears it.
 func (st *serveState) serveFightUnits(p serveFightUnitsParams) (ServeFightUnits, error) {
@@ -1734,6 +1734,12 @@ func (s *session) serveGMKill(ctx context.Context, p serveUnitParams) (ServeComm
 	if o.Type == objects.TypePlayer || o.Type == objects.TypeActivePlayer {
 		return ServeCommand{}, fmt.Errorf("gm_kill: %s is a player; only a creature or a pet is killed", o.GUID)
 	}
+	// The guard must be confirmed before the proof: the probe's own collect
+	// applies world updates, so it must not run between the proof and the
+	// line. With it done, the proof below is the last thing before `.die`.
+	if err := s.serveGMConfirm(ctx); err != nil {
+		return ServeCommand{}, err
+	}
 	if err := s.serveSelectConfirmed(ctx, o, serveGMSelectWait); err != nil {
 		return ServeCommand{}, fmt.Errorf("gm_kill: %w", err)
 	}
@@ -1748,22 +1754,33 @@ func (s *session) serveGMKill(ctx context.Context, p serveUnitParams) (ServeComm
 		return ServeCommand{}, serveGMRefused("gm_kill", fmt.Sprintf("%s is no longer in view", o.GUID))
 	}
 	if _, trial := s.serveRT.st.gmUnits[o.GUID]; !trial {
-		if err := s.serveFightKillProof(o); err != nil {
+		if err := s.serveFightProof(o, "gm_kill"); err != nil {
 			return ServeCommand{}, err
 		}
 	}
 	return s.serveGMResult(ctx, ".die")
 }
 
-// serveFightKillProof is the last check before a fight-list `.die`: the
+// serveGMConfirm confirms the account's GM permission before a unit hand whose
+// proof is read from the daemon's own model. The probe's collect applies world
+// updates, so it must not run between that proof and the line it proves.
+func (s *session) serveGMConfirm(ctx context.Context) error {
+	if s.gmConfirmed {
+		return nil
+	}
+	return s.confirmGM(ctx)
+}
+
+// serveFightProof is the last check before a fight-list hand's line: the
 // creature is still a fight cause on the daemon's own current model. It must
 // read alive and in combat, name no owner or charmer (a pet, guardian or
 // charmed unit is its owner's fight), and target a unit the runner registered
 // through trial_units (the trial's own bench and summons). Anything else is
-// refused and no line is sent.
-func (s *session) serveFightKillProof(o *objects.Object) error {
+// refused and no line is sent, so membership in fight_units alone never
+// reaches a world creature.
+func (s *session) serveFightProof(o *objects.Object, method string) error {
 	refuse := func(why string) error {
-		return serveGMRefused("gm_kill", fmt.Sprintf("%s %s", o.GUID, why))
+		return serveGMRefused(method, fmt.Sprintf("%s %s", o.GUID, why))
 	}
 	if o.Dead {
 		return refuse("reads dead, so it is no longer a fight cause")

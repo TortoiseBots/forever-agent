@@ -384,7 +384,7 @@ func (c *Client) GMKill(ctx context.Context, guid string) error {
 
 // FightUnits replaces the serve's fight-end allowlist (the creatures a
 // teardown proved to be fighting a trial unit) and returns it in force.
-// gm_evade and gm_kill accept those guids, and an empty list clears the list.
+// Only gm_kill accepts those guids, and an empty list clears the list.
 func (c *Client) FightUnits(ctx context.Context, guids []string) ([]string, error) {
 	params := map[string]any{"guids": guids}
 	var out struct {
@@ -394,14 +394,6 @@ func (c *Client) FightUnits(ctx context.Context, guids []string) ([]string, erro
 		return nil, err
 	}
 	return out.GUIDs, nil
-}
-
-// GMEvade makes one creature leave combat, walk home and reset with the
-// serve's gm_evade hand (`.npc evade` on the selected unit). The serve proves
-// the creature's in-combat flag cleared and refuses a creature that is still
-// fighting afterwards.
-func (c *Client) GMEvade(ctx context.Context, guid string) error {
-	return c.call(ctx, "gm_evade", map[string]any{"guid": guid}, nil, 20*time.Second)
 }
 
 // GMSetHP sets one unit's health through the serve's select-then-`.modify hp`

@@ -34,6 +34,7 @@ func TestServeFightUnitsOnlyOpenTheFightEnd(t *testing.T) {
 
 	// The other unit hands still refuse it: a fight creature is not a trial
 	// unit, so widening the fight list cannot give a hand a world creature.
+	// gm_evade is one of them now: only the kill hand accepts the list.
 	lines, selections := gapLines(f)
 	for _, call := range []struct {
 		method string
@@ -42,18 +43,12 @@ func TestServeFightUnitsOnlyOpenTheFightEnd(t *testing.T) {
 		{"gm_set_hp", map[string]any{"guid": creature.GUID, "hp": 50}},
 		{"gm_aura", map[string]any{"guid": creature.GUID, "spell": 845}},
 		{"gm_respawn", map[string]any{"guid": creature.GUID}},
+		{"gm_evade", map[string]any{"guid": creature.GUID}},
 	} {
 		a.mustFail(t, call.method, call.params, rpc.CodeForbidden, "not registered")
 	}
 	if after, sel := gapLines(f); len(after) != len(lines) || len(sel) != len(selections) {
 		t.Fatalf("a refused hand sent lines %v and selections %v", after[len(lines):], sel[len(selections):])
-	}
-
-	// The fight end's evade hand accepts it.
-	var ev ServeCommand
-	json.Unmarshal(a.mustCall(t, "gm_evade", map[string]any{"guid": creature.GUID}), &ev)
-	if ev.Sent != ".npc evade" {
-		t.Fatalf("gm_evade on a fight creature sent %q", ev.Sent)
 	}
 
 	// An empty list clears the permission: the same hand refuses again, and

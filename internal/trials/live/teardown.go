@@ -381,7 +381,7 @@ func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provis
 		return blocked
 	}
 	// Whatever happens below, the fight allowlist is emptied when the step is
-	// done: a creature named for this fight end is reachable by gm_evade only
+	// done: a creature named for this fight end is reachable by gm_kill only
 	// while it runs.
 	defer func() {
 		clearCtx, cancel := r.teardownCtx(ctx)

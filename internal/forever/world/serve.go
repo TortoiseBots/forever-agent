@@ -236,7 +236,7 @@ type serveState struct {
 	cmdr *commanderCtl
 	// allowGMUnits is ServeConfig.AllowGMUnits; gmUnits is the trial allowlist the runner replaces through
 	// trial_units (the guids the GM hands may act on). fightUnits is the narrower list a teardown registers
-	// through fight_units: creatures proven to be fighting a bench character, which ONLY gm_evade and gm_kill may act on, and
+	// through fight_units: creatures proven to be fighting a bench character, which ONLY gm_kill may act on, and
 	// which the runner empties when the fight end is done. All belong to the loop goroutine: trial_units,
 	// fight_units and the hands are calls, so no lock is needed. The allowlists outlive a
 	// reconnect as they are the runner's registration for the current trial, not the session's.

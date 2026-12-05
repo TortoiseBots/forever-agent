@@ -295,10 +295,10 @@ Call shape, error codes and the `rpc` command are on [RPC basics](rpc-basics.md)
 | `gm_kill` | `guid`, `name` | `.die` on a `trial_units` creature; a player is refused, and a `fight_units` creature only while the daemon's model still shows it alive, in combat, unowned and targeting a `trial_units` guid | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
 | `gm_set_hp` | `guid`, `hp`, `current_only` | `.modify hp` or `.modify currenthp` | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
 | `gm_aura` | `guid`, `spell`, `remove` | `.aura` / `.unaura` | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
-| `gm_evade` | `guid`, `name` | `.npc evade` on an allowlisted unit | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
+| `gm_evade` | `guid`, `name` | `.npc evade` on a `trial_units` unit; a `fight_units` creature is refused | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
 | `gm_respawn` | `guid`, `name` | `.respawn` on an allowlisted unit | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
 | `trial_units` | `guids` | Replace the GM hands' allowlist | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
-| `fight_units` | `guids` | Replace the fight-end allowlist: `gm_evade` and `gm_kill` accept these creatures | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
+| `fight_units` | `guids` | Replace the fight-end allowlist: only `gm_kill` accepts these creatures, and only with the fight proof | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
 
 # Bot module
 
