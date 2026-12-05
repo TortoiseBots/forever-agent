@@ -1097,6 +1097,22 @@ func TestFrostNovaRadiusAndCooldownGuardTable(t *testing.T) {
 				}
 			})
 
+			t.Run("crowd-controlled mob inside radius vetoes Frost Nova beside valid target", func(t *testing.T) {
+				g := newFake(spFrostNova)
+				buffUp(g)
+				g.addUnit(mob(mobA, selfG), tc.maxDist, 0)
+				sheep := mob(mobB, selfG)
+				sheep.Auras = []world.Aura{{Name: "Polymorph", SpellID: spPolymorph, Harmful: true}}
+				g.addUnit(sheep, tc.maxDist, 0)
+				r := rigOn(t, &noCooldownFake{fakeGame: g}, g, Params{Strategies: []string{"frost_mage"}, Rotation: tc.rotation})
+				if d := r.tick(100 * time.Millisecond); d != nil && d.Action == "frost_nova" {
+					t.Fatalf("Frost Nova fired near Polymorphed mob: %+v", d)
+				}
+				if got := len(g.castList()); got != 0 {
+					t.Fatalf("got %d Frost Nova casts near CC, want 0", got)
+				}
+			})
+
 			t.Run("shortened spellstate cooldown and Cold Snap reset allow Frost Nova", func(t *testing.T) {
 				const spColdSnap = 12472
 				g := newFake(spFrostNova, spColdSnap)

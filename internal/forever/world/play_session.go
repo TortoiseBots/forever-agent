@@ -904,6 +904,26 @@ func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 		// its two-second bolt on a mob the group had nearly killed, and the bolt ended on a corpse ("bad targets").
 		// The swing below is still the run's, and a class rule that needs its range is refused by the spell's own.
 		p.tickBrain(ctx, true)
+		if err := ctx.Err(); err != nil {
+			return playPortErr(err)
+		}
+		if err := s.linkDead(); err != nil {
+			return dungeonPortErr(err)
+		}
+		if s.betweenMaps() {
+			return driver.ErrMapChange
+		}
+		if s.mover == nil {
+			return errors.New("world: no mover (the character's create block never arrived)")
+		}
+		if s.selfDead() {
+			p.endSwing()
+			return nil
+		}
+		obj, ok = s.world.Object(target)
+		if !ok || obj.Dead || (obj.Info.Health <= 0 && obj.Info.MaxHealth > 0) {
+			return p.StopAttack()
+		}
 	}
 
 	link := s.transport()

@@ -428,3 +428,34 @@ func testPlayBrainAttacksPartyAttackerAfterSkullDies(t *testing.T, mobFaction in
 		t.Fatalf("brain did not attack mob2 on healer after skull died: casts=%+v events=%s", casts, brainEventKinds(s))
 	}
 }
+
+// TestPlayBrainFightTickRechecksTargetAfterCast verifies that when the run's target dies while the brain's inline
+// cast waits, FightTick stops attacking instead of chasing or swinging at the dead GUID.
+func TestPlayBrainFightTickRechecksTargetAfterCast(t *testing.T) {
+	f, s := newBrainTargetSession(t)
+	p := newPlayPlayer(context.Background(), s)
+	if err := p.useBrain("frost_mage", nil, "run-1"); err != nil {
+		t.Fatalf("useBrain: %v", err)
+	}
+	if err := p.Attack(f.target); err != nil {
+		t.Fatalf("Attack: %v", err)
+	}
+	// Advance past the opening delay so the next FightTick casts Frostbolt.
+	f.now = f.now.Add(3 * time.Second)
+	p.castPort = func(_ context.Context, spell uint32, target wire.GUID) (string, error) {
+		if obj, ok := s.world.Object(f.target); ok {
+			obj.Dead = true
+			obj.Info.Health = 0
+		}
+		return "success", nil
+	}
+	if err := p.FightTick(context.Background(), f.target); err != nil {
+		t.Fatalf("FightTick: %v", err)
+	}
+	if got := f.countCore(wire.CMSGAttackSwing); got != 0 {
+		t.Fatalf("sent %d CMSG_ATTACK_SWING after target died during cast, want 0", got)
+	}
+	if !p.target.IsZero() {
+		t.Fatalf("FightTick kept stale target %s after death during cast", p.target)
+	}
+}

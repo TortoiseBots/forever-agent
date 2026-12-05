@@ -443,12 +443,19 @@ var ValConeMobs = &Value[int]{Name: "cone_mobs", Calc: func(c *Ctx) int {
 // makes the cast hit nothing.
 const NovaRange = 10
 
-// ValNovaMobs counts the living hostile mobs in combat within Frost Nova's radius of the player.
+// ValNovaMobs counts the living hostile mobs in combat within Frost Nova's radius of the player,
+// returning 0 when any crowd-controlled unit stands within range so Frost Nova will not break it.
 var ValNovaMobs = &Value[int]{Name: "nova_mobs", Calc: func(c *Ctx) int {
 	n := 0
 	for i := range c.Units {
 		u := &c.Units[i]
-		if hostileMob(u) && u.InCombat && u.Distance >= 0 && u.Distance <= NovaRange {
+		if !hostileMob(u) || u.Distance < 0 || u.Distance > NovaRange {
+			continue
+		}
+		if unitCrowdControlled(c, u) {
+			return 0
+		}
+		if u.InCombat {
 			n++
 		}
 	}
@@ -458,6 +465,9 @@ var ValNovaMobs = &Value[int]{Name: "nova_mobs", Calc: func(c *Ctx) int {
 // novaUseful reports whether one of the mobs in Frost Nova's radius does not carry its root yet: a nova that would
 // only root mobs already rooted spends the cooldown for nothing.
 func novaUseful(c *Ctx) bool {
+	if ValNovaMobs.Get(c) <= 0 {
+		return false
+	}
 	for i := range c.Units {
 		u := &c.Units[i]
 		if hostileMob(u) && u.InCombat && u.Distance >= 0 && u.Distance <= NovaRange && !HasAura(u, "Frost Nova") {
