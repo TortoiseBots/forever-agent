@@ -130,7 +130,9 @@ type fieldStorage struct {
 }
 
 // Open reads a WDC4 or WDC5 file. Every number in the file is hostile input: each size is checked against
-// the file's length and the caps above before anything is allocated or read.
+// the file's length and the caps above before anything is allocated or read. A file with 0 records is an
+// empty table: it opens with no rows, whatever its field structures say, because no record will be read
+// through them (the client writes such a file for a table it has no row for).
 func Open(path string) (*File, error) {
 	st, err := os.Stat(path)
 	if err != nil {
@@ -228,6 +230,11 @@ func parse(b []byte) (*File, error) {
 		return nil, fmt.Errorf("the packed data starts at byte %d of a %d byte record", f.packedDataOffset, f.RecordSize)
 	}
 	recordBits := uint64(recordSize) * 8
+	// A file with no records is an empty table, not a misread one: the client's writer still writes field
+	// structures for it, with no width and no column meta when it has no row to describe (Forever ships
+	// TransportRotation.db2 that way: 0 records, 2 zeroed field structures). Nothing is ever read through
+	// those structures, so their layout is not checked.
+	readsRows := recordCount > 0
 
 	// The section headers, then the field structures, then the column storage.
 	f.sections = make([]section, sectionCount)
@@ -309,19 +316,19 @@ func parse(b []byte) (*File, error) {
 			if err := c.err(); err != nil {
 				return nil, err
 			}
-			if (fs.bitSize == 0 && fs.compression == compNone) || fs.bitSize > maxBitSize {
+			if readsRows && ((fs.bitSize == 0 && fs.compression == compNone) || fs.bitSize > maxBitSize) {
 				return nil, fmt.Errorf("field %d: %d bits", i, fs.bitSize)
 			}
 			switch fs.compression {
 			case compNone:
-				if uint64(fs.bitOffset)+uint64(fs.bitSize) > recordBits {
+				if readsRows && uint64(fs.bitOffset)+uint64(fs.bitSize) > recordBits {
 					return nil, fmt.Errorf("field %d: bits %d to %d are past the %d byte record", i, fs.bitOffset, uint64(fs.bitOffset)+uint64(fs.bitSize), f.RecordSize)
 				}
 			case compCommonData:
 			default:
 				// The value is bit-packed in the record's packed area, not at the column's bit offset.
 				packedOff := uint64(fs.packedOff) + uint64(f.packedDataOffset)*8
-				if fs.packedWidth == 0 || fs.packedWidth > 64 || packedOff+uint64(fs.packedWidth) > recordBits {
+				if readsRows && (fs.packedWidth == 0 || fs.packedWidth > 64 || packedOff+uint64(fs.packedWidth) > recordBits) {
 					return nil, fmt.Errorf("field %d: %d bits at bit %d of the packed area do not fit a %d byte record", i, fs.packedWidth, packedOff, f.RecordSize)
 				}
 				fs.packedOff = uint32(packedOff)
@@ -333,7 +340,7 @@ func parse(b []byte) (*File, error) {
 	} else {
 		// A file without column meta stores every field plainly.
 		for i := range f.fields {
-			if sizes[i] < 1 || sizes[i] > maxBitSize || uint64(positions[i])+uint64(sizes[i]) > recordBits {
+			if readsRows && (sizes[i] < 1 || sizes[i] > maxBitSize || uint64(positions[i])+uint64(sizes[i]) > recordBits) {
 				return nil, fmt.Errorf("field %d: %d bits at bit %d do not fit a %d byte record", i, sizes[i], positions[i], f.RecordSize)
 			}
 			f.fields[i] = fieldStorage{bitOffset: positions[i], bitSize: uint32(sizes[i])}
