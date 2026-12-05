@@ -69,21 +69,10 @@ func (p *playRun) deadWait(ctx context.Context) string {
 			p.rec.Event(p.now(), "alive", nil)
 			return p.afterDeath()
 		}
-		if offer, ok := p.ports.Player.RezOffer(); ok {
-			if _, mine := p.member(offer.By); mine {
-				if err := p.ports.Player.AcceptRez(); err != nil {
-					p.playerErr(err, "rez")
-					return ""
-				}
-				p.rec.Event(p.now(), "rez", map[string]any{"by": offer.By})
-				continue
-			}
-			// Only a party member's offer is answered: a stranger's is refused so the healer's may come.
-			if err := p.ports.Player.DeclineRez(); err != nil {
-				p.playerErr(err, "rez")
-				return ""
-			}
-			p.rec.Event(p.now(), "rez_declined", map[string]any{"by": offer.By})
+		if done, ok := p.answerRez(); !ok {
+			return ""
+		} else if done {
+			continue
 		}
 		if !released {
 			now := p.now()
@@ -116,6 +105,32 @@ func (p *playRun) deadWait(ctx context.Context) string {
 			return ""
 		}
 	}
+}
+
+// answerRez answers the resurrect offer that is up, the way a dead character does: a party member's is accepted and
+// anyone else's declined, and the pass ends there so the phase is read again. It reports whether an offer was answered
+// (done) and whether the run may go on (ok: a refused answer is the link's or the state's). The corpse run asks it on
+// every pass too, so an offer that arrives while it waits a pack out is not left unanswered (#358 round 7).
+func (p *playRun) answerRez() (done, ok bool) {
+	offer, has := p.ports.Player.RezOffer()
+	if !has {
+		return false, true
+	}
+	if _, mine := p.member(offer.By); mine {
+		if err := p.ports.Player.AcceptRez(); err != nil {
+			p.playerErr(err, "rez")
+			return true, false
+		}
+		p.rec.Event(p.now(), "rez", map[string]any{"by": offer.By})
+		return true, true
+	}
+	// Only a party member's offer is answered: a stranger's is refused so the healer's may come.
+	if err := p.ports.Player.DeclineRez(); err != nil {
+		p.playerErr(err, "rez")
+		return true, false
+	}
+	p.rec.Event(p.now(), "rez_declined", map[string]any{"by": offer.By})
+	return true, true
 }
 
 // healerCanRez says whether a healer stands alive and no ghost: the member a dead character and a regroup wait for. A
@@ -212,18 +227,33 @@ func (p *playRun) corpseExpired(deadline time.Time) bool {
 		return true
 	}
 	if !p.now().Before(deadline) {
+		// A call the deadline ended answers the context's error, not the link's, so the port's error cannot say the
+		// link died in the same instant: the link's own state decides between the two reasons (#358 round 7).
+		if p.ports.Player.LinkDead() {
+			p.linkLost()
+			return true
+		}
 		p.stop("recover")
 		return true
 	}
 	return false
 }
 
+// corpsePointStale says whether a corpse call's refusal means the remembered point is no longer the server's corpse:
+// the client's point is the show map's entrance, the client holds no point at all, or the server measures the reclaim
+// from somewhere else. The run asks where the corpse lies again instead of walking or reclaiming from that point.
+func corpsePointStale(err error) bool {
+	return errors.Is(err, ErrCorpseRefresh) || errors.Is(err, ErrCorpseUnknown) || errors.Is(err, ErrCorpseTooFar)
+}
+
 // corpseRun is the released leader's last step inside the instance: ask the server where the corpse lies, walk the
 // ghost into reach of it and reclaim it. Every step is in the trace (corpse_query, corpse_reach, reclaim_wait,
 // reclaim_sent, alive_inside), so a run that fails again names the step that never happened. The ground is read again
 // before every reclaim (a patrol can walk onto the stand while the delay runs), and a reclaim the server ignores,
-// refuses as too early or answers from outside its radius is asked again on the next poll. until is the recovery's own
-// deadline (zero: none); with neither it nor this step's five minutes left, the run stops.
+// refuses as too early or answers from outside its radius is asked again on the next poll; a point the server calls
+// stale or unknown is asked for again from a new corpse query, never retried. A resurrect offer that arrives while the
+// run waits is answered as the dead wait answers one, and an accepted offer ends the run revived. until is the
+// recovery's own deadline (zero: none); with neither it nor this step's five minutes left, the run stops.
 func (p *playRun) corpseRun(ctx context.Context, until time.Time) bool {
 	deadline := p.now().Add(ghostReclaimWait)
 	if !until.IsZero() && until.Before(deadline) {
@@ -240,12 +270,23 @@ func (p *playRun) corpseRun(ctx context.Context, until time.Time) bool {
 		if p.corpseExpired(deadline) {
 			return false
 		}
+		// A raise can be offered while the run waits a pack out: the offer is answered here, on every pass, exactly as
+		// the dead character answers it before the release. An accepted offer ends the corpse run as revived (#358
+		// round 7).
+		if done, ok := p.answerRez(); !ok {
+			return false
+		} else if done {
+			continue
+		}
 		if !have {
 			c, err := p.corpseQuery(ctx, deadline)
 			if err != nil {
 				if errors.Is(err, ErrLinkLost) {
 					p.linkLost()
 					return false
+				}
+				if corpsePointStale(err) {
+					have, reached = false, false // no point is kept from a stale answer: ask where it lies again
 				}
 				if text := err.Error(); text != lastQueryErr {
 					p.rec.Event(p.now(), "corpse_query_failed", map[string]any{"error": text})
@@ -349,6 +390,9 @@ func (p *playRun) corpseRun(ctx context.Context, until time.Time) bool {
 					p.linkLost()
 					return false
 				default:
+					if corpsePointStale(err) {
+						have, reached = false, false // the server's corpse is not where it was: ask where it lies again
+					}
 					// Nothing was sent (a local refusal: the delay came back, the ghost is out of the radius) or the
 					// server answered nothing: re-read the ground and ask again. One event per distinct answer, so a
 					// server that refuses the same way for minutes does not fill the trace.

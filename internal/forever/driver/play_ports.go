@@ -45,6 +45,14 @@ var (
 	// ErrCorpseTooFar is what ReclaimCorpse answers from outside the server's reclaim radius (CORPSE_RECLAIM_RADIUS,
 	// 39 yd): the ghost walks the rest of the way and asks again.
 	ErrCorpseTooFar = errors.New("driver: the ghost is too far from its corpse to reclaim it")
+	// ErrCorpseUnknown is what CorpseLocation or ReclaimCorpse answers when the client holds no point for the corpse at
+	// all (it never heard one, or the point no longer stands): the run asks the server again rather than walking or
+	// reclaiming from a point it does not have.
+	ErrCorpseUnknown = errors.New("driver: the corpse's location is not known")
+	// ErrCorpseRefresh is what CorpseLocation or ReclaimCorpse answers for a corpse point that is the show map's
+	// entrance rather than the corpse's own point (the answer crossed a worldport): the point is stale and the corpse
+	// must be asked for again on its own map before any walk or reclaim.
+	ErrCorpseRefresh = errors.New("driver: the corpse's point is stale: query the corpse again")
 )
 
 // PlayCorpse is the character's own corpse where the server says it lies: Pos is on ShowMap, Map is the corpse's own
@@ -176,6 +184,9 @@ type PlayerPort interface {
 	// the delay runs, ErrCorpseTooFar from outside the server's radius, an error when the server answered nothing. sent
 	// is called as the packet goes out, after every local check passed — a refusal that sent nothing never calls it.
 	ReclaimCorpse(ctx context.Context, sent func()) error
+	// LinkDead reports whether the session's link has died. A call its own deadline ended answers the context's error
+	// rather than ErrLinkLost, so a caller that has to tell a spent budget from a lost link asks the link itself.
+	LinkDead() bool
 	// Loot opens one corpse or one game object's window the character may loot, takes everything and closes it.
 	Loot(ctx context.Context, guid wire.GUID) error
 	// UseObject uses a game object (a door, a lever) standing at stand, and Gossip picks one gossip option.

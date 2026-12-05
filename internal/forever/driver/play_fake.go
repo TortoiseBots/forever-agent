@@ -179,8 +179,11 @@ type PlayFake struct {
 	ReclaimedAt    time.Time // when the reclaim that brought the character back went out
 	CorpseQueries  int
 	reclaimAt      time.Time
-	Used           []uint32
-	Gossips        []int
+	// LinkDown is the session's dead link, as LinkDead reports it: a test scripts it when a call's own deadline is what
+	// ended the call (the link died in the same instant, and the call's error is the context's).
+	LinkDown bool
+	Used     []uint32
+	Gossips  []int
 	// TriggeredAt is when the entrance trigger was sent; TriggerFails makes it do nothing, so the agent never
 	// arrives on the plan's map.
 	TriggeredAt  time.Time
@@ -1371,6 +1374,10 @@ func (f *PlayFake) CorpseLocation(ctx context.Context) (PlayCorpse, error) {
 	}
 	return PlayCorpse{Pos: *portal, Map: f.CorpseMap, ShowMap: f.GoldenOwner.SelfMap}, nil
 }
+
+// LinkDead is the link state a test scripted (LinkDown): a call the run's own deadline ended answers that deadline's
+// error, so the driver asks the link before it reads the spent budget as the recovery's.
+func (f *PlayFake) LinkDead() bool { return f.LinkDown }
 
 // ReclaimDelay is the reclaim delay still to run.
 func (f *PlayFake) ReclaimDelay() time.Duration {

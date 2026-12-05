@@ -223,13 +223,18 @@ first point within the reclaim radius that no live hostile stands within 40 yd o
 the raid comes back down at once — and only walks on to the corpse itself when no point of the route is clear. The
 ground under the stand is read again before every reclaim, so a patrol that walks onto it during the delay sends the
 ghost to another clear point in reach — a stand behind the ghost counts, not only the corridor toward the corpse — or
-makes it wait the pack out (`corpse_pack`), and no reclaim goes out with a live hostile within 40 yd. Each step is a trace event: `corpse_query`, `corpse_walk` and `corpse_reach` with the yards left, `reclaim_wait` with the announced delay,
-one `reclaim_sent` per packet, and `alive_inside` once the leader stands alive on the instance's map. A reclaim the
-server ignores, answers too early or refuses from outside its radius is retried on the next poll — the walk is redone
-when the ground says the ghost left the corpse's reach — for up to five minutes; a corpse on another map stops the run
-`recover`. The bots are raised with the module's player raise, not with the corpse run: the raid slice has no release
-or corpse-run answer, so once the leader is alive inside it first moves to cleared ground — the newest cleared plan
-point (a gather's stand, a pull's clear), regroup point or the entrance within 120 yd that holds no live hostile within
+makes it wait the pack out (`corpse_pack`), and no reclaim goes out with a live hostile within 40 yd. A resurrect
+offer that arrives during that wait is answered as the dead wait answers one, on every poll: a party member's is
+accepted and the leader stands up with the recovery going on (`rez`), with no reclaim sent, and anyone else's is
+declined (`rez_declined`). Each step is a trace event: `corpse_query`, `corpse_walk` and `corpse_reach` with the yards
+left, `reclaim_wait` with the announced delay, one `reclaim_sent` per packet, and `alive_inside` once the leader stands
+alive on the instance's map. A reclaim the server ignores, answers too early or refuses from outside its radius is
+retried on the next poll — the walk is redone when the ground says the ghost left the corpse's reach — for up to five
+minutes; a corpse the server calls stale or unknown is asked for again from a new corpse query instead of the point the
+ghost remembers. A corpse on another map stops the run `recover`. The bots are raised with the module's player raise,
+not with the corpse run: the raid slice has no release or corpse-run answer, so once the leader is alive inside it first
+moves to cleared ground — the newest cleared plan point (a gather's stand, a pull's clear), regroup point or the entrance
+within 120 yd that holds no live hostile within
 40 yd, or where it already stands when that is clear. A point is only walked to when every stretch of its navmesh route
 stays 20 yd clear of every live hostile after the walk's own first 10 yd (a route through a pack drags it along, so the
 next point is tried; the pack the leader already stands in is walked out of, not through: no stretch comes closer to it

@@ -1937,26 +1937,141 @@ func TestPlayRaidFullWipeFallsBackToTheRouteStand(t *testing.T) {
 	}
 }
 
-// TestPlayCorpseWalkKeepsALinkLoss: a corpse walk that answers a lost link stops the run `link-lost`, not with a
-// recovery reason: the walk runs under the recovery's own window, and the link's loss outranks that window.
+// TestPlayCorpseWalkKeepsALinkLoss: a corpse walk whose segment's own window ends while the link dies stops the run
+// `link-lost`, not with a recovery reason: the walk runs under the recovery's own window, and the link's loss outranks
+// that window even when both end in the same instant (#358 round 7).
 func TestPlayCorpseWalkKeepsALinkLoss(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{10, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseGhost
+	corpse := Vec3{45, 0, 0} // 35 yd on: too far to stand and reclaim, so the ghost walks
+	// A route whose first stand is half a yard on, so that segment fits the short window below.
+	f.PathFunc = func(from, to Vec3) navmesh.Route {
+		at := Vec3{from[0] + 0.5, from[1], from[2]}
+		return navmesh.Route{Kind: navmesh.RouteComplete, Points: []Vec3{from, at}}
+	}
+	p := raidWipeRun(rig)
+	until := p.now().Add(250 * time.Millisecond)
+	f.WalkBlock = func(ctx context.Context) error {
+		f.Clock.Advance(time.Minute) // by the time the link answers, the corpse run's budget is long spent
+		<-ctx.Done()
+		return ErrLinkLost
+	}
+	if p.corpseWalk(context.Background(), corpse, until) {
+		t.Fatal("corpseWalk = true; want the lost link to end it")
+	}
+	if p.stopReason != "link-lost" {
+		t.Fatalf("stop = %q; want link-lost", p.stopReason)
+	}
+}
+
+// TestPlayRaidCorpseRunAnswersARezOffer: a raise offered while the corpse run waits a pack out is answered the way a
+// dead character answers it. A party member's offer is accepted and ends the run revived, with no reclaim; a stranger's
+// is refused, and the run goes on waiting for the ground to clear (#358 round 7).
+func TestPlayRaidCorpseRunAnswersARezOffer(t *testing.T) {
+	rigFor := func(t *testing.T) (*playRig, *PlayFake, wire.GUID) {
+		t.Helper()
+		rig, _ := raidWipeRig(t)
+		f := rig.fake
+		f.SelfPos, f.GoldenOwner.SelfMap = Vec3{30, 0, 0}, rig.route.Map
+		f.SelfPhase = PhaseGhost
+		f.CorpsePos, f.CorpseMap = Vec3{30, 0, 0}, rig.route.Map
+		pack := fightGUID(9)
+		f.AddUnit(Unit{GUID: pack, Entry: 11320, Pos: Vec3{30, 0, 0}, HP: 1000, MaxHP: 1000})
+		return rig, f, pack
+	}
+	t.Run("a member's offer", func(t *testing.T) {
+		rig, f, _ := rigFor(t)
+		healer := rig.cfg.Raid.Healers[0]
+		f.Clock.After(10*time.Second, func() { f.Offer = &RezOffer{By: healer} })
+		p := raidWipeRun(rig)
+		if !p.corpseRun(context.Background(), p.now().Add(time.Minute)) {
+			t.Fatalf("corpseRun = false (stop %q); want the member's offer to end it revived", p.stopReason)
+		}
+		if !f.Rezzed {
+			t.Fatal("the member's offer was not accepted")
+		}
+		if f.Reclaims != 0 {
+			t.Fatalf("reclaims = %d; want none: the raise was offered, not reclaimed", f.Reclaims)
+		}
+		if f.Declined != 0 {
+			t.Fatalf("declined = %d; want none: the offer came from a party member", f.Declined)
+		}
+		if f.SelfPhase != PhaseAlive {
+			t.Fatalf("phase = %q; want alive after the accepted offer", f.SelfPhase)
+		}
+	})
+	t.Run("a stranger's offer", func(t *testing.T) {
+		rig, f, pack := rigFor(t)
+		f.Clock.After(10*time.Second, func() { f.Offer = &RezOffer{By: "Astranger"} })
+		f.Clock.After(20*time.Second, func() { f.MoveUnit(pack, Vec3{0, 200, 0}) })
+		p := raidWipeRun(rig)
+		if !p.corpseRun(context.Background(), p.now().Add(time.Minute)) {
+			t.Fatalf("corpseRun = false (stop %q); want the pack waited out and the corpse reclaimed", p.stopReason)
+		}
+		if f.Rezzed {
+			t.Fatal("the stranger's offer was accepted")
+		}
+		if f.Declined != 1 {
+			t.Fatalf("declined = %d; want the stranger's offer refused once", f.Declined)
+		}
+		if f.Reclaims != 1 {
+			t.Fatalf("reclaims = %d; want the corpse reclaimed once the pack left", f.Reclaims)
+		}
+	})
+}
+
+// TestPlayCorpseRunReportsALostLinkAtTheDeadline: the corpse run's budget ends in the same instant the link dies. The
+// reclaim answers the deadline's own error, so the refusal alone cannot say which it was; the link's state does, and
+// the run stops `link-lost` rather than `recover` (#358 round 7).
+func TestPlayCorpseRunReportsALostLinkAtTheDeadline(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	f := rig.fake
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{30, 0, 0}, rig.route.Map
+	f.SelfPhase = PhaseGhost
+	f.CorpsePos, f.CorpseMap = Vec3{30, 0, 0}, rig.route.Map
+	f.ReclaimRefused = 1 << 30 // the server never answers: the run waits its whole budget out
+	window := 30 * time.Second
+	f.Clock.After(window-time.Second, func() { f.LinkDown = true })
+	p := raidWipeRun(rig)
+	if p.corpseRun(context.Background(), p.now().Add(window)) {
+		t.Fatal("corpseRun = true; want the lost link to end the recovery")
+	}
+	if p.stopReason != "link-lost" {
+		t.Fatalf("stop = %q; want link-lost (a spent deadline must not hide the dead link)", p.stopReason)
+	}
+	if f.Reclaims != 0 {
+		t.Fatalf("reclaims = %d; want none", f.Reclaims)
+	}
+}
+
+// TestPlayCorpseRunReQueriesAStaleCorpsePoint: the server's corpse point moves while the announced reclaim delay runs,
+// so the reclaim is refused as too far. The run asks where the corpse lies again instead of retrying the old point:
+// the new answer is walked to and reclaimed (#358 round 7).
+func TestPlayCorpseRunReQueriesAStaleCorpsePoint(t *testing.T) {
 	rig, _ := raidWipeRig(t)
 	f := rig.fake
 	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{60, 0, 0}, rig.route.Map
 	f.SelfPhase = PhaseDead
-	walks := 0
-	f.WalkBlock = func(ctx context.Context) error {
-		walks++
-		if walks >= 2 { // the portal walk is first; the corpse walk answers the lost link
-			return ErrLinkLost
-		}
-		return nil
+	f.ReclaimAfter = 2 * time.Second // the announced delay: the point moves while it runs
+	if err := f.Release(); err != nil {
+		t.Fatalf("release: %v", err)
 	}
+	f.SelfPos, f.GoldenOwner.SelfMap = Vec3{60, 0, 0}, rig.route.Map // back on the corpse's own ground
+	moved := Vec3{60, 100, 0}
+	f.Clock.After(time.Second, func() { f.CorpsePos = moved })
 	p := raidWipeRun(rig)
-	if next := p.wipe(context.Background()); next != "" {
-		t.Fatalf("wipe = %q; want the lost link to stop the recovery", next)
+	if !p.corpseRun(context.Background(), p.now().Add(time.Minute)) {
+		t.Fatalf("corpseRun = false (stop %q); want the corpse's new point walked to and reclaimed", p.stopReason)
 	}
-	if p.stopReason != "link-lost" {
-		t.Fatalf("stop = %q; want link-lost", p.stopReason)
+	if f.CorpseQueries < 2 {
+		t.Fatalf("corpse queries = %d; want the corpse asked for again after the stale point was refused", f.CorpseQueries)
+	}
+	if f.Reclaims != 1 {
+		t.Fatalf("reclaims = %d; want the corpse reclaimed once", f.Reclaims)
+	}
+	if left := dist3(f.SelfPos, moved); left > playCorpseReach {
+		t.Fatalf("the reclaim went out %.1f yd from the corpse's new point; want within %.0f yd", left, playCorpseReach)
 	}
 }

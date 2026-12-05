@@ -1015,6 +1015,8 @@ func (p *playPlayer) CorpseLocation(ctx context.Context) (driver.PlayCorpse, err
 		switch {
 		case errors.Is(err, ErrCorpseUnknown), errors.Is(err, ErrCorpseOnTransport), errors.Is(err, ErrNotReady):
 			return driver.PlayCorpse{}, driver.ErrNoCorpse
+		case errors.Is(err, ErrCorpseRefresh):
+			return driver.PlayCorpse{}, driver.ErrCorpseRefresh
 		}
 		return driver.PlayCorpse{}, playPortErr(err)
 	}
@@ -1057,9 +1059,17 @@ func (p *playPlayer) ReclaimCorpse(ctx context.Context, sent func()) error {
 		return driver.ErrReclaimTooEarly
 	case errors.Is(err, ErrCorpseTooFar):
 		return driver.ErrCorpseTooFar
+	case errors.Is(err, ErrCorpseUnknown):
+		return driver.ErrCorpseUnknown
+	case errors.Is(err, ErrCorpseRefresh):
+		return driver.ErrCorpseRefresh
 	}
 	return playPortErr(err)
 }
+
+// LinkDead reports whether the session's link has died. A call its own deadline ended answers the context's error
+// rather than ErrLinkLost, so the corpse run asks the link before it reads a spent budget as the recovery's own.
+func (p *playPlayer) LinkDead() bool { return p.s.linkDead() != nil }
 
 // Loot opens one corpse or one game object's window, votes greed on every roll the window starts (D-9), takes
 // everything and closes it, all through the session's loot flow. A corpse the dynamic flag does not show lootable is
