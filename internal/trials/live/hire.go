@@ -149,20 +149,37 @@ var (
 	hireCombatPoll = time.Second
 )
 
-// hireStateFight reads one hire's own `.tb state` row: whether it fights and
-// whether a row for it was read at all. Unlike the client's unit list (100
-// yd), the state answers wherever the hire stands.
-func hireStateFight(ctx context.Context, tb *tbcmd.Client, name string) (fighting, readable bool) {
+// hireSeenState is one hire's own readable position from a `.tb state` read:
+// the pre-teleport combat check keeps it so a stop reason still names the last
+// map and position when the arrival polls cannot read the state.
+type hireSeenState struct {
+	Map     uint32
+	X, Y, Z float64
+}
+
+// hireStateRow reads one hire's own `.tb state` row. Unlike the client's unit
+// list (100 yd), the state answers wherever the hire stands.
+func hireStateRow(ctx context.Context, tb *tbcmd.Client, name string) (tbcmd.BotState, bool) {
 	states, err := tb.State(ctx, name)
 	if err != nil {
-		return false, false
+		return tbcmd.BotState{}, false
 	}
 	for _, b := range states {
 		if strings.EqualFold(b.Name, name) {
-			return b.InCombat, true
+			return b, true
 		}
 	}
-	return false, false
+	return tbcmd.BotState{}, false
+}
+
+// hireStateFight reads one hire's own `.tb state` row: whether it fights and
+// whether a row for it was read at all.
+func hireStateFight(ctx context.Context, tb *tbcmd.Client, name string) (fighting, readable bool) {
+	b, ok := hireStateRow(ctx, tb, name)
+	if !ok {
+		return false, false
+	}
+	return b.InCombat, true
 }
 
 // stopHireOrders drops the hire's orders (`.tb order <hire> free`: no attack,
@@ -183,11 +200,16 @@ func stopHireOrders(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveS
 // hire reads out of combat or cannot be read (no proof of a fight: the
 // teleport's own answer decides), else the row's INVALID reason "hire <name>
 // in combat at setup" — the trial is not run, its teardown still restores the
-// kit.
-func clearHireSetupCombat(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSituation, name string) string {
-	fighting, readable := hireStateFight(ctx, tb, name)
-	if !readable || !fighting {
-		return ""
+// kit. The last readable state comes back with it (the arrival polls may not
+// read one), so a stop reason never loses a position this check saw.
+func clearHireSetupCombat(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSituation, name string) (string, *hireSeenState) {
+	b, readable := hireStateRow(ctx, tb, name)
+	if !readable {
+		return "", nil
+	}
+	seen := &hireSeenState{Map: b.Map, X: b.X, Y: b.Y, Z: b.Z}
+	if !b.InCombat {
+		return "", seen
 	}
 	sit.logf("hire %s starts the row in combat; dropping its orders and waiting up to %s", name, hireCombatWait)
 	stopHireOrders(ctx, tb, r, sit, name)
@@ -197,26 +219,29 @@ func clearHireSetupCombat(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit 
 		if ctx.Err() != nil {
 			break
 		}
-		fighting, readable = hireStateFight(ctx, tb, name)
+		b, readable = hireStateRow(ctx, tb, name)
+		if readable {
+			seen = &hireSeenState{Map: b.Map, X: b.X, Y: b.Y, Z: b.Z}
+		}
 		switch {
 		case !readable:
 			r.Marks.Add(map[string]any{"kind": "hire_combat", "bot": name, "ok": true,
 				"evidence": "the state read failed, so the teleport's own answer decides"})
-			return ""
-		case !fighting:
+			return "", seen
+		case !b.InCombat:
 			r.Marks.Add(map[string]any{"kind": "hire_combat", "bot": name, "ok": true,
 				"evidence": fmt.Sprintf("out of combat before the teleport (waited up to %s)", hireCombatWait)})
-			return ""
+			return "", seen
 		}
 	}
 	if ctx.Err() != nil {
-		return ""
+		return "", seen
 	}
 	why := fmt.Sprintf("hire %s in combat at setup", name)
 	r.Marks.Add(map[string]any{"kind": "hire_combat", "bot": name, "ok": false,
 		"evidence": fmt.Sprintf("%s: its own state still reads combat after a %s wait", why, hireCombatWait)})
 	sit.logf("%s", why)
-	return why
+	return why, seen
 }
 
 // bringHires puts every hire of the repeat in the arena and proves each within hireArenaRadius yards. Each hire is teleported by
@@ -232,9 +257,17 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 	retried := map[string]bool{}
 	arrived := map[string]bool{} // ever proven (the hire_brought marks and the retry cap)
 	held := map[string]bool{}    // the module accepted the stay order after that teleport
+	// preSeen keeps each hire's own readable state from the pre-teleport fight
+	// check: the arrival polls can fail to read it, and the stop reason must
+	// still be able to name the map and position that check saw.
+	preSeen := map[string]hireSeenState{}
 	if a != nil {
 		for _, h := range targets {
-			if why := clearHireSetupCombat(ctx, tb, r, sit, h.name); why != "" {
+			why, seen := clearHireSetupCombat(ctx, tb, r, sit, h.name)
+			if seen != nil {
+				preSeen[h.name] = *seen
+			}
+			if why != "" {
 				return why
 			}
 			if _, err := tb.Tele(ctx, h.name, uint32(a.Map), a.X, a.Y, a.Z); err != nil {
@@ -265,6 +298,17 @@ func bringHires(ctx context.Context, tb *tbcmd.Client, r *Repeat, sit *LiveSitua
 	// only a readable state in THIS pass may remove a hire.
 	lastStateMap := map[string]uint32{}
 	lastStateSeen := map[string]bool{}
+	// The pre-teleport state read counts as a readable position: when every
+	// arrival poll fails, the stop reason still names what it saw (smoke 7's
+	// far hire read once before its teleport and not at all after).
+	for name, seen := range preSeen {
+		lastStateMap[name] = seen.Map
+		lastStateSeen[name] = true
+		if a != nil && seen.Map == uint32(a.Map) {
+			stateDist[name] = math.Sqrt(sq(seen.X-a.X) + sq(seen.Y-a.Y) + sq(seen.Z-a.Z))
+			seenState[name] = true
+		}
+	}
 	start := sit.now()
 	deadline := start.Add(45 * time.Second)
 	for {
