@@ -416,18 +416,23 @@ func TestPlayWaitNearSummonInCombatRetries(t *testing.T) {
 // TestPlaySendsOnlyBotLines: the one send gate admits a bot-commands v1 line and the two whisper words, nothing else.
 func TestPlaySendsOnlyBotLines(t *testing.T) {
 	p := &playRun{}
-	for _, line := range []string{".tb run ragefire", ".gm fly", "hello", ".bot", ".bot run Botone", ".tele rfc", ".bot add"} {
+	for _, line := range []string{
+		".tb run ragefire", ".gm fly", "hello", ".bot", ".bot run Botone", ".teleport rfc", ".bot add",
+		".bot add Botone extra", ".bot revive Botone now", ".bot revive",
+	} {
 		if err := p.sendLine(line); err == nil {
 			t.Fatalf("%q passed the send gate", line)
 		}
 	}
-	for _, line := range []string{".bot add Botone", ".bot who", "release", "corpse run"} {
+	for _, line := range []string{
+		".bot add Botone", ".bot who", ".bot revive Botone", ".bot revive Botone here", "release", "corpse run",
+	} {
 		if err := p.sendLine(line); err != nil {
 			t.Fatalf("%q was refused by the send gate: %v", line, err)
 		}
 	}
-	if len(p.sent) != 4 {
-		t.Fatalf("the gate recorded %d lines; want 4", len(p.sent))
+	if len(p.sent) != 6 {
+		t.Fatalf("the gate recorded %d lines; want 6", len(p.sent))
 	}
 
 	rig := newPlayRig(t, nil)

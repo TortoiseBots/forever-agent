@@ -790,8 +790,9 @@ func (p *playRun) waitAlive(ctx context.Context, limit time.Duration) bool {
 }
 
 // wipe is the party's recovery: a wipe (every member down) spends one of the budget's wipes, a partial loss is only a
-// regroup; then the character's ghost walk, the two whispers for every dead bot ten seconds apart, and the wait until
-// all five stand together alive within 40 yd, at most 10 min. A recovery that cannot finish ends the run (§3.10).
+// regroup; then the character's ghost walk, the module's raise for every dead bot (retried while its refusal can pass;
+// the release and corpse-run whispers are the fallback), and the wait until all five stand together alive within
+// 40 yd, at most 10 min. A recovery that cannot finish ends the run (§3.10).
 func (p *playRun) wipe(ctx context.Context) string {
 	started := p.now()
 	deadline := started.Add(p.lim.Recover)
@@ -821,7 +822,7 @@ func (p *playRun) wipe(ctx context.Context) string {
 		}
 	}
 	// A bot down with the healer alive is the module's own raise, not a rescue: the run waits BotRez, while the
-	// party is out of combat, for the down bots to stand up, and only those still down get the whispers.
+	// party is out of combat, for the down bots to stand up. Whatever is still down is the raise ladder's below.
 	if p.healerCanRez() && len(p.downBots()) > 0 {
 		botDeadline := p.now().Add(p.lim.BotRez)
 		for len(p.downBots()) > 0 && !p.aggro() && p.now().Before(botDeadline) {
@@ -836,29 +837,12 @@ func (p *playRun) wipe(ctx context.Context) string {
 	}
 	// A dead bot whose leader is alive in the instance is raised by the module's own command and brought to the
 	// leader: a commanded bot inside a dungeon waits at its body, so the release whispers would leave it a ghost that
-	// cannot run back there (2026-12-06, try 2). A refused raise (a cooldown, a fight, a module without the verb)
-	// falls back to the whispers for whatever is still down.
-	for _, name := range p.downBots() {
-		if !p.reviveBot(ctx, name) {
-			return ""
-		}
-	}
-	if down := p.downBots(); len(down) > 0 {
-		for _, name := range down {
-			if !p.whisper(ctx, name, botcmd.WhisperRelease) {
-				return ""
-			}
-		}
-		if !p.sleep(ctx, p.lim.CorpseWord) {
-			return ""
-		}
-		for _, name := range p.downBots() {
-			if !p.whisper(ctx, name, botcmd.WhisperCorpseRun) {
-				return ""
-			}
-		}
-	}
+	// cannot run back there (2026-12-06, try 2). The raise is tried in the wait loop below and retried while a
+	// refusal can still pass (the party in combat, the raise stamp's cooldown): a single refusal is not the member's
+	// end. The release and corpse-run whispers are the fallback for a raise the module will not take at all.
+	raise := newRaiseWait()
 	followed := map[string]bool{}
+	followedAt := map[string]time.Time{}
 	summoner := newSummonWaiter()
 	lastWait := started
 	statsAt := time.Time{}
@@ -876,6 +860,17 @@ func (p *playRun) wipe(ctx context.Context) string {
 		}
 		if !p.now().Before(deadline) {
 			p.stop("wipe-unrecovered")
+			return ""
+		}
+		// A dead member is raised here, and a refusal that can pass is tried again on the summons' own spacing: the
+		// party in combat is waited out, the raise stamp's cooldown is waited for, and a `here` the summon stamp
+		// refuses is retried without it (the bot is then fetched by the live-bot follow/summon path below).
+		if now := p.now(); !p.raiseDownBots(ctx, &raise, now) {
+			return ""
+		}
+		// The whispers are the raise's fallback, and only for what it refused: a member whose raise came through
+		// must never be whispered down from a roster that has not caught up yet.
+		if !p.whisperSpentRaises(ctx, &raise) {
 			return ""
 		}
 		// The check's numbers must be fresh: the roster is only as fresh as the server's last push, and a bot raised,
@@ -927,6 +922,13 @@ func (p *playRun) wipe(ctx context.Context) string {
 						return ""
 					}
 					followed[name] = true
+					followedAt[name] = now
+					continue
+				}
+				// A live member on the leader's own map can walk to it: the follow gets the regroup path's own
+				// window (the summon's SummonAt, 90 s) before the recovery summons it. A member on another map
+				// cannot walk across and is summoned at once.
+				if now.Sub(followedAt[name]) < p.lim.SummonAt && p.walksHome(name) {
 					continue
 				}
 				if !summoner.step(p, ctx, name, now, p.lim.SummonArrive, nil) {
@@ -1043,21 +1045,228 @@ func (p *playRun) downBots() []string {
 	return out
 }
 
-// reviveBot raises one dead member of the party with the module's own `.bot revive <bot> here`, the command for a
-// commanded bot whose body waits inside an instance; it reports false only when the run stopped (the channel failed).
-// A refusal is the module's answer and leaves the member down, for the whispers the caller still sends.
-func (p *playRun) reviveBot(ctx context.Context, name string) bool {
-	rep, err := p.ports.Owner.Revive(ctx, name, true)
+// reviveBot raises one dead member of the party with the module's own `.bot revive <bot> [here]`, the command for a
+// commanded bot whose body waits inside an instance. The line goes through the run's send gate like every other line
+// (D-3); the Owner call is the channel that carries it. A refusal is the module's answer — the raise ladder decides
+// whether it is tried again — and any other error ends the run.
+func (p *playRun) reviveBot(ctx context.Context, name string, here bool) (botcmd.Reply, error) {
+	arg := ""
+	if here {
+		arg = "here"
+	}
+	line, err := botcmd.Line(botcmd.VerbRevive, name, arg)
+	if err != nil {
+		p.stop("revive")
+		return botcmd.Reply{}, err
+	}
+	if err := p.sendLine(line); err != nil {
+		p.stop("revive")
+		return botcmd.Reply{}, err
+	}
+	rep, err := p.ports.Owner.Revive(ctx, name, here)
 	switch {
 	case err == nil:
-		p.rec.Event(p.now(), "bot_revive", map[string]any{"bot": p.slot(name), "here": true})
-		return true
+		p.rec.Event(p.now(), "bot_revive", map[string]any{"bot": p.slot(name), "here": here})
 	case errors.Is(err, botcmd.ErrRefused):
 		p.rec.Event(p.now(), "bot_revive_refused", map[string]any{"bot": p.slot(name), "code": rep.Code})
+	default:
+		p.playerErr(err, "revive")
+	}
+	return rep, err
+}
+
+// raiseWait tracks the recovery's raise retries: one dead member's ladder from its first `refused` answer to the
+// raise that takes or the refusal it cannot pass, and the whisper fallback's progress when it cannot.
+type raiseWait struct {
+	// stage is the member's raise: 0 untried, 1 retrying, 2 raised or spent. raised is a raise the module took;
+	// refused whether it refused one (the whisper fallback's set); noHere whether `here` was dropped.
+	stage   map[string]int
+	raised  map[string]bool
+	refused map[string]bool
+	noHere  map[string]bool
+	// retryAt is when the next attempt may go, combatUntil the window an in-combat refusal is waited out in.
+	retryAt     map[string]time.Time
+	combatUntil map[string]time.Time
+	// released and corpsed are the whisper fallback's two words, releasedAt when the first went out.
+	released   map[string]bool
+	releasedAt map[string]time.Time
+	corpsed    map[string]bool
+	// askedAt is when a member's fresh stats were asked for the whisper check that waits on them; cleared is a member
+	// a fresh read showed up, which no whisper is ever sent to.
+	askedAt map[string]time.Time
+	cleared map[string]bool
+}
+
+func newRaiseWait() raiseWait {
+	return raiseWait{
+		stage: map[string]int{}, raised: map[string]bool{}, refused: map[string]bool{}, noHere: map[string]bool{},
+		retryAt: map[string]time.Time{}, combatUntil: map[string]time.Time{},
+		released: map[string]bool{}, releasedAt: map[string]time.Time{}, corpsed: map[string]bool{},
+		askedAt: map[string]time.Time{}, cleared: map[string]bool{},
+	}
+}
+
+// spent reports a raise the module will not take: the member is left to the whisper fallback.
+func (w *raiseWait) spent(name string) bool { return w.stage[name] >= 2 && !w.raised[name] }
+
+// step attempts or advances one raise retry for name. A refusal that can pass is retried on the summons' own spacing
+// (summonRetryEvery), an in-combat one only after the fight (or the fight's window), an on-cooldown `here` is retried
+// WITHOUT `here` at once — the summon stamp refuses the destination, not the raise — and a raise stamp's own cooldown
+// is waited out like a summon's. Every other refusal spends the raise. It reports false only when the run stopped.
+func (w *raiseWait) step(p *playRun, ctx context.Context, name string, now time.Time) bool {
+	if w.stage[name] >= 2 {
 		return true
 	}
-	p.playerErr(err, "revive")
-	return false
+	if until := w.retryAt[name]; !until.IsZero() {
+		if now.Before(until) {
+			return true
+		}
+		w.retryAt[name] = time.Time{}
+	}
+	if until := w.combatUntil[name]; !until.IsZero() && p.inCombat() {
+		if !now.Before(until) {
+			w.stage[name] = 2
+			return true
+		}
+		// The party is still fighting: the raise can only be refused, so spare the command channel.
+		w.retryAt[name] = now.Add(summonRetryEvery)
+		return true
+	}
+	here := !w.noHere[name]
+	rep, err := p.reviveBot(ctx, name, here)
+	if err != nil && !errors.Is(err, botcmd.ErrRefused) {
+		return false
+	}
+	switch {
+	case err == nil:
+		w.stage[name] = 2
+		w.raised[name] = true
+	case errors.Is(err, botcmd.ErrRefused):
+		w.refused[name] = true
+		switch rep.Code {
+		case "in-combat":
+			if w.combatUntil[name].IsZero() {
+				w.combatUntil[name] = now.Add(p.lim.Fight)
+				p.rec.Event(now, "bot_revive_combat", map[string]any{"bot": p.slot(name), "wait_seconds": p.lim.Fight.Seconds()})
+			}
+			if !now.Before(w.combatUntil[name]) {
+				w.stage[name] = 2
+				return true
+			}
+			w.stage[name] = 1
+			w.retryAt[name] = now.Add(summonRetryEvery)
+		case "on-cooldown":
+			if !here {
+				w.stage[name] = 1
+				w.retryAt[name] = now.Add(p.lim.SummonWait)
+				p.rec.Event(now, "bot_revive_cooldown", map[string]any{"bot": p.slot(name), "wait_seconds": p.lim.SummonWait.Seconds()})
+				return true
+			}
+			// The summon stamp refused `here` (the bot was brought or raised here moments ago): the raise itself
+			// may still stand, so the retry drops it and the live-bot follow/summon path fetches the bot it left.
+			w.noHere[name] = true
+			w.stage[name] = 1
+			w.retryAt[name] = now
+			p.rec.Event(now, "bot_revive_no_here", map[string]any{"bot": p.slot(name), "reply": rep.Text})
+		case "teleporting", "requester-dead", "in-run":
+			w.stage[name] = 1
+			w.retryAt[name] = now.Add(summonRetryEvery)
+		default:
+			w.stage[name] = 2
+		}
+	}
+	return true
+}
+
+// raiseDownBots attempts or advances one raise for every bot the roster still shows down.
+func (p *playRun) raiseDownBots(ctx context.Context, w *raiseWait, now time.Time) bool {
+	for _, name := range p.downBots() {
+		if !w.step(p, ctx, name, now) {
+			return false
+		}
+	}
+	return true
+}
+
+// whisperSpentRaises is the raise's fallback: a member whose raise the module refused, whose raise is spent, and that
+// a fresh roster read still shows down gets the two whisper words of the module's chat grammar, `release` then
+// `corpse run` CorpseWord apart. A raise that came through is never whispered: a lagging roster must not make a
+// raised bot a ghost.
+func (p *playRun) whisperSpentRaises(ctx context.Context, w *raiseWait) bool {
+	now := p.now()
+	for _, name := range p.members() {
+		if !w.spent(name) || !w.refused[name] || w.cleared[name] {
+			continue
+		}
+		switch {
+		case !w.released[name]:
+			down, ready, ok := p.freshDown(ctx, w, name, now)
+			if !ok {
+				return false
+			}
+			if !ready {
+				continue
+			}
+			if !down {
+				w.cleared[name] = true
+				continue
+			}
+			if !p.whisper(ctx, name, botcmd.WhisperRelease) {
+				return false
+			}
+			w.released[name] = true
+			w.releasedAt[name] = now
+		case !w.corpsed[name] && !now.Before(w.releasedAt[name].Add(p.lim.CorpseWord)):
+			down, ready, ok := p.freshDown(ctx, w, name, now)
+			if !ok {
+				return false
+			}
+			if !ready {
+				continue
+			}
+			w.corpsed[name] = true
+			if !down {
+				continue
+			}
+			if !p.whisper(ctx, name, botcmd.WhisperCorpseRun) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// freshDown is the whisper check's roster read for one member: the member's stats are asked for first, and the read
+// is taken once the answer has had recoverRefreshEvery to arrive (ready false while that wait runs). ok is false only
+// when the run stopped on a lost link.
+func (p *playRun) freshDown(ctx context.Context, w *raiseWait, name string, now time.Time) (down, ready, ok bool) {
+	asked, pending := w.askedAt[name]
+	if !pending {
+		if m, found := findMember(p.roster(), name); found && !m.GUID.IsZero() {
+			if err := p.ports.Group.RequestStats(ctx, []wire.GUID{m.GUID}); err != nil {
+				if errors.Is(err, ErrLinkLost) {
+					p.linkLost()
+					return false, false, false
+				}
+				p.rec.Event(now, "revive_stats_error", map[string]any{"bot": p.slot(name), "error": err.Error()})
+			}
+		}
+		w.askedAt[name] = now
+		return false, false, true
+	}
+	if now.Sub(asked) < recoverRefreshEvery {
+		return false, false, true
+	}
+	delete(w.askedAt, name)
+	m, found := findMember(p.roster(), name)
+	return !found || m.Dead || m.Ghost, true, true
+}
+
+// walksHome says whether a live member stands on the leader's map and can walk to it: the recovery's follow gets the
+// regroup path's window for such a member before it summons it.
+func (p *playRun) walksHome(name string) bool {
+	m, ok := findMember(p.roster(), name)
+	return ok && m.Online && !m.Dead && !m.Ghost && m.Map == p.selfMap
 }
 
 // liveFarBots are the bots of the recovery's far set that are not down: the recovery fetches those while the dead

@@ -94,6 +94,12 @@ type PlayFake struct {
 	// own answer for a bot it may not raise (in combat, on a cooldown, a live bot). The run then falls back to the
 	// corpse-run whispers.
 	ReviveRefuse map[string]string
+	// ReviveHereRefuse names the bots whose `.bot revive <bot> here` is refused with the code given while a raise
+	// without `here` still stands: the module's summon stamp refusing the destination after a recent summon.
+	ReviveHereRefuse map[string]string
+	// ReviveRefuseOnce names the bots whose next `.bot revive` is refused once: the fight that passes or the stamp
+	// that runs out, which a retried raise meets.
+	ReviveRefuseOnce map[string]string
 	// Graveyard is where a released ghost stands, on the plan's portal map: the plan's portal, 40 yd out, unless a test
 	// scripts another point.
 	Graveyard Vec3
@@ -295,6 +301,7 @@ func NewPlayFake(route *Route, clock *VClock, self string, bots ...string) *Play
 		GoldenOwner: owner, Route: route, SelfName: self, SelfPhase: PhaseAlive,
 		BotPos: map[string]Vec3{}, BotHP: map[string][2]int{}, Moved: map[string]bool{}, Stuck: map[string]bool{},
 		NoAnswer: map[string]bool{}, RosterOffline: map[string]bool{}, ReviveRefuse: map[string]string{},
+		ReviveHereRefuse: map[string]string{}, ReviveRefuseOnce: map[string]string{},
 		Rolls: map[wire.GUID][]string{}, NoLoot: map[wire.GUID]bool{},
 		NoAggro: map[wire.GUID]int{}, UseNoChange: map[uint32]bool{},
 		BotPower: map[string][3]int{}, BotRegen: map[string]int{}, powerAt: map[string]time.Time{},
@@ -825,7 +832,7 @@ func (m *PlayModule) Summon(ctx context.Context, name string) (botcmd.Reply, err
 }
 
 // Revive is `.bot revive <bot> here`: a dead bot is raised and brought next to the agent, unless ReviveRefuse names
-// the module's refusal for it.
+// the module's refusal for it (ReviveHereRefuse when the refusal is the `here` alone, ReviveRefuseOnce for one attempt).
 func (m *PlayModule) Revive(ctx context.Context, name string, here bool) (botcmd.Reply, error) {
 	arg := ""
 	if here {
@@ -834,8 +841,16 @@ func (m *PlayModule) Revive(ctx context.Context, name string, here bool) (botcmd
 	if line, err := botcmd.Line(botcmd.VerbRevive, name, arg); err == nil {
 		m.f.act(line)
 	}
-	if code := m.f.ReviveRefuse[strings.ToLower(name)]; code != "" {
+	key := strings.ToLower(name)
+	if code := m.f.ReviveRefuse[key]; code != "" {
 		return m.GoldenOwner.refuse(botcmd.VerbRevive, name, code, "the module may not raise that bot")
+	}
+	if code := m.f.ReviveHereRefuse[key]; code != "" && here {
+		return m.GoldenOwner.refuse(botcmd.VerbRevive, name, code, "the module may not bring that bot")
+	}
+	if code := m.f.ReviveRefuseOnce[key]; code != "" {
+		delete(m.f.ReviveRefuseOnce, key)
+		return m.GoldenOwner.refuse(botcmd.VerbRevive, name, code, "the module may not raise that bot yet")
 	}
 	return m.GoldenOwner.Revive(ctx, name, here)
 }

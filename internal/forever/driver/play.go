@@ -1959,6 +1959,11 @@ func (p *playRun) sendLine(line string) error {
 		if len(words) != 1 {
 			return fmt.Errorf("driver: %q is not a bot-commands v1 line", line)
 		}
+	case botcmd.VerbRevive:
+		// revive is the one v1 verb with an argument: the bot and, when the raise brings it, the word `here`.
+		if len(words) != 2 && !(len(words) == 3 && words[2] == "here") {
+			return fmt.Errorf("driver: %q is not a bot-commands v1 line", line)
+		}
 	default:
 		if len(words) != 2 {
 			return fmt.Errorf("driver: %q is not a bot-commands v1 line", line)

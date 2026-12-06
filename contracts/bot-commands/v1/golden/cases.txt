@@ -103,8 +103,8 @@
 
 # case: revive-refused
 > .bot revive Botone here
-< TortoiseBots: revive Botone: refused not-dead: it is alive
-= verb=revive bot=Botone ok=false code=not-dead text=it is alive
+< TortoiseBots: revive: refused not-dead: nothing to raise
+= verb=revive bot= ok=false code=not-dead text=nothing to raise
 
 # case: who-none
 > .bot who
