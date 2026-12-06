@@ -396,18 +396,25 @@ func playLineAllowed(text string) bool {
 		return true
 	}
 	parts := strings.Split(text, " ")
-	if len(parts) < 2 || len(parts) > 3 || parts[0] != ".bot" {
+	if len(parts) < 2 || len(parts) > 4 || parts[0] != ".bot" {
 		return false
 	}
 	verb, ok := botcmd.ParseVerb(parts[1])
 	if !ok {
 		return false
 	}
-	bot := ""
-	if len(parts) == 3 {
+	bot, arg := "", ""
+	if len(parts) >= 3 {
 		bot = parts[2]
 	}
-	line, err := botcmd.Line(verb, bot, "")
+	if len(parts) == 4 {
+		// The one four-word line: `.bot revive <bot> here`, the raise that brings the bot next to the agent.
+		if verb != botcmd.VerbRevive || parts[3] != "here" {
+			return false
+		}
+		arg = parts[3]
+	}
+	line, err := botcmd.Line(verb, bot, arg)
 	return err == nil && line == text
 }
 

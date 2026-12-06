@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/pjerra/forever-agent/internal/dungeon"
+	"github.com/pjerra/forever-agent/internal/forever/party"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
 	"github.com/pjerra/forever-agent/internal/navmesh"
 )
@@ -328,6 +329,37 @@ func TestPlayWalkBackFightKeepsTheInstancePull(t *testing.T) {
 	rig.fake.AddUnit(Unit{GUID: pack2, Entry: 11319, Pos: Vec3{42, 12, 0}, Target: rig.fake.selfGUID, HP: 100000, MaxHP: 100000})
 	if next := p.afterDeath(); next != StateFight {
 		t.Fatalf("afterDeath = %q; want FIGHT: the instance's fight is still on", next)
+	}
+}
+
+// TestPlayWalkBackFightFollowsTheAdds: the walk-back fight starts from the one unit the leader met; two more units
+// join and attack the party. Once the first is down the leader marks and attacks one of them instead of standing idle.
+func TestPlayWalkBackFightFollowsTheAdds(t *testing.T) {
+	first, addA, addB := fightGUID(41), fightGUID(42), fightGUID(43)
+	rig := newPlayFightRig(t, playFightPlan(), func(f *PlayFake) {
+		f.SpawnBosses()
+		f.ReleaseAlive = true
+	})
+	p := newPlayRun(rig.route, rig.ports, rig.cfg)
+	p.refreshSelf()
+	p.deadFrom = StateFight
+	self := rig.fake.selfGUID
+	// The first unit dies on the first tick; the adds take several.
+	u := Unit{GUID: first, Entry: 900, Pos: Vec3{100, 0, 0}, Target: self, HP: playHitPerTick, MaxHP: playHitPerTick}
+	rig.fake.AddUnit(u)
+	rig.fake.AddUnit(Unit{GUID: addA, Entry: 901, Pos: Vec3{102, 0, 0}, Target: self, HP: 6 * playHitPerTick, MaxHP: 6 * playHitPerTick})
+	rig.fake.AddUnit(Unit{GUID: addB, Entry: 901, Pos: Vec3{104, 0, 0}, Target: self, HP: 6 * playHitPerTick, MaxHP: 6 * playHitPerTick})
+	if !p.outsideFight(context.Background(), u) {
+		t.Fatalf("the outside fight did not end as a win (stop %q)", p.stopReason)
+	}
+	var onAdd bool
+	for _, m := range rig.fake.Marks {
+		if m.Mark == party.MarkSkull && (m.Target == addA || m.Target == addB) {
+			onAdd = true
+		}
+	}
+	if !onAdd {
+		t.Fatalf("marks = %v; want the skull on one of the adds once the first unit was down", rig.fake.Marks)
 	}
 }
 

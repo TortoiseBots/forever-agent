@@ -3,6 +3,7 @@ package driver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -100,6 +101,9 @@ type PlayFake struct {
 	// ReviveRefuseOnce names the bots whose next `.bot revive` is refused once: the fight that passes or the stamp
 	// that runs out, which a retried raise meets.
 	ReviveRefuseOnce map[string]string
+	// ReviveError names the bots whose `.bot revive` fails with a transport-style error (not a refusal): the line gate
+	// refusing it, a command channel that broke.
+	ReviveError map[string]string
 	// Graveyard is where a released ghost stands, on the plan's portal map: the plan's portal, 40 yd out, unless a test
 	// scripts another point.
 	Graveyard Vec3
@@ -301,7 +305,7 @@ func NewPlayFake(route *Route, clock *VClock, self string, bots ...string) *Play
 		GoldenOwner: owner, Route: route, SelfName: self, SelfPhase: PhaseAlive,
 		BotPos: map[string]Vec3{}, BotHP: map[string][2]int{}, Moved: map[string]bool{}, Stuck: map[string]bool{},
 		NoAnswer: map[string]bool{}, RosterOffline: map[string]bool{}, ReviveRefuse: map[string]string{},
-		ReviveHereRefuse: map[string]string{}, ReviveRefuseOnce: map[string]string{},
+		ReviveHereRefuse: map[string]string{}, ReviveRefuseOnce: map[string]string{}, ReviveError: map[string]string{},
 		Rolls: map[wire.GUID][]string{}, NoLoot: map[wire.GUID]bool{},
 		NoAggro: map[wire.GUID]int{}, UseNoChange: map[uint32]bool{},
 		BotPower: map[string][3]int{}, BotRegen: map[string]int{}, powerAt: map[string]time.Time{},
@@ -842,6 +846,9 @@ func (m *PlayModule) Revive(ctx context.Context, name string, here bool) (botcmd
 		m.f.act(line)
 	}
 	key := strings.ToLower(name)
+	if msg := m.f.ReviveError[key]; msg != "" {
+		return botcmd.Reply{}, errors.New(msg)
+	}
 	if code := m.f.ReviveRefuse[key]; code != "" {
 		return m.GoldenOwner.refuse(botcmd.VerbRevive, name, code, "the module may not raise that bot")
 	}

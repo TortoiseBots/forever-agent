@@ -846,6 +846,37 @@ func runSpentRaise(t *testing.T, code string) (*Result, *playRig) {
 	return Play(context.Background(), rig.route, rig.ports, rig.cfg), rig
 }
 
+// TestPlayReviveErrorSaysWhyTheRunStopped: a raise that fails with an error that is no refusal and no lost link stops
+// the run as `revive`, and the trace says which bot, whether it was the `here` form, and the error.
+func TestPlayReviveErrorSaysWhyTheRunStopped(t *testing.T) {
+	wiped := false
+	rig := newPlayFightRig(t, playFightPlan(), func(f *PlayFake) {
+		f.AddUnit(Unit{GUID: fightGUID(1), Entry: 11320, Pos: Vec3{38, 8, 0}})
+		f.AddUnit(Unit{GUID: fightGUID(2), Entry: 11319, Pos: Vec3{42, 12, 0}})
+		f.SpawnBosses()
+		f.ReviveError["botfour"] = "line gate says no"
+		f.OnFightTick = func(f *PlayFake) {
+			if wiped {
+				return
+			}
+			wiped = true
+			playWipe(f)
+		}
+	})
+	rig.cfg.Out = t.TempDir()
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "revive" {
+		t.Fatalf("stop = %q; want revive", res.Stop)
+	}
+	evs := playTraceEvents(t, res, "bot_revive_error")
+	if len(evs) != 1 {
+		t.Fatalf("bot_revive_error came %d time(s); want one", len(evs))
+	}
+	if !strings.Contains(fmt.Sprint(evs[0]), "line gate says no") {
+		t.Fatalf("bot_revive_error %v; want the error text", evs[0])
+	}
+}
+
 // TestPlayRecoveryTakesAnInRunRefusalAsSpent: `in-run` is the module's permission verdict on a bot a .tb run drives, so
 // no retry passes it: the one refused line is the raise, and the whispers are the fallback at once.
 func TestPlayRecoveryTakesAnInRunRefusalAsSpent(t *testing.T) {

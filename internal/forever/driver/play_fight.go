@@ -2483,6 +2483,9 @@ func (p *playRun) fight(ctx context.Context, outside bool) string {
 		now := p.now()
 		live, extra := p.engaged(units)
 		adds = max(adds, extra)
+		if outside {
+			p.adoptOutsideAdds(units)
+		}
 		switch {
 		case live > 0:
 			calm, idle = time.Time{}, time.Time{}
@@ -3478,6 +3481,21 @@ func (p *playRun) noteBossSummons(units []Unit) {
 		if slices.Contains(leg.Boss.Tactics.KillFirst, u.Entry) {
 			p.pullSet = append(p.pullSet, u.GUID)
 		}
+	}
+}
+
+// adoptOutsideAdds puts every live unit that is on a party member into the walk-back fight's set. The walk's fight
+// starts from the one unit the leader met, so the units that join it (the rest of the camp, a neighbour pulled by the
+// noise) are not in nextSkull's set and the leader would stand idle once the first one is down. A unit the current
+// boss's tactics protect (never_target) is left out, as engaged leaves it out. Only the walk's fights use it: the
+// instance's pull counts a unit it did not bring as an add and keeps its own order.
+func (p *playRun) adoptOutsideAdds(units []Unit) {
+	for _, u := range units {
+		if u.Dead || u.Friendly || !p.partyMember(u.Target) || p.neverTarget(u.Entry) ||
+			slices.Contains(p.pullSet, u.GUID) {
+			continue
+		}
+		p.pullSet = append(p.pullSet, u.GUID)
 	}
 }
 

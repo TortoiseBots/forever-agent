@@ -1070,6 +1070,8 @@ func (p *playRun) reviveBot(ctx context.Context, name string, here bool) (botcmd
 	case errors.Is(err, botcmd.ErrRefused):
 		p.rec.Event(p.now(), "bot_revive_refused", map[string]any{"bot": p.slot(name), "code": rep.Code})
 	default:
+		// Not a refusal and not a lost link: say why before the run stops, so a `revive` stop carries its cause.
+		p.rec.Event(p.now(), "bot_revive_error", map[string]any{"bot": p.slot(name), "here": here, "error": err.Error()})
 		p.playerErr(err, "revive")
 	}
 	return rep, err
