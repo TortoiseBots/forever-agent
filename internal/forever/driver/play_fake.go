@@ -38,6 +38,12 @@ type PlayVote struct {
 	Vote   string
 }
 
+// PlayCast is one spell the run cast through its Player port: the brain's choice on the fight's tick.
+type PlayCast struct {
+	Spell  uint32
+	Target wire.GUID
+}
+
 // PlayFake is the player run's GroupPort, PlayerPort, World and Walker over one virtual clock; its Module is the
 // Owner port over the same bot table.
 //
@@ -141,6 +147,7 @@ type PlayFake struct {
 	// the corpses it tried and may not loot. Votes is every roll the character answered greed (§3.7, D-9).
 	Selected    wire.GUID
 	Attacked    wire.GUID
+	Casts       []PlayCast
 	Looted      []wire.GUID
 	LootRefused []wire.GUID
 	Votes       []PlayVote
@@ -1128,6 +1135,13 @@ func (f *PlayFake) StopAttack() error {
 	f.Attacked = wire.GUID{}
 	f.Stops++
 	return nil
+}
+
+// Cast records one spell the run cast through the cast port. The scripted world has no cast data to refuse; the
+// live port is the session's own (world.playPlayer.Cast).
+func (f *PlayFake) Cast(_ context.Context, spell uint32, target wire.GUID) (string, error) {
+	f.Casts = append(f.Casts, PlayCast{Spell: spell, Target: target})
+	return "success", nil
 }
 
 // SetCast makes one unit cast a spell (0 stops it): a boss's cast the leader's move_out reads.

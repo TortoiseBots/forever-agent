@@ -77,8 +77,8 @@ func TestBossRowsAmbiguousRealPlans(t *testing.T) {
 		plan string
 		want []uint32
 	}{
-		{"zul_gurub", []uint32{11361}}, // review round 2: the hall's east side (the guard, the north camp and the lone mistresses) is its own pull groups again, so the Jin'do boss row has no First list or radius and 14825/14882/14883 are not its adds; only Thekal's tiger 11361 is trash that is also a boss add
-		{"deadmines", []uint32{657, 1731, 3450}},
+		{"zul_gurub", []uint32{11361}},     // review round 2: the hall's east side (the guard, the north camp and the lone mistresses) is its own pull groups again, so the Jin'do boss row has no First list or radius and 14825/14882/14883 are not its adds; only Thekal's tiger 11361 is trash that is also a boss add
+		{"deadmines", []uint32{657, 1731}}, // 3450 (the Turtle Defias Companion first add) left the plan in the 2026-12-05 Forever import: ForeverCore summons none and the row could never match a map-36 spawn
 		{"uldaman", []uint32{4847, 4853, 4855, 4863, 7030}},
 		{"wailing_caverns", []uint32{3840, 5756, 5761, 8886}}, // zandara dropped: Kolkar Truthseekers 61966 and Explorers 61967 are no longer trash, and Vangros took the west-wing trash (5053, 5056) with it
 		{"naxxramas", nil},
