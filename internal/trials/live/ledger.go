@@ -1,8 +1,6 @@
 package live
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -49,15 +47,6 @@ func NewLedger(path string) *Ledger {
 		l.rows = append(l.rows, row)
 	}
 	return l
-}
-
-// newRunID is a fresh id for one process run: 8 random bytes in hex.
-func newRunID() string {
-	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "run-" + nowISO()
-	}
-	return hex.EncodeToString(b[:])
 }
 
 // RunID is the id this ledger stamps on every row it writes.
