@@ -444,25 +444,55 @@ func (p *playRun) revivePace(ctx context.Context) bool {
 	return true
 }
 
-// raidRaiseGround is the raid's guard on every raise line the party recovery's ladder sends: the raise goes out only
-// from ground that holds, so the leader must be alive on the instance's own map (`here` would otherwise raise the bot
-// outside) and clear of every live hostile within reviveSafeYd. The ground is read again before every line, because a
-// pack can walk onto it between the raises, a retry and the watch; a pack that has sends the leader back to
-// reviveSafeSpot, and a spot that never clears ends the recovery there. It reports whether the run may go on.
-func (p *playRun) raidRaiseGround(ctx context.Context) bool {
+// raidLineReady is the raid's last read before a raise line: it paces the line (revivePace), then reads the ground. The
+// leader must be alive on the instance's own map (`here` would otherwise raise the bot outside) and clear of every live
+// hostile within reviveSafeYd, or the recovery goes back to reviveSafeSpot; a raise without `here` stands the bot up at
+// its corpse, so that ground is read too (raidCorpseClear). The ground is read again before every line, because a pack
+// can walk onto it between the raises, a retry and the watch. send is false when the line must not go out now (the
+// recovery's deadline passed, or the corpse's ground is not clear: the ladder asks again on its own spacing); ok is false
+// when the run stopped.
+func (p *playRun) raidLineReady(ctx context.Context, w *raiseWait, name string, here bool) (send, ok bool) {
+	if !p.revivePace(ctx) {
+		return false, false
+	}
+	if p.recoveryOver(p.recoverUntil) {
+		return false, true // the loop's own deadline check ends the run
+	}
 	p.refreshSelf()
 	if p.ports.Player.Phase() != PhaseAlive {
 		p.stop("revive walk: leader died")
-		return false
+		return false, false
 	}
 	if p.selfMap != p.route.Map {
 		p.stop("recover")
-		return false
+		return false, false
 	}
 	if near := p.reviveNearestYd(p.self, p.ports.World.Units()); near <= reviveSafeYd {
-		return p.reviveSafeSpot(ctx, p.recoverUntil)
+		if !p.reviveSafeSpot(ctx, p.recoverUntil) {
+			return false, false
+		}
+		p.lastReviveLine = p.now()
+		if p.recoveryOver(p.recoverUntil) {
+			return false, true
+		}
 	}
-	return true
+	if !here && !p.raidCorpseClear(name) {
+		// The raise would stand the bot up where it fell, next to a live pack: wait for the pack, or for `here`.
+		w.retryAt[name] = p.now().Add(reviveRetry)
+		return false, true
+	}
+	return true, true
+}
+
+// raidCorpseClear reports whether a raise at the bot's own corpse lands clear of every live hostile: the member's last
+// roster position, when it is on the raid's own map. A bot the roster cannot place (no row, another map, no position)
+// is not read, so a raise that cannot be checked is the watch's to catch rather than a recovery that never starts.
+func (p *playRun) raidCorpseClear(name string) bool {
+	m, ok := findMember(p.roster(), name)
+	if !ok || m.Map != p.route.Map || m.Pos == (Vec3{}) {
+		return true
+	}
+	return p.reviveNearestYd(m.Pos, p.ports.World.Units()) > reviveSafeYd
 }
 
 // rearmRaised watches a raid's raised bots for reviveWatch: a bot the roster reads down on reviveDownPolls consecutive
@@ -481,7 +511,7 @@ func (p *playRun) rearmRaised(w *raiseWait, now time.Time) bool {
 			continue
 		}
 		if !p.downNamed(name) {
-			w.up[name], w.downReads[name] = false, 0
+			w.up[name], w.downReads[name], w.confirmed[name] = false, 0, false
 			continue
 		}
 		if w.up[name] {
@@ -494,6 +524,15 @@ func (p *playRun) rearmRaised(w *raiseWait, now time.Time) bool {
 		}
 		w.downReads[name] = 0
 		w.deaths[name]++
+		if w.deaths[name] > reviveExtraRaises && !w.confirmed[name] {
+			// The last death ends the run, so one more read, after a fresh stats request, has to agree: two reads of
+			// one stale row are no reason to stop a recovery whose last raise took.
+			w.confirmed[name] = true
+			w.deaths[name]--
+			w.downReads[name] = reviveDownPolls - 1
+			p.requestMemberStats(context.Background(), name)
+			continue
+		}
 		if w.deaths[name] > reviveExtraRaises {
 			p.rec.Event(now, "revive_loop", map[string]any{"bot": p.slot(name), "deaths": w.deaths[name]})
 			p.stop(fmt.Sprintf("revive loop: %s died %d times", p.slot(name), w.deaths[name]))
@@ -513,16 +552,21 @@ func (p *playRun) rearmRaised(w *raiseWait, now time.Time) bool {
 
 // raidStaleRow answers a watch's re-raise that the module refused `not dead`: the dead rows were a stale push, so the
 // death count clears, the member is asked for its fresh state, and the watch runs out from the raise it already had.
-// It reports false when the member has no roster row to ask about (the refusal is then final).
 func (p *playRun) raidStaleRow(ctx context.Context, w *raiseWait, name string, now time.Time) bool {
+	p.requestMemberStats(ctx, name)
+	w.stage[name], w.raised[name], w.up[name] = 2, true, true
+	w.deaths[name], w.downReads[name], w.confirmed[name] = 0, 0, false
+	return true
+}
+
+// requestMemberStats asks for one member's fresh state, so the roster row the watch reads next is the server's, not a
+// push behind. A lost link is the run's end.
+func (p *playRun) requestMemberStats(ctx context.Context, name string) {
 	if m, ok := findMember(p.roster(), name); ok && !m.GUID.IsZero() {
 		if err := p.ports.Group.RequestStats(ctx, []wire.GUID{m.GUID}); errors.Is(err, ErrLinkLost) {
 			p.linkLost()
 		}
 	}
-	w.stage[name], w.raised[name], w.up[name] = 2, true, true
-	w.deaths[name], w.downReads[name] = 0, 0
-	return true
 }
 
 // raidWatching reports whether a raid's raised bot is still inside its watch: the recovery is not over while a bot

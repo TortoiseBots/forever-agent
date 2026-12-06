@@ -1497,6 +1497,105 @@ func TestPlayRaidWipeReviveANotDeadAnswerKeepsTheWatch(t *testing.T) {
 	}
 }
 
+// TestPlayRaidWipeReviveAPackWalksInDuringThePace: the ground is the last read before a line, after the pace's wait: a
+// hostile that stands 35 yd from the leader by the time the second line is due sends the recovery to the spot search
+// instead of raising from the ground the first line was sent from.
+func TestPlayRaidWipeReviveAPackWalksInDuringThePace(t *testing.T) {
+	rig, _ := raidWipeRig(t)
+	raised := 0
+	rig.fake.OnRevive = func(f *PlayFake, name string) {
+		raised++
+		if raised == 1 {
+			// The pace holds the next line a quarter second; the pack arrives inside that wait.
+			f.Clock.After(100*time.Millisecond, func() {
+				reviveHostile(f, Vec3{f.SelfPos[0] + 35, f.SelfPos[1], f.SelfPos[2]})
+			})
+		}
+	}
+	rig.cfg.Limits.Recover = 5 * time.Minute
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != "" {
+		t.Fatalf("wipe = %q; want the recovery to stop on the pack at its ground", next)
+	}
+	if p.stopReason != "revive: no safe spot (35 yd)" {
+		t.Fatalf("stop = %q; want revive: no safe spot (35 yd)", p.stopReason)
+	}
+	if n := len(playReviveLines(rig.fake)); n != 1 {
+		t.Fatalf("revive lines = %d; want 1 (the second line never left the pack's ground)", n)
+	}
+}
+
+// TestPlayRaidWipeReviveAnInPlaceRaiseChecksTheCorpseGround: a destination refusal leaves the raise at the bot's corpse,
+// and that ground is read before the line, not the leader's: a pack standing on the corpse holds the raise back until it
+// leaves, however clear the leader's own ground is.
+func TestPlayRaidWipeReviveAnInPlaceRaiseChecksTheCorpseGround(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	bot := group.DPS[0]
+	rig.fake.bot(bot).HereRefused = true
+	corpse := Vec3{rig.fake.SelfPos[0] + 100, rig.fake.SelfPos[1], rig.fake.SelfPos[2]}
+	rig.fake.BotPos[strings.ToLower(bot)] = corpse
+	pack := reviveHostile(rig.fake, Vec3{corpse[0] + 5, corpse[1], corpse[2]})
+	left := time.Time{}
+	rig.fake.Clock.After(20*time.Second, func() {
+		left = rig.fake.Clock.Now()
+		rig.fake.RemoveUnit(pack)
+	})
+	p := raidWipeRun(rig)
+	if next := p.wipe(context.Background()); next != StateRest {
+		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	}
+	if left.IsZero() {
+		t.Fatalf("the pack never left the corpse")
+	}
+	i := -1
+	for n, a := range rig.fake.Actions {
+		if a.Line == ".bot revive "+bot {
+			i = n
+			break
+		}
+	}
+	if i < 0 || rig.fake.Actions[i].At.Before(left) {
+		t.Fatalf("the in-place raise went out at %v with the pack on the corpse until %v", rig.fake.Actions, left)
+	}
+	if b := rig.fake.bot(bot); b.Dead || b.Ghost {
+		t.Fatalf("%s is still down after the pack left", bot)
+	}
+}
+
+// TestPlayRaidWipeReviveTheLastDeathNeedsAFreshRead: a third counted death ends the run, so one more read after a fresh
+// stats request has to agree: a dead row that is only one push behind the last successful raise reads alive after the
+// request and costs nothing, while a bot that really fell again stops the recovery.
+func TestPlayRaidWipeReviveTheLastDeathNeedsAFreshRead(t *testing.T) {
+	rig, group := raidWipeRig(t)
+	bot := group.Tanks[0]
+	p := raidWipeRun(rig)
+	w := newRaiseWait()
+	at := p.now()
+	b := rig.fake.bot(bot)
+	rig.fake.FreezeRoster()
+	b.Dead, b.Ghost = false, false // up for real; the frozen row still says dead
+	w.stage[bot], w.raised[bot], w.raisedAt[bot], w.deaths[bot] = 2, true, at, reviveExtraRaises
+	for range reviveDownPolls {
+		if !p.rearmRaised(&w, at.Add(time.Second)) {
+			t.Fatalf("rearm stopped the run on a stale row: %q", p.stopReason)
+		}
+	}
+	if p.stopReason != "" || rig.fake.StatsRequests == 0 {
+		t.Fatalf("stop = %q stats = %d; want no stop and a fresh stats request first", p.stopReason, rig.fake.StatsRequests)
+	}
+	if !p.rearmRaised(&w, at.Add(2*time.Second)) || w.confirmed[bot] {
+		t.Fatalf("after a fresh alive read confirmed = %v stop = %q; want the confirmation dropped", w.confirmed[bot], p.stopReason)
+	}
+	// The same bot really falls again: the confirming read agrees and the third death ends the recovery.
+	b.Dead = true
+	for range reviveDownPolls + 1 {
+		p.rearmRaised(&w, at.Add(3*time.Second))
+	}
+	if want := "revive loop: " + p.slot(bot) + " died 3 times"; p.stopReason != want {
+		t.Fatalf("stop = %q; want %q", p.stopReason, want)
+	}
+}
+
 // TestPlayRaidWipeReviveAPackThatMovesIntoTheWalk: the route is clear when the walk starts and a live hostile walks
 // onto its second stretch; the rest of the route is read again, so the leader walks no further through it and the walk
 // reports the route blocked instead of reaching the spot.

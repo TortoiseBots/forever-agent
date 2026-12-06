@@ -424,11 +424,11 @@ cooldown after its wait, a destination refusal (`on-cooldown`, `in-flight`, a ba
 `here`, `teleporting` and `requester-dead` three tries, a lost reply three tries on the same spacing — and the same
 bounds. What a raid adds to it is the ground and the watch. A raid's lines go out at most four a second, a chat command
 counting like any packet, and each line re-reads the leader's ground first: the leader must be alive on the raid's own
-map and clear of the pack, or the recovery goes back to the spot search. A raid has no release and corpse-run whispers:
+map and clear of the pack, or the recovery goes back to the spot search; the ground is read after the pace's wait, right before the line, and a raise without `here` also reads the ground at the bot's own corpse (its last roster position on the raid's map), waiting for a pack standing there to leave. The port sends a raise once: a lost reply is the ladder's to ask again, behind these checks. A raid has no release and corpse-run whispers:
 a raise the module will not take (revive off, a hardcore realm, a battleground) leaves the bot to the recovery's
 10-minute deadline, which stops the run `wipe-unrecovered`. A raised bot is watched for 30 s, and the recovery does not
 end before the watch does: one that dies again inside it is raised again where it fell, at most two extra times per
-wipe, and a third death stops the recovery named `revive loop: <bot> died 3 times`; a roster row that still says dead
+wipe, and a third death, confirmed by one more read after a fresh stats request, stops the recovery named `revive loop: <bot> died 3 times`; a roster row that still says dead
 after the module answered `not dead` is a stale push, not another death — the recovery asks for that member's fresh
 state and its original 30 s window keeps running, so a real death inside it is still raised. `gm_lines` stays 0: the
 raise is a player command.

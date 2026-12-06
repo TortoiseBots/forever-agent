@@ -1685,6 +1685,7 @@ type raiseWait struct {
 	deaths    map[string]int
 	downReads map[string]int
 	up        map[string]bool
+	confirmed map[string]bool
 	// released and corpsed are the whisper fallback's two words, releasedAt when the first went out.
 	released   map[string]bool
 	releasedAt map[string]time.Time
@@ -1699,7 +1700,7 @@ func newRaiseWait() raiseWait {
 	return raiseWait{
 		stage: map[string]int{}, raised: map[string]bool{}, refused: map[string]bool{}, noHere: map[string]bool{},
 		retryAt: map[string]time.Time{}, combatUntil: map[string]time.Time{}, tries: map[string]int{},
-		raisedAt: map[string]time.Time{}, deaths: map[string]int{}, downReads: map[string]int{}, up: map[string]bool{},
+		raisedAt: map[string]time.Time{}, deaths: map[string]int{}, downReads: map[string]int{}, up: map[string]bool{}, confirmed: map[string]bool{},
 		released: map[string]bool{}, releasedAt: map[string]time.Time{}, corpsed: map[string]bool{},
 		askedAt: map[string]time.Time{}, cleared: map[string]bool{},
 	}
@@ -1734,10 +1735,19 @@ func (w *raiseWait) step(p *playRun, ctx context.Context, name string, now time.
 		return true
 	}
 	here := !w.noHere[name]
-	if p.cfg.Raid != nil && (!p.raidRaiseGround(ctx) || !p.revivePace(ctx)) {
-		return false // a raid's line goes out paced, from ground that holds (play_revive.go)
+	if p.cfg.Raid != nil {
+		// A raid's line goes out paced, and the ground is the last thing read before it (play_revive.go): a pack that
+		// walked in during the pace, a leader that died or a recovery whose deadline passed sends nothing.
+		send, ok := p.raidLineReady(ctx, w, name, here)
+		if !ok {
+			return false
+		}
+		if !send {
+			return true
+		}
 	}
 	rep, err := p.reviveBot(ctx, name, here)
+	now = p.now() // the wait for the reply, the pace and a ground wait are part of this raise's own time
 	if err != nil && !errors.Is(err, botcmd.ErrRefused) && !errors.Is(err, botcmd.ErrNoReply) {
 		return false
 	}

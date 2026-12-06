@@ -490,10 +490,12 @@ func (o *playOwner) Summon(ctx context.Context, bot string) (botcmd.Reply, error
 	return r, dungeonPortErr(err)
 }
 
-// Revive is `.bot revive <bot> here`: a dead bot is raised where it stands and brought next to the agent. It is the
-// module's own command for a dead commanded bot in a dungeon, whose body waits for the run's regroup.
+// Revive is `.bot revive <bot> [here]`: a dead bot is raised where it stands and, with here, brought next to the agent.
+// It is the module's own command for a dead commanded bot in a dungeon, whose body waits for the run's regroup. A raise
+// is safety-gated line by line in the driver, so it is not resent here: a missing answer goes back to the driver, which
+// asks again behind its own fresh ground check and pace (play_revive.go).
 func (o *playOwner) Revive(ctx context.Context, bot string, here bool) (botcmd.Reply, error) {
-	r, err := retryBotNoReply(ctx, o, "revive", func() (botcmd.Reply, error) { return o.c.Revive(ctx, bot, here) })
+	r, err := o.c.Revive(ctx, bot, here)
 	return r, dungeonPortErr(err)
 }
 
