@@ -19,6 +19,7 @@ import (
 	"github.com/pjerra/forever-agent/internal/forever/command"
 	"github.com/pjerra/forever-agent/internal/forever/objects"
 	"github.com/pjerra/forever-agent/internal/forever/party"
+	"github.com/pjerra/forever-agent/internal/forever/tbmproto"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
 	"github.com/pjerra/forever-agent/internal/rpc"
 )
@@ -1812,7 +1813,23 @@ func (s *session) serveGMAura(ctx context.Context, p serveGMAuraParams) (ServeCo
 }
 
 func commandResult(sent string, rep *command.Reply) ServeCommand {
-	return ServeCommand{Sent: sent, Lines: rep.Raw, Complete: rep.Complete, End: rep.End}
+	return ServeCommand{Sent: sent, Lines: replyLines(rep), Complete: rep.Complete, End: rep.End}
+}
+
+// replyLines is the reply's display lines, except that a TBM: protocol line is the server's exact text: Visible
+// would eat "|r" and "|n" out of its fields (#365). Every other line keeps the display form.
+func replyLines(rep *command.Reply) []string {
+	if rep.Raw == nil {
+		return nil
+	}
+	out := make([]string, len(rep.Raw))
+	copy(out, rep.Raw)
+	for i := range out {
+		if i < len(rep.RawText) && strings.HasPrefix(rep.RawText[i], tbmproto.LinePrefix) {
+			out[i] = rep.RawText[i]
+		}
+	}
+	return out
 }
 
 // serveEventsBounds validates events' arguments and returns the page bound and the wait: a negative limit and a
