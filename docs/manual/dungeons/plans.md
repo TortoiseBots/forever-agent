@@ -4,7 +4,7 @@ title: Dungeon plans
 description: What a dungeon plan file is, every field it can carry, and what its status and forever_status mean.
 tags: [dungeons, plans, reference, format]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-01T12:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-01T19:10:00Z }
 sources:
   - id: plan-go
     resource: internal/dungeon/plan.go
@@ -66,7 +66,7 @@ pass.
 | `entrance_tele` | empty | `game_tele` row that puts a character at the entrance inside the instance (letters, digits, `_`). |
 | `outside_tele` | empty | `game_tele` row for the entrance outside, on the outer map. |
 | `portal` | absent | `{"map":N,"x":..,"y":..,"z":..,"radius":R,"center":{"x":..,"y":..,"z":..}}`: the entrance's area trigger on the outer map, where a run without GM rights walks to. `radius` (optional, 1-100) is the trigger's reach: a walk that ends within it has entered the trigger, so the entrance is taken from there. `center` (optional, needs `radius`) is the trigger's own centre when the walkable point stands off it (the centre itself can lie on an isolated navmesh polygon): the reach is then measured from the centre, so a walk must end within `radius` less the distance from the point to the centre, and the loader refuses a centre that leaves the point outside the trigger. |
-| `outside_route` | absent | Points on the portal's map a run walks in order before the portal, each hop by the navmesh (`{"x":..,"y":..,"z":..}` each; needs `portal`): the step-wise ground when the mesh does not reach the portal in one route. Both `TRAVEL` and the recovery after a release walk it. |
+| `outside_route` | absent | Points on the portal's map a run walks in order before the portal, each hop by the navmesh (`{"x":..,"y":..,"z":..}` each; needs `portal`): the step-wise ground when the mesh does not reach the portal in one route. Both `TRAVEL` and the recovery after a release walk it, and only when the character's own route to the portal is not already complete (a run at the portal or on the cave-mouth side does not walk it backwards). A hop whose route ends on its point is the arrival (a seam the mesh's components meet at); one that ends short is `walk:partial`. A hostile of the open world that attacks the party on the way is fought where it stands and the walk resumes from the hop nearest where the fight left the leader (one walk stops for at most three fights); on the recovery's walk back the leader first waits at the graveyard for regeneration (see [dungeon-play](dungeon-play.md#the-recovery-after-a-release)). |
 | `level_band` | absent | `[low, high]`, `1 <= low <= high <= 60`; the hired party takes the middle. |
 | `tank_min_hp` | absent | Least max health the hired tank should have; below it is a preflight warning. `100`-`20000`. |
 | `hire_composition` | built in | The hired party, one `class` or `class:role` per slot. |
@@ -105,10 +105,11 @@ in the shared plan for the Turtle rows) or `live-checked`
 
 The check runs in batches (issue #223); a plan's own `forever_status` and `notes` carry the numbers, and
 `docs/forever/PLAN-STATUS.md` is the one table of every plan's status. Of the classic
-dungeons, `stormwind_stockade`, `ragefire_chasm`, `wailing_caverns`, the Naralex event
-(`wailing_caverns-extra`) and the three Scarlet Monastery wings the 2026-12-02 import round re-anchored
-(`scarlet_library`, `scarlet_armory`, `scarlet_cathedral`) are `exported`, `blackfathom_deeps` is `blocked` (needs
-swimming), and `deadmines`, `shadowfang_keep`, `gnomeregan`, `razorfen_kraul`, `scarlet_graveyard`, `razorfen_downs`, `uldaman`,
+dungeons, `stormwind_stockade`, `ragefire_chasm`, `wailing_caverns`, `shadowfang_keep`, `razorfen_downs` and
+`deadmines` (the 2026-12-05 import round), the Naralex event (`wailing_caverns-extra`) and the four Scarlet
+Monastery wings the 2026-12-02 and 2026-12-05 import rounds re-anchored (`scarlet_library`, `scarlet_armory`,
+`scarlet_cathedral`, `scarlet_graveyard`) are `exported`, `blackfathom_deeps` is `blocked` (needs swimming), and
+`gnomeregan`, `razorfen_kraul`, `uldaman`,
 `sunken_temple`, `zulfarrak`, `maraudon_purple`, `maraudon_orange`, `lower_blackrock_spire`, `blackrock_depths`,
 `scholomance`, the three Dire Maul wings (`dire_maul_east`, `dire_maul_north`, `dire_maul_west`), `stratholme_live` and
 `stratholme_undead` are `refused`, each with the field, the spawns or
@@ -174,7 +175,11 @@ the entry-only rule: `entries`, `path`, `period_s`, `period_estimate`,
 key, and every other reader keeps `entries`). A patrol's unit is told from a pack member by its entry and its place.
 A unit any pull group claims by entry and position is that group's member, never another group's patrol: a long loop
 that passes within 10 yd of another pack's unit of its entry does not pull that pack early, and a patrol unit that
-stands inside its own pack's radius is a member there.
+stands inside its own pack's radius is a member there. A `stand_pull` group that also carries a `patrol` is the
+patrol's own pull: the party walks to the group's last `approach` point (its stand, on the loop) and holds there until
+a unit of the group comes within the group's `radius`, then pulls it at the stand. The run leader's exported row is a
+stand pull (the move row before it is the stand); the agent's driver waits up to its patrol budget (120 s) and skips
+the group with the note `patrol not met: <entry> after 120 s` when the patrol does not come, never pausing.
 
 A pull group's members should stand within about 20 yd of each other (`PackSpreadYd`): the world data's
 `creature_groups` that aggro together (or a `creature_linking` aggro edge) is what links a pack, and a wide plan group

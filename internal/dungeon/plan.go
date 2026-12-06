@@ -109,10 +109,9 @@ type Plan struct {
 	// ForeverStatus says where the plan stands on the Forever side (see ForeverNA): n/a, todo, exported, refused, blocked or
 	// live-checked, then free text. Absent: not said.
 	ForeverStatus string `json:"forever_status,omitempty"`
-	// Team is the party the plan needs ("alliance" or "horde"), when some of its steps only work for one: Shadowfang Keep's
-	// courtyard_door gossip (Deathstalker Adamant 3849, faction template 68 = Undercity) is refused to an Alliance party, whose
-	// tank gets `npc-busy`; the run leader has no team column on a gossip row, so dungeon_run refuses the other team before the
-	// first order (checkTeam). Empty: either team.
+	// Team is the party the plan needs ("alliance" or "horde"), when some of its steps only work for one. The run leader has no
+	// team column on a gossip row, so a step that needs one faction's NPC cannot be made conditional; dungeon_run refuses the
+	// other team before the first order (checkTeam). Empty: either team.
 	Team     string `json:"team,omitempty"`
 	Map      uint32 `json:"map"`
 	Entrance Point  `json:"entrance"`
@@ -423,9 +422,12 @@ type PullGroup struct {
 	// StandPull says the run leader's party holds at the group's last approach point (its stand, the move row right before the
 	// pull row) and pulls the pack from there once one of its units is in the tank's shot and no other patrol stands within
 	// ClearYd of the lead bot (TortoiseBots kPlanFlagStandPull on a pull, specs/rl-patrol-timed-pull.md): for a formation
-	// that walks a loop near other formations. The pack is then the formations with a unit whose DB spawn lies within Radius
-	// of the group's centre (the run leader drops every other formation's units), and Radius may go up to 100. Needs an
-	// approach point (within 60 yd of the centre, so the run leader sees the row's point from it); never with a hold.
+	// that walks a loop near other formations, and for a patrol's own pull (the group carries Patrol too: the party
+	// holds at a stand on the patrol's loop and pulls the patrol when it comes within the group's radius; the agent's
+	// driver waits its patrol budget and then skips the group with the note "patrol not met: <entry> after N s"). The
+	// pack is then the formations with a unit whose DB spawn lies within Radius of the group's centre (the run leader
+	// drops every other formation's units), and Radius may go up to 100. Needs an approach point (within 60 yd of the
+	// centre, so the run leader sees the row's point from it); never with a hold.
 	StandPull bool `json:"stand_pull,omitempty"`
 	// ClearYd is how far from the lead bot another patrol must be for a StandPull group's pull to go out (yards, 1-60, the
 	// pull row's param; 0: the run leader's 40). Only with StandPull.

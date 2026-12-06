@@ -297,3 +297,77 @@ func TestTankDoesNotWalkForeverToTurnAMobThatStaysPut(t *testing.T) {
 		t.Fatalf("the tank never got to Sunder: %d", sunders)
 	}
 }
+
+// A game that names its own fight target (a driver's kill order) outranks the selection and the party tank's pick;
+// an empty focus is authoritative too.
+func TestFocusBeatsSelectionAndTank(t *testing.T) {
+	newFocusRig := func(g *fakeGame, focus world.GUID) *rig {
+		cfg := DefaultConfig()
+		cfg.Now = g.clk.Now
+		b, err := New(focusGame{fakeGame: g, focus: focus}, cfg, Params{Strategies: []string{"frost_mage"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &rig{t: t, g: g, b: b}
+	}
+	g := newFake()
+	g.addUnit(mob(mobA, 0), 3, 0)
+	g.addUnit(mob(mobB, 0), 0, 5)
+	g.selected = mobB
+	b := newFocusRig(g, mobA)
+	c := b.b.newCtx(g.clk.Now())
+	if f := ValFight.Get(c); f.Mob == nil || f.Mob.GUID != mobA || f.Source != "focus" {
+		t.Fatalf("%+v", f)
+	}
+
+	// The tank's own mob still supplies the tank row, but never replaces the focus.
+	g = newFake()
+	g.addUnit(mob(mobA, 0), 3, 0)
+	g.addUnit(mob(mobB, 0), 0, 5)
+	g.partyWithTank()
+	g.mutate(tankG, func(u *world.Unit) { u.Target = mobB })
+	b = newFocusRig(g, mobA)
+	c = b.b.newCtx(g.clk.Now())
+	if f := ValFight.Get(c); f.Mob == nil || f.Mob.GUID != mobA || f.Source != "focus" || f.Tank == nil || f.Tank.GUID != tankG {
+		t.Fatalf("%+v", f)
+	}
+
+	// An unreadable or stale focus falls back to the tank's target instead of dropping the fight.
+	g = newFake()
+	g.addUnit(mob(mobB, 0), 0, 5)
+	g.partyWithTank()
+	g.mutate(tankG, func(u *world.Unit) { u.Target = mobB })
+	b = newFocusRig(g, world.GUID(999))
+	c = b.b.newCtx(g.clk.Now())
+	if f := ValFight.Get(c); f.Mob == nil || f.Mob.GUID != mobB || f.Source != "tank" {
+		t.Fatalf("an unreadable focus dropped the tank's target: %+v", f)
+	}
+
+	// An empty focus still falls back to the tank's target when the tank is fighting, but never picks Selection alone.
+	g = newFake()
+	g.addUnit(mob(mobB, 0), 0, 5)
+	g.partyWithTank()
+	g.mutate(tankG, func(u *world.Unit) { u.Target = mobB })
+	b = newFocusRig(g, 0)
+	c = b.b.newCtx(g.clk.Now())
+	if f := ValFight.Get(c); f.Mob == nil || f.Mob.GUID != mobB || f.Source != "tank" || f.Tank == nil {
+		t.Fatalf("an empty focus dropped the tank's fight: %+v", f)
+	}
+
+	g = newFake()
+	g.addUnit(mob(mobB, 0), 0, 5)
+	g.selected = mobB
+	b = newFocusRig(g, 0)
+	c = b.b.newCtx(g.clk.Now())
+	if f := ValFight.Get(c); f.Mob != nil {
+		t.Fatalf("an empty focus fell back to Selection: %+v", f)
+	}
+}
+
+// focusGame is a fakeGame that names its own fight target.
+type focusGame struct {
+	*fakeGame
+	focus world.GUID
+}
+
+func (f focusGame) Focus() world.GUID { return f.focus }

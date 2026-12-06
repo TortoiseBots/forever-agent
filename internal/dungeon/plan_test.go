@@ -479,7 +479,7 @@ func TestParsePhaseEntriesClashes(t *testing.T) {
 	}
 }
 
-// The plan's required team: "alliance" or "horde" only, read into Plan.Team (Shadowfang Keep's courtyard_door gossip is
+// The plan's required team: "alliance" or "horde" only, read into Plan.Team (a plan whose courtyard-door gossip is
 // Horde-only). Anything else is refused like the groups' and bosses' team fields.
 func TestParsePlanTeam(t *testing.T) {
 	p, err := Parse("t.json", []byte(strings.Replace(validPlan, `"version": 1,`, `"version": 1, "team": "horde",`, 1)))

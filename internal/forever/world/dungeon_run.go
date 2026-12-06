@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/pjerra/forever-agent/internal/forever/driver"
+	"github.com/pjerra/forever-agent/internal/tactics"
 	"github.com/pjerra/forever-agent/internal/trace"
 )
 
@@ -165,9 +166,45 @@ func (s *session) dungeonPlay(ctx context.Context, o *PlayRunOptions) (*driver.R
 	}
 	ports := newPlayPorts(ctx, s)
 	ports.Combat = dungeonCombat{s: s}
+	player, live := ports.Player.(*playPlayer)
+	if live {
+		// The plan's boss casts to leave: while the leader's own cast waits, one of them starting ends that cast, so
+		// the fight loop reads the world again and walks out instead of missing a cast that starts and ends inside
+		// the wait. Without a route row the session keeps no watch.
+		if rows := routeMoveOuts(route); len(rows) > 0 {
+			player.moveOut = rows
+			s.castWatch = player.moveOutWatch
+			defer func() { s.castWatch = nil }()
+		}
+	}
+	if c.Brain != "" {
+		if !live {
+			return nil, errors.New("world: dungeon-play: --brain needs the live player port")
+		}
+		if err := player.useBrain(c.Brain, route, c.RunID); err != nil {
+			return nil, fmt.Errorf("world: dungeon-play: --brain: %w", err)
+		}
+	}
 	s.opts.logf("dungeon-play: plan %s, map %d, %d leg(s)", route.Name, route.Map, len(route.Legs))
 	res := driver.Play(ctx, route, ports, c)
 	s.opts.logf("dungeon-play: stop %s, %d pull(s), %d wipe(s), %d death(s), clear=%v", res.Stop,
 		len(res.Summary.Pulls), res.Summary.Wipes, res.Summary.Deaths, res.Clear)
 	return res, nil
+}
+
+// routeMoveOuts are the route's boss move_out cast rules: every row that names a cast (the ground rows are the walker's
+// own, and a cast that starts is the one the leader must leave before it lands), from every leg's boss.
+func routeMoveOuts(route *driver.Route) []tactics.MoveOut {
+	var out []tactics.MoveOut
+	for _, leg := range route.Legs {
+		if leg.Boss == nil || leg.Boss.Tactics == nil {
+			continue
+		}
+		for _, mo := range leg.Boss.Tactics.MoveOut {
+			if mo.Cast != nil {
+				out = append(out, mo)
+			}
+		}
+	}
+	return out
 }

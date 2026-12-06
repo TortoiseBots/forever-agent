@@ -1,7 +1,5 @@
 // Package botcmd is the typed layer over the bot module's player commands: the `.bot` lines a player says and the
-// system chat lines the module answers with (contract bot-commands v1, contracts/bot-commands/v1). The ten v1 verbs
-// are the contract; `revive` is the module's later player command, with the v1 reply shapes and the one optional
-// argument `here`, so the v1 files are untouched.
+// system chat lines the module answers with (contract bot-commands v1, contracts/bot-commands/v1).
 //
 // The grammar is human text, not the key=value reports of `.tb`: a reply is `TortoiseBots: <verb> <Bot>: ok <text>`
 // or `...: refused <code>: <text>`, and `who` is a header plus one row per bot. Nothing here acts on a reply that
@@ -45,11 +43,8 @@ const (
 	VerbAttack Verb = "attack"
 	VerbFlee   Verb = "flee"
 	VerbSummon Verb = "summon"
-	VerbStats  Verb = "stats"
-	// VerbRevive is the module's player revive, added after contract v1: `.bot revive <Bot> [here]` raises a dead
-	// bot of the caller's where it stands, and `here` brings it over after the raise. Its replies keep the v1 shapes
-	// (`revive <Bot>: ok ...` and `revive: refused <code>: ...`); it is not one of v1's ten verbs.
 	VerbRevive Verb = "revive"
+	VerbStats  Verb = "stats"
 )
 
 // The revive refusal codes the player run acts on: the module's own wire codes. A raise answers with the first
@@ -67,6 +62,9 @@ const (
 	ReviveNotFound      = "not-found"
 	ReviveNotABot       = "not-a-bot"
 )
+
+// reviveHere is revive's one argument: the raise brings the bot next to the requester through the module's teleport.
+const reviveHere = "here"
 
 // Errors this layer adds to the command channel's.
 var (
@@ -108,21 +106,22 @@ type WhoRow struct {
 	Mode  string
 }
 
-// ParseVerb reports whether s is a verb this layer knows: the ten of contract v1 and the module's later revive.
+// ParseVerb reports whether s is one of the eleven v1 verbs.
 func ParseVerb(s string) (Verb, bool) {
 	switch Verb(s) {
-	case VerbHelp, VerbWho, VerbAdd, VerbLogout, VerbFollow, VerbStay, VerbAttack, VerbFlee, VerbSummon, VerbStats,
-		VerbRevive:
+	case VerbHelp, VerbWho, VerbAdd, VerbLogout, VerbFollow, VerbStay, VerbAttack, VerbFlee, VerbSummon, VerbRevive,
+		VerbStats:
 		return Verb(s), true
 	}
 	return "", false
 }
 
-// Line builds one request line from the verb and the bot. No v1 verb takes an argument; the module's revive takes the
-// one word `here`, and nothing else is accepted.
+// Line builds one request line from the verb and the bot. Only revive takes an argument, and only the word `here`
+// (raise the bot and bring it next to the requester); every other verb is refused a non-empty arg as firmly as an
+// unknown verb.
 func Line(v Verb, bot, arg string) (string, error) {
 	if _, ok := ParseVerb(string(v)); !ok {
-		return "", fmt.Errorf("botcmd: %q is not a bot command verb", v)
+		return "", fmt.Errorf("botcmd: %q is not a v1 verb", v)
 	}
 	line := ".bot " + string(v)
 	switch v {
@@ -130,12 +129,9 @@ func Line(v Verb, bot, arg string) (string, error) {
 		if bot != "" || arg != "" {
 			return "", fmt.Errorf("botcmd: %s names no bot and takes no argument", v)
 		}
-	default:
-		if arg != "" && v != VerbRevive {
-			return "", fmt.Errorf("botcmd: %s takes no argument", v)
-		}
-		if arg != "" && arg != "here" {
-			return "", errors.New(`botcmd: revive's only argument is "here"`)
+	case VerbRevive:
+		if arg != "" && arg != reviveHere {
+			return "", fmt.Errorf("botcmd: revive takes only the argument %q", reviveHere)
 		}
 		name, err := chat.NormaliseName(bot)
 		if err != nil {
@@ -145,6 +141,15 @@ func Line(v Verb, bot, arg string) (string, error) {
 		if arg != "" {
 			line += " " + arg
 		}
+	default:
+		if arg != "" {
+			return "", errors.New("botcmd: no v1 verb takes an argument")
+		}
+		name, err := chat.NormaliseName(bot)
+		if err != nil {
+			return "", err
+		}
+		line += " " + name
 	}
 	if strings.Contains(line, `\`) {
 		return "", errors.New("botcmd: the module's chain separator never appears in a v1 line")
@@ -355,12 +360,7 @@ func NewClient(s *command.Session) *Client { return &Client{run: s} }
 
 // call sends one verb's line and classifies the answer. A refusal is returned as both a Reply and an error.
 func (c *Client) call(ctx context.Context, v Verb, bot string) (Reply, error) {
-	return c.callArg(ctx, v, bot, "")
-}
-
-// callArg is call with the verb's one optional argument (only revive takes one).
-func (c *Client) callArg(ctx context.Context, v Verb, bot, arg string) (Reply, error) {
-	line, err := Line(v, bot, arg)
+	line, err := Line(v, bot, "")
 	if err != nil {
 		return Reply{}, err
 	}
@@ -413,15 +413,29 @@ func (c *Client) Summon(ctx context.Context, bot string) (Reply, error) {
 	return c.call(ctx, VerbSummon, bot)
 }
 
-// Revive raises one dead bot of the requester's with full health and mana where it stands; here also brings it over
-// after the raise. A refusal is returned as both a Reply and an error, its Code one of the module's revive codes:
-// WaitLeft reads the seconds an on-cooldown reply names.
+// Revive raises one dead bot of the requester where it stands, with full health and mana, and (here) brings it next
+// to the requester: `.bot revive <bot> here`.
 func (c *Client) Revive(ctx context.Context, bot string, here bool) (Reply, error) {
 	arg := ""
 	if here {
-		arg = "here"
+		arg = reviveHere
 	}
-	return c.callArg(ctx, VerbRevive, bot, arg)
+	line, err := Line(VerbRevive, bot, arg)
+	if err != nil {
+		return Reply{}, err
+	}
+	rep, err := c.run.Run(ctx, line, c.Base)
+	if err != nil {
+		return Reply{}, err
+	}
+	r, err := Classify(rep, VerbRevive, bot)
+	if err != nil {
+		return Reply{}, err
+	}
+	if err := r.Err(); err != nil {
+		return r, err
+	}
+	return r, nil
 }
 
 // WaitLeft reads the seconds a cooldown refusal names ("...; try again in 300 s"): the module's on-cooldown reply for

@@ -31,9 +31,10 @@ const StateForm = "FORM"
 
 const (
 	// playTacticsNote and playMoveOutGroundNote are the plan fields a player run accepts without acting on them
-	// (D-8): the bosses' interrupt, dispel and no_dispel rows are the module's own bots' work, and a move_out ground
-	// effect has no driver form in v1. The run says so once instead of dropping them silently.
-	playTacticsNote       = "interrupt and dispel are the bots' own (the module's boss tactic rows); the leader runs kill order, never_target and move_out"
+	// (D-8): the bosses' interrupt, dispel and no_dispel rows are the module's own bots' work unless the run plays
+	// with --brain (then the leader's brain runs them), and a move_out ground effect has no driver form in v1. The
+	// run says so once instead of dropping them silently.
+	playTacticsNote       = "interrupt and dispel are the bots' own unless the run plays with --brain (its brain runs the plan's rows); the leader runs kill order, never_target and move_out"
 	playMoveOutGroundNote = "move_out ground is not run by player runs"
 
 	// PlayPortalYd is how near the plan's portal the run may start: it never travels by GM (300 yd).
@@ -280,6 +281,10 @@ type PlayConfig struct {
 	// Out is the folder of the run's record and RunID the name of its files; an empty Out writes nothing.
 	Out   string
 	RunID string
+	// Brain is the class brain the run's own fights play (--brain): a preset the brain holds or a rotation file
+	// name (played on the preset that carries it or whose class list it replaces). Empty keeps the fight-check's
+	// fixed spell plan (D-8), unchanged.
+	Brain string
 	// Limits overrides the run's timeouts; the zero value takes DefaultPlayLimits.
 	Limits PlayLimits
 }
@@ -363,6 +368,10 @@ type playRun struct {
 	// safePoints is the cleared ground a wipe may raise from, newest last: a gather's stand, a pull's clear. The revive
 	// spot is the newest of them that is still clear of live hostiles (#358).
 	safePoints []Vec3
+	// lastReviveLine is when a raid's last raise line went out (revivePace).
+	lastReviveLine time.Time
+	// recoverUntil is the deadline of the wipe recovery in progress: a raid's safe-spot wait is bounded by it.
+	recoverUntil time.Time
 
 	legIdx int
 	// lastLeg is the leg the run ends on (-1 when --last-leg names no leg of the plan): its end is DONE, and only
@@ -477,6 +486,18 @@ type playRun struct {
 	looted      map[wire.GUID]bool
 	// deadFrom is where the run goes back to once the character is up: the fight it died in.
 	deadFrom string
+	// reviveFights counts every hostile the outside walk back has stopped for, and reviveFightsCounted the ones
+	// that went badly enough to count against PlayReviveFights (the leader ended below PlayReviveFightHP or the
+	// fight passed PlayReviveFightTime). Both are reset when the leader starts a walk back from the graveyard.
+	// reviveWalkYd is the route the leader has walked since the last counted fight (PlayReviveFightRearm forgives
+	// the count when it reaches that many yards), and reviveRestAttacker is the unit the session's rest saw attacking
+	// the character, kept until the next outside attacker lookup can pick it up.
+	reviveFights        int
+	reviveFightsCounted int
+	reviveWalkYd        float64
+	reviveRestAttacker  wire.GUID
+	// reviveStatsErr records the rest's first failed member-stats request (as gateStatsErr does for the boss gate).
+	reviveStatsErr bool
 
 	// The record's evidence (play_record.go): who says each bot's class and level, inFight whether a fight is on (the
 	// frames' combat flag), the frames written and the combat log's cursor and counters.
@@ -642,7 +663,7 @@ func (p *playRun) state(ctx context.Context, st string) string {
 	case StatePull:
 		return p.pull(ctx)
 	case StateFight:
-		return p.fight(ctx)
+		return p.fight(ctx, false)
 	case StateRest:
 		return p.rest(ctx)
 	case StateLoot:
@@ -924,13 +945,17 @@ func (p *playRun) travel(ctx context.Context) string {
 	}
 	p.refreshSelf()
 	if p.selfMap == portal.Map {
-		for _, pt := range p.route.OutsideRoute {
-			if dist3(p.self, pt) <= PlayArriveYd {
-				continue
-			}
-			p.walkTo(ctx, pt, false, false)
-			if p.stopReason != "" || p.stall != "" {
-				return ""
+		// The step-wise ground is for a portal the navmesh does not reach in one route: a character already on the
+		// cave-mouth side (or at the portal) must not walk it backwards.
+		if len(p.route.OutsideRoute) > 0 && !p.portalInOneRoute(portal.Pos) {
+			for _, pt := range p.route.OutsideRoute {
+				if dist3(p.self, pt) <= PlayArriveYd {
+					continue
+				}
+				p.walkOutsidePoint(ctx, pt)
+				if p.stopReason != "" || p.stall != "" {
+					return ""
+				}
 			}
 		}
 	}
@@ -1220,6 +1245,51 @@ func (p *playRun) walkToWithin(ctx context.Context, to Vec3, arrive float64, dir
 			p.walkPartial(route, to, "walk")
 			p.stop("walk:" + string(route.Kind))
 			return false
+		}
+		switch p.walkSegments(ctx, SplitRoute(route.Points, PlaySegmentYd)) {
+		case walkStopped, walkPulling:
+			return false
+		case walkChanged:
+			continue
+		}
+		return true
+	}
+	p.stop("walk:mapchange")
+	return false
+}
+
+// walkOutsidePoint walks one of the plan's outside_route points in a live run. A route that ends on the point is an
+// arrival: the mesh's components can meet without a link (a seam), and the recovery's own walk accepts the same end.
+// A route that ends short is walk:partial as for any plan walk, and the walk itself keeps the party checks.
+func (p *playRun) walkOutsidePoint(ctx context.Context, to Vec3) bool {
+	for range 3 {
+		p.refreshSelf()
+		route, err := p.walkGoal(p.self, to)
+		if err != nil {
+			if errors.Is(err, ErrLinkLost) {
+				p.linkLost()
+			} else {
+				p.stop("walk")
+			}
+			return false
+		}
+		if route.Kind == navmesh.RouteNone || (len(route.Points) == 0 && dist3(p.self, to) > PlayArriveYd) {
+			// A route with nothing to walk is not an arrival: the point was not reached, and skipping it would walk
+			// the rest of the way from the wrong side of the seam.
+			p.walkPartial(route, to, "walk")
+			p.stop("walk:" + string(route.Kind))
+			return false
+		}
+		if route.Kind != navmesh.RouteComplete {
+			end := to
+			if n := len(route.Points); n > 0 {
+				end = route.Points[n-1]
+			}
+			if dist3(end, to) > PlayArriveYd {
+				p.walkPartial(route, to, "walk")
+				p.stop("walk:" + string(route.Kind))
+				return false
+			}
 		}
 		switch p.walkSegments(ctx, SplitRoute(route.Points, PlaySegmentYd)) {
 		case walkStopped, walkPulling:
@@ -1901,24 +1971,12 @@ func (p *playRun) logout(ctx context.Context, bot string) (botcmd.Reply, error) 
 }
 
 // sendBot builds one request line and admits it through the gate.
-func (p *playRun) sendBot(v botcmd.Verb, bot string) error { return p.sendBotArg(v, bot, "") }
-
-// sendBotArg is sendBot with the verb's one optional argument (only revive's `here`).
-func (p *playRun) sendBotArg(v botcmd.Verb, bot, arg string) error {
-	line, err := botcmd.Line(v, bot, arg)
+func (p *playRun) sendBot(v botcmd.Verb, bot string) error {
+	line, err := botcmd.Line(v, bot, "")
 	if err != nil {
 		return err
 	}
 	return p.sendLine(line)
-}
-
-// sendRevive admits `.bot revive <bot> [here]`: the raise the wipe recovery and the party fallback send.
-func (p *playRun) sendRevive(bot string, here bool) error {
-	arg := ""
-	if here {
-		arg = "here"
-	}
-	return p.sendBotArg(botcmd.VerbRevive, bot, arg)
 }
 
 // sendLine is the run's one send gate (D-3): a bot-commands v1 line (`.bot <verb>` of the contract's closed set) or one
@@ -1948,6 +2006,7 @@ func (p *playRun) sendLine(line string) error {
 			return fmt.Errorf("driver: %q is not a bot-commands v1 line", line)
 		}
 	case botcmd.VerbRevive:
+		// revive is the one v1 verb with an argument: the bot and, when the raise brings it, the word `here`.
 		if len(words) != 2 && !(len(words) == 3 && words[2] == "here") {
 			return fmt.Errorf("driver: %q is not a bot-commands v1 line", line)
 		}

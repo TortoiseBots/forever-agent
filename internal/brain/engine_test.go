@@ -430,3 +430,79 @@ func TestAGhostDoesNothing(t *testing.T) {
 		t.Fatal("alive again: it acts")
 	}
 }
+
+func TestApplyTargetRefusalTable(t *testing.T) {
+	targetReasons := []string{
+		"bad_targets", "bad targets",
+		"bad_implicit_targets", "bad implicit targets",
+		"targets_dead", "targets dead",
+		"target_dead", "target dead",
+		"out_of_range", "out of range",
+		"too_close", "too close",
+		"line_of_sight", "line of sight",
+		"target_not_in_line_of_sight", "target not in line of sight",
+		"not_infront", "not infront", "not in front",
+		"unit_not_infront", "unit not infront", "unit not in front",
+		"immune",
+		"target_enemy", "target enemy",
+		"target_friendly", "target friendly",
+		"target_gone", "target gone",
+	}
+	for _, reason := range targetReasons {
+		t.Run("target_specific_"+reason, func(t *testing.T) {
+			g := newFake(spFrostbolt)
+			g.addUnit(mob(mobA, selfG), 20, 0)
+			g.castErr = CastRefusedError{Spell: spFrostbolt, Target: mobA, Reason: reason}
+			r := engine(t, g, &Strategy{
+				Name:    "s",
+				Actions: []*Action{{Name: "frostbolt", Spell: "Frostbolt", Harmful: true, Target: func(*Ctx) world.GUID { return mobA }}},
+				Rules:   []Rule{{Trigger: always(""), Do: []Next{{"frostbolt", RelNormal}}}},
+			})
+			d := r.tick(time.Second)
+			if d == nil || d.Result != ResultError {
+				t.Fatalf("got decision %+v, want ResultError", d)
+			}
+			now := g.clk.Now()
+			if why, held := r.b.mem.held(spFrostbolt, now); held {
+				t.Fatalf("target-specific refusal %q held spell wide (%q)", reason, why)
+			}
+			ctx := r.b.newCtx(now)
+			switch refusalKey(reason) {
+			case "bad_targets", "bad_implicit_targets", "targets_dead", "target_dead", "target_friendly", "target_enemy", "target_gone":
+				if _, bad := r.b.mem.badTargetHeld(mobA, now); !bad {
+					t.Fatalf("expected badTargetHeld for %q", reason)
+				}
+			case "line_of_sight", "target_not_in_line_of_sight":
+				u, _ := ctx.Unit(mobA)
+				if clear, known := ctx.LineOfSight(u); !known || clear {
+					t.Fatalf("expected LoS blocked for %q, got clear=%v known=%v", reason, clear, known)
+				}
+			case "not_infront", "unit_not_infront":
+				r.b.mem.mu.Lock()
+				faceUntil := r.b.mem.faceUntil
+				r.b.mem.mu.Unlock()
+				if !now.Before(faceUntil) {
+					t.Fatalf("expected faceUntil set for %q, got %v (now=%v)", reason, faceUntil, now)
+				}
+			}
+		})
+	}
+
+	t.Run("non_target_refusal_holds_spell_wide", func(t *testing.T) {
+		g := newFake(spFrostbolt)
+		g.addUnit(mob(mobA, selfG), 20, 0)
+		g.castErr = CastRefusedError{Spell: spFrostbolt, Target: mobA, Reason: "silenced"}
+		r := engine(t, g, &Strategy{
+			Name:    "s",
+			Actions: []*Action{{Name: "frostbolt", Spell: "Frostbolt", Harmful: true, Target: func(*Ctx) world.GUID { return mobA }}},
+			Rules:   []Rule{{Trigger: always(""), Do: []Next{{"frostbolt", RelNormal}}}},
+		})
+		d := r.tick(time.Second)
+		if d == nil || d.Result != ResultError {
+			t.Fatalf("got decision %+v, want ResultError", d)
+		}
+		if _, held := r.b.mem.held(spFrostbolt, g.clk.Now()); !held {
+			t.Fatal("expected spell-wide ErrorHold for silenced refusal")
+		}
+	})
+}

@@ -967,9 +967,12 @@ func TestPlayRaidWipeRevivesEveryBot(t *testing.T) {
 		t.Fatalf("bot_revive events = %d; want one per raise", n)
 	}
 	for _, e := range events(tf, "bot_revive") {
-		if got, _ := e.D["result"].(string); got != "ok" {
-			t.Fatalf("bot_revive = %v; want every raise ok", e.D)
+		if here, _ := e.D["here"].(bool); !here {
+			t.Fatalf("bot_revive = %v; want every raise sent with here", e.D)
 		}
+	}
+	if n := len(events(tf, "bot_revive_refused")); n != 0 {
+		t.Fatalf("bot_revive_refused events = %d; want every raise ok", n)
 	}
 }
 
@@ -1016,9 +1019,13 @@ func TestPlayRaidWipeReviveOffLeavesTheDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("trace: %v", err)
 	}
-	for _, e := range events(tf, "bot_revive") {
+	refused := events(tf, "bot_revive_refused")
+	if len(refused) != 19 {
+		t.Fatalf("bot_revive_refused events = %d; want one per raise", len(refused))
+	}
+	for _, e := range refused {
 		if code, _ := e.D["code"].(string); code != botcmd.ReviveOff {
-			t.Fatalf("bot_revive = %v; want the revive-off code", e.D)
+			t.Fatalf("bot_revive_refused = %v; want the revive-off code", e.D)
 		}
 	}
 }
@@ -1116,8 +1123,11 @@ func TestPlayRaidWipeReviveRaisesABotThatDiesAgain(t *testing.T) {
 	if n := len(playReviveLines(rig.fake)); n != 21 {
 		t.Fatalf("revive lines = %d; want 21 (the 19 first raises and two extras)", n)
 	}
-	if n := playCountLines(rig.fake.Actions, ".bot revive "+bot+" here"); n != 3 {
+	if n := playCountLines(rig.fake.Actions, ".bot revive "+bot); n != 3 {
 		t.Fatalf("%s revive lines = %d; want 3 (the first raise and two extras)", bot, n)
+	}
+	if n := playCountLines(rig.fake.Actions, ".bot revive "+bot+" here"); n != 1 {
+		t.Fatalf("%s `here` lines = %d; want 1 (the extras are asked where the bot fell)", bot, n)
 	}
 }
 
@@ -1439,28 +1449,51 @@ func TestPlayRaidWipeReviveANoReplyIsAskedAgain(t *testing.T) {
 	}
 }
 
-// TestPlayRaidWipeReviveANotDeadAnswerKeepsTheWatch: a stale row makes the watch re-raise and the module answer
-// `not dead`; the fresh member stats resume the original 30 s window, so a real death inside it is raised again
-// instead of being missed.
+// TestPlayRaidWipeReviveANotDeadAnswerKeepsTheWatch: a roster row that stays dead one push behind a raise makes the
+// watch re-arm the raise and the module answers `not dead`; the answer clears the death count and asks the member for
+// its fresh state, the original 30 s window keeps running, and a real death inside it is armed for another raise
+// instead of being missed. The recovery's own stats refresh would normally clear such a row, so the ladder's pieces
+// are driven by hand over a roster that lags.
 func TestPlayRaidWipeReviveANotDeadAnswerKeepsTheWatch(t *testing.T) {
 	rig, group := raidWipeRig(t)
 	bot := group.Tanks[0]
-	rig.fake.FreezeRoster() // the rows lag the raises until a stats request
-	// After the 19 paced raises, the watch reads the stale row twice and re-raises, which the module answers not dead;
-	// the real death comes after that cycle so the fresh stats have to keep the original window open.
-	rig.fake.Clock.After(10*time.Second, func() {
-		b := rig.fake.bot(bot)
-		b.Dead, b.Ghost = true, false
-	})
 	p := raidWipeRun(rig)
-	if next := p.wipe(context.Background()); next != StateRest {
-		t.Fatalf("wipe = %q; want %s (stop %q)", next, StateRest, p.stopReason)
+	w := newRaiseWait()
+	at := p.now()
+	b := rig.fake.bot(bot)
+	rig.fake.FreezeRoster() // the dead row the raise sits behind, until a stats request
+	b.Dead, b.Ghost = false, false
+	w.stage[bot], w.raised[bot], w.raisedAt[bot] = 2, true, at
+	for range reviveDownPolls {
+		if !p.rearmRaised(&w, at.Add(time.Second)) {
+			t.Fatalf("rearm stopped the run: %q", p.stopReason)
+		}
 	}
-	if b := rig.fake.bot(bot); b.Dead || b.Ghost {
-		t.Fatalf("%s is still down after its real re-death inside the watch", bot)
+	if w.deaths[bot] != 1 || w.stage[bot] != 0 {
+		t.Fatalf("after two dead reads deaths = %d stage = %d; want the death counted and the raise armed again",
+			w.deaths[bot], w.stage[bot])
 	}
-	if n := playCountLines(rig.fake.Actions, ".bot revive "+bot+" here"); n != 3 {
-		t.Fatalf("%s got %d revive lines; want 3 (the raise, the stale not-dead, the real re-death)", bot, n)
+	// The re-raise is answered `not dead`: the rows were a stale push.
+	if !p.raidStaleRow(context.Background(), &w, bot, at.Add(2*time.Second)) {
+		t.Fatalf("raidStaleRow refused the stale row")
+	}
+	if w.deaths[bot] != 0 || w.stage[bot] != 2 || !w.raised[bot] || rig.fake.StatsRequests == 0 {
+		t.Fatalf("not dead left deaths = %d stage = %d raised = %v stats = %d; want the count cleared, the raise kept and a stats request",
+			w.deaths[bot], w.stage[bot], w.raised[bot], rig.fake.StatsRequests)
+	}
+	if !p.rearmRaised(&w, at.Add(3*time.Second)) || w.up[bot] || w.downReads[bot] != 0 {
+		t.Fatalf("after the fresh row up = %v reads = %d; want the member read alive", w.up[bot], w.downReads[bot])
+	}
+	// A real death inside the original window is raised again, and the window itself is not extended.
+	b.Dead = true
+	for range reviveDownPolls {
+		if !p.rearmRaised(&w, at.Add(10*time.Second)) {
+			t.Fatalf("rearm stopped the run: %q", p.stopReason)
+		}
+	}
+	if w.deaths[bot] != 1 || w.stage[bot] != 0 || !w.raisedAt[bot].Equal(at) {
+		t.Fatalf("after the real death deaths = %d stage = %d window start = %v; want one death armed inside the original window",
+			w.deaths[bot], w.stage[bot], w.raisedAt[bot])
 	}
 }
 
@@ -1527,6 +1560,69 @@ func TestPlayRaidWipeReviveLeaderDiesBetweenRaises(t *testing.T) {
 	}
 	if n := len(playReviveLines(rig.fake)); n != 1 {
 		t.Fatalf("revive lines = %d; want 1 (no raise by a dead leader)", n)
+	}
+}
+
+// TestPlayRaidAliveReleaseRestsBeforeTheWalkBackAndRaisesInside: the live Zul'Gurub full wipe (#358 round 7, row 2). The
+// release is answered the way that server answers it: SMSG_PRE_RESSURECT, the instance's entrance graveyard on the outer
+// map, and the leader stood up alive there at half health. It must not walk the open world to the portal at that
+// health (the live leader died on the road), and it must not take that revive for a recovered wipe: it rests to the
+// walk's bars first, walks to the portal as a living character, enters the instance, and only then raises the bots
+// from the raid's own map; `recovered` follows the raises.
+func TestPlayRaidAliveReleaseRestsBeforeTheWalkBackAndRaisesInside(t *testing.T) {
+	group := raidGroup(14)
+	fell := false
+	firstWalkHP := -1
+	rested := 0
+	rig, walks, maps := raidAliveReleaseRig(t, group, func(f *PlayFake) {
+		f.SetSelfHP(500, 1000) // the server's revive leaves the leader at half health
+		f.OnRest = func(f *PlayFake) {
+			rested++
+			f.SetSelfHP(900, 1000)
+		}
+		prev := f.OnWalk
+		f.OnWalk = func(f *PlayFake, to Vec3) {
+			if firstWalkHP < 0 && f.Released && f.SelfPhase == PhaseAlive && f.SelfMap != f.Route.Map {
+				firstWalkHP = f.selfHP[0]
+			}
+			prev(f, to)
+		}
+		f.OnFightTick = func(f *PlayFake) {
+			if fell {
+				return
+			}
+			fell = true
+			f.SelfPhase = PhaseDead
+			for _, b := range f.GoldenOwner.Bots {
+				b.Dead = true
+			}
+			raidPackEvades(f)
+		}
+	})
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if !fell {
+		t.Fatalf("the fight never ticked (stop %q, states %v)", res.Stop, res.States)
+	}
+	if rested == 0 || len(playTraceEvents(t, res, "revive_rest")) != 1 {
+		t.Fatalf("rests = %d, revive_rest events = %d; want the leader to rest at the graveyard once (stop %q)",
+			rested, len(playTraceEvents(t, res, "revive_rest")), res.Stop)
+	}
+	if firstWalkHP < 900 {
+		t.Fatalf("the first walk outside started at %d/1000 health; want the rest's 90 per cent first", firstWalkHP)
+	}
+	assertRaidAliveWipe(t, rig, res, group, walks, maps)
+	// The wipe is recovered by the raises, never by the revive alone: `recovered` is after the last bot_revive and after
+	// the leader stood inside again.
+	recovered := playTraceEvents(t, res, "recovered")
+	raised := playTraceEvents(t, res, "bot_revive")
+	inside := playTraceEvents(t, res, "alive_inside")
+	if len(recovered) != 1 || len(inside) == 0 || len(raised) == 0 {
+		t.Fatalf("recovered = %d, alive_inside = %d, bot_revive = %d; want one recovery after the raises",
+			len(recovered), len(inside), len(raised))
+	}
+	if last := raised[len(raised)-1]; recovered[0].T < last.T || recovered[0].T < inside[0].T {
+		t.Fatalf("recovered at %d ms, last raise at %d ms, alive inside at %d ms; want the recovery after both",
+			recovered[0].T, last.T, inside[0].T)
 	}
 }
 

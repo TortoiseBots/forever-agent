@@ -5,8 +5,10 @@ module sends back as system chat. It is a contract in the ADR 0001 sense: versio
 and the module (TortoiseBots) proves itself against the same files. The player run in forever-agent reaches the
 module only through it.
 
-Version 1. A change of any line shape (a request, a reply, a `who` row) is version 2 and a new directory; a v1
-file is never edited in place.
+Version 1. A change to an existing request or answer shape (a line a client already sends, a reply it already
+reads, a `who` row) is version 2 and a new directory; a v1 file is never edited in place. A new verb that older
+clients never send is additive and stays in v1: their own requests and answers are unchanged, and a module without
+the verb answers it `unknown-verb`.
 
 ## Requests
 
@@ -15,7 +17,9 @@ file is never edited in place.
 ```
 
 Say chat on the command channel, one line. The verbs are a closed set: `help who add logout follow stay attack
-flee summon stats`. `help` and `who` name no bot; every other verb names one. No v1 verb takes an argument.
+flee summon revive stats`. `help` and `who` name no bot; every other verb names one. Only `revive` takes an
+argument, and only `here` (raise the bot and bring it next to the requester); a module without the verb answers it
+`unknown-verb`.
 Names are the server's normalised form (first letter upper case, the rest lower) and are compared
 case-insensitively. The module's `\\` chain separator and newlines never appear in a v1 line. Any other `.` line
 (`.tb`, `.gm`, ...) is outside this contract and the player run never sends one.

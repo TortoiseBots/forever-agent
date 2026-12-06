@@ -1304,18 +1304,19 @@ func TestServeAddonHostStartAndStopLeaveTheSessionListAsItWas(t *testing.T) {
 		}
 	}
 	a.mustCall(t, "addon_stop", nil)
-	// The unregister is a packet the fake reads on its own socket: wait for it to arrive (a loaded runner's reader
-	// thread lags the call by more than a read), and fail only when it never does.
-	deadline := time.Now().Add(10 * time.Second)
+	// The stop's registration packet goes out on the session loop, but the fake reads it on its own goroutine: wait
+	// for the final list instead of reading it the moment the RPC answers (the same race the refused-start test
+	// fixed with a wait).
+	deadline := time.Now().Add(3 * time.Second)
 	for {
-		after, _ := hook.registration()
-		if len(after) == 0 {
+		if after, _ := hook.registration(); len(after) == 0 {
 			break
 		}
 		if time.Now().After(deadline) {
+			after, _ := hook.registration()
 			t.Fatalf("after the stop the session holds %v, want the list it started with (none)", after)
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	a.stop(t)
 	f.wait(t)

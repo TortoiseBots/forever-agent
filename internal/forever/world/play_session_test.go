@@ -186,6 +186,32 @@ func TestPlaySessionOwnerSendsBotLine(t *testing.T) {
 	}
 }
 
+// TestPlaySessionOwnerReviveSendsTheHereLine pins that the raise ladder's `.bot revive <bot> here` really leaves
+// through the player run's line gate with its argument, and that the bare form leaves without one.
+func TestPlaySessionOwnerReviveSendsTheHereLine(t *testing.T) {
+	s, sc := newPlaySession(t)
+	var asks []string
+	sc.onSay = func(text string) {
+		asks = append(asks, text)
+		switch text {
+		case ".bot revive Botone here":
+			sc.sys("TortoiseBots: revive Botone: ok raised and brought to you")
+		case ".bot revive Botone":
+			sc.sys("TortoiseBots: revive Botone: ok raised where it stands")
+		}
+	}
+	o := newPlayOwner(s)
+	if _, err := o.Revive(context.Background(), "Botone", true); err != nil {
+		t.Fatalf("Revive here: %v", err)
+	}
+	if _, err := o.Revive(context.Background(), "Botone", false); err != nil {
+		t.Fatalf("Revive: %v", err)
+	}
+	if len(asks) != 2 || asks[0] != ".bot revive Botone here" || asks[1] != ".bot revive Botone" {
+		t.Fatalf("lines sent %q, want the here form then the bare form", asks)
+	}
+}
+
 func TestPlaySessionOwnerReadsAServerWithoutTheModule(t *testing.T) {
 	s, sc := newPlaySession(t)
 	sc.onSay = func(string) { sc.sys("There is no such command") }
@@ -258,9 +284,13 @@ func TestPlaySessionLinkAdmitsOnlyBotLines(t *testing.T) {
 		".bot summon Bottwo":        true,
 		".bot revive Botone":        true,
 		".bot revive Botone here":   true,
-		".bot revive Botone now":    false,
+		".bot revive Botone there":  false,
 		".bot revive Botone here x": false,
-		".bot revive":               false,
+		".bot revive Botone  here":  false,
+		".bot revive botone here":   false,
+		".bot add Botone here":      false,
+		".bot summon Botone here":   false,
+		".bot who Botone here":      false,
 		".bot help":                 true,
 		".tb run start":             false,
 		".gm on":                    false,

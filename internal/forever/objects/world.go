@@ -125,7 +125,11 @@ type World struct {
 	// deadSince holds the guids a merge just took to dead, in merge order, until a caller drains them: the combat
 	// log writes one death row per guid. It is appended to only on a death, never on a plain update.
 	deadSince []wire.GUID
-	unparsed  map[string]int
+	// leftCombat holds the guids a merge just took out of combat (its unit flags cleared UNIT_FLAG_IN_COMBAT), in
+	// merge order, until a caller drains them: a mob that evades or resets ends the engagement its damage proved.
+	// It is appended to only on that transition, never on a plain update.
+	leftCombat []wire.GUID
+	unparsed   map[string]int
 	// unparsedDetail keeps the parser's own text for the first block of each unparsed key, so the walk summary
 	// can name the failure without letting the server grow the summary: one string per key, never per block.
 	unparsedDetail map[string]string
@@ -369,8 +373,13 @@ func (w *World) Apply(u *Update, received time.Time) {
 			w.deadSince = append(w.deadSince, o.GUID)
 		}
 		if b.Info.f.Flags && o.Info.HasUnit {
-			// UNIT_FLAG_IN_COMBAT in the unit's flags is the server's own combat state for that unit.
-			o.InCombat = InCombatFromFlags(o.Info.Flags)
+			// UNIT_FLAG_IN_COMBAT in the unit's flags is the server's own combat state for that unit. A unit it takes
+			// out of combat is drained by CombatExits: the damage it took in that combat is over.
+			in := InCombatFromFlags(o.Info.Flags)
+			if o.InCombat && !in {
+				w.leftCombat = append(w.leftCombat, o.GUID)
+			}
+			o.InCombat = in
 		}
 		if mv := b.Movement; mv != nil {
 			if mv.MovementUpdate {

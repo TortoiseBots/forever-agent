@@ -83,12 +83,15 @@ func checkGolden(t *testing.T, b goldenBlock) {
 	if !ok {
 		t.Fatalf("request verb %q is not a v1 verb", words[1])
 	}
-	bot := ""
+	bot, arg := "", ""
 	if len(words) > 2 {
 		bot = words[2]
 	}
-	if built, err := Line(v, bot, ""); err != nil || built != b.request {
-		t.Fatalf("Line(%q, %q) = %q, %v; the golden request is %q", v, bot, built, err, b.request)
+	if v == VerbRevive && len(words) > 3 {
+		arg = words[3]
+	}
+	if built, err := Line(v, bot, arg); err != nil || built != b.request {
+		t.Fatalf("Line(%q, %q, %q) = %q, %v; the golden request is %q", v, bot, arg, built, err, b.request)
 	}
 
 	switch {

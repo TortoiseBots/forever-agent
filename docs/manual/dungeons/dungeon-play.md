@@ -4,7 +4,7 @@ title: forever dungeon-play
 description: Play one dungeon plan as a real character leading four bots, and read the run's record and its pass or fail verdict.
 tags: [dungeons, play, player, command]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-05T00:30:00Z }
+generated: { by: forever-agent docs, at: 2026-12-05T18:15:00Z }
 sources:
   - id: play-cmd
     resource: cmd/forever-agent/forever_play.go
@@ -24,6 +24,14 @@ sources:
     resource: internal/forever/driver/play_tactics.go
   - id: play-record
     resource: internal/forever/driver/record.go
+  - id: play-brain
+    resource: internal/forever/world/play_brain.go
+  - id: cast-port
+    resource: internal/forever/world/cast_port.go
+  - id: fight
+    resource: internal/forever/world/fight.go
+  - id: brain-presets
+    resource: internal/brain/presets.go
 ---
 
 > **Not yet proven on a live server.** The run machine, its walker and its fight logic are exercised against the scripted (fake) world; no live dungeon run of `forever dungeon-play` has been made yet, so its verdict covers the client side only. See [what has been proven](../getting-started/what-is-forever-agent.md#what-has-been-proven-and-what-has-not).
@@ -33,14 +41,16 @@ sources:
 ```bash
 forever-agent forever dungeon-play --plan FILE --bots TANK,HEALER,DPS,DPS \
     [--rest host:port --rpc host:port --ca FILE --account EMAIL] --character NAME \
-    [--max-minutes N] [--max-wipes N] [--last-leg NAME] [--disband] [--out DIR] [--map] \
-    [--min-active SEC] [--navmesh DIR] [--db2 DIR] [--dry] [--no-preflight | --preflight-only] \
+    [--max-minutes N] [--max-wipes N] [--last-leg NAME] [--disband] [--brain PRESET|ROTATION] \
+    [--out DIR] [--map] [--min-active SEC] [--navmesh DIR] [--db2 DIR] [--dry] \
+    [--no-preflight | --preflight-only] \
     [--serve-dir DIR] [--export FILE] [--soap-user NAME --soap-password-file FILE]
 
 forever-agent forever dungeon-play --plan FILE --tanks NAMES --healers NAMES --dps NAMES \
     [--layout FILE] [--rest host:port --rpc host:port --ca FILE --account EMAIL] --character NAME \
-    [--max-minutes N] [--max-wipes N] [--last-leg NAME] [--disband] [--out DIR] [--map] \
-    [--min-active SEC] [--navmesh DIR] [--db2 DIR] [--dry] [--no-preflight | --preflight-only] \
+    [--max-minutes N] [--max-wipes N] [--last-leg NAME] [--disband] [--brain PRESET|ROTATION] \
+    [--out DIR] [--map] [--min-active SEC] [--navmesh DIR] [--db2 DIR] [--dry] \
+    [--no-preflight | --preflight-only] \
     [--serve-dir DIR] [--export FILE] [--soap-user NAME --soap-password-file FILE]
 ```
 
@@ -55,13 +65,18 @@ five-member party, from a raid plan; see [a player-led raid](#a-player-led-raid)
 The run is also judged: a spell judge reads the run's recording and checks that each bot cast what its class and
 role should, and the milestone's rule turns the run and the judge's findings into a single PASS or FAIL.
 
+The run holds the login link the way `forever serve` does, and its waits keep the realm socket alive with the serve
+loop's own ping schedule (every 30 s): the server sends nothing on that socket after the login burst, so without the
+pings a long sit (a patrol hold, a rest, a boss phase) ended a live run at the socket's 60 s read deadline with
+`link-lost`.
+
 # What it does
 
 | State | Work |
 |---|---|
 | `PREPARE` | Reads its own character: alive, on the outer map and within 300 yd of the plan's portal, not already inside the instance. If a group is already formed, this character must lead it and be its only member that is not one of the named bots. |
 | `FORM` | Adds the four bots in order and waits for each to come online, then sets the loot method (group loot, uncommon threshold) and reads the tank's max health. A module refusal stops the run by its code. A raid group is converted after its first bot is online and laid out after its last add ([below](#a-player-led-raid)); a raid bot already online in the group — the raid was formed before the run — is not added again. |
-| `TRAVEL` | Walks the plan's `outside_route` points in order (when the plan carries them), then to the plan's portal — when the plan gives the trigger's `radius`, a character already inside it is not walked, one outside it is — and waits until every bot stands within 30 yd (a straggler gets a follow order at 20 s; the run stops at 60 s). |
+| `TRAVEL` | Walks the plan's `outside_route` points in order (when the plan carries them and the portal is not reachable in one route from where it stands), then to the plan's portal — when the plan gives the trigger's `radius`, a character already inside it is not walked, one outside it is — and waits until every bot stands within 30 yd (a straggler gets a follow order at 20 s; the run stops at 60 s). |
 | `ENTER` | Takes the entrance trigger, waits for the group on the plan's map, and summons any bot still outside (a summon on cooldown is waited out once). A player-led raid then gathers at the entrance, every living member within `PlayRaidEntryYd` (35 yd) of the leader, before its first walk ([below](#a-player-led-raid)). |
 | `LEG_WALK` | Walks each leg in segments of at most 15 yd, staying out of the plan's avoid boxes, holding for a live patrol on the way (20 yd, 120 s, with a stillness test so a static hostile is not waited for forever). Before it leaves the stand a fight ended on, and between every segment, it checks the party ([below](#the-party-gate)). A live unit of a group's patrol counts as that group only when it stands on the patrol's path (10 yd, `PatrolPathYd`; the path is the loop the plan lists, its closing leg included): the same entry 100 yd off the path is another fight's add, not this patrol. A patrol the plan gives no path keeps the entry-only rule. |
 | `PULL` / `FIGHT` | Marks the skull, orders the attack, attacks itself 1.5 s after the tank has the skull, re-orders the tank if the skull breaks to a non-tank, and ends the fight when no living unit on a party member remains. |
@@ -96,7 +111,8 @@ A player run follows the plan inside the fight:
   the cross, and once the boss and every unit of that order are down an engaged `never_target` add no longer keeps the
   fight open (the run does not wait for a target it may not attack). A unit of that entry is never a stranger pull on
   the leg and no new fight is joined on it: an add that outlived the boss is left alone instead of becoming the next
-  pull. `interrupt`, `dispel` and `no_dispel` stay the server module's own bots' work.
+  pull. `interrupt`, `dispel` and `no_dispel` stay the server module's own bots' work unless the run plays with
+  `--brain` ([below](#the-leaders-class-brain---brain)), whose encounters run them for the leader.
 - **The leader's move out.** In a boss fight, when a live unit casts a `move_out` spell (by id, or by name through the
   Forever spell table) and the leader stands within its `yards`, it stops swinging and walks to `yards + 3 yd`
   (`PlayMoveOutMarginYd`) from the caster along a complete navmesh route, every segment of the route checked against
@@ -159,11 +175,29 @@ cases end differently:
   else `PlayArriveYd` (2 yd).
 - **The server revived the character ALIVE at the entrance graveyard** (an instance's entrance graveyard revives at
   the teleport): the run waits up to 5 s for the server's answer before choosing alive over ghost (the revive lands
-  with the map change), then records `revived_outside` (`map`) when the character is outside the instance's map, walks the
-  plan's `outside_route` points and then the portal with its normal walk, takes the entrance trigger, and carries on
-  into the wipe/regroup flow. It never makes a ghost walk for an alive character and never waits for the bots at the
-  portal (they are inside or down); after the map change it goes back to the fight it died in or to the party's
-  recovery, as after any death.
+  with the map change), then records `revived_outside` (`map`) when the character is outside the instance's map. Before
+  it walks it waits at the graveyard for natural regeneration while standing still — the session has no sit, eat or
+  drink call: for up to 120 s, to 90 per cent health and, for a mana class, 80 per cent mana. A bar still short at the
+  cap does not stop the walk. It walks back alone by design: the released party is inside or down and is not waited
+  for. It then walks the plan's `outside_route` points (only when its own route to the portal is not complete) and the
+  portal with its normal walk, takes the entrance trigger, and carries on into the wipe/regroup flow. A hostile that
+  attacks the party on the way is not walked through: the walk pauses, the party fights it where it stands, and the
+  walk resumes from the hop nearest where the fight left the leader. A fight counts against the walk only when it went
+  badly — the leader ended it below 50 per cent health or it lasted longer than 45 s (the `revive_fight_counted` event
+  carries `hp`, `max_hp` and `took_ms`) — and three counted fights spend the walk's cap, so the next hostile that
+  attacks the party stops it (`revive walk: fights spent: <n> counted of <N>`). A quick win above both bars is free,
+  and the count re-arms once the walk has covered 60 yd of its route since the last counted fight (the route it is
+  actually walking, a detour away from the portal included). A fight that
+  leaves the leader below 70 per cent health with nothing on the party is followed by the same rest as the graveyard's
+  (standing still, natural regeneration, up to 120 s; the `revive_walk_rest` event names it) before the walk goes on.
+  Every unit that joins the walk-back fight and attacks the party is added to it, so once the first one is down the
+  leader marks and attacks the next instead of standing idle.
+  That fight is the walk's, not the instance's: a bot down inside does not send it into the party's recovery, it never
+  marks the instance's pack pulled, and the pull the leader died in is still the pull after the map change. It
+  re-reads the character's phase after every point and leg: a leader killed on the way back
+  stops `revive walk: leader died` and never sends the entrance trigger as a corpse. It never makes a ghost walk for an
+  alive character and never waits for the bots at the portal (they are inside or down); after the map change it goes
+  back to the fight it died in or to the party's recovery, as after any death.
 
 A resurrect offer accepted while the ghost waits inside can teleport the character as well: a raise that lands it
 outside the instance takes the same living walk back, because only the instance's own map counts as inside and the
@@ -174,6 +208,75 @@ and no raise.
 A recovery that cannot reach the portal stops `recover:path` and writes `ghost_path_failed` (`from`, `to`, `left_yd`,
 `kind`, `alive` — whether the character was alive rather than a ghost — and `route_points`, the route's point count).
 `recover:path` is a stop, not a wipe: the run has nowhere to walk back from.
+
+## The leader's class brain (`--brain`)
+
+`--brain` hands the leader's own casts to the client class brain (`internal/brain`) instead of the fight-check's fixed
+one-hostile/one-self plan. The value is a preset the brain holds (`frost_mage`, `arms_warrior`, `holy_priest`, ...) or
+a rotation file name. A rotation plays the preset that already carries it, else the one preset whose class list it
+replaces (a rotation that fits no preset, or more than one, is refused and the preset name must be given instead). A
+name that is both a preset and a rotation uses the preset; `rot:` names the rotation file explicitly
+(`--brain rot:frost_mage`). The brain reads the server's own spell data, so its rules never read the Turtle spell
+table. A **class default preset** (`frost_mage`, `arms_warrior`, `ret_paladin`, `marksman_hunter`, `combat_rogue`,
+`shadow_priest`, `enhancement_shaman`, `affliction_warlock`, `feral_cat_druid`) plays the Forever rotation written for
+it (`rot:forever_<spec>_<class>`, for example `forever_frost_mage`) in place of the preset's Go class list; a preset that
+is not a class default (`fire_mage`, `tank_warrior`) plays as it is, and `rot:` still forces a file by name.
+
+- The run's fight tick keeps the **auto-attack swing**: it asks the brain for one action (a cast, a heal, a buff, an
+  interrupt) *before* it closes in, then faces and swings exactly as without the brain. A caster therefore casts at
+  the target from where it stands — the mage's Frostbolt opens at range instead of after walking into melee — and a
+  melee class's own abilities are held to their reach by the spell's range. Once the run's REST has sat the party
+  down, the brain gets one out-of-combat tick too, when the character is alive, out of combat and the rest's budget
+  still has time: that is where its pet calls (Call Pet, Revive Pet) and upkeep run, and a cast there keeps the
+  rest's remaining deadline. The brain has no thread of its own, and its movement is off: the run's walker owns where
+  the leader stands.
+- The brain's fight target is the run's **skull**: the driver's target comes before the tank's pick, the player's
+  selection or a mob on the player, and an empty target (outside the run's fight) is no fight at all, so the REST tick
+  starts nothing. The run's own target is the fight even when the model cannot prove it hostile or in combat (a server
+  whose faction data answers nothing for the mob's template, a combat flag no packet has set yet), from the moment the
+  run names it, before the walk into the swing. A player, an interactive NPC (an escort, a questgiver, a vendor) or a
+  unit the server's own faction data calls friendly or neutral is never forced into that fight, even if the driver's
+  target named it. An action that names its own unit keeps it — an interrupt names the
+  caster, a heal its ally, and a rotation row written for `melee_mob` names the mob on the leader. A rotation row's
+  spell must be in the character's spellbook, at any rank it has learned: a spell the character never trained is
+  simply an entry that cannot run.
+- The plan's boss tactics become the brain's **encounters**. While the boss (or an add the plan names with it) is in
+  view and in combat, the tactics' `kill_first`, `never_target`, `interrupt`, `dispel` and `no_dispel` rows bend the
+  brain's rules, so the leader interrupts the cast the plan names and dispels the aura it names with its own class
+  spells. Without `--brain`, `interrupt` and `dispel` stay the server module's bots' work, as before.
+- A hunter's or warlock's pet is the brain's: **Call Pet**, **Revive Pet** and **Mend Pet** (and the warlock's summon)
+  are cast when the brain's pet strategy asks, and the pet's attack, follow and reaction orders go through the
+  session's own pet action. A character without the class spells simply has no such rule to run.
+- A spell the server refuses the same way **five times in a row** is held for **30 s**: the sixth attempt sends no
+  packet, and the hold ends by itself. This is the run's own guard under the brain's shorter per-refusal holds, so one
+  bad spell cannot become a packet loop. A refusal the server names `bad targets` for a unit the run still sees alive
+  also passes that unit over for 5 s; when the run's own model already has the unit dead (the group killed it inside a
+  long cast), only the unit is passed over, and the spell is free for the fight's next live mob at once.
+- A running cast's **target is watched**: the core judges a spell's target when the spell resolves, so a unit that
+  dies, leaves the model or turns unattackable inside a long cast used to be answered `bad targets` only after the
+  whole cast (a live run lost half its two-second Frostbolts to mobs the group killed in that window), and one that
+  walked around a standing caster was answered `unit not in front` the same way. The run now ends such a cast at
+  once — it cancels it on the core and drains the answer, and the brain passes that unit over as `target gone`, not
+  the spell — and turns the character back to a living target that has drifted out of the front arc (at most one
+  turn per 300 ms, so a mob circling the caster does not draw a packet per tick), so the cast still lands. The watch
+  reads the model every 100 ms, and every 10 ms inside the spell's last 200 ms before its resolve, so a death in
+  that last window is still cancelled before the core judges the target. A target the run can no longer take ends
+  the cast, never a whole cast's wait.
+- One limit of this phase. The run's swing is the **melee** auto-attack it has always sent, and the brain does not
+  move the character: the brain's cast goes out from where the leader stands *before* the tick's walk, but the walk
+  into melee still follows it, so a shot with a minimum range (a hunter's 8 yd) is refused once the leader has closed
+  in, and a ranged engagement band that keeps it there is later work. A cast is waited for on the fight tick, as the
+  fixed plan's casts were, so the fight reads the world again when the server answers; the plan's boss `move_out`
+  casts are the exception, and end the leader's cast the moment one starts, so the leader still walks out of a
+  hazard that begins inside its own cast. One boss cast ends one leader cast: while that same cast still runs the
+  leader's later casts go, so one hazard does not cancel every attempt.
+- The value is checked before a login: an unknown preset or rotation is a usage error. `--dry` is refused with
+  `--brain`, because the dry world has no cast port. With `--serve-dir`, a `brain_start` that is already driving the
+  character in that daemon is refused (`brain_stop it first`): one driver at a time, the same rule the daemon applies
+  between `brain_start` and a dungeon run.
+- Without `--brain` the run keeps the fight-check's fixed plan for the character's class: a caster casts the bolt the
+  spellbook holds first (Fireball, Frostbolt, Shadow Bolt, Smite, Lightning Bolt or Wrath) and a warrior its rage
+  ability, exactly as `forever fight-check` does.
 
 ## The party gate
 
@@ -189,7 +292,7 @@ segment of a walk, **and at a pull's gather** (the stand it orders a pull from),
 | The party came back | Walks on (`regroup_join`); the next split starts a fresh gate. |
 | Still behind after those attempts | The walk's own straggler ladder is the last arm: a follow at 30 s, a summon at 90 s, and the `straggler` stop at 150 s, which names every bot still behind and its distance. `regroup_timeout` records a gate whose walk back ran out of time, `regroup_blocked` the step a pack or a patrol refused or that the navmesh has no complete route for (the ladder carries it, the run does not stop on a walk error), and `regroup_giveup` the one whose attempts were spent. |
 | The character dead | The gate's waits stop the run `not-alive`: no wait or walk can put the leader back. This applies everywhere `waitNear` waits, the pull's and the boss's gathers included. |
-| A member dead, ghost or missing | Read on **2** consecutive polls (`PlayRegroupDownPolls`, at different instants; the gate waits one poll to read it again), so a roster row that drops out for one poll is no member down and costs no regroup. Then the run's own regroup (`WIPE`) before any travel: out of combat the healer raises the member (waited `BotRez`, 120 s), and one still down gets the release and corpse-run whispers, and the party is then waited for. The death is counted in the summary and written as a `death` event, wherever it happened: the walks and the waits count deaths too, not only a fight. After the regroup's rest the run goes back to what the death interrupted: the portal wait (`TRAVEL`) while it is still outside the instance, the leg walk inside it (which re-enters the pull or the boss it was gathering for). The walk's own place never moves: a leg resumes at the same via point. |
+| A member dead, ghost or missing | Read on **2** consecutive polls (`PlayRegroupDownPolls`, at different instants; the gate waits one poll to read it again), so a roster row that drops out for one poll is no member down and costs no regroup. Then the run's own regroup (`WIPE`) before any travel: out of combat the healer raises the member (waited `BotRez`, 120 s); one still down is raised by the module's own `.bot revive <bot> here` and brought to the leader (`bot_revive`). A refusal that can pass is retried on the summon retries' 5 s spacing until the recovery's deadline: `in-combat` after the fight (or its 10-minute window), and `on-cooldown` for a `here` without it (`bot_revive_no_here`; the raise leaves the bot where it stands and the live-bot follow takes it) or, for the raise stamp itself, after the 300 s wait (`bot_revive_cooldown`). `teleporting` and `requester-dead` get three tries in all on that spacing, then the raise is spent; `in-run` is the module's permission verdict on a bot a `.tb` run drives, so it is spent at once. Every refusal is logged `bot_revive_refused`, the retried ones too. A raise that fails with anything but a refusal or a lost link stops the run `revive` and writes `bot_revive_error` (`bot`, `here`, `error`) first, so the stop says why. A spent raise has no event of its own: the release and corpse-run whispers are its fallback, they go only to that member, only while a fresh roster still shows it down, and `CorpseWord` (10 s) apart; the release whisper's `whisper` event (word `release`) is the mark that follows it. A live member far away on the leader's own map is followed and given the regroup path's 90 s (`SummonAt`) to walk back before it is summoned; one on another map is summoned at once, and the party is then waited for. The death is counted in the summary and written as a `death` event, wherever it happened: the walks and the waits count deaths too, not only a fight. After the regroup's rest the run goes back to what the death interrupted: the portal wait (`TRAVEL`) while it is still outside the instance, the leg walk inside it (which re-enters the pull or the boss it was gathering for). The walk's own place never moves: a leg resumes at the same via point. |
 | A member down while the pull already has the party | The fight is never overridden: the damage dealers keep their orders, the pack is fought, the pull's record is closed (`pull_end`), and only then does the regroup run (`regroup` after it). A member down after the pull's orders with nothing on the party yet is the regroup's instead, and the pull's record is closed first (`pull_end` with `aborted: regroup`, no row in the summary); the pull re-enters with its own record. The abort also takes the pull's orders back before the recovery: every bot gets one `.bot follow` and the skull and cross marks are cleared (`raid_mark_clear`), so a tank still on its attack order cannot drag the pack into the recovery. A run that stops inside a pull closes the record the same way (`aborted: stop`). |
 | The same place costing regroups | `PlayRegroupLimit` (**2**) regroups of one place, then the run stops `regroup-limit:<key>`, naming it: `group-<id>` for a pack, `boss-<entry>` for a leg's boss, `stranger-<entry>` for a patrol candidate, and outside a pull `walk-<leg>-<via>` (the leg's index and the via point the walk is at, the leg's end counted as the last), `step-<leg>-<step>` for a leg's step, `travel` outside the instance. Every `regroup_down` event carries the same `key`. A stand that keeps killing the party is ground the plan does not mark, and re-entering that pull forever is not a run that can finish. |
 
@@ -278,7 +381,10 @@ episode, so the first pull's gather runs its own hold (`regroup_hold` with `why:
 
 A wipe leaves the leader dead too, and the leader is the agent's own character: the recovery releases it and takes the
 way back the release's answer gives ([above](#the-recovery-after-a-release)) — a ghost's walk to the portal, or the
-living walk back for a character the server revived alive outside. Because the core's own raise when a ghost arrives
+living walk back for a character the server revived alive outside. That walk starts with the graveyard's rest to 90 per
+cent of health (`revive_rest`), fights what attacks it and stops `revive walk: leader died` if the leader dies on the
+road, so a leader the server stood up at half health on the outer map never walks the open world to the portal at that
+health; the revive alone is not a recovered wipe, which ends only after the bots are raised inside. Because the core's own raise when a ghost arrives
 where its corpse lies cannot be waited on, a ghost that reaches the instance still a ghost finishes the walk the
 player's way: it asks the server where the corpse lies and runs to it inside the instance, past the server's reclaim
 delay, and reclaims it (`CMSG_RECLAIM_CORPSE`). The ghost's walk stops at the first point within the reclaim radius that
@@ -311,19 +417,21 @@ pack that moved in sends the recovery back to the spot search and wait — so a 
 the run `revive: no safe spot (<yd>)` instead. The spot is a `revive_spot` event (`x`, `y`, `z` and the nearest
 hostile's yards) and a summary note `revive spot <x> <y> <z>, nearest hostile <yd>`.
 
-Every down bot then gets `.bot revive <bot> here` at that spot — at most four lines a second, a chat command counting
-like any packet — and each attempt is a `bot_revive` event (the member's slot, `ok` or `refused`, and the module's
-code). An in-combat, requester-dead or teleporting refusal is asked again after two seconds and a cooldown after the
-seconds its reply names; a `here` destination refusal (the codes the raise shares with `.bot summon`) is asked once
-more without `here`, which raises the bot at its corpse for the recovery's own follow/summon ladder to bring over. A
-lost reply is asked again by the recovery after the same two seconds, behind its fresh ground check (the port sends the
-line once). A raised bot is watched for 30 s: one that dies again inside it is raised again at the same spot, at most
-two extra times per wipe, and a third death stops the recovery named `revive loop: <bot> died 3 times`; a roster row
-that still says dead after the module answered `not dead` is a stale push, not another death — the recovery asks for
-that member's fresh state and its original 30 s window keeps running, so a real death inside it is still raised.
-Revive off, a hardcore
-realm and a battleground leave the bot to the recovery's 10-minute deadline, which stops the run `wipe-unrecovered` as
-before. `gm_lines` stays 0: the raise is a player command.
+Every down bot then goes through the same raise ladder a five-bot party's recovery uses ([the party gate](#the-party-gate)):
+`.bot revive <bot> here` at that spot, one `bot_revive` event per raise that took (the member's slot and `here`) and one
+`bot_revive_refused` (slot and code) per refusal, with the ladder's retries — an in-combat refusal after the fight, a
+cooldown after its wait, a destination refusal (`on-cooldown`, `in-flight`, a battleground) asked once more without
+`here`, `teleporting` and `requester-dead` three tries, a lost reply three tries on the same spacing — and the same
+bounds. What a raid adds to it is the ground and the watch. A raid's lines go out at most four a second, a chat command
+counting like any packet, and each line re-reads the leader's ground first: the leader must be alive on the raid's own
+map and clear of the pack, or the recovery goes back to the spot search. A raid has no release and corpse-run whispers:
+a raise the module will not take (revive off, a hardcore realm, a battleground) leaves the bot to the recovery's
+10-minute deadline, which stops the run `wipe-unrecovered`. A raised bot is watched for 30 s, and the recovery does not
+end before the watch does: one that dies again inside it is raised again where it fell, at most two extra times per
+wipe, and a third death stops the recovery named `revive loop: <bot> died 3 times`; a roster row that still says dead
+after the module answered `not dead` is a stale push, not another death — the recovery asks for that member's fresh
+state and its original 30 s window keeps running, so a real death inside it is still raised. `gm_lines` stays 0: the
+raise is a player command.
 
 Everything else is the player run it already was, over the raid's roster: the party gate reads every member, the
 straggler ladder and regroups follow one bot at a time, rest reads the whole group's bars, and the trace names each
@@ -506,6 +614,7 @@ walks on.
 | `--max-wipes` | 2 | The run's wipe budget: the (n+1)th wipe ends it; `-1` is no budget, 1-20 otherwise. |
 | `--last-leg` | every leg | End the run after that leg's boss. The rest of the route is still walked; a pack of a later leg met on the way is fought there. |
 | `--disband` | off | Disband the group before the bots are logged out. |
+| `--brain` | none | Play the leader's own fights with the class brain: a preset or rotation file name. See [the leader's class brain](#the-leaders-class-brain---brain). |
 | `--out` | none | Folder for the run's trace, summary and combat log; the spell judge reads it, so a live verdict needs it. |
 | `--map` | off | After the run, write its map (SVG and HTML replay) into `--out`. Needs `--out`. |
 | `--min-active` | 30 | Seconds a bot must be alive and in combat to be judged. |

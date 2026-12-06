@@ -69,7 +69,7 @@ func (o *GoldenOwner) start(v botcmd.Verb, name string) (string, error) {
 	return o.startArg(v, name, "")
 }
 
-// startArg is start for the verb's one optional argument (only revive's `here`).
+// startArg is start with the verb's one optional argument (revive's `here`).
 func (o *GoldenOwner) startArg(v botcmd.Verb, name, arg string) (string, error) {
 	norm, err := chat.NormaliseName(name)
 	if err != nil {
@@ -199,8 +199,8 @@ func (o *GoldenOwner) Summon(ctx context.Context, name string) (botcmd.Reply, er
 	return o.ok(botcmd.VerbSummon, bot, "moving it next to you"), nil
 }
 
-// Revive is `.bot revive`: raise a dead bot where it stands, and with `here` bring it to the requester's map. The
-// refusals are the module's codes and words; the per-bot wait is not modelled (the run's retries are).
+// Revive is `.bot revive`: a dead bot of the requester is raised where it stands with full health and mana, and (here)
+// brought next to the requester like a summon. A bot the module may not raise is refused the module's own codes.
 func (o *GoldenOwner) Revive(ctx context.Context, name string, here bool) (botcmd.Reply, error) {
 	arg := ""
 	if here {
@@ -215,21 +215,26 @@ func (o *GoldenOwner) Revive(ctx context.Context, name string, here bool) (botcm
 	case o.ReviveOff:
 		return o.refuse(botcmd.VerbRevive, bot, botcmd.ReviveOff, "revive is off on this server")
 	case b == nil || !b.Online:
-		return o.refuse(botcmd.VerbRevive, bot, botcmd.ReviveNotFound, "no such online bot")
+		return o.refuse(botcmd.VerbRevive, bot, botcmd.ReviveNotFound, "no bot by that name is online")
+	case !b.InParty:
+		return o.refuse(botcmd.VerbRevive, bot, "not-in-group", "it is not in your group")
 	case !b.Dead && !b.Ghost:
-		return o.refuse(botcmd.VerbRevive, bot, botcmd.ReviveNotDead, "nothing to raise")
+		return o.refuse(botcmd.VerbRevive, bot, botcmd.ReviveNotDead, "it is alive")
 	case b.InCombat:
-		return o.refuse(botcmd.VerbRevive, bot, botcmd.ReviveInCombat, "revive is out of combat for both of you")
+		return o.refuse(botcmd.VerbRevive, bot, botcmd.ReviveInCombat, "it is in combat")
 	case here && b.HereRefused:
 		return o.refuse(botcmd.VerbRevive, bot, botcmd.ReviveInFlight, "you ride a taxi; bring it over when you land")
+	case here && o.Clock != nil && !b.SummonCooldownUntil.IsZero() && o.Clock.Now().Before(b.SummonCooldownUntil):
+		return o.refuse(botcmd.VerbRevive, bot, botcmd.ReviveWait, "that bot was raised moments ago")
 	}
 	b.Dead, b.Ghost = false, false
-	text := "raised with full health and mana"
 	if here {
 		b.Map = o.SelfMap
-		text += "; it arrives next to you"
+		if o.Clock != nil {
+			b.SummonCooldownUntil = o.Clock.Now().Add(summonCooldown)
+		}
 	}
-	return o.ok(botcmd.VerbRevive, bot, text), nil
+	return o.ok(botcmd.VerbRevive, bot, "raised with full health and mana; it arrives next to you"), nil
 }
 
 // Whisper is one word of the module's chat grammar A (B-6) said to a bot: `release` makes a dead bot a ghost and
