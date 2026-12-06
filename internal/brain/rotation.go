@@ -16,7 +16,9 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/pjerra/forever-agent/internal/foreverspells"
 	"github.com/pjerra/forever-agent/internal/spells"
 	"github.com/pjerra/forever-agent/internal/world"
 )
@@ -50,7 +52,9 @@ import (
 // The conditions are a closed set, each a function of what the agent sees: so a file cannot do more than a player's eyes can.
 //
 // The knowledge-base additions (docs/ROTATIONS.md, "KB rotations"): when may hold a level band (level_min, level_max on the character's
-// level) and mobs_near_mob_min (hostile mobs in combat within 8 yd of the fight's mob); target "heal" casts on the member the healer's
+// level) and mobs_near_mob_min (hostile mobs in combat within 8 yd of the fight's mob); loose_mobs_near_mob_max is the
+// ranged AoE's target-area veto (hostile mobs within 12 yd of the fight's mob that fight neither the player nor the tank,
+// at most this many); target "heal" casts on the member the healer's
 // triage picked, with when.heal_hp_below, when.heal_is_tank and when.heal_no_aura looking at that member (members_hurt_min works with
 // any target); rank casts exactly that rank of the spell's name; mode "add" puts the entries right after role_healer instead of
 // replacing strategies (a healer's extra casts); kb names the knowledge-base file the file was generated from.
@@ -100,6 +104,10 @@ type Conditions struct {
 	LevelMax *int `json:"level_max,omitempty"`
 
 	MobsNearMobMin int `json:"mobs_near_mob_min,omitempty"` // hostile mobs in combat within 8 yd of the fight's mob, at least this many (a ranged AoE row's "3+ targets")
+
+	// LooseMobsNearMobMax is the target-area veto of a ranged AoE row (Multi-Shot's own): hostile mobs within 12 yd of the
+	// fight's mob that fight neither the player nor the tank, at most this many; one such mob would be pulled.
+	LooseMobsNearMobMax *int `json:"loose_mobs_near_mob_max,omitempty"`
 
 	// The healer's triage (target "heal"): the member HealPlan picked, and no member at all when it picked none.
 	HealHPBelow    *int     `json:"heal_hp_below,omitempty"` // that member's health in percent, counting heals in flight
@@ -244,6 +252,21 @@ func (TurtleSpells) Lookup(id uint32) (SpellRow, bool) {
 	return SpellRow{Rank: int(m.Rank), Level: int(m.Level)}, ok
 }
 
+// ForeverSpells is the Forever spell data (internal/foreverspells, embedded): the source the
+// forever_*.json built-in rotations are checked against. The table is parsed once per process.
+type ForeverSpells struct{}
+
+var foreverSpellTable = sync.OnceValue(func() *foreverspells.Table { return foreverspells.Default() })
+
+func (ForeverSpells) Name(id uint32) string { return foreverSpellTable().Name(id) }
+
+func (ForeverSpells) IDsByName(name string) []uint32 { return foreverSpellTable().IDsByName(name) }
+
+func (ForeverSpells) Lookup(id uint32) (SpellRow, bool) {
+	s, ok := foreverSpellTable().Lookup(id)
+	return SpellRow{Rank: int(s.Rank), Level: int(s.Level), Class: s.Class}, ok
+}
+
 // ParseRotation reads a rotation file's bytes and checks it against the Turtle spell data.
 func ParseRotation(data []byte) (*Rotation, error) { return ParseRotationWith(data, nil) }
 
@@ -342,9 +365,12 @@ func (r *Rotation) ValidateWith(src SpellSource) error {
 
 func (p *Priority) validate(class string, src SpellSource) error {
 	switch p.Kind {
-	case "", "cast", "next_swing":
+	case "", "cast", "next_swing", "auto":
 		if (p.Spell == "") == (p.SpellID == 0) {
 			return errors.New("name the spell by name or by spell_id")
+		}
+		if p.Kind == "auto" && p.Target != "" && p.Target != "fight" {
+			return errors.New("auto: the ranged auto-repeat is cast at the fight's mob")
 		}
 	case "attack":
 		if p.Spell != "" || p.SpellID != 0 {
@@ -360,7 +386,7 @@ func (p *Priority) validate(class string, src SpellSource) error {
 			}
 		}
 	default:
-		return fmt.Errorf("kind %q: use cast, attack, next_swing or stance", p.Kind)
+		return fmt.Errorf("kind %q: use cast, attack, next_swing, auto or stance", p.Kind)
 	}
 	switch p.Target {
 	case "", "fight", "melee_mob", "self", "heal":
@@ -569,6 +595,9 @@ func (w *Conditions) validate(src SpellSource) error {
 	if w.MobsNearMobMin < 0 || w.MobsNearMobMin > 40 {
 		return errors.New("when.mobs_near_mob_min: use 0-40")
 	}
+	if w.LooseMobsNearMobMax != nil && (*w.LooseMobsNearMobMax < 0 || *w.LooseMobsNearMobMax > 40) {
+		return errors.New("when.loose_mobs_near_mob_max: use 0-40")
+	}
 	if w.MembersHurtMin < 0 || w.MembersHurtMin > 40 {
 		return errors.New("when.members_hurt_min: use 1-40")
 	}
@@ -611,7 +640,9 @@ var (
 	rotBuilt sync.Once
 )
 
-// builtinRotations loads the files embedded in the binary, once.
+// builtinRotations loads the files embedded in the binary, once. A file named forever_*.json is a
+// Forever rotation and is checked against the Forever spell data it names; every other file is a
+// Turtle rotation and is checked against the Turtle table.
 func builtinRotations() {
 	rotBuilt.Do(func() {
 		ents, err := fs.ReadDir(builtinRotationFiles, "rotations")
@@ -623,7 +654,11 @@ func builtinRotations() {
 			if err != nil {
 				panic(err)
 			}
-			r, err := ParseRotation(data)
+			var src SpellSource
+			if strings.HasPrefix(e.Name(), "forever_") {
+				src = ForeverSpells{}
+			}
+			r, err := ParseRotationWith(data, src)
 			if err != nil {
 				panic(fmt.Sprintf("built-in rotation %s: %v", e.Name(), err))
 			}
@@ -798,6 +833,8 @@ func (p *Priority) action(swings []string) *Action {
 		return swingAction(p.ID, fightMob)
 	case "stance":
 		return homeStanceAction(p.ID, p.Stances...)
+	case "auto":
+		return p.autoRepeatAction()
 	}
 	a := &Action{Name: p.ID, Spell: p.Spell, Harmful: harmful, Threat: threat, Alt: p.Alt}
 	if p.SpellID != 0 {
@@ -882,6 +919,51 @@ func (p *Priority) action(swings []string) *Action {
 	return a
 }
 
+// autoRepeatAction is a ranged auto-repeat spell (the hunter's Auto Shot, a wand's Shoot): the spell is sent once at
+// the fight's mob and taken as running while its shots are seen, so a rotation does not re-send it on every tick.
+// A refusal of it ends the run at once, and a shot the server answers keeps it alive, as the Go hunter's Auto Shot
+// rule does. The hold is the hunter strategy's own key: no other class names a ranged auto-repeat.
+func (p *Priority) autoRepeatAction() *Action {
+	a := &Action{Name: p.ID, Spell: p.Spell, Harmful: true, Threat: ThreatSingle, Target: fightTarget, Pre: []string{"face_target"}}
+	if p.SpellID != 0 {
+		id := p.SpellID
+		a.Resolve = func(c *Ctx) (uint32, bool) { return id, c.Spells.Known(id) }
+	} else if p.Rank > 0 {
+		name, rank := p.Spell, p.Rank
+		a.Resolve = func(c *Ctx) (uint32, bool) { return knownRank(c, name, rank) }
+	}
+	a.Useful = func(c *Ctx) bool {
+		m := fightMob(c)
+		sid, ok := a.spell(c)
+		if m == nil || !ok {
+			return false
+		}
+		cs := c.Spells.CastState()
+		if f := cs.LastFailure; f != nil && f.SpellID == sid && f.AgoMS < 1000 {
+			setKey(c, keyAutoShot, 0, "")
+			return true
+		}
+		if l := cs.LastCast; l != nil && l.SpellID == sid && l.AgoMS < int64(autoShotLive/time.Millisecond) {
+			// A shot seen at the mob the hold names keeps the repeat running. It says nothing about another mob: when
+			// the fight moves on inside the hold, the old mob's shot must not stand for the new one.
+			if who, held := heldKey(c, keyAutoShot); held && who == guidStr(m.GUID) {
+				setKey(c, keyAutoShot, autoShotLive, who)
+			}
+		}
+		return !shootingAt(c, m)
+	}
+	a.Do = func(ctx context.Context, c *Ctx) error {
+		sid, ok := a.spell(c)
+		m := fightMob(c)
+		if !ok || m == nil {
+			return nil
+		}
+		setKey(c, keyAutoShot, autoShotLive, guidStr(m.GUID))
+		return c.cast(ctx, sid, m.GUID)
+	}
+	return a
+}
+
 func isFrostNovaAction(c *Ctx, a *Action) bool {
 	if strings.EqualFold(a.Spell, "Frost Nova") {
 		return true
@@ -962,6 +1044,9 @@ func (w *Conditions) holds(c *Ctx) bool {
 		return false
 	}
 	if w.MobsNearMobMin > 0 && mobsNear(c, fightMob(c), 8) < w.MobsNearMobMin {
+		return false
+	}
+	if w.LooseMobsNearMobMax != nil && looseMobsNear(c, fightMob(c), 12) > *w.LooseMobsNearMobMax {
 		return false
 	}
 	if w.MobsInCone > 0 && ValConeMobs.Get(c) < w.MobsInCone {

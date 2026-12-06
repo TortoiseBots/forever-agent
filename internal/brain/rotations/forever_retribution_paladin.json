@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "name": "forever_retribution_paladin",
+  "class": "paladin",
+  "spec": "retribution",
+  "replaces": [
+    "paladin_retribution"
+  ],
+  "notes": "Ported from kb_retribution_paladin.json to the Forever spell data. Crusader Strike (and its filler row) and Perception are Turtle-only: the Forever data has no castable row for them, so they are left out. Its auras Holy Might and Zeal exist in the data only as names and no spell row applies them, so the Holy Strike row's self_aura_missing guard stays satisfied.",
+  "sources": [
+    "internal/brain/rotations/kb_retribution_paladin.json (the Turtle knowledge base rotation this was ported from)",
+    "ForeverCore spell data"
+  ],
+  "priorities": [
+    {
+      "id": "seal_of_righteousness",
+      "spell": "Seal of Righteousness",
+      "level": 1,
+      "target": "self",
+      "band": "high",
+      "when": {
+        "state": "combat",
+        "no_self_aura": [
+          "Seal of Righteousness",
+          "Seal of Command",
+          "Seal of Wisdom",
+          "Seal of Light",
+          "Seal of the Crusader",
+          "Seal of Justice"
+        ]
+      },
+      "note": "the Seal of Command build casts Seal of Command here instead"
+    },
+    {
+      "id": "auto_attack",
+      "kind": "attack",
+      "when": {}
+    },
+    {
+      "id": "holy_strike",
+      "spell": "Holy Strike",
+      "level": 6,
+      "target": "fight",
+      "band": "high",
+      "when": {
+        "self_aura_missing": [
+          "Holy Might"
+        ]
+      }
+    },
+    {
+      "id": "judgement",
+      "spell": "Judgement",
+      "level": 4,
+      "target": "fight",
+      "when": {}
+    },
+    {
+      "id": "hammer_of_wrath",
+      "spell": "Hammer of Wrath",
+      "level": 44,
+      "target": "fight",
+      "when": {
+        "mob_hp_below": 20
+      }
+    },
+    {
+      "id": "repentance",
+      "spell": "Repentance",
+      "target": "fight",
+      "when": {},
+      "level": 20
+    },
+    {
+      "id": "consecration_rank1",
+      "spell": "Consecration",
+      "level": 20,
+      "rank": 1,
+      "target": "fight",
+      "threat": "aoe",
+      "when": {
+        "mobs_in_reach_min": 4,
+        "power_below": 40
+      },
+      "note": "moved ahead of the full-rank Consecration: at low mana the rank-1 cast is the row"
+    },
+    {
+      "id": "consecration",
+      "spell": "Consecration",
+      "level": 20,
+      "target": "fight",
+      "threat": "aoe",
+      "when": {
+        "mobs_in_reach_min": 2
+      }
+    },
+    {
+      "id": "divine_shield",
+      "spell": "Divine Shield",
+      "level": 34,
+      "target": "self",
+      "band": "emergency",
+      "when": {
+        "self_hp_below": 20
+      }
+    }
+  ]
+}

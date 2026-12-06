@@ -6,14 +6,18 @@ package world
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/pjerra/forever-agent/internal/brain"
 	"github.com/pjerra/forever-agent/internal/events"
+	"github.com/pjerra/forever-agent/internal/forever/combat"
 	"github.com/pjerra/forever-agent/internal/forever/driver"
+	"github.com/pjerra/forever-agent/internal/forever/objects"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
 	"github.com/pjerra/forever-agent/internal/spellstate"
 	"github.com/pjerra/forever-agent/internal/tactics"
@@ -71,9 +75,8 @@ func TestPlayFightTickWithBrainCastsFrostboltAtTheFightsMob(t *testing.T) {
 		o.Info.FactionTemplate = 0
 		o.InCombat = false
 	}
-	rot := registerPortFightRotation(t, s.spellTable())
 	p := newPlayPlayer(ctx, s)
-	if err := p.useBrain("rot:"+rot.Name, nil, "run-1"); err != nil {
+	if err := p.useBrain("rot:forever_frost_mage", nil, "run-1"); err != nil {
 		t.Fatalf("useBrain: %v", err)
 	}
 	if err := p.Attack(f.target); err != nil {
@@ -229,7 +232,8 @@ func (g *playTestGame) UseItem(context.Context, uint32) error      { return brai
 func (g *playTestGame) Emit(e events.Event)                        { g.evs = append(g.evs, e) }
 
 // TestPlayBrainParamsHonorsAnExplicitRotation: rot:frost_mage names the rotation file even though frost_mage is also
-// a preset; the preset name alone still means the preset.
+// a preset; the preset name alone still means the preset, and on Forever a class default preset plays the Forever
+// rotation written for it (frost_mage -> forever_frost_mage). A preset that is not a class default is unchanged.
 func TestPlayBrainParamsHonorsAnExplicitRotation(t *testing.T) {
 	s, _ := newPlaySession(t)
 	params, err := playBrainParams(s, nil, "rot:frost_mage", "")
@@ -240,8 +244,69 @@ func TestPlayBrainParamsHonorsAnExplicitRotation(t *testing.T) {
 		t.Fatalf("rot:frost_mage: %+v", params)
 	}
 	params, err = playBrainParams(s, nil, "frost_mage", "")
-	if err != nil || params.Rotation != "" || len(params.Strategies) != 1 || params.Strategies[0] != "frost_mage" {
+	if err != nil || params.Rotation != "forever_frost_mage" || len(params.Strategies) != 1 || params.Strategies[0] != "frost_mage" {
 		t.Fatalf("frost_mage: %+v %v", params, err)
+	}
+	params, err = playBrainParams(s, nil, "rot:forever_frost_mage", "")
+	if err != nil || params.Rotation != "forever_frost_mage" || params.Strategies[0] != "frost_mage" {
+		t.Fatalf("rot:forever_frost_mage: %+v %v", params, err)
+	}
+	// fire_mage is a preset but not a class default: the Forever default does not take it over.
+	params, err = playBrainParams(s, nil, "fire_mage", "")
+	if err != nil || params.Rotation != "" || params.Strategies[0] != "fire_mage" {
+		t.Fatalf("fire_mage: %+v %v", params, err)
+	}
+}
+
+// TestPlayMoveOutWatchEndsOneCastPerBossCast: one boss cast the plan's move_out names ends one leader cast. The next
+// leader cast goes while that same boss cast still runs (the hazard was answered; cancelling every attempt would
+// cost a packet and a quarantine each), and a new boss cast, with its own cast id, ends a cast of its own.
+func TestPlayMoveOutWatchEndsOneCastPerBossCast(t *testing.T) {
+	ctx := context.Background()
+	f, s := portSession(t, 116)
+	f.castSpell = 116
+	f.castNoAnswer = true        // the first leader cast is not answered while it waits
+	f.castStartDelay = time.Hour // and its late start is not part of this test's timeline
+	s.nowFn = f.Now              // the spell state's own clock is the fake's
+	p := newPlayPlayer(ctx, s)
+	p.moveOut = []tactics.MoveOut{{Cast: &tactics.SpellRef{Name: "Frostbolt"}, Yards: 10}}
+	s.castWatch = p.moveOutWatch
+	// The boss cast runs before the leader's first cast: the watch ends it before the first wait.
+	boss := combat.CastGUID(0, 116, 7)
+	f.server(wire.SMSGSpellStart, buildSpellStart(f.target, f.target, boss, 116, 1500, combat.UnitTarget(f.self)))
+
+	outcome, err := p.Cast(ctx, 116, f.target)
+	if !errors.Is(err, errCastWatch) {
+		t.Fatalf("the first cast answered %q, %v; want it ended for the move_out cast", outcome, err)
+	}
+	if n := f.countCore(wire.CMSGCancelCast); n != 1 {
+		t.Fatalf("%d CMSG_CANCEL_CAST, want the first cast cancelled once", n)
+	}
+
+	// The same boss cast still runs: the next leader cast goes, and the server answers it.
+	f.castNoAnswer = false
+	f.castStartDelay = 0
+	outcome, err = p.Cast(ctx, 116, f.target)
+	if err != nil || outcome != "success" {
+		t.Fatalf("the second cast answered %q, %v; want it to go while the ended boss cast still runs", outcome, err)
+	}
+	if n := f.countCore(wire.CMSGCancelCast); n != 1 {
+		t.Fatalf("%d CMSG_CANCEL_CAST after the second cast, want only the first cast's one", n)
+	}
+
+	// A new boss cast is a new hazard: it ends a leader cast of its own. The second cast's global cooldown runs
+	// out first, as it would while the leader walks out of the hazard.
+	f.now = f.now.Add(2 * time.Second)
+	f.server(wire.SMSGSpellGo, buildSpellGo(f.target, f.target, boss, 116, 0, combat.UnitTarget(f.self)))
+	next := combat.CastGUID(0, 116, 8)
+	f.server(wire.SMSGSpellStart, buildSpellStart(f.target, f.target, next, 116, 1500, combat.UnitTarget(f.self)))
+	f.castNoAnswer = true
+	outcome, err = p.Cast(ctx, 116, f.target)
+	if !errors.Is(err, errCastWatch) {
+		t.Fatalf("the cast under the new boss cast answered %q, %v; want it ended", outcome, err)
+	}
+	if n := f.countCore(wire.CMSGCancelCast); n != 2 {
+		t.Fatalf("%d CMSG_CANCEL_CAST, want one per boss cast", n)
 	}
 }
 
@@ -265,6 +330,104 @@ func brainEventKinds(s *session) string {
 		return "none"
 	}
 	return strings.Join(out, ", ")
+}
+
+// TestPlayBrainSelfRowCarriesMoving: the brain's own row carries the model's moving flag (the spline the unit
+// follows), so a `when.moving` rotation row sees the run's walk and not a standing player.
+func TestPlayBrainSelfRowCarriesMoving(t *testing.T) {
+	f, s := portSession(t)
+	s.nowFn = f.Now
+	s.world.ApplyMonsterMove(&objects.MonsterMove{MoverGUID: s.self, MoveTime: 1000}, f.Now())
+	g := newPlayBrainGame(newPlayPlayer(context.Background(), s))
+	if self, ok := g.Self(); !ok || !self.Moving {
+		t.Fatalf("a unit inside its spline reads %+v (ok %v), want moving", self, ok)
+	}
+	f.now = f.now.Add(2 * time.Second)
+	if self, ok := g.Self(); !ok || self.Moving {
+		t.Fatalf("a spline that has ended still reads %+v (ok %v), want standing", self, ok)
+	}
+}
+
+// TestPlayCastEndsForAMoveOutCast: the leader's own cast ends the moment a boss cast the plan's move_out names starts,
+// though the fight loop is inside the cast's wait: the spell is cancelled on the core and the quarantine keeps its late
+// answer off the next cast, so the loop reads the world again and walks out of a cast it would otherwise miss.
+func TestPlayCastEndsForAMoveOutCast(t *testing.T) {
+	ctx := context.Background()
+	f, s := portSession(t, 116)
+	f.castSpell = 116
+	f.castNoAnswer = true // the leader's cast is not answered while it waits
+	var once sync.Once
+	f.beforeWait = func(time.Time) {
+		once.Do(func() {
+			f.server(wire.SMSGSpellStart, buildSpellStart(f.target, f.target, combat.CastGUID(0, 116, 7), 116, 1500, combat.UnitTarget(f.self)))
+		})
+	}
+	p := newPlayPlayer(ctx, s)
+	p.moveOut = []tactics.MoveOut{{Cast: &tactics.SpellRef{Name: "Frostbolt"}, Yards: 10}}
+	s.castWatch = p.moveOutWatch
+	start := f.Now()
+	outcome, err := p.Cast(ctx, 116, f.target)
+	if !errors.Is(err, errCastWatch) {
+		t.Fatalf("the cast answered %q, %v; want it ended for the move_out cast", outcome, err)
+	}
+	if waited := f.Now().Sub(start); waited >= castWaitBase {
+		t.Fatalf("the cast waited %v, want it ended when the boss cast started", waited)
+	}
+	if n := f.countCore(wire.CMSGCancelCast); n == 0 {
+		t.Fatal("the cast ended by the move_out rule was not cancelled on the core")
+	}
+}
+
+// TestPlayFightTickReadsTheMoveOutBeforeTheChase is the other half of the cast watch: the cast it ends must hand
+// the hazard to the fight loop before the swing's walk. A caster inside the boss cast's circle but outside melee
+// reach otherwise spends the tick walking toward the boss, and a cast that resolves in that window is never
+// answered.
+func TestPlayFightTickReadsTheMoveOutBeforeTheChase(t *testing.T) {
+	ctx := context.Background()
+	f, s := portSession(t, 116)
+	f.castSpell = 116
+	f.castNoAnswer = true // the leader's cast is parked until the watch ends it
+	s.nowFn = f.Now
+	if o := s.selfObject(); o != nil {
+		o.Info.Class = brain.ClassMage
+		o.Info.Level = 16
+	}
+	if o, ok := s.world.Object(f.target); ok {
+		o.Info.FactionTemplate = 0
+		o.InCombat = false
+	}
+	var once sync.Once
+	f.beforeWait = func(time.Time) {
+		once.Do(func() {
+			f.server(wire.SMSGSpellStart, buildSpellStart(f.target, f.target, combat.CastGUID(0, 116, 7), 116, 1500, combat.UnitTarget(f.self)))
+		})
+	}
+	p := newPlayPlayer(ctx, s)
+	p.moveOut = []tactics.MoveOut{{Cast: &tactics.SpellRef{Name: "Frostbolt"}, Yards: 10}}
+	s.castWatch = p.moveOutWatch
+	if err := p.useBrain("frost_mage", nil, "run-1"); err != nil {
+		t.Fatalf("useBrain: %v", err)
+	}
+	if err := p.Attack(f.target); err != nil {
+		t.Fatalf("Attack: %v", err)
+	}
+	// Start the fight's clock and pass its opening delay without a fight tick: only the cast is under test here.
+	p.tickBrain(ctx, true)
+	f.now = f.now.Add(2 * time.Second)
+	p.tickBrain(ctx, true)
+	if !f.castSeen {
+		t.Fatalf("the brain did not cast (events: %s)", brainEventKinds(s))
+	}
+	if !p.moveOutPending {
+		t.Fatal("the move_out cast did not reach the fight loop")
+	}
+	moved := f.countCore(wire.CMSGMoveStartForward)
+	if err := p.FightTick(ctx, f.target); err != nil {
+		t.Fatalf("FightTick: %v", err)
+	}
+	if n := f.countCore(wire.CMSGMoveStartForward); n != moved {
+		t.Fatalf("the tick chased %d time(s) after the move_out cast ended the leader's cast; the loop reads the hazard first", n-moved)
+	}
 }
 
 // TestPlayPresetBrainAtSixteenCastsAtTheFightsMob: the live arm that failed on 2026-12-02 was a level-16 leader with
