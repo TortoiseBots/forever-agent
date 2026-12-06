@@ -280,6 +280,58 @@ extern "C" int nd_nearest(void* h, const float* p, const float* ext, unsigned sh
     return 0;
 }
 
+extern "C" int nd_nearest_candidates(void* h, const float* p, const float* ext, unsigned short include,
+                                     unsigned short exclude, float* out, int max) {
+    Nav* n = (Nav*)h;
+    if (!n || !out || max <= 0)
+        return -1;
+    if (max > 128)
+        max = 128;
+    dtQueryFilter f = makeFilter(include, exclude);
+    float dp[3], dext[3] = {ext[1], ext[2], ext[0]};
+    toDt(p, dp);
+    dtPolyRef refs[128];
+    int nrefs = 0;
+    if (dtStatusFailed(n->query->queryPolygons(dp, dext, &f, refs, &nrefs, 128)))
+        return -1;
+    struct Cand {
+        float d2;
+        float p[3];
+    } cands[128];
+    int nc = 0;
+    for (int i = 0; i < nrefs; ++i) {
+        float c[3];
+        if (dtStatusFailed(n->query->closestPointOnPoly(refs[i], dp, c, nullptr)))
+            continue;
+        const float dx = c[0] - dp[0], dy = c[1] - dp[1], dz = c[2] - dp[2];
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        int j;
+        if (nc < max) {
+            j = nc; // the slot is counted once, after it is written (see the ++nc below)
+        } else {
+            if (d2 >= cands[max - 1].d2)
+                continue; // farther than every kept candidate
+            j = max - 1;
+        }
+        while (j > 0 && cands[j - 1].d2 > d2) {
+            cands[j] = cands[j - 1];
+            --j;
+        }
+        cands[j].d2 = d2;
+        std::memcpy(cands[j].p, c, sizeof(c));
+        if (nc < max)
+            ++nc;
+    }
+    for (int i = 0; i < nc; ++i) {
+        float w[3];
+        toWow(cands[i].p, w);
+        out[3 * i] = w[0];
+        out[3 * i + 1] = w[1];
+        out[3 * i + 2] = w[2];
+    }
+    return nc;
+}
+
 extern "C" int nd_floors(void* h, const float* p, float lo, float hi, float* z, unsigned short* flags, int max) {
     Nav* n = (Nav*)h;
     dtQueryFilter f = makeFilter(0xffff, 0);

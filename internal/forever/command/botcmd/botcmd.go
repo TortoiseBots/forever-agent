@@ -42,8 +42,12 @@ const (
 	VerbAttack Verb = "attack"
 	VerbFlee   Verb = "flee"
 	VerbSummon Verb = "summon"
+	VerbRevive Verb = "revive"
 	VerbStats  Verb = "stats"
 )
+
+// reviveHere is revive's one argument: the raise brings the bot next to the requester through the module's teleport.
+const reviveHere = "here"
 
 // Errors this layer adds to the command channel's.
 var (
@@ -85,17 +89,19 @@ type WhoRow struct {
 	Mode  string
 }
 
-// ParseVerb reports whether s is one of the ten v1 verbs.
+// ParseVerb reports whether s is one of the eleven v1 verbs.
 func ParseVerb(s string) (Verb, bool) {
 	switch Verb(s) {
-	case VerbHelp, VerbWho, VerbAdd, VerbLogout, VerbFollow, VerbStay, VerbAttack, VerbFlee, VerbSummon, VerbStats:
+	case VerbHelp, VerbWho, VerbAdd, VerbLogout, VerbFollow, VerbStay, VerbAttack, VerbFlee, VerbSummon, VerbRevive,
+		VerbStats:
 		return Verb(s), true
 	}
 	return "", false
 }
 
-// Line builds one request line from the verb and the bot. arg is part of the signature for v2's argument verbs;
-// no v1 verb takes one, so a non-empty arg is refused as firmly as an unknown verb.
+// Line builds one request line from the verb and the bot. Only revive takes an argument, and only the word `here`
+// (raise the bot and bring it next to the requester); every other verb is refused a non-empty arg as firmly as an
+// unknown verb.
 func Line(v Verb, bot, arg string) (string, error) {
 	if _, ok := ParseVerb(string(v)); !ok {
 		return "", fmt.Errorf("botcmd: %q is not a v1 verb", v)
@@ -105,6 +111,18 @@ func Line(v Verb, bot, arg string) (string, error) {
 	case VerbHelp, VerbWho:
 		if bot != "" || arg != "" {
 			return "", fmt.Errorf("botcmd: %s names no bot and takes no argument", v)
+		}
+	case VerbRevive:
+		if arg != "" && arg != reviveHere {
+			return "", fmt.Errorf("botcmd: revive takes only the argument %q", reviveHere)
+		}
+		name, err := chat.NormaliseName(bot)
+		if err != nil {
+			return "", err
+		}
+		line += " " + name
+		if arg != "" {
+			line += " " + arg
 		}
 	default:
 		if arg != "" {
@@ -376,6 +394,31 @@ func (c *Client) Flee(ctx context.Context, bot string) (Reply, error) {
 // Summon moves one bot next to the requester, within the module's cooldown.
 func (c *Client) Summon(ctx context.Context, bot string) (Reply, error) {
 	return c.call(ctx, VerbSummon, bot)
+}
+
+// Revive raises one dead bot of the requester where it stands, with full health and mana, and (here) brings it next
+// to the requester: `.bot revive <bot> here`.
+func (c *Client) Revive(ctx context.Context, bot string, here bool) (Reply, error) {
+	arg := ""
+	if here {
+		arg = reviveHere
+	}
+	line, err := Line(VerbRevive, bot, arg)
+	if err != nil {
+		return Reply{}, err
+	}
+	rep, err := c.run.Run(ctx, line, c.Base)
+	if err != nil {
+		return Reply{}, err
+	}
+	r, err := Classify(rep, VerbRevive, bot)
+	if err != nil {
+		return Reply{}, err
+	}
+	if err := r.Err(); err != nil {
+		return r, err
+	}
+	return r, nil
 }
 
 // Stats asks for one bot's stats line.

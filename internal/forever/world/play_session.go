@@ -398,18 +398,25 @@ func playLineAllowed(text string) bool {
 		return true
 	}
 	parts := strings.Split(text, " ")
-	if len(parts) < 2 || len(parts) > 3 || parts[0] != ".bot" {
+	if len(parts) < 2 || len(parts) > 4 || parts[0] != ".bot" {
 		return false
 	}
 	verb, ok := botcmd.ParseVerb(parts[1])
 	if !ok {
 		return false
 	}
-	bot := ""
-	if len(parts) == 3 {
+	bot, arg := "", ""
+	if len(parts) >= 3 {
 		bot = parts[2]
 	}
-	line, err := botcmd.Line(verb, bot, "")
+	if len(parts) == 4 {
+		// The one four-word line: `.bot revive <bot> here`, the raise that brings the bot next to the agent.
+		if verb != botcmd.VerbRevive || parts[3] != "here" {
+			return false
+		}
+		arg = parts[3]
+	}
+	line, err := botcmd.Line(verb, bot, arg)
 	return err == nil && line == text
 }
 
@@ -480,6 +487,13 @@ func (o *playOwner) Attack(ctx context.Context, bot string) (botcmd.Reply, error
 
 func (o *playOwner) Summon(ctx context.Context, bot string) (botcmd.Reply, error) {
 	r, err := retryBotNoReply(ctx, o, "summon", func() (botcmd.Reply, error) { return o.c.Summon(ctx, bot) })
+	return r, dungeonPortErr(err)
+}
+
+// Revive is `.bot revive <bot> here`: a dead bot is raised where it stands and brought next to the agent. It is the
+// module's own command for a dead commanded bot in a dungeon, whose body waits for the run's regroup.
+func (o *playOwner) Revive(ctx context.Context, bot string, here bool) (botcmd.Reply, error) {
+	r, err := retryBotNoReply(ctx, o, "revive", func() (botcmd.Reply, error) { return o.c.Revive(ctx, bot, here) })
 	return r, dungeonPortErr(err)
 }
 
@@ -1070,17 +1084,19 @@ func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 	return nil
 }
 
-// Rest sits the agent's own health back up to the bar (the fight-check's rest) and returns; the run waits for the
-// rest of the party itself.
-func (p *playPlayer) Rest(ctx context.Context, limit time.Duration) error {
+// Rest waits, standing still, for the agent's own health to regenerate to the fight-check's bar and returns; it sends
+// no sit, eat or drink: the session has no call for any of them. The run reads the bars it needs itself (and waits for
+// the rest of the party where it does). The unit that attacked the character during the wait is returned (empty when
+// none did), so the caller can fight it instead of standing in a fight it ignores.
+func (p *playPlayer) Rest(ctx context.Context, limit time.Duration) (wire.GUID, error) {
 	if err := p.s.linkDead(); err != nil {
-		return dungeonPortErr(err)
+		return wire.EmptyGUID, dungeonPortErr(err)
 	}
 	if p.s.mover == nil {
-		return nil
+		return wire.EmptyGUID, nil
 	}
 	start := p.s.Now()
-	p.s.rest(ctx, 0.8, limit)
+	attacker := p.s.rest(ctx, 0.8, limit)
 	if p.brain != nil {
 		// Out of combat, alive and still inside the rest's (and the run's) remaining budget: the brain's pet calls
 		// (Call Pet, Revive Pet) and upkeep are reachable here, never in a fight tick. An ambush, an expired run or a
@@ -1095,7 +1111,7 @@ func (p *playPlayer) Rest(ctx context.Context, limit time.Duration) error {
 			p.brainRestDeadline = time.Time{}
 		}
 	}
-	return dungeonPortErr(p.s.linkDead())
+	return attacker, dungeonPortErr(p.s.linkDead())
 }
 
 // Phase is the character's own state, from the death watch (which derives it from the model on every look).

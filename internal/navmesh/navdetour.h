@@ -27,6 +27,12 @@ int nd_remove_tile(void* h, unsigned long long tile);
 int nd_nearest(void* h, const float* p, const float* ext, unsigned short include, unsigned short exclude,
                float* out);
 
+// The closest point of each walkable polygon within the half extents ext (WoW x/y, then height), nearest first:
+// up to max of them, each as WoW (x, y, z); returns the count, -1 when Detour fails. The nearest is not always the
+// answer (a point inside an avoid box is refused, and the next one is tried), so the caller sees the order.
+int nd_nearest_candidates(void* h, const float* p, const float* ext, unsigned short include, unsigned short exclude,
+                          float* out, int max);
+
 // The navmesh surfaces at (p[0], p[1]) from height lo to hi, any polygon flags (a falling body
 // lands on ground, water, lava and too-steep slopes alike): up to max heights in z and their
 // polygon flags in flags. Returns the count, or -1 when Detour fails.

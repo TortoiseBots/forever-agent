@@ -64,8 +64,10 @@ A request is one line of say chat on the command channel:
 ```
 
 The verbs are a closed set: `help`, `who`, `add`, `logout`, `follow`, `stay`,
-`attack`, `flee`, `summon`, `stats`. `help` and `who` name no bot; every other
-verb names exactly one. No verb takes an argument. A bot's name is the server's
+`attack`, `flee`, `summon`, `revive`, `stats`. `help` and `who` name no bot; every
+other verb names exactly one. Only `revive` takes an argument, and only `here`
+(raise the bot and bring it next to the requester); a module without the verb
+answers it `unknown-verb`. A bot's name is the server's
 normalised form (first letter upper case, the rest lower) and is compared
 case-insensitively. The module's `\\` chain separator and newlines never appear in
 a line.

@@ -416,18 +416,23 @@ func TestPlayWaitNearSummonInCombatRetries(t *testing.T) {
 // TestPlaySendsOnlyBotLines: the one send gate admits a bot-commands v1 line and the two whisper words, nothing else.
 func TestPlaySendsOnlyBotLines(t *testing.T) {
 	p := &playRun{}
-	for _, line := range []string{".tb run ragefire", ".gm fly", "hello", ".bot", ".bot run Botone", ".tele rfc", ".bot add"} {
+	for _, line := range []string{
+		".tb run ragefire", ".gm fly", "hello", ".bot", ".bot run Botone", ".tele rfc", ".teleport rfc", ".bot add",
+		".bot add Botone extra", ".bot revive Botone now", ".bot revive",
+	} {
 		if err := p.sendLine(line); err == nil {
 			t.Fatalf("%q passed the send gate", line)
 		}
 	}
-	for _, line := range []string{".bot add Botone", ".bot who", "release", "corpse run"} {
+	for _, line := range []string{
+		".bot add Botone", ".bot who", ".bot revive Botone", ".bot revive Botone here", "release", "corpse run",
+	} {
 		if err := p.sendLine(line); err != nil {
 			t.Fatalf("%q was refused by the send gate: %v", line, err)
 		}
 	}
-	if len(p.sent) != 4 {
-		t.Fatalf("the gate recorded %d lines; want 4", len(p.sent))
+	if len(p.sent) != 6 {
+		t.Fatalf("the gate recorded %d lines; want 6", len(p.sent))
 	}
 
 	rig := newPlayRig(t, nil)
@@ -1305,5 +1310,29 @@ func TestPlayStrangerOutsideTheInstanceIsNotHeld(t *testing.T) {
 	}
 	if hold, _ := playTraceEvent(tf.Events, "patrol_hold"); hold >= 0 {
 		t.Fatalf("patrol_hold at %d ms; want none outside the instance", hold)
+	}
+}
+
+// TestPlayTravelUsesThePortalReach: a portal whose trigger is narrower than the walk's own 2 yd arrival is walked to
+// when the character stands between the two, so ENTER never sends the trigger from outside the trigger's reach.
+func TestPlayTravelUsesThePortalReach(t *testing.T) {
+	plan := playPlan()
+	plan.Portal.Reach = 1
+	route := mustPlayRoute(t, plan)
+	rig := newPlayRigOn(t, route, func(f *PlayFake) {
+		f.SelfPos = Vec3{101.5, 0, 0} // 1.5 yd from the point: inside PlayArriveYd, outside the 1 yd trigger
+	})
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "clear" {
+		t.Fatalf("stop = %q; want clear (states %v)", res.Stop, res.States)
+	}
+	atPortal := false
+	for _, w := range rig.fake.Walks {
+		if len(w) > 0 && dist3(Vec3(w[len(w)-1]), Vec3{100, 0, 0}) <= 0.5 {
+			atPortal = true
+		}
+	}
+	if !atPortal {
+		t.Fatalf("no walk ended at the portal point: the run skipped a walk to a trigger it stood outside (walks %v)", rig.fake.Walks)
 	}
 }
