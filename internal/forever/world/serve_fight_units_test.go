@@ -54,26 +54,25 @@ func TestServeFightUnitsOnlyOpenTheFightEnd(t *testing.T) {
 		t.Fatalf("a refused hand sent lines %v and selections %v", after[len(lines):], sel[len(selections):])
 	}
 
-	// An empty list clears the permission: the same hand refuses again, and
-	// nothing is sent.
-	a.mustCall(t, "fight_units", map[string]any{"guids": []GUID{}})
+	// A new trial's scope ends the previous fight end's reach: replacing
+	// trial_units clears the fight list. The creature is still in combat and
+	// still targets a unit of the new scope, so only that clearing can make
+	// gm_kill refuse it; if the old list survived, the proof would pass and
+	// `.die` would go out.
+	a.mustCall(t, "trial_units", map[string]any{"guids": []GUID{GUID(fightBench)}})
+	a.mustCall(t, "fight_units", map[string]any{"guids": []GUID{creature.GUID}})
 	before, selBefore := gapLines(f)
-	a.mustFail(t, "gm_evade", map[string]any{"guid": creature.GUID}, rpc.CodeForbidden, "not registered")
+	a.mustCall(t, "trial_units", map[string]any{"guids": []GUID{GUID(fightBench)}})
+	a.mustFail(t, "gm_kill", map[string]any{"guid": creature.GUID}, rpc.CodeForbidden, "not registered")
 	after, selAfter := gapLines(f)
 	if len(after) != len(before) || len(selAfter) != len(selBefore) {
-		t.Fatalf("a revoked fight hand sent lines %v and selections %v", after[len(before):], selAfter[len(selBefore):])
+		t.Fatalf("a trial_units reset sent lines %v and selections %v", after[len(before):], selAfter[len(selBefore):])
 	}
 
-	// A new trial's scope ends the previous fight end's reach, and so does an
-	// explicit empty fight list; both leave nothing to send.
-	a.mustCall(t, "fight_units", map[string]any{"guids": []GUID{creature.GUID}})
-	a.mustCall(t, "trial_units", map[string]any{"guids": []GUID{}})
-	a.mustFail(t, "gm_evade", map[string]any{"guid": creature.GUID}, rpc.CodeForbidden, "not registered")
-
-	// gm_kill is the second hand the list opens: the bench ends a fight it
-	// cannot otherwise leave by killing the creature that keeps it on, but only
-	// while the fight end has it registered and the daemon's own model still
-	// shows it fighting a unit of this trial (trial_units).
+	// gm_kill is the hand the list opens: the bench ends a fight it cannot
+	// otherwise leave by killing the creature that keeps it on, but only while
+	// the fight end has it registered and the daemon's own model still shows it
+	// fighting a unit of this trial (trial_units).
 	a.mustCall(t, "trial_units", map[string]any{"guids": []GUID{GUID(fightBench)}})
 	a.mustCall(t, "fight_units", map[string]any{"guids": []GUID{creature.GUID}})
 	var kill ServeCommand
