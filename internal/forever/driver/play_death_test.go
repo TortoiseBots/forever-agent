@@ -709,6 +709,14 @@ func TestPlayRecoveryRetriesARefusedRaise(t *testing.T) {
 			}
 			wiped = true
 			playWipe(f)
+			// The fight ends a minute after the wipe: the hostiles die, so the party is out of combat for the retry.
+			f.Clock.After(time.Minute, func() {
+				for i := range f.units {
+					if !f.units[i].Friendly {
+						f.units[i].Dead, f.units[i].Target, f.units[i].Combat = true, wire.GUID{}, false
+					}
+				}
+			})
 		}
 	})
 	rig.cfg.Out = t.TempDir()
