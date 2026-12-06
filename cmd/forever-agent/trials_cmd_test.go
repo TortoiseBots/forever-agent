@@ -228,7 +228,7 @@ func TestTrialsCleanupListsAnEarlierRunsSummonsAndNeverKills(t *testing.T) {
 	if code := run(context.Background(), []string{"trials", "cleanup", runDir}, &out, &errOut); code == exitOK {
 		t.Fatalf("cleanup exited ok with an unproved earlier-run summon (stdout %q)", out.String())
 	}
-	for _, want := range []string{"0x200118000000c10000000000000010d1", "entry 2320", "2026-12-05T10:00:00Z"} {
+	for _, want := range []string{"0x200118000000c10000000000000010d1", "entry 2320", "2026-12-05t10:00:00z"} {
 		if !strings.Contains(strings.ToLower(out.String()), want) {
 			t.Fatalf("cleanup stdout %q does not list %q", out.String(), want)
 		}

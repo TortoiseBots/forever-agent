@@ -71,7 +71,8 @@ func TestTheGuardRefusesAKillOnAGuidThatIsNotInTheSummonLedger(t *testing.T) {
 		t.Fatalf("each refusal is logged with the guid: %q", logged)
 	}
 
-	// The ledgered summon is killed as before.
+	// The ledgered summon is killed as before (the live unit is the ledgered entry).
+	f.units = []map[string]any{{"guid": causeMob, "entry": 2320, "type": "creature", "distance": 5.0, "level": 40}}
 	if err := g.Kill(context.Background(), causeMob); err != nil {
 		t.Fatalf("a ledgered summon must be killed: %v", err)
 	}

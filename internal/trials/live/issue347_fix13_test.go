@@ -113,7 +113,7 @@ func TestTrialTeardownEndsTheBenchsFightBeforeTheKit(t *testing.T) {
 				"in_combat": fighting, "auras": []any{}, "casting": nil, "target": ""})
 		}
 		if fighting {
-			rows = append(rows, map[string]any{"guid": mob, "name": "Nagaz", "type": "creature",
+			rows = append(rows, map[string]any{"guid": mob, "name": "Nagaz", "type": "creature", "entry": 2320,
 				"level": 40, "health": 100, "max_health": 100, "in_combat": true, "dead": false})
 		}
 		return rows
