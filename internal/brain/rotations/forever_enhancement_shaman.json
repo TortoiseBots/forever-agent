@@ -1,0 +1,109 @@
+{
+  "version": 1,
+  "name": "forever_enhancement_shaman",
+  "class": "shaman",
+  "spec": "enhancement",
+  "replaces": [
+    "shaman_enhancement"
+  ],
+  "notes": "Ported from kb_enhancement_shaman.json to the Forever spell data. Lightning Strike, Fire Nova Totem and Bloodlust are Turtle-only: the Forever data has no castable row for them (it has the Fire Nova effect, not the totem), so they are left out.",
+  "sources": [
+    "internal/brain/rotations/kb_enhancement_shaman.json (the Turtle knowledge base rotation this was ported from)",
+    "ForeverCore spell data"
+  ],
+  "priorities": [
+    {
+      "id": "auto_attack",
+      "kind": "attack",
+      "when": {},
+      "note": "Queued first: the KB's opener lets the first white swing land before Stormstrike."
+    },
+    {
+      "id": "stormstrike",
+      "spell": "Stormstrike",
+      "target": "fight",
+      "when": {
+        "mob_in_reach": true
+      },
+      "level": 40
+    },
+    {
+      "id": "flame_shock",
+      "spell": "Flame Shock",
+      "level": 10,
+      "target": "fight",
+      "when": {
+        "mob_in_reach": true,
+        "no_mob_aura": [
+          "Flame Shock"
+        ]
+      }
+    },
+    {
+      "id": "earth_shock",
+      "spell": "Earth Shock",
+      "level": 4,
+      "target": "fight",
+      "when": {
+        "mob_in_reach": true
+      },
+      "note": "The KB's loop Flame Shock -> Earth Shock -> Earth Shock: the alternation is not a condition, so Flame Shock refreshes on its own entry and Earth Shock fills."
+    },
+    {
+      "id": "lightning_shield",
+      "spell": "Lightning Shield",
+      "level": 8,
+      "target": "self",
+      "when": {
+        "state": "combat",
+        "no_self_aura": [
+          "Lightning Shield",
+          "Water Shield"
+        ]
+      },
+      "note": "Charges are not a condition: the shield goes back up when it is gone."
+    },
+    {
+      "id": "water_shield",
+      "spell": "Water Shield",
+      "level": 20,
+      "target": "self",
+      "band": "high",
+      "when": {
+        "state": "combat",
+        "power_below": 40,
+        "no_self_aura": [
+          "Water Shield"
+        ]
+      },
+      "note": "The KB's 'mana low' has no number: 40% is the healer engine's mana-save threshold."
+    },
+    {
+      "id": "chain_lightning",
+      "spell": "Chain Lightning",
+      "level": 32,
+      "target": "fight",
+      "threat": "aoe",
+      "harmful": true,
+      "when": {
+        "self_aura": [
+          "Clearcasting"
+        ],
+        "mobs_near_mob_min": 3,
+        "loose_mobs_near_mob_max": 0
+      }
+    },
+    {
+      "id": "magma_totem",
+      "spell": "Magma Totem",
+      "level": 26,
+      "target": "self",
+      "threat": "aoe",
+      "harmful": true,
+      "when": {
+        "mobs_near_mob_min": 5
+      },
+      "note": "Moved after the Fire Nova entry: the KB's last-resort totem on large packs. Fire Nova again is the same entry's cooldown."
+    }
+  ]
+}

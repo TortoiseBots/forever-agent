@@ -456,6 +456,9 @@ func (g *brainGame) unit(s *session, o *objects.Object, self wire.GUID, now time
 		Dead:       o.Dead,
 		Ghost:      o.Ghost,
 		StandState: brainStandState(o.Info.StandState),
+		// Moving is the run's own spline, as the serve rows read it: the brain's movement conditions must see the
+		// walk the model is following, not a standing player.
+		Moving: o.Spline != nil && !o.SplineAt.IsZero() && now.Sub(o.SplineAt) < time.Duration(o.Spline.MoveTime)*time.Millisecond,
 	}
 	// The power array is in the class's slot order, not by type: PowerValue resolves the display power
 	// through the unit's own slot map (a warrior's rage is not slot 1, a rogue's energy is not slot 3).

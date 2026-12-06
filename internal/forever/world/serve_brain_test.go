@@ -80,27 +80,6 @@ func registerPortRotation(t *testing.T, tab *foreverspells.Table) *brain.Rotatio
 	return r
 }
 
-// portFightRotation is a minimal mage rotation whose one entry casts the port data's hostile spell at the run's fight
-// target: the brain needs a fight to reach it, which is exactly the live shape #313's brain-target fix answers.
-const portFightRotation = `{"version": 1, "name": "fa313_frost_bolt", "class": "mage", "spec": "frost",
- "replaces": ["mage_frost"],
- "priorities": [{"id": "frostbolt", "spell": "Frostbolt", "level": 4, "target": "fight"}]}`
-
-func registerPortFightRotation(t *testing.T, tab *foreverspells.Table) *brain.Rotation {
-	t.Helper()
-	if r, err := brain.RotationNamed("fa313_frost_bolt"); err == nil {
-		return r
-	}
-	r, err := brain.ParseRotationWith([]byte(portFightRotation), portSpellSource{tab})
-	if err != nil {
-		t.Fatalf("the port's fight rotation: %v", err)
-	}
-	if err := brain.RegisterRotation(r); err != nil {
-		t.Fatalf("register the port's fight rotation: %v", err)
-	}
-	return r
-}
-
 // TestBrainAdapterDrivesASelfRotation: the brain on the injected Forever data picks the rotation's entry and
 // casts it through the cast port at the player, and the fake server sees one self cast.
 func TestBrainAdapterDrivesASelfRotation(t *testing.T) {

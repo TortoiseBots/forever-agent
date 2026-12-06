@@ -27,12 +27,14 @@ strategy it replaces. The full reference is [Rotation file format](manual/turtle
   that works".
 - An entry: `id` (its name in `brain_decision` events), `spell` (a name; the highest known rank is cast) or `spell_id`, `level` (the level of the first
   rank, checked against the Turtle spell data; `talent: true` for a talent), `target` (`fight`, `melee_mob`, `self`), `kind` (`cast`, `attack`, `next_swing`,
-  `stance`), `threat`, `alt`, and `when`.
+  `auto`, `stance`), `threat`, `alt`, and `when`. A `kind: "auto"` entry is a ranged auto-repeat (Auto Shot, Shoot): it is sent once at the fight's mob
+  and not re-sent while its shots are seen.
 - `when` is a closed set of conditions, all of which must hold: state (`combat`, `rest`, `any`), mobs and distances, health and power percents, auras on the
   character or the mob (`self_aura`, `no_self_aura`, `self_aura_missing`, `mob_aura`, `no_mob_aura`, `mob_stacks_below`, `mobs_lacking_aura`), `moving`,
   `stance`, `after` a dodge or an avoided hit, `combo_points_min`. The full list is in [Rotation file format](manual/turtle/combat/reference-rotation-format.md). An unknown field is an error.
 
-Built in: `frost_mage`, `fire_mage`, `arcane_mage`, `shadow_priest`, `arms_warrior`, `fury_warrior`, `tank_warrior` (`turtle-agent rotation list`). Put your own
+Built in: `frost_mage`, `fire_mage`, `arcane_mage`, `shadow_priest`, `arms_warrior`, `fury_warrior`, `tank_warrior` and the 31
+`kb_*` and nine `forever_*` files (`turtle-agent rotation list`). Put your own
 files in a folder and name it `rotations_dir` in the settings; names must be new (a built-in name is refused).
 
 ## Format additions for rotations from the knowledge base
@@ -44,6 +46,11 @@ spec guide can say what the guide says (the KB rotations themselves come later, 
   Advice that only holds while leveling ("Sunder before Heroic Strike at leveling rage") is an entry with `level_max`.
 - **Mobs near the fight's mob:** `when.mobs_near_mob_min: N` needs at least N hostile mobs in combat within 8 yd of the fight's mob (the fight's
   mob included). It is the ranged classes' "3+ targets" for an AoE row; a melee row uses `mobs_in_reach_min`.
+- **No loose mob beside the target:** `when.loose_mobs_near_mob_max: 0` (a count, 0-40) holds while at most that many hostile mobs within 12 yd
+  of the fight's mob fight neither the player nor the tank. It is the ranged AoE row's target-area veto: a spell that lands on the ground around
+  the target hits those mobs too, so one unengaged mob there would be pulled. The rows that carry it are Multi-Shot, Volley, Blizzard, Rain of
+  Fire and Chain Lightning; the Go hunter's `multi_shot` carries the same veto. A player-centred row (Frost Nova, Cone of Cold, Arcane
+  Explosion, Magma Totem) has no such veto: the condition measures around the fight's mob, not around the caster.
 - **Healing targets:** `target: "heal"` casts on the member the healer's triage picked this tick (`HealPlan`: the party member the healer role would
   heal, counting heals in flight, the tank's bonus included). The entry cannot run when no member needs a heal or healing is not allowed now. A
   heal entry is never harmful and has no threat; it is cast through the healer's cast path, so the heal memory (the in-flight count) sees it.
@@ -126,6 +133,36 @@ The A/B test is the pull test below, in the same preset with only the rotation c
 `protection_paladin`, `survival_hunter`), the spec's preset already names the KB rotation: arm B is that preset as it stands and
 arm A is the sibling it was cloned from. Which `kb_*` file becomes a preset's default is decided by these tests, not by this
 work; the seven older files stay as they are.
+
+## Forever rotations (the nine class defaults)
+
+The nine class damage presets also have a rotation written for the Forever spell data:
+`forever_arms_warrior`, `forever_retribution_paladin`, `forever_marksmanship_hunter`, `forever_combat_rogue`,
+`forever_shadow_priest`, `forever_enhancement_shaman`, `forever_frost_mage`, `forever_affliction_warlock` and
+`forever_feral_cat_druid`. Each one was ported from the matching `kb_<spec>_<class>.json` and replaces exactly the
+strategies the class default preset plays (`warrior_melee` + `warrior_arms`, `paladin_retribution`, `hunter_marksman`,
+`rogue_combat`, `priest_shadow`, `shaman_enhancement`, `mage_frost`, `warlock_affliction`, `druid_cat`), so
+`PresetForRotation` resolves it to that preset. Its `sources` name the KB file and the Forever spell data, and its
+`notes` list every Turtle-only spell left out (Crusader Strike, Steady Shot, Envenom, Pain Spike, Bloodlust, Dark Harvest,
+Fire Nova Totem, Icicles, Faerie Fire (Feral), Perception and Surprise Attack among them): a spell the Forever data has no
+castable row for is refused, never guessed. Their `level` fields are the first-rank levels of the Forever rows, so several
+differ from the Turtle file (Slam 20, Mortal Strike 40, Rake 24, Siphon Life 30).
+
+In a player-led run on Forever, `forever dungeon-play --brain <class default preset>` applies the file:
+`--brain frost_mage` plays `rot:forever_frost_mage` in place of `mage_frost`, while `--brain rot:<name>` forces a file by
+name. The Turtle daemon is unchanged: it still resolves a preset to the same strategy list (a class default never selects a
+`forever_` file), and `brain_start` plays the strategies and `rotation` its caller names.
+
+The files are checked in the normal `go test ./...` (`TestForeverRotationsCheckAgainstForeverData` in `internal/brain`): each
+one must load against `foreverspells.Default()`, resolve to its class default preset, and have a rank the class casts at levels
+10, 20, 30, 40, 50 and 60 for every entry whose first rank is learnt by then. The built-ins are validated the same way when
+the binary loads them, so a file that names a spell the Forever table does not carry fails the build's tests and the first
+`rotation` call instead of a live run. A hand check:
+
+```sh
+forever-agent rotation check --forever internal/brain/rotations/forever_*.json
+forever-agent rotation show --forever --level 60 forever_frost_mage
+```
 
 ## Check a file
 

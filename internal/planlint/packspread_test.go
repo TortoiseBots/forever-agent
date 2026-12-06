@@ -77,7 +77,7 @@ func TestPackLinkOracle(t *testing.T) {
 	}
 }
 
-// packSpreadFlagged and packSpreadPlans pin the list below: 161 pull groups in 34 of the 47 plans whose map has a
+// packSpreadFlagged and packSpreadPlans pin the list below: 161 pull groups in 34 of the 48 plans whose map has a
 // world export in the tree. The plans are not changed (the issue's pull request carries the list); a rule, an export or
 // a plan that moves the list has to move the pin with its reason, so it cannot drift silently. The #301 plan round moved
 // wailing_caverns' two Druid of the Fang rows to their ForeverCore spawns (5 -> 7 flagged packs), and the fix round
@@ -85,10 +85,11 @@ func TestPackLinkOracle(t *testing.T) {
 // Turtle-only east upper court and split the tower legs (7 -> 4 there, 164 -> 161 in all); the fix round's stable split
 // (the formation alone plus the two Moonwalkers) drops one more (3 there, 160 in all). Karrz import batch 2 (2026-12-05)
 // moves razorfen_kraul two up (the six re-anchored rows left their group) and scarlet_graveyard one down (the crypt
-// groups went; 161 in all).
+// groups went; 161 in all). The #360 Ruins of Lordaeron plan adds a world export with no flagged pack, so the plan count
+// alone moves (47 -> 48).
 const (
 	packSpreadFlagged = 161
-	packSpreadPlans   = 47
+	packSpreadPlans   = 48
 )
 
 // packSpreadEveryPlan is the packs the plan check flags today, by plan.

@@ -26,6 +26,11 @@ func TestEveryBuiltinRotationIsValidAndMatchesTheSpellData(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if strings.HasPrefix(n, "forever_") {
+			// A Forever rotation is checked against the Forever table by
+			// TestForeverRotationsCheckAgainstForeverData: its spells and levels are the server's, not the Turtle ones.
+			continue
+		}
 		if len(r.Sources) == 0 || r.Notes == "" {
 			t.Errorf("%s: a rotation names its sources and says what it plays", n)
 		}
@@ -248,6 +253,33 @@ func TestMobsNearMob(t *testing.T) {
 	g.addUnit(mob(world.GUID(103), tankG), 6, 0) // 2 yd off the fight's mob: three within 8
 	if got := actions(rig, 2200*time.Millisecond); !slices.Contains(got, "near_three") {
 		t.Fatalf("three mobs within 8 yd did not fire it: %v", got)
+	}
+}
+
+const testLooseMobsNearMob = `{"version":1,"name":"test_loose_mobs_near_mob","class":"mage","replaces":["mage_frost"],
+ "sources":["rotation_test.go"],"notes":"no unengaged mob beside the fight's mob",
+ "priorities":[{"id":"pack","spell":"Frostbolt","level":4,"when":{"mobs_near_mob_min":1,"loose_mobs_near_mob_max":0}}]}`
+
+// TestLooseMobsNearMob: a ranged AoE row's target-area veto. An unengaged hostile beside the fight's mob would be pulled,
+// so the row must hold while it stands there and play once it joins the fight.
+func TestLooseMobsNearMob(t *testing.T) {
+	r := testRotationFile(t, testLooseMobsNearMob)
+	g := newFake(spFrostbolt)
+	buffUp(g)
+	tankFights(g, 5, 8, 0) // the tank at 5 yd, its engaged mob at 8
+	loose := mob(mobB, 0)
+	loose.InCombat, loose.Target = false, 0
+	g.addUnit(loose, 11, 0) // 3 yd off the fight's mob, engaged by nobody
+	rig := newRig(t, g, Params{Strategies: []string{"frost_mage"}, Rotation: r.Name})
+	if got := actions(rig, 100*time.Millisecond, 2200*time.Millisecond); slices.Contains(got, "pack") {
+		t.Fatalf("the row fired with an unengaged mob beside the fight's mob: %v (%s)", got, rig.idle())
+	}
+	if c := g.castList(); len(c) != 0 {
+		t.Fatalf("casts: %v", c)
+	}
+	g.mutate(mobB, func(u *world.Unit) { u.InCombat, u.Target = true, tankG })
+	if got := actions(rig, 2200*time.Millisecond); !slices.Contains(got, "pack") {
+		t.Fatalf("the row did not fire once the mob was engaged: %v (%s)", got, rig.idle())
 	}
 }
 
