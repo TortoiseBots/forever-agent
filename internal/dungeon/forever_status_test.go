@@ -88,8 +88,10 @@ func TestSharedPlansKeepTurtleContent(t *testing.T) {
 		plan    string
 		entries map[uint32]int // Turtle content ForeverCore has no spawn for: entry -> units in the plan
 	}{
-		// Deadmines' Defias Companions (3450) are summoned by the old server's scripts; ForeverCore's summon none.
-		{"deadmines", map[uint32]int{3450: 8}},
+		// Deadmines' Defias Companions (3450, summoned by the old server's scripts; ForeverCore summons none), the upper
+		// hall's Turtle-only Overseer/Craftsman/Engineer packs and the rows that stood on a Turtle-only spawn were dropped
+		// by the 2026-12-05 Karrz import round, so the plan exports (TestForeverDeadminesRowsMatchTheCoreSpawns).
+		{"deadmines", nil},
 		// Shadowfang Keep's Turtle-only east upper court (Sever 14682, Prelate Ironmane 61969, the Spectral Clerics
 		// 61970 and its Rat 4075) was dropped by the 2026-12-01 Forever re-anchor: every row takes a ForeverCore spawn
 		// of its entry (TestForeverShadowfangKeepRowsMatchTheCoreSpawns), so the plan no longer keeps Turtle content.
@@ -116,10 +118,12 @@ func TestSharedPlansKeepTurtleContent(t *testing.T) {
 		// Scarlet Cathedral has no Turtle-only entry: its Mograine hold is carried as a hold row and pinned by
 		// TestScarletCathedralKeepsMograineHold.
 		{"scarlet_cathedral", nil},
-		// Razorfen Downs' Turtle-only Death's Head room: the Worshipper pack, the Servitor and Battleguard
-		// pairs and packs, and the boss Death Prophet Rakameg.
-		{"razorfen_downs", map[uint32]int{62676: 8, 62677: 14, 62678: 11, 62679: 1}},
-		// Uldaman has no Turtle-only entry: its refused fields are Revilosh's items, the two rituals and the holds.
+		// Razorfen Downs' Turtle-only Death's Head room (the Worshipper pack, the Servitor and Battleguard pairs and
+		// packs, and the boss Death Prophet Rakameg) was dropped by the 2026-12-05 Karrz import round: every row takes
+		// a core spawn.
+		{"razorfen_downs", nil},
+		// Uldaman has no Turtle-only entry: its refused fields are Revelosh's loot_item and use_item and the two rituals
+		// (the holds export since #314).
 		{"uldaman", nil},
 		// Sunken Temple has no Turtle-only entry: its refused fields are the Atal'alarion unit wait and hold.
 		{"sunken_temple", nil},
@@ -206,7 +210,8 @@ func TestSharedPlansKeepTurtleContent(t *testing.T) {
 		// matches the data but needs swimming, so it is blocked.
 		want := ForeverRefused
 		switch tc.plan {
-		case "wailing_caverns", "wailing_caverns-extra", "shadowfang_keep", "scarlet_library", "scarlet_armory", "scarlet_cathedral", "scarlet_graveyard":
+		case "wailing_caverns", "wailing_caverns-extra", "shadowfang_keep", "scarlet_library", "scarlet_armory", "scarlet_cathedral",
+			"scarlet_graveyard", "razorfen_downs", "deadmines":
 			want = ForeverExported
 		case "blackfathom_deeps":
 			want = ForeverBlocked
@@ -334,8 +339,8 @@ func TestBatchPlansKeepTheirContent(t *testing.T) {
 			"ef736483ecdf6b04220c974a259891aa39cdb3767d01eb496237099f6d0d2f9e"},
 		{"scarlet_cathedral", 2, 0, 53, 95,
 			"e05a8674b2aaa1e4284dfc5081c72efa5899c7e187042aa213c0960847e524e5"},
-		{"razorfen_downs", 4, 0, 79, 238,
-			"05a96166810bfa00ed55ec37bfa5891b984c6116aec30e70365320a311e7fa90"},
+		{"razorfen_downs", 3, 0, 59, 203,
+			"75a429bc09279b7f59fd910647a2b272c9bd6068f65ef4cda66a99efcbdeaf4f"},
 		{"uldaman", 14, 10, 65, 209,
 			"230fefadf7b03ce62d8064caf75895df7184c62529c6b98974d382955dee2388"},
 		{"sunken_temple", 6, 7, 92, 315,

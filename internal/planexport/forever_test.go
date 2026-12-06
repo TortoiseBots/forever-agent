@@ -2196,3 +2196,31 @@ func TestForeverRazorfenKraulRowsMatchTheCoreSpawns(t *testing.T) {
 }
 
 func TestForeverRazorfenKraulUnchanged(t *testing.T) { pinForeverGolden(t, "razorfen_kraul") }
+
+// TestForeverRazorfenDownsRowsMatchTheCoreSpawns pins the 2026-12-05 Karrz import batch 3: the Turtle-only Death's
+// Head room (62676/62677/62678 packs and boss 62679) is gone, the 7353 row stands on its core spawn 20087206, the rare
+// 7354 row left its pack (its core spawn is 88 yd away), the duplicate patrol notes the module's one-spawn-per-row
+// match cannot place are trimmed, and nine computed stands that failed the run's own walk carry approach points. All
+// 210 unit rows take a free map-129 spawn of their entry (207 matched within 5 yd, 3 near within 15) and no step is
+// short.
+func TestForeverRazorfenDownsRowsMatchTheCoreSpawns(t *testing.T) {
+	pinForeverSpawnRows(t, "razorfen_downs", "map129-forever", 129, foreverSpawnPin{
+		Legs: 3, Steps: 96, Pulls: 59, Moves: 34, Packs: 200, First: 0, Units: 210, Bosses: 3,
+		Matched: 207, Near: 3, StepsWithRows: 62, OkSteps: 62,
+	})
+}
+
+func TestForeverRazorfenDownsUnchanged(t *testing.T) { pinForeverGolden(t, "razorfen_downs") }
+
+// TestForeverDeadminesRowsMatchTheCoreSpawns pins the same round on map 36: the 8 Defias Companions (3450), the upper
+// hall's four Turtle-only packs, the rows on a Turtle-only spawn and the duplicate patrol notes are gone, the hall leg
+// folded into gilnid, and five computed stands carry approach points. All 168 unit rows take a free map-36 spawn of
+// their entry (161 matched, 7 near) and no step is short.
+func TestForeverDeadminesRowsMatchTheCoreSpawns(t *testing.T) {
+	pinForeverSpawnRows(t, "deadmines", "map36-forever", 36, foreverSpawnPin{
+		Legs: 14, Steps: 171, Pulls: 121, Moves: 32, Packs: 154, First: 4, Units: 168, Bosses: 6,
+		Matched: 161, Near: 7, StepsWithRows: 127, OkSteps: 127,
+	})
+}
+
+func TestForeverDeadminesUnchanged(t *testing.T) { pinForeverGolden(t, "deadmines") }
