@@ -1465,7 +1465,7 @@ func TestPlayRaidWipeReviveANotDeadAnswerKeepsTheWatch(t *testing.T) {
 	b.Dead, b.Ghost = false, false
 	w.stage[bot], w.raised[bot], w.raisedAt[bot] = 2, true, at
 	for range reviveDownPolls {
-		if !p.rearmRaised(&w, at.Add(time.Second)) {
+		if !p.rearmRaised(context.Background(), &w, at.Add(time.Second)) {
 			t.Fatalf("rearm stopped the run: %q", p.stopReason)
 		}
 	}
@@ -1481,13 +1481,13 @@ func TestPlayRaidWipeReviveANotDeadAnswerKeepsTheWatch(t *testing.T) {
 		t.Fatalf("not dead left deaths = %d stage = %d raised = %v stats = %d; want the count cleared, the raise kept and a stats request",
 			w.deaths[bot], w.stage[bot], w.raised[bot], rig.fake.StatsRequests)
 	}
-	if !p.rearmRaised(&w, at.Add(3*time.Second)) || w.up[bot] || w.downReads[bot] != 0 {
+	if !p.rearmRaised(context.Background(), &w, at.Add(3*time.Second)) || w.up[bot] || w.downReads[bot] != 0 {
 		t.Fatalf("after the fresh row up = %v reads = %d; want the member read alive", w.up[bot], w.downReads[bot])
 	}
 	// A real death inside the original window is raised again, and the window itself is not extended.
 	b.Dead = true
 	for range reviveDownPolls {
-		if !p.rearmRaised(&w, at.Add(10*time.Second)) {
+		if !p.rearmRaised(context.Background(), &w, at.Add(10*time.Second)) {
 			t.Fatalf("rearm stopped the run: %q", p.stopReason)
 		}
 	}
@@ -1576,20 +1576,20 @@ func TestPlayRaidWipeReviveTheLastDeathNeedsAFreshRead(t *testing.T) {
 	b.Dead, b.Ghost = false, false // up for real; the frozen row still says dead
 	w.stage[bot], w.raised[bot], w.raisedAt[bot], w.deaths[bot] = 2, true, at, reviveExtraRaises
 	for range reviveDownPolls {
-		if !p.rearmRaised(&w, at.Add(time.Second)) {
+		if !p.rearmRaised(context.Background(), &w, at.Add(time.Second)) {
 			t.Fatalf("rearm stopped the run on a stale row: %q", p.stopReason)
 		}
 	}
 	if p.stopReason != "" || rig.fake.StatsRequests == 0 {
 		t.Fatalf("stop = %q stats = %d; want no stop and a fresh stats request first", p.stopReason, rig.fake.StatsRequests)
 	}
-	if !p.rearmRaised(&w, at.Add(2*time.Second)) || w.confirmed[bot] {
+	if !p.rearmRaised(context.Background(), &w, at.Add(2*time.Second)) || w.confirmed[bot] {
 		t.Fatalf("after a fresh alive read confirmed = %v stop = %q; want the confirmation dropped", w.confirmed[bot], p.stopReason)
 	}
 	// The same bot really falls again: the confirming read agrees and the third death ends the recovery.
 	b.Dead = true
 	for range reviveDownPolls + 1 {
-		p.rearmRaised(&w, at.Add(3*time.Second))
+		p.rearmRaised(context.Background(), &w, at.Add(3*time.Second))
 	}
 	if want := "revive loop: " + p.slot(bot) + " died 3 times"; p.stopReason != want {
 		t.Fatalf("stop = %q; want %q", p.stopReason, want)

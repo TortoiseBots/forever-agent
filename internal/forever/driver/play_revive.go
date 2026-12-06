@@ -500,7 +500,7 @@ func (p *playRun) raidCorpseClear(name string) bool {
 // reviveExtraRaises times. Its next death stops the run with `revive loop: <bot> died <n> times` (#358). A row that is
 // down one push behind the raise is read again, not counted, and a row the module has answered `not dead` for is no
 // death until it has read alive once. It reports false when the run stopped.
-func (p *playRun) rearmRaised(w *raiseWait, now time.Time) bool {
+func (p *playRun) rearmRaised(ctx context.Context, w *raiseWait, now time.Time) bool {
 	for _, name := range p.members() {
 		at := w.raisedAt[name]
 		if at.IsZero() || !w.raised[name] || w.stage[name] < 2 {
@@ -530,7 +530,7 @@ func (p *playRun) rearmRaised(w *raiseWait, now time.Time) bool {
 			w.confirmed[name] = true
 			w.deaths[name]--
 			w.downReads[name] = reviveDownPolls - 1
-			p.requestMemberStats(context.Background(), name)
+			p.requestMemberStats(ctx, name)
 			continue
 		}
 		if w.deaths[name] > reviveExtraRaises {

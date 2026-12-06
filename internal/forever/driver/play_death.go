@@ -224,13 +224,20 @@ func (p *playRun) ghostRun(ctx context.Context, until time.Time) bool {
 		return true // the release already revived it; the dead wait reads the phase and carries on
 	}
 	if p.selfMap == portal.Map {
-		points := append(append([]Vec3(nil), p.route.OutsideRoute...), portal.Pos)
+		// The plan's step-wise ground is walked only when the portal is not one route away (as walkBackAlive does): a
+		// ghost at the cave mouth would otherwise walk the ridge route backwards.
+		var points []Vec3
+		if len(p.route.OutsideRoute) > 0 && !p.portalInOneRoute(portal.Pos) {
+			points = append(points, p.route.OutsideRoute...)
+		}
+		points = append(points, portal.Pos)
 		for _, pt := range points {
 			if dist3(p.self, pt) <= p.walkReach(pt) {
 				continue
 			}
 			gctx, cancel := p.deadlineWindow(ctx, until)
 			ok := p.ghostWalk(gctx, pt)
+			p.deadlineIsRecover(ctx, gctx, ok)
 			cancel()
 			if !ok {
 				return false
@@ -301,6 +308,7 @@ func (p *playRun) walkBackAlive(ctx context.Context, until time.Time) bool {
 			}
 			wctx, cancel := p.walkWindow(ctx, until)
 			ok := p.walkAliveOutside(wctx, pt)
+			p.deadlineIsRecover(ctx, wctx, ok)
 			cancel()
 			if !ok {
 				return false
@@ -311,6 +319,20 @@ func (p *playRun) walkBackAlive(ctx context.Context, until time.Time) bool {
 		}
 	}
 	return p.enterInstance(ctx, until)
+}
+
+// deadlineIsRecover names the stop of a walk the recovery's own deadline cut off. A fight or a rest inside the walk
+// reads the cancelled window as the operator's Ctrl-C (`interrupt`) or a failed rest, but the run was not interrupted:
+// the recovery ran out of time. It must run before the window's cancel, and only turns those two reasons into
+// `recover`; any other reason the walk set stays.
+func (p *playRun) deadlineIsRecover(ctx, wctx context.Context, ok bool) {
+	if ok || ctx.Err() != nil || !errors.Is(wctx.Err(), context.DeadlineExceeded) {
+		return
+	}
+	if p.stopReason == "interrupt" || p.stopReason == "rest" {
+		p.stopReason = ""
+		p.stop("recover")
+	}
 }
 
 // enterInstance takes the plan's entrance trigger and waits for the character's own map to become the instance's. It
@@ -1756,6 +1778,9 @@ func (w *raiseWait) step(p *playRun, ctx context.Context, name string, now time.
 		w.tries[name]++
 		if w.tries[name] >= raiseTries {
 			w.stage[name] = 2
+			if p.cfg.Raid == nil {
+				w.refused[name] = true // the party's whisper fallback takes a raise the module never answered
+			}
 			return true
 		}
 		w.stage[name] = 1
@@ -1827,7 +1852,7 @@ func (w *raiseWait) step(p *playRun, ctx context.Context, name string, now time.
 
 // raiseDownBots attempts or advances one raise for every bot the roster still shows down.
 func (p *playRun) raiseDownBots(ctx context.Context, w *raiseWait, now time.Time) bool {
-	if p.cfg.Raid != nil && !p.rearmRaised(w, now) {
+	if p.cfg.Raid != nil && !p.rearmRaised(ctx, w, now) {
 		return false // a raid's watch: a bot that fell again is armed once more, or the loop stops the run
 	}
 	for _, name := range p.downBots() {
