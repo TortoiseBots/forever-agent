@@ -16,9 +16,11 @@ import (
 )
 
 // fightBench is the bench guid the fixture creature fights in the fight-end
-// tests. The daemon only proves a kill against a target registered through
-// trial_units, so the tests register it.
-var fightBench = wire.GUID{Low: 0x4242}
+// tests. It carries the player type in the high half, like every player guid:
+// the packed GUID form drops a guid whose high byte is zero, so a bare low half
+// would read back as the empty guid. The daemon only proves a kill against a
+// target registered through trial_units, so the tests register it.
+var fightBench = wire.GUID{Low: 0x4242, High: 0x0800000000000000}
 
 func TestServeFightUnitsOnlyOpenTheFightEnd(t *testing.T) {
 	f, a, creature, _ := gmHands(t, func(f *fakeServer) {
@@ -93,7 +95,7 @@ func TestServeFightUnitsOnlyOpenTheFightEnd(t *testing.T) {
 // selection is confirmed (the update arrives on the wait's own collect) is
 // refused and no `.die` goes out, even though it is still registered.
 func TestServeFightKillRechecksTheModelAfterTheSelection(t *testing.T) {
-	outsider := wire.GUID{Low: 0x7777}
+	outsider := wire.GUID{Low: 0x7777, High: 0x0800000000000000}
 	f, a, creature, _ := gmHands(t, func(f *fakeServer) {
 		f.serveCreatureInCombat = true
 		f.serveCreatureTarget = fightBench
