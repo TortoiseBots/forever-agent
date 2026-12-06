@@ -153,6 +153,27 @@ func mobsNear(c *Ctx, around *world.Unit, r float64) int {
 	return n
 }
 
+// looseMobsNear counts the living hostile mobs within r yards of the unit that fight neither the player nor the tank:
+// a ranged AoE row's target-area veto, since one of them beside the row's target would be pulled.
+func looseMobsNear(c *Ctx, around *world.Unit, r float64) int {
+	if around == nil {
+		return 0
+	}
+	tank := ValFight.Get(c).Tank
+	n := 0
+	for i := range c.Units {
+		u := &c.Units[i]
+		if u.GUID == around.GUID || !hostileMob(u) || dist2(unitPos(u), unitPos(around)) > r {
+			continue
+		}
+		if u.InCombat && (u.Target == c.Self.GUID || (tank != nil && u.Target == tank.GUID)) {
+			continue
+		}
+		n++
+	}
+	return n
+}
+
 // heldKey reads a timer the class strategies keep in the action holds (a hold name that is not an action): the reason it was set
 // with, and whether it still stands.
 func heldKey(c *Ctx, key string) (string, bool) { return c.mem.actionHeld(key, c.Now) }

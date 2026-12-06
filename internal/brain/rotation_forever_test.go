@@ -295,3 +295,24 @@ func TestForeverRotationsPlayTheFightAtSixteen(t *testing.T) {
 		}
 	})
 }
+
+// TestForeverHunterAutoShotFollowsTheFight: the repeat's hold names the mob Auto Shot was last ordered at. A shot seen at
+// the old mob must not stand for the new one when the fight moves on inside the six-second hold: the repeat is sent at
+// the new mob at once instead of waiting out a hold armed by the old mob's shot.
+func TestForeverHunterAutoShotFollowsTheFight(t *testing.T) {
+	g := newFake(spAutoShot)
+	g.self.Class, g.self.Level = ClassHunter, 16
+	g.selected = mobA
+	g.addUnit(mob(mobA, selfG), 20, 0)
+	r := newRig(t, g, Params{Strategies: []string{"marksman_hunter"}, Rotation: "forever_marksmanship_hunter"})
+	if d := r.tick(100 * time.Millisecond); d == nil || d.Spell != spAutoShot || d.Target != mobA {
+		t.Fatalf("the first decision was %+v (idle %q), want Auto Shot at the fight's mob", d, r.idle())
+	}
+	// The skull dies and the run takes the next mob, inside the repeat's six-second hold.
+	g.mutate(mobA, func(u *world.Unit) { u.Dead = true; u.Health = 0 })
+	g.selected = mobB
+	g.addUnit(mob(mobB, selfG), 20, 0)
+	if d := r.tick(2 * time.Second); d == nil || d.Spell != spAutoShot || d.Target != mobB {
+		t.Fatalf("the decision after the fight moved on was %+v (idle %q), want Auto Shot at the new mob", d, r.idle())
+	}
+}

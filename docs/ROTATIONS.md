@@ -46,6 +46,9 @@ spec guide can say what the guide says (the KB rotations themselves come later, 
   Advice that only holds while leveling ("Sunder before Heroic Strike at leveling rage") is an entry with `level_max`.
 - **Mobs near the fight's mob:** `when.mobs_near_mob_min: N` needs at least N hostile mobs in combat within 8 yd of the fight's mob (the fight's
   mob included). It is the ranged classes' "3+ targets" for an AoE row; a melee row uses `mobs_in_reach_min`.
+- **No loose mob beside the target:** `when.loose_mobs_near_mob_max: 0` (a count, 0-40) holds while at most that many hostile mobs within 12 yd
+  of the fight's mob fight neither the player nor the tank. It is the ranged AoE row's target-area veto: Multi-Shot and its kind hit the mobs
+  around the target, so one unengaged mob there would be pulled. The Go hunter's `multi_shot` carries the same veto.
 - **Healing targets:** `target: "heal"` casts on the member the healer's triage picked this tick (`HealPlan`: the party member the healer role would
   heal, counting heals in flight, the tank's bonus included). The entry cannot run when no member needs a heal or healing is not allowed now. A
   heal entry is never harmful and has no threat; it is cast through the healer's cast path, so the heal memory (the in-flight count) sees it.

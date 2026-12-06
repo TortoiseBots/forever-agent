@@ -52,7 +52,9 @@ import (
 // The conditions are a closed set, each a function of what the agent sees: so a file cannot do more than a player's eyes can.
 //
 // The knowledge-base additions (docs/ROTATIONS.md, "KB rotations"): when may hold a level band (level_min, level_max on the character's
-// level) and mobs_near_mob_min (hostile mobs in combat within 8 yd of the fight's mob); target "heal" casts on the member the healer's
+// level) and mobs_near_mob_min (hostile mobs in combat within 8 yd of the fight's mob); loose_mobs_near_mob_max is the
+// ranged AoE's target-area veto (hostile mobs within 12 yd of the fight's mob that fight neither the player nor the tank,
+// at most this many); target "heal" casts on the member the healer's
 // triage picked, with when.heal_hp_below, when.heal_is_tank and when.heal_no_aura looking at that member (members_hurt_min works with
 // any target); rank casts exactly that rank of the spell's name; mode "add" puts the entries right after role_healer instead of
 // replacing strategies (a healer's extra casts); kb names the knowledge-base file the file was generated from.
@@ -102,6 +104,10 @@ type Conditions struct {
 	LevelMax *int `json:"level_max,omitempty"`
 
 	MobsNearMobMin int `json:"mobs_near_mob_min,omitempty"` // hostile mobs in combat within 8 yd of the fight's mob, at least this many (a ranged AoE row's "3+ targets")
+
+	// LooseMobsNearMobMax is the target-area veto of a ranged AoE row (Multi-Shot's own): hostile mobs within 12 yd of the
+	// fight's mob that fight neither the player nor the tank, at most this many; one such mob would be pulled.
+	LooseMobsNearMobMax *int `json:"loose_mobs_near_mob_max,omitempty"`
 
 	// The healer's triage (target "heal"): the member HealPlan picked, and no member at all when it picked none.
 	HealHPBelow    *int     `json:"heal_hp_below,omitempty"` // that member's health in percent, counting heals in flight
@@ -589,6 +595,9 @@ func (w *Conditions) validate(src SpellSource) error {
 	if w.MobsNearMobMin < 0 || w.MobsNearMobMin > 40 {
 		return errors.New("when.mobs_near_mob_min: use 0-40")
 	}
+	if w.LooseMobsNearMobMax != nil && (*w.LooseMobsNearMobMax < 0 || *w.LooseMobsNearMobMax > 40) {
+		return errors.New("when.loose_mobs_near_mob_max: use 0-40")
+	}
 	if w.MembersHurtMin < 0 || w.MembersHurtMin > 40 {
 		return errors.New("when.members_hurt_min: use 1-40")
 	}
@@ -935,7 +944,11 @@ func (p *Priority) autoRepeatAction() *Action {
 			return true
 		}
 		if l := cs.LastCast; l != nil && l.SpellID == sid && l.AgoMS < int64(autoShotLive/time.Millisecond) {
-			setKey(c, keyAutoShot, autoShotLive, guidStr(m.GUID))
+			// A shot seen at the mob the hold names keeps the repeat running. It says nothing about another mob: when
+			// the fight moves on inside the hold, the old mob's shot must not stand for the new one.
+			if who, held := heldKey(c, keyAutoShot); held && who == guidStr(m.GUID) {
+				setKey(c, keyAutoShot, autoShotLive, who)
+			}
 		}
 		return !shootingAt(c, m)
 	}
@@ -1031,6 +1044,9 @@ func (w *Conditions) holds(c *Ctx) bool {
 		return false
 	}
 	if w.MobsNearMobMin > 0 && mobsNear(c, fightMob(c), 8) < w.MobsNearMobMin {
+		return false
+	}
+	if w.LooseMobsNearMobMax != nil && looseMobsNear(c, fightMob(c), 12) > *w.LooseMobsNearMobMax {
 		return false
 	}
 	if w.MobsInCone > 0 && ValConeMobs.Get(c) < w.MobsInCone {

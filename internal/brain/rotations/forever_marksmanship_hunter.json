@@ -51,7 +51,8 @@
       "threat": "aoe",
       "harmful": true,
       "when": {
-        "mobs_near_mob_min": 2
+        "mobs_near_mob_min": 2,
+        "loose_mobs_near_mob_max": 0
       }
     },
     {

@@ -1,5 +1,9 @@
 # Directory Update Log
 
+## 2026-12-06
+
+* **Fix**: A Forever hunter's **Multi-Shot** keeps the Go hunter's target-area veto: the new rotation condition `when.loose_mobs_near_mob_max: 0` holds the shot while a hostile mob within 12 yd of the fight's mob fights neither the leader nor the tank, since the volley would pull it. A rotation's **Auto Shot** hold also names its mob now: a shot seen at the skull no longer stands for the next mob after the fight moves on, so the repeat is sent at the new mob at once instead of waiting out the old mob's six-second hold. [rotation format](turtle/combat/reference-rotation-format.md), [forever dungeon-play](dungeons/dungeon-play.md#the-leaders-class-brain---brain).
+
 ## 2026-12-05
 
 * **Fix**: A player-led `--brain` run's **running-cast target watch reads the model finely as the spell resolves**: the core judges a cast's target when the spell resolves, so a mob killed in the spell's last 100 ms used to slip between the watch's 100 ms samples, and the cancel reached a cast the core had already resolved and answered `bad targets`. The watch now samples every 10 ms inside the spell's last 200 ms before its resolve (a live run's two remaining `bad targets` rows were deaths 31 and 42 ms before a 2.1 s Frostbolt's resolve). [forever dungeon-play](dungeons/dungeon-play.md#the-leaders-class-brain---brain).
