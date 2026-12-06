@@ -1817,7 +1817,9 @@ func commandResult(sent string, rep *command.Reply) ServeCommand {
 }
 
 // replyLines is the reply's display lines, except that a TBM: protocol line is the server's exact text: Visible
-// would eat "|r" and "|n" out of its fields (#365). Every other line keeps the display form.
+// would eat "|r" and "|n" out of its fields (#365). A line counts as TBM when its text starts with TBM: after any
+// leading spaces; that text keeps its colour and link codes, and only its control characters are replaced
+// (chat.SanitiseControls), so a caller must not assume it is colour-free. Every other line keeps the display form.
 func replyLines(rep *command.Reply) []string {
 	if rep.Raw == nil {
 		return nil
@@ -1825,8 +1827,12 @@ func replyLines(rep *command.Reply) []string {
 	out := make([]string, len(rep.Raw))
 	copy(out, rep.Raw)
 	for i := range out {
-		if i < len(rep.RawText) && strings.HasPrefix(rep.RawText[i], tbmproto.LinePrefix) {
-			out[i] = rep.RawText[i]
+		if i >= len(rep.RawText) {
+			continue
+		}
+		text := strings.TrimLeft(rep.RawText[i], " ")
+		if strings.HasPrefix(text, tbmproto.LinePrefix) {
+			out[i] = chat.SanitiseControls(text)
 		}
 	}
 	return out

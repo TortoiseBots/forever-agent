@@ -869,6 +869,27 @@ func isBidiOrSeparator(r rune) bool {
 	return r >= 0x202a && r <= 0x202e
 }
 
+// SanitiseControls is the control-only pass for a line whose exact text a caller reads (a TBM: protocol line): a
+// control character, a DEL, a C1 control, a bidi control or a line separator becomes a space, and an invalid UTF-8
+// byte becomes U+FFFD. Nothing else changes: no "|" code is removed and the length is not bounded (unlike Sanitise).
+func SanitiseControls(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == utf8.RuneError && size == 1:
+			b.WriteRune('�')
+		case r < 0x20 || r == 0x7F || (r >= 0x80 && r <= 0x9F) || isBidiOrSeparator(r):
+			b.WriteByte(' ')
+		default:
+			b.WriteString(s[i : i+size])
+		}
+		i += size
+	}
+	return b.String()
+}
+
 // SanitiseName is Sanitise with the name bound, for a sender or target name.
 func SanitiseName(s string) string { return Sanitise(s, MaxDisplayName) }
 

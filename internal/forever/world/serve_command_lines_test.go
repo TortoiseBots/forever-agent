@@ -38,6 +38,21 @@ func TestServeCommandLinesKeepTBMProtocol(t *testing.T) {
 			want:   []string{"TBM:ACTION_ACK|x|refused|none|not-enough"},
 		},
 		{
+			name:   "control characters and bidi are replaced, the |healer field stays",
+			server: []string{"TBM:ACTION_ACK|x|ok|healer|a\rb\x1b[31mc‮d"},
+			want:   []string{"TBM:ACTION_ACK|x|ok|healer|a b [31mc d"},
+		},
+		{
+			name:   "invalid UTF-8 becomes U+FFFD",
+			server: []string{"TBM:ACTION_ACK|x|ok|bad\xffbyte"},
+			want:   []string{"TBM:ACTION_ACK|x|ok|bad�byte"},
+		},
+		{
+			name:   "leading spaces before the prefix are trimmed",
+			server: []string{"   TBM:ACTION_ACK|run start|party|3|deadmines"},
+			want:   []string{"TBM:ACTION_ACK|run start|party|3|deadmines"},
+		},
+		{
 			name:   "coloured non-TBM line is still stripped",
 			server: []string{"|cff00ff00green|r plain"},
 			want:   []string{"green plain"},
@@ -68,5 +83,25 @@ func TestServeCommandLinesKeepTBMProtocol(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A reply whose RawText is shorter than Raw (the collector keeps them index-aligned, so this is the guard's case):
+// the lines past RawText keep the display form and nothing panics.
+func TestServeCommandLinesShorterRawText(t *testing.T) {
+	rep := &command.Reply{
+		Complete: true,
+		Raw:      []string{"TBM:ACTION_ACK|run|ok", "plain tail"},
+		RawText:  []string{"TBM:ACTION_ACK|run|ok"},
+	}
+	got := commandResult("bot run", rep).Lines
+	want := []string{"TBM:ACTION_ACK|run|ok", "plain tail"}
+	if len(got) != len(want) {
+		t.Fatalf("Lines = %q, want %q", got, want)
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			t.Errorf("Lines[%d] = %q, want %q", i, got[i], want[i])
+		}
 	}
 }
