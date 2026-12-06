@@ -14,7 +14,7 @@ import (
 // The closed template set of gm_guard.py for ForeverCore, rendered here
 // instead of raw text: levelup learn unaura aura damage modify_hp
 // modify_mana modify_rage modify_energy npc_add_temp go_xyz additem cooldown
-// die revive gm_off gm_visible_on lookup_item combatstop. `.tb` lines go through TBM only
+// die revive gm_off gm_visible_on lookup_item combatstop server_info. `.tb` lines go through TBM only
 // (the hires' items are the test kit's commands); additem is the one item a
 // player may be given, and only on the bench's own character (playergear.go
 // gives a kit piece when the character carries none of it); revive raises that
@@ -45,6 +45,7 @@ var guardTemplates = map[string]string{
 	"gm_off":        ".gm off",
 	"gm_visible_on": ".gm visible on",
 	"lookup_item":   ".lookup item {0}",
+	"server_info":   ".server info",
 }
 
 // guardClassifiers is the CLASSIFY table: raw text is refused unless it
@@ -72,6 +73,7 @@ var guardClassifiers = []struct {
 	{regexp.MustCompile(`\.revive`), "revive"},
 	{regexp.MustCompile(`\.combatstop ([A-Za-z]{2,12})`), "combatstop"},
 	{regexp.MustCompile(`\.lookup item ([A-Za-z0-9 ':.\-]{1,60})`), "lookup_item"},
+	{regexp.MustCompile(`\.server info`), "server_info"},
 }
 
 // guardTargets bounds each kind to a target class, as TARGETS does.
@@ -95,6 +97,7 @@ var guardTargets = map[string][]string{
 	"die":           {"summon"},
 	"revive":        {"self"},
 	"lookup_item":   {"none"},
+	"server_info":   {"none"},
 }
 
 // GmRefused is raw text outside the closed set: never sent.
@@ -111,7 +114,7 @@ var guardArgCounts = map[string]int{
 	"levelup": 1, "learn": 1, "unaura": 1, "aura": 1, "damage": 1,
 	"modify_hp": 2, "modify_mana": 2, "modify_rage": 2, "modify_energy": 2,
 	"npc_add_temp": 1, "go_xyz": 4, "additem": 2, "cooldown": 0, "die": 0, "revive": 0,
-	"gm_off": 0, "gm_visible_on": 0, "lookup_item": 1, "combatstop": 1,
+	"gm_off": 0, "gm_visible_on": 0, "lookup_item": 1, "combatstop": 1, "server_info": 0,
 }
 
 // ClassifyGuard names the template kind of raw text, or "" when no template
@@ -168,6 +171,9 @@ type Guard struct {
 	// refusedKills counts the kill attempts the guard refused because the guid
 	// was not in this run's summon ledger (RefusedKills).
 	refusedKills int
+	// cleanup is the earlier run's summon rows `trials cleanup` named
+	// (AllowCleanupSummon); a normal run has none and trusts only its own.
+	cleanup map[string]cleanupSummon
 	// worldSeen is the world creatures already named in the ledger (fightcause.go).
 	worldSeen map[string]bool
 }
@@ -434,6 +440,9 @@ func (g *Guard) scope() []string {
 	g.mu.Lock()
 	player, hire := g.playerGUID, g.hire
 	extras := append(append([]string(nil), g.extras...), g.bench...)
+	for v := range g.cleanup {
+		extras = append(extras, v)
+	}
 	g.mu.Unlock()
 	seen := map[string]bool{}
 	var out []string
@@ -510,51 +519,61 @@ func (g *Guard) selectUnit(ctx context.Context, guid string) error {
 // single `gm` call site of this package. A line the core reads off the
 // selection selects its target first and proves the echo.
 func (g *Guard) Send(ctx context.Context, kind string, class GuardTarget, target string, args ...string) error {
+	_, err := g.sendLines(ctx, kind, class, target, args...)
+	return err
+}
+
+// sendLines is Send that also returns the reply lines the core printed.
+func (g *Guard) sendLines(ctx context.Context, kind string, class GuardTarget, target string, args ...string) ([]string, error) {
 	line, err := render(kind, args)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !g.allowedTarget(kind, class, target) {
 		if kind == "die" {
 			// `.die` kills the selected unit: the same ledger rule as Kill.
-			return g.refuseKill(kind, target)
+			return nil, g.refuseKill(kind, target)
 		}
-		return &GmRefused{Text: line}
+		return nil, &GmRefused{Text: line}
 	}
 	if fn := g.abortFn(); fn != nil && fn() != "" {
-		return &Disconnected{err: fmt.Errorf("aborted: %s", fn())}
+		return nil, &Disconnected{err: fmt.Errorf("aborted: %s", fn())}
 	}
 	if kind == "die" {
 		// The same proof as Kill: the live unit is the creature the ledger
 		// recorded, not a world creature that reused the guid.
 		if err := g.proveSummonEntry(ctx, kind, target); err != nil {
-			return err
+			return nil, err
 		}
+	}
+	if kind == "npc_add_temp" {
+		// The realm's start time is read once per run, before the first summon, so every summon row carries it.
+		g.ensureRealmStart(ctx)
 	}
 	if !g.dryRun {
 		if unitLineKinds[kind] {
 			if err := g.ensureUnits(ctx); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		if selectionKinds[kind] {
 			if err := g.selectUnit(ctx, target); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
 	g.record(kind, line, target)
 	if g.dryRun {
-		return nil
+		return nil, nil
 	}
-	err = g.client.GM(ctx, line) // the one gm call site in this package
+	lines, err := g.client.GM(ctx, line) // the one gm call site in this package
 	if kind == "learn" && IsAlreadyKnown(err) {
 		// A rerun on the same character finds the spell learned already: the core answers with its error text
 		// (cs_learn.cpp: LANG_YOU_KNOWN_SPELL). The goal of the line, the spell known, holds.
 		if g.marks != nil {
 			g.marks.Add(map[string]any{"kind": "gm_already_known", "kind_detail": kind, "target": targetOrNil(target)})
 		}
-		return nil
+		return nil, nil
 	}
 	if IsNoReply(err) {
 		// The line ran; this core prints nothing for it. The caller's
@@ -562,9 +581,9 @@ func (g *Guard) Send(ctx context.Context, kind string, class GuardTarget, target
 		if g.marks != nil {
 			g.marks.Add(map[string]any{"kind": "gm_silent", "kind_detail": kind, "target": targetOrNil(target)})
 		}
-		return nil
+		return nil, nil
 	}
-	return err
+	return lines, err
 }
 
 // record writes the marks and ledger rows of one GM action.
@@ -606,6 +625,9 @@ func (g *Guard) where(guid string) GuardTarget {
 				return TargetSummon
 			}
 		}
+	}
+	if _, ok := g.cleanup[v]; ok {
+		return TargetSummon
 	}
 	return ""
 }
@@ -671,6 +693,9 @@ func (g *Guard) proveSummonEntry(ctx context.Context, kind, guid string) error {
 	}
 	want, ok := g.ledger.SummonEntry(guid)
 	if !ok {
+		if row, isCleanup := g.cleanupRow(guid); isCleanup {
+			return g.proveCleanupSummon(ctx, kind, guid, row)
+		}
 		return g.refuseKillWhy(kind, guid, "its summon row records no entry")
 	}
 	u, err := g.client.Unit(ctx, guid)

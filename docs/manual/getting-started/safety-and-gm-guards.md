@@ -123,11 +123,25 @@ The trials bench only ever kills a unit it summoned in this run. Every ledger ro
 process run, also when a run is repeated into a non-empty out directory: the old rows stay as history). A `gm_kill` or
 `.die` needs a `summon` row of the **current run id** for the guid, and the live unit's entry must equal the ledgered
 entry (a guid is only unique within one server uptime and the core reuses guids, so a row alone does not prove the
-unit now at that guid is the summon). A summon row is written only for a new unit of the spawned entry that stands
-within 3 yd of the spawn point; any other new unit of the entry is named as a `candidate` row and never killed. When the
-unit list cannot be read before a spawn, nothing is spawned and the step is `INVALID` with the reason.
-`trials cleanup` lists an earlier run's summon rows (guid, entry, last seen), reads each unit once and exits non-zero
-while one is still alive; it never kills them, so clear them by hand.
+unit now at that guid is the summon). A summon row is written only when exactly **one** new unit of the spawned entry appears in the whole unit scan and it
+stands within 3 yd of the spawn point (the caster). With two or more new units of the entry (a same-entry world creature
+came into reach beside the spawn) nothing is claimed: every new unit is named as a `candidate` row and never killed, and
+the step is `INVALID` (`summon not identified`). When the unit list cannot be read before a spawn, nothing is spawned and
+the step is `INVALID` with the reason.
+
+Every summon row also carries the **realm start time** (unix seconds, `.server info` uptime subtracted from the time of
+the read; read once per run, before the first `.npc add temp`) and the serve dir. A run that cannot read it (the reply
+has no `Server uptime` line) writes unstamped rows and says so in its log.
+
+`trials cleanup` lists an earlier run's summon rows (guid, entry, last seen) and reads each unit once. It kills one
+(through the same guard hand, `gm_kill`) **only** when all of these hold: the row carries a realm start time, the realm's
+start time now is the same one (within 10 s: the core does not reuse creature guids within one uptime), the live unit's
+entry is the ledgered entry, and the unit is alive. It then reads the unit again to prove it dead or gone. A normal run
+still trusts only its own run id; the earlier-run path exists only inside cleanup. A row with no stamp (an old ledger), a
+restarted realm, an entry mismatch or no serve is only listed: the exit is non-zero while one is still alive, and the
+row names the manual steps. By hand, as a GM: run `.server info`; if the uptime is shorter than the time since that run,
+the realm restarted, the summon is gone with it and the unit at that guid is a world creature, so leave it. Otherwise
+target the creature, run `.npc info`, check its entry and guid against the row, and only then run `.die`.
 
 ## Which raw lines are guarded
 

@@ -15,6 +15,7 @@ package live
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/pjerra/forever-agent/internal/forever/command/tbcmd"
@@ -221,6 +222,7 @@ func (t *dummyRun) summonDummy(ctx context.Context, entry int) string {
 		// counted and fails the teardown row.
 		t.ledgerCandidates(entry, seen, "")
 		t.r.Unidentified++
+		t.spawnInvalid = fmt.Sprintf("summon not identified: %d new unit(s) of entry %d, none provably the spawn (exactly one within %.0f yd is needed); nothing was killed", len(seen), entry, claimYards)
 		t.sit.logf("dummy entry %d: no unit claimed within %.0f yd of the spawn point (new units in view, never killed: %d)", entry, claimYards, len(seen))
 		return ""
 	}

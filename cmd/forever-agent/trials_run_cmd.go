@@ -136,6 +136,7 @@ func trialsRunCommand(ctx context.Context, sf *live.SlotsFile, store *slots.Stor
 	}
 	live.LockLog = func(line string) { fmt.Fprintln(stderr, line) }
 	runner := newTrialsRunner(ctx, live.AbsPath(out), server, sf, hold, rpcClient, dry, stderr)
+	runner.Ledger.SetServeDir(hold.Dir)
 	runner.Ledger.Add(map[string]any{"kind": "lease", "server": hold.Server,
 		"slot": hold.Slot, "holder": hold.Acq.Lease.Holder, "lease_id": hold.Acq.Lease.LeaseID,
 		"dir": hold.Dir, "ledger": filepath.Join(live.AbsPath(out), "ledger.jsonl")})

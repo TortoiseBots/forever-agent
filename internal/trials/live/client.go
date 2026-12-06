@@ -345,8 +345,14 @@ func InWorldState(state string) bool {
 // GM sends one raw `gm` line. Only the guard may call it: a silent command
 // answers after the serve's quiet window, but a heavy one (a level jump)
 // can hold the session's serialised channel, so the call gets a minute.
-func (c *Client) GM(ctx context.Context, line string) error {
-	return c.call(ctx, "gm", map[string]string{"text": line}, nil, 60*time.Second)
+func (c *Client) GM(ctx context.Context, line string) ([]string, error) {
+	var out struct {
+		Lines []string `json:"lines"`
+	}
+	if err := c.call(ctx, "gm", map[string]string{"text": line}, &out, 60*time.Second); err != nil {
+		return nil, err
+	}
+	return out.Lines, nil
 }
 
 // IsNoReply reports the serve's "the server sent no reply" answer: the line

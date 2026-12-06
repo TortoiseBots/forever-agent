@@ -77,7 +77,7 @@ func TestALostSpawnReplyWritesCandidateRowsNeverSummonRows(t *testing.T) {
 
 // ---- decision 1: a world mob of the same entry 10 yd away is a candidate ------
 
-func TestASameEntryWorldMobTenYardsAwayIsACandidateAndNeverKilled(t *testing.T) {
+func TestASameEntryWorldMobBesideTheSpawnLeavesBothUnclaimedAndNeverKilled(t *testing.T) {
 	h := newTankHarness(t, 1, 1)
 	h.fake.hook = func(method string, params map[string]any) {
 		if text, _ := params["text"].(string); method == "gm" && strings.HasPrefix(text, ".npc add temp ") {
@@ -95,17 +95,23 @@ func TestASameEntryWorldMobTenYardsAwayIsACandidateAndNeverKilled(t *testing.T) 
 	}
 	h.sit.Now = jumpClock(3 * time.Second)
 	tr := h.tank()
-	guid := tr.summonOne(context.Background(), "melee")
-	if guid == "" {
-		t.Fatal("the unit at the spawn point must be claimed")
+	// Round 15: two new units of the entry in the scan (one at the spawn point, one 10 yd away): none is provably
+	// the spawn, so nothing is claimed, both are candidates and the step is INVALID.
+	if guid := tr.summonOne(context.Background(), "melee"); guid != "" {
+		t.Fatalf("two new units of the entry were in the scan, but %s was claimed", guid)
 	}
-	rows := h.ledger.Summons()
-	if len(rows) != 1 || canonGUID(strOf(rows[0]["guid"])) != canonGUID(guid) {
-		t.Fatalf("only the unit at the spawn point is a summon row: %v", rows)
+	if n := len(h.ledger.Summons()); n != 0 {
+		t.Fatalf("summon rows = %d with two new units in the scan", n)
+	}
+	if n := len(h.ledger.OfKind("candidate")); n != 2 {
+		t.Fatalf("candidate rows = %d, want both new units", n)
+	}
+	if !tr.blocked || !strings.Contains(tr.blockedWhy, "summon not identified") {
+		t.Fatalf("the step must be INVALID 'summon not identified': blocked=%v why=%q", tr.blocked, tr.blockedWhy)
 	}
 	fastTeardownRunner().repeatTeardown(context.Background(), h.rep)
-	if len(h.world.killed) != 1 || canonGUID(h.world.killed[0]) != canonGUID(guid) {
-		t.Fatalf("teardown killed %v, want only the claimed summon", h.world.killed)
+	if len(h.world.killed) != 0 {
+		t.Fatalf("teardown killed %v, want nothing", h.world.killed)
 	}
 	// and: only a world mob in view (nothing at the spawn point) is never claimed
 	h2 := newTankHarness(t, 1, 1)

@@ -23,6 +23,15 @@ type Ledger struct {
 	mu     sync.Mutex
 	fileMu sync.Mutex
 	rows   []map[string]any
+
+	// realmStart is the realm's start time (unix seconds, from `.server info`
+	// uptime) this run read once; every summon row written after it carries it
+	// as "realm_start". realmTried is set by the first read attempt, so the
+	// read happens once per run whether or not it worked. serveDir is the
+	// serve dir the run's summons live on, stamped on every summon row as "dir".
+	realmStart int64
+	realmTried bool
+	serveDir   string
 }
 
 // NewLedger opens path, loading the rows already there; a missing file
@@ -47,6 +56,41 @@ func NewLedger(path string) *Ledger {
 		l.rows = append(l.rows, row)
 	}
 	return l
+}
+
+// SetServeDir names the serve dir the run works through; every summon row
+// written after it carries it as "dir" (`trials cleanup` reads the unit there).
+func (l *Ledger) SetServeDir(dir string) {
+	l.mu.Lock()
+	l.serveDir = dir
+	l.mu.Unlock()
+}
+
+// beginRealmRead reports whether the caller should read the realm start now:
+// true for the first caller only.
+func (l *Ledger) beginRealmRead() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.realmTried {
+		return false
+	}
+	l.realmTried = true
+	return true
+}
+
+// SetRealmStart records the realm's start time (unix seconds); summon rows
+// written from now on carry it.
+func (l *Ledger) SetRealmStart(unix int64) {
+	l.mu.Lock()
+	l.realmStart = unix
+	l.mu.Unlock()
+}
+
+// RealmStart is the realm start this run read, 0 when it could not.
+func (l *Ledger) RealmStart() int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.realmStart
 }
 
 // RunID is the id this ledger stamps on every row it writes.
@@ -75,6 +119,16 @@ func (l *Ledger) Add(row map[string]any) {
 		next["at"] = nowISO()
 	}
 	next["run"] = l.runID
+	if k, _ := next["kind"].(string); k == "summon" {
+		l.mu.Lock()
+		if _, ok := next["realm_start"]; !ok && l.realmStart > 0 {
+			next["realm_start"] = l.realmStart
+		}
+		if d, _ := next["dir"].(string); d == "" && l.serveDir != "" {
+			next["dir"] = l.serveDir
+		}
+		l.mu.Unlock()
+	}
 	line, err := json.Marshal(next)
 	if err != nil {
 		l.mu.Lock()
@@ -183,3 +237,7 @@ func (l *Ledger) SummonGUIDs() []string {
 
 // Slots returns the lease rows for cleanup.
 func (l *Ledger) Slots() []map[string]any { return l.OfKind("lease") }
+
+// RowRealmStart is the realm start (unix seconds) a summon row was stamped
+// with, 0 for a row with none (an old ledger, or a run that could not read it).
+func RowRealmStart(row map[string]any) int64 { return int64(intOf(row["realm_start"])) }

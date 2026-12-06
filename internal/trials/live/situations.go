@@ -803,6 +803,7 @@ func (t *tankRun) summonOne(ctx context.Context, role string) string {
 			t.r.Marks.Add(map[string]any{"kind": "summon_unclaimed", "entry": entry.Entry})
 			t.sit.logf("summon entry %d: no unit claimed within %.0f yd of the spawn point (new units in view, never killed: %d)", entry.Entry, claimYards, len(seen))
 			t.blocked = true
+			t.blockedWhy = fmt.Sprintf("summon not identified: %d new unit(s) of entry %d, none provably the spawn (exactly one within %.0f yd is needed); nothing was killed", len(seen), entry.Entry, claimYards)
 			return ""
 		}
 		// The claim is ledgered before anything else is read or done to it:
@@ -848,10 +849,12 @@ func (t *tankRun) ledgerSummon(guid string, entry int, extra map[string]any) {
 // stand to be the summon: the add spawns at the caster's feet.
 const claimYards = 3.0
 
-// claim finds the unit an `.npc add temp` produced: a fresh unit of the
-// entry that was not in view before AND stands within claimYards of the spawn
-// point. Any other new unit of the entry (a world creature that walked into the
-// scan) is returned in seen as a candidate only: it is never claimed.
+// claim finds the unit an `.npc add temp` produced: the ONE fresh unit of the
+// entry in the whole scan (not in view before) AND it stands within claimYards
+// of the spawn point (datacheck's rule). When two or more new units of the
+// entry are in the scan (a world creature that walked in beside the spawn),
+// none is provably the spawn: nothing is claimed and every new unit is
+// returned in seen as a candidate only, never killed.
 func (t *tankRun) claim(ctx context.Context, entry int, timeout time.Duration, known, before map[string]bool) (string, []map[string]any) {
 	deadline := t.sit.now().Add(timeout)
 	var seen []map[string]any
@@ -869,8 +872,13 @@ func (t *tankRun) claim(ctx context.Context, entry int, timeout time.Duration, k
 			}
 		}
 		sort.SliceStable(fresh, func(i, j int) bool { return fresh[i].Distance < fresh[j].Distance })
-		if len(fresh) > 0 && fresh[0].Distance <= claimYards {
+		if len(fresh) == 1 && fresh[0].Distance <= claimYards {
 			return normGUIDOf(fresh[0].GUID), seen
+		}
+		if len(fresh) > 1 {
+			// More than one new unit of the entry in the whole scan: none is provably the spawn (a world creature
+			// of the same entry may have come into reach), so nothing is claimed.
+			return "", seen
 		}
 		if !t.sit.now().Before(deadline) || ctx.Err() != nil {
 			return "", seen

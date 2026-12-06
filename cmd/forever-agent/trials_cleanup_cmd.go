@@ -12,13 +12,16 @@ import (
 )
 
 // trialsCleanupCmd implements `trials cleanup`: list the summons an earlier
-// run left in the run's ledger (guid, entry, last seen) and read each one,
-// then release the slot leases the ledger holds. It never kills: a creature
-// guid is only unique within one server uptime, so an earlier run's summon row
-// may name a world creature now, and the bench only kills what its own run
-// summoned. A summon that is still alive is a leftover and the exit is
-// non-zero. A lease row the store no longer knows is already gone; a failed
-// release is a leftover row, never silent.
+// run left in the run's ledger (guid, entry, last seen) and read each one, then
+// release the slot leases the ledger holds. A creature guid is only unique
+// within one server uptime, so an earlier run's summon is killed only when its
+// row carries the realm start time that run read, the realm's start time now
+// is the same, the live unit's entry is the ledgered one and the unit is alive;
+// the kill goes through the guard like any other. Any other summon that is
+// still alive or unread (an old ledger with no stamp, a restarted realm, an
+// entry mismatch, no serve) is only listed, and the exit is non-zero. A lease
+// row the store no longer knows is already gone; a failed release is a
+// leftover row, never silent.
 func trialsCleanupCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("trials cleanup", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -61,7 +64,7 @@ func trialsCleanupCmd(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if summons := leftoverSummons(rows); summons > 0 {
-		fmt.Fprintf(stderr, "cleanup %s: %d summon(s) of an earlier run still alive or unread; cleanup never kills them (a guid may belong to a world creature now): clear them by hand\n", pos[0], summons)
+		fmt.Fprintf(stderr, "cleanup %s: %d summon(s) of an earlier run still alive or unread; cleanup kills one only when its realm uptime, entry and liveness are proved (a guid may belong to a world creature now), so these were not touched: clear them by hand, see the rows above\n", pos[0], summons)
 	}
 	if failed > 0 {
 		fmt.Fprintf(stderr, "cleanup %s: %d lease releases failed; leases stay until expiry (reap them or pass the slots file)\n", pos[0], failed)

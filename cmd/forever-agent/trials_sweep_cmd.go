@@ -87,6 +87,7 @@ func trialsSweepCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 	base := live.AbsPath(*out)
 	rows := live.RunSweep(ctx, base, plan, *repeats, func(dir string) *live.Runner {
 		runner := newTrialsRunner(ctx, dir, *server, sf, hold, rpcClient, *dry, stderr)
+		runner.Ledger.SetServeDir(hold.Dir)
 		runner.Ledger.Add(map[string]any{"kind": "lease", "server": hold.Server,
 			"slot": hold.Slot, "holder": hold.Acq.Lease.Holder, "lease_id": hold.Acq.Lease.LeaseID,
 			"dir": hold.Dir, "ledger": filepath.Join(dir, "ledger.jsonl")})
