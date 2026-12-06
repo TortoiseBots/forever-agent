@@ -157,13 +157,14 @@ type Guard struct {
 
 	// hire, extras and summons are the rest of the trial's unit scope: the
 	// guids the serve's GM-unit allowlist must hold before a hand acts.
-	hire      string
-	extras    []string
-	bench     []string
-	summons   func() []string
-	logf      func(format string, args ...any)
-	mu        sync.Mutex
-	lastUnit  string
+	hire     string
+	extras   []string
+	bench    []string
+	summons  func() []string
+	logf     func(format string, args ...any)
+	mu       sync.Mutex
+	lastUnit string
+
 	// refusedKills counts the kill attempts the guard refused because the guid
 	// was not in this run's summon ledger (RefusedKills).
 	refusedKills int

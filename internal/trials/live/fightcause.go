@@ -376,10 +376,10 @@ func stillAttackingWith(ctx context.Context, cl *Client, g *Guard, res fightCaus
 	if len(all) == 0 {
 		return ""
 	}
-	var world, own []fightCause
+	var world, mine []fightCause
 	for _, c := range all {
 		if g != nil && g.where(c.GUID) == TargetSummon {
-			own = append(own, c)
+			mine = append(mine, c)
 		} else {
 			world = append(world, c)
 		}
@@ -393,8 +393,8 @@ func stillAttackingWith(ctx context.Context, cl *Client, g *Guard, res fightCaus
 		out += "; " + worldCreatureReason + ": " + strings.Join(entries, ", ") + " (" + causeLabels(world) +
 			"; the bench only kills its own summons)"
 	}
-	if len(own) > 0 {
-		out += "; still attacking: " + causeLabels(own)
+	if len(mine) > 0 {
+		out += "; still attacking: " + causeLabels(mine)
 	}
 	return out
 }

@@ -25,7 +25,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 )
 
 // bagModel helpers for the poll races of this round.
