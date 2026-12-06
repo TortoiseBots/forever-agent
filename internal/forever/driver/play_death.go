@@ -1075,6 +1075,10 @@ func (p *playRun) reviveBot(ctx context.Context, name string, here bool) (botcmd
 	return rep, err
 }
 
+// raiseTries is how many times a raise the module refuses as teleporting or requester-dead is attempted before it is
+// spent (the summons' spacing between them).
+const raiseTries = 3
+
 // raiseWait tracks the recovery's raise retries: one dead member's ladder from its first `refused` answer to the
 // raise that takes or the refusal it cannot pass, and the whisper fallback's progress when it cannot.
 type raiseWait struct {
@@ -1084,9 +1088,11 @@ type raiseWait struct {
 	raised  map[string]bool
 	refused map[string]bool
 	noHere  map[string]bool
-	// retryAt is when the next attempt may go, combatUntil the window an in-combat refusal is waited out in.
+	// retryAt is when the next attempt may go, combatUntil the window an in-combat refusal is waited out in, and tries
+	// counts the refusals of a raise the module may pass in a moment (teleporting, requester-dead).
 	retryAt     map[string]time.Time
 	combatUntil map[string]time.Time
+	tries       map[string]int
 	// released and corpsed are the whisper fallback's two words, releasedAt when the first went out.
 	released   map[string]bool
 	releasedAt map[string]time.Time
@@ -1100,7 +1106,7 @@ type raiseWait struct {
 func newRaiseWait() raiseWait {
 	return raiseWait{
 		stage: map[string]int{}, raised: map[string]bool{}, refused: map[string]bool{}, noHere: map[string]bool{},
-		retryAt: map[string]time.Time{}, combatUntil: map[string]time.Time{},
+		retryAt: map[string]time.Time{}, combatUntil: map[string]time.Time{}, tries: map[string]int{},
 		released: map[string]bool{}, releasedAt: map[string]time.Time{}, corpsed: map[string]bool{},
 		askedAt: map[string]time.Time{}, cleared: map[string]bool{},
 	}
@@ -1112,7 +1118,9 @@ func (w *raiseWait) spent(name string) bool { return w.stage[name] >= 2 && !w.ra
 // step attempts or advances one raise retry for name. A refusal that can pass is retried on the summons' own spacing
 // (summonRetryEvery), an in-combat one only after the fight (or the fight's window), an on-cooldown `here` is retried
 // WITHOUT `here` at once — the summon stamp refuses the destination, not the raise — and a raise stamp's own cooldown
-// is waited out like a summon's. Every other refusal spends the raise. It reports false only when the run stopped.
+// is waited out like a summon's. teleporting and requester-dead get raiseTries attempts in all, then the raise is
+// spent; every other refusal, in-run included (a permission verdict no retry passes), spends it at once. It reports
+// false only when the run stopped.
 func (w *raiseWait) step(p *playRun, ctx context.Context, name string, now time.Time) bool {
 	if w.stage[name] >= 2 {
 		return true
@@ -1168,10 +1176,16 @@ func (w *raiseWait) step(p *playRun, ctx context.Context, name string, now time.
 			w.stage[name] = 1
 			w.retryAt[name] = now
 			p.rec.Event(now, "bot_revive_no_here", map[string]any{"bot": p.slot(name), "reply": rep.Text})
-		case "teleporting", "requester-dead", "in-run":
+		case "teleporting", "requester-dead":
+			w.tries[name]++
+			if w.tries[name] >= raiseTries {
+				w.stage[name] = 2
+				return true
+			}
 			w.stage[name] = 1
 			w.retryAt[name] = now.Add(summonRetryEvery)
 		default:
+			// in-run is the module's permission verdict on a bot a .tb run drives: no retry passes it.
 			w.stage[name] = 2
 		}
 	}

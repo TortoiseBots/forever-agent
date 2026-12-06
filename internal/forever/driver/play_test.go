@@ -417,7 +417,7 @@ func TestPlayWaitNearSummonInCombatRetries(t *testing.T) {
 func TestPlaySendsOnlyBotLines(t *testing.T) {
 	p := &playRun{}
 	for _, line := range []string{
-		".tb run ragefire", ".gm fly", "hello", ".bot", ".bot run Botone", ".teleport rfc", ".bot add",
+		".tb run ragefire", ".gm fly", "hello", ".bot", ".bot run Botone", ".tele rfc", ".teleport rfc", ".bot add",
 		".bot add Botone extra", ".bot revive Botone now", ".bot revive",
 	} {
 		if err := p.sendLine(line); err == nil {
