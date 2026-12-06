@@ -26,10 +26,13 @@ type OwnerBot struct {
 	// Ghost is set for a dead bot that released: it is at the spirit healer until the whisper `corpse run` brings it
 	// back (B-6).
 	Ghost bool
-	Level int
-	Class string
-	Move  string
-	Mode  string
+	// HereRefused refuses the `here` destination of a raise (the caller rides a taxi, a summon cooldown, a
+	// battleground): the bot is still raised where it stands by the retry without `here`.
+	HereRefused bool
+	Level       int
+	Class       string
+	Move        string
+	Mode        string
 }
 
 // GoldenOwner is the fake bot module of the player-run rounds: it answers contract bot-commands v1 from a scripted
@@ -40,8 +43,10 @@ type OwnerBot struct {
 type GoldenOwner struct {
 	Clock   *VClock
 	SelfMap uint32 // the requester's map, for the summon rules
-	Bots    []*OwnerBot
-	seen    []string
+	// ReviveOff is the server's switch (TortoiseBots.Player.Revive = 0): every raise is refused revive-off.
+	ReviveOff bool
+	Bots      []*OwnerBot
+	seen      []string
 }
 
 // Rows is the rows `.bot who` lists: one per online bot, in the table's order. It makes the fake a WhoRows.
@@ -207,16 +212,20 @@ func (o *GoldenOwner) Revive(ctx context.Context, name string, here bool) (botcm
 	}
 	b := o.bot(bot)
 	switch {
+	case o.ReviveOff:
+		return o.refuse(botcmd.VerbRevive, bot, botcmd.ReviveOff, "revive is off on this server")
 	case b == nil || !b.Online:
-		return o.refuse(botcmd.VerbRevive, bot, "not-found", "no bot by that name is online")
+		return o.refuse(botcmd.VerbRevive, bot, botcmd.ReviveNotFound, "no bot by that name is online")
 	case !b.InParty:
 		return o.refuse(botcmd.VerbRevive, bot, "not-in-group", "it is not in your group")
-	case !b.Dead:
-		return o.refuse(botcmd.VerbRevive, bot, "not-dead", "it is alive")
+	case !b.Dead && !b.Ghost:
+		return o.refuse(botcmd.VerbRevive, bot, botcmd.ReviveNotDead, "it is alive")
 	case b.InCombat:
-		return o.refuse(botcmd.VerbRevive, bot, "in-combat", "it is in combat")
+		return o.refuse(botcmd.VerbRevive, bot, botcmd.ReviveInCombat, "it is in combat")
+	case here && b.HereRefused:
+		return o.refuse(botcmd.VerbRevive, bot, botcmd.ReviveInFlight, "you ride a taxi; bring it over when you land")
 	case here && o.Clock != nil && !b.SummonCooldownUntil.IsZero() && o.Clock.Now().Before(b.SummonCooldownUntil):
-		return o.refuse(botcmd.VerbRevive, bot, "on-cooldown", "that bot was raised moments ago")
+		return o.refuse(botcmd.VerbRevive, bot, botcmd.ReviveWait, "that bot was raised moments ago")
 	}
 	b.Dead, b.Ghost = false, false
 	if here {

@@ -386,6 +386,13 @@ func TestPlayWalkBackRestWaitsForMana(t *testing.T) {
 	if waited := time.Duration(end[0].T-start[0].T) * time.Millisecond; waited < 19*time.Second {
 		t.Fatalf("the wait lasted %s at full health with half a pool; want it to wait for 80 per cent mana", waited)
 	}
+	walk := playTraceEvents(t, res, "revive_walk_start")
+	if len(walk) != 1 {
+		t.Fatalf("revive_walk_start events = %d; want one with the bars the walk starts at", len(walk))
+	}
+	if mana, _ := walk[0].D["mana"].(float64); mana < 800 {
+		t.Fatalf("revive_walk_start mana = %v; want the 850 the wait reached", walk[0].D["mana"])
+	}
 }
 
 // TestPlayWalkBackRestCapsAtTwoMinutes: a pool that never reaches its bar does not hold the walk: the wait ends at
@@ -411,18 +418,18 @@ func TestPlayWalkBackRestCapsAtTwoMinutes(t *testing.T) {
 }
 
 // TestPlayWalkBackWalkErrorNamesTheLeaderDeath: a walk segment that fails because the leader died outside stops
-// `revive walk: leader died`, the walk's own named loss, not the generic recover the mover's error would give.
+// `revive walk: leader died`, the walk's own named loss, not the generic recover the mover's error would give. The
+// leader dies on both of its walks (the run retries the cycle once), so the named stop comes after the retry.
 func TestPlayWalkBackWalkErrorNamesTheLeaderDeath(t *testing.T) {
 	plan := playFightPlan()
-	killed, walked := false, false
+	killed := 0
 	rig := reviveWalkRig(t, plan, nil, func(f *PlayFake) {
 		f.Graveyard = Vec3{140, 0, 0}
 		f.OnWalk = func(f *PlayFake, to Vec3) {
-			if !f.Released || f.SelfMap != 1 || f.SelfPhase != PhaseAlive || walked {
+			if !f.Released || f.SelfMap != 1 || f.SelfPhase != PhaseAlive {
 				return
 			}
-			walked = true
-			killed = true
+			killed++
 			f.SelfPhase = PhaseDead
 		}
 		f.WalkBlock = func(ctx context.Context) error {
@@ -433,11 +440,128 @@ func TestPlayWalkBackWalkErrorNamesTheLeaderDeath(t *testing.T) {
 		}
 	}, nil)
 	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
-	if !killed {
+	if killed == 0 {
 		t.Fatal("the outside walk never began")
 	}
 	if res.Stop != "revive walk: leader died" {
 		t.Fatalf("stop = %q; want revive walk: leader died (the leader's death is named before the walk's error)", res.Stop)
+	}
+}
+
+// TestPlayWalkBackLeaderDeathRetriesTheCycleOnce: the leader dies on its first walk back and the run releases, rests
+// and walks again instead of stopping. The second death stops the run with the named reason, and only one retry is
+// made. Fails on the tree that stopped at the first death.
+func TestPlayWalkBackLeaderDeathRetriesTheCycleOnce(t *testing.T) {
+	plan := playFightPlan()
+	killed := 0
+	rig := reviveWalkRig(t, plan, nil, func(f *PlayFake) {
+		f.Graveyard = Vec3{140, 0, 0}
+		f.OnWalk = func(f *PlayFake, to Vec3) {
+			if !f.Released || f.SelfMap != 1 || f.SelfPhase != PhaseAlive {
+				return
+			}
+			killed++
+			f.SelfPhase = PhaseDead
+		}
+		f.WalkBlock = func(ctx context.Context) error {
+			if f.Released {
+				return errors.New("the walker lost the route")
+			}
+			return nil
+		}
+	}, nil)
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "revive walk: leader died" {
+		t.Fatalf("stop = %q; want revive walk: leader died after the second death", res.Stop)
+	}
+	if killed != 2 {
+		t.Fatalf("the leader walked and died %d times; want 2 (one retry, then the named stop)", killed)
+	}
+	if n := len(playTraceEvents(t, res, "revive_retry")); n != 1 {
+		t.Fatalf("revive_retry events = %d; want one", n)
+	}
+	if n := len(playTraceEvents(t, res, "revive_rest")); n != 2 {
+		t.Fatalf("revive_rest events = %d; want the rest again before the second walk", n)
+	}
+}
+
+// TestPlayWalkBackFullWipeRetriesTheCycleOnce: the same retry on the full wipe's own way into the recovery (the whole
+// roster down in the fight, so the wipe is charged and released directly, with no dead wait): one wipe is spent, the
+// leader dies on both walks, and the named stop comes after the second.
+func TestPlayWalkBackFullWipeRetriesTheCycleOnce(t *testing.T) {
+	plan := playFightPlan()
+	killed, ticks := 0, 0
+	rig := reviveWalkRig(t, plan, nil, func(f *PlayFake) {
+		f.Graveyard = Vec3{140, 0, 0}
+		f.OnWalk = func(f *PlayFake, to Vec3) {
+			if !f.Released || f.SelfMap != 1 || f.SelfPhase != PhaseAlive {
+				return
+			}
+			killed++
+			f.SelfPhase = PhaseDead
+		}
+		f.WalkBlock = func(ctx context.Context) error {
+			if f.Released {
+				return errors.New("the walker lost the route")
+			}
+			return nil
+		}
+	}, func(f *PlayFake) {
+		ticks++
+		if ticks == 1 {
+			for i := range f.GoldenOwner.Bots {
+				f.GoldenOwner.Bots[i].Dead = true
+			}
+		}
+	})
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "revive walk: leader died" {
+		t.Fatalf("stop = %q; want revive walk: leader died after the second death", res.Stop)
+	}
+	if killed != 2 {
+		t.Fatalf("the leader walked and died %d times; want 2 (one retry, then the named stop)", killed)
+	}
+	if n := len(playTraceEvents(t, res, "wipe")); n != 1 {
+		t.Fatalf("wipe events = %d; want one: the retry is not a second wipe", n)
+	}
+	if n := len(playTraceEvents(t, res, "revive_retry")); n != 1 {
+		t.Fatalf("revive_retry events = %d; want one", n)
+	}
+}
+
+// TestPlayWalkBackLeaderDeathThenSuccessCarriesOn: the first walk's death is forgiven when the second cycle gets
+// the leader back inside: the run does not stop with the named reason.
+func TestPlayWalkBackLeaderDeathThenSuccessCarriesOn(t *testing.T) {
+	plan := playFightPlan()
+	killed := 0
+	rig := reviveWalkRig(t, plan, nil, func(f *PlayFake) {
+		f.Graveyard = Vec3{140, 0, 0}
+		f.OnWalk = func(f *PlayFake, to Vec3) {
+			if killed > 0 || !f.Released || f.SelfMap != 1 || f.SelfPhase != PhaseAlive {
+				return
+			}
+			killed++
+			f.SelfPhase = PhaseDead
+		}
+		f.WalkBlock = func(ctx context.Context) error {
+			if killed == 1 && f.SelfPhase == PhaseDead {
+				return errors.New("the walker lost the route")
+			}
+			return nil
+		}
+	}, nil)
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if killed != 1 {
+		t.Fatal("the leader was never killed on the walk")
+	}
+	if res.Stop == "revive walk: leader died" {
+		t.Fatalf("stop = %q; want the retry's walk to carry on", res.Stop)
+	}
+	if n := len(playTraceEvents(t, res, "revive_retry")); n != 1 {
+		t.Fatalf("revive_retry events = %d; want one", n)
+	}
+	if n := len(playTraceEvents(t, res, "alive_inside")); n == 0 {
+		t.Fatalf("no alive_inside after the retry (stop %q)", res.Stop)
 	}
 }
 
@@ -783,4 +907,126 @@ func rigUnit(f *PlayFake, guid wire.GUID) (Unit, bool) {
 		}
 	}
 	return Unit{}, false
+}
+
+// TestPlayGhostReleaseSkipsTheOutsideRouteInOneRoute: a ghost released at a graveyard from which its own walk reaches the
+// portal in one route does not walk the plan's step-wise ground (#359's rule, as the alive walk keeps it): the ridge
+// route backwards and forwards again would only spend the recovery's deadline.
+func TestPlayGhostReleaseSkipsTheOutsideRouteInOneRoute(t *testing.T) {
+	plan := playFightPlan()
+	plan.OutsideRoute = []dungeon.Point{{X: 50}, {X: 80}}
+	var walks []Vec3
+	rig := reviveWalkRig(t, plan, nil, func(f *PlayFake) {
+		f.ReleaseAlive = false
+		f.Graveyard = Vec3{140, 0, 0}
+		f.OnWalk = func(f *PlayFake, to Vec3) {
+			if f.Released && f.SelfMap == 1 && f.SelfPhase == PhaseGhost {
+				walks = append(walks, to)
+			}
+		}
+	}, nil)
+	Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if !rig.fake.Released {
+		t.Fatal("the character never released")
+	}
+	if len(walks) != 1 || dist3(walks[0], Vec3{100, 0, 0}) > 0.5 {
+		t.Fatalf("ghost walks = %v; want only the portal (the direct route is complete)", walks)
+	}
+}
+
+// TestPlayWalkBackDeadlineInsideAnOutsideFightStopsRecover: the recovery's deadline lands inside the fight the walk back
+// makes with an attacker on the road. The fight's own sleep reads the cancelled window as the operator's Ctrl-C, but
+// the run was not interrupted: the recovery ran out of time, so the stop is `recover`. This is the one test that drives
+// the real call sites: the window is a real timer, so it keeps a wide margin (1 s window, 1.5 s fight). The helper's
+// rules are pinned deterministically by TestDeadlineIsRecover*.
+func TestPlayWalkBackDeadlineInsideAnOutsideFightStopsRecover(t *testing.T) {
+	attacker := fightGUID(61)
+	portal := Vec3{100, 0, 0}
+	mid := Vec3{120, 0, 0}
+	added := false
+	rig := reviveWalkRig(t, playFightPlan(), func(from, to Vec3) navmesh.Route {
+		if to == portal && f1(from, to) > 25 {
+			return navmesh.Route{Kind: navmesh.RouteComplete, Points: []Vec3{from, mid, portal}, Corners: 3, Start: from, End: portal}
+		}
+		return navmesh.Route{Kind: navmesh.RouteComplete, Points: []Vec3{from, to}, Corners: 2, Start: from, End: to}
+	}, func(f *PlayFake) {
+		f.Graveyard = Vec3{140, 0, 0}
+		f.SetSelfHP(1000, 1000)
+		f.OnWalk = func(f *PlayFake, to Vec3) {
+			if added || !f.Released || f.SelfMap != 1 || f.SelfPhase != PhaseAlive || dist3(to, mid) > 0.5 {
+				return
+			}
+			f.AddUnit(Unit{GUID: attacker, Entry: 900, Pos: mid, Target: f.selfGUID, HP: 100 * playHitPerTick, MaxHP: 100 * playHitPerTick})
+			added = true
+		}
+	}, func(f *PlayFake) {
+		if added && f.Released {
+			time.Sleep(1500 * time.Millisecond) // the window's deadline is a real timer: the fight outlasts it
+		}
+	})
+	rig.cfg.Limits.Recover = time.Second
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if !added {
+		t.Fatal("the walk never met the attacker")
+	}
+	if res.Stop != "recover" {
+		t.Fatalf("stop = %q; want recover: the deadline ended the fight, not the operator", res.Stop)
+	}
+}
+
+// The deadlineIsRecover rules, each on a playRun that carries only the stop state the helper reads. A window whose
+// deadline is already past is cancelled with context.DeadlineExceeded at once, so these cases need no timing.
+func expiredWindow(t *testing.T, parent context.Context) context.Context {
+	t.Helper()
+	wctx, cancel := context.WithDeadline(parent, time.Now().Add(-time.Second))
+	t.Cleanup(cancel)
+	return wctx
+}
+
+func TestDeadlineIsRecoverRewritesAnInterruptOrRestCutByTheDeadline(t *testing.T) {
+	for _, reason := range []string{"interrupt", "rest"} {
+		p := &playRun{stopReason: reason}
+		p.deadlineIsRecover(context.Background(), expiredWindow(t, context.Background()), false)
+		if p.stopReason != "recover" {
+			t.Errorf("stop %q cut by the recovery deadline: got %q; want recover", reason, p.stopReason)
+		}
+	}
+}
+
+func TestDeadlineIsRecoverKeepsInterruptWhenTheParentIsCancelled(t *testing.T) {
+	parent, cancelParent := context.WithCancel(context.Background())
+	cancelParent()
+	p := &playRun{stopReason: "interrupt"}
+	p.deadlineIsRecover(parent, expiredWindow(t, parent), false)
+	if p.stopReason != "interrupt" {
+		t.Fatalf("operator cancel: stop = %q; want interrupt", p.stopReason)
+	}
+}
+
+func TestDeadlineIsRecoverKeepsInterruptWhenTheWindowIsCancelledNotByDeadline(t *testing.T) {
+	wctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	p := &playRun{stopReason: "interrupt"}
+	p.deadlineIsRecover(context.Background(), wctx, false)
+	if p.stopReason != "interrupt" {
+		t.Fatalf("window cancelled without a deadline: stop = %q; want interrupt", p.stopReason)
+	}
+}
+
+func TestDeadlineIsRecoverLeavesAnyOtherReason(t *testing.T) {
+	for _, reason := range []string{"", "recover", "link-lost", "revive walk: leader died"} {
+		p := &playRun{stopReason: reason}
+		p.deadlineIsRecover(context.Background(), expiredWindow(t, context.Background()), false)
+		if p.stopReason != reason {
+			t.Errorf("stop %q: got %q; want it unchanged", reason, p.stopReason)
+		}
+	}
+}
+
+func TestDeadlineIsRecoverLeavesAWalkThatReachedItsTarget(t *testing.T) {
+	p := &playRun{stopReason: "interrupt"}
+	p.deadlineIsRecover(context.Background(), expiredWindow(t, context.Background()), true)
+	if p.stopReason != "interrupt" {
+		t.Fatalf("walk ok: stop = %q; want interrupt untouched", p.stopReason)
+	}
 }

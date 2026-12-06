@@ -386,8 +386,8 @@ func playSightQuery(text string) bool {
 }
 
 // playLineAllowed is the closed vocabulary of the player run's command channel, held to the contract's whole grammar
-// and not only its prefix: `.bot`, one verb of the contract, and the bot's name where the verb takes one, as single
-// spaced words. It is admitted only when botcmd.Line, the one builder of v1 requests, would write this very line, so
+// and not only its prefix: `.bot`, one verb of the contract, the bot's name where the verb takes one, and revive's one
+// optional argument `here`, as single spaced words. It is admitted only when botcmd.Line, the one builder of v1 requests, would write this very line, so
 // the verb's arity, the bot's normalised name, the module's chain separator and the chat validator's rules are the
 // builder's own and nothing but a typed request gets through. Beside them sits the one read-only sight query,
 // `.tb los`, admitted only when sightcmd's own builder would write that very line (the two shapes the pull builds).
@@ -490,10 +490,12 @@ func (o *playOwner) Summon(ctx context.Context, bot string) (botcmd.Reply, error
 	return r, dungeonPortErr(err)
 }
 
-// Revive is `.bot revive <bot> here`: a dead bot is raised where it stands and brought next to the agent. It is the
-// module's own command for a dead commanded bot in a dungeon, whose body waits for the run's regroup.
+// Revive is `.bot revive <bot> [here]`: a dead bot is raised where it stands and, with here, brought next to the agent.
+// It is the module's own command for a dead commanded bot in a dungeon, whose body waits for the run's regroup. A raise
+// is safety-gated line by line in the driver, so it is not resent here: a missing answer goes back to the driver, which
+// asks again behind its own fresh ground check and pace (play_revive.go).
 func (o *playOwner) Revive(ctx context.Context, bot string, here bool) (botcmd.Reply, error) {
-	r, err := retryBotNoReply(ctx, o, "revive", func() (botcmd.Reply, error) { return o.c.Revive(ctx, bot, here) })
+	r, err := o.c.Revive(ctx, bot, here)
 	return r, dungeonPortErr(err)
 }
 
@@ -1167,6 +1169,71 @@ func (p *playPlayer) AcceptRez() error { return playPortErr(p.s.AcceptResurrect(
 
 // DeclineRez refuses the offer that is up, so the next one may come.
 func (p *playPlayer) DeclineRez() error { return playPortErr(p.s.DeclineResurrect(p.ctx)) }
+
+// CorpseLocation asks the server where this character's corpse lies (the death watch's own query). The point is on
+// ShowMap: the corpse's own map once the ghost stands on it, the entrance map's entrance otherwise. A server with no
+// corpse for the character is ErrNoCorpse, an answer the recovery retries like a lost one.
+func (p *playPlayer) CorpseLocation(ctx context.Context) (driver.PlayCorpse, error) {
+	c, err := p.s.CorpseLocation(ctx)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrCorpseUnknown), errors.Is(err, ErrCorpseOnTransport), errors.Is(err, ErrNotReady):
+			return driver.PlayCorpse{}, driver.ErrNoCorpse
+		case errors.Is(err, ErrCorpseRefresh):
+			return driver.PlayCorpse{}, driver.ErrCorpseRefresh
+		}
+		return driver.PlayCorpse{}, playPortErr(err)
+	}
+	return driver.PlayCorpse{
+		Pos:     driver.Vec3{c.X, c.Y, c.Z},
+		Map:     uint32(c.MapID),
+		ShowMap: uint32(c.ShowMapID),
+	}, nil
+}
+
+// ReclaimDelay is the server's announced corpse-reclaim delay still to run: a reclaim sent before it ends is ignored
+// in silence (MiscHandler.cpp:486-488). A delay beyond the model's own maximum is not waited out, so it reads as 0 and
+// the reclaim answers ErrReclaimTooEarly rather than leaving the ghost standing for days.
+func (p *playPlayer) ReclaimDelay() time.Duration {
+	s := p.s
+	now := s.transport().Now()
+	s.observeSelf(now)
+	d := s.deathState()
+	if d.phase != DeathGhost && d.phase != DeathResurrecting {
+		return 0
+	}
+	if !d.haveReclaim || d.reclaimBogus {
+		return 0
+	}
+	if left := d.reclaimEnd.Sub(now); left > 0 {
+		return left
+	}
+	return 0
+}
+
+// ReclaimCorpse sends CMSG_RECLAIM_CORPSE and waits for the resurrection. A character already alive has nothing to
+// reclaim (that is the state the call was after). The delay, the radius and the map are the death model's checks, and
+// sent runs as the packet really goes out (nothing is sent by a refused call).
+func (p *playPlayer) ReclaimCorpse(ctx context.Context, sent func()) error {
+	err := p.s.reclaimCorpse(ctx, sent)
+	switch {
+	case err == nil, errors.Is(err, ErrNotGhost):
+		return nil
+	case errors.Is(err, ErrReclaimTooEarly):
+		return driver.ErrReclaimTooEarly
+	case errors.Is(err, ErrCorpseTooFar):
+		return driver.ErrCorpseTooFar
+	case errors.Is(err, ErrCorpseUnknown):
+		return driver.ErrCorpseUnknown
+	case errors.Is(err, ErrCorpseRefresh):
+		return driver.ErrCorpseRefresh
+	}
+	return playPortErr(err)
+}
+
+// LinkDead reports whether the session's link has died. A call its own deadline ended answers the context's error
+// rather than ErrLinkLost, so the corpse run asks the link before it reads a spent budget as the recovery's own.
+func (p *playPlayer) LinkDead() bool { return p.s.linkDead() != nil }
 
 // Loot opens one corpse or one game object's window, votes greed on every roll the window starts (D-9), takes
 // everything and closes it, all through the session's loot flow. A corpse the dynamic flag does not show lootable is

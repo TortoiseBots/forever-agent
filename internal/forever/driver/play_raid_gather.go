@@ -39,6 +39,8 @@ func (p *playRun) raidEntryGather(ctx context.Context) bool {
 	// The gather is the raid's start of the leg: an episode a gate spent before it must not make the first pull's
 	// gather skip its hold (part B of #108). A five-bot party keeps its episode exactly as before.
 	p.regroupSince = time.Time{}
+	// The entrance's safe ground is the raid's first regroup point: a wipe before the first pull raises from here.
+	p.markSafe(p.self)
 	return true
 }
 

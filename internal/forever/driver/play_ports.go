@@ -33,6 +33,37 @@ var ErrCannotLoot = errors.New("driver: the character may not loot that corpse")
 // behind the event that adds it, so the run asks again for the plan's retry_s before the step fails (§3.11).
 var ErrNoGossipOption = errors.New("driver: the gossip menu has no such option")
 
+// The corpse run's refusals (#358 round 6): a released ghost asks where its corpse lies, walks there and reclaims it.
+// Each one is a state the recovery reads, never an end of the run.
+var (
+	// ErrNoCorpse is what CorpseLocation answers when the server has no corpse the client may walk to (the character
+	// is alive, the corpse turned to bones, or the server did not answer within the port's window).
+	ErrNoCorpse = errors.New("driver: the server has no corpse to walk to")
+	// ErrReclaimTooEarly is what ReclaimCorpse answers while the server's announced reclaim delay still runs: the
+	// packet would be ignored in silence, so nothing was sent.
+	ErrReclaimTooEarly = errors.New("driver: the corpse's reclaim delay is still running")
+	// ErrCorpseTooFar is what ReclaimCorpse answers from outside the server's reclaim radius (CORPSE_RECLAIM_RADIUS,
+	// 39 yd): the ghost walks the rest of the way and asks again.
+	ErrCorpseTooFar = errors.New("driver: the ghost is too far from its corpse to reclaim it")
+	// ErrCorpseUnknown is what CorpseLocation or ReclaimCorpse answers when the client holds no point for the corpse at
+	// all (it never heard one, or the point no longer stands): the run asks the server again rather than walking or
+	// reclaiming from a point it does not have.
+	ErrCorpseUnknown = errors.New("driver: the corpse's location is not known")
+	// ErrCorpseRefresh is what CorpseLocation or ReclaimCorpse answers for a corpse point that is the show map's
+	// entrance rather than the corpse's own point (the answer crossed a worldport): the point is stale and the corpse
+	// must be asked for again on its own map before any walk or reclaim.
+	ErrCorpseRefresh = errors.New("driver: the corpse's point is stale: query the corpse again")
+)
+
+// PlayCorpse is the character's own corpse where the server says it lies: Pos is on ShowMap, Map is the corpse's own
+// map. The two differ for a corpse inside an instance seen from outside (Pos is then that dungeon's entrance on the
+// entrance map), which is no point a ghost can walk to.
+type PlayCorpse struct {
+	Pos     Vec3
+	Map     uint32
+	ShowMap uint32
+}
+
 // PlayObject is one game object in the agent's view: what a use_object's and a wait's readback needs. State is the
 // object's state as a plan names it ("ready", "active", "active_alt"); the view holds only objects the client has seen.
 type PlayObject struct {
@@ -149,6 +180,20 @@ type PlayerPort interface {
 	RezOffer() (RezOffer, bool)
 	// DeclineRez refuses the offer that is up, so the next one may come.
 	DeclineRez() error
+	// CorpseLocation asks the server where this character's corpse lies (CMSG_QUERY_CORPSE_LOCATION_FROM_CLIENT): the
+	// ghost's way back inside an instance (#358 round 6). ErrNoCorpse is an answer too (no corpse, or none this client
+	// may walk to), and the caller retries it like any other state.
+	CorpseLocation(ctx context.Context) (PlayCorpse, error)
+	// ReclaimDelay is how long the server's announced corpse-reclaim delay still has to run (0: the corpse may be
+	// reclaimed now). A reclaim sent before it is ignored in silence.
+	ReclaimDelay() time.Duration
+	// ReclaimCorpse sends CMSG_RECLAIM_CORPSE and waits for the resurrection: ErrReclaimTooEarly (nothing sent) while
+	// the delay runs, ErrCorpseTooFar from outside the server's radius, an error when the server answered nothing. sent
+	// is called as the packet goes out, after every local check passed — a refusal that sent nothing never calls it.
+	ReclaimCorpse(ctx context.Context, sent func()) error
+	// LinkDead reports whether the session's link has died. A call its own deadline ended answers the context's error
+	// rather than ErrLinkLost, so a caller that has to tell a spent budget from a lost link asks the link itself.
+	LinkDead() bool
 	// Loot opens one corpse or one game object's window the character may loot, takes everything and closes it.
 	Loot(ctx context.Context, guid wire.GUID) error
 	// UseObject uses a game object (a door, a lever) standing at stand, and Gossip picks one gossip option.

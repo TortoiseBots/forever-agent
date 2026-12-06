@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/pjerra/forever-agent/internal/forever/chat"
 	"github.com/pjerra/forever-agent/internal/forever/command"
@@ -44,6 +45,22 @@ const (
 	VerbSummon Verb = "summon"
 	VerbRevive Verb = "revive"
 	VerbStats  Verb = "stats"
+)
+
+// The revive refusal codes the player run acts on: the module's own wire codes. A raise answers with the first
+// group; `here` adds the destination codes it shares with `.bot summon` (the requester's side, and the summon wait).
+const (
+	ReviveOff           = "revive-off"
+	ReviveNotDead       = "not-dead"
+	ReviveHardcore      = "hardcore"
+	ReviveBattleground  = "in-battleground"
+	ReviveTeleporting   = "teleporting"
+	ReviveRequesterDead = "requester-dead"
+	ReviveInCombat      = "in-combat"
+	ReviveWait          = "on-cooldown"
+	ReviveInFlight      = "in-flight"
+	ReviveNotFound      = "not-found"
+	ReviveNotABot       = "not-a-bot"
 )
 
 // reviveHere is revive's one argument: the raise brings the bot next to the requester through the module's teleport.
@@ -419,6 +436,26 @@ func (c *Client) Revive(ctx context.Context, bot string, here bool) (Reply, erro
 		return r, err
 	}
 	return r, nil
+}
+
+// WaitLeft reads the seconds a cooldown refusal names ("...; try again in 300 s"): the module's on-cooldown reply for
+// a raise or a summon. It reports false when the text carries no such wait.
+func WaitLeft(text string) (time.Duration, bool) {
+	const marker = "try again in "
+	i := strings.Index(text, marker)
+	if i < 0 {
+		return 0, false
+	}
+	word, rest, ok := cutWord(text[i+len(marker):])
+	if !ok || !strings.HasPrefix(rest, "s") {
+		return 0, false
+	}
+	n, err := strconv.Atoi(word)
+	if err != nil || n < 0 || n > 86400 {
+		// More than a day is no cooldown this run waits for, and a number that big cannot become a duration.
+		return 0, false
+	}
+	return time.Duration(n) * time.Second, true
 }
 
 // Stats asks for one bot's stats line.

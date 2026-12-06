@@ -5,6 +5,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -519,5 +520,39 @@ func TestFailedSendDoesNotSpendACounter(t *testing.T) {
 	iv := makeIV(0, clientMagic)
 	if _, err := pc.aead.Open(nil, iv[:], append(append([]byte{}, f.body...), tag[:]...), nil); err != nil {
 		t.Fatalf("the frame after two failed sends is not at counter 0: %v", err)
+	}
+}
+
+// shortWriteConn is a socket that takes a few bytes of a frame and then fails: a backpressured write the operation's
+// deadline cut off after part of the frame left.
+type shortWriteConn struct {
+	net.Conn
+	n      int
+	err    error
+	onPart func()
+}
+
+func (c *shortWriteConn) Write(p []byte) (int, error) {
+	if c.onPart != nil {
+		c.onPart()
+	}
+	return c.n, c.err
+}
+func (c *shortWriteConn) SetWriteDeadline(time.Time) error { return nil }
+func (c *shortWriteConn) Close() error                     { return nil }
+
+// TestPartialFrameWriteIsNotRetryable: a write that emitted part of a frame and then failed reports ErrPartialWrite
+// even when the context ended the write — the peer holds a truncated frame and no later frame can be trusted.
+func TestPartialFrameWriteIsNotRetryable(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := testConn(&shortWriteConn{n: 3, err: context.DeadlineExceeded, onPart: cancel})
+	defer c.close()
+	err := c.sendFrame(ctx, wire.CMSGTimeSyncResponse, []byte{1, 2, 3, 4})
+	if err == nil {
+		t.Fatal("a partially written frame succeeded")
+	}
+	if !errors.Is(err, ErrPartialWrite) {
+		t.Fatalf("err = %v; want ErrPartialWrite", err)
 	}
 }

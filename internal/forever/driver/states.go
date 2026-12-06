@@ -2227,6 +2227,20 @@ func distToSegment(p, a, b Vec3) float64 {
 	return dist2(Vec3{float32(px), float32(py), 0}, Vec3{float32(ax + t*dx), float32(ay + t*dy), 0})
 }
 
+// distToSegment3 is the distance from p to the segment a-b in space: a route check reads the ground a hostile
+// stands on, not only the route's horizontal line under it.
+func distToSegment3(p, a, b Vec3) float64 {
+	ax, ay, az := float64(a[0]), float64(a[1]), float64(a[2])
+	dx, dy, dz := float64(b[0]-a[0]), float64(b[1]-a[1]), float64(b[2]-a[2])
+	l := dx*dx + dy*dy + dz*dz
+	if l == 0 {
+		return dist3(p, a)
+	}
+	t := ((float64(p[0])-ax)*dx + (float64(p[1])-ay)*dy + (float64(p[2])-az)*dz) / l
+	t = max(0, min(1, t))
+	return dist3(p, Vec3{float32(ax + t*dx), float32(ay + t*dy), float32(az + t*dz)})
+}
+
 // patrolInView says whether one of the group's patrol members is in view.
 func (r *Run) patrolInView(g Group, units []Unit, claim packClaim) bool {
 	for ui := range units {

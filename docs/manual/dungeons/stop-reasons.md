@@ -4,7 +4,7 @@ title: Stop reasons and verdicts
 description: Every reason a Forever dungeon run, watch or walk can end with, and the verdict each kind of report carries.
 tags: [dungeons, reference, errors, verdicts]
 status: stable
-generated: { by: forever-agent docs, at: 2026-11-25T10:00:00Z }
+generated: { by: forever-agent docs, at: 2026-12-05T00:30:00Z }
 sources:
   - id: driver-run
     resource: internal/forever/driver/run.go
@@ -18,6 +18,8 @@ sources:
     resource: internal/forever/driver/play_death.go
   - id: play-fight
     resource: internal/forever/driver/play_fight.go
+  - id: play-revive
+    resource: internal/forever/driver/play_revive.go
   - id: route-walk
     resource: internal/forever/world/route_walk.go
   - id: reportcard
@@ -93,6 +95,9 @@ Deaths, wipes and the end:
 | `wipe` | A wipe with the practice switch off. | Turn practice on, or fix the wipe. |
 | `wipe:recover` | The wipe's recovery did not finish within 300 s. | Check the party's way back and the plan's `portal`. |
 | `wipe-unrecovered` | A player run's wipe was not recovered within 10 minutes. | Check the ghost run and the healer. |
+| `revive loop: <bot> died <n> times` | A bot raised by `.bot revive` died again inside the 30 s watch that follows its raise, and two extra raises were spent: the recovery stops instead of raising it into the same pack for ever. `<bot>` is the member's slot (`tank1`, `heal2`, `dps3`), `<n>` the deaths seen after its raises. | Check the `revive_spot` line and the pack left alive around it; a live pack came back to the spot after the raise. |
+| `revive walk: leader died` | The leader died on the walk to the revive spot, or while the spot's wait ran, so the recovery stopped rather than raise the bots for a dead requester. | Check what aggroed on the walk; the pack was not cleared. |
+| `revive: no safe spot (<yd>)` | A raid wipe's 120 s wait ended with no ground clear of live hostiles: no point within 40 yd of the leader, none reachable on a route that stays 20 yd clear of a pack, so the raise would have gone out inside the pack. `<yd>` is the nearest live hostile's distance to the leader. | Let the pack reset and retry, or pull it away from the recovery's ground first. |
 | `practice-budget` | The practice revive budget (8) was spent. | Investigate the deaths; the party is not surviving. |
 | `clear` | The plan's work is done. Success. | — |
 | `leave` | The party could not leave and reset the instance within 120 s. | Check the exit and the reset (`--reset`). |
@@ -154,10 +159,11 @@ Deaths, wipes and the end:
 | `rest` | Resting failed. | Check the character's state. |
 | `step:<kind>` | A plan step could not be done; the trace records its leg, index, kind and the reason. | Read the trace's `step_failed` event. |
 | `whisper`, `send` | A line could not be sent (a bad whisper word, or a send error). | Check the module's chat grammar and the link. |
-| `recover`, `recover:path` | The ghost run or the raise failed; `recover:path` means the walk could not get within the portal's reach (`ghost_path_failed` says whether the character was alive and how many points the route had). | Check the plan's `portal` and `entrance_trigger`, and the plan's `outside_route` when the navmesh does not reach the portal in one route. |
-| `revive walk: leader died` | The leader died again during the alive walk back to the portal (a release the server answered by reviving it outside), after the walk had started: the run stops at once and never sends the entrance trigger as a corpse. | Read what killed it on the way (the trace's `death` and the walk's events); the walk back starts again after the raise. |
+| `recover`, `recover:path` | The way back or the raise failed; `recover:path` means the walk could not get within the portal's reach, for a ghost or a character the release revived alive outside (`ghost_path_failed` says whether the character was alive and how many points the route had). A full wipe's corpse reclaim that never took within five minutes also ends here, and so does a dead wait's release whose walk back, entrance trigger and map wait spend the recovery's whole ten-minute total (a fight or rest on the walk back that the deadline cuts off reads `recover`, not `interrupt`). | Check the plan's `portal` and `entrance_trigger`, and the plan's `outside_route` when the navmesh does not reach the portal in one route; the trace's `corpse_*`/`reclaim_*` events name a ghost's own failure. |
+| `revive walk: leader died` | The leader died on the alive walk back to the portal (a release the server answered by reviving it outside) and again on the one retry (`revive_retry`: release, rest, walk once more): the run stops and never sends the entrance trigger as a corpse. | Read what killed it on the way (the trace's `death`, `revive_walk_start` bars and the walk's events); the walk back starts again after the raise. |
 | `revive walk: fights spent: <n> counted of <N>` | A hostile attacked the party on the alive walk back after `<n>` fights that went badly (the leader ended below 50 per cent health, or the fight lasted longer than 45 s) had spent the cap of three: the next one ends the run instead of grinding through the map. `<N>` is every fight the walk stopped for. Quick wins above both bars do not count, and 60 yd of the recovery route walked since a counted fight re-arms the count. | Read the trace's `revive_fight`, `revive_fight_counted` and `revive_fight_cap` events (guid, entry, distance; `hp`, `max_hp`, `took_ms`); the ground between the graveyard and the portal is not the plan's, so the walk cannot clear it. |
 | `raid-convert` | A player-led raid's party would not become a raid: the convert before the second add was refused or never read back. Nothing is walked. | The character must lead the group it owns; check the module and the connection. |
+| `raid-login-refused` | A player-led raid's `.bot add` was refused with `login-refused`: the module's add is the five-man login and will not join a bot to a raid-leading master unless the server's raid cap allows it. Nothing is walked. The summary notes and the `raid_form_refused` event say how the raid is formed. | Form the raid before the run (a GM's `.tb login <bot> <master>` per bot), or raise the module's `Player.MaxBots` above 4 with `Raid.Enable = 1`. |
 | `raid-move` | A player-led raid's `--layout` could not be applied: a move was refused, or the roster cannot satisfy the layout (more than five members named into one subgroup, a name the party does not hold, one member named for two subgroups; a member the layout does not name may be swapped into the mover's old subgroup, so a full target subgroup is never itself a reason). Nothing is walked. | Fix the layout; the trace's `raid_layout_refused` names the reason, and a move's `raid_move` event names the member and subgroup. |
 | `raid-group-unsupported` | The session's group layer cannot convert a party to a raid or move a raid member (a build without the raid group calls). The run stops before the sixth add. | Use a build that has the raid group calls. |
 | `raid-boss-reached` | A player-led raid reached a leg's living boss and stopped there — or a boss that aggroed on the party by itself ended its joined fight, in which case the `raid_boss_reached` event carries `after_fight: true`. A party that boss wiped is a wipe (regroup, counted), not this stop. The boss fight is the module's raid watch, not the player's group. | Start the module's run (or `raid-watch`) from the boss. |
