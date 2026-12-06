@@ -776,10 +776,12 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 	// The guard's "self" class is the session's own character: one status
 	// read, so a GM line for "self" can never name another player.
 	playerGUID := ""
-	var startX, startY, startZ float64
+	startMap, startX, startY, startZ := -1, 0.0, 0.0, 0.0
 	if st, serr, _ := statusReadWithRetry(ctx, r.Client); serr == nil {
 		playerGUID = normGUIDOf(st.GUID)
-		startX, startY, startZ = float64(st.X), float64(st.Y), float64(st.Z)
+		if st.HasMap {
+			startMap, startX, startY, startZ = st.Map, float64(st.X), float64(st.Y), float64(st.Z)
+		}
 	} else if IsDisconnected(serr) {
 		return errDisconnected(serr)
 	}
@@ -796,7 +798,7 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 	// The trial's start spot: where the session's character stood when the
 	// repeat began. A world creature is only ever killed as a proven fight cause
 	// near it (worldkill.go).
-	guard.AddStartSpot(startX, startY, startZ)
+	guard.AddStartSpot(startMap, startX, startY, startZ)
 	rep.Server = r.Server
 	r.lastRep = rep
 	// Whatever way this repeat ends, its summons are torn down (on a context

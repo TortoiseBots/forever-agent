@@ -143,13 +143,15 @@ fight end may `gm_kill` a creature with no summon row only when **all** of these
 * it is alive, in combat and hostile to the session's character (the unit row's own `hostile` reaction; a row that does
   not carry it proves nothing and nothing is sent);
 * it stands within **60 yd** of one of the trial's start spots: where the session's character stood when the repeat
-  began, and the arena point the situation took (a creature that wandered in from elsewhere is never touched);
+  began, and the arena point the situation took, on the map the session is on now (a creature that wandered in from
+  elsewhere, or a map that was not read, is never touched);
 * the repeat has spent fewer than **3** such kills. The next one is refused and the setup or teardown fails with
   `world creature in the fight: entry <id> (...)` and the named reason, as before the rule.
 
 Every such kill is its own ledger kind, `fight_cause` with action `world_kill` (`entry`, `guid`, `target`, `ok` set by
 the unit read after the kill: dead or gone), and a named log line, so an audit finds every kill of a non-summon in one
-place. A creature the rules refuse is the `fight_cause` row with action `world_creature`, `ok: false` and the rule that
+place. The creature is on the serve's unit allowlist only for the kill: the bench registers the smaller list again as
+soon as the kill returns. A kill whose reply is lost is read back, never recorded as unsent. A creature the rules refuse is the `fight_cause` row with action `world_creature`, `ok: false` and the rule that
 failed. `trials cleanup` never kills a non-summon.
 
 Every summon row also carries the **realm start time** (unix seconds, `.server info` uptime subtracted from the time of

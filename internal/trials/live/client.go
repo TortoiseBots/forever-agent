@@ -195,6 +195,10 @@ type Status struct {
 	Dead      bool           `json:"dead"`
 	InCombat  bool           `json:"in_combat"`
 	Raw       map[string]any `json:"-"`
+	// Map is the map id the status row names; HasMap is false when the row
+	// carried none (map 0 is a real map, so zero alone proves nothing).
+	Map    int  `json:"map"`
+	HasMap bool `json:"-"`
 }
 
 // Unit is one `units` row the sampler reads.
@@ -247,6 +251,9 @@ func (c *Client) StatusOf(ctx context.Context) (Status, error) {
 	st.MonoMS = intOf(raw["mono_ms"])
 	st.Dead = boolOf(raw["dead"])
 	st.InCombat = boolOf(raw["in_combat"])
+	if m, ok := numOf(raw["map"]); ok {
+		st.Map, st.HasMap = int(m), true
+	}
 	if x, ok := numOf(raw["x"]); ok {
 		st.X = float32(x)
 	}

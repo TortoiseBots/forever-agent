@@ -32,6 +32,7 @@ package live
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -241,7 +242,7 @@ func removeFightCausesWith(ctx context.Context, cl *Client, g *Guard, own *Statu
 			// A world creature: killed only as a proven fight cause (worldkill.go),
 			// every rule decided on the row read now. A creature the rules refuse is
 			// named once per guard and the fight is waited out.
-			why := g.worldKillWhy(c.Unit, bench)
+			why := g.worldKillWhy(c.Unit, bench, anyMap)
 			if why == "" {
 				tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 				fresh, ferr := cl.Unit(tctx, c.GUID)
@@ -255,8 +256,16 @@ func removeFightCausesWith(ctx context.Context, cl *Client, g *Guard, own *Statu
 					kctx, kcancel := context.WithTimeout(ctx, 30*time.Second)
 					kerr := g.KillWorldCause(kctx, c.Unit, fresh, bench)
 					kcancel()
-					if kerr != nil {
+					var refused *GmRefused
+					switch {
+					case kerr == nil:
+					case errors.As(kerr, &refused):
 						why = trimReason(kerr.Error())
+					default:
+						// The outcome is not known (a lost reply may follow a sent
+						// `.die`): never claim nothing was sent. The unit is read back
+						// below and the row says what it shows.
+						g.Logf("world kill call returned an error, the unit is read back: %s: %s", c.label(), trimReason(kerr.Error()))
 					}
 				}
 			}

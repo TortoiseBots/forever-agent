@@ -12,13 +12,25 @@ package live
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 )
 
 const (
 	spotX, spotY, spotZ = -12788.0, -400.0, 12.0
+	spotMap             = 0
 	otherRoster         = "0x08011800000000000000000000000099"
 )
+
+// setMap makes the fake's status row name the map the session is on.
+func setMap(f *fakeServe, m int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.status == nil {
+		f.status = map[string]any{}
+	}
+	f.status["map"] = m
+}
 
 func ptrBool(b bool) *bool { return &b }
 
@@ -33,7 +45,7 @@ func goodWorldMob() Unit {
 func worldGuard() (*Guard, map[string]bool) {
 	g := NewGuard(nil, GuardOptions{PlayerGUID: gTester})
 	g.AddBench(gHire)
-	g.AddStartSpot(spotX, spotY, spotZ)
+	g.AddStartSpot(spotMap, spotX, spotY, spotZ)
 	bench := map[string]bool{}
 	for _, b := range g.BenchGUIDs() {
 		bench[normGUIDOf(b)] = true
@@ -45,7 +57,7 @@ func worldGuard() (*Guard, map[string]bool) {
 // allows it.
 func TestWorldKillDecisionOneRuleAtATime(t *testing.T) {
 	g, bench := worldGuard()
-	if why := g.worldKillWhy(goodWorldMob(), bench); why != "" {
+	if why := g.worldKillWhy(goodWorldMob(), bench, spotMap); why != "" {
 		t.Fatalf("a proven cause that satisfies every rule must be killable, refused: %s", why)
 	}
 	cases := []struct {
@@ -69,7 +81,7 @@ func TestWorldKillDecisionOneRuleAtATime(t *testing.T) {
 	for _, c := range cases {
 		u := goodWorldMob()
 		c.mut(&u)
-		why := g.worldKillWhy(u, bench)
+		why := g.worldKillWhy(u, bench, spotMap)
 		if why == "" || !strings.Contains(why, c.want) {
 			t.Errorf("%s: want a refusal containing %q, got %q", c.name, c.want, why)
 		}
@@ -77,15 +89,22 @@ func TestWorldKillDecisionOneRuleAtATime(t *testing.T) {
 	// (d) with no start spot at all nothing is near anything.
 	bare := NewGuard(nil, GuardOptions{PlayerGUID: gTester})
 	bare.AddBench(gHire)
-	if why := bare.worldKillWhy(goodWorldMob(), bench); !strings.Contains(why, "no start spot") {
+	if why := bare.worldKillWhy(goodWorldMob(), bench, spotMap); !strings.Contains(why, "no start spot") {
 		t.Errorf("d: without a start spot no kill is allowed, got %q", why)
+	}
+	// (d) the same numbers on another map, or a map that was not read, are not near.
+	if why := g.worldKillWhy(goodWorldMob(), bench, spotMap+1); !strings.Contains(why, "map") {
+		t.Errorf("d: coordinates on another map must not count as near, got %q", why)
+	}
+	if why := g.worldKillWhy(goodWorldMob(), bench, -1); !strings.Contains(why, "map") {
+		t.Errorf("d: an unread map must refuse the kill, got %q", why)
 	}
 	// (d) the second start spot (the arena) counts as near.
 	g2, _ := worldGuard()
-	g2.AddStartSpot(spotX+500, spotY, spotZ)
+	g2.AddStartSpot(spotMap, spotX+500, spotY, spotZ)
 	far := goodWorldMob()
 	far.X = float32(spotX + 520)
-	if why := g2.worldKillWhy(far, bench); why != "" {
+	if why := g2.worldKillWhy(far, bench, spotMap); why != "" {
 		t.Errorf("d: a creature near the arena start spot must be killable, refused: %s", why)
 	}
 }
@@ -96,7 +115,8 @@ func TestWorldKillBoundIsEnforced(t *testing.T) {
 	prov, f, _ := hireProv(t, true)
 	g := prov.Guard
 	g.AddBench(gHire)
-	g.AddStartSpot(spotX, spotY, spotZ)
+	g.AddStartSpot(spotMap, spotX, spotY, spotZ)
+	setMap(f, spotMap)
 	bench := map[string]bool{normGUIDOf(gHire): true, normGUIDOf(gTester): true}
 	for i := 0; i < maxWorldKills; i++ {
 		u := goodWorldMob()
@@ -153,8 +173,9 @@ func worldKillProv(t *testing.T, spot bool, tweak func(map[string]any)) (*Provis
 		}
 		return rows
 	}
+	setMap(f, spotMap)
 	if spot {
-		prov.Guard.AddStartSpot(spotX, spotY, spotZ)
+		prov.Guard.AddStartSpot(spotMap, spotX, spotY, spotZ)
 	}
 	return prov, f, w
 }
@@ -235,5 +256,82 @@ func TestSetupFailsNamingTheBoundWhenItIsSpent(t *testing.T) {
 	rows := prov.Ledger.OfKind("fight_cause")
 	if len(rows) != 1 || !strings.Contains(strOf(rows[0]["evidence"]), "bound") {
 		t.Fatalf("the world_creature row must name the bound: %v", rows)
+	}
+}
+
+// The approval of a world kill does not outlive the kill: the last unit
+// allowlist the serve was told no longer holds the creature, so a later hand
+// (gm_set_hp, gm_aura) cannot find the guid on it.
+func TestWorldKillWithdrawsTheCreatureFromTheServesAllowlist(t *testing.T) {
+	prov, f, _ := worldKillProv(t, true, nil)
+	var mu sync.Mutex
+	var lists [][]any
+	inner := f.hook
+	f.hook = func(method string, params map[string]any) {
+		if method == "trial_units" {
+			l, _ := params["guids"].([]any)
+			mu.Lock()
+			lists = append(lists, l)
+			mu.Unlock()
+		}
+		inner(method, params)
+	}
+	if why := prov.waitOutOfCombatFor(context.Background(), causeBenchOf); why != "" {
+		t.Fatalf("the proven world cause must be killed: %s", why)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	withMob := -1
+	for i, l := range lists {
+		for _, g := range l {
+			if canonGUID(strOf(g)) == canonGUID(causeMob) {
+				withMob = i
+			}
+		}
+	}
+	if withMob < 0 {
+		t.Fatalf("the creature must be registered for the kill: %v", lists)
+	}
+	if withMob != len(lists)-2 || len(lists) < 2 {
+		t.Fatalf("the allowlist must be registered again without the creature right after the kill: %v", lists)
+	}
+	for _, g := range lists[len(lists)-1] {
+		if canonGUID(strOf(g)) == canonGUID(causeMob) {
+			t.Fatalf("the last allowlist still holds the creature: %v", lists[len(lists)-1])
+		}
+	}
+}
+
+// A kill whose reply is lost after the serve sent `.die` is read back: the row
+// is a world_kill that reads dead, never "nothing was sent".
+func TestALostWorldKillReplyIsReadBackNotClaimedUnsent(t *testing.T) {
+	prov, f, w := worldKillProv(t, true, nil)
+	f.errCodes["gm_kill"] = []int{-32000}
+	f.errMsg["gm_kill"] = "connection closed"
+	if why := prov.waitOutOfCombatFor(context.Background(), causeBenchOf); why != "" {
+		t.Fatalf("a creature that reads dead after the kill ends the fight: %s", why)
+	}
+	if w.isAlive() {
+		t.Fatal("the fake mob should be dead")
+	}
+	rows := prov.Ledger.OfKind("fight_cause")
+	if len(rows) != 1 || strOf(rows[0]["action"]) != "world_kill" || !boolOf(rows[0]["ok"]) {
+		t.Fatalf("one ok world_kill row expected after the read back: %v", rows)
+	}
+	if strings.Contains(strOf(rows[0]["evidence"]), "nothing was sent") {
+		t.Fatalf("an uncertain outcome must never claim nothing was sent: %v", rows[0])
+	}
+}
+
+// The session on another map than every start spot: no kill.
+func TestSetupDoesNotKillAWorldCauseOnAnotherMap(t *testing.T) {
+	prov, f, w := worldKillProv(t, true, nil)
+	setMap(f, spotMap+1)
+	why := prov.waitOutOfCombatFor(context.Background(), causeBenchOf)
+	if !strings.Contains(why, "world creature in the fight: entry 684") {
+		t.Fatalf("the setup must fail naming the creature: %q", why)
+	}
+	if !w.isAlive() || f.callCount("gm_kill") != 0 {
+		t.Fatalf("no kill on another map: alive=%v gm_kill=%d", w.isAlive(), f.callCount("gm_kill"))
 	}
 }
