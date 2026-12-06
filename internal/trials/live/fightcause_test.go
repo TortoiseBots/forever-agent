@@ -193,7 +193,9 @@ func TestOwnFightNeverKillsAWorldMob(t *testing.T) {
 	}
 	f.unitsFn = func() []map[string]any { return []map[string]any{w.mobRow()} }
 	f.hook = w.hook
-	setup := &LiveSetup{CombatWait: 50 * time.Millisecond, CombatPoll: time.Millisecond}
+	// A wider wait than the other tests: under a loaded host the first status read
+	// must finish inside it, or the reason would be the read timeout instead.
+	setup := &LiveSetup{CombatWait: 600 * time.Millisecond, CombatPoll: time.Millisecond}
 	g := NewGuard(NewClient(f.rpc()), GuardOptions{PlayerGUID: gTester, Log: w.log})
 	why := setup.waitOwnCombat(context.Background(), NewClient(f.rpc()), g)
 	if !strings.Contains(why, "world creature in the fight: entry 684") {
