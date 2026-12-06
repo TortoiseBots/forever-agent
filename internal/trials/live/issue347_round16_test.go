@@ -11,6 +11,7 @@ package live
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -303,7 +304,8 @@ func TestWorldKillWithdrawsTheCreatureFromTheServesAllowlist(t *testing.T) {
 }
 
 // A kill whose reply is lost after the serve sent `.die` is read back: the row
-// is a world_kill that reads dead, never "nothing was sent".
+// is a world_kill that says the kill is not proven when the creature merely
+// left view, and never "nothing was sent".
 func TestALostWorldKillReplyIsReadBackNotClaimedUnsent(t *testing.T) {
 	prov, f, w := worldKillProv(t, true, nil)
 	f.errCodes["gm_kill"] = []int{-32000}
@@ -315,8 +317,9 @@ func TestALostWorldKillReplyIsReadBackNotClaimedUnsent(t *testing.T) {
 		t.Fatal("the fake mob should be dead")
 	}
 	rows := prov.Ledger.OfKind("fight_cause")
-	if len(rows) != 1 || strOf(rows[0]["action"]) != "world_kill" || !boolOf(rows[0]["ok"]) {
-		t.Fatalf("one ok world_kill row expected after the read back: %v", rows)
+	if len(rows) != 1 || strOf(rows[0]["action"]) != "world_kill" || boolOf(rows[0]["ok"]) ||
+		!strings.Contains(strOf(rows[0]["evidence"]), "not proven") {
+		t.Fatalf("one unproven world_kill row expected after the read back: %v", rows)
 	}
 	if strings.Contains(strOf(rows[0]["evidence"]), "nothing was sent") {
 		t.Fatalf("an uncertain outcome must never claim nothing was sent: %v", rows[0])
@@ -333,5 +336,51 @@ func TestSetupDoesNotKillAWorldCauseOnAnotherMap(t *testing.T) {
 	}
 	if !w.isAlive() || f.callCount("gm_kill") != 0 {
 		t.Fatalf("no kill on another map: alive=%v gm_kill=%d", w.isAlive(), f.callCount("gm_kill"))
+	}
+}
+
+// A registration whose reply is lost (the serve applied it): the allowlist is
+// written again without the creature, and no kill is read back as sent.
+func TestALostRegistrationReplyStillWithdrawsTheCreature(t *testing.T) {
+	prov, f, _ := worldKillProv(t, true, nil)
+	g := prov.Guard
+	g.AddBench(gHire)
+	bench := map[string]bool{normGUIDOf(gHire): true, normGUIDOf(gTester): true}
+	var mu sync.Mutex
+	var lists [][]any
+	inner := f.hook
+	f.hook = func(method string, params map[string]any) {
+		if method == "trial_units" {
+			l, _ := params["guids"].([]any)
+			mu.Lock()
+			lists = append(lists, l)
+			mu.Unlock()
+		}
+		inner(method, params)
+	}
+	// Prime the cache with the baseline scope, then lose the next registration.
+	if err := g.ensureUnits(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.errCodes["trial_units"] = []int{-32000}
+	f.errMsg["trial_units"] = "connection closed"
+	u := goodWorldMob()
+	err := g.KillWorldCause(context.Background(), u, u, bench)
+	var unsure *worldKillUncertain
+	if err == nil || errors.As(err, &unsure) {
+		t.Fatalf("a registration that failed before the kill call must be a plain error, not an uncertain kill: %v", err)
+	}
+	if n := f.callCount("gm_kill"); n != 0 {
+		t.Fatalf("no gm_kill may follow a failed registration: %d", n)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(lists) < 3 {
+		t.Fatalf("the baseline, the failed registration and the withdrawal were expected: %v", lists)
+	}
+	for _, x := range lists[len(lists)-1] {
+		if canonGUID(strOf(x)) == canonGUID(causeMob) {
+			t.Fatalf("the allowlist written after the failure still holds the creature: %v", lists[len(lists)-1])
+		}
 	}
 }

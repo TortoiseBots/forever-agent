@@ -236,6 +236,7 @@ func removeFightCausesWith(ctx context.Context, cl *Client, g *Guard, own *Statu
 	}
 	var sent []fightCause
 	worldSent := map[string]bool{} // guids of sent that are world creatures (action world_kill)
+	uncertain := map[string]bool{} // world kills whose call returned an error: the outcome is read back
 	tried := 0                     // ledger-summon kills attempted: world kills have their own bound (worldkill.go)
 	for _, c := range causes {
 		if g.where(c.GUID) != TargetSummon {
@@ -256,16 +257,19 @@ func removeFightCausesWith(ctx context.Context, cl *Client, g *Guard, own *Statu
 					kctx, kcancel := context.WithTimeout(ctx, 30*time.Second)
 					kerr := g.KillWorldCause(kctx, c.Unit, fresh, bench)
 					kcancel()
-					var refused *GmRefused
+					var unsure *worldKillUncertain
 					switch {
 					case kerr == nil:
-					case errors.As(kerr, &refused):
-						why = trimReason(kerr.Error())
-					default:
-						// The outcome is not known (a lost reply may follow a sent
-						// `.die`): never claim nothing was sent. The unit is read back
-						// below and the row says what it shows.
+					case errors.As(kerr, &unsure):
+						// The gm_kill call went out and its reply came back as an
+						// error (a lost reply may follow a sent `.die`): never claim
+						// nothing was sent. The unit is read back below and the row
+						// says what it shows.
 						g.Logf("world kill call returned an error, the unit is read back: %s: %s", c.label(), trimReason(kerr.Error()))
+						uncertain[c.GUID] = true
+					default:
+						// Refused, or failed before anything was sent.
+						why = trimReason(kerr.Error())
 					}
 				}
 			}
@@ -351,7 +355,13 @@ func removeFightCausesWith(ctx context.Context, cl *Client, g *Guard, own *Statu
 			switch {
 			case uerr != nil && notInView(uerr):
 				res.Killed = append(res.Killed, c)
-				killRow(c, true, c.label()+" killed (despawned on the read after)")
+				if uncertain[c.GUID] {
+					// The creature left view after a kill call that returned an error:
+					// the fight cause is gone, but the kill is not proven.
+					killRow(c, false, c.label()+" left view after a gm_kill whose reply was an error: the kill is not proven")
+				} else {
+					killRow(c, true, c.label()+" killed (despawned on the read after)")
+				}
 			case uerr != nil:
 				still = append(still, c)
 			case u.Dead:

@@ -196,10 +196,26 @@ func (g *Guard) KillWorldCause(ctx context.Context, snap, fresh Unit, bench map[
 	g.worldKillOK[v] = true
 	g.mu.Unlock()
 	defer g.withdrawWorldKill(v)
-	return g.hand(ctx, "gm_kill", v, TargetWorldCause, func() error {
+	called := false
+	err := g.hand(ctx, "gm_kill", v, TargetWorldCause, func() error {
+		called = true
 		return g.client.GMKill(ctx, v)
 	})
+	if err != nil && called {
+		return &worldKillUncertain{err: err}
+	}
+	return err
 }
+
+// worldKillUncertain is the error of a kill whose gm_kill call went out and
+// came back with an error: the serve may have sent `.die` before the reply was
+// lost, so the caller reads the unit back instead of claiming nothing was sent.
+// An error before the call (the allowlist write, the abort check) is returned
+// as it is: nothing was sent.
+type worldKillUncertain struct{ err error }
+
+func (e *worldKillUncertain) Error() string { return e.err.Error() }
+func (e *worldKillUncertain) Unwrap() error { return e.err }
 
 // withdrawWorldKill takes a world creature out of the guard's scope and tells
 // the serve the smaller scope at once (a failed re-registration is logged, and
@@ -207,6 +223,10 @@ func (g *Guard) KillWorldCause(ctx context.Context, snap, fresh Unit, bench map[
 func (g *Guard) withdrawWorldKill(v string) {
 	g.mu.Lock()
 	delete(g.worldKillOK, v)
+	// Forget what the serve was last told: the registration that added the
+	// creature may have been applied with its reply lost, so the cached key is
+	// not proof of the serve's list. The smaller scope is always written.
+	g.lastUnit = ""
 	g.mu.Unlock()
 	if g.dryRun || g.client == nil {
 		return
