@@ -359,7 +359,8 @@ func newRoute(p *dungeon.Plan, mode routeMode, lastLeg string) (*Route, error) {
 		refusals = append(refusals, &PlanRefusal{Where: where, Field: field, Why: why})
 	}
 	// A plan the Forever side blocked cannot be run in any mode: its forever_status names the capability the module
-	// lacks (Blackfathom Deeps' deep water needs a swim leg the format has), so the party never enters it.
+	// lacks (a module without the swim flag a plan's water needs, a server setting the run needs), so the party never
+	// enters it.
 	if word, _, _ := strings.Cut(p.ForeverStatus, " "); word == dungeon.ForeverBlocked {
 		refuse("forever_status", "blocked", p.ForeverStatus)
 	}

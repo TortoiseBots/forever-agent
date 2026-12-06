@@ -107,6 +107,14 @@ const (
 	// to the gossip (DungeonPlanPolicy.h kPlanFlagEscortNpc = 65536; DungeonRunPolicy.h kEscortNpcGoneMs, EventFailed). The loader
 	// refuses it on any other kind, and on a hold done by instance data, an object or a value.
 	FlagEscortNpc = 65536
+	// FlagSwim marks a move, pull or boss row whose point the map probe finds in deep water (ocean or water at any depth;
+	// lava and slime are never marked). With AiPlayerbot.DungeonRunSwim = 1 the module's run swims such a point
+	// at the water's surface instead of refusing the move (the module's swim plan-step flag = 524288). Without that
+	// setting the module still refuses the move, so the rows and the setting go together.
+	// The loader accepts the flag on a move, pull or boss row only: a direct hop is never flagged. A move_direct whose point
+	// is in deep water is exported as a plain move (the same point), and a move_hop_exact is refused, since the exact move
+	// before it stays its launch point.
+	FlagSwim = 524288
 	// EncounterDone is the encounter state DONE: a hold's param.
 	EncounterDone = 3
 )
@@ -211,6 +219,19 @@ type Rows struct {
 // Count is the number of rows of the plan in all three tables.
 func (r Rows) Count() int { return 1 + len(r.Legs) + len(r.Steps) }
 
+// SwimPoints returns the points of the rows that carry FlagSwim: the move, pull and boss rows the map probe found in
+// deep water. The walk check exempts a hop to one of them, because the module's run swims that point at the surface
+// (AiPlayerbot.DungeonRunSwim = 1). A point no exported row carries is not in the set.
+func SwimPoints(r Rows) map[dungeon.Point]bool {
+	out := map[dungeon.Point]bool{}
+	for _, s := range r.Steps {
+		if s.Flags&FlagSwim != 0 {
+			out[dungeon.Point{X: s.X, Y: s.Y, Z: s.Z}] = true
+		}
+	}
+	return out
+}
+
 // CutNote is one point a Cut dropped or moved: the exporter writes it as a warning line with the step (dropped points, and the
 // points it put somewhere else, are never silent).
 type CutNote struct {
@@ -292,7 +313,16 @@ type Options struct {
 	// for that server when it has one, the plan's own entry otherwise. Empty: every row carries the plan's entry, as the run
 	// leader's export must (its server is the one the plan was written from). BuildForever sets ServerForever.
 	Server string
+	// Swim, when set, is the map probe: it answers whether a point is in or under deep water (ocean or water at any depth;
+	// never lava, slime or dark water). Every move, pull and boss row it answers yes for carries FlagSwim, which the module's
+	// run swims at the surface when AiPlayerbot.DungeonRunSwim is 1. Nil: no row carries the flag (no navmesh), and a plan
+	// whose route enters deep water stays blocked for a Forever server as before.
+	Swim SwimProbe
 }
+
+// SwimProbe is the map probe the export and the plan check ask: whether a point is in or under deep water. It reads the
+// server's own tiles (navmesh.LiquidAt's water polygons); a point in a damaging liquid (lava or slime) is not swim water.
+type SwimProbe func(mapID uint32, p dungeon.Point) (bool, error)
 
 // ErrCompanionsLoot is the refusal of a plan with a leg whose companions_loot is false (see Options.DropCompanionsLoot).
 var ErrCompanionsLoot = errors.New("plan not exported")
@@ -358,9 +388,10 @@ func Build(p *dungeon.Plan, opt Options) (Result, error) {
 	if len(p.Legs) == 0 || len(p.Legs) > MaxLegs {
 		return Result{}, fmt.Errorf("plan %s: %d legs (1-%d)", name, len(p.Legs), MaxLegs)
 	}
-	// A plan blocked for Forever writes no runnable row: its forever_status names the capability the module lacks (Deep
-	// water needs a swim leg the format has). The gate is here, beside the row builder, so an opt-in leg selection
-	// (--with-legs) or a driver reading the plan cannot walk around it; the Turtle export still writes the legs.
+	// A plan blocked for Forever writes no runnable row: its forever_status names the capability the module lacks (a
+	// module without the swim flag a plan's water needs, a server setting the run needs). The gate is here, beside the
+	// row builder, so an opt-in leg selection (--with-legs) or a driver reading the plan cannot walk around it; the
+	// Turtle export still writes the legs.
 	if opt.Server == ServerForever {
 		if word, _, _ := strings.Cut(p.ForeverStatus, " "); word == dungeon.ForeverBlocked {
 			return Result{Warnings: []string{fmt.Sprintf("plan %s: forever_status %s: no runnable row", name, p.ForeverStatus)}}, nil
@@ -445,6 +476,9 @@ func Build(p *dungeon.Plan, opt Options) (Result, error) {
 		return Result{}, err
 	}
 	if err := b.routeAroundAvoid(); err != nil {
+		return Result{}, err
+	}
+	if err := b.swimPoints(); err != nil {
 		return Result{}, err
 	}
 	upto := len(p.Legs)
@@ -1225,6 +1259,9 @@ func Validate(r Rows) error {
 		if s.Flags&FlagDeadNpcIsDone != 0 && s.Kind != KindGossip {
 			return bad("the dead-npc-is-done flag is for a gossip row (the loader refuses it on a %s)", s.Kind)
 		}
+		if s.Flags&FlagSwim != 0 && s.Kind != KindMove && s.Kind != KindPull && s.Kind != KindBoss {
+			return bad("the swim flag is for a move, pull or boss row (the loader refuses it on a %s)", s.Kind)
+		}
 		if s.Flags&FlagResetToGossip != 0 && s.Kind != KindHold {
 			return bad("the reset-to-gossip flag is for a hold row that goes back to its gossip on a reset (the loader refuses it on a %s)", s.Kind)
 		}
@@ -1331,7 +1368,19 @@ func (b *builder) cutLongHops() error {
 	for i := range b.rows.Steps {
 		s := b.rows.Steps[i]
 		origin := b.origins[i]
-		if b.opt.ApproachHops && b.opt.Cut != nil && (s.Kind == KindPull || s.Kind == KindBoss || s.Kind == KindHold) && s.Flags&FlagStandPull == 0 {
+		approach := b.opt.ApproachHops && b.opt.Cut != nil
+		if !approach && b.opt.Cut != nil && b.opt.Swim != nil &&
+			(s.Kind == KindPull || s.Kind == KindBoss || s.Kind == KindHold) && s.Flags&FlagStandPull == 0 {
+			// A wet pull, boss or hold: the run leader's approach hops walk, so its last row must be inside its reach or the
+			// run stops at the water's edge (Blackfathom Deeps leg 2: the boss 144 yd away across the pool). The Forever
+			// export cuts that hop even without --approach-hops; a dry target keeps the run leader's own walks.
+			wet, err := b.opt.Swim(b.plan.Map, dungeon.Point{X: s.X, Y: s.Y, Z: s.Z})
+			if err != nil {
+				return fmt.Errorf("leg %d step %d (%s): the map probe: %w", s.Leg, s.Seq, s.Kind, err)
+			}
+			approach = wet
+		}
+		if approach && (s.Kind == KindPull || s.Kind == KindBoss || s.Kind == KindHold) && s.Flags&FlagStandPull == 0 {
 			a, c := dungeon.Point{X: prev.X, Y: prev.Y, Z: prev.Z}, dungeon.Point{X: s.X, Y: s.Y, Z: s.Z}
 			d := dist3(a, c)
 			if d > dungeon.RunLeaderReachYd || math.Abs(float64(a.Z-c.Z)) > approachDropYd {
@@ -1494,6 +1543,52 @@ func (b *builder) routeAroundAvoid() error {
 	slices.Sort(legs)
 	for _, l := range legs {
 		b.warnings = append(b.warnings, fmt.Sprintf("leg %d: %d via points added so that the run leader's own path keeps out of the plan's avoid boxes (the run leader does not know them)", l, added[l]))
+	}
+	return nil
+}
+
+// swimPoints marks the rows the map probe finds in deep water: every move, pull and boss row whose point is in or under
+// ocean or water carries FlagSwim, so the module's run swims it at the surface (AiPlayerbot.DungeonRunSwim = 1) instead
+// of refusing the move. The loader accepts the flag on those three kinds only, so a wet move_direct is written as a plain
+// move at the same point (there is no flagged direct hop), and a wet move_hop_exact fails the export: its exact move
+// stays its launch point, so it cannot become a plain move either. A nil probe marks nothing, which is the export without
+// a navmesh.
+func (b *builder) swimPoints() error {
+	if b.opt.Swim == nil {
+		return nil
+	}
+	for i := range b.rows.Steps {
+		s := &b.rows.Steps[i]
+		switch s.Kind {
+		case KindMove, KindPull, KindBoss:
+			wet, err := b.opt.Swim(b.plan.Map, dungeon.Point{X: s.X, Y: s.Y, Z: s.Z})
+			if err != nil {
+				return fmt.Errorf("leg %d step %d (%s): the map probe: %w", s.Leg, s.Seq, s.Kind, err)
+			}
+			if wet {
+				s.Flags |= FlagSwim
+			}
+		case KindMoveDirect:
+			wet, err := b.opt.Swim(b.plan.Map, dungeon.Point{X: s.X, Y: s.Y, Z: s.Z})
+			if err != nil {
+				return fmt.Errorf("leg %d step %d (%s): the map probe: %w", s.Leg, s.Seq, s.Kind, err)
+			}
+			if wet {
+				// The loader drops a move_direct row that carries the swim flag, so the hop would vanish without a word:
+				// a plain move at the same point is the flagged form the run swims, and it is what the row means here.
+				s.Kind = KindMove
+				s.Flags |= FlagSwim
+				b.warnings = append(b.warnings, fmt.Sprintf("leg %d step %d: the direct hop %.1f %.1f %.1f is in deep water: exported as a plain move with the swim flag (the loader refuses the swim flag on move_direct)", s.Leg, s.Seq, s.X, s.Y, s.Z))
+			}
+		case KindMoveHopExact:
+			wet, err := b.opt.Swim(b.plan.Map, dungeon.Point{X: s.X, Y: s.Y, Z: s.Z})
+			if err != nil {
+				return fmt.Errorf("leg %d step %d (%s): the map probe: %w", s.Leg, s.Seq, s.Kind, err)
+			}
+			if wet {
+				return fmt.Errorf("leg %d step %d: the direct hop after the exact move is in deep water (%.1f %.1f %.1f): the loader refuses the swim flag on move_hop_exact and the exact move before it cannot launch a plain move, so the leg needs another route", s.Leg, s.Seq, s.X, s.Y, s.Z)
+			}
+		}
 	}
 	return nil
 }

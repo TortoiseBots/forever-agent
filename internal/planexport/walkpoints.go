@@ -28,6 +28,9 @@ const (
 	WalkSkip
 	// WalkGM is a `gm_cross`: a GM account moves the party there and nothing is walked.
 	WalkGM
+	// WalkSwim is a hop to a point the map probe finds in deep water: the run swims it at the surface with
+	// AiPlayerbot.DungeonRunSwim = 1, so the client's walk is not planned (the module's swim route is not the walk).
+	WalkSwim
 )
 
 // WalkPoint is one point a Forever run walks the party to.
@@ -201,8 +204,9 @@ func (i WalkPointIssue) String() string {
 const meshMissing = math.MaxFloat32 / 2
 
 // WalkExemption is a hop of the plan's walk the check does not plan, and why: the plan exempts it (check_skip), the run
-// takes it as a straight line (a direct waypoint), a GM move takes the party there (gm_cross), or the point lies within
-// the run's arrival radius (walkToWithin returns without a path call and the party stays where it is).
+// takes it as a straight line (a direct waypoint), a GM move takes the party there (gm_cross), the point lies within
+// the run's arrival radius (walkToWithin returns without a path call and the party stays where it is), or the map probe
+// finds it in deep water (a swim point the module's run swims at the surface with AiPlayerbot.DungeonRunSwim = 1).
 type WalkExemption struct {
 	WalkPoint
 	Reason string
@@ -222,6 +226,10 @@ type WalkCheck struct {
 // walkArriveYd is the run's arrival radius (driver PlayArriveYd, play.go:40): walkToWithin returns without planning a
 // path when the goal is this near, and the party stays where it is.
 const walkArriveYd = 2.0
+
+// swimReason is why a swim point's hop is not planned: the module swims the point at the surface, and the client's walk
+// is not that route. It names the server setting the exported swim rows depend on.
+const swimReason = "the map probe finds the point in deep water: the run swims it at the surface (the server needs AiPlayerbot.DungeonRunSwim = 1), so the walk is not planned"
 
 // walkPointOf is a navmesh point as a plan point.
 func walkPointOf(v navmesh.Vec3) dungeon.Point { return dungeon.Point{X: v[0], Y: v[1], Z: v[2]} }
@@ -250,9 +258,10 @@ func exemptReason(w WalkPoint) string {
 // call the live walker makes (WalkRouter.PathTo: navmesh.Planner.PathTo, nd_route with the client's poly lookup and
 // FAR_FROM_POLY rule), starting each hop where the one before ended (route.End, the point the character walks to).
 // A computed stand is recomputed from that end, as the run computes it from p.self when it pulls the pack. A hop the
-// run does not path is exempt and listed: a plan's check_skip, a direct waypoint, a gm_cross, and a point within the
-// run's arrival radius (walkToWithin plans nothing there). The check stops at the first hop the walk cannot complete:
-// the live run stops there too.
+// run does not path is exempt and listed: a plan's check_skip, a direct waypoint, a gm_cross, a point within the run's
+// arrival radius (walkToWithin plans nothing there), and a swim point (a point an exported row carries with FlagSwim,
+// which the run swims at the surface with AiPlayerbot.DungeonRunSwim = 1). The check stops at the first hop the walk cannot
+// complete: the live run stops there too.
 //
 // Planning each point to itself (the round-3 check) passed a corridor that breaks between two points on the mesh: each
 // point was within FAR_FROM_POLY of a polygon, and no route between them was ever asked for. The route from the point
@@ -265,7 +274,7 @@ func CheckWalkPoints(p *dungeon.Plan, nav WalkRouter) (WalkCheck, error) {
 // N (> 0) is a run the driver starts at Plan.LegStart(N), with the legs before it only placing the party and no walk
 // point of theirs reported (the same start the plan check uses: dungeon.CheckOptions.FromLeg).
 func CheckWalkPointsFrom(p *dungeon.Plan, nav WalkRouter, fromLeg int) (WalkCheck, error) {
-	return CheckWalkPointsAt(p, nav, fromLeg, nil)
+	return CheckWalkPointsAt(p, nav, fromLeg, nil, nil)
 }
 
 // WalkGatherPath is the path a run plans to a gather spot (dungeon.GatherSpot's path argument): the run's own route,
@@ -293,7 +302,10 @@ func WalkGatherPath(nav WalkRouter, mapID uint32) func(from, to dungeon.Point) [
 // the groups before it are not walked (dungeon.CheckOptions.FromPullGroup). A group whose stand the full-plan walk does
 // not walk (the party already stands inside the look's standoff) keeps its candidate point, so the check walks the stand
 // the run computes there from the gather spot.
-func CheckWalkPointsAt(p *dungeon.Plan, nav WalkRouter, fromLeg int, fromGroup *int) (WalkCheck, error) {
+//
+// swim names the points of the exported rows that carry FlagSwim (SwimPoints): a hop to one of them is exempt as a swim
+// point, because the module's run swims it at the surface with AiPlayerbot.DungeonRunSwim = 1. Nil: no hop is exempt.
+func CheckWalkPointsAt(p *dungeon.Plan, nav WalkRouter, fromLeg int, fromGroup *int, swim map[dungeon.Point]bool) (WalkCheck, error) {
 	var out WalkCheck
 	cur := walkVec(p.Entrance)
 	// gatherPath is the route the commander's own move plans to the gather spot (dungeon.GatherSpot's path): the
@@ -330,6 +342,18 @@ func CheckWalkPointsAt(p *dungeon.Plan, nav WalkRouter, fromLeg int, fromGroup *
 		if w.Hop != WalkPath {
 			out.Exempt = append(out.Exempt, WalkExemption{WalkPoint: w, Reason: exemptReason(w)})
 			cur = at // the party stands at the plan's point when the plan goes on
+			continue
+		}
+		// A swim point is a point of an exported move, pull or boss row that carries FlagSwim (SwimPoints): with
+		// AiPlayerbot.DungeonRunSwim = 1 the run swims it at the surface instead of walking it, so the client's walk is
+		// not the route and the hop is exempt, with this reason (the points after it keep the chain: the party stands
+		// at the swim point when the plan goes on). A point no exported row carries is still walked and judged: a hold
+		// or a computed stand has no swim flag.
+		if swim[w.Point] {
+			sw := w
+			sw.Hop = WalkSwim
+			out.Exempt = append(out.Exempt, WalkExemption{WalkPoint: sw, Reason: swimReason})
+			cur = at
 			continue
 		}
 		if walkVecDist(cur, at) <= walkArriveYd {

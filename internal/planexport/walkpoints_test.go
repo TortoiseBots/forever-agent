@@ -376,7 +376,7 @@ func TestCheckWalkPointsFromAGroupWithNoStandChecksTheRest(t *testing.T) {
 		t.Fatalf("walk points %v, want the to, the group's stand candidate (not walked) and the boss", got)
 	}
 	group := 0
-	check, err := CheckWalkPointsAt(p, walkPlanner(t, walkGap()), 0, &group)
+	check, err := CheckWalkPointsAt(p, walkPlanner(t, walkGap()), 0, &group, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,7 +415,7 @@ func TestCheckWalkPointsFromAGroupWhoseStandTheFullPlanSkips(t *testing.T) {
 		t.Fatalf("the full plan keeps no stand candidate for group 2")
 	}
 	group := 1
-	check, err := CheckWalkPointsAt(p, walkPlanner(t, walkFloor()), 0, &group)
+	check, err := CheckWalkPointsAt(p, walkPlanner(t, walkFloor()), 0, &group, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +446,7 @@ func TestCheckWalkPointsChecksALaterGroupStandTheFullRunSkips(t *testing.T) {
 		}},
 	}
 	group := 0
-	check, err := CheckWalkPointsAt(p, &bendRouter{}, 0, &group)
+	check, err := CheckWalkPointsAt(p, &bendRouter{}, 0, &group, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -487,7 +487,7 @@ func TestCheckWalkPointsGathersOnTheRunsPath(t *testing.T) {
 	}
 	nav := &bendRouter{}
 	group := 0
-	check, err := CheckWalkPointsAt(p, nav, 0, &group)
+	check, err := CheckWalkPointsAt(p, nav, 0, &group, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -509,5 +509,64 @@ func TestWalkGatherPathNilRouter(t *testing.T) {
 	got := WalkGatherPath(nav, 43)(dungeon.Point{X: 1}, dungeon.Point{X: 2})
 	if got != nil {
 		t.Fatalf("points %v, want none", got)
+	}
+}
+
+// swimWalk is a walk router that counts the route calls, so a test can see a swim hop was not planned. Every hop is
+// complete at its goal.
+type swimWalk struct{ calls int }
+
+func (s *swimWalk) PathTo(_ uint32, _, to navmesh.Vec3) (navmesh.Route, error) {
+	s.calls++
+	return navmesh.Route{Kind: navmesh.RouteComplete, End: to}, nil
+}
+
+// TestCheckWalkPointsSkipsSwimPoints: a walk point that an exported row carries with FlagSwim (SwimPoints) is exempt with
+// the swim reason and no route is planned for it: with AiPlayerbot.DungeonRunSwim = 1 the run swims the point at the
+// surface, so the client's walk is not the route. The chain goes on from the swim point.
+func TestCheckWalkPointsSkipsSwimPoints(t *testing.T) {
+	p := walkPlan(t)
+	swim := map[dungeon.Point]bool{p.Legs[0].To: true}
+	walk := &swimWalk{}
+	check, err := CheckWalkPointsAt(p, walk, 0, nil, swim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(check.Issues) != 0 {
+		t.Fatalf("issues %v, want none", check.Issues)
+	}
+	found := false
+	for _, e := range check.Exempt {
+		if e.Part == "to" {
+			found = true
+			if e.Reason != swimReason || e.Hop != WalkSwim {
+				t.Fatalf("exempt %q: %q (hop %v), want the swim reason", e.Part, e.Reason, e.Hop)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("the to point is not exempt: %v", check.Exempt)
+	}
+	if walk.calls != check.Planned {
+		t.Fatalf("%d route calls, %d hops planned: the swim point was planned", walk.calls, check.Planned)
+	}
+}
+
+// TestCheckWalkPointsPlansAPointNoRowFlags: a wet point the exported rows do not carry (a hold or a computed stand in
+// water) is not a swim point, so its hop is still planned and judged.
+func TestCheckWalkPointsPlansAPointNoRowFlags(t *testing.T) {
+	p := walkPlan(t)
+	walk := &swimWalk{}
+	check, err := CheckWalkPointsAt(p, walk, 0, nil, map[dungeon.Point]bool{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(check.Issues) != 0 || walk.calls != check.Planned {
+		t.Fatalf("%d calls, %d planned, issues %v", walk.calls, check.Planned, check.Issues)
+	}
+	for _, e := range check.Exempt {
+		if e.Hop == WalkSwim {
+			t.Fatalf("the %q hop is exempt as a swim point with no flagged row", e.Part)
+		}
 	}
 }
