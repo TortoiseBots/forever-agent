@@ -86,7 +86,7 @@ func playMaxWipes(n int) int {
 // alive outside, a ghost walk and a corpse run all spend one budget, never one per step (#108 R9).
 func (p *playRun) deadWait(ctx context.Context) string {
 	p.rec.Event(p.now(), "dead_wait", map[string]any{"from": p.deadFrom})
-	released, retried := false, false
+	released := false
 	deadAt := p.now()
 	clockFrom := deadAt.Add(p.lim.Rez) // no healer to wait for: today's plain clock
 	holdAt := deadAt.Add(p.lim.RezHold)
@@ -122,14 +122,8 @@ func (p *playRun) deadWait(ctx context.Context) string {
 				// The way back is one recovery, and it spends the same total the wipe's does (#108 R9): a release
 				// whose answer is a living character outside, a ghost walking the outside route or a corpse run all
 				// run under one deadline, so no single walk, trigger or map wait can outlive the recovery.
-				if !p.ghostRun(ctx, p.now().Add(p.lim.Recover)) {
-					if retried || !p.reviveWalkRetry(ctx) {
-						return ""
-					}
-					// The walk's death is one cycle lost, not the run: the dead leader is released again, rests
-					// again and walks again, once.
-					retried, released = true, false
-					continue
+				if !p.ghostRunRetry(ctx, p.now().Add(p.lim.Recover)) {
+					return ""
 				}
 				p.latchWipe()
 				continue
@@ -145,20 +139,33 @@ func (p *playRun) deadWait(ctx context.Context) string {
 	}
 }
 
-// reviveWalkRetry decides whether a leader killed on the alive walk back gets the release, the rest and the walk once
-// more: only the walk's own named loss (`revive walk: leader died`) is retried, and only while the run is otherwise
-// healthy (no lost link, no cancelled run, no time up). It clears the stop reason and records `revive_retry`; the caller
-// allows it once per death.
-func (p *playRun) reviveWalkRetry(ctx context.Context) bool {
-	if p.stopReason != "revive walk: leader died" || p.lost || ctx.Err() != nil || p.timeUp() {
+// ghostRunRetry is ghostRun with one more cycle for a leader the alive walk back lost: when the leader dies on the open
+// road (the named stop `revive walk: leader died`) and the recovery's deadline has not passed, the stop is cleared, the
+// dead leader is released again and the release, the graveyard rest and the walk run once more under the same deadline
+// (`revive_retry`). A second death, any other stop and a spent deadline end the run as before. Both ways into the way
+// back, the dead wait's release and the wipe's, take it, so the recovery's one budget (the wipe count and the deadline)
+// is charged once.
+func (p *playRun) ghostRunRetry(ctx context.Context, until time.Time) bool {
+	if p.ghostRun(ctx, until) {
+		return true
+	}
+	if p.stopReason != "revive walk: leader died" || p.lost || ctx.Err() != nil || p.timeUp() || p.recoveryOver(until) {
 		return false
 	}
-	if p.ports.Player.Phase() == PhaseAlive {
+	phase := p.ports.Player.Phase()
+	if phase == PhaseAlive {
 		return false
 	}
 	p.stopReason = ""
 	p.rec.Event(p.now(), "revive_retry", map[string]any{"leg": p.legName()})
-	return true
+	if phase == PhaseDead {
+		if err := p.ports.Player.Release(); err != nil {
+			p.playerErr(err, "release")
+			return false
+		}
+		p.rec.Event(p.now(), "release", nil)
+	}
+	return p.ghostRun(ctx, until)
 }
 
 // answerRez answers the resurrect offer that is up, the way a dead character does: a party member's is accepted and
@@ -1442,7 +1449,7 @@ func (p *playRun) wipe(ctx context.Context) string {
 			}
 			p.rec.Event(p.now(), "release", nil)
 		}
-		if !p.ghostRun(ctx, deadline) {
+		if !p.ghostRunRetry(ctx, deadline) {
 			return ""
 		}
 	}

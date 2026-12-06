@@ -196,7 +196,8 @@ cases end differently:
   marks the instance's pack pulled, and the pull the leader died in is still the pull after the map change. It
   re-reads the character's phase after every point and leg: a leader killed on the way back never sends the
   entrance trigger as a corpse. The run then makes the cycle once more (`revive_retry`: release, graveyard rest, walk;
-  `revive_walk_start` records the health and mana the walk starts with) and stops `revive walk: leader died` only when
+  `revive_walk_start` records the health and mana the walk starts with), under the recovery's own deadline and without a
+  second wipe charge, and stops `revive walk: leader died` only when
   the leader dies on that second walk too. It never makes a ghost walk for an
   alive character and never waits for the bots at the portal (they are inside or down); after the map change it goes
   back to the fight it died in or to the party's recovery, as after any death.

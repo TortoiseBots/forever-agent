@@ -485,6 +485,50 @@ func TestPlayWalkBackLeaderDeathRetriesTheCycleOnce(t *testing.T) {
 	}
 }
 
+// TestPlayWalkBackFullWipeRetriesTheCycleOnce: the same retry on the full wipe's own way into the recovery (the whole
+// roster down in the fight, so the wipe is charged and released directly, with no dead wait): one wipe is spent, the
+// leader dies on both walks, and the named stop comes after the second.
+func TestPlayWalkBackFullWipeRetriesTheCycleOnce(t *testing.T) {
+	plan := playFightPlan()
+	killed, ticks := 0, 0
+	rig := reviveWalkRig(t, plan, nil, func(f *PlayFake) {
+		f.Graveyard = Vec3{140, 0, 0}
+		f.OnWalk = func(f *PlayFake, to Vec3) {
+			if !f.Released || f.SelfMap != 1 || f.SelfPhase != PhaseAlive {
+				return
+			}
+			killed++
+			f.SelfPhase = PhaseDead
+		}
+		f.WalkBlock = func(ctx context.Context) error {
+			if f.Released {
+				return errors.New("the walker lost the route")
+			}
+			return nil
+		}
+	}, func(f *PlayFake) {
+		ticks++
+		if ticks == 1 {
+			for i := range f.GoldenOwner.Bots {
+				f.GoldenOwner.Bots[i].Dead = true
+			}
+		}
+	})
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "revive walk: leader died" {
+		t.Fatalf("stop = %q; want revive walk: leader died after the second death", res.Stop)
+	}
+	if killed != 2 {
+		t.Fatalf("the leader walked and died %d times; want 2 (one retry, then the named stop)", killed)
+	}
+	if n := len(playTraceEvents(t, res, "wipe")); n != 1 {
+		t.Fatalf("wipe events = %d; want one: the retry is not a second wipe", n)
+	}
+	if n := len(playTraceEvents(t, res, "revive_retry")); n != 1 {
+		t.Fatalf("revive_retry events = %d; want one", n)
+	}
+}
+
 // TestPlayWalkBackLeaderDeathThenSuccessCarriesOn: the first walk's death is forgiven when the second cycle gets
 // the leader back inside: the run does not stop with the named reason.
 func TestPlayWalkBackLeaderDeathThenSuccessCarriesOn(t *testing.T) {
