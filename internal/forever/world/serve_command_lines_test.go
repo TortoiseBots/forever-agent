@@ -34,8 +34,8 @@ func TestServeCommandLinesKeepTBMProtocol(t *testing.T) {
 		},
 		{
 			name:   "refusal fields starting with r and n",
-			server: []string{"x|refused|none|not-enough"},
-			want:   []string{"x|refused|none|not-enough"},
+			server: []string{"TBM:ACTION_ACK|x|refused|none|not-enough"},
+			want:   []string{"TBM:ACTION_ACK|x|refused|none|not-enough"},
 		},
 		{
 			name:   "coloured non-TBM line is still stripped",
