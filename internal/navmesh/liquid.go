@@ -40,6 +40,17 @@ type Liquid struct {
 	Radius float32
 }
 
+// DeepWaterAt says whether the mesh puts p in or under water (LiquidAt's wet answer from the water polygons): ocean or
+// water at any depth. Lava and slime are not water: a point in a damaging liquid answers dry here, and the run refuses
+// it as before. *Planner is one of these.
+func (p *Planner) DeepWaterAt(mapID uint32, v Vec3) (bool, error) {
+	liq, err := LiquidAt(p, mapID, v)
+	if err != nil {
+		return false, err
+	}
+	return liq.Wet, nil
+}
+
 // FloorReader is what LiquidAt asks of the navmesh: Floors. *Planner, planlint.Nav and the route-regen planner all are one.
 type FloorReader interface {
 	Floors(mapID uint32, x, y, lo, hi float32) ([]Floor, error)

@@ -73,11 +73,14 @@ func planExportForever(a planExportForeverArgs) int {
 	if a.mmaps != "" {
 		planner = navmesh.NewForeverPlanner(a.mmaps, nil)
 		defer planner.Close()
-		opt.Cut = cutWith(planner, a.floorAware)
+		// The Forever export keeps a wet cut point: the module's run swims it under the row's swim flag, where the run
+		// leader's own walk would stop at the water.
+		opt.Cut = cutWithWater(planner, a.floorAware, true)
+		opt.Swim = deepWaterProbe(planner)
 		naive = navmesh.NewForeverPlanner(a.mmaps, nil)
 		defer naive.Close()
 	} else if !a.report {
-		fmt.Fprintln(a.stderr, "plan-export: note: --forever without --mmaps: no navmesh cuts; the plan's own points are exported")
+		fmt.Fprintln(a.stderr, "plan-export: note: --forever without --mmaps: no navmesh cuts and no swim flags; the plan's own points are exported")
 	}
 	revision := a.rev
 	if revision == "" {
@@ -155,14 +158,17 @@ func planExportForever(a planExportForeverArgs) int {
 		for _, d := range rep.Dropped {
 			fmt.Fprintf(a.stderr, "plan-export: %s: dropped %s (%s): %s\n", n, d.Field, d.Where, d.Why)
 		}
-		pulls := 0
+		pulls, swims := 0, 0
 		for _, s := range rep.Rows.Steps {
 			if s.Kind == planexport.KindPull {
 				pulls++
 			}
+			if s.Flags&planexport.FlagSwim != 0 {
+				swims++
+			}
 		}
-		fmt.Fprintf(a.stdout, "%s: map %d, %d legs, %d steps (%d pull, %d boss, %d move), %d pack units, %d unit rows, %d boss rows\n",
-			n, p.Map, len(rep.Rows.Legs), len(rep.Rows.Steps), pulls, bossSteps(rep.Rows), moveSteps(rep.Rows), packUnits(rep.Units), len(rep.Units), len(rep.Bosses))
+		fmt.Fprintf(a.stdout, "%s: map %d, %d legs, %d steps (%d pull, %d boss, %d move), %d pack units, %d unit rows, %d boss rows, %d swim rows\n",
+			n, p.Map, len(rep.Rows.Legs), len(rep.Rows.Steps), pulls, bossSteps(rep.Rows), moveSteps(rep.Rows), packUnits(rep.Units), len(rep.Units), len(rep.Bosses), swims)
 		done = append(done, written{name: n, rep: rep})
 	}
 	if a.report {
@@ -251,7 +257,7 @@ func printForeverReport(w io.Writer, name string, mapID uint32, rep planexport.F
 			return
 		}
 	}
-	pulls, moves, bosses := 0, 0, 0
+	pulls, moves, bosses, swims := 0, 0, 0, 0
 	for _, s := range rep.Rows.Steps {
 		switch s.Kind {
 		case planexport.KindPull:
@@ -261,13 +267,16 @@ func printForeverReport(w io.Writer, name string, mapID uint32, rep planexport.F
 		case planexport.KindBoss:
 			bosses++
 		}
+		if s.Flags&planexport.FlagSwim != 0 {
+			swims++
+		}
 	}
 	m := rep.Rows.Plan.Map
 	if m == 0 {
 		m = mapID
 	}
-	fmt.Fprintf(w, "plan=%s map=%d status=%s legs=%d steps=%d pulls=%d moves=%d bosses=%d units=%d boss_rows=%d why=%q\n",
-		name, m, status, len(rep.Rows.Legs), len(rep.Rows.Steps), pulls, moves, bosses, len(rep.Units), len(rep.Bosses), why)
+	fmt.Fprintf(w, "plan=%s map=%d status=%s legs=%d steps=%d pulls=%d moves=%d bosses=%d swims=%d units=%d boss_rows=%d why=%q\n",
+		name, m, status, len(rep.Rows.Legs), len(rep.Rows.Steps), pulls, moves, bosses, swims, len(rep.Units), len(rep.Bosses), why)
 	for _, d := range rep.Dropped {
 		fmt.Fprintf(w, "  dropped %s (%s): %s\n", d.Field, d.Where, d.Why)
 	}
@@ -305,6 +314,15 @@ func packUnits(us []planexport.UnitRow) int {
 		}
 	}
 	return n
+}
+
+// deepWaterProbe is the map probe the swim flag and the swim walk exemption read: navmesh.LiquidAt on the server's own
+// tiles. It answers yes for ocean or water at any depth and no for lava, slime or dark water (the mesh's water polygon bit
+// only), so a point in a damaging liquid is exported unmarked and the run refuses it as before.
+func deepWaterProbe(pl *navmesh.Planner) func(mapID uint32, p dungeon.Point) (bool, error) {
+	return func(mapID uint32, p dungeon.Point) (bool, error) {
+		return pl.DeepWaterAt(mapID, navmesh.Vec3{p.X, p.Y, p.Z})
+	}
 }
 
 // planFileName is the migration name of a plan for a server module that runs dungeon plans. It carries no date: the bytes

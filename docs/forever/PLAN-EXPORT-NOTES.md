@@ -29,15 +29,33 @@ forever-agent plan-check --forever --mmaps /path/to/mmaps --spawns rfc-spawns.ts
   options always write the same name and the same bytes; `--stamp` is the run-leader export's and is refused here.
   `--out FILE` takes exactly one plan.
 - `--report` writes nothing. It prints one record per plan:
-  `plan=<name> map=<n> status=exported|refused legs= steps= pulls= moves= bosses= units= boss_rows= why=` and one
+  `plan=<name> map=<n> status=exported|refused legs= steps= pulls= moves= bosses= swims= units= boss_rows= why=` and one
   `dropped` or `refused` line per field. A plan that does not load, is a draft, or is refused is a record too.
 - `--force`, `--rev`, `--skip-legs`, `--with-optional`, `--with-legs`, `--floor-aware` and `--approach-hops` mean
-  what they mean in the run-leader export. `--last-leg` is the Forever mode's own: it writes that leg and the ones
+  what they mean in the run-leader export. A pull, boss or hold whose point the tiles put in deep water gets its hop
+  cut into approach rows even without `--approach-hops`: the run leader's own approach hops walk, so an un-cut hop
+  across water stops the party at the water's edge (Blackfathom Deeps leg 2: a 144-yd hop to a boss in the pool).
+  `--last-leg` is the Forever mode's own: it writes that leg and the ones
   before it and leaves the rest out with a warning, and a name the plan does not hold is refused. A raid plan needs
   it, and every leg the selection writes must carry `forever_checked` (Zul'Gurub's leg 0 is the only one today): a
   raid leg a Forever check has not remapped may name spawns the server does not have.
-- Without `--mmaps` the export still writes, and says so: long hops stay in the plan as written. With `--mmaps` the
-  v16 tiles are read; a plan's avoid boxes mark the tiles, and the rows keep the party's own path out of them.
+- Without `--mmaps` the export still writes, and says so: long hops stay in the plan as written and no swim flag is
+  written. With `--mmaps` the v16 tiles are read; a plan's avoid boxes mark the tiles, and the rows keep the party's own
+  path out of them.
+- A move, pull or boss row whose point the tiles put in deep water (ocean or water at any depth) carries step flag
+  `524288` (the swim flag): the module's run swims that point at the water's surface instead of refusing the move, with
+  `AiPlayerbot.DungeonRunSwim = 1` on the server. Lava, slime and dark water are never marked; the run still refuses
+  them. A direct hop never carries the flag: a `move_direct` whose point is in deep water is written as a plain `move`
+  at the same point (the loader drops a flagged `move_direct`), and a wet `move_hop_exact` fails the export. `plan-check
+  --forever` builds the same rows, reports them as `swim` findings and lists the hops to them as walk exemptions naming
+  the setting.
+- A cut point that stands in or under water is kept, at its navmesh point: the crossing becomes a chain of swim rows at
+  most `MoveGapCutYd` (50 yd) apart (a wet span is split this way even under `--floor-aware`, which otherwise keeps
+  110-yd hops whole), inside the module's 60-yd approach reach, so the run leader never has to walk a hop across water. The z is not raised to the water's surface: the module reads the core's liquid at the row's own point
+  (its plan points in a pool stand on the floor) and swims the row at the surface itself, and a point lifted off the mesh
+  can read as above the water and lose that swim. The run-leader export (no swim flag) still drops those points and
+  leaves one hop between the dry sides. The first live Blackfathom Deeps run stopped on exactly the gap this closes: its
+  leg-2 pool crossing was exported as one 126-yd hop between dry points because every cut point in the pool was dropped.
 
 ## What the rows say
 

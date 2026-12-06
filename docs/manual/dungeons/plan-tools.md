@@ -4,7 +4,7 @@ title: Plan tools
 description: Check, lint, probe, stage, export, scout and compare a dungeon plan offline, before it costs a run.
 tags: [dungeons, tools, checks, export]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-01T21:30:00Z }
+generated: { by: forever-agent docs, at: 2026-12-05T04:45:00Z }
 sources:
   - id: plan-check
     resource: cmd/forever-agent/plan_check_cmd.go
@@ -113,9 +113,9 @@ refuse the far member. Split the group, or keep it on purpose and read the warni
 reads the world export like the aggro lints, so a map without one is not judged. None of the three fails the plan. Hops the plan
 exempts with `check_skip` are listed with the plan's reason.
 
-A `water` finding is an error on a gather anchor or a stand (the run leader refuses a fight from water) and on a walk row (`move` or `hold`) whose point floats in a hole of the mesh over a water surface: the server's route to that point is a swim, with no floor to wade on. A walk onto the water's own floor is a warning - the module wades the shallows in an instance - and a pull or boss row's point (the pack a stand-pull matches, not a spot the party walks to) keeps the warning too. A point that floats in a hole of the mesh is wet when a water floor within 4 yd (one client liquid cell, a 533.3-yd map tile over 128 cells) stands at its own level, the 0.6-yd jump height the client's liquid probe adds to a surface included.
+A `water` finding is an error on a gather anchor or a stand (the run leader refuses a fight from water) and on a walk row (`move` or `hold`) whose point floats in a hole of the mesh over a water surface: the server's route to that point is a swim, with no floor to wade on. A walk onto the water's own floor is a warning - the module wades the shallows in an instance - and a pull or boss row's point (the pack a stand-pull matches, not a spot the party walks to) keeps the warning too. With `--forever` a row the export marked as a swim point (flag 524288: the map probe found its point in deep water) keeps its `water` finding as information: the module swims it at the surface with `AiPlayerbot.DungeonRunSwim = 1`, and a `swim` finding names the point and the setting. A `swim` finding never fails the check. A point that floats in a hole of the mesh is wet when a water floor within 4 yd (one client liquid cell, a 533.3-yd map tile over 128 cells) stands at its own level, the 0.6-yd jump height the client's liquid probe adds to a surface included.
 
-The lints are counted by name: `water`, `off-floor`, `edge`, `ledge`, `short hop`, `aggro`, `boss_aggro`, `patrol`,
+The lints are counted by name: `water`, `swim`, `off-floor`, `edge`, `ledge`, `short hop`, `aggro`, `boss_aggro`, `patrol`,
 `reach`, `hop_len`, `arrival`, `climb_anchor`, `joiners`, `objects`. `joiners` is the pull-size estimate: bodies
 outside the target pack (three or more is an error) and a body count over the row's ceiling (8 for a raid, 6 for a
 party, or the plan's `pull_ceiling`). `objects` needs a world export with game objects: a spawn list that holds none
@@ -135,7 +135,10 @@ from the end of the hop before it), and the boss's own `position`, which the run
 hop whose route is not `complete` fails the check with `walk points the run's own walk cannot complete`: the run stops
 there with `walk:none` (no polygon in either box) or `walk:partial` (the point more than 7 yd from the mesh, the
 client's `FAR_FROM_POLY` rule, or no corridor to it), and the line names the route's own reason. Give such a pull group
-an `approach` point on the floor instead: the run then stands where the plan says.
+an `approach` point on the floor instead: the run then stands where the plan says. A walk point an exported move, pull or boss
+row marks as a swim point is exempt: with `AiPlayerbot.DungeonRunSwim = 1` the run swims it at the surface, so the hop is
+not planned and is listed under the walk exemptions with the swim reason; a wet point no exported row carries (a hold or
+a computed stand) is still walked and judged.
 
 The check also replays ForeverCore's own path query on every hop it walks as a run-leader move: a via, a leg's `to`, a
 step's stand, a pull group's or boss's approach point, and a hold's spot. That is the same `PathGenerator` query,
@@ -304,7 +307,7 @@ forever-agent plan-export --forever --report [--dir dungeons] [--last-leg NAME] 
 | `--out` | required | The migration file, or a folder: the file is then named `<stamp>_world.sql`. |
 | `--all-live` | off | Export every plan whose `status` starts with `live-checked`. |
 | `--allow-draft` | off | Export a named `draft` plan (refused without). |
-| `--mmaps` | none | Cut a hop over 60 yd between two moves into via points along the mesh; without it the long hops are only listed. |
+| `--mmaps` | none | Cut a hop over 60 yd between two moves into via points along the mesh, and mark every move, pull and boss row whose point is in deep water with the swim flag (524288); a wet `move_direct` is written as a plain `move` at the same point (no direct hop is flagged) and a wet `move_hop_exact` fails the export; without it the long hops are only listed and no swim flag is written. In the `--forever` export a cut point in or under water is kept, so a crossing is a chain of swim rows at most 50 yd apart (the module swims each at the water's surface; a wet span is split this way even with `--floor-aware`), and a pull, boss or hold whose point is in deep water gets its hop cut even without `--approach-hops`; the run-leader export drops those points and leaves one hop between the dry sides. |
 | `--floor-aware` | off | Cut hops the floor-aware way: up to 110 yd stays whole, tight corners and shallow turns get no row, kept corners are pushed 3 yd off walls, and split points take their z from the floor. |
 | `--approach-hops` | off | Also cut the hop to a pull, boss or hold that is over 50 yd from the anchor before it into move rows. |
 | `--skip-legs` / `--with-optional` / `--with-legs` | none | Leave leg names out / write optional leg names in anyway / write `skip_export` leg names in anyway; each with a warning, an unknown name refused. |

@@ -120,7 +120,7 @@ func planCheckCmd(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "plan-check: %s: %v\n", n, err)
 			return exitUsage
 		}
-		lints, note, err := planLints(p, planner, *dir, *spawns, *floorAware, *approachHops, *forever, *from, opt.FromPullGroup)
+		built, lints, note, err := planLints(p, planner, *dir, *spawns, *floorAware, *approachHops, *forever, *from, opt.FromPullGroup)
 		if err != nil {
 			fmt.Fprintf(stderr, "plan-check: %s: %v\n", n, err)
 			return exitUsage
@@ -133,7 +133,7 @@ func planCheckCmd(args []string, stdout, stderr io.Writer) int {
 		// legs and groups behind it are not walked or judged either.
 		var walk planexport.WalkCheck
 		if *forever {
-			if walk, err = planexport.CheckWalkPointsAt(p, planner, *from, opt.FromPullGroup); err != nil {
+			if walk, err = planexport.CheckWalkPointsAt(p, planner, *from, opt.FromPullGroup, planexport.SwimPoints(built.Rows)); err != nil {
 				fmt.Fprintf(stderr, "plan-check: %s: %v\n", n, err)
 				return exitUsage
 			}
@@ -199,7 +199,7 @@ type planCheckReport struct {
 
 // walkExemptCounts counts a walk check's exempt hops by the reason they are exempt.
 func walkExemptCounts(es []planexport.WalkExemption) string {
-	direct, skip, gm, arrive := 0, 0, 0, 0
+	direct, skip, gm, swim, arrive := 0, 0, 0, 0, 0
 	for _, e := range es {
 		switch e.Hop {
 		case planexport.WalkDirect:
@@ -208,6 +208,8 @@ func walkExemptCounts(es []planexport.WalkExemption) string {
 			skip++
 		case planexport.WalkGM:
 			gm++
+		case planexport.WalkSwim:
+			swim++
 		default:
 			arrive++
 		}
@@ -216,7 +218,7 @@ func walkExemptCounts(es []planexport.WalkExemption) string {
 	for _, p := range []struct {
 		n    int
 		name string
-	}{{direct, "direct"}, {skip, "check_skip"}, {gm, "gm_cross"}, {arrive, "within the arrival radius"}} {
+	}{{direct, "direct"}, {skip, "check_skip"}, {gm, "gm_cross"}, {swim, "swim points"}, {arrive, "within the arrival radius"}} {
 		if p.n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", p.n, p.name))
 		}
@@ -238,7 +240,7 @@ type planLintReport struct {
 }
 
 // lintOrder is the order the lints are counted and printed in.
-var lintOrder = []string{planlint.LintWater, planlint.LintOffFloor, planlint.LintEdge, planlint.LintLedge,
+var lintOrder = []string{planlint.LintWater, planlint.LintSwim, planlint.LintOffFloor, planlint.LintEdge, planlint.LintLedge,
 	planlint.LintShortHop, planlint.LintAggro, planlint.LintBossAggro, planlint.LintPatrol, planlint.LintReach, planlint.LintHop,
 	planlint.LintArrival, planlint.LintClimb, planlint.LintJoiners, planlint.LintObjects}
 
@@ -268,26 +270,31 @@ func lintCountsText(c map[string]int) string {
 
 // planLints builds the plan's rows as plan-export writes them and lints them. A plan the exporter refuses is not a check
 // failure: the note says why the lints did not run.
-func planLints(p *dungeon.Plan, planner *navmesh.Planner, dir, spawnDir string, floorAware, approachHops, forever bool, fromLeg int, fromGroup *int) ([]planlint.Finding, string, error) {
+func planLints(p *dungeon.Plan, planner *navmesh.Planner, dir, spawnDir string, floorAware, approachHops, forever bool, fromLeg int, fromGroup *int) (planexport.Result, []planlint.Finding, string, error) {
 	planner.SetAvoid(p.Map, dungeon.NavBoxes(p.Avoid))
 	// A plan blocked for Forever has no runnable row, so there is no row to lint: the status names the missing capability.
 	if forever {
 		if word, _, _ := strings.Cut(p.ForeverStatus, " "); word == dungeon.ForeverBlocked {
-			return nil, fmt.Sprintf("lints skipped: forever_status %s", p.ForeverStatus), nil
+			return planexport.Result{}, nil, fmt.Sprintf("lints skipped: forever_status %s", p.ForeverStatus), nil
 		}
 	}
-	opt := planexport.Options{Source: "plan-check", Cut: cutWith(planner, floorAware), ApproachHops: approachHops}
+	cut := cutWith(planner, floorAware)
+	if forever {
+		cut = cutWithWater(planner, floorAware, true) // the rows the export writes: a wet cut point stays
+	}
+	opt := planexport.Options{Source: "plan-check", Cut: cut, ApproachHops: approachHops}
 	if forever {
 		opt.Server = foreverServer
+		opt.Swim = deepWaterProbe(planner)
 	}
 	res, err := planexport.Build(p, opt)
 	if err != nil {
-		return nil, fmt.Sprintf("lints skipped: the exporter refused the plan: %v", err), nil
+		return planexport.Result{}, nil, fmt.Sprintf("lints skipped: the exporter refused the plan: %v", err), nil
 	}
 	start, startNote := lintsStart(p, res, planner, fromLeg, fromGroup)
 	fs, note, err := lintResult(res, planner, dir, spawnDir, p, forever, start)
 	if err != nil {
-		return nil, note, err
+		return res, nil, note, err
 	}
 	if startNote != "" {
 		if note != "" {
@@ -296,7 +303,7 @@ func planLints(p *dungeon.Plan, planner *navmesh.Planner, dir, spawnDir string, 
 			note = startNote
 		}
 	}
-	return fs, note, nil
+	return res, fs, note, nil
 }
 
 // lintsStart is where a run started with --from-leg/--from-pull-group begins: its first checked row and the point the

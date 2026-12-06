@@ -98,18 +98,18 @@ fully cleared for a Forever server: legs or fields a Forever check has not reach
 wrote the plan's run-leader rows for one and its spawns were checked against a Forever world export), `refused` (it
 was checked against ForeverCore data and cannot be cleared for a Forever run: the free text names the refused field,
 or the spawns or the route the server does not have), `blocked` (its points and packs match ForeverCore data, but the
-module cannot run the plan as the format stands: the free text names the missing capability, as `blackfathom_deeps`
-does with `needs swimming`; the Forever export and the Forever driver refuse it with that reason, while its legs stay
-in the shared plan for the Turtle rows) or `live-checked`
+module cannot run the plan as the format stands: the free text names the missing capability, e.g. `needs swimming` for a
+route the module's run cannot swim; the Forever export and the Forever driver refuse it with that reason, while its legs
+stay in the shared plan for the Turtle rows) or `live-checked`
 (it was run on a Forever server). `plan-list` prints the whole value, free text included.
 
 The check runs in batches (issue #223); a plan's own `forever_status` and `notes` carry the numbers, and
 `docs/forever/PLAN-STATUS.md` is the one table of every plan's status. Of the classic
 dungeons, `stormwind_stockade`, `ragefire_chasm`, `wailing_caverns`, `shadowfang_keep`, `razorfen_downs` and
-`deadmines` (the 2026-12-05 import round), the Naralex event (`wailing_caverns-extra`) and the four Scarlet
+`deadmines` (the 2026-12-05 import round), the Naralex event (`wailing_caverns-extra`), the four Scarlet
 Monastery wings the 2026-12-02 and 2026-12-05 import rounds re-anchored (`scarlet_library`, `scarlet_armory`,
-`scarlet_cathedral`, `scarlet_graveyard`) are `exported`, `blackfathom_deeps` is `blocked` (needs swimming), and
-`gnomeregan`, `razorfen_kraul`, `uldaman`,
+`scarlet_cathedral`, `scarlet_graveyard`), `blackfathom_deeps` (its deep-water legs carry the swim flag since
+2026-12-05) and `ruins_of_lordaeron` (2026-12-05) are `exported`, and `gnomeregan`, `razorfen_kraul`, `uldaman`,
 `sunken_temple`, `zulfarrak`, `maraudon_purple`, `maraudon_orange`, `lower_blackrock_spire`, `blackrock_depths`,
 `scholomance`, the three Dire Maul wings (`dire_maul_east`, `dire_maul_north`, `dire_maul_west`), `stratholme_live` and
 `stratholme_undead` are `refused`, each with the field, the spawns or
