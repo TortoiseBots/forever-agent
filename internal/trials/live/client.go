@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/pjerra/forever-agent/internal/forever/command/tbcmd"
 )
 
 // RPCError is one JSON-RPC error answer: its Code drives the retry policy,
@@ -124,6 +127,32 @@ func IsDisconnected(err error) bool {
 	return false
 }
 
+// CallAborted reports a call that ended before a reply because its context
+// was cancelled or its deadline expired: the serve client aborts the request,
+// closes the connection and answers "the call was aborted and the connection
+// is closed". The call reached no decision, so a teardown step retries it on a
+// fresh bounded context instead of counting it as an attempt that failed.
+func CallAborted(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "the call was aborted and the connection is closed") ||
+		strings.Contains(s, "the call did not stop within")
+}
+
+// SessionLost reports a call whose answer is the session being gone: an
+// aborted call (CallAborted) or the client's typed disconnect (an RPC -32002,
+// or a transport line that names the session leaving). A teardown read on
+// either proves nothing about the gear, and a teardown that gets one cannot
+// settle the record on that server.
+func SessionLost(err error) bool {
+	return IsDisconnected(err) || CallAborted(err)
+}
+
 // EventsPage is one `events` answer.
 type EventsPage struct {
 	Events  []map[string]any `json:"events"`
@@ -166,6 +195,10 @@ type Status struct {
 	Dead      bool           `json:"dead"`
 	InCombat  bool           `json:"in_combat"`
 	Raw       map[string]any `json:"-"`
+	// Map is the map id the status row names; HasMap is false when the row
+	// carried none (map 0 is a real map, so zero alone proves nothing).
+	Map    int  `json:"map"`
+	HasMap bool `json:"-"`
 }
 
 // Unit is one `units` row the sampler reads.
@@ -189,6 +222,14 @@ type Unit struct {
 	Casting   any              `json:"casting"`
 	Auras     []map[string]any `json:"auras"`
 	Raw       map[string]any   `json:"-"`
+	// Owner is whichever of the unit's SummonedBy, CreatedBy and CharmedBy
+	// fields names its owner, and OwnerKind says which field it was: a pet,
+	// guardian or charmed unit carries one, a world creature does not.
+	Owner     string `json:"owner"`
+	OwnerKind string `json:"owner_kind"`
+	// Hostile is the unit's reaction to the session's character, read only when
+	// the call asked for it (UnitsWithReaction); nil when not asked or unknown.
+	Hostile *bool `json:"hostile,omitempty"`
 }
 
 // StatusOf reads `status`.
@@ -210,6 +251,9 @@ func (c *Client) StatusOf(ctx context.Context) (Status, error) {
 	st.MonoMS = intOf(raw["mono_ms"])
 	st.Dead = boolOf(raw["dead"])
 	st.InCombat = boolOf(raw["in_combat"])
+	if m, ok := numOf(raw["map"]); ok {
+		st.Map, st.HasMap = int(m), true
+	}
 	if x, ok := numOf(raw["x"]); ok {
 		st.X = float32(x)
 	}
@@ -230,7 +274,20 @@ func (c *Client) Units(ctx context.Context, within float64) ([]Unit, error) {
 // UnitsFilter reads `units` with the serve's entry and name filters (0 and
 // "" leave them off).
 func (c *Client) UnitsFilter(ctx context.Context, within float64, entry int, name string) ([]Unit, error) {
+	return c.unitsCall(ctx, within, entry, name, false)
+}
+
+// UnitsWithReaction is Units with each creature's reaction to the session's
+// character filled in (Unit.Hostile): the fight-cause proof reads it.
+func (c *Client) UnitsWithReaction(ctx context.Context, within float64) ([]Unit, error) {
+	return c.unitsCall(ctx, within, 0, "", true)
+}
+
+func (c *Client) unitsCall(ctx context.Context, within float64, entry int, name string, reaction bool) ([]Unit, error) {
 	params := map[string]any{"within": within}
+	if reaction {
+		params["reaction"] = true
+	}
 	if entry != 0 {
 		params["entry"] = entry
 	}
@@ -275,6 +332,11 @@ func unitFrom(raw map[string]any) Unit {
 	u.InCombat = boolOf(raw["in_combat"])
 	u.Dead = boolOf(raw["dead"])
 	u.Target = normGUID(raw["target"])
+	u.Owner = normGUID(raw["owner"])
+	u.OwnerKind, _ = raw["owner_kind"].(string)
+	if h, ok := raw["hostile"].(bool); ok {
+		u.Hostile = &h
+	}
 	if x, ok := numOf(raw["x"]); ok {
 		u.X = float32(x)
 	}
@@ -309,8 +371,14 @@ func InWorldState(state string) bool {
 // GM sends one raw `gm` line. Only the guard may call it: a silent command
 // answers after the serve's quiet window, but a heavy one (a level jump)
 // can hold the session's serialised channel, so the call gets a minute.
-func (c *Client) GM(ctx context.Context, line string) error {
-	return c.call(ctx, "gm", map[string]string{"text": line}, nil, 60*time.Second)
+func (c *Client) GM(ctx context.Context, line string) ([]string, error) {
+	var out struct {
+		Lines []string `json:"lines"`
+	}
+	if err := c.call(ctx, "gm", map[string]string{"text": line}, &out, 60*time.Second); err != nil {
+		return nil, err
+	}
+	return out.Lines, nil
 }
 
 // IsNoReply reports the serve's "the server sent no reply" answer: the line
@@ -341,7 +409,9 @@ func (c *Client) TrialUnits(ctx context.Context, guids []string) ([]string, erro
 	return out.GUIDs, nil
 }
 
-// GMKill kills one unit with the serve's select-then-`.die` hand.
+// GMKill kills one unit with the serve's select-then-`.die` hand. Only
+// Guard.Kill calls it: the guard refuses any guid that is not in the run's
+// summon ledger first.
 func (c *Client) GMKill(ctx context.Context, guid string) error {
 	return c.call(ctx, "gm_kill", map[string]any{"guid": guid}, nil, 15*time.Second)
 }
@@ -536,9 +606,10 @@ type EquipmentItem struct {
 // EquipmentSnapshot is the serve's `equipment` answer: the occupied slots and
 // the slots an unconfirmed own move touched (Pending; an empty slot among them
 // may still hold an item on the server). EquipMovesConfirmed says whether the
-// answer's rows can confirm an equipment move this client makes: false on a
-// core whose equipment update block this client does not decode, where a slot
-// an own move touched stays pending for the session.
+// answer's rows can confirm an equipment move this client makes: true on a
+// realm whose update layout the serve decodes (the slots behind an equipment
+// answer), false on a core whose equipment update block it does not decode,
+// where a slot an own move touched stays pending.
 type EquipmentSnapshot struct {
 	Slots               []EquipmentItem `json:"slots"`
 	Pending             []int           `json:"pending"`
@@ -574,6 +645,82 @@ func (c *Client) EquipSlot(ctx context.Context, itemEntry int32, dst int) (Equip
 	if dst >= 0 {
 		params["dst"] = dst
 	}
+	return c.equipCall(ctx, params)
+}
+
+// EquipSlotAt equips one bag row by its POSITION (the serve's bag/slot) into
+// dst (0-18 when >= 0): the serve resolves that exact row, so another copy of
+// the same item entry in the bags is never the one moved. expectGUID is the
+// instance the caller proved in that row; the serve checks it against the row
+// it resolved at dispatch, so a copy swapped into the position between the
+// reads is refused instead of equipped.
+func (c *Client) EquipSlotAt(ctx context.Context, itemEntry int32, bag, slot, dst int, expectGUID string, dstEmpty bool) (EquippedRow, error) {
+	params := map[string]any{"item_entry": itemEntry, "bag": bag, "slot": slot}
+	if dst >= 0 {
+		params["dst"] = dst
+	}
+	if want, ok := expectGUIDParam(expectGUID); ok {
+		params["expect_guid"] = want
+	}
+	if dstEmpty {
+		params["dst_empty"] = true
+	}
+	return c.equipCall(ctx, params)
+}
+
+// EquipServerPos equips the bag row at a position the SERVER's own answer
+// named (the test kit's `.tb unequip ... bag= slot=`), for a piece the
+// client's inventory cannot place: the serve builds the swap from that
+// position without resolving it from its snapshot, and still refuses a
+// destination that holds another instance.
+func (c *Client) EquipServerPos(ctx context.Context, itemEntry int32, bag, slot, dst int, expectGUID string, dstEmpty bool) (EquippedRow, error) {
+	params := map[string]any{"item_entry": itemEntry, "bag": bag, "slot": slot, "pos_from_server": true}
+	if dst >= 0 {
+		params["dst"] = dst
+	}
+	if want, ok := expectGUIDParam(expectGUID); ok {
+		params["expect_guid"] = want
+	}
+	if dstEmpty {
+		params["dst_empty"] = true
+	}
+	return c.equipCall(ctx, params)
+}
+
+// expectGUIDParam is the serve's expect_guid value for a text a caller proved
+// in a bag row. The serve reads a quoted "0x" text as the full GUID, a bare
+// number as the GUID's low half (the module's instance counter), and a quoted
+// text without the prefix as hex digits. A text tbcmd.ItemInstanceGUID cannot
+// name is left out, so the serve's entry and position checks still apply.
+func expectGUIDParam(text string) (any, bool) {
+	g := strings.TrimSpace(text)
+	if g == "" {
+		return nil, false
+	}
+	if _, err := tbcmd.ItemInstanceGUID(g); err != nil {
+		return nil, false
+	}
+	if strings.HasPrefix(strings.ToLower(g), "0x") {
+		return g, true
+	}
+	digits := true
+	for _, r := range g {
+		if r < '0' || r > '9' {
+			digits = false
+			break
+		}
+	}
+	if !digits {
+		return "0x" + g, true // the module's bare hex text, as the full GUID
+	}
+	n, err := strconv.ParseUint(g, 10, 64)
+	if err != nil {
+		return nil, false
+	}
+	return n, true
+}
+
+func (c *Client) equipCall(ctx context.Context, params map[string]any) (EquippedRow, error) {
 	var out EquippedRow
 	err := c.call(ctx, "equip", params, &out, 15*time.Second)
 	return out, err

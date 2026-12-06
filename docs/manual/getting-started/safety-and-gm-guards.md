@@ -52,7 +52,7 @@ The hands that can damage, kill or buff a **unit** are disabled unless the daemo
 
 | Method | What it does |
 |---|---|
-| `gm_kill` | kills one unit (`.die`); a player is refused |
+| `gm_kill` | kills one unit (`.die`); a player is refused; only a `trial_units` guid is killed (the serve has no hand on any other creature) |
 | `gm_set_hp` | sets one unit's health (`.modify hp`; `current_only` sends `.modify currenthp`) |
 | `gm_aura` | puts an aura on one unit, or removes it with `remove: true` |
 | `gm_revive` | sends `.revive <name>`; its own player rule is below |
@@ -109,6 +109,65 @@ Two extra rules apply to players:
 
 The allowlist outlives a reconnect: a dropped link does not widen or lose it.
 
+## No hand on a world creature
+
+The daemon has no `fight_units` method and no list of fight creatures any more (PR #347 round 13): `gm_kill` accepts
+only a guid the runner registered through `trial_units` (the bench's own units and its summons; a player is refused),
+and a creature that is in combat with a bench character but not registered is refused with `<guid> is not registered
+for the trial` before anything is selected or sent. The serve cannot tell a summon from another registered creature,
+so the proof that a guid may be killed lives in the bench (see below): the bench registers a world creature only for
+the one kill it has proved (see "A proven fight cause" below), and drops it from the allowlist when the kill is done.
+
+## What the bench kills
+
+The trials bench kills two kinds of unit and nothing else: a unit it summoned in this run, and (PR #347 round 16) a
+world creature that is the proven cause of a bench fight, under the rules below. Every ledger row carries a **run id** (new for each
+process run, also when a run is repeated into a non-empty out directory: the old rows stay as history). A `gm_kill` or
+`.die` needs a `summon` row of the **current run id** for the guid, and the live unit's entry must equal the ledgered
+entry (a guid is only unique within one server uptime and the core reuses guids, so a row alone does not prove the
+unit now at that guid is the summon). A summon row is written only when exactly **one** new unit of the spawned entry appears in the whole unit scan and it
+stands within 3 yd of the spawn point (the caster). With two or more new units of the entry (a same-entry world creature
+came into reach beside the spawn) nothing is claimed: every new unit is named as a `candidate` row and never killed, and
+the step is `INVALID` (`summon not identified`). When the unit list cannot be read before a spawn, nothing is spawned and
+the step is `INVALID` with the reason.
+
+**A proven fight cause** (smoke 11: world creatures at the start spot attacked bench characters at login, and
+`.combatstop` cannot end a fight a live mob restarts, so every setup and gear move failed on `still in combat`). The
+fight end may `gm_kill` a creature with no summon row only when **all** of these hold, each read from the unit rows
+(the row is read again just before the kill and every rule is decided again on it):
+
+* it is a proven fight cause: it is in combat and its own current target is a character of this run's roster (a bench
+  character merely selecting it proves nothing);
+* it is a creature: not a player, and its row names no owner, summoner, creator or charmer (a pet, guardian or charmed
+  unit is its owner's fight);
+* it is alive, in combat and hostile to the session's character (the unit row's own `hostile` reaction; a row that does
+  not carry it proves nothing and nothing is sent);
+* it stands within **60 yd** of one of the trial's start spots: where the session's character stood when the repeat
+  began, and the arena point the situation took, on the map the session is on now (a creature that wandered in from
+  elsewhere, or a map that was not read, is never touched);
+* the repeat has spent fewer than **3** such kills. The next one is refused and the setup or teardown fails with
+  `world creature in the fight: entry <id> (...)` and the named reason, as before the rule.
+
+Every such kill is its own ledger kind, `fight_cause` with action `world_kill` (`entry`, `guid`, `target`, `ok` set by
+the unit read after the kill: dead or gone), and a named log line, so an audit finds every kill of a non-summon in one
+place. The creature is on the serve's unit allowlist only for the kill: the bench registers the smaller list again as
+soon as the kill returns. A kill whose reply is lost is read back, never recorded as unsent. A creature the rules refuse is the `fight_cause` row with action `world_creature`, `ok: false` and the rule that
+failed. `trials cleanup` never kills a non-summon.
+
+Every summon row also carries the **realm start time** (unix seconds, `.server info` uptime subtracted from the time of
+the read; read once per run, before the first `.npc add temp`) and the serve dir. A run that cannot read it (the reply
+has no `Server uptime` line) writes unstamped rows and says so in its log.
+
+`trials cleanup` lists an earlier run's summon rows (guid, entry, last seen) and reads each unit once. It kills one
+(through the same guard hand, `gm_kill`) **only** when all of these hold: the row carries a realm start time, the realm's
+start time now is the same one (within 10 s: the core does not reuse creature guids within one uptime), the live unit's
+entry is the ledgered entry, and the unit is alive. It then reads the unit again to prove it dead or gone. A normal run
+still trusts only its own run id; the earlier-run path exists only inside cleanup. A row with no stamp (an old ledger), a
+restarted realm, an entry mismatch or no serve is only listed: the exit is non-zero while one is still alive, and the
+row names the manual steps. By hand, as a GM: run `.server info`; if the uptime is shorter than the time since that run,
+the realm restarted, the summon is gone with it and the unit at that guid is a world creature, so leave it. Otherwise
+target the creature, run `.npc info`, check its entry and guid against the row, and only then run `.die`.
+
 ## Which raw lines are guarded
 
 The core's own command table decides. Matching is case-insensitive and a typed token matches a command whose name
@@ -122,6 +181,10 @@ one command per line is classified.
 | `.aura`, `.unaura` (including the `self` form) | unit command |
 | `.revive <name>` | its own boundary: the session's own character or a registered player |
 | `.revive` with no name | the selected player, if any; the character itself when nothing is selected |
+| `.combatstop <name>` | its own boundary: the session's own character or a registered player (a player only) |
+| `.combatstop` with no name | the selected player, if any; the character itself when nothing is selected |
+
+The trial bench's own `.combatstop <name>` goes through the GM guard, which names a bench character for that line only: the character joins the units the serve is told about (`trial_units`) and is accepted as the target of `combatstop`, and every other GM hand still needs the hire or an extra the run named. A prefix of the command (`.c`, `.co`) that could also be another command is classified as the named combat stop and held to the same boundary, so such a short form is refused for a name outside the scope even when the core would read it as a different command.
 | anything else (`.tb ...`, `.gps`, `.server info`, chat) | not a unit command; passes untouched |
 
 `.revive` is a resurrection, so it cannot damage a guarded unit; it is still restricted so a session cannot raise

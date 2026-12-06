@@ -14,15 +14,19 @@ import (
 // The closed template set of gm_guard.py for ForeverCore, rendered here
 // instead of raw text: levelup learn unaura aura damage modify_hp
 // modify_mana modify_rage modify_energy npc_add_temp go_xyz additem cooldown
-// die revive gm_off gm_visible_on lookup_item. `.tb` lines go through TBM only
+// die revive gm_off gm_visible_on lookup_item combatstop server_info. `.tb` lines go through TBM only
 // (the hires' items are the test kit's commands); additem is the one item a
 // player may be given, and only on the bench's own character (playergear.go
 // gives a kit piece when the character carries none of it); revive raises that
 // same character when the previous trial left it dead (`.revive` with no name
-// revives the sender, cs_misc.cpp HandleReviveCommand).
+// revives the sender, cs_misc.cpp HandleReviveCommand); combatstop ends the
+// fight of one named character the bench owns: a hire or extra in the trial's
+// scope, or the session's own character (`.combatstop <name>`,
+// cs_misc.cpp HandleCombatStopCommand, CombatStop on that player only).
 // There is one `gm` call site in this package (Guard.Send); the test
 // TestGuardOneCallSite greps for it.
 var guardTemplates = map[string]string{
+	"combatstop":    ".combatstop {0}",
 	"levelup":       ".levelup {0}",
 	"learn":         ".learn {0}",
 	"unaura":        ".unaura {0}",
@@ -41,6 +45,7 @@ var guardTemplates = map[string]string{
 	"gm_off":        ".gm off",
 	"gm_visible_on": ".gm visible on",
 	"lookup_item":   ".lookup item {0}",
+	"server_info":   ".server info",
 }
 
 // guardClassifiers is the CLASSIFY table: raw text is refused unless it
@@ -66,11 +71,14 @@ var guardClassifiers = []struct {
 	{regexp.MustCompile(`\.cooldown`), "cooldown"},
 	{regexp.MustCompile(`\.die`), "die"},
 	{regexp.MustCompile(`\.revive`), "revive"},
+	{regexp.MustCompile(`\.combatstop ([A-Za-z]{2,12})`), "combatstop"},
 	{regexp.MustCompile(`\.lookup item ([A-Za-z0-9 ':.\-]{1,60})`), "lookup_item"},
+	{regexp.MustCompile(`\.server info`), "server_info"},
 }
 
 // guardTargets bounds each kind to a target class, as TARGETS does.
 var guardTargets = map[string][]string{
+	"combatstop":    {"self", "hire"},
 	"gm_visible_on": {"none", "self"},
 	"gm_off":        {"none", "self"},
 	"levelup":       {"self"},
@@ -89,6 +97,7 @@ var guardTargets = map[string][]string{
 	"die":           {"summon"},
 	"revive":        {"self"},
 	"lookup_item":   {"none"},
+	"server_info":   {"none"},
 }
 
 // GmRefused is raw text outside the closed set: never sent.
@@ -105,7 +114,7 @@ var guardArgCounts = map[string]int{
 	"levelup": 1, "learn": 1, "unaura": 1, "aura": 1, "damage": 1,
 	"modify_hp": 2, "modify_mana": 2, "modify_rage": 2, "modify_energy": 2,
 	"npc_add_temp": 1, "go_xyz": 4, "additem": 2, "cooldown": 0, "die": 0, "revive": 0,
-	"gm_off": 0, "gm_visible_on": 0, "lookup_item": 1,
+	"gm_off": 0, "gm_visible_on": 0, "lookup_item": 1, "combatstop": 1, "server_info": 0,
 }
 
 // ClassifyGuard names the template kind of raw text, or "" when no template
@@ -135,6 +144,10 @@ const (
 	TargetSelf   GuardTarget = "self"
 	TargetHire   GuardTarget = "hire"
 	TargetSummon GuardTarget = "summon"
+	// TargetWorldCause is a world creature the fight-cause pass proved to be
+	// fighting a bench character and approved for one kill (worldkill.go); it is
+	// the target class of gm_kill and of nothing else.
+	TargetWorldCause GuardTarget = "world_cause"
 )
 
 // Guard is the only path for GM text: Send renders a closed template after
@@ -153,9 +166,26 @@ type Guard struct {
 	// guids the serve's GM-unit allowlist must hold before a hand acts.
 	hire     string
 	extras   []string
+	bench    []string
 	summons  func() []string
+	logf     func(format string, args ...any)
 	mu       sync.Mutex
 	lastUnit string
+
+	// refusedKills counts the kill attempts the guard refused because the guid
+	// was not in this run's summon ledger (RefusedKills).
+	refusedKills int
+	// cleanup is the earlier run's summon rows `trials cleanup` named
+	// (AllowCleanupSummon); a normal run has none and trusts only its own.
+	cleanup map[string]cleanupSummon
+	// worldSeen is the world creatures already named in the ledger (fightcause.go).
+	worldSeen map[string]bool
+	// worldKillOK is the world creatures approved for the kill in flight,
+	// worldKills the kills this guard has spent of its bound, and spots the
+	// trial's start spots a world kill is measured from (worldkill.go).
+	worldKillOK map[string]bool
+	worldKills  int
+	spots       []startSpot
 }
 
 // GuardOptions carries the ledger, the marks file (for the gm rows), the
@@ -172,6 +202,9 @@ type GuardOptions struct {
 	DryRun  bool
 	Abort   func() string
 	OnGM    func(kind, text, target string)
+	// Log receives the named line of every fight cause the bench removes
+	// (fightcause.go); nil logs nothing.
+	Log func(format string, args ...any)
 }
 
 // AbortReason reports the runner's abort reason ("", while the run holds
@@ -188,7 +221,7 @@ func NewGuard(client *Client, opts GuardOptions) *Guard {
 	g := &Guard{client: client, ledger: opts.Ledger, marks: opts.Marks,
 		playerGUID: normGUIDOf(opts.PlayerGUID), dryRun: opts.DryRun,
 		aborted: opts.Abort, onGM: opts.OnGM, hire: normGUIDOf(opts.HireGUID),
-		summons: opts.Summons}
+		summons: opts.Summons, logf: opts.Log}
 	for _, e := range opts.ExtraGUIDs {
 		if v := normGUIDOf(e); v != "" {
 			g.extras = append(g.extras, v)
@@ -230,6 +263,104 @@ func (g *Guard) SetHire(guid string) {
 	g.hire = normGUIDOf(guid)
 }
 
+// SetExtras replaces the extra bots' guids once the setup knows them, so a
+// line that acts on an extra (combatstop ends its fight) finds it in the
+// trial's scope. An empty guid is dropped.
+func (g *Guard) SetExtras(guids []string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.extras = nil
+	for _, e := range guids {
+		if v := normGUIDOf(e); v != "" {
+			g.extras = append(g.extras, v)
+		}
+	}
+}
+
+// AddBench names one of the bench's own characters for the fight end only. The
+// setup and the teardown provision the hires before the run learns its hire and
+// extra guids, so `.combatstop <name>` on one of them is only possible once the
+// provisioner names it here. The character joins the unit scope the serve is
+// told (trial_units) and is accepted as the hire-class target of combatstop and
+// of nothing else: every other hand still needs the hire or an extra the run
+// named, so naming a bench character never widens what a hand may do. The
+// provisioner handles bench characters only (OnBench). An empty guid, the
+// session's own character and a guid already in scope change nothing.
+func (g *Guard) AddBench(guid string) {
+	v := normGUIDOf(guid)
+	if v == "" {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if v == g.playerGUID || v == g.hire {
+		return
+	}
+	for _, e := range g.extras {
+		if e == v {
+			return
+		}
+	}
+	for _, e := range g.bench {
+		if e == v {
+			return
+		}
+	}
+	g.bench = append(g.bench, v)
+}
+
+// BenchGUIDs is every guid the bench owns in this guard's scope: the session's
+// own character, the hire, the extras and the characters named through
+// AddBench. The trial's summons are not in it.
+func (g *Guard) BenchGUIDs() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []string
+	add := func(v string) {
+		if v == "" {
+			return
+		}
+		for _, e := range out {
+			if e == v {
+				return
+			}
+		}
+		out = append(out, v)
+	}
+	add(g.playerGUID)
+	add(g.hire)
+	for _, e := range g.extras {
+		add(e)
+	}
+	for _, e := range g.bench {
+		add(e)
+	}
+	return out
+}
+
+// Logf writes one line to the runner's log, when one is wired.
+func (g *Guard) Logf(format string, args ...any) {
+	if g != nil && g.logf != nil {
+		g.logf(format, args...)
+	}
+}
+
+// isBench reports whether guid was named through AddBench.
+func (g *Guard) isBench(guid string) bool {
+	v := normGUIDOf(guid)
+	if v == "" {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, e := range g.bench {
+		if e == v {
+			return true
+		}
+	}
+	return false
+}
+
 // normGUIDOf is the one guid normaliser of the bench: see canonGUID.
 func normGUIDOf(s string) string { return canonGUID(s) }
 
@@ -258,7 +389,11 @@ func (g *Guard) allowedTarget(kind string, class GuardTarget, target string) boo
 	// A hire or summon target must be one of this trial's own units: the
 	// serve's trial_units allowlist is the second barrier, not the only one.
 	if (class == TargetHire || class == TargetSummon) && g.where(tg) != class {
-		return false
+		// A bench character named through AddBench is a hire-class target of
+		// the fight end only.
+		if !(kind == "combatstop" && class == TargetHire && g.isBench(tg)) {
+			return false
+		}
 	}
 	return true
 }
@@ -306,6 +441,7 @@ var selectionKinds = map[string]bool{
 var unitLineKinds = map[string]bool{
 	"damage": true, "modify_hp": true, "modify_mana": true, "modify_rage": true,
 	"modify_energy": true, "aura": true, "unaura": true, "die": true,
+	"combatstop": true,
 }
 
 // scope is every guid this trial's GM hands may touch: the player, the hire,
@@ -313,7 +449,13 @@ var unitLineKinds = map[string]bool{
 func (g *Guard) scope() []string {
 	g.mu.Lock()
 	player, hire := g.playerGUID, g.hire
-	extras := append([]string(nil), g.extras...)
+	extras := append(append([]string(nil), g.extras...), g.bench...)
+	for v := range g.cleanup {
+		extras = append(extras, v)
+	}
+	for v := range g.worldKillOK {
+		extras = append(extras, v)
+	}
 	g.mu.Unlock()
 	seen := map[string]bool{}
 	var out []string
@@ -390,40 +532,61 @@ func (g *Guard) selectUnit(ctx context.Context, guid string) error {
 // single `gm` call site of this package. A line the core reads off the
 // selection selects its target first and proves the echo.
 func (g *Guard) Send(ctx context.Context, kind string, class GuardTarget, target string, args ...string) error {
+	_, err := g.sendLines(ctx, kind, class, target, args...)
+	return err
+}
+
+// sendLines is Send that also returns the reply lines the core printed.
+func (g *Guard) sendLines(ctx context.Context, kind string, class GuardTarget, target string, args ...string) ([]string, error) {
 	line, err := render(kind, args)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !g.allowedTarget(kind, class, target) {
-		return &GmRefused{Text: line}
+		if kind == "die" {
+			// `.die` kills the selected unit: the same ledger rule as Kill.
+			return nil, g.refuseKill(kind, target)
+		}
+		return nil, &GmRefused{Text: line}
 	}
 	if fn := g.abortFn(); fn != nil && fn() != "" {
-		return &Disconnected{err: fmt.Errorf("aborted: %s", fn())}
+		return nil, &Disconnected{err: fmt.Errorf("aborted: %s", fn())}
+	}
+	if kind == "die" {
+		// The same proof as Kill: the live unit is the creature the ledger
+		// recorded, not a world creature that reused the guid.
+		if err := g.proveSummonEntry(ctx, kind, target); err != nil {
+			return nil, err
+		}
+	}
+	if kind == "npc_add_temp" {
+		// The realm's start time is read once per run, before the first summon, so every summon row carries it.
+		g.ensureRealmStart(ctx)
 	}
 	if !g.dryRun {
 		if unitLineKinds[kind] {
 			if err := g.ensureUnits(ctx); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		if selectionKinds[kind] {
 			if err := g.selectUnit(ctx, target); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
 	g.record(kind, line, target)
 	if g.dryRun {
-		return nil
+		return nil, nil
 	}
-	err = g.client.GM(ctx, line) // the one gm call site in this package
+	lines, err := g.client.GM(ctx, line) // the one gm call site in this package
 	if kind == "learn" && IsAlreadyKnown(err) {
 		// A rerun on the same character finds the spell learned already: the core answers with its error text
 		// (cs_learn.cpp: LANG_YOU_KNOWN_SPELL). The goal of the line, the spell known, holds.
 		if g.marks != nil {
 			g.marks.Add(map[string]any{"kind": "gm_already_known", "kind_detail": kind, "target": targetOrNil(target)})
 		}
-		return nil
+		return nil, nil
 	}
 	if IsNoReply(err) {
 		// The line ran; this core prints nothing for it. The caller's
@@ -431,9 +594,9 @@ func (g *Guard) Send(ctx context.Context, kind string, class GuardTarget, target
 		if g.marks != nil {
 			g.marks.Add(map[string]any{"kind": "gm_silent", "kind_detail": kind, "target": targetOrNil(target)})
 		}
-		return nil
+		return nil, nil
 	}
-	return err
+	return lines, err
 }
 
 // record writes the marks and ledger rows of one GM action.
@@ -476,6 +639,12 @@ func (g *Guard) where(guid string) GuardTarget {
 			}
 		}
 	}
+	if _, ok := g.cleanup[v]; ok {
+		return TargetSummon
+	}
+	if g.worldKillOK[v] {
+		return TargetWorldCause
+	}
 	return ""
 }
 
@@ -507,12 +676,84 @@ func (g *Guard) hand(ctx context.Context, kind, guid string, want GuardTarget, c
 	return err
 }
 
-// Kill kills one ledgered summon through the serve's gm_kill hand. A guid
-// the repeat did not summon is refused before anything is sent.
+// Kill kills one ledgered summon through the serve's gm_kill hand. The bench
+// only ever kills a unit it summoned: a guid with no `summon` row in this run's
+// ledger (a world creature, a pet, a player, anything else) is refused here,
+// before anything is sent, logged and counted (RefusedKills). This is the one
+// gm_kill call site of the package.
 func (g *Guard) Kill(ctx context.Context, guid string) error {
+	if g.where(guid) != TargetSummon {
+		return g.refuseKill("gm_kill", guid)
+	}
+	if err := g.proveSummonEntry(ctx, "gm_kill", guid); err != nil {
+		return err
+	}
 	return g.hand(ctx, "gm_kill", guid, TargetSummon, func() error {
 		return g.client.GMKill(ctx, normGUIDOf(guid))
 	})
+}
+
+// proveSummonEntry is the last check before an irreversible kill: the ledger's
+// summon row for guid (this run's, with an entry) must match the live unit's
+// entry. A guid is only unique within one server uptime and the core reuses
+// them, so a row alone does not prove the unit now at that guid is the summon.
+// A refusal is counted and logged like any other refused kill; a unit read
+// that fails sends nothing and returns the read error. A dry run reads
+// nothing and proves nothing.
+func (g *Guard) proveSummonEntry(ctx context.Context, kind, guid string) error {
+	if g.dryRun {
+		return nil
+	}
+	if g.ledger == nil {
+		return g.refuseKill(kind, guid)
+	}
+	want, ok := g.ledger.SummonEntry(guid)
+	if !ok {
+		if row, isCleanup := g.cleanupRow(guid); isCleanup {
+			return g.proveCleanupSummon(ctx, kind, guid, row)
+		}
+		return g.refuseKillWhy(kind, guid, "its summon row records no entry")
+	}
+	u, err := g.client.Unit(ctx, guid)
+	if err != nil {
+		return fmt.Errorf("%s %s: the unit read before the kill failed: %w", kind, normGUIDOf(guid), err)
+	}
+	if u.Entry != want {
+		return g.refuseKillWhy(kind, guid, fmt.Sprintf("the unit now at that guid is entry %d, the ledgered summon is entry %d", u.Entry, want))
+	}
+	return nil
+}
+
+// refuseKill records one kill attempt on a guid that is not in this run's
+// summon ledger: a log line, a `kill_refused` ledger row and the counter. It
+// returns the refusal the caller reports.
+func (g *Guard) refuseKill(kind, guid string) error {
+	return g.refuseKillWhy(kind, guid, "")
+}
+
+// refuseKillWhy is refuseKill with the reason a ledgered guid was still
+// refused (an entry that does not match, an entry the row never recorded).
+func (g *Guard) refuseKillWhy(kind, guid, why string) error {
+	v := normGUIDOf(guid)
+	g.mu.Lock()
+	g.refusedKills++
+	g.mu.Unlock()
+	reason := "not a summon in this run's ledger"
+	if why != "" {
+		reason = why
+	}
+	g.Logf("%s %s refused: %s (the bench only kills its own summons)", kind, v, reason)
+	g.ledgerRow(map[string]any{"kind": "kill_refused", "action": kind, "guid": v, "ok": false,
+		"evidence": kind + " " + v + " refused: " + reason + "; nothing was sent"})
+	return &GmRefused{Text: kind + " " + v + " (" + reason + ")"}
+}
+
+// RefusedKills is the number of kill attempts this guard refused because the
+// target was not in the run's summon ledger.
+func (g *Guard) RefusedKills() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.refusedKills
 }
 
 // SetHP sets one in-scope unit's health through gm_set_hp (the core sets
@@ -540,8 +781,9 @@ func (g *Guard) SetCurrentHP(ctx context.Context, guid string, hp int) error {
 	})
 }
 
-// CombatLogWatch starts (unit, group) or stops (off) the core's GM combat-log watch. A start is held to the trial's
-// own scope; off names no unit and is allowed anywhere.
+// CombatLogWatch starts (unit, group) or stops (off) the core's GM combat-log watch. A start must name the hire
+// (or an extra): the core's `.gm combatlog` reads the selected unit and refuses the GM itself, so the session's own
+// character is never a target. off names no unit and is allowed anywhere.
 func (g *Guard) CombatLogWatch(ctx context.Context, guid, mode string) error {
 	switch mode {
 	case "off":
@@ -553,8 +795,8 @@ func (g *Guard) CombatLogWatch(ctx context.Context, guid, mode string) error {
 		return fmt.Errorf("gm_combatlog: mode must be unit, group or off")
 	}
 	class := g.where(guid)
-	if class != TargetSelf && class != TargetHire {
-		return &GmRefused{Text: "gm_combatlog " + guid + " (outside this trial's scope)"}
+	if class != TargetHire {
+		return &GmRefused{Text: "gm_combatlog " + guid + " (only the hire can be watched, never the GM itself)"}
 	}
 	return g.hand(ctx, "gm_combatlog", guid, class, func() error {
 		return g.client.GMCombatLog(ctx, normGUIDOf(guid), mode)

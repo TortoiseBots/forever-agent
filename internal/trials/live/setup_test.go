@@ -202,6 +202,9 @@ func scriptPriestSetup(s *setupFake) {
 	s.scriptTB(".tb learn 52943", "learn-begin "+tok,
 		"learn bot=Bheal spell=52943 result=learned name=Book%20of%20Prayer "+tok,
 		"learn-end bot=Bheal count=1 records=1 learned=1 "+tok)
+	// The pre-trial gear read: this fake wears nothing, so the snapshot is
+	// empty and the kit's give is what fails its count read below.
+	s.scriptTB(".tb gear", "gear-begin "+tok, "gear-end count=0 records=0 bots=1 target=Bheal "+tok)
 	s.scriptTB(".tb itemscan", "itemscan-begin "+tok,
 		"itemscan bot=Bheal item=17083 exists=yes name=Sweet%20Nectar class=0:0 inv=0 req=1 quality=1 ilvl=10 canequip=no why=EQUIP_ERR_CANT_EQUIP_EVER "+tok,
 		"itemscan-end bot=Bheal count=1 records=1 exist=1 canequip=0 "+tok)

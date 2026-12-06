@@ -206,8 +206,8 @@ func TestPlayerGearRetryPinsTheLostGivesInstance(t *testing.T) {
 			pinned += mv.GUID
 		}
 	}
-	if pinned != givenGUID {
-		t.Fatalf("the lost give's move must name the instance in the bags (%s), record: %+v", givenGUID, rec.Moves)
+	if pinned != itemCounter(givenGUID) {
+		t.Fatalf("the lost give's move must name the instance in the bags (%s), record: %+v", itemCounter(givenGUID), rec.Moves)
 	}
 	if problems := gw.teardown(t, rep); len(problems) > 0 {
 		t.Fatalf("the teardown must remove the pinned copy: %v", problems)

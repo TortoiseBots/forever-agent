@@ -15,6 +15,7 @@ package live
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/pjerra/forever-agent/internal/forever/command/tbcmd"
@@ -33,6 +34,9 @@ type dummyRun struct {
 	// strangerWhy is set when a real player came within reach: nothing is
 	// summoned or fought near them, and the repeat ends INVALID.
 	strangerWhy string
+	// spawnInvalid is the INVALID reason of a spawn that was never sent (an
+	// unreadable pre-spawn scan).
+	spawnInvalid string
 
 	duration float64
 }
@@ -88,6 +92,9 @@ func (t *dummyRun) run(ctx context.Context) (map[string]any, error) {
 	if guid == "" {
 		if t.strangerWhy != "" {
 			return map[string]any{"ok": false, "ended": "real_player", "invalid_reason": t.strangerWhy}, nil
+		}
+		if t.spawnInvalid != "" {
+			return map[string]any{"ok": false, "ended": "no dummy", "invalid_reason": t.spawnInvalid}, nil
 		}
 		return map[string]any{"ok": false, "ended": "no dummy",
 			"invalid_reason": "no dummy (the GM spawn never showed a unit)"}, nil
@@ -166,11 +173,13 @@ func (t *dummyRun) run(ctx context.Context) (map[string]any, error) {
 
 // summonDummy spawns the one fight target: a training dummy (or a passive
 // high-health creature the teardown kills). It reuses the tank summon's
-// claim: exactly one fresh unit of the entry, ledgered before anything
-// attacks it, so teardown kills exactly what this repeat spawned.
+// claim: a new unit of the entry within claimYards of the spawn point,
+// ledgered as a summon row before anything attacks it, so teardown kills
+// exactly what this repeat spawned and nothing else.
 //
-// Every error path after the command may have gone out ledgers what it can:
-// a lost reply is not proof the add did not run.
+// A failed before-scan spawns nothing. Every error path after the command may
+// have gone out names what it can as candidate rows (never kill rows): a lost
+// reply is not proof the add did not run.
 func (t *dummyRun) summonDummy(ctx context.Context, entry int) string {
 	// Never act near a real player: no spawn while one is in reach.
 	if why, near := t.strangerNear(ctx); near {
@@ -184,17 +193,19 @@ func (t *dummyRun) summonDummy(ctx context.Context, entry int) string {
 	}
 	before, beforeOK := t.unitsOfEntry(ctx, 30, entry)
 	if !beforeOK {
-		// Without the pre-spawn view a fresh unit cannot be told from an
-		// old one: nothing is claimed (an unknown spawn is counted, never
-		// guessed).
-		t.sit.logf("dummy entry %d: the pre-spawn unit scan failed", entry)
+		// Without the pre-spawn view a fresh unit cannot be told from a world
+		// creature of the same entry: nothing is spawned, nothing is claimed.
+		t.sit.logf("no dummy spawn: the pre-spawn unit scan of entry %d failed", entry)
+		t.spawnInvalid = "the unit list was unreadable before the dummy spawn (entry " + itoa(entry) +
+			"), so a new unit could not be told apart: nothing was spawned"
+		return ""
 	}
 	wall := t.r.Marks.NowISO()
 	if err := t.r.Guard.Send(ctx, "npc_add_temp", TargetNone, "", itoa(entry)); err != nil {
 		// The command may have run before the reply was lost (a refused
 		// reply, a disconnect mid-send): the spawn state is unknown, so it
-		// is counted unidentified and every fresh unit the entry shows is
-		// ledgered now for teardown.
+		// is counted unidentified and every new unit the entry shows is
+		// named as a candidate. A candidate is never killed.
 		t.r.Unidentified++
 		t.ledgerUncertainSpawn(ctx, entry, known, before, err)
 		if IsDisconnected(err) {
@@ -203,20 +214,16 @@ func (t *dummyRun) summonDummy(ctx context.Context, entry int) string {
 		t.sit.logf("npc add temp %d refused: %v", entry, err)
 		return ""
 	}
-	guid := ""
-	var seen []map[string]any
-	if beforeOK {
-		guid, seen = t.claim(ctx, wall, entry, 5*time.Second, known, before)
-	}
+	guid, seen := t.claim(ctx, wall, entry, 5*time.Second, known, before)
 	if guid == "" {
-		// The add went through, so something spawned: every fresh
-		// candidate is ledgered at once and teardown kills it. A spawn
-		// nobody can identify is counted and fails the teardown row.
+		// The add went through, so something spawned, but nothing new stands
+		// at the spawn point: the new units in view are only named
+		// (candidate rows), never killed. A spawn nobody can identify is
+		// counted and fails the teardown row.
 		t.ledgerCandidates(entry, seen, "")
-		if len(seen) == 0 {
-			t.r.Unidentified++
-		}
-		t.sit.logf("dummy entry %d: no unit claimed (new units in view: %d)", entry, len(seen))
+		t.r.Unidentified++
+		t.spawnInvalid = fmt.Sprintf("summon not identified: %d new unit(s) of entry %d, none provably the spawn (exactly one within %.0f yd is needed); nothing was killed", len(seen), entry, claimYards)
+		t.sit.logf("dummy entry %d: no unit claimed within %.0f yd of the spawn point (new units in view, never killed: %d)", entry, claimYards, len(seen))
 		return ""
 	}
 	// The claim is ledgered before anything else is read or done to it: a
@@ -248,8 +255,9 @@ func (t *dummyRun) unitsOfEntry(ctx context.Context, rangeYards float64, entry i
 }
 
 // ledgerUncertainSpawn records what a send error left behind: one read of
-// the entry's units, every fresh one ledgered for teardown. An unreadable
-// view ledgers nothing and says so.
+// the entry's units, every new one named as a candidate row. A candidate is
+// never a summon row and is never killed. An unreadable view names nothing and
+// says so.
 func (t *dummyRun) ledgerUncertainSpawn(ctx context.Context, entry int, known, before map[string]float64, sendErr error) {
 	after, ok := t.unitsOfEntry(ctx, 30, entry)
 	if !ok {
@@ -269,15 +277,11 @@ func (t *dummyRun) ledgerUncertainSpawn(ctx context.Context, entry int, known, b
 	t.ledgerCandidates(entry, seen, "the spawn reply was lost: "+sendErr.Error())
 }
 
-// ledgerCandidates ledgeres every fresh spawn candidate and records the
-// repeat's summon_unclaimed row (the ledger's kill list is the only handle
-// teardown has on an unclaimed spawn).
+// ledgerCandidates names every new unit of an unclaimed spawn as a candidate
+// row and records the repeat's summon_unclaimed row. The kill list is the
+// summon rows only; nothing here writes one.
 func (t *dummyRun) ledgerCandidates(entry int, seen []map[string]any, why string) {
-	for _, c := range seen {
-		if g, _ := c["guid"].(string); g != "" {
-			t.ledgerSummon(g, entry, map[string]any{"unclaimed": true})
-		}
-	}
+	ledgerCandidateRows(t.r.Ledger, entry, seen)
 	row := map[string]any{"kind": "summon_unclaimed", "entry": entry,
 		"new_units": seen, "arena": t.arenaRow()}
 	if why != "" {

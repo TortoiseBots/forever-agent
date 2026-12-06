@@ -235,7 +235,9 @@ func TestServeUnitAuras(t *testing.T) {
 }
 
 func TestAuraDiffRows(t *testing.T) {
-	// The dispatch's own rule: a gained aura is one row, a refresh is none, a removal is one.
+	// The dispatch's own rule: a gained aura is one `aura_applied` row; a snapshot repeating the running aura is
+	// no row; a re-application that resets its duration is one `aura_refreshed` row (never a second `aura_applied`,
+	// the aura was already on); a removal is one `aura_removed` row.
 	s := newSession(Options{Logf: func(string, ...any) {}}, &Report{Counts: make(map[string]int)}, context.Background())
 	defer s.pumpCancel()
 	unit := wire.GUID{Low: 0x11, High: 0x0100000000000000}
@@ -248,23 +250,31 @@ func TestAuraDiffRows(t *testing.T) {
 		s.handleCombat(worldconn.Packet{Core: wire.SMSGAuraUpdate, Payload: p})
 	}
 
-	send(buildAuraUpdate(unit, 0, 100))
+	send(buildAuraUpdateFrom(unit, unit, 0, 100, 1, 40000, 5000))
 	rows, _, _, _ := s.CombatLog().Since(0, 10)
-	if len(rows) != 1 || rows[0].Kind != "aura_applied" || rows[0].SpellID != 100 {
+	if len(rows) != 1 || rows[0].Kind != "aura_applied" || rows[0].SpellID != 100 || rows[0].RemainingMS != 5000 {
 		t.Fatalf("the gained aura wrote %+v", rows)
 	}
 	if rows[0].Target.GUID != unit.String() {
 		t.Fatalf("the aura row's target is %q, want %q", rows[0].Target.GUID, unit.String())
 	}
 
-	// A refresh carries the slot's data again: the aura was already on, so no row.
-	send(buildAuraUpdate(unit, 0, 100))
+	// A full snapshot repeats the running aura's data: the model takes it, but nothing landed and no row claims it.
+	send(buildAuraUpdateFrom(unit, unit, 0, 100, 1, 40000, 5000))
 	if rows, _, _, _ := s.CombatLog().Since(1, 10); len(rows) != 0 {
-		t.Fatalf("a refresh wrote %+v", rows)
+		t.Fatalf("a repeated snapshot wrote %+v", rows)
+	}
+
+	// A re-application resets the duration (the expiry moves later): one `aura_refreshed` row with the reset time.
+	send(buildAuraUpdateFrom(unit, unit, 0, 100, 1, 40000, 40000))
+	rows, _, _, _ = s.CombatLog().Since(1, 10)
+	if len(rows) != 1 || rows[0].Kind != "aura_refreshed" || rows[0].SpellID != 100 ||
+		rows[0].Target.GUID != unit.String() || rows[0].RemainingMS != 40000 {
+		t.Fatalf("the re-application wrote %+v", rows)
 	}
 
 	send(buildAuraRemove(unit, 0))
-	rows, _, _, _ = s.CombatLog().Since(1, 10)
+	rows, _, _, _ = s.CombatLog().Since(2, 10)
 	if len(rows) != 1 || rows[0].Kind != "aura_removed" || rows[0].SpellID != 100 {
 		t.Fatalf("the removal wrote %+v", rows)
 	}

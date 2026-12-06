@@ -70,6 +70,7 @@ func (t *dummyRun) acquireArena(ctx context.Context, level int) (*Arena, string)
 				t.sit.logf("arena %s quiet", a.ID)
 				t.arena = a
 				t.sit.hold(lock)
+				t.r.Guard.AddStartSpot(a.Map, a.X, a.Y, a.Z)
 				t.r.Marks.Add(map[string]any{"kind": "arena", "id": a.ID, "map": a.Map,
 					"x": a.X, "y": a.Y, "z": a.Z})
 				return a, ""
@@ -152,10 +153,11 @@ func (t *dummyRun) bringHire(ctx context.Context, name string) string {
 	return bringHires(ctx, t.tb, t.r, t.sit, t.arena)
 }
 
-// claim finds the unit an `.npc add temp` produced: a fresh unit of the
-// entry that was not in view before. Exactly one fresh unit is the summon
-// wherever it stands in the 30-yard scan; two or more need a unit within 3
-// yards of the player (the add spawns at the caster).
+// claim finds the unit an `.npc add temp` produced: the ONE fresh unit of the
+// entry in the whole scan (not in view before) AND it stands within
+// claimYards of the spawn point (the add spawns at the caster). With two or
+// more new units of the entry nothing is claimed; every new unit is returned
+// in seen as a candidate only and is never killed.
 func (t *dummyRun) claim(ctx context.Context, wall string, entry int, timeout time.Duration, known, before map[string]float64) (string, []map[string]any) {
 	_ = wall
 	deadline := t.sit.now().Add(timeout)
@@ -180,11 +182,12 @@ func (t *dummyRun) claim(ctx context.Context, wall string, entry int, timeout ti
 			}
 		}
 		sortUnits(fresh)
-		if len(fresh) > 0 && fresh[0].Distance <= 3 {
+		if len(fresh) == 1 && fresh[0].Distance <= claimYards {
 			return normGUIDOf(fresh[0].GUID), seen
 		}
-		if len(fresh) == 1 {
-			return normGUIDOf(fresh[0].GUID), seen
+		if len(fresh) > 1 {
+			// Two or more new units of the entry: none is provably the spawn, so nothing is claimed.
+			return "", seen
 		}
 		if !t.sit.now().Before(deadline) || ctx.Err() != nil {
 			return "", seen

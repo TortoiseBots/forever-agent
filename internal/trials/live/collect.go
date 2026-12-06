@@ -494,7 +494,10 @@ func (c *Collector) LastRawSeq() uint64 {
 	return max
 }
 
-// AuraOnSince reports a fresh `aura_applied` row for spell on target: its
+// AuraOnSince reports a fresh aura-on row for spell on target: an
+// `aura_applied` (the unit did not have it) or an `aura_refreshed` (the core
+// re-applied a copy already on; a refresh writes no `aura_applied` by
+// design, and its reset duration is the same landing for the trigger). Its
 // seq is past the cursor (a row with no seq never counts), it names exactly
 // target (a row with no target never counts, nor does another unit's), and
 // the pump took it at or after `since` (a stale row cannot prove a trigger).
@@ -506,7 +509,9 @@ func (c *Collector) AuraOnSince(seq uint64, spell int, target string, since time
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for i, row := range c.raw {
-		if kind, _ := row["kind"].(string); kind != "aura_applied" {
+		switch kind, _ := row["kind"].(string); kind {
+		case "aura_applied", "aura_refreshed":
+		default:
 			continue
 		}
 		if int(intOf(row["spell_id"])) != spell {

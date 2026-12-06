@@ -1,13 +1,16 @@
 package objects
 
-// The one region of PlayerData::WriteUpdate this client decodes: the quest log. A quest accepted, completed,
-// abandoned or changed by a GM line reaches the character only as a PlayerData update naming the log slot
-// (Player::SetQuestSlot and its siblings, Player.cpp:17727-17790), so a client that reads the log only from the
-// login create cannot know what the server holds. The mask is the Classic eleven-block header
-// (WriteClassicChangesMaskHeader, UpdateFields.cpp:1374-1399, remapped by ClassicPlayerDataBit, :2839-2851): bit 0 is
-// the group of bits 1-31, bit 26 is QuestLogQuestIdToIndex (TC bit 25), bit 57 the quest-log group (TC bit 53) and
-// bits 58-232 the 175 slots (TC bits 54-228). Any other set bit names a field this client does not walk, so
-// nothing is decoded and the block is left to its declared size.
+// The PlayerData regions of PlayerData::WriteUpdate this client decodes: the quest log and the VisibleItems entries.
+// A quest accepted, completed, abandoned or changed by a GM line reaches the character only as a PlayerData update
+// naming the log slot (Player::SetQuestSlot and its siblings, Player.cpp:17727-17790), so a client that reads the log
+// only from the login create cannot know what the server holds. An equipment change names the VisibleItems entries of
+// the slots it touched (Player::SetVisibleItemSlot, Player.cpp:13119-13136) in the PlayerData block it writes before
+// the ActivePlayerData block, so walking those entries is what lets the slots it moved be read at all. The mask is the
+// Classic eleven-block header (WriteClassicChangesMaskHeader, UpdateFields.cpp:1374-1399, remapped by
+// ClassicPlayerDataBit, :2839-2851): bit 0 is the group of bits 1-31, bit 26 is QuestLogQuestIdToIndex (TC bit 25),
+// bit 57 the quest-log group (TC bit 53) and bits 58-232 the 175 slots (TC bits 54-228); the VisibleItems group is the
+// core bit 229 with its 19 entries at 230-248. Any other set bit names a field this client does not walk, so nothing is
+// decoded and the block is left to its declared size.
 
 import (
 	"fmt"
@@ -26,7 +29,7 @@ const (
 // changes-mask bit (PlayerData::WriteUpdate, UpdateFields.cpp:2847-3200): -1 is an ObjectGuid, written packed. These
 // are the fields the core sets around a login (flags, guild data, logout time, ...), so a values update made of them
 // alone can be walked to its end and the ActivePlayerData behind it read. Every other field (the dynamic arrays, the
-// name, the nested structures, VisibleItems) is not walked.
+// name, the nested structures) is not walked; VisibleItems is stepped over entry by entry in readPlayerUpdate.
 var playerDataScalarBytes = func() map[int]int {
 	m := map[int]int{9: -1, 10: -1, 11: -1, 12: 8, 13: -1, 45: -1, 35: 8, 33: 1, 19: 1, 20: 1, 21: 1, 22: 1, 51: 1, 52: 1}
 	for _, c := range []int{14, 15, 16, 17, 18, 23, 24, 26, 27, 28, 29, 30, 31, 34, 37, 38, 39, 41, 42, 46} {
@@ -73,10 +76,11 @@ var playerDataCoreOf = func() map[int]int {
 	return m
 }()
 
-// readPlayerUpdate decodes a PlayerData update: the quest log, and every fixed-size field the core sets around a
-// login, so the update is walked to its end and the ActivePlayerData behind it can be read. It reports whether the
-// update was walked to its end; false means the block carries a field this client does not decode (Info.
-// QuestLogUndecoded then says whether quest-log slots were among them) and the caller must not read what follows it.
+// readPlayerUpdate decodes a PlayerData update: the quest log, the VisibleItems entries (stepped over; the display
+// data itself is the server's), and every fixed-size field the core sets around a login, so the update is walked to
+// its end and the ActivePlayerData behind it can be read. It reports whether the update was walked to its end; false
+// means the block carries a field this client does not decode (Info.QuestLogUndecoded then says whether quest-log
+// slots were among them) and the caller must not read what follows it.
 func (i *Info) readPlayerUpdate(b *wire.Buffer) (bool, error) {
 	present := b.ReadBits(playerDataMaskBlocks)
 	var blocks [playerDataMaskBlocks]uint32
@@ -114,6 +118,13 @@ func (i *Info) readPlayerUpdate(b *wire.Buffer) (bool, error) {
 			case core >= 54 && core < 54+questLogSlots:
 				has[core] = true
 				slots = append(slots, core-54)
+			case core > 229 && core <= 248:
+				// VisibleItems[0..18] (PlayerData::WriteUpdate, UpdateFields.cpp:3218-3228): the
+				// group bit 229 and one bit per changed entry, then one VisibleItem::WriteUpdate
+				// per entry. An equipment change marks the entry of every slot it touched
+				// (Player::SetVisibleItemSlot, Player.cpp:13119-13136), so this is the field that
+				// kept an equipment answer from being walked and the InvSlots behind it read.
+				has[core] = true
 			case playerDataScalarBytes[core] != 0:
 				has[core] = true
 			default:
@@ -190,6 +201,19 @@ func (i *Info) readPlayerUpdate(b *wire.Buffer) (bool, error) {
 		deltas[slot] = d
 	}
 	b.FlushBits()
+	// The VisibleItems entries follow the quest log in the structure's own order: one
+	// VisibleItem::WriteUpdate per changed entry, its own 12-bit mask and values
+	// (UpdateFields.cpp:876-935). Nothing of it is kept here; stepping over it lets the
+	// ActivePlayerData block behind this update be read, which is where an equipment
+	// change names the slots it moved.
+	for core := 230; core <= 248; core++ {
+		if has[core] {
+			i.readVisibleItemUpdate(b)
+		}
+	}
+	if err := b.Err(); err != nil {
+		return false, fmt.Errorf("player update visible items: %w", err)
+	}
 	for _, r := range [][2]int{{250, 255}, {307, 325}} {
 		for core := r[0]; core <= r[1]; core++ {
 			if has[core] {

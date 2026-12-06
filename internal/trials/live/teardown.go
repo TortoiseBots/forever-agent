@@ -251,6 +251,53 @@ func (r *Runner) repeatTeardown(ctx context.Context, rep *Repeat) []map[string]a
 	return rows
 }
 
+// killTeardownSummons kills every ledgered summon of the trial a repeat
+// teardown did not prove gone, through the guard's gm_kill hand (the command
+// the repeat teardown uses). It runs before the trial teardown touches a bench
+// character's kit: a summon left alive keeps its target fighting, and the
+// module refuses a removal on a character in combat (smoke 5, 2026-12-03). It
+// never claims a kill it did not verify: a summon still alive or unreadable
+// after the attempts is left to the character's own fight wait.
+func (r *Runner) killTeardownSummons(ctx context.Context, rep *Repeat) {
+	if rep == nil || rep.Client == nil || rep.Guard == nil || r.dry() {
+		return
+	}
+	only := r.repeatMobs(rep)
+	if len(only) == 0 {
+		return
+	}
+	states, err := r.summonStates(ctx, rep.Client, only)
+	if err != nil {
+		return
+	}
+	for range 2 {
+		var pending []string
+		for _, g := range only {
+			if states[normGUIDOf(g)] == "alive" {
+				pending = append(pending, normGUIDOf(g))
+			}
+		}
+		if len(pending) == 0 {
+			return
+		}
+		sent := false
+		for _, g := range pending {
+			if err := rep.Guard.Kill(ctx, g); err != nil {
+				r.logf("%s: gm_kill %s at the trial teardown: %v", rep.TrialID, g, err)
+				continue
+			}
+			sent = true
+		}
+		if !sent {
+			return
+		}
+		sleepCtx(ctx, 1500*time.Millisecond)
+		if states, err = r.summonStates(ctx, rep.Client, only); err != nil {
+			return
+		}
+	}
+}
+
 // summonStates maps guid -> alive|dead|gone|unknown. A read failure is the
 // caller's UNKNOWN, never "gone".
 func (r *Runner) summonStates(ctx context.Context, client *Client, guids []string) (map[string]string, error) {
@@ -309,6 +356,237 @@ func anyInCombat(ctx context.Context, client *Client) bool {
 	return false
 }
 
+// endTeardownFight ends every fight a bench character is still in once the
+// trial's own summons are dead. The units that keep such a fight alive are the
+// ones the bench never summoned: a world mob that wandered into the arena and
+// was attacked (or attacked the bench). Smoke 6 (2026-12-04, zero-rage
+// opening) left Bnwar in combat for minutes on a Shadowmaw Panther that
+// wandered in, and `.combatstop` cannot end a fight a live mob restarts the
+// moment the character leaves it.
+//
+// The fight ends by removing its cause (fightcause.go), not by waiting for the
+// server: the attackers are read from the unit rows, never assumed (a creature
+// in combat within 40 yd whose target is a bench character, or that a bench
+// character targets). The bench never kills a creature it did not summon
+// (smoke 10): a world creature is only named (log line and ledger row with its
+// entry and guid) and the fight is waited out. The trial's own summons were
+// killed by killTeardownSummons just before. Then each bench
+// character that fought gets `.combatstop` and a wait of up to 20 s on its own
+// combat state. A character that still fights is marked
+// (Provisioner.markStuck), its journal is kept, and the returned map stops the
+// sweep with a line "world creature in the fight: entry N" naming the
+// creature(s) still attacking. Nothing is claimed
+// on a read that fails: the gear steps' own fight rule still decides.
+func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provisioner, hires []hireTarget) map[string]string {
+	blocked := map[string]string{}
+	if rep == nil || rep.Client == nil || rep.Guard == nil || r.dry() {
+		return blocked
+	}
+	units, err := rep.Client.Units(ctx, 60)
+	if err != nil {
+		rep.Ledger.Add(map[string]any{"kind": "fight_end", "ok": false,
+			"evidence": "the unit read failed, so no attacker can be named: " + trimReason(err.Error())})
+		return blocked
+	}
+	byGUID := map[string]Unit{}
+	for _, u := range units {
+		if g := normGUIDOf(u.GUID); g != "" {
+			byGUID[g] = u
+		}
+	}
+	// `units` never lists the session's own character: its row comes from the
+	// status read, and its target can be the creature it fights.
+	playerName := ""
+	var ownSt *Status
+	if st, serr := rep.Client.StatusOf(ctx); serr == nil {
+		playerName = st.Character
+		ownSt = &st
+		if g := normGUIDOf(st.GUID); g != "" {
+			if _, ok := byGUID[g]; !ok {
+				byGUID[g] = Unit{GUID: st.GUID, Type: "player", InCombat: st.InCombat, Target: st.Target}
+			}
+		}
+	}
+	if playerName == "" {
+		playerName = rep.Player
+	}
+	bench := map[string]bool{}
+	benchName := map[string]string{}
+	addBench := func(g, name string) string {
+		v := normGUIDOf(g)
+		if v == "" {
+			return ""
+		}
+		bench[v] = true
+		if strings.TrimSpace(name) != "" {
+			benchName[v] = name
+		}
+		return v
+	}
+	addBench(rep.Guids.Player, playerName)
+	addBench(rep.Guids.Bot, rep.BotName)
+	addBench(rep.Guids.Pet, "")
+	for i, e := range rep.Guids.Extras {
+		name := ""
+		if i < len(rep.ExtraNames) {
+			name = rep.ExtraNames[i]
+		}
+		addBench(e, name)
+	}
+	for _, h := range hires {
+		if addBench(h.guid, h.name) == "" && prov != nil {
+			addBench(prov.benchGUIDOf(ctx, h.name), h.name)
+		}
+	}
+	// Every bench character the guard does not know yet is named to it, so the
+	// cause search (fightcause.go) sees the whole bench.
+	for g := range bench {
+		rep.Guard.AddBench(g)
+	}
+	// Step 1 (the trial's own summons) ran in killTeardownSummons. Step 2: every
+	// other creature that is in combat within 40 yd and has a bench character
+	// in its attack list is a world creature: named, never killed. Nothing is
+	// claimed from a read that fails.
+	anyFighting := false
+	for _, u := range byGUID {
+		if bench[normGUIDOf(u.GUID)] && u.InCombat {
+			anyFighting = true
+		}
+	}
+	// The cause pass costs nothing when no one fights: the same read that
+	// proved anyFighting decides it, and only a bench character in combat can
+	// have a creature keeping it there. Nothing below sends a hand otherwise.
+	var res fightCauseResult
+	if anyFighting {
+		res = removeFightCausesWith(ctx, rep.Client, rep.Guard, ownSt)
+		if res.ReadErr != "" {
+			rep.Ledger.Add(map[string]any{"kind": "fight_end", "ok": false,
+				"evidence": "the unit read failed, so no attacker can be named: " + res.ReadErr})
+		}
+	}
+	if !anyFighting && len(res.Killed) == 0 && len(res.Remaining) == 0 {
+		return blocked
+	}
+	// Step 3 and 4: each bench character that read in combat gets `.combatstop`
+	// and a wait of up to 20 s on its own combat state. A character that still
+	// fights is INVALID, naming the creatures that still attack it.
+	playerGUID := normGUIDOf(rep.Guard.PlayerGUID())
+	type stuckChar struct{ name, guid string }
+	var stuck []stuckChar
+	for b := range bench {
+		u, ok := byGUID[b]
+		if !ok || !u.InCombat {
+			continue
+		}
+		name := benchName[b]
+		if name == "" {
+			continue
+		}
+		why := ""
+		readable := true
+		switch {
+		case b == playerGUID:
+			st, serr := rep.Client.StatusOf(ctx)
+			switch {
+			case serr != nil:
+				readable = false
+			case st.InCombat:
+				why = endOwnFight(ctx, rep.Client, rep.Guard, st, fightEndWait, time.Second)
+			}
+		case prov != nil:
+			still, rd := prov.waitFightOver(ctx, name, b, 0)
+			switch {
+			case !rd:
+				readable = false
+			case still:
+				why = prov.endBenchCombat(ctx, name, b)
+			}
+		default:
+			readable = false
+		}
+		ev := "out of combat after the fight's cause was removed"
+		rowOK := readable && why == ""
+		if !readable {
+			ev = "the unit row cannot be read after the fight end, so the end is not proved"
+		} else if why != "" {
+			ev = fmt.Sprintf("%s is still in combat after its cause was removed and .combatstop: %s; its journal is kept and no later trial starts", name, why)
+			if len(res.Remaining) > 0 && !mentionsAttackers(why) {
+				ev = fmt.Sprintf("%s is still in combat after its cause was removed and .combatstop: %s; still attacking: %s; its journal is kept and no later trial starts", name, why, causeLabels(res.Remaining))
+			}
+			blocked[name] = ev
+			stuck = append(stuck, stuckChar{name: name, guid: b})
+			if prov != nil {
+				prov.markStuck(name, ev, nil)
+			}
+		}
+		rep.Ledger.Add(map[string]any{"kind": "fight_settle", "guid": b, "ok": rowOK, "evidence": ev})
+	}
+	// The run stops INVALID with a world creature still in the fight: the bench
+	// never kills it, so the only GM-safe hand left is `.combatstop` for each
+	// character it keeps fighting (the same line the fight end already uses),
+	// sent once more before the stop so the character is not left standing in
+	// a fight it can lose.
+	if len(stuck) > 0 && (len(res.World) > 0 || worldInReasons(blocked)) {
+		for _, c := range stuck {
+			class := TargetHire
+			if c.guid == playerGUID {
+				class = TargetSelf
+			}
+			// A spent fight-end context must not cancel the one hand that is
+			// left: it gets its own short bound.
+			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			err := rep.Guard.Send(cctx, "combatstop", class, c.guid, c.name)
+			cancel()
+			row := map[string]any{"kind": "fight_end", "action": "combatstop_on_invalid", "guid": c.guid,
+				"ok": err == nil, "evidence": ".combatstop " + c.name + " sent before the stop: a world creature is still in the fight and the bench never kills it"}
+			if err != nil {
+				row["evidence"] = ".combatstop " + c.name + " before the stop failed: " + trimReason(err.Error())
+			}
+			rep.Ledger.Add(row)
+		}
+	}
+	return blocked
+}
+
+// worldInReasons reports whether any fight-end reason names a world creature.
+func worldInReasons(blocked map[string]string) bool {
+	for _, why := range blocked {
+		if strings.Contains(why, worldCreatureReason) {
+			return true
+		}
+	}
+	return false
+}
+
+// unitNow is one fresh unit read, bounded on its own.
+func (r *Runner) unitNow(ctx context.Context, client *Client, guid string) (Unit, error) {
+	tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return client.Unit(tctx, guid)
+}
+
+// waitOutOfCombat polls one unit row until it reads out of combat or wait is
+// spent. (true, true) means it read out of combat, (false, true) that it still
+// fights, (false, false) that no row could be read.
+func (r *Runner) waitOutOfCombat(ctx context.Context, client *Client, guid string, wait time.Duration) (bool, bool) {
+	deadline := time.Now().Add(wait)
+	for {
+		tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		u, err := client.Unit(tctx, guid)
+		cancel()
+		if err != nil {
+			return false, false
+		}
+		if !u.InCombat {
+			return true, true
+		}
+		if !time.Now().Before(deadline) || ctx.Err() != nil {
+			return false, true
+		}
+		sleepCtx(ctx, 500*time.Millisecond)
+	}
+}
+
 // healFull refills the player (gm_set_hp with the character's own maximum,
 // the only value that leaves the maximum alone), the hire and the extras (the
 // module's hurt command at 100 percent, by name). Every unit is then read
@@ -352,7 +630,7 @@ func (r *Runner) healFull(ctx context.Context, rep *Repeat, tb *tbcmd.Client) ma
 		if tg.name == "" {
 			continue
 		}
-		if _, err := tb.FreeTextHurt(ctx, tg.name, 100); err != nil {
+		if _, err := hurtRaised(ctx, tb, r.Ledger, tg.name, 100, r.healWait(), r.healPoll()); err != nil {
 			fail(".tb hurt %s 100: %s", tg.name, trimReason(err.Error()))
 		}
 	}
@@ -374,6 +652,211 @@ func (r *Runner) healFull(ctx context.Context, rep *Repeat, tb *tbcmd.Client) ma
 	}
 	return map[string]any{"id": "healed_full", "ok": ok, "value": int(st.MaxHealth),
 		"evidence": strings.Join(evidence, "; ")}
+}
+
+// reviveHireIfDead is the teardown's revive: a hire the trial left dead (or
+// whose corpse the fight produced) is raised with the module's own `.tb
+// revive` and proved alive by a fresh `.tb state` before the item clear
+// touches it. An unreadable state is no proof of death: nothing is raised
+// then, and the release loop's own reads decide. A failed or unproved revive
+// says so; the caller blocks the character, so no later trial starts on a
+// corpse.
+func (r *Runner) reviveHireIfDead(ctx context.Context, tb *tbcmd.Client, name string) (bool, string) {
+	return reviveDeadHire(ctx, tb, r.Ledger, name, r.healWait(), r.healPoll())
+}
+
+// reviveDeadHire raises a character a fresh `.tb state` proves dead with the
+// module's own `.tb revive` (a name the module resolves inside the party) and
+// proves it alive by another `.tb state`, bounded by wait and poll. An
+// unreadable state is no proof of death: nothing is raised then. It is the one
+// revive routine: the teardown's (reviveHireIfDead, before the item clear) and
+// the sweep start's (bots.go startRevive, before a character's first trial).
+func reviveDeadHire(ctx context.Context, tb *tbcmd.Client, ledger *Ledger, name string, wait, poll time.Duration) (bool, string) {
+	if tb == nil {
+		return true, ""
+	}
+	bots, err := tb.State(ctx, name)
+	if err != nil {
+		return true, ""
+	}
+	dead := false
+	for _, b := range bots {
+		if strings.EqualFold(b.Name, name) {
+			dead = b.State == "dead"
+			break
+		}
+	}
+	if !dead {
+		return true, ""
+	}
+	return reviveProvenDead(ctx, tb, ledger, name, wait, poll)
+}
+
+// reviveProvenDead is the revive itself: the caller's fresh `.tb state` proved
+// the character dead, so the module's `.tb revive` is sent at once (no second
+// death read between the proof and the command) and an alive answer is proved
+// by another `.tb state`, bounded by wait and poll. It is shared by the
+// teardown's revive and the sweep's start raise so neither can lose a proved
+// death to a dropped read.
+func reviveProvenDead(ctx context.Context, tb *tbcmd.Client, ledger *Ledger, name string, wait, poll time.Duration) (bool, string) {
+	rep, rerr := tb.Revive(ctx, name)
+	if ledger != nil {
+		ledger.Add(map[string]any{"kind": "revived", "bot": name, "reply": fmt.Sprint(rep), "error": errText(rerr)})
+	}
+	if rerr != nil {
+		return false, ".tb revive " + name + ": " + tbErrText(rerr, nil)
+	}
+	return awaitAlive(ctx, tb, ledger, name, wait, poll)
+}
+
+// raiseForced is the raise of a bot the module itself refused as dead
+// (botDeadRefusal): a state read may still say alive and the refusal outranks
+// it, so `.tb revive` is sent at once and proved by awaitAlive. A revive the
+// module refuses for a character that a fresh state read shows alive needs no
+// raise: the caller sends its step again and that answer decides.
+func raiseForced(ctx context.Context, tb *tbcmd.Client, ledger *Ledger, name string, wait, poll time.Duration) (bool, string) {
+	rep, rerr := tb.Revive(ctx, name)
+	if ledger != nil {
+		ledger.Add(map[string]any{"kind": "revived", "bot": name, "forced": true, "reply": fmt.Sprint(rep), "error": errText(rerr)})
+	}
+	if rerr != nil {
+		if bots, serr := tb.State(ctx, name); serr == nil && botAlive(bots, name) {
+			return true, ""
+		}
+		return false, ".tb revive " + name + ": " + tbErrText(rerr, nil)
+	}
+	return awaitAlive(ctx, tb, ledger, name, wait, poll)
+}
+
+// awaitAlive proves a revive: a fresh `.tb state` must show the character
+// alive, read again every poll until wait is spent.
+func awaitAlive(ctx context.Context, tb *tbcmd.Client, ledger *Ledger, name string, wait, poll time.Duration) (bool, string) {
+	deadline := time.Now().Add(wait)
+	for {
+		if cerr := ctx.Err(); cerr != nil {
+			return false, "the revive of " + name + " cannot be proved alive: " + cerr.Error()
+		}
+		if bots, serr := tb.State(ctx, name); serr == nil && botAlive(bots, name) {
+			if ledger != nil {
+				ledger.Add(map[string]any{"kind": "revived", "bot": name, "ok": true,
+					"evidence": name + " is alive after .tb revive"})
+			}
+			return true, ""
+		}
+		if !time.Now().Before(deadline) {
+			return false, name + " is still dead after .tb revive"
+		}
+		time.Sleep(poll)
+	}
+}
+
+// botAlive reports that the state rows name the character and do not read dead.
+func botAlive(bots []tbcmd.BotState, name string) bool {
+	for _, b := range bots {
+		if strings.EqualFold(b.Name, name) {
+			return b.State != "dead"
+		}
+	}
+	return false
+}
+
+// botDeadRefusal reports the module's refusal of a step because the character
+// is dead: an equip or unequip answer names EQUIP_ERR_PLAYER_DEAD (player_dead),
+// a hurt answer says "<name> is dead". The error and the answer lines are read
+// together.
+func botDeadRefusal(err error, texts ...string) bool {
+	parts := append([]string{}, texts...)
+	if err != nil {
+		parts = append(parts, err.Error())
+	}
+	low := strings.ToLower(strings.Join(parts, " "))
+	return strings.Contains(low, "player_dead") || strings.Contains(low, "player dead") || strings.Contains(low, "is dead")
+}
+
+// botNotRaised is a bench character a gear or hurt step could not raise. The
+// step is not sent again, nothing is put back or removed on the character, and
+// the caller keeps its journal records for the next setup, which raises the
+// character and replays them.
+type botNotRaised struct {
+	Name  string
+	Why   string
+	Cause error
+}
+
+func (e *botNotRaised) Error() string {
+	msg := e.Name + " is dead and cannot be revived (" + e.Why + ")"
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+func (e *botNotRaised) Unwrap() error { return e.Cause }
+
+// asBotNotRaised reports whether err is, or wraps, a botNotRaised.
+func asBotNotRaised(err error) (*botNotRaised, bool) {
+	var nr *botNotRaised
+	if errors.As(err, &nr) {
+		return nr, true
+	}
+	return nil, false
+}
+
+// hurtRaised is FreeTextHurt for a bench bot: a refusal the module gives
+// because the bot is dead raises it once (raiseForced) and sends the hurt
+// again. A bot that cannot be raised answers with a botNotRaised error.
+func hurtRaised(ctx context.Context, tb *tbcmd.Client, ledger *Ledger, name string, pct uint8, wait, poll time.Duration) ([]string, error) {
+	lines, err := tb.FreeTextHurt(ctx, name, pct)
+	if !botDeadRefusal(err, lines...) {
+		return lines, err
+	}
+	if ok, why := raiseForced(ctx, tb, ledger, name, wait, poll); !ok {
+		return lines, &botNotRaised{Name: name, Why: why, Cause: err}
+	}
+	return tb.FreeTextHurt(ctx, name, pct)
+}
+
+// noteGearUnproved records that a gate before the clear kept the teardown
+// from checking the character's gear at all. It is not a difference (the worn
+// read was never taken), so it does not stop the sweep the way a failed check
+// does; the character is blocked, so no later trial fights on gear the bench
+// could not prove, and the problem names the missing proof instead of hiding
+// it. The ownership gate is kept: a foreign session is never read or touched.
+func (r *Runner) noteGearUnproved(rep *Repeat, name, why string, problems *[]string, blocked map[string]string) {
+	if _, ok := rep.GearBefore[strings.ToLower(strings.TrimSpace(name))]; !ok {
+		return
+	}
+	ev := "the gear check could not run: " + why
+	if r.gearUnproved == nil {
+		r.gearUnproved = map[string]string{}
+	}
+	r.gearUnproved[name] = ev
+	*problems = append(*problems, "gear of "+name+" not proved: "+trimReason(ev))
+	if prev := blocked[name]; prev != "" {
+		blocked[name] = prev + "; gear not proved"
+	} else {
+		blocked[name] = "gear not proved: " + trimReason(ev)
+	}
+	rep.Ledger.Add(map[string]any{"kind": "gear_restored", "bot": name, "ok": false, "evidence": ev})
+}
+
+// noteBotKept records a hire the teardown could not raise: the trial is INVALID
+// with the reason, and the character's gear records stay in its journal. The
+// character is not blocked, so the next setup raises it and replays them.
+func (r *Runner) noteBotKept(name, why string) {
+	if r.gearUnproved == nil {
+		r.gearUnproved = map[string]string{}
+	}
+	r.gearUnproved[name] = "dead and not revived, so its gear was not checked and its records are kept for the next setup (" + trimReason(why) + ")"
+}
+
+// noteGearNotRestored records a character whose own gear the teardown could
+// not prove back; RunTrial turns the trial INVALID and the sweep stops.
+func (r *Runner) noteGearNotRestored(name, why string) {
+	if r.gearNotRestored == nil {
+		r.gearNotRestored = map[string]string{}
+	}
+	r.gearNotRestored[name] = why
 }
 
 // waitFull reads one unit by guid until it is at full health or the wait is
@@ -432,56 +915,65 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 	hires := acquiredHires(rep)
 	prov := &Provisioner{Client: rep.Client, TB: tb, Ledger: rep.Ledger, Server: r.Server,
 		GrantPath: rep.GrantPath, GrantPerCharacter: rep.GrantPerCharacter, Player: rep.Player,
-		Account: rep.Account, SessionPath: rep.SessionPath, Trial: rep.TrialID,
+		Guard: rep.Guard, Account: rep.Account, SessionPath: rep.SessionPath, Trial: rep.TrialID,
 		Repeat: rep.Index, Baseline: rep.RunBaseline, OnBench: rep.OnBench, Run: rep.Run,
-		Blocked: rep.Blocked}
+		Blocked: rep.Blocked,
+		// Every teardown call gets its own bounded context: a clear with one
+		// recorded copy per item costs a read and a removal per copy, and a
+		// budget shared by the whole phase expired mid-clear in the live
+		// 2026-12-03 smoke, leaving the last removes (and every call after
+		// them) answered "cancelled: the call was aborted and the connection is
+		// closed". The factory carries no parent deadline on purpose: the
+		// phase deadline bounds the teardown as a whole, never one call that
+		// has already started.
+		Step: func() (context.Context, context.CancelFunc) {
+			return context.WithCancel(context.WithoutCancel(ctx))
+		},
+		Timeout: r.TeardownStep,
+	}
 	if prov.Server == "" {
 		prov.Server = rep.Server
 	}
 	if prov.Account == "" {
 		prov.Account = r.Account
 	}
-	// Items first, on the teardown context. Only the item instances a grant
-	// recorded are deleted, each by its own GUID on the exact character the
-	// grant names; a copy no record names (the hire's own, a merged stack) is
-	// never touched. A clear that cannot be proved is ledgered, its grants
-	// stay for the next run, and the teardown reports it. No count is read or
-	// used: the server's instance list is the only evidence.
-	//
-	// The clear runs only on a session the bench still owns: `.tb gear show`,
-	// `.tb unequip`, `.tb equip` and `.tb removeitem` all act on whatever
-	// session holds the character now, so a replacement login that appeared
-	// after acquisition would be mutated before the release loop's own check
-	// (sessions.go; the same gate decides both).
-	for _, h := range hires {
-		clearCtx, cancelClear := r.teardownCtx(ctx)
-		if owned, why := prov.benchOwned(clearCtx, h.name); !owned {
-			cancelClear()
-			ev := "left alone: " + why
-			r.logf("%s: items of %s not cleared: %s", trialID, h.name, ev)
-			problems = append(problems, "items of "+h.name+" not cleared: "+ev)
-			blocked[h.name] = "items not cleared: " + ev
-			rep.Ledger.Add(map[string]any{"kind": "items_cleared", "bot": h.name, "ok": false, "evidence": ev})
-			continue
-		}
-		clearEv, cleared := prov.ClearGiven(clearCtx, h.name)
-		cancelClear()
-		rep.Ledger.Add(map[string]any{"kind": "items_cleared", "bot": h.name, "ok": cleared, "evidence": clearEv})
-		if !cleared {
-			r.logf("%s: items of %s not cleared: %s", trialID, h.name, clearEv)
-			problems = append(problems, "items of "+h.name+" not cleared: "+trimReason(clearEv))
-			blocked[h.name] = "items not cleared: " + trimReason(clearEv)
-		}
+	// The bench's own fight ends before ANY gear move, the player's included:
+	// every summon a repeat teardown did not prove gone is killed (the trial's
+	// summons are the bench's units), then every creature still fighting a
+	// bench character is made to leave the fight with an evade/leash. The
+	// module refuses every removal on a character in combat, and a world mob
+	// that wandered into the arena (smoke 6, 2026-12-04) is not in the ledger:
+	// killing only the summons left Bnwar in combat for minutes, and
+	// `.combatstop` cannot end a fight a live mob restarts. A world creature is
+	// never killed; a fight the evade cannot end marks the character (its
+	// journal is kept) and stops the sweep, naming the creature.
+	summonsCtx, cancelSummons := r.teardownCtx(ctx)
+	r.killTeardownSummons(summonsCtx, rep)
+	cancelSummons()
+	fightCtx, cancelFight := r.teardownCtx(ctx)
+	fightBlocked := r.endTeardownFight(fightCtx, rep, prov, hires)
+	cancelFight()
+	for name, why := range fightBlocked {
+		problems = append(problems, "fight of "+name+" not ended: "+why)
 	}
 	// The player's own gear goes back, and the kit copies the bench gave are
-	// removed, at the end of every trial: the moves are the trial's own record
-	// (playergear.go) and the module's gear read proves each one. A copy the
-	// bench did not create is never removed; a move that cannot be undone
-	// stays in the record for the next run. The restore gets its own budget:
-	// the hire clear above may have used the whole teardown window.
+	// removed, FIRST: the undo list is the trial's own record (playergear.go),
+	// and the session that answers `.tb gear <player> show` is the bench's own
+	// connection, the one an interrupted run or a closed agent session ends
+	// first. The hires' item work below needs the same session and may take a
+	// whole teardown window per hire, so the player's record is settled before
+	// anything that could outlive the connection. A copy the bench did not
+	// create is never removed; a move that cannot be undone stays in the
+	// record for the next run.
+	//
+	// Each step gets a fresh bounded teardown context of its own, and an
+	// aborted call is retried on a live one instead of counting as an attempt:
+	// a teardown that spent its single budget left the last moves answering
+	// "cancelled: the call was aborted and the connection is closed". When
+	// nothing answers, the record is not settled, the trial is INVALID and the
+	// sweep stops before the next trial of this character.
 	player := ""
-	restoreCtx, cancelRestore := r.teardownCtx(ctx)
-	if st, serr := rep.Client.StatusOf(restoreCtx); serr == nil {
+	if st, serr := rep.Client.StatusOf(ctx); serr == nil {
 		player = st.Character
 	}
 	if player == "" {
@@ -496,19 +988,152 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 		if strings.TrimSpace(path) == "" {
 			path = playerGearPath(prov.Server, player)
 		}
-		ev, ok := restorePlayerGear(restoreCtx, rep, tb, path, player)
-		rep.Ledger.Add(map[string]any{"kind": "player_gear_restored", "player": player, "ok": ok, "evidence": ev})
-		if !ok {
-			r.logf("%s: player gear not restored: %s", trialID, ev)
-			problems = append(problems, "player gear not restored: "+trimReason(ev))
-			blocked[player] = "player gear not restored: " + trimReason(ev)
+		res := restorePlayerGear(ctx, rep, tb, path, player, r.teardownCtx)
+		rep.Ledger.Add(map[string]any{"kind": "player_gear_restored", "player": player,
+			"ok": res.OK && res.Diff == "", "evidence": res.Evidence})
+		switch {
+		case res.Lost != nil:
+			// The session is gone: the record was not settled and only a live
+			// session can finish it. The trial is INVALID and no later trial
+			// starts on the kit copies this one left.
+			why := "teardown connection lost: " + res.Lost.Error()
+			r.logf("%s: player gear not restored: %s", trialID, res.Evidence)
+			problems = append(problems, "player gear not restored: "+trimReason(why))
+			blocked[player] = "player gear not restored: " + trimReason(why)
+			r.noteGearNotRestored(player, why)
+		case res.Dead:
+			// The player is dead and the revive failed: no move was tried and
+			// the record (moves and snapshot) is kept as it was. The trial is
+			// INVALID with the reason; the character is NOT blocked, because
+			// the next trial's setup revives it and replays the record (the
+			// gear is put back there) instead of refusing to start.
+			r.logf("%s: player gear not restored: %s", trialID, res.Evidence)
+			problems = append(problems, "player gear not restored: "+trimReason(res.Evidence))
+			if r.gearUnproved == nil {
+				r.gearUnproved = map[string]string{}
+			}
+			r.gearUnproved[player] = res.Evidence
+		case res.Diff != "":
+			// A worn slot still differs from the pre-trial snapshot: the
+			// trial is INVALID and the sweep stops (a later trial must not
+			// start on a character whose own gear is not back).
+			r.logf("%s: player gear not restored: %s", trialID, res.Evidence)
+			problems = append(problems, "player gear not restored: "+trimReason(res.Evidence))
+			blocked[player] = "player gear not restored: " + trimReason(res.Evidence)
+			r.noteGearNotRestored(player, res.Diff)
+		case !res.OK:
+			r.logf("%s: player gear not restored: %s", trialID, res.Evidence)
+			problems = append(problems, "player gear not restored: "+trimReason(res.Evidence))
+			blocked[player] = "player gear not restored: " + trimReason(res.Evidence)
+			// The check could not run (a failed read): the trial is INVALID,
+			// the other trials are not stopped for an unread state.
+			if r.gearUnproved == nil {
+				r.gearUnproved = map[string]string{}
+			}
+			r.gearUnproved[player] = "the gear check could not run: " + res.Evidence
 		}
 	} else if rep.Guids.Player != "" || playerGearRecorded(rep.PlayerGearPath) {
 		// A record with moves is a character left changed: the verdict must
 		// say so even when the session's own character cannot be read.
 		problems = append(problems, "player gear not restored: the session's own character cannot be read")
 	}
-	cancelRestore()
+	// Items then, on the teardown context. Only the item instances a grant
+	// recorded are deleted, each by its own GUID on the exact character the
+	// grant names; a copy no record names (the hire's own, a merged stack) is
+	// never touched. A clear that cannot be proved is ledgered, its grants
+	// stay for the next run, and the teardown reports it. No count is read or
+	// used: the server's instance list is the only evidence.
+	//
+	// The clear runs only on a session the bench still owns: `.tb gear show`,
+	// `.tb unequip`, `.tb equip` and `.tb removeitem` all act on whatever
+	// session holds the character now, so a replacement login that appeared
+	// after acquisition would be mutated before the release loop's own check
+	// (sessions.go; the same gate decides both).
+	//
+	// The bench's own fight already ended above, before the player's record;
+	// each character is polled out of combat again here (bounded) because the
+	// player's gear work gave a leftover attacker time to resume. A fight that
+	// outlasts the wait is only reported here: the gear step's own rule on it
+	// (its 60 s wait, one `.combatstop`, then the mark and the kept journal)
+	// still decides.
+	for _, h := range hires {
+		clearCtx, cancelClear := r.teardownCtx(ctx)
+		if owned, why := prov.benchOwned(clearCtx, h.name); !owned {
+			cancelClear()
+			ev := "left alone: " + why
+			r.logf("%s: items of %s not cleared: %s", trialID, h.name, ev)
+			problems = append(problems, "items of "+h.name+" not cleared: "+ev)
+			blocked[h.name] = "items not cleared: " + ev
+			rep.Ledger.Add(map[string]any{"kind": "items_cleared", "bot": h.name, "ok": false, "evidence": ev})
+			r.noteGearUnproved(rep, h.name, "the session is not the bench's, so its gear was not read", &problems, blocked)
+			continue
+		}
+		cancelClear()
+		// A hire the trial left dead is raised before the clear touches it: a
+		// corpse refuses the equips that put its own gear back. Only a session
+		// the bench still owns is touched (the gate above).
+		reviveCtx, cancelRevive := r.teardownCtx(ctx)
+		if revived, why := r.reviveHireIfDead(reviveCtx, tb, h.name); !revived {
+			cancelRevive()
+			r.logf("%s: revive of %s: %s", trialID, h.name, why)
+			problems = append(problems, "revive of "+h.name+" not proved: "+trimReason(why))
+			rep.Ledger.Add(map[string]any{"kind": "revived", "bot": h.name, "ok": false, "evidence": why})
+			// Not blocked, and no item or gear step went out on it: the records
+			// stay in its journal, the trial is INVALID with this reason, and
+			// the next setup raises the character and replays them.
+			r.noteBotKept(h.name, why)
+			continue
+		}
+		cancelRevive()
+		// The trial's summons are dead; wait (bounded, teardownCombatWait) for
+		// the character's own unit row to read out of combat before its kit is
+		// touched. A fight that outlasts the wait is only reported here: the
+		// gear step's own rule on it (its 60 s wait, one `.combatstop`, then
+		// the mark and the kept journal) still decides.
+		settleCtx, cancelSettle := r.teardownCtx(ctx)
+		settleWhy := prov.settleBenchCombat(settleCtx, h.name)
+		cancelSettle()
+		settleEv := "out of combat before the kit"
+		if settleWhy != "" {
+			settleEv = settleWhy
+		}
+		rep.Ledger.Add(map[string]any{"kind": "combat_settle", "bot": h.name,
+			"ok": settleWhy == "", "evidence": settleEv})
+		clearCtx, cancelClear = r.teardownCtx(ctx)
+		clearEv, cleared := prov.ClearGiven(clearCtx, h.name)
+		cancelClear()
+		rep.Ledger.Add(map[string]any{"kind": "items_cleared", "bot": h.name, "ok": cleared, "evidence": clearEv})
+		if !cleared {
+			r.logf("%s: items of %s not cleared: %s", trialID, h.name, clearEv)
+			problems = append(problems, "items of "+h.name+" not cleared: "+trimReason(clearEv))
+			blocked[h.name] = "items not cleared: " + trimReason(clearEv)
+		}
+		// The teardown ends the trial's item work with the gear check: every
+		// slot of the pre-trial snapshot must wear the same instance again,
+		// and a piece the journals missed (a give the module equipped over it,
+		// a lost record) is put back here by its own instance. A slot that
+		// still differs leaves the character unusable for later trials: the
+		// trial is INVALID and the sweep stops.
+		if before, ok := rep.GearBefore[strings.ToLower(strings.TrimSpace(h.name))]; ok {
+			gearCtx, cancelGear := r.teardownCtx(ctx)
+			checked, gearEv := prov.restoreTrialGear(gearCtx, h.name, before, cleared)
+			cancelGear()
+			rep.Ledger.Add(map[string]any{"kind": "gear_restored", "bot": h.name, "ok": checked == gearRestored, "evidence": gearEv})
+			switch checked {
+			case gearMismatch:
+				// A slot is still different: the sweep stops.
+				r.logf("%s: gear of %s not restored: %s", trialID, h.name, gearEv)
+				problems = append(problems, "gear of "+h.name+" not restored: "+trimReason(gearEv))
+				blocked[h.name] = "gear not restored: " + trimReason(gearEv)
+				r.noteGearNotRestored(h.name, gearEv)
+			case gearUnproved:
+				// The check could not run: the trial is INVALID but the other
+				// trials are not stopped for an unread state.
+				r.logf("%s: gear of %s not proved: %s", trialID, h.name, gearEv)
+				r.noteGearUnproved(rep, h.name, gearEv, &problems, blocked)
+			}
+		}
+	}
 	// The release steps then run on a fresh teardown context of their own,
 	// one per hire: the clear may use its whole window, and one hire whose
 	// logout waits its window out must not spend the next hire's. Starting
@@ -584,6 +1209,12 @@ func (r *Runner) trialTeardownWith(ctx context.Context, rep *Repeat, trialID str
 		if player != "" {
 			blocked[player] = "forced role not cleared: " + trimReason(roleErr.Error())
 		}
+	}
+	// The fight-end reason is the root cause of a dirty character and names
+	// the creature (entry, guid) the sweep must carry: it goes last, over the
+	// shorter reason a later step added for the same character.
+	for name, why := range fightBlocked {
+		blocked[name] = why
 	}
 	// One trial is one run for the item baseline: the next trial on this
 	// runner reads its own counts and marks its own gives, never this

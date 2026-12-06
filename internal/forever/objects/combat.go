@@ -113,10 +113,15 @@ func (o *Object) auraLocked() map[uint16]*Aura {
 type AuraChangeKind uint8
 
 const (
-	// AuraRefreshed is a known slot whose data came again (a re-application, a new expiry). The combat log writes no
-	// row for it: the aura was already on.
+	// AuraRefreshed is a known slot whose data came again as a re-application (a reset expiry, a gained stack or a
+	// changed spell), not as a snapshot repeating the running aura and not as a consumed stack (auraReapplied
+	// decides). A full snapshot (UpdateAll) never reports one: it only reconciles the model, because its remaining
+	// time was stamped when the server sent it and a delayed copy would read as a reset. The session writes an
+	// `aura_refreshed` row for it: a re-application is a fresh landing for a rule that triggers on the aura, and the
+	// core writes no `aura_applied` for it.
 	AuraRefreshed AuraChangeKind = iota
-	// AuraAdded is a slot the unit did not have.
+	// AuraAdded is a slot the unit did not have, learned from an incremental update (a full snapshot adds its
+	// slots silently: the aura may have been running before this session looked).
 	AuraAdded
 	// AuraRemoved is a slot the update cleared.
 	AuraRemoved
@@ -168,7 +173,7 @@ func (w *World) ApplyAuraUpdate(u *combat.AuraUpdate, now time.Time) []AuraChang
 			}
 			continue
 		}
-		_, exists := auras[info.Slot]
+		old, exists := auras[info.Slot]
 		if !exists && len(auras) >= maxAurasPerUnit {
 			continue // the cap: a new slot is dropped, an existing one still updates
 		}
@@ -196,6 +201,19 @@ func (w *World) ApplyAuraUpdate(u *combat.AuraUpdate, now time.Time) []AuraChang
 			}
 		}
 		auras[info.Slot] = a
+		if u.UpdateAll {
+			// A full snapshot only reconciles the model. Its remaining time
+			// was stamped when the server sent it, so a delayed copy would
+			// look like a reset; and a slot the model did not hold yet may be
+			// an aura that was already running before this session looked.
+			// Neither may claim a landing.
+			continue
+		}
+		if exists && !auraReapplied(old, a) {
+			// An incremental update repeating the running aura is no change
+			// either: the model takes the new data, but nothing landed.
+			continue
+		}
 		kind := AuraRefreshed
 		if !exists {
 			kind = AuraAdded
@@ -217,6 +235,28 @@ func (w *World) ApplyAuraUpdate(u *combat.AuraUpdate, now time.Time) []AuraChang
 		w.resurrections++
 	}
 	return changes
+}
+
+// auraReapplied reports whether an incremental update to a slot the unit already had is a re-application (a
+// landing) rather than a snapshot repeating the running aura: the spell or cast level changed, a stack was gained,
+// or the duration's expiry moved later by more than a second. A stack loss (a charge consumed) is never a landing,
+// even when its packet's remaining time looks longer after a delay; a repeated snapshot is no landing either. A
+// rule that triggers on the aura must not count a trigger that never happened. Full snapshots never reach this
+// test as a landing (ApplyAuraUpdate only reconciles them).
+func auraReapplied(old, cur *Aura) bool {
+	if cur.Applications < old.Applications {
+		// A consumed charge is never a landing, even when the packet's
+		// remaining time looks longer (a delayed packet shifts the expiry by
+		// its own delay).
+		return false
+	}
+	if old.SpellID != cur.SpellID || old.CastLevel != cur.CastLevel || cur.Applications > old.Applications {
+		return true
+	}
+	if !old.HasDuration || !cur.HasDuration {
+		return false
+	}
+	return cur.ExpiresAt.Sub(old.ExpiresAt) > time.Second
 }
 
 // ApplyPowerUpdate applies SMSG_POWER_UPDATE to the unit's power bar. The packet names a power TYPE

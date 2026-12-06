@@ -45,6 +45,8 @@ type fakeServe struct {
 	ownUnit map[string]any
 	// botFn, when set, answers `.bot` lines routed directly through Client.botLine.
 	botFn func(line string) []string
+	// gmFn, when set, answers `gm` lines with the reply lines it returns (nil: the empty answer).
+	gmFn func(text string) []string
 }
 
 type fakeCall struct {
@@ -164,6 +166,21 @@ func (f *fakeServe) handle(w http.ResponseWriter, r *http.Request) {
 	if answer != nil {
 		writeRPCResult(w, req.ID, answer)
 		return
+	}
+	if req.Method == "gm" {
+		f.mu.Lock()
+		fn := f.gmFn
+		f.mu.Unlock()
+		if fn != nil {
+			var p struct {
+				Text string `json:"text"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			if lines := fn(p.Text); lines != nil {
+				writeRPCResult(w, req.ID, map[string]any{"sent": p.Text, "lines": lines, "complete": true})
+				return
+			}
+		}
 	}
 	switch req.Method {
 	case "status":
@@ -287,7 +304,8 @@ func (f *fakeServe) handle(w http.ResponseWriter, r *http.Request) {
 			lines, complete = lines[:limit], false
 		}
 		writeRPCResult(w, req.ID, map[string]any{"sent": p.Line, "complete": complete, "lines": lines})
-	case "gm", "chat", "tbm", "cast", "gm_kill", "gm_set_hp", "gm_aura", "gm_combatlog", "attack", "stop_attack", "expect_item_change":
+	case "gm", "chat", "tbm", "cast", "gm_kill", "gm_set_hp", "gm_aura", "gm_combatlog", "gm_evade",
+		"attack", "stop_attack", "expect_item_change":
 		writeRPCResult(w, req.ID, map[string]any{})
 	default:
 		writeRPCError(w, req.ID, -32601, "method not found: "+req.Method)

@@ -137,6 +137,10 @@ type Options struct {
 	// Confirm, when set on a tokenless run, is asked each time the pump looks: true ends the run at once as
 	// confirmed (End "confirmed"), the effect having been seen by the caller itself.
 	Confirm func() bool
+	// BeforeSend, when set, runs on the channel after any pending reply drain and immediately before the line is
+	// written. An error sends nothing and ends the run with it. A caller whose line must still be true of the
+	// world uses it to re-prove that state on the latest model the drain delivered, not on one read earlier.
+	BeforeSend func() error
 	// BareBody, when set on a token run, also takes the module's untagged lines of that record kind ("bg" accepts
 	// "bg: ..." and "bg bot=..." rows) as part of the reply. A module that tags only its end line (the battleground
 	// status) would otherwise lose every body row to the "somebody else's line" rule. A line that carries another
@@ -336,6 +340,11 @@ func (s *Session) runLocked(ctx context.Context, line string, opts Options) (*Re
 		}
 		// The wait above is the whole rule: no earlier run's tail can still be pending now.
 		opts.allowRefusal = true
+	}
+	if opts.BeforeSend != nil {
+		if err := opts.BeforeSend(); err != nil {
+			return nil, err
+		}
 	}
 	rep, err := Run(ctx, s.conn, line, opts)
 	s.noteTail(rep, opts)

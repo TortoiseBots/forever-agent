@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,6 +30,53 @@ func logIncompleteReason(err error) (string, bool) {
 		return err.Error(), true
 	}
 	return "", false
+}
+
+// combatLogMode is the combat-log watch mode for the hire: "group" when the
+// serve's party roster lists the hire (the watch then covers every member),
+// "unit" when it does not or the roster cannot be read.
+func combatLogMode(ctx context.Context, c *Client, hire string) string {
+	rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	info, err := c.Party(rctx)
+	if err != nil || !info.InGroup {
+		return "unit"
+	}
+	for _, m := range info.Members {
+		if normGUIDOf(m.GUID) == hire {
+			return "group"
+		}
+	}
+	return "unit"
+}
+
+// startCombatLogWatch starts the core's GM combat-log watch on the hire (mode
+// "group" when the hire is in the bench party, else "unit") and returns the
+// watch error text ("" when it started) and the setup.json `log_incomplete`
+// text ("" unless the core has no such command). It never watches the GM.
+func (r *Runner) startCombatLogWatch(ctx context.Context, guard *Guard, hire, id string, index int) (watchErr, incomplete string) {
+	mode := combatLogMode(ctx, r.Client, hire)
+	err := guard.CombatLogWatch(ctx, hire, mode)
+	if err == nil || IsDisconnected(err) {
+		return "", ""
+	}
+	if reason, no := logIncompleteReason(err); no {
+		r.logf("%s rep%d: combat-log watch: %v (the core has no command; the log is in range only)", id, index, err)
+		return err.Error(), trimLen(reason, 200)
+	}
+	r.logf("%s rep%d: combat-log watch failed: %v (the repeat goes on; the log may be in range only)", id, index, err)
+	return err.Error(), ""
+}
+
+// noEventsReason is the setup.json `log_incomplete` text for a repeat whose
+// combat-log watch failed and whose recording holds no event row: "" when the
+// watch started, when the recording holds rows, or when log_incomplete is
+// already set.
+func noEventsReason(watchErr string, rawRows int, already string) string {
+	if watchErr == "" || rawRows > 0 || already != "" {
+		return ""
+	}
+	return "the watch failed (" + trimLen(watchErr, 120) + ") and the recording holds no event row"
 }
 
 // Setup is one repeat's setup phase: read-backs that build setup.json
@@ -93,6 +142,11 @@ type Repeat struct {
 	GrantPerCharacter bool
 	SessionPath       string
 	PlayerGearPath    string
+	// GearLandings is where this process's module unequip answers put the
+	// pieces the bench took off (playergear.go): the put-back reads it when the
+	// client's inventory cannot place the piece, and it dies with the run so a
+	// later one never swaps a position the server has reused.
+	GearLandings *gearLandings
 
 	// RunBaseline is this run's per-character, per-item baseline, and OnBench
 	// says whether a character is named in the slots file (baseline.go): the
@@ -107,6 +161,18 @@ type Repeat struct {
 	// dirty: a block stops only the trials that would use that character.
 	Blocked *BlockedCharacters
 
+	// SweepStart is the sweep's once-per-character start raise (sweep.go): a
+	// character already dead when the sweep started is revived before its
+	// first trial, because no teardown of this run will raise it. nil outside
+	// a sweep.
+	SweepStart *SweepStart
+
+	// GearBefore is the trial's pre-trial worn gear per character (lower-case
+	// name -> slot -> instance), read before the first kit give. The teardown
+	// proves every slot back and restores what a journal missed; a slot that
+	// stays different makes the trial INVALID and stops the sweep.
+	GearBefore map[string]map[int]tbcmd.GearSlot
+
 	// Server is the test server's name (item grants are per server).
 	Server string
 
@@ -118,6 +184,14 @@ type Repeat struct {
 	// ExtraChecks are the situation's own read-backs (mobs_ready); the
 	// repeat appends them to setup.json's checks when the situation ends.
 	ExtraChecks []map[string]any
+}
+
+// gearLandings is this repeat's landing store, created on first use.
+func (r *Repeat) gearLandings() *gearLandings {
+	if r.GearLandings == nil {
+		r.GearLandings = newGearLandings()
+	}
+	return r.GearLandings
 }
 
 // Runner owns one trials run: the out dir, the client, and the interfaces
@@ -152,10 +226,15 @@ type Runner struct {
 	// TeardownAbort, when set, is the only abort the teardown's GM hands
 	// honour (nil: none, so Ctrl-C cannot cancel the kills).
 	TeardownTimeout time.Duration
-	TeardownWait    time.Duration
-	TeardownPoll    time.Duration
-	LogoutWait      time.Duration
-	TeardownAbort   func() string
+	// TeardownStep bounds ONE teardown call (a bot gear read, an itemscan, a
+	// removal); 0 is the provisioner's own 20 s. Every call gets a fresh
+	// context, so a clear that needs many calls cannot run out of a shared
+	// budget before its last copy is removed.
+	TeardownStep  time.Duration
+	TeardownWait  time.Duration
+	TeardownPoll  time.Duration
+	LogoutWait    time.Duration
+	TeardownAbort func() string
 
 	// Abort reports why the run must stop (a lost lease renewal, an
 	// interrupt): runRepeat checks it before every repeat and the guard
@@ -171,6 +250,18 @@ type Runner struct {
 	Bench    map[string]bool
 	Baseline *RunBaseline
 	Blocked  *BlockedCharacters
+	// SweepStart is the sweep's set of bench characters whose start revive
+	// was already attempted (sweep.go); RunSweep sets it on every runner, and
+	// it reaches the repeat as Repeat.SweepStart. nil in a single trial run.
+	SweepStart *SweepStart
+
+	// trialGear is this trial's pre-trial worn gear, shared by every repeat
+	// (a later repeat must not overwrite the state before the first kit give).
+	// gearNotRestored names the characters whose own gear the teardown could
+	// not prove back: the trial's verdict is INVALID and the sweep stops.
+	trialGear       map[string]map[int]tbcmd.GearSlot
+	gearNotRestored map[string]string
+	gearUnproved    map[string]string
 
 	started    string
 	runID      string
@@ -312,6 +403,9 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 	// per trial: a hire of an earlier repeat is still released when a later
 	// repeat never provisions one.
 	r.trialHires = nil
+	r.trialGear = map[string]map[int]tbcmd.GearSlot{}
+	r.gearNotRestored = nil
+	r.gearUnproved = nil
 	tornDown := false
 	var unproven []string
 	var teardownBlocked map[string]string
@@ -333,6 +427,17 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 		}
 	}
 	defer teardownTrial()
+	// The gear check is pending until this attempt's teardown has published
+	// (or cleared) its verdict: a process killed in between leaves the marker
+	// beside the repeats, and a score (the runner's own, the sweep's card
+	// pass, a later offline rescore) reads it and keeps the trial INVALID
+	// instead of passing evidence whose gear was never proved back.
+	if err := writeGearCheckPending(trialDir); err != nil {
+		return nil, err
+	}
+	clearGearCheck := func() error {
+		return removeFile(joinPath(trialDir, score.GearCheckPendingFile))
+	}
 	var trialErr error
 	skipNeeds := ""
 	for i := 1; i <= repeats; i++ {
@@ -365,12 +470,40 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 			r.logf("%s: RUN.json after a skip: %v", id, werr)
 		}
 		doc := map[string]any{"trial": id, "verdict": "SKIPPED", "needs": skipNeeds}
+		if reason, gearFailed := r.gearScoreReason(); gearFailed {
+			// The kit was given before the skip and the teardown could not
+			// prove the character's own gear back: that outranks the skip.
+			doc["verdict"] = "INVALID"
+			doc["verdict_reason"] = reason
+			if werr := r.writeGearFailure(trialDir); werr != nil {
+				return nil, r.trialFailure(id, werr, unproven, teardownBlocked)
+			}
+		}
+		if werr := clearGearCheck(); werr != nil {
+			return nil, r.trialFailure(id, werr, unproven, teardownBlocked)
+		}
+		// A skipped attempt does not clear an earlier run's gear note: the
+		// folder may still hold earlier repeats the scorer reads.
 		if len(unproven) > 0 {
-			return doc, &TeardownUnproven{Trial: id, Problems: unproven, Blocked: teardownBlocked}
+			return doc, r.teardownUnproven(id, nil, unproven, teardownBlocked)
 		}
 		return doc, nil
 	}
 	teardownTrial()
+	// The gear verdict is published (or a clean teardown clears an earlier
+	// run's note) BEFORE the rest of the way out: an aborted repeat and a
+	// normal score must leave the same invalidation behind, and a failed
+	// write is a stop, not a note in the log.
+	if _, gearFailed := r.gearScoreReason(); gearFailed {
+		if werr := r.writeGearFailure(trialDir); werr != nil {
+			return nil, r.trialFailure(id, werr, unproven, teardownBlocked)
+		}
+	}
+	// The teardown ran and its gear verdict is on disk (or cleared below):
+	// the check is no longer pending, whatever the trial's own outcome.
+	if werr := clearGearCheck(); werr != nil {
+		return nil, r.trialFailure(id, werr, unproven, teardownBlocked)
+	}
 	if trialErr != nil {
 		// The repeat ended early (an aborted call, a lost session). The
 		// teardown still ran: its problems must not vanish with the early
@@ -381,9 +514,19 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 			r.logf("%s: RUN.json after an aborted trial: %v", id, werr)
 		}
 		if len(unproven) > 0 {
-			return nil, &TeardownUnproven{Trial: id, Problems: unproven, Blocked: teardownBlocked, Cause: trialErr}
+			return nil, r.teardownUnproven(id, trialErr, unproven, teardownBlocked)
 		}
 		return nil, trialErr
+	}
+	if _, gearFailed := r.gearScoreReason(); !gearFailed && !extraRepEntries(trialDir, repeats) {
+		// A completed, clean attempt clears an earlier run's gear note before
+		// its score reads it — but only when it replaced every repeat the
+		// scorer can consume. An aborted attempt, or one that left a repeat of
+		// an earlier run behind, keeps the note: a failed rerun must not strip
+		// the invalidation off evidence it did not replace.
+		if werr := removeFile(joinPath(trialDir, score.GearNotRestoredFile)); werr != nil {
+			return nil, r.trialFailure(id, werr, unproven, teardownBlocked)
+		}
 	}
 	var doc map[string]any
 	if kindOf(trial) == "dummy" {
@@ -392,17 +535,28 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 		doc, err = score.ScoreTrialE(trialDir, trial)
 	}
 	if err != nil {
-		return nil, trialFailure(id, err, unproven, teardownBlocked)
+		return nil, r.trialFailure(id, err, unproven, teardownBlocked)
+	}
+	if reason, gearFailed := r.gearScoreReason(); gearFailed {
+		// A character's own gear is not back (or the teardown could not prove
+		// it): the fight cannot stand as evidence for this trial, so every rule
+		// row (and the trial itself) reads INVALID. A gear DIFFERENCE also
+		// stops the sweep (TeardownUnproven.Gear); an unproved check does not.
+		invalidateTrialVerdicts(doc, reason)
+		if werr := dumpDoc(joinPath(trialDir, "trial.json"), doc); werr != nil {
+			r.logf("%s: trial.json after the gear check: %v", id, werr)
+		}
 	}
 	r.noteTrial(trial, id, repeats)
 	if err := r.writeRUN(); err != nil {
-		return nil, trialFailure(id, err, unproven, teardownBlocked)
+		return nil, r.trialFailure(id, err, unproven, teardownBlocked)
 	}
 	if len(unproven) > 0 {
 		// The trial was scored, but the slot is not provably clean: the
 		// verdict stays and the caller blocks the characters named in
-		// Blocked for their next trial (a sweep runs the others).
-		return doc, &TeardownUnproven{Trial: id, Problems: unproven, Blocked: teardownBlocked}
+		// Blocked for their next trial (a sweep runs the others). A gear
+		// failure is different: its verdict is INVALID and it stops the sweep.
+		return doc, r.teardownUnproven(id, nil, unproven, teardownBlocked)
 	}
 	return doc, nil
 }
@@ -412,11 +566,133 @@ func (r *Runner) RunTrial(ctx context.Context, trialArg string, repeats int) (ma
 // scoring or report-writing error, or a caller that stops on a plain error
 // cannot see that the slot was left dirty (TeardownUnproven's Cause names
 // both).
+func (r *Runner) trialFailure(id string, err error, unproven []string, blocked map[string]string) error {
+	if len(unproven) == 0 {
+		return err
+	}
+	return r.teardownUnproven(id, err, unproven, blocked)
+}
+
+// trialFailure is the runner-free form of the same error (a caller that has
+// no gear state to report).
 func trialFailure(id string, err error, unproven []string, blocked map[string]string) error {
 	if len(unproven) == 0 {
 		return err
 	}
 	return &TeardownUnproven{Trial: id, Problems: unproven, Blocked: blocked, Cause: err}
+}
+
+// teardownUnproven builds the error every way out of a trial reports, tagging
+// a character whose own gear is not back so the caller stops the sweep.
+func (r *Runner) teardownUnproven(id string, cause error, unproven []string, blocked map[string]string) error {
+	return &TeardownUnproven{Trial: id, Problems: unproven, Blocked: blocked,
+		Gear: len(r.gearNotRestored) > 0, Cause: cause}
+}
+
+// extraRepEntries reports whether the trial folder holds any entry the
+// scorer's own repeat enumeration (every name with the "rep" prefix) reads
+// beyond the repeats this attempt ran: an earlier run's rep4 after a 3-repeat
+// run, a rep-prefixed file or a symlink. The scorer consumes those entries, so
+// a clean attempt that did not replace them must not clear an earlier run's
+// gear note. An unreadable folder counts as extra (keep the note).
+func extraRepEntries(trialDir string, repeats int) bool {
+	entries, err := os.ReadDir(trialDir)
+	if err != nil {
+		return true
+	}
+	want := make(map[string]bool, repeats)
+	for i := 1; i <= repeats; i++ {
+		want["rep"+strconv.Itoa(i)] = true
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(name, "rep") {
+			continue
+		}
+		// The exact name the runner writes, never a rep01 or a rep2.txt that
+		// also parses as a replaced number.
+		if !want[name] {
+			return true
+		}
+	}
+	return false
+}
+
+// writeGearCheckPending marks a trial's gear check unfinished. It is written
+// before the first repeat and removed once the teardown's verdict is on disk,
+// so a score of a killed attempt is INVALID, never a PASS on evidence whose
+// gear was never proved back.
+func writeGearCheckPending(trialDir string) error {
+	return dumpDoc(joinPath(trialDir, score.GearCheckPendingFile), map[string]any{
+		"started": time.Now().UTC().Format(time.RFC3339)})
+}
+
+// writeGearFailure records this trial's gear failures beside its repeats, the
+// input every score (now, the sweep's card, a later rescore) reads.
+func (r *Runner) writeGearFailure(trialDir string) error {
+	reason, ok := r.gearScoreReason()
+	if !ok {
+		return nil
+	}
+	return dumpDoc(joinPath(trialDir, score.GearNotRestoredFile), map[string]any{"reason": reason})
+}
+
+// gearScoreReason renders every gear failure of this trial for the durable
+// score input: a slot that is still different (the sweep stops) and a check a
+// teardown gate could not run (the trial is INVALID, the other trials run).
+func (r *Runner) gearScoreReason() (string, bool) {
+	var parts []string
+	if len(r.gearNotRestored) > 0 {
+		parts = append(parts, gearFailureReason(r.gearNotRestored))
+	}
+	if len(r.gearUnproved) > 0 {
+		names := make([]string, 0, len(r.gearUnproved))
+		for name := range r.gearUnproved {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		var unproved []string
+		for _, name := range names {
+			unproved = append(unproved, name+": "+r.gearUnproved[name])
+		}
+		parts = append(parts, "the character's own gear could not be proved back: "+strings.Join(unproved, "; "))
+	}
+	if len(parts) == 0 {
+		return "", false
+	}
+	return strings.Join(parts, "; "), true
+}
+
+// gearFailureReason renders the per-character gear failures, sorted, for the
+// INVALID verdict and the teardown problem.
+func gearFailureReason(failures map[string]string) string {
+	names := make([]string, 0, len(failures))
+	for name := range failures {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	parts := make([]string, 0, len(names))
+	for _, name := range names {
+		parts = append(parts, name+": "+failures[name])
+	}
+	return "the character's own gear is not back after the trial: " + strings.Join(parts, "; ")
+}
+
+// invalidateTrialVerdicts turns every rule row of a scored trial INVALID with
+// the gear reason and stamps the trial itself, so the card reads INVALID
+// instead of scoring a fight on a character whose own gear was left off.
+func invalidateTrialVerdicts(doc map[string]any, reason string) {
+	doc["verdict"] = "INVALID"
+	doc["verdict_reason"] = reason
+	rows, _ := pyjson.List(doc["verdicts"])
+	for _, raw := range rows {
+		row, ok := pyjson.Object(raw)
+		if !ok {
+			continue
+		}
+		row["verdict"] = "INVALID"
+		row["reason"] = reason
+	}
 }
 
 // TeardownUnproven is a trial whose teardown could not be proven (items not
@@ -426,11 +702,17 @@ func trialFailure(id string, err error, unproven []string, blocked map[string]st
 type TeardownUnproven struct {
 	Trial    string
 	Problems []string
-	// Blocked names the characters this teardown left dirty (name -> why);
-	// a sweep keeps the trial's verdict and runs on, skipping the trials
-	// that would use one of them.
+	// Blocked names the characters this teardown left dirty (name -> why).
+	// The trial keeps its verdict; the sweep stops instead of starting a
+	// later trial while that character's journal still owes items or a gear
+	// move, whatever character the later trial would use.
 	Blocked map[string]string
-	Cause   error
+	// Gear is set when a character's own pre-trial gear could not be proved
+	// back after the restore: the trial's verdict is INVALID (its reason names
+	// the slot and instance) and the sweep stops, because no later trial may
+	// start on a character whose own gear is not back.
+	Gear  bool
+	Cause error
 }
 
 func (e *TeardownUnproven) Error() string {
@@ -485,14 +767,21 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 	if err := mkdirAll(repDir); err != nil {
 		return err
 	}
+	if r.trialGear == nil {
+		r.trialGear = map[string]map[int]tbcmd.GearSlot{}
+	}
 	r.logf("%s rep%d: setup", id, index)
 	marks := NewMarks(joinPath(repDir, "marks.jsonl"))
 	marks.Start("")
 	// The guard's "self" class is the session's own character: one status
 	// read, so a GM line for "self" can never name another player.
 	playerGUID := ""
-	if st, serr := r.Client.StatusOf(ctx); serr == nil {
+	startMap, startX, startY, startZ := -1, 0.0, 0.0, 0.0
+	if st, serr, _ := statusReadWithRetry(ctx, r.Client); serr == nil {
 		playerGUID = normGUIDOf(st.GUID)
+		if st.HasMap {
+			startMap, startX, startY, startZ = st.Map, float64(st.X), float64(st.Y), float64(st.Z)
+		}
 	} else if IsDisconnected(serr) {
 		return errDisconnected(serr)
 	}
@@ -500,12 +789,16 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 		Client: r.Client, Marks: marks, Ledger: r.Ledger,
 		TrialHires: &r.trialHires, Account: r.Account,
 		RunBaseline: r.baselineOf(), OnBench: r.onBench, Run: r.runIDOf(),
-		Blocked: r.blockedOf()}
+		Blocked: r.blockedOf(), SweepStart: r.SweepStart, GearBefore: r.trialGear}
 	collect := NewCollector(r.Client, repDir, marks, &rep.Guids, r.Ledger)
 	guard := NewGuard(r.Client, GuardOptions{Ledger: r.Ledger, Marks: marks,
-		PlayerGUID: playerGUID, DryRun: r.dry(), Abort: r.Abort,
+		PlayerGUID: playerGUID, DryRun: r.dry(), Abort: r.Abort, Log: r.logf,
 		Summons: func() []string { return r.Ledger.SummonGUIDs() }})
 	rep.Guard, rep.Collect = guard, collect
+	// The trial's start spot: where the session's character stood when the
+	// repeat began. A world creature is only ever killed as a proven fight cause
+	// near it (worldkill.go).
+	guard.AddStartSpot(startMap, startX, startY, startZ)
 	rep.Server = r.Server
 	r.lastRep = rep
 	// Whatever way this repeat ends, its summons are torn down (on a context
@@ -582,6 +875,7 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 	rep.Guids = GuidsOf(setupDoc)
 	collect.SetGuids(&rep.Guids)
 	guard.SetHire(rep.Guids.Bot)
+	guard.SetExtras(rep.Guids.Extras)
 	rep.BotName, _ = setupDoc["bot_name"].(string)
 	rep.ExtraNames = nil
 	if list, ok := setupDoc["extra_names"].([]any); ok {
@@ -612,20 +906,21 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 		return nil
 	}
 	marks.Add(map[string]any{"kind": "setup_ok", "guids": setupDoc["guids"]})
-	// The core's GM combat-log watch on the trial's subject (the player): the serve then collects the fight's rows
-	// from any distance, which is what the hurt-and-heal situations need when the healer stands off. Only a core
-	// that has no such command makes the recording in-range only: that is the case setup.json marks
-	// `log_incomplete`, so the scorer marks a rule that reads another unit's events INVALID instead of calling a
-	// working hire idle. A transient failure (a timeout, a lost reply) is reported as itself: it says nothing about
-	// what this core can do, and marking the log incomplete would hide the in-range FAILs the recording does hold.
-	if playerGUID != "" && !r.dry() {
-		if err := guard.CombatLogWatch(ctx, playerGUID, "unit"); err != nil && !IsDisconnected(err) {
-			if reason, incomplete := logIncompleteReason(err); incomplete {
-				setupDoc["log_incomplete"] = trimLen(reason, 200)
-				r.logf("%s rep%d: combat-log watch: %v (the core has no command; the log is in range only)", id, index, err)
-			} else {
-				r.logf("%s rep%d: combat-log watch failed: %v (the repeat goes on; the log may be in range only)", id, index, err)
-			}
+	// The core's GM combat-log watch on the hire: the serve then collects the fight's rows from any distance, which
+	// is what the hurt-and-heal situations need when the healer stands off. The core's `.gm combatlog` reads the
+	// SELECTED unit and refuses the GM itself (cs_gm.cpp: no target, or the target is the GM), so the watch never
+	// names the session's own character. The mode is "group" when the hire is in the bench party (that covers
+	// every member) and "unit" on the hire otherwise. Only a core that has no such command makes the recording
+	// in-range only: that is the case setup.json marks `log_incomplete`, so the scorer marks a rule that reads
+	// another unit's events INVALID instead of calling a working hire idle. A transient failure (a timeout, a lost
+	// reply) is reported as itself: it says nothing about what this core can do, and marking the log incomplete
+	// would hide the in-range FAILs the recording does hold.
+	watchErr := ""
+	if hire := normGUIDOf(rep.Guids.Bot); hire != "" && !r.dry() {
+		var incomplete string
+		watchErr, incomplete = r.startCombatLogWatch(ctx, guard, hire, id, index)
+		if incomplete != "" {
+			setupDoc["log_incomplete"] = incomplete
 		}
 	}
 	collect.Start(ctx)
@@ -666,6 +961,15 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 		r.noteRep(id, index, false, "disconnected")
 		marks.Add(map[string]any{"kind": "teardown", "rows": []any{}})
 		return &Disconnected{err: fmt.Errorf("%s", lost)}
+	}
+	// A watch that failed AND a recording with no event row at all (smoke 10: the core answered every
+	// watch "You should select a character or a creature", raw-ta.jsonl stayed empty and a hire's Maul
+	// was scored 0 in 185 s) holds nothing to judge a rule on another unit's events by: the scorer marks
+	// those rules INVALID, never FAIL or PASS. A watch that failed while the recording still holds rows
+	// keeps the in-range FAILs the comment above protects.
+	if reason := noEventsReason(watchErr, collect.RawRows(), strOf(setupDoc["log_incomplete"])); reason != "" {
+		setupDoc["log_incomplete"] = reason
+		r.logf("%s rep%d: %s", id, index, reason)
 	}
 	// The situation added the mobs it summoned: setup.json's guid table is
 	// the scorer's role map, so it is rewritten from the repeat's own table.

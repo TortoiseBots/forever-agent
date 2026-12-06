@@ -230,8 +230,9 @@ func (teardownFailSetup) Run(ctx context.Context, r *Repeat) (map[string]any, er
 }
 
 // Item 4a: a trial whose fight finished and scored keeps its verdict when its
-// teardown then fails, and the sweep goes on to the next trial instead of
-// stopping.
+// teardown then fails; the teardown names Bheal (its items were not cleared),
+// so the sweep stops instead of starting the next trial while that journal is
+// unrestored (smoke 6, 2026-12-04).
 func TestRunSweepKeepsAScoredVerdictWhenTheTeardownFails(t *testing.T) {
 	s, f := newSetupFake(t)
 	f.status = map[string]any{"state": "in_world", "guid": ""}
@@ -274,8 +275,8 @@ func TestRunSweepKeepsAScoredVerdictWhenTheTeardownFails(t *testing.T) {
 	if rows[0].Verdict != "PASS" {
 		t.Fatalf("a finished fight's verdict must survive its failed teardown: %+v", rows[0])
 	}
-	if rows[1].Verdict != "PASS" || strings.Contains(rows[1].Reason, "not run") {
-		t.Fatalf("the sweep must go on after a teardown-only failure: %+v", rows[1])
+	if rows[1].Verdict != "SKIPPED" || !strings.Contains(rows[1].Reason, "sweep stopped") || !strings.Contains(rows[1].Reason, "Bheal") {
+		t.Fatalf("the dirty character must stop the next trial and be named: %+v", rows[1])
 	}
 	// The verdict is the fight's, but the unproven teardown must reach the
 	// summary and the exit status: a consumer that reads only those must not
@@ -294,8 +295,10 @@ func TestRunSweepKeepsAScoredVerdictWhenTheTeardownFails(t *testing.T) {
 
 // Finding 1: the server moves the kit copy before `.tb equip guid` answers.
 // A lost answer must not lose the hire's own piece: the restore record (slot
-// and displaced instance) is written before the send, and the teardown
-// resolves it from a fresh gear read and puts the original back.
+// and displaced instance) is written before the send, and a fresh gear read
+// that shows the copy on the body proves the move (the answer is not the
+// proof), so the kit row passes and the teardown resolves the record and puts
+// the original back.
 func TestLostEquipAnswerStillRestoresTheDisplacedPiece(t *testing.T) {
 	prov, s, bags := bagProv(t)
 	benchGrants(prov, "Bheal")
@@ -316,11 +319,24 @@ func TestLostEquipAnswerStillRestoresTheDisplacedPiece(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if row == nil || rowOK(row) {
-		t.Fatalf("a lost equip answer must fail the kit row: %v", row)
+	if row == nil || !rowOK(row) {
+		t.Fatalf("a lost answer whose move a fresh gear read proves is worn, not a failed kit: %v", row)
 	}
 	if got := bags.wornAt(0); got != 9420 {
 		t.Fatalf("the fixture must model a move the server applied, slot0=%d", got)
+	}
+	grants, gerr := prov.grantsFor("Bheal").forCharacter("test2", "Bheal")
+	if gerr != nil {
+		t.Fatalf("journal: %v", gerr)
+	}
+	recorded := false
+	for _, g := range grants {
+		if g.Item == 9420 && g.Displaced != "" {
+			recorded = true
+		}
+	}
+	if !recorded {
+		t.Fatalf("the move's displaced piece must be journaled even when the answer was lost: %+v", grants)
 	}
 	s.runner.bot = inner
 	ev, ok := prov.ClearGiven(context.Background(), "Bheal")
@@ -674,10 +690,10 @@ func (errAfterGrantSetup) Run(ctx context.Context, r *Repeat) (map[string]any, e
 }
 
 // A trial that fails on its own and whose teardown is also not proven is
-// INVALID with the teardown in its row (the manual promises both), and only a
-// teardown that named no character stops the sweep: the named character is
-// blocked, so the trials using another one still run.
-func TestRunSweepReportsAFailedTrialsTeardownAndRunsOn(t *testing.T) {
+// INVALID with the teardown in its row (the manual promises both), and the
+// sweep stops: the teardown named Bheal, whose journal still owes items, so no
+// later trial starts on the bench while that is owed (smoke 6, 2026-12-04).
+func TestRunSweepReportsAFailedTrialsTeardownAndStops(t *testing.T) {
 	s, f := newSetupFake(t)
 	f.status = map[string]any{"state": "in_world", "guid": ""}
 	s.tbFn = func(line string) []string {
@@ -723,8 +739,8 @@ func TestRunSweepReportsAFailedTrialsTeardownAndRunsOn(t *testing.T) {
 	if got := SweepTeardowns(rows); got != 1 {
 		t.Fatalf("the sweep must count the unproven teardown, got %d (%+v)", got, rows)
 	}
-	if rows[1].Verdict == "SKIPPED" && strings.Contains(rows[1].Reason, "sweep stopped") {
-		t.Fatalf("a teardown that named a character must not stop the sweep: %+v", rows[1])
+	if rows[1].Verdict != "SKIPPED" || !strings.Contains(rows[1].Reason, "sweep stopped") || !strings.Contains(rows[1].Reason, "Bheal") {
+		t.Fatalf("a teardown that named a character with an unrestored journal must stop the sweep and name it: %+v", rows[1])
 	}
 	if SweepExit(rows, len(plan)) == 0 {
 		t.Fatal("a sweep with an unproven teardown must not exit 0")

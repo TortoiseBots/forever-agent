@@ -305,25 +305,34 @@ func TestDummyFightStartsBeforeTheFirstCast(t *testing.T) {
 	}
 }
 
-// TestDummyLostSpawnReplyIsLedgered: a `.npc add temp` whose reply is lost
-// may still have spawned; the fresh unit is ledgered (so teardown can kill
-// it) and the spawn is counted unidentified, never silently left behind.
-func TestDummyLostSpawnReplyIsLedgered(t *testing.T) {
+// TestDummyLostSpawnReplyIsLedgeredAsCandidates: a `.npc add temp` whose reply
+// is lost may still have spawned; the new unit is named as a candidate row (a
+// candidate is never a summon row, so teardown never kills it) and the spawn is
+// counted unidentified, never silently left behind.
+func TestDummyLostSpawnReplyIsLedgeredAsCandidates(t *testing.T) {
 	h := newDummyHarness(t, 1)
+	h.ledger.beginRealmRead()             // the run's one `.server info` read is done: the lost reply is the add's
 	h.fake.errCodes["gm"] = []int{-32000} // the add runs (the hook spawns), its reply is lost
 	run := &dummyRun{sit: h.sit, r: h.rep}
 	if guid := run.summonDummy(context.Background(), 2734); guid != "" {
 		t.Fatalf("summonDummy claimed %q after a lost reply: it cannot know the unit is fresh", guid)
 	}
-	summons := h.ledger.OfKind("summon")
-	if len(summons) != 1 {
-		t.Fatalf("ledgered summons = %d, want the 1 unit the lost reply spawned (%v)", len(summons), h.world.lines)
+	if n := len(h.ledger.OfKind("summon")); n != 0 {
+		t.Fatalf("a lost reply wrote %d summon rows (%v); candidates are never summons", n, h.world.lines)
+	}
+	cands := h.ledger.OfKind("candidate")
+	if len(cands) != 1 {
+		t.Fatalf("candidate rows = %d, want the 1 unit the lost reply spawned (%v)", len(cands), h.world.lines)
 	}
 	if h.rep.Unidentified == 0 {
 		t.Fatal("the lost spawn reply was not counted unidentified")
 	}
-	if got := strOf(summons[0]["guid"]); got == "" {
-		t.Fatalf("ledgered summon has no guid: %v", summons[0])
+	if got := strOf(cands[0]["guid"]); got == "" {
+		t.Fatalf("candidate has no guid: %v", cands[0])
+	}
+	fastTeardownRunner().repeatTeardown(context.Background(), h.rep)
+	if len(h.world.killed) != 0 {
+		t.Fatalf("teardown killed %v: a candidate is never killed", h.world.killed)
 	}
 }
 
@@ -456,6 +465,38 @@ func TestBringHireTeleportsEachByNameAndProvesArrivalByGUID(t *testing.T) {
 	}
 }
 
+// TestHireArenaRadiusToleratesTheTeleportLandingError: the teleport lands a
+// hire slightly off the point it names. Smoke 5 (2026-12-03) found the druid
+// hire at 10.9-11.3 yd on tank-bear-growl-maul and tank-bear-hold-single, so a
+// hire inside hireArenaRadius is in the arena; one beyond it is not.
+func TestHireArenaRadiusToleratesTheTeleportLandingError(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		dist        float64
+		wantArrived bool
+	}{
+		{"11.3 yd, smoke 5's worst landing", 11.3, true},
+		{"beyond the radius", hireArenaRadius + 0.5, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, d := hireHarness(t, c.dist, 3)
+			h.sit.Now = jumpClock(20 * time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			why := d.bringHire(ctx, "Bmage")
+			if c.wantArrived {
+				if why != "" {
+					t.Fatalf("a hire %.1f yd from the arena is in it (radius %.0f): %s", c.dist, hireArenaRadius, why)
+				}
+				return
+			}
+			if why == "" {
+				t.Fatalf("a hire %.1f yd from the arena must not be proved in it (radius %.0f)", c.dist, hireArenaRadius)
+			}
+		})
+	}
+}
+
 // TestAHireThatNeverArrivesStopsTheRun: a refused teleport whose come order did not bring the hire (or an extra that
 // stays away) ends the repeat INVALID, cleanly, instead of fighting without it; the come order goes to the hire whose
 // teleport failed, extras included.
@@ -484,7 +525,7 @@ func TestAHireThatNeverArrivesStopsTheRun(t *testing.T) {
 }
 
 // Item (5) of #278 and Forever #302: if `.tb tele` returned OK yet the hire has
-// not arrived within 10 yd after 15 s, bringHires retries ONCE with
+// not arrived within hireArenaRadius after 15 s, bringHires retries ONCE with
 // `.tb tele <hire> to <player>` (the form that lands it next to the player);
 // if still away at timeout, the failure reports whether the hire was seen at
 // distance or absent.
@@ -562,7 +603,7 @@ func TestBringHireRetriesTeleOnceWhenUnarrivedAndReportsDistance(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		why := d.bringHire(ctx, "Bmage")
-		if !strings.Contains(why, "hire Bmage is not within 10 yd of the arena") || !strings.Contains(why, "last seen at 22.5 yd") {
+		if !strings.Contains(why, "hire Bmage is not within 12 yd of the arena") || !strings.Contains(why, "last seen at 22.5 yd") {
 			t.Fatalf("unexpected stop reason: %q", why)
 		}
 	})

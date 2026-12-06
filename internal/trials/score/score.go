@@ -985,6 +985,30 @@ func scoreTrialWithOpts(trialDir string, trial Trial, opts Options, scoreRep rep
 	if outRules == nil {
 		out["verdicts"] = []any{}
 	}
+	// A teardown that could not put a character's own gear back is scoring
+	// input, not a note beside the score: the file the runner writes is read
+	// here, so the trial (and every rule row) stays INVALID through this
+	// score, the run card and a later offline rescore. An attempt killed
+	// before its teardown leaves the pending record instead: its evidence was
+	// never proved to have the right gear back, so it is INVALID too.
+	reason := GearNotRestoredReason(trialDir)
+	if pending := GearCheckPendingReason(trialDir); pending != "" {
+		if reason != "" {
+			reason += "; " + pending
+		} else {
+			reason = pending
+		}
+	}
+	if reason != "" {
+		out["verdict"] = "INVALID"
+		out["verdict_reason"] = reason
+		for _, raw := range outRules {
+			if row, ok := pyjson.Object(raw); ok {
+				row["verdict"] = "INVALID"
+				row["reason"] = reason
+			}
+		}
+	}
 	// The player-data rules read the run's own record, not the trial definition: they are added only
 	// when asked, so a default score is byte for byte the bench's.
 	if opts.PlayerData {
@@ -999,6 +1023,61 @@ func scoreTrialWithOpts(trialDir string, trial Trial, opts Options, scoreRep rep
 		return nil, fmt.Errorf("write %s: %w", filepath.Join(trialDir, "trial.json"), err)
 	}
 	return out, nil
+}
+
+// GearNotRestoredFile is the file a trial's teardown writes beside its
+// repeats when a character's own pre-trial gear is not back after the restore.
+// It carries {"reason": "<slot and instance>"}; every score of that trial
+// reads it and makes the trial and its rule rows INVALID, so a card or a
+// later offline rescore cannot turn a gear failure into PASS.
+const GearNotRestoredFile = "gear-not-restored.json"
+
+// GearCheckPendingFile is written beside a trial's repeats before its first
+// repeat and removed once its teardown has published (or cleared) the gear
+// verdict. A score that finds it is a trial whose attempt was interrupted
+// before its gear check finished: its fight evidence can never PASS, because
+// the gear it fought on was never proved back.
+const GearCheckPendingFile = "gear-check-pending.json"
+
+// GearCheckPendingReason names an unfinished gear check. Only an absent file
+// is "no pending check"; a file that exists but cannot be read still fails
+// closed, so a damaged marker cannot turn an interrupted attempt into PASS.
+func GearCheckPendingReason(trialDir string) string {
+	if _, err := os.ReadFile(filepath.Join(trialDir, GearCheckPendingFile)); err != nil {
+		if os.IsNotExist(err) {
+			return ""
+		}
+		return "the gear check's pending record cannot be read: " + err.Error()
+	}
+	return "the trial's gear check did not finish: the attempt was interrupted before its teardown proved the characters' gear, so its evidence does not stand"
+}
+
+// GearNotRestoredReason reads that file's reason. An absent file is no gear
+// failure (""). A file that exists but cannot be read, is not the JSON the
+// teardown writes, or names no reason is a failure of its own: it says so in
+// the returned reason, so a rescore makes the trial INVALID instead of
+// reading the broken record as "nothing was wrong" (fail closed).
+func GearNotRestoredReason(trialDir string) string {
+	raw, err := os.ReadFile(filepath.Join(trialDir, GearNotRestoredFile))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return ""
+		}
+		return "the gear recovery record cannot be read: " + err.Error()
+	}
+	doc, err := pyjson.Unmarshal(raw)
+	if err != nil {
+		return "the gear recovery record is unreadable: " + err.Error()
+	}
+	obj, _ := pyjson.Object(doc)
+	// The reason must be a string: pyjson.Str would turn a missing key or null
+	// into "None" and a number into its text, and publish a cause the teardown
+	// never wrote instead of naming the damaged record.
+	reason, _ := obj["reason"].(string)
+	if reason = strings.TrimSpace(reason); reason == "" {
+		return "the gear recovery record names no reason"
+	}
+	return reason
 }
 
 // defaultField is Python's `row.get(key, 0)`: the raw value when the key is present (an int

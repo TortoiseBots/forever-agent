@@ -124,7 +124,7 @@ Call shape, error codes and the `rpc` command are on [RPC basics](rpc-basics.md)
 
 | Method | Params | What it does | Page |
 |---|---|---|---|
-| `equip` | `item_entry`, `bag`, `slot`, `dst` | Equip or swap an item | [Items](../player-actions/items-and-inventory.md) |
+| `equip` | `item_entry`, `bag`, `slot`, `dst`, `pos_from_server`, `expect_guid`, `dst_empty` | Equip or swap an item | [Items](../player-actions/items-and-inventory.md) |
 | `use_item` | `item_entry`, `bag`, `slot`, `target`, `spell_id` | Use an item | [Items](../player-actions/items-and-inventory.md) |
 
 # The bank
@@ -292,10 +292,10 @@ Call shape, error codes and the `rpc` command are on [RPC basics](rpc-basics.md)
 |---|---|---|---|
 | `gm` | `text`, `quiet_ms`, `wait_ms` | One raw GM command line; `quiet_ms` ends the reply after that long without a new line (default 1500), `wait_ms` is the line's deadline and, for a line that prints nothing when it works, how long the silence must last (default 3000 for those, and never less: a refusal needs that long); each at most 30000. A `quiet_ms` or a `wait_ms` under the default ends the reply early, but the next command first drops the lines that arrive until the reply has been quiet for the default window (each late system line restarts the window, up to 30 s; past that the next command is not sent and fails saying the earlier reply's tail was still arriving after the drain cap), so a late line is never read as its answer. A `TBM:` protocol line in `lines` is the server's text as sent (its `|r` and `|n` are kept), apart from control characters, which become spaces (an invalid UTF-8 byte becomes U+FFFD); it may still contain colour and link codes, so a caller must not assume it is colour-free. Every other line is display text with its colour codes removed | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
 | `gm_revive` | `name` | `.revive <name>` | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
-| `gm_kill` | `guid`, `name` | `.die` on an allowlisted creature | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
+| `gm_kill` | `guid`, `name` | `.die` on a `trial_units` creature; a player is refused, and so is any creature that is not registered | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
 | `gm_set_hp` | `guid`, `hp`, `current_only` | `.modify hp` or `.modify currenthp` | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
 | `gm_aura` | `guid`, `spell`, `remove` | `.aura` / `.unaura` | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
-| `gm_evade` | `guid`, `name` | `.npc evade` on an allowlisted unit | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
+| `gm_evade` | `guid`, `name` | `.npc evade` on a `trial_units` unit | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
 | `gm_respawn` | `guid`, `name` | `.respawn` on an allowlisted unit | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
 | `trial_units` | `guids` | Replace the GM hands' allowlist | [Safety and GM guards](../getting-started/safety-and-gm-guards.md) |
 

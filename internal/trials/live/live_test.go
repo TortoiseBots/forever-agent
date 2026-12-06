@@ -119,7 +119,9 @@ func TestCollectorRoundTrip(t *testing.T) {
 // refused, template lines pass.
 func TestGuardRefusesRaw(t *testing.T) {
 	fake := newFakeServe(t)
-	g := NewGuard(NewClient(fake.rpc()), GuardOptions{PlayerGUID: "0x1", Summons: func() []string { return []string{"0x2"} }})
+	sl := summonLedger(1234, "0x2")
+	fake.units = []map[string]any{{"guid": "0x2", "entry": 1234, "type": "creature", "distance": 3.0}}
+	g := NewGuard(NewClient(fake.rpc()), GuardOptions{PlayerGUID: "0x1", Ledger: sl, Summons: sl.SummonGUIDs})
 	ctx := context.Background()
 	for _, line := range []string{".npc delete", ".reset all", ".tb run stop", ".respawn", ".bot stop"} {
 		if err := g.SendText(ctx, line, TargetNone, ""); err == nil {

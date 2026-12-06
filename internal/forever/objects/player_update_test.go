@@ -176,9 +176,9 @@ func TestPlayerUpdateQuestLogKeepsTheActivePlayerPart(t *testing.T) {
 }
 
 // TestPlayerUpdateOtherFieldReportsTheLostQuestLog proves a PlayerData update with a field this client does not
-// decode (classic bit 238, a visible item) next to a quest-log slot decodes nothing and says the log was lost.
+// decode (classic bit 4, the Customizations array) next to a quest-log slot decodes nothing and says the log was lost.
 func TestPlayerUpdateOtherFieldReportsTheLostQuestLog(t *testing.T) {
-	body := playerQuestBody(map[int]questSlotChange{3: {id: qid(901)}}, false, 0, 238)
+	body := playerQuestBody(map[int]questSlotChange{3: {id: qid(901)}}, false, 0, 4)
 	u, err := ParseUpdateObjectForBuild(updateObjectPayload(apSelf, body), 70707)
 	if err != nil || len(u.Blocks) != 1 {
 		t.Fatalf("ParseUpdateObjectForBuild: %v", err)
@@ -190,7 +190,7 @@ func TestPlayerUpdateOtherFieldReportsTheLostQuestLog(t *testing.T) {
 	if !blk.Info.QuestLogUndecoded() {
 		t.Fatal("a quest-log change next to an undecoded field was lost silently")
 	}
-	u, err = ParseUpdateObjectForBuild(updateObjectPayload(apSelf, playerQuestBody(nil, false, 0, 238)), 70707)
+	u, err = ParseUpdateObjectForBuild(updateObjectPayload(apSelf, playerQuestBody(nil, false, 0, 4)), 70707)
 	if err != nil || u.Blocks[0].Info.QuestLogUndecoded() {
 		t.Fatalf("an update with no quest-log slot was reported as losing the log: %v", err)
 	}

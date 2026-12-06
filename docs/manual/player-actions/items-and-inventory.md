@@ -4,7 +4,7 @@ title: Items and inventory
 description: Read the character's inventory and equipment, move items between slots and bags, use an item, and mount or dismount.
 tags: [player-actions, items, inventory, equipment, mounts]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-01T08:46:27Z }
+generated: { by: forever-agent docs, at: 2026-12-03T03:30:00Z }
 sources:
   - id: inventory
     resource: internal/forever/world/inventory.go
@@ -18,6 +18,8 @@ sources:
     resource: internal/forever/world/mount_item.go
   - id: items
     resource: internal/forever/items/inventory.go
+  - id: player-update
+    resource: internal/forever/objects/player_update.go
 ---
 
 These methods read and change what the character carries: the inventory snapshot, the worn equipment, moving an
@@ -36,7 +38,7 @@ really has 35-50), the bank 63+ and the buyback 72-83, and the key ring 112-143 
 | `inv` | none | the full inventory snapshot (read-only) |
 | `inventory` | `bags`, `names` | array of item rows |
 | `equipment` | `names` | the worn slots, the slots an unconfirmed move touched, and whether an own equipment move can be confirmed |
-| `equip` | `item_entry` or `bag` + `slot`, optional `dst` | the item's row after the move |
+| `equip` | `item_entry` or `bag` + `slot`, optional `dst`, `bag`/`slot` with `pos_from_server` | the item's row after the move |
 | `use_item` | `item_entry` or `bag` + `slot`, `spell_id`, `target` | the item's row |
 | `mount` | `spell` or `entry` (+ `spell`) | mount state |
 | `dismount` | none | mount state |
@@ -61,10 +63,15 @@ key-ring row and the item is listed as carried again.
 
 `stale` means the client lost an inventory change it could not decode: positions may be wrong until the next login
 or map change, and `stale_reason` says what was lost. Destructive steps refuse to run on a stale inventory rather
-than act on a guessed position. An equipment change on ForeverCore 0.1.40 carries the character sheet's two +hit
-totals (`UiHitModifier` and `UiSpellHitModifier`) next to the changed slots; the client steps over them, so a block
-that carried nothing else it cannot decode keeps its slot change. Any other field the client does not decode still
-marks the slots lost, and so does a block whose values end before the fields its own mask named.
+than act on a guessed position. An equipment change is written as a `PlayerData` update naming the `VisibleItems`
+entries of the slots it touched, then an `ActivePlayerData` update naming the moved `InvSlots`; the client steps
+over those visible-item entries and reads the slots, so an unequip or equip done on the server (a `.tb unequip`,
+another player's swap) places the moved item on the client too. On ForeverCore 0.1.40 an equipment change also
+carries what its stat recompute writes into the same block: the character sheet's two +hit totals (`UiHitModifier`,
+`UiSpellHitModifier`), the melee expertise, the healing-done and spell-power modifiers, the seven-element per-school
+damage-done arrays, the weapon multipliers, the combat ratings and `NoReagentCostMask`. Every one of them is a 32-bit
+value, so the client steps over each and still reads the slots. Any other field the client does not decode still marks
+the slots lost, and so does a block whose values end before the fields its own mask named.
 
 `placed: false` marks an item that arrived after the login snapshot (a purchase, a loot): the item's own block names
 no slot, so its position is unknown until the push result that follows the gain, or the next login. `unconfirmed`
@@ -114,11 +121,12 @@ The answer is an object: `slots` holds one row per occupied slot — `slot`, `sl
 touched, where an empty slot may still hold an item on the server. `unconfirmed` on a row means the slot's item is a
 move this client made that the server has not confirmed: the row is the client's guess, not the server's word. A
 reader that needs the server's word for a slot must refuse both an unconfirmed row and a pending slot. The answer's
-`equip_moves_confirmed` says whether these rows can confirm an equipment move at all: this core answers an equipment
-change with an `ActivePlayerData` update the client does not decode, so it is `false` and a slot an own move touched
-stays pending for the session. A reader must not take such a row for the server's word; the trials bench's
-`player_gear`, for one, reads the worn slots from the test kit's own `.tb gear <character> show` (the server's
-player) and keeps its own undo record of the moves, instead of asking this snapshot to confirm them.
+`equip_moves_confirmed` says whether these rows can confirm an equipment move at all: it is `true` on a realm whose
+update layout the client reads (the `InvSlots` behind the equipment answer's `PlayerData` block are decoded), and a
+confirmed move leaves neither an unconfirmed row nor a pending slot. A realm whose layout the client does not know
+reports `false`, and a slot an own move touched stays pending. A reader that needs the server's word for a slot
+still refuses an unconfirmed row and a pending slot; the trials bench's `player_gear`, for one, keeps proving worn
+slots from the test kit's own `.tb gear <character> show` (the server's player) and its own undo record of the moves.
 
 The call is refused with `equipment: the character's own create has not arrived yet` until the session is in the
 world.
@@ -128,12 +136,18 @@ world.
 `equip` moves one item to a worn slot. The item is named by `item_entry` (the first stack whose position the server
 confirmed) or by `bag` (default 255, the player's own slots) with `slot`. Passing an optional equipment slot `dst`
 (`0-18`) swaps directly into that slot without touching unrelated worn items; without `dst` the step uses the server's
-auto-equip so the server chooses the slot (touching existing equipped slots).
+auto-equip so the server chooses the slot (touching existing equipped slots). The server's answer confirms the move
+(the slot updates behind it are decoded), so the moved item and any displaced item stop reading `unconfirmed` and no
+slot stays `pending`; a layout the client does not know leaves the move unconfirmed as before.
 
-Two limits from the protocol are worth knowing: equipping a two-handed weapon can send the off-hand item to a free
-slot the client cannot name, and an equip is never confirmed by this server's answer in the current version, so the
-moved item (and any displaced item) reads `unconfirmed` for a moment and then unknown, and its slot stays in
-`equipment`'s `pending` for the session (see `equip_moves_confirmed` above).
+`pos_from_server` (optional, default `false`) names `bag` and `slot` as the position the server's own answer gave
+for `item_entry` (for example the `bag=`/`slot=` of a `.tb unequip`), for a piece this client's inventory cannot
+place yet. The call sends the swap from that position without resolving a row from the snapshot, and still refuses
+a destination that holds another piece when `dst_empty` is set; `expect_guid` is required so the instance is checked
+where the model can see it. A position the model shows holding another instance is refused.
+
+One protocol limit is worth knowing: equipping a two-handed weapon can send the off-hand item to a free slot the
+client cannot name.
 
 # use_item
 

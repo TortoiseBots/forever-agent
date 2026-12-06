@@ -136,6 +136,7 @@ func trialsRunCommand(ctx context.Context, sf *live.SlotsFile, store *slots.Stor
 	}
 	live.LockLog = func(line string) { fmt.Fprintln(stderr, line) }
 	runner := newTrialsRunner(ctx, live.AbsPath(out), server, sf, hold, rpcClient, dry, stderr)
+	runner.Ledger.SetServeDir(hold.Dir)
 	runner.Ledger.Add(map[string]any{"kind": "lease", "server": hold.Server,
 		"slot": hold.Slot, "holder": hold.Acq.Lease.Holder, "lease_id": hold.Acq.Lease.LeaseID,
 		"dir": hold.Dir, "ledger": filepath.Join(live.AbsPath(out), "ledger.jsonl")})
@@ -159,7 +160,7 @@ func trialsRunCommand(ctx context.Context, sf *live.SlotsFile, store *slots.Stor
 			// goes on. A teardown problem that names no character still stops
 			// the run: no later trial can be told to skip it.
 			var td *live.TeardownUnproven
-			if errors.As(terr, &td) && td.Cause == nil && len(td.Blocked) > 0 {
+			if errors.As(terr, &td) && td.Cause == nil && len(td.Blocked) > 0 && !td.Gear {
 				fmt.Fprintf(stderr, "trials run: %v (verdict kept; the characters it left dirty skip their next trial)\n", terr)
 				ids = append(ids, trial)
 				// The verdict is the fight's, but the run did not leave the

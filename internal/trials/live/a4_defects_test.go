@@ -45,13 +45,23 @@ func TestBotLevelReadByGuidFromNamelessRow(t *testing.T) {
 	}
 }
 
-// A level that cannot be read is UNVERIFIED, never a 0 and never ok.
+// A level that cannot be read is UNVERIFIED, never a 0 and never ok. A
+// state record that names no level is no read either: the fallback does not
+// invent one.
 func TestBotLevelUnreadableIsUnverified(t *testing.T) {
 	s, f := newSetupFake(t)
 	f.units = []map[string]any{{"guid": "0x0000000000000009", "name": "", "type": "player", "level": 40}}
 	partyN(s, 6, "Atank", "Bheal")
+	s.tbFn = func(line string) []string {
+		if strings.HasPrefix(line, ".tb state") {
+			return []string{"state-begin #T", "state-end count=0 records=0 resting=0 ready=yes target= #T"}
+		}
+		return nil
+	}
 	s.scriptTB(".tb level Bheal 40", "TortoiseBots: Bheal is level 40.")
-	row := levelProv(s).ensureLevel(context.Background(), BotSpec{Level: 40}, "Bheal")
+	prov := levelProv(s)
+	prov.CombatWait, prov.CombatPoll = 20*time.Millisecond, 5*time.Millisecond
+	row := prov.ensureLevel(context.Background(), BotSpec{Level: 40}, "Bheal")
 	if row == nil || rowOK(row) {
 		t.Fatalf("unreadable level must fail the row: %v", row)
 	}
@@ -227,15 +237,33 @@ type bagModel struct {
 	// slot (the recorded copy goes to the bags) the moment any unequip
 	// command arrives, before the command acts.
 	noCreated         bool
+	noGearGUID        bool
 	refuseAdd         bool
 	lootDuringAdd     bool
 	refuseUnequip     bool
 	swapBeforeUnequip bool
+	// equipDisplaces models the module's own item-push poll: the fresh copy
+	// of an equippable give is worn even when its slot is taken, and the worn
+	// piece goes to the bags (bench round 6, tank-paladin-add-pickup: additem
+	// 9359 and 7921 displaced the hire's own 2361 and 44). Off by default so
+	// the fixture can still stage a give whose copy waits in the bags.
+	equipDisplaces bool
 	// reEquipAfterUnequip makes the fake bot put an unequipped piece straight
 	// back on, the way the real module's item-push poll does (a new bag GUID
 	// runs `equip upgrades`): the old unequip-then-remove path then finds no
 	// bag unit, while `.tb removeitem ... guid` destroys the worn instance.
 	reEquipAfterUnequip bool
+	// afterRemoveWorn runs right after a worn instance is destroyed by
+	// `.tb removeitem ... guid`, with the item the removed copy was: a test
+	// models the bot's item-push poll wearing the hire's own piece into the
+	// slot the removal freed (smoke 6, 2026-12-04, row 1). The model's mutex
+	// is held, so the callback uses the model's own helpers.
+	afterRemoveWorn func(item uint32)
+	// pollWearsOnEquip makes `.tb equip ... guid` wear that instance before
+	// the command acts, the way the module's item-push poll can between the
+	// caller's gear read and the equip: the command then answers not-in-bags
+	// and the caller must prove the piece by a fresh gear read.
+	pollWearsOnEquip bool
 	// unknownRemoveItemGuid answers the guid form with the module's typed
 	// error record (it read the word "guid" as the item id), the answer of a
 	// module without the instance form.
@@ -250,6 +278,19 @@ type bagModel struct {
 	// CanEquipNewItem answers EQUIP_ERR_2HANDED_EQUIPPED) and `.tb equip guid`
 	// refuses the off-hand, as Player::_CanEquipItem does (IsTwoHandUsed).
 	twoHandWorn bool
+	// stateAnswers makes `.tb state` answer the bot's row (benchStateAnswer);
+	// dead makes the module refuse every equip, unequip, removal and hurt of
+	// the bot as dead (EQUIP_ERR_PLAYER_DEAD, "is dead"); staleState keeps the
+	// state row reading alive while the bot is dead, so the module's refusal
+	// is the only word; reviveFails leaves the bot dead after `.tb revive`
+	// (the raise answers but cannot be proved); refuseEquipsOnce refuses the
+	// next guid equip once with a reason that is not a death (a transient
+	// refusal).
+	stateAnswers     bool
+	dead             bool
+	staleState       bool
+	reviveFails      bool
+	refuseEquipsOnce int
 }
 
 // wornItemLocked is the instance worn in slot, or nil when the slot is empty.
@@ -300,6 +341,12 @@ func (b *bagModel) equipGUIDLocked(bot, raw string) []string {
 	displaced := ""
 	prev := b.wornItemLocked(slot)
 	if prev != nil {
+		// The worn main-hand two-hander's own swap: the piece that replaces it
+		// is what IsTwoHandUsed then reads, and a one-hander leaves the off
+		// hand free for the kit's shield.
+		if slot == kitSlotIndex("main_hand") && b.twoHandWorn {
+			b.twoHandWorn = false
+		}
 		prev.worn = false
 		prev.bag = 255
 		prev.slot = b.freeBagSlotLocked()
@@ -395,6 +442,16 @@ func (b *bagModel) wornAt(slot int) uint32 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.worn[slot]
+}
+
+// wornGUIDAt is the instance GUID of the copy worn in slot ("" when empty).
+func (b *bagModel) wornGUIDAt(slot int) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if it := b.wornItemLocked(slot); it != nil {
+		return it.guid
+	}
+	return ""
 }
 
 func (b *bagModel) setWorn(slot int, item uint32) {
@@ -508,6 +565,32 @@ func (b *bagModel) answer(line string) []string {
 		return n, err == nil
 	}
 	switch f[1] {
+	case "state":
+		if !b.stateAnswers {
+			return fastTypedError(line)
+		}
+		life := "non-combat"
+		if b.dead && !b.staleState {
+			life = "dead"
+		}
+		return benchStateAnswer(f[2], life, 1500, 1500)
+	case "revive":
+		if !b.stateAnswers {
+			return fastTypedError(line)
+		}
+		b.lines = append(b.lines, line)
+		if !b.reviveFails {
+			b.dead = false
+		}
+		return []string{"revive-begin #T",
+			fmt.Sprintf("revive bot=%s tag=PRACTICE status=revived practice=yes #T", f[2]),
+			fmt.Sprintf("revive-end count=1 records=1 tag=PRACTICE target=%s bots=1 revived=1 refused=0 #T", f[2])}
+	case "hurt":
+		if !b.dead {
+			return fastTypedError(line)
+		}
+		b.lines = append(b.lines, line)
+		return []string{fmt.Sprintf("TortoiseBots: %s is dead.", f[2])}
 	case "itemscan":
 		b.lines = append(b.lines, line)
 		out := []string{"itemscan-begin #T"}
@@ -565,13 +648,32 @@ func (b *bagModel) answer(line string) []string {
 		if !merged {
 			// The module's `.tb additem` goes through StoreNewItemInBestSlots:
 			// it equips the new instance when the item's slot is free
-			// (swap = false) and stores it in the main bag otherwise. An
-			// off-hand piece cannot go on while a two-hander is worn. A worn
-			// give is not a bag row: its units are carried, never bagged.
-			if slot, equippable := b.itemSlot[item]; equippable && n == 1 && b.worn[slot] == 0 &&
-				!(slot == kitSlotIndex("off_hand") && b.twoHandWorn && b.worn[15] != 0) {
-				created = b.newItemLocked(item, 255, slot, 1, true).guid
-				b.worn[slot] = item
+			// (swap = false) and stores it in the main bag otherwise. The
+			// module's own item-push poll can then wear the fresh copy over
+			// the piece in its slot (equipDisplaces: the worn piece goes to
+			// the bags). An off-hand piece cannot go on while a two-hander is
+			// worn. A worn give is not a bag row: its units are carried,
+			// never bagged.
+			slot, equippable := b.itemSlot[item]
+			if equippable && n == 1 && !(slot == kitSlotIndex("off_hand") && b.twoHandWorn && b.worn[15] != 0) {
+				if b.equipDisplaces {
+					if prev := b.wornItemLocked(slot); prev != nil && prev.item != item {
+						prev.worn = false
+						prev.bag = 255
+						prev.slot = b.freeBagSlotLocked()
+						b.inv[prev.item]++
+					}
+					if slot == kitSlotIndex("main_hand") {
+						b.twoHandWorn = false
+					}
+				}
+				if b.worn[slot] == 0 || b.equipDisplaces {
+					created = b.newItemLocked(item, 255, slot, 1, true).guid
+					b.worn[slot] = item
+				} else {
+					created = b.newItemLocked(item, 255, b.freeBagSlotLocked(), n, false).guid
+					b.inv[item] += n
+				}
 			} else {
 				created = b.newItemLocked(item, 255, b.freeBagSlotLocked(), n, false).guid
 				b.inv[item] += n
@@ -607,14 +709,17 @@ func (b *bagModel) answer(line string) []string {
 		out := []string{"gear-begin #T"}
 		for _, slot := range slots {
 			guid := ""
-			if it := b.wornItemLocked(slot); it != nil {
-				guid = it.guid
+			if it := b.wornItemLocked(slot); it != nil && !b.noGearGUID {
+				guid = fmt.Sprintf(" guid=%s", it.guid)
 			}
-			out = append(out, fmt.Sprintf("gear bot=%s slot=%d item=%d guid=%s ilvl=40 score=0 res=0,0,0,0,0,0 #T", f[2], slot, b.worn[slot], guid))
+			out = append(out, fmt.Sprintf("gear bot=%s slot=%d item=%d%s ilvl=40 score=0 res=0,0,0,0,0,0 #T", f[2], slot, b.worn[slot], guid))
 		}
 		return append(out, fmt.Sprintf("gear-end count=%d records=%d bots=1 target=%s #T", len(slots), len(slots), f[2]))
 	case "unequip":
 		b.lines = append(b.lines, line)
+		if b.dead && len(f) == 5 && f[3] == "guid" {
+			return []string{fmt.Sprintf("unequip bot=%s guid=%s result=refused why=player_dead", f[2], f[4])}
+		}
 		if len(f) != 5 || f[3] != "guid" || b.refuseUnequip {
 			return []string{"TortoiseBots: usage: .tb unequip <character> guid <item guid>"}
 		}
@@ -659,6 +764,9 @@ func (b *bagModel) answer(line string) []string {
 		return []string{fmt.Sprintf("unequip bot=%s guid=%s result=refused why=no-such-item", f[2], want)}
 	case "removeitem":
 		b.lines = append(b.lines, line)
+		if b.dead && len(f) >= 5 && f[3] == "guid" {
+			return []string{fmt.Sprintf("TortoiseBots: %s is dead (player_dead): the removal was refused.", f[2])}
+		}
 		if len(f) >= 5 && f[3] == "guid" {
 			if b.unknownRemoveItemGuid {
 				return []string{"error code=bad-id cmd=removeitem msg=guid"}
@@ -679,8 +787,8 @@ func (b *bagModel) answer(line string) []string {
 				return []string{fmt.Sprintf("removeitem bot=%s guid=%s item=%d removed=%d left=%d from=%s",
 					f[2], want, it.item, it.count, b.inv[it.item], from)}
 			}
-			if it.worn {
-				from = "worn"
+			wasWorn := it.worn
+			if wasWorn {
 				delete(b.worn, it.slot)
 			} else {
 				b.inv[it.item] -= it.count
@@ -689,6 +797,10 @@ func (b *bagModel) answer(line string) []string {
 				}
 			}
 			removed := it.count
+			// The instance is gone before the callback runs: a re-wear of the
+			// hire's own piece must not find the removed copy still marked
+			// worn in the model (it would count it back into the bags).
+			it.worn = false
 			keep := b.items[:0]
 			for _, x := range b.items {
 				if x != it {
@@ -696,6 +808,9 @@ func (b *bagModel) answer(line string) []string {
 				}
 			}
 			b.items = keep
+			if wasWorn && b.afterRemoveWorn != nil {
+				b.afterRemoveWorn(it.item)
+			}
 			return []string{fmt.Sprintf("removeitem bot=%s guid=%s item=%d removed=%d left=%d from=%s",
 				f[2], want, it.item, removed, b.inv[it.item], from)}
 		}
@@ -738,7 +853,17 @@ func (b *bagModel) answer(line string) []string {
 		return []string{fmt.Sprintf("removeitem bot=%s item=%d removed=%d left=%d", f[2], item, want, b.inv[item])}
 	case "equip":
 		b.lines = append(b.lines, line)
+		if b.dead && len(f) == 5 && f[3] == "guid" {
+			return []string{"equip-begin #T", fmt.Sprintf("equip bot=%s guid=%s result=refused why=EQUIP_ERR_PLAYER_DEAD #T", f[2], f[4]), fmt.Sprintf("equip-end bot=%s count=1 records=1 #T", f[2])}
+		}
+		if b.refuseEquipsOnce > 0 && len(f) == 5 && f[3] == "guid" {
+			b.refuseEquipsOnce--
+			return []string{"equip-begin #T", fmt.Sprintf("equip bot=%s guid=%s result=refused why=EQUIP_ERR_NOT_IN_COMBAT #T", f[2], f[4]), fmt.Sprintf("equip-end bot=%s count=1 records=1 #T", f[2])}
+		}
 		if len(f) == 5 && f[3] == "guid" {
+			if b.pollWearsOnEquip {
+				b.wearBagCopyLocked(f[4])
+			}
 			return b.equipGUIDLocked(f[2], f[4])
 		}
 		id, ok1 := num(3)

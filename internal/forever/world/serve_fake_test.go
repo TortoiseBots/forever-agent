@@ -128,6 +128,9 @@ func (f *fakeServer) serveDaemon(c *fakeConn, realm *fakeConn) {
 	if f.serveCreatureInCombat {
 		c.writeFrame(fakeSMSGUpdateObject, buildFlagsValues(target, 0x00080000))
 	}
+	if !f.serveCreatureTarget.IsZero() {
+		c.writeFrame(fakeSMSGUpdateObject, buildTargetValues(target, f.serveCreatureTarget))
+	}
 	if f.serveLeaderName != "" {
 		// The fixture creature is entry 1: name it, so a follow can resolve it as the leader.
 		c.writeFrame(table.TranslateServerCore(wire.SMSGCreatureQueryResponse), fakeCreatureNamed([]uint32{1}, f.serveLeaderName))
@@ -217,7 +220,11 @@ func (f *fakeServer) serveDaemon(c *fakeConn, realm *fakeConn) {
 			f.serveSelections = append(f.serveSelections, sel)
 			f.serveOrder = append(f.serveOrder, "select")
 			echo := f.serveSelectionEcho
+			retarget := f.serveCreatureTargetOnSelect
 			f.mu.Unlock()
+			if !retarget.IsZero() {
+				c.writeFrame(fakeSMSGUpdateObject, buildTargetValues(target, retarget))
+			}
 			if echo {
 				c.writeFrame(fakeSMSGUpdateObject, buildTargetValues(guid, sel))
 			}

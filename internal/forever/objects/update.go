@@ -729,12 +729,13 @@ func readObjectFragmentUpdateBuild(b *wire.Buffer, info *Info, owner bool, realm
 			return err
 		}
 	}
-	// Player (6) and ActivePlayer (7) updates are the tail of the block, in that order. PlayerData is walked only
-	// for the quest log (readPlayerUpdate); ActivePlayerData only for the InvSlots a backpack move changes and the
-	// money that travels with them (readActivePlayerUpdate). A PlayerData update that carries any other field (an
-	// equipment move writes VisibleItems too) cannot be walked, so the ActivePlayerData update behind it is not
-	// reached: the block says so (Info.ActivePlayerSkipped) and the session decides what that means for the
-	// inventory; the inventory then learns an equipment move from the client's own request (D1, items.Tracker).
+	// Player (6) and ActivePlayer (7) updates are the tail of the block, in that order. PlayerData is walked for the
+	// quest log, the VisibleItems entries an equipment change names and its fixed-size fields (readPlayerUpdate);
+	// ActivePlayerData only for the InvSlots a move changes and the money that travels with them
+	// (readActivePlayerUpdate). A PlayerData update that carries any other field (a dynamic array, a nested struct)
+	// cannot be walked, so the ActivePlayerData update behind it is not reached: the block says so
+	// (Info.ActivePlayerSkipped) and the session decides what that means for the inventory; the inventory then learns
+	// an equipment move from the client's own request (D1, items.Tracker).
 	playerWalked := true
 	if typeMask&(1<<TypePlayer) != 0 {
 		ok, err := info.readPlayerUpdate(b)

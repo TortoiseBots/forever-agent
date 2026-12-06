@@ -104,14 +104,16 @@ func writeTrialFile(out string, trial map[string]any) error {
 
 func trialFilePath(out, id string) string { return filepath.Join(out, "trials", id+".json") }
 
-// TestCleanupIdempotent checks cleanup replays the ledger and repeats
-// cleanly (second run: same rows, no leftovers claimed twice).
+// TestCleanupIdempotent checks cleanup lists an earlier run's summons without
+// killing and repeats cleanly (second run: the same rows, nothing sent).
 func TestCleanupIdempotent(t *testing.T) {
 	fake := newFakeServe(t)
 	out := t.TempDir()
-	ledger := NewLedger(filepath.Join(out, "ledger.jsonl"))
-	ledger.Add(map[string]any{"kind": "summon", "guid": "0xaaa", "dir": fake.server.URL})
-	ledger.Add(map[string]any{"kind": "summon", "guid": "0xbbb"})
+	path := filepath.Join(out, "ledger.jsonl")
+	prev := NewLedger(path)
+	prev.Add(map[string]any{"kind": "summon", "guid": "0xaaa", "dir": fake.server.URL})
+	prev.Add(map[string]any{"kind": "summon", "guid": "0xbbb"})
+	ledger := NewLedger(path) // a new process: every row above is an earlier run's
 	rows, err := CleanupRun(ctxBackground(), out, ledger, func(dir string) (RPC, error) {
 		if dir == fake.server.URL {
 			return fake.rpc(), nil
@@ -124,11 +126,20 @@ func TestCleanupIdempotent(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatalf("rows = %d, want 2", len(rows))
 	}
-	if !RowOK(rows[0]) {
-		t.Fatalf("serve-backed kill failed: %v", rows[0])
+	for _, r := range rows {
+		switch strOf(r["value"]) {
+		case "0xaaa":
+			if !RowOK(r) { // the fake serve has no such unit: not in view
+				t.Fatalf("a unit that is not in view is a passing row: %v", r)
+			}
+		default:
+			if RowOK(r) {
+				t.Fatalf("dir-less summon claimed ok: %v", r)
+			}
+		}
 	}
-	if RowOK(rows[1]) {
-		t.Fatalf("dir-less summon claimed ok: %v", rows[1])
+	if n := fake.callCount("gm_kill") + fake.callCount("gm"); n != 0 {
+		t.Fatalf("cleanup sent %d kills", n)
 	}
 	again, err := CleanupRun(ctxBackground(), out, ledger, func(dir string) (RPC, error) {
 		return fake.rpc(), nil
