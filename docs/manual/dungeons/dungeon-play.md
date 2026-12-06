@@ -72,13 +72,13 @@ pings a long sit (a patrol hold, a rest, a boss phase) ended a live run at the s
 |---|---|
 | `PREPARE` | Reads its own character: alive, on the outer map and within 300 yd of the plan's portal, not already inside the instance. If a group is already formed, this character must lead it and be its only member that is not one of the named bots. |
 | `FORM` | Adds the four bots in order and waits for each to come online, then sets the loot method (group loot, uncommon threshold) and reads the tank's max health. A module refusal stops the run by its code. A raid group is converted after its first bot is online and laid out after its last add ([below](#a-player-led-raid)). |
-| `TRAVEL` | Walks to the plan's portal and waits until every bot stands within 30 yd (a straggler gets a follow order at 20 s; the run stops at 60 s). |
+| `TRAVEL` | Walks the plan's `outside_route` points in order (when the plan carries them and the portal is not reachable in one route from where it stands), then to the plan's portal — when the plan gives the trigger's `radius`, a character already inside it is not walked, one outside it is — and waits until every bot stands within 30 yd (a straggler gets a follow order at 20 s; the run stops at 60 s). |
 | `ENTER` | Takes the entrance trigger, waits for the group on the plan's map, and summons any bot still outside (a summon on cooldown is waited out once). A player-led raid then gathers at the entrance, every living member within `PlayRaidEntryYd` (35 yd) of the leader, before its first walk ([below](#a-player-led-raid)). |
 | `LEG_WALK` | Walks each leg in segments of at most 15 yd, staying out of the plan's avoid boxes, holding for a live patrol on the way (20 yd, 120 s, with a stillness test so a static hostile is not waited for forever). Before it leaves the stand a fight ended on, and between every segment, it checks the party ([below](#the-party-gate)). A live unit of a group's patrol counts as that group only when it stands on the patrol's path (10 yd, `PatrolPathYd`; the path is the loop the plan lists, its closing leg included): the same entry 100 yd off the path is another fight's add, not this patrol. A patrol the plan gives no path keeps the entry-only rule. |
 | `PULL` / `FIGHT` | Marks the skull, orders the attack, attacks itself 1.5 s after the tank has the skull, re-orders the tank if the skull breaks to a non-tank, and ends the fight when no living unit on a party member remains. |
 | `REST` / `LOOT` / `STEPS` | Rests between packs, loots the kills, and runs the plan's steps between the packs and the leg's boss. |
-| `DEAD_WAIT` / `WIPE` | A dead character waits for a resurrect offer or a healer's raise; a wipe is recovered (release, ghost run to the portal, the entrance's raise) within 10 minutes. |
-| `BOSS` | Gathers the party within the pull distance, rests to the bars, marks the boss, kills its `first` entries and then the boss. A player-led raid stops here instead (`raid-boss-reached`). |
+| `DEAD_WAIT` / `WIPE` | A dead character waits for a resurrect offer or a healer's raise; a wipe is recovered (release, ghost run to the portal, the entrance's raise) within 10 minutes. A release the server answers by reviving the character ALIVE at the entrance graveyard is walked back as any living character (`revived_outside`, the plan's `outside_route` and the portal by the run's own walk, then the entrance trigger; no ghost walk, and the bots are not waited for at the portal). |
+| `BOSS` | Gathers the party within the pull distance, rests to the bars, marks the boss, kills its `first` entries and then the boss. A boss the plan gives a `patrol` is waited for at his point (`wait_s`, or `period_s + 30 s` when unset), then swept: the path walked point by point forward and back to its first point, with the boss looked for at every point, and pulled where he is met ([below](#a-roaming-boss)). A player-led raid stops here instead (`raid-boss-reached`). |
 | `DONE` / `LEAVE` | Checks that every boss up to `--last-leg` is dead, disbands if asked, logs the bots out. |
 
 ## The fight's plan rules
@@ -125,6 +125,79 @@ A player run follows the plan inside the fight:
 
 A plan boss killed as an add in another fight is recorded killed when a fight's view shows it dead, so the run neither
 pulls it again nor fails `bosses-alive` on it.
+
+## The walk's goal
+
+A walk to a **route goal** is planned on the navmesh to that goal: a leg's `to`, a via point, a pull group's
+`approach` or the stand the run computes, a step's stand, the move-out point, or a walk back. A goal the server's own
+polygon lookup cannot place (no walkable polygon within 3 yd round and 50 yd up or down, the boxes
+`PathGenerator::GetPolyByLocation` tries) is first moved to the nearest walkable point within **4 yd** round and
+**6 yd** up or down, the goal's own floor (within 1 yd) tried before the whole height: a stand a little off the floor
+is walked to instead of ending the run. A candidate inside a plan avoid box is refused and the next nearest tried, and so
+is one the walker cannot reach (a polygon across a gap or a wall). The trace records the move as a `goal_snapped`
+event — `text` `goal snapped <d> yd`, `yd`, `to_x/y/z` (the asked point), `at_x/y/z` (the point walked to) and `leg`.
+A goal with no walkable floor inside that box, or none the walker can reach or stand on outside an avoid box, keeps the
+old answer, and the run stops `walk`/`walk:<kind>` ([stop reasons](stop-reasons.md)).
+
+A **unit, boss, door, portal or quest object is not a route goal**: its position is asked exactly. A mob or a portal a
+little off the mesh therefore stays unreachable (a unit's reachability and the sight/approach stands are never widened
+by a snap), and a portal walk keeps the old `walk:none` instead of walking to a stand near the trigger.
+
+## A roaming boss
+
+A boss whose plan block carries a `patrol` walks a beat (Wailing Caverns' Kresh walks the river and back): the run
+walks to the boss's point as any other boss, and waits up to `wait_s` (or `period_s + 30 s` when the plan gives no
+wait). A boss the wait never shows is swept: the patrol path is walked point by point with the run's normal walk
+(a pack in the way is fought first, the party gate and stalls apply as to any walk), forward to its last point and
+back to its first, and the boss's unit is looked for at every point and during the short wait after each one. The
+sweep is a pull like any other: seen anywhere, the boss is pulled there with its `first` entries and tactics. A sweep
+interrupted by a pack resumes at the point it stopped on, not at the start.
+
+Still unseen after the whole sweep, the leg writes `boss_missed` (`leg`, `entry`, `waited_s` — the wait and the
+sweep's time — and `swept_points`) and goes on to the next leg: the boss counts not killed, the record's
+`bosses` map says so, and `clear` stays false. The run's own end still finds him alive, so the run stops
+`bosses-alive` there unless another stop comes first. A boss without a `patrol` is unchanged: a boss the view never
+shows stops the run `bosses-alive` at its leg.
+
+## The recovery after a release
+
+A release usually leaves a ghost, and the ghost walks back to the portal (a partial navmesh route is walked to its
+end and replanned, and each try must gain on the portal). An alive character's walk back replans the same way. Two
+cases end differently:
+
+- **The walk's end is within the portal's reach**: the run sends the entrance trigger anyway, for a ghost or a living
+  character, before it gives up. The reach is the plan's `portal.radius` when it gives one (the area trigger's own
+  radius), measured from `portal.center` when the plan gives the trigger's centre and the walkable point stands off it,
+  else `PlayArriveYd` (2 yd).
+- **The server revived the character ALIVE at the entrance graveyard** (an instance's entrance graveyard revives at
+  the teleport): the run waits up to 5 s for the server's answer before choosing alive over ghost (the revive lands
+  with the map change), then records `revived_outside` (`map`) when the character is outside the instance's map. Before
+  it walks it waits at the graveyard for natural regeneration while standing still — the session has no sit, eat or
+  drink call: for up to 120 s, to 90 per cent health and, for a mana class, 80 per cent mana. A bar still short at the
+  cap does not stop the walk. It walks back alone by design: the released party is inside or down and is not waited
+  for. It then walks the plan's `outside_route` points (only when its own route to the portal is not complete) and the
+  portal with its normal walk, takes the entrance trigger, and carries on into the wipe/regroup flow. A hostile that
+  attacks the party on the way is not walked through: the walk pauses, the party fights it where it stands, and the
+  walk resumes from the hop nearest where the fight left the leader. A fight counts against the walk only when it went
+  badly — the leader ended it below 50 per cent health or it lasted longer than 45 s (the `revive_fight_counted` event
+  carries `hp`, `max_hp` and `took_ms`) — and three counted fights spend the walk's cap, so the next hostile that
+  attacks the party stops it (`revive walk: fights spent: <n> counted of <N>`). A quick win above both bars is free,
+  and the count re-arms once the walk has covered 60 yd of its route since the last counted fight (the route it is
+  actually walking, a detour away from the portal included). A fight that
+  leaves the leader below 70 per cent health with nothing on the party is followed by the same rest as the graveyard's
+  (standing still, natural regeneration, up to 120 s; the `revive_walk_rest` event names it) before the walk goes on.
+  Every unit that joins the walk-back fight and attacks the party is added to it, so once the first one is down the
+  leader marks and attacks the next instead of standing idle.
+  That fight is the walk's, not the instance's: a bot down inside does not send it into the party's recovery, it never
+  marks the instance's pack pulled, and the pull the leader died in is still the pull after the map change. It
+  re-reads the character's phase after every point and leg: a leader killed on the way back
+  stops `revive walk: leader died` and never sends the entrance trigger as a corpse. It never makes a ghost walk for an
+  alive character and never waits for the bots at the portal (they are inside or down); after the map change it goes
+  back to the fight it died in or to the party's recovery, as after any death.
+
+A recovery that cannot reach the portal stops `recover:path` and writes `ghost_path_failed` (`from`, `to`, `left_yd`,
+`kind`, `alive` — whether the character was alive rather than a ghost — and `route_points`, the route's point count).
+`recover:path` is a stop, not a wipe: the run has nowhere to walk back from.
 
 ## The leader's class brain (`--brain`)
 
@@ -209,7 +282,7 @@ segment of a walk, **and at a pull's gather** (the stand it orders a pull from),
 | The party came back | Walks on (`regroup_join`); the next split starts a fresh gate. |
 | Still behind after those attempts | The walk's own straggler ladder is the last arm: a follow at 30 s, a summon at 90 s, and the `straggler` stop at 150 s, which names every bot still behind and its distance. `regroup_timeout` records a gate whose walk back ran out of time, `regroup_blocked` the step a pack or a patrol refused or that the navmesh has no complete route for (the ladder carries it, the run does not stop on a walk error), and `regroup_giveup` the one whose attempts were spent. |
 | The character dead | The gate's waits stop the run `not-alive`: no wait or walk can put the leader back. This applies everywhere `waitNear` waits, the pull's and the boss's gathers included. |
-| A member dead, ghost or missing | Read on **2** consecutive polls (`PlayRegroupDownPolls`, at different instants; the gate waits one poll to read it again), so a roster row that drops out for one poll is no member down and costs no regroup. Then the run's own regroup (`WIPE`) before any travel: out of combat the healer raises the member (waited `BotRez`, 120 s), and one still down gets the release and corpse-run whispers; the party is then waited for. The death is counted in the summary and written as a `death` event, wherever it happened: the walks and the waits count deaths too, not only a fight. After the regroup's rest the run goes back to what the death interrupted: the portal wait (`TRAVEL`) while it is still outside the instance, the leg walk inside it (which re-enters the pull or the boss it was gathering for). The walk's own place never moves: a leg resumes at the same via point. |
+| A member dead, ghost or missing | Read on **2** consecutive polls (`PlayRegroupDownPolls`, at different instants; the gate waits one poll to read it again), so a roster row that drops out for one poll is no member down and costs no regroup. Then the run's own regroup (`WIPE`) before any travel: out of combat the healer raises the member (waited `BotRez`, 120 s); one still down is raised by the module's own `.bot revive <bot> here` and brought to the leader (`bot_revive`). A refusal that can pass is retried on the summon retries' 5 s spacing until the recovery's deadline: `in-combat` after the fight (or its 10-minute window), and `on-cooldown` for a `here` without it (`bot_revive_no_here`; the raise leaves the bot where it stands and the live-bot follow takes it) or, for the raise stamp itself, after the 300 s wait (`bot_revive_cooldown`). `teleporting` and `requester-dead` get three tries in all on that spacing, then the raise is spent; `in-run` is the module's permission verdict on a bot a `.tb` run drives, so it is spent at once. Every refusal is logged `bot_revive_refused`, the retried ones too. A raise that fails with anything but a refusal or a lost link stops the run `revive` and writes `bot_revive_error` (`bot`, `here`, `error`) first, so the stop says why. A spent raise has no event of its own: the release and corpse-run whispers are its fallback, they go only to that member, only while a fresh roster still shows it down, and `CorpseWord` (10 s) apart; the release whisper's `whisper` event (word `release`) is the mark that follows it. A live member far away on the leader's own map is followed and given the regroup path's 90 s (`SummonAt`) to walk back before it is summoned; one on another map is summoned at once, and the party is then waited for. The death is counted in the summary and written as a `death` event, wherever it happened: the walks and the waits count deaths too, not only a fight. After the regroup's rest the run goes back to what the death interrupted: the portal wait (`TRAVEL`) while it is still outside the instance, the leg walk inside it (which re-enters the pull or the boss it was gathering for). The walk's own place never moves: a leg resumes at the same via point. |
 | A member down while the pull already has the party | The fight is never overridden: the damage dealers keep their orders, the pack is fought, the pull's record is closed (`pull_end`), and only then does the regroup run (`regroup` after it). A member down after the pull's orders with nothing on the party yet is the regroup's instead, and the pull's record is closed first (`pull_end` with `aborted: regroup`, no row in the summary); the pull re-enters with its own record. The abort also takes the pull's orders back before the recovery: every bot gets one `.bot follow` and the skull and cross marks are cleared (`raid_mark_clear`), so a tank still on its attack order cannot drag the pack into the recovery. A run that stops inside a pull closes the record the same way (`aborted: stop`). |
 | The same place costing regroups | `PlayRegroupLimit` (**2**) regroups of one place, then the run stops `regroup-limit:<key>`, naming it: `group-<id>` for a pack, `boss-<entry>` for a leg's boss, `stranger-<entry>` for a patrol candidate, and outside a pull `walk-<leg>-<via>` (the leg's index and the via point the walk is at, the leg's end counted as the last), `step-<leg>-<step>` for a leg's step, `travel` outside the instance. Every `regroup_down` event carries the same `key`. A stand that keeps killing the party is ground the plan does not mark, and re-entering that pull forever is not a run that can finish. |
 

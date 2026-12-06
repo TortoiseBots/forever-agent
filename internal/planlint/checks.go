@@ -350,12 +350,31 @@ func (c *checker) checkBothEndsWater(i int, s planexport.StepRow) []Finding {
 	if prev < 0 {
 		return nil
 	}
+	// A swim segment: a row the map probe flagged in deep water is swum at the surface on purpose, not the core's
+	// straight swim line. The swim finding says so; the water lint leaves the pair alone.
+	if s.Flags&planexport.FlagSwim != 0 || c.steps[prev].Flags&planexport.FlagSwim != 0 {
+		return nil
+	}
 	_, okFrom := c.waterFloor(pointOf(c.steps[prev]))
 	_, okTo := c.waterFloor(pointOf(s))
 	if !okFrom || !okTo {
 		return nil
 	}
 	f := c.severityFinding(i, s, LintWater, fmt.Sprintf("both ends on NavWater floors (%.1f %.1f %.1f and %.1f %.1f %.1f): the server swims a straight line, type 0x81", c.steps[prev].X, c.steps[prev].Y, c.steps[prev].Z, s.X, s.Y, s.Z), SeverityError)
+	return []Finding{f}
+}
+
+// checkSwim reports a swim point: a move, pull or boss row whose point the map probe found in deep water (FlagSwim,
+// set by plan-export --forever from the server's tiles). It is information, never a failure: with
+// AiPlayerbot.DungeonRunSwim = 1 the module's run swims the point at the water's surface, so the water rules that refuse
+// a wet walk row do not apply to it. Without that setting the module still refuses the move, which is why the line names
+// the setting.
+func (c *checker) checkSwim(i int, s planexport.StepRow) []Finding {
+	if s.Flags&planexport.FlagSwim == 0 {
+		return nil
+	}
+	f := c.finding(i, s, LintSwim, "the map probe found the point in deep water: the run swims it at the surface (the server needs AiPlayerbot.DungeonRunSwim = 1)")
+	f.Severity = SeverityWarning
 	return []Finding{f}
 }
 

@@ -96,6 +96,16 @@
 < TortoiseBots: summon Bottwo: refused on-cooldown: the summon is on cooldown
 = verb=summon bot=Bottwo ok=false code=on-cooldown text=the summon is on cooldown
 
+# case: revive-ok
+> .bot revive Botone here
+< TortoiseBots: revive Botone: ok raised with full health and mana; it arrives next to you
+= verb=revive bot=Botone ok=true code= text=raised with full health and mana; it arrives next to you
+
+# case: revive-refused
+> .bot revive Botone here
+< TortoiseBots: revive: refused not-dead: nothing to raise
+= verb=revive bot= ok=false code=not-dead text=nothing to raise
+
 # case: who-none
 > .bot who
 < TortoiseBots: who: 0 bot(s)

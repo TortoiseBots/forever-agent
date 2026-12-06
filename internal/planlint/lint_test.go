@@ -389,3 +389,51 @@ func TestLintWetHoldDestination(t *testing.T) {
 		t.Fatalf("findings %v, want no water finding on a same-spot hold", fs)
 	}
 }
+
+// A swim row: plan-export's map probe found the point in deep water, so the export set FlagSwim. The point is
+// information (the run swims it at the surface with AiPlayerbot.DungeonRunSwim = 1), never a water error, and the swim
+// finding names the setting the rows need.
+func TestLintSwimPointIsInformation(t *testing.T) {
+	nav := fakeNav{floors: func(x, y, lo, hi float32) ([]navmesh.Floor, error) {
+		if x == 0 && y == 0 {
+			return nil, nil // the point floats in a hole of the mesh over the pool
+		}
+		if x*x+y*y <= navmesh.LiquidGapNearYd*navmesh.LiquidGapNearYd+0.01 {
+			return []navmesh.Floor{{Z: 0, Flags: navmesh.NavWater}}, nil
+		}
+		return nil, nil
+	}}
+	s := move(0, 0, 0)
+	s.Flags = planexport.FlagSwim
+	fs := lintOne(t, rowsOf(s), nav, nil)
+	c := Counts(fs)
+	if c[LintSwim] != 1 || c[LintWater] != 1 || len(fs) != 2 {
+		t.Fatalf("findings %v, want one swim and one water finding", fs)
+	}
+	for _, f := range fs {
+		if f.Severity == SeverityError {
+			t.Fatalf("finding %+v fails the check, want information", f)
+		}
+		if f.Lint == LintSwim && !strings.Contains(f.Detail, "DungeonRunSwim") {
+			t.Fatalf("swim detail %q does not name the server setting", f.Detail)
+		}
+	}
+}
+
+// A swim stand: the flagged move row a pull is fought from is not the water error an unflagged stand is.
+func TestLintSwimStandIsNotAnError(t *testing.T) {
+	nav := fakeNav{floors: func(x, y, lo, hi float32) ([]navmesh.Floor, error) {
+		return []navmesh.Floor{{Z: 0, Flags: navmesh.NavWater}}, nil
+	}}
+	stand := move(0, 0, 0)
+	stand.Flags = planexport.FlagSwim
+	fs := lintOne(t, rowsOf(stand, pull(1, 0, 0, 100)), nav, nil)
+	for _, f := range fs {
+		if f.Lint == LintWater && f.Severity == SeverityError {
+			t.Fatalf("the swim stand is a water error: %+v", f)
+		}
+	}
+	if Counts(fs)[LintSwim] == 0 {
+		t.Fatalf("findings %v, want the swim information", fs)
+	}
+}

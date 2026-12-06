@@ -812,8 +812,34 @@ func TestForeverDeadminesObjectRows(t *testing.T) {
 	}
 }
 
-// Wailing Caverns has no object step; the golden file is the export of the plan after the #301 plan round, so the
-// bytes stay pinned when a later plan edit is not meant to reach the rows.
+// TestForeverBossPatrolIsNotExported: a boss's own beat is a driver-side input; the run leader's rows have no patrol
+// column, so the same plan with and without it writes the same bytes.
+func TestForeverBossPatrolIsNotExported(t *testing.T) {
+	const base = `{"version":1,"name":"Tiny_Cave","map":70,"entrance":{"x":0,"y":0,"z":0},"legs":[
+	 {"name":"first","to":{"x":20,"y":0,"z":0},"boss":{"entry":6906,"position":{"x":30,"y":0,"z":0},"wait_s":30}}]}`
+	const patrol = `{"entries":[6906],"path":[{"x":30,"y":0,"z":0},{"x":50,"y":0,"z":0}],"period_s":30,"source":"spawn 7"}`
+	plain := parsePlan(t, base)
+	withPatrol := parsePlan(t, strings.Replace(base, `"wait_s":30`, `"wait_s":30,"patrol":`+patrol, 1))
+	if withPatrol.Legs[0].Boss.Patrol == nil {
+		t.Fatal("the test plan carries no patrol")
+	}
+	a, err := BuildForever(plain, Options{Source: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := BuildForever(withPatrol, Options{Source: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ga, gb := WriteForeverSQL([]ForeverReport{a}), WriteForeverSQL([]ForeverReport{b}); ga != gb {
+		_, diff := firstLineDiff(ga, gb)
+		t.Fatalf("boss.patrol reached the rows at line %d:\n  without: %q\n  with:    %q", diff.line, diff.want, diff.got)
+	}
+}
+
+// Wailing Caverns has no object step; the golden file is the export of the plan after the 2026-12-03 named stands (the #301
+// plan round and the 12 approach points added then), so the bytes stay pinned when a later plan edit is not meant to reach
+// the rows.
 func TestForeverWailingCavernsUnchanged(t *testing.T) {
 	p, err := dungeon.Load("../../dungeons/wailing_caverns.json")
 	if err != nil {
@@ -870,9 +896,9 @@ func TestForeverWailingCavernsRowsMatchTheCoreSpawns(t *testing.T) {
 			packs++
 		}
 	}
-	if len(rep.Rows.Legs) != 13 || len(rep.Rows.Steps) != 157 || pulls != 89 || moves != 61 ||
+	if len(rep.Rows.Legs) != 13 || len(rep.Rows.Steps) != 169 || pulls != 89 || moves != 73 ||
 		packs != 184 || len(rep.Units) != 205 || len(rep.Bosses) != 7 {
-		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d unit rows, %d boss rows; want 13, 157 (89, 61), 184, 205, 7",
+		t.Fatalf("rows: %d legs, %d steps (%d pull, %d move), %d pack units, %d unit rows, %d boss rows; want 13, 169 (89, 73), 184, 205, 7",
 			len(rep.Rows.Legs), len(rep.Rows.Steps), pulls, moves, packs, len(rep.Units), len(rep.Bosses))
 	}
 
@@ -2169,6 +2195,33 @@ func TestForeverScarletArmoryRowsMatchTheCoreSpawns(t *testing.T) {
 }
 
 func TestForeverScarletArmoryUnchanged(t *testing.T) { pinForeverGolden(t, "scarlet_armory") }
+
+// TestForeverScarletGraveyardRowsMatchTheCoreSpawns pins the 2026-12-05 Karrz import batch 2: the Turtle-only Duke
+// Dreadmoore crypt and Scorn's boss-only leg are gone (the core has no map-189 spawn of 61971/61972/14693 and the crypt
+// holds no spawn at all), the four crypt-event rows of the Thalnos leg take their spawns at the crypt point, and the
+// stairwell packs the run's computed stand could not reach carry approach points. Every remaining row takes a free
+// map-189 spawn of its entry under the module's plan match.
+func TestForeverScarletGraveyardRowsMatchTheCoreSpawns(t *testing.T) {
+	pinForeverSpawnRows(t, "scarlet_graveyard", "map189-forever", 189, foreverSpawnPin{
+		Legs: 3, Steps: 48, Pulls: 38, Moves: 8, Packs: 93, First: 1, Units: 97, Bosses: 2,
+		Matched: 96, Near: 1, StepsWithRows: 40, OkSteps: 40,
+	})
+}
+
+func TestForeverScarletGraveyardUnchanged(t *testing.T) { pinForeverGolden(t, "scarlet_graveyard") }
+
+// TestForeverRazorfenKraulRowsMatchTheCoreSpawns pins the 2026-12-05 Karrz import batch 2's row work: the 15 Turtle-only
+// units of 62501/62502/62503, the five rotthorn crypt groups and his Turtle boss are gone, the six rows the report
+// listed take their free core spawn, and every remaining row takes a free map-47 spawn of its entry. The plan stays
+// refused for the walk between the first room and the lower cave (see its forever_status), not for its rows.
+func TestForeverRazorfenKraulRowsMatchTheCoreSpawns(t *testing.T) {
+	pinForeverSpawnRows(t, "razorfen_kraul", "map47-forever", 47, foreverSpawnPin{
+		Legs: 9, Steps: 222, Pulls: 115, Moves: 101, Packs: 167, First: 6, Units: 180, Bosses: 6,
+		Matched: 165, Near: 15, StepsWithRows: 121, OkSteps: 121,
+	})
+}
+
+func TestForeverRazorfenKraulUnchanged(t *testing.T) { pinForeverGolden(t, "razorfen_kraul") }
 
 // TestForeverRazorfenDownsRowsMatchTheCoreSpawns pins the 2026-12-05 Karrz import batch 3: the Turtle-only Death's
 // Head room (62676/62677/62678 packs and boss 62679) is gone, the 7353 row stands on its core spawn 20087206, the rare

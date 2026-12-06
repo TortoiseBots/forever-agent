@@ -135,8 +135,10 @@ type PlayerPort interface {
 	// refusal reason). A spell the server refused the same way five times in a row is held and refused here before
 	// any packet goes out, so a brain cannot loop on it.
 	Cast(ctx context.Context, spell uint32, target wire.GUID) (string, error)
-	// Rest sits the agent down until the party is ready or limit passes.
-	Rest(ctx context.Context, limit time.Duration) error
+	// Rest sits the agent down until the party is ready or limit passes. It reports the unit that attacked the
+	// character during the wait (empty when none did), so a caller that must fight back can see it even before the
+	// unit's target field names a party member.
+	Rest(ctx context.Context, limit time.Duration) (wire.GUID, error)
 	// Phase is the character's own state.
 	Phase() PlayerPhase
 	// Release sends CMSG_REPOP_REQUEST and AcceptRez takes the resurrect offer that is up.

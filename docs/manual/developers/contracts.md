@@ -104,7 +104,7 @@ command channel and the replies the module sends back as system chat. It has two
 | Path | What it is |
 |---|---|
 | `README.md` | The request grammar, the reply shapes, the closed verb set, the refusal-code list, the "no module" line, and the golden-case format. |
-| `golden/cases.txt` | 23 blocks. Each is one request line, the reply lines, and the parse a v1 client must make of them (`verb=… bot=… ok=… code=… text=…`, `who n=…` with rows, or `no-module`). |
+| `golden/cases.txt` | 25 blocks. Each is one request line, the reply lines, and the parse a v1 client must make of them (`verb=… bot=… ok=… code=… text=…`, `who n=…` with rows, or `no-module`). |
 
 `internal/forever/command/botcmd` is the client side. `Line` builds a request; `ParseReply` reads
 one reply; `Classify` answers "no module" for the core's own unknown-command line. Its tests read
@@ -125,7 +125,9 @@ Both contracts follow the same rule:
 - The directory name is the shape version (`v1`, later `v2`).
 - A new case, or an appended trailing field, bumps the revision. For TBM that is the `rev` on line
   one of `MANIFEST`. The player-command contract has no `rev`: adding a case for behaviour that
-  already exists is allowed, but any change to a request, reply or `who` row shape is version 2.
+  already exists is allowed, and so is a new verb that older clients never send (additive: their
+  own requests and answers do not change, and a module without the verb answers `unknown-verb`).
+  Any change to an existing request, reply or `who` row shape is version 2.
 - A changed meaning or a changed field order is a new version directory, never an edit in place.
   For TBM it also raises `PROTO`, and the agent accepts modules whose `PROTO` is at or above its
   own with a compatible minimum add-on version.

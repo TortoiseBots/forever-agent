@@ -67,11 +67,14 @@ func TestGoldenOwnerAnswers(t *testing.T) {
 		if !ok {
 			t.Fatalf("recorded %q; %q is not a v1 verb", line, words[1])
 		}
-		bot := ""
+		bot, arg := "", ""
 		if len(words) > 2 {
 			bot = words[2]
 		}
-		if built, err := botcmd.Line(v, bot, ""); err != nil || built != line {
+		if v == botcmd.VerbRevive && len(words) > 3 {
+			arg = words[3]
+		}
+		if built, err := botcmd.Line(v, bot, arg); err != nil || built != line {
 			t.Fatalf("recorded %q; Line builds %q, %v", line, built, err)
 		}
 	}
