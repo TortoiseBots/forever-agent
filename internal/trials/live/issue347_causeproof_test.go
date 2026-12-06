@@ -1,11 +1,12 @@
 package live
 
-// issue347_causeproof_test.go: PR #347 final review. A fight cause must be a
-// world creature the bench can prove it fights now: its own current target is
-// a bench character, it is in combat, no owner or charmer names it, and the
-// read right before the kill succeeds and still shows the same. A bench
-// selection is never evidence, and a read that fails (a timeout included)
-// sends no kill.
+// issue347_causeproof_test.go: PR #347 final review and round 13 (smoke 10). A
+// fight cause is a creature the bench can prove it fights now: its own current
+// target is a bench character, it is in combat, no owner or charmer names it.
+// Only a creature in the run's summon ledger is killed, and only after the read
+// right before the kill succeeds and still shows the same; a world creature is
+// named and never killed. A bench selection is never evidence, and a read that
+// fails (a timeout included) sends no kill.
 
 import (
 	"context"
@@ -71,9 +72,9 @@ func TestAnOwnedUnitIsNotAFightCause(t *testing.T) {
 	}
 }
 
-// The creature whose own target is a bench character, in combat and unowned,
-// is the one cause and is killed.
-func TestAMobTargetingABenchCharacterIsKilled(t *testing.T) {
+// A creature in the run's summon ledger whose own target is a bench character,
+// in combat and unowned, is the one cause and is killed.
+func TestASummonTargetingABenchCharacterIsKilled(t *testing.T) {
 	fastCauses(t)
 	f := newFakeServe(t)
 	var mu sync.Mutex
@@ -101,7 +102,7 @@ func TestAMobTargetingABenchCharacterIsKilled(t *testing.T) {
 		}
 	}
 	cl := NewClient(f.rpc())
-	g := NewGuard(cl, GuardOptions{PlayerGUID: gTester})
+	g := NewGuard(cl, GuardOptions{PlayerGUID: gTester, Summons: func() []string { return []string{causeMob} }})
 	g.AddBench(gHire)
 	res := removeFightCauses(context.Background(), cl, g)
 	if len(res.Killed) != 1 || len(res.Remaining) != 0 {
@@ -109,6 +110,28 @@ func TestAMobTargetingABenchCharacterIsKilled(t *testing.T) {
 	}
 	if n := f.callCount("gm_kill"); n != 1 {
 		t.Fatalf("exactly one kill expected, saw %d", n)
+	}
+}
+
+// The same creature with NO summon row in the ledger is a world creature: it is
+// named (res.World, res.Remaining, a world_creature row) and never killed. This
+// is smoke 10's row 5: before round 13 the bench sent gm_kill to it.
+func TestAWorldMobTargetingABenchCharacterIsNeverKilled(t *testing.T) {
+	rows := []map[string]any{
+		{"guid": gTester, "name": "Atank", "type": "player", "distance": 1.0, "in_combat": false},
+		{"guid": causeMob, "name": "Shadowmaw Panther", "type": "creature", "entry": 684, "distance": 12.0,
+			"in_combat": true, "target": gHire},
+	}
+	res, f, g := causeOver(t, []string{gHire}, rows)
+	if len(res.Killed) != 0 || len(res.World) != 1 || len(res.Remaining) != 1 {
+		t.Fatalf("the world mob must be named and not killed: %+v", res)
+	}
+	if n := f.callCount("gm_kill"); n != 0 {
+		t.Fatalf("no gm_kill may go out for a world creature, saw %d", n)
+	}
+	why := stillAttackingWith(context.Background(), NewClient(f.rpc()), g, res, nil)
+	if !strings.Contains(why, "world creature in the fight: entry 684") {
+		t.Fatalf("the reason must say a world creature is in the fight: %q", why)
 	}
 }
 
@@ -148,9 +171,10 @@ func TestAFailedReadBeforeTheKillSendsNothing(t *testing.T) {
 	}}
 	var logs []string
 	cl := NewClient(r)
-	g := NewGuard(cl, GuardOptions{PlayerGUID: gTester, Log: func(format string, args ...any) {
-		logs = append(logs, fmt.Sprintf(format, args...))
-	}})
+	g := NewGuard(cl, GuardOptions{PlayerGUID: gTester, Summons: func() []string { return []string{causeMob} },
+		Log: func(format string, args ...any) {
+			logs = append(logs, fmt.Sprintf(format, args...))
+		}})
 	g.AddBench(gHire)
 	res := removeFightCauses(context.Background(), cl, g)
 	if len(res.Killed) != 0 {
@@ -168,90 +192,5 @@ func TestAFailedReadBeforeTheKillSendsNothing(t *testing.T) {
 	}
 	if got := strings.Join(logs, "\n"); !strings.Contains(got, "read before the kill failed") {
 		t.Fatalf("the log must name the failed read: %q", got)
-	}
-}
-
-// A clear that fails once is retried; when the retry succeeds both the serve's
-// list and the guard's own list are empty again.
-func TestAFightListClearIsRetried(t *testing.T) {
-	f := newFakeServe(t)
-	f.errCodes["fight_units"] = []int{-32000}
-	cl := NewClient(f.rpc())
-	g := NewGuard(cl, GuardOptions{PlayerGUID: gTester})
-	g.AddFightCreature(causeMob)
-	if err := g.ClearFightCreatures(context.Background()); err != nil {
-		t.Fatalf("a retried clear must succeed: %v", err)
-	}
-	if got := g.fightScope(); len(got) != 0 {
-		t.Fatalf("a successful clear must empty the guard's own fight list: %v", got)
-	}
-	if n := f.callCount("fight_units"); n != 2 {
-		t.Fatalf("one failed clear and one retry expected, saw %d calls", n)
-	}
-}
-
-// clearBlockRPC runs the first fight_units clear to its deadline and answers
-// the second from a live context, recording whether that context was live.
-type clearBlockRPC struct {
-	mu         sync.Mutex
-	calls      int
-	secondLive bool
-}
-
-func (r *clearBlockRPC) Call(ctx context.Context, method string, params, out any, timeout time.Duration) error {
-	if method != "fight_units" {
-		return nil
-	}
-	r.mu.Lock()
-	r.calls++
-	n := r.calls
-	r.mu.Unlock()
-	if n == 1 {
-		<-ctx.Done()
-		return ctx.Err()
-	}
-	r.mu.Lock()
-	r.secondLive = ctx.Err() == nil
-	r.mu.Unlock()
-	return nil
-}
-
-// A clear attempt that runs out its whole bound does not eat the retry's
-// context: each attempt has its own bound inside the caller's budget.
-func TestAFightListClearRetryGetsItsOwnDeadline(t *testing.T) {
-	old := fightClearAttempt
-	fightClearAttempt = 20 * time.Millisecond
-	t.Cleanup(func() { fightClearAttempt = old })
-	r := &clearBlockRPC{}
-	cl := NewClient(r)
-	g := NewGuard(cl, GuardOptions{PlayerGUID: gTester})
-	g.AddFightCreature(causeMob)
-	if err := g.ClearFightCreatures(context.Background()); err != nil {
-		t.Fatalf("the retry must succeed on its own bound: %v", err)
-	}
-	if r.calls != 2 || !r.secondLive {
-		t.Fatalf("the retry must reach the serve with a live context (calls %d, live %v)", r.calls, r.secondLive)
-	}
-	if got := g.fightScope(); len(got) != 0 {
-		t.Fatalf("a successful retry must empty the guard's own fight list: %v", got)
-	}
-}
-
-// A clear that fails both times reports its error and keeps the list, so a
-// later clear can retry it.
-func TestAFightListClearThatKeepsFailingKeepsTheList(t *testing.T) {
-	f := newFakeServe(t)
-	f.errCodes["fight_units"] = []int{-32000, -32000}
-	cl := NewClient(f.rpc())
-	g := NewGuard(cl, GuardOptions{PlayerGUID: gTester})
-	g.AddFightCreature(causeMob)
-	if err := g.ClearFightCreatures(context.Background()); err == nil {
-		t.Fatal("a clear that failed twice must report its error")
-	}
-	if got := g.fightScope(); len(got) != 1 || canonGUID(got[0]) != canonGUID(causeMob) {
-		t.Fatalf("the guard's fight list must stay on a failed clear: %v", got)
-	}
-	if n := f.callCount("fight_units"); n != 2 {
-		t.Fatalf("exactly one retry expected, saw %d calls", n)
 	}
 }

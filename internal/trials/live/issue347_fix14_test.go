@@ -6,8 +6,9 @@ package live
 // trial teardown. The attacker was not a bench summon (the ledger's only
 // summon was killed and verified dead): a Shadowmaw Panther (entry 684), a
 // world mob that wandered into the arena, kept the fight alive, and no
-// `.combatstop` ends a fight a live mob restarts. The teardown now names the
-// creatures fighting its characters and makes them leave the fight.
+// `.combatstop` ends a fight a live mob restarts. The teardown names the
+// creatures fighting its characters (round 13, smoke 10: it never kills a
+// world creature; see issue347_fix15_test.go).
 //
 // Rows 1 and 3: the kit record could not be cleared although the worn gear
 // read the pre-trial state. The bot's item-push poll re-wears the hire's own
@@ -22,13 +23,9 @@ package live
 
 import (
 	"context"
-	"fmt"
 	"strings"
-	"sync"
 	"testing"
 	"time"
-
-	"github.com/pjerra/forever-agent/internal/forever/command/tbcmd"
 )
 
 // bagModel helpers for the poll races of this round.
@@ -174,149 +171,6 @@ func TestAWornKitCopyTheEquipFindsOnTheBodyIsWorn(t *testing.T) {
 	}
 	if got := bags.wornAt(slot); got != item {
 		t.Fatalf("the given copy must be worn in slot %d, got item %d", slot, got)
-	}
-}
-
-// TestTrialTeardownEndsAFightWithAWorldMob: the bench's own summon was dead but
-// the hire was still fighting a world mob that wandered into the arena (entry
-// 684, a Shadowmaw Panther). The teardown names the creature from the unit
-// rows and ends the fight by removing its cause: the guard kills it (round 12,
-// smoke 9: the evade/leash never ended the fight), a named log line and a
-// fight_cause row carry its entry and guid, and the character is proved out of
-// combat; the kit is then removed and the teardown proved.
-func TestTrialTeardownEndsAFightWithAWorldMob(t *testing.T) {
-	prov, s, bags := bagProv(t)
-	// A tokenless `.tb` reply ends on the runner's quiet window; a clock that
-	// moves a second per read ends it at once (as the player-gear world does).
-	s.runner.now = jumpClock(time.Second)
-	prov.OnBench = func(name string) bool { return strings.EqualFold(name, "Bnwar") }
-	prov.Baseline = NewRunBaseline()
-	prov.ReviveWait, prov.RevivePoll = time.Millisecond, time.Millisecond
-	bags.stateAnswers = true
-	kit := addPickupKit()
-	for _, item := range kit {
-		bags.itemSlot[item.Entry] = kitSlotIndex(item.Slot)
-	}
-	if _, err := prov.wearKit(context.Background(), BotSpec{Class: "paladin", Gear: "blue", Level: 40}, "Bnwar", kit); err != nil {
-		t.Fatalf("the kit must be worn by the give's own instances: %v", err)
-	}
-	bags.lines = nil
-
-	// The world: a world mob (never in the ledger) fights the hire, and the
-	// hire also has a passing critter selected (not in combat, not fighting
-	// anyone). The teardown kills the mob, and the hire leaves combat with it;
-	// the selection alone must never reach a hand.
-	const mob = "0x200118000000AB00000000000000188D"
-	const critter = "0x200118000000AB000000000000001999"
-	var mu sync.Mutex
-	fighting, online, kills := true, true, 0
-	s.fake.unitsFn = func() []map[string]any {
-		mu.Lock()
-		fights, up := fighting, online
-		mu.Unlock()
-		rows := []map[string]any{}
-		if up {
-			rows = append(rows, map[string]any{"guid": gHire, "name": "Bnwar", "type": "player",
-				"level": 40, "health": 1500, "max_health": 1500, "power": 0, "max_power": 100,
-				"in_combat": fights, "auras": []any{}, "casting": nil, "target": critter})
-		}
-		rows = append(rows, map[string]any{"guid": critter, "name": "Mottled Boar", "type": "creature",
-			"entry": 3098, "level": 5, "health": 60, "max_health": 60, "in_combat": false,
-			"dead": false, "target": ""})
-		if fights {
-			rows = append(rows, map[string]any{"guid": mob, "name": "Shadowmaw Panther", "type": "creature",
-				"entry": 684, "level": 38, "health": 100, "max_health": 100, "in_combat": true,
-				"dead": false, "target": gHire})
-		}
-		return rows
-	}
-	s.fake.hook = func(method string, params map[string]any) {
-		if method != "gm_kill" {
-			return
-		}
-		if g, _ := params["guid"].(string); canonGUID(g) == canonGUID(mob) {
-			mu.Lock()
-			if fighting {
-				kills++
-			}
-			fighting = false
-			mu.Unlock()
-		}
-	}
-
-	rep := &Repeat{Client: prov.Client, Ledger: prov.Ledger, Marks: NewMarks(""), TrialID: "t",
-		BotName: "Bnwar", Player: "Atank", Server: "test2",
-		Guids:       Guids{Bot: gHire, Player: gTester},
-		RunBaseline: prov.Baseline, OnBench: prov.OnBench, GrantPath: prov.GrantPath}
-	rep.TrialHires = &[]hireTarget{{name: "Bnwar", guid: gHire}}
-	var logs []string
-	guard := NewGuard(prov.Client, GuardOptions{Ledger: prov.Ledger, Marks: rep.Marks, PlayerGUID: gTester,
-		Summons: func() []string { return prov.Ledger.SummonGUIDs() },
-		Log: func(format string, args ...any) {
-			mu.Lock()
-			logs = append(logs, fmt.Sprintf(format, args...))
-			mu.Unlock()
-		}})
-	guard.AddBench(gHire)
-	rep.Guard = guard
-	// The module accepts the logout and the role clear: the roster drops and
-	// the server stops answering the hire's unit, the teardown's proof of a
-	// release.
-	inner := s.tbFn
-	s.tbFn = func(line string) []string {
-		switch {
-		case strings.HasPrefix(line, ".tb logout Bnwar"):
-			mu.Lock()
-			online = false
-			mu.Unlock()
-			return []string{"TortoiseBots: Bnwar is logging out."}
-		case strings.HasPrefix(line, ".tb role clear"):
-			return []string{"role-begin #T", "role bot=Atank role= seq=8 status=queued #T",
-				"role-end role= target=Atank count=1 records=1 queued=1 #T"}
-		}
-		return inner(line)
-	}
-	proveHireSessions(t, s, rep, "test2", "Atank", "Bnwar")
-
-	rep.GearBefore = map[string]map[int]tbcmd.GearSlot{"bnwar": {}}
-	r := &Runner{Client: rep.Client, Ledger: rep.Ledger, Server: "test2", Account: "slot-acct",
-		TeardownPoll: time.Millisecond, TeardownTimeout: 10 * time.Second, LogoutWait: 5 * time.Millisecond}
-	r.tbRunner = s.runner
-	problems, blocked := r.trialTeardownWith(context.Background(), rep, "t")
-	if len(problems) != 0 {
-		t.Fatalf("a fight ended by killing the mob must leave no teardown problem: %v", problems)
-	}
-	if len(blocked) != 0 {
-		t.Fatalf("no character may be blocked after a proved teardown: %v", blocked)
-	}
-	mu.Lock()
-	got := kills
-	logged := strings.Join(logs, "\n")
-	mu.Unlock()
-	if got != 1 {
-		t.Fatalf("the world mob fighting the hire must be killed once, saw %d", got)
-	}
-	if s.fake.callCount("gm_evade") != 0 {
-		t.Fatal("the fight ends by killing its cause, not by an evade")
-	}
-	causes := rep.Ledger.OfKind("fight_cause")
-	if len(causes) != 1 || !boolOf(causes[0]["ok"]) || strOf(causes[0]["action"]) != "kill" {
-		t.Fatalf("one proved fight_cause kill row for the world mob expected: %v", causes)
-	}
-	if g := strOf(causes[0]["guid"]); canonGUID(g) != canonGUID(mob) {
-		t.Fatalf("the fight_cause row must name the mob that fought the hire, got %q (the hire's selection alone is no proof)", g)
-	}
-	if !strings.Contains(logged, "entry 684") || !strings.Contains(logged, canonGUID(mob)) {
-		t.Fatalf("a named log line with the entry and guid must record the kill: %q", logged)
-	}
-	settles := rep.Ledger.OfKind("combat_settle")
-	if len(settles) != 1 || !boolOf(settles[0]["ok"]) {
-		t.Fatalf("one proved combat_settle row expected: %v", settles)
-	}
-	for _, item := range kit {
-		if got := bags.count(item.Entry); got != 0 {
-			t.Fatalf("the kit copy of item %d must be removed, bags hold %d: %v", item.Entry, got, bags.lines)
-		}
 	}
 }
 

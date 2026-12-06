@@ -112,8 +112,9 @@ The allowlist outlives a reconnect: a dropped link does not widen or lose it.
 
 ## The fight allowlist
 
-A fight end that has to remove the cause of a fight a world mob keeps alive (the bench kills the mob; see the bench's
-[fight end](../testing/trials.md)) registers that creature through `fight_units`, a second, narrower list:
+The trials bench no longer uses `fight_units`: it never kills a world creature (PR #347 round 13; it only kills a unit
+with a `summon` row in its own ledger, see the bench's [fight end](../testing/trials.md)). The method stays on the
+daemon for other callers, as a second, narrower list:
 
 ```json
 {"guids": ["0x200118000000ab00000000000000188d"]}
@@ -129,10 +130,8 @@ creature is read again right before its kill and the kill goes out only when tha
 alive, in combat, unowned and targeting the bench; a read that fails (a timeout included) registers and kills nothing.
 The daemon checks the same proof again on its own unit model at the command channel's send boundary (after an earlier
 reply's drain and the GM permission probe, immediately before the line is written; alive, in combat, unowned, and its
-target a guid registered through `trial_units`), so no model update can overtake the proof; the bench registers the
-trial's own scope before the fight hand for this.
-The bench clears the list when the fight end is done (a failed clear is retried once; a clear that still fails is
-reported and the guard keeps the list for a later attempt), and the next `trial_units` replaces it anyway.
+target a guid registered through `trial_units`), so no model update can overtake the proof.
+The next `trial_units` replaces the list.
 
 ## Which raw lines are guarded
 

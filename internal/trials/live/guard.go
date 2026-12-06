@@ -141,11 +141,6 @@ const (
 	TargetSelf   GuardTarget = "self"
 	TargetHire   GuardTarget = "hire"
 	TargetSummon GuardTarget = "summon"
-	// TargetFight is a creature the bench proved to be fighting a bench
-	// character (a world mob that wandered into the arena). Only the fight
-	// end's hands accept it (evade, and the kill that removes the cause of a
-	// fight); every other hand refuses it.
-	TargetFight GuardTarget = "fight"
 )
 
 // Guard is the only path for GM text: Send renders a closed template after
@@ -165,12 +160,15 @@ type Guard struct {
 	hire      string
 	extras    []string
 	bench     []string
-	fight     []string
 	summons   func() []string
 	logf      func(format string, args ...any)
 	mu        sync.Mutex
 	lastUnit  string
-	lastFight string
+	// refusedKills counts the kill attempts the guard refused because the guid
+	// was not in this run's summon ledger (RefusedKills).
+	refusedKills int
+	// worldSeen is the world creatures already named in the ledger (fightcause.go).
+	worldSeen map[string]bool
 }
 
 // GuardOptions carries the ledger, the marks file (for the gm rows), the
@@ -346,62 +344,6 @@ func (g *Guard) isBench(guid string) bool {
 	return false
 }
 
-// AddFightCreature names a creature the trial teardown proved to be fighting a
-// bench character, so the fight end may kill it. The creature is not a trial
-// unit: it is only in the allowlist the serve is told through fight_units, and
-// only the fight end's gm_kill accepts this class (where returns TargetFight
-// for it, which no other hand asks for). An empty guid, a guid already named
-// and any guid in the trial's own scope change nothing.
-func (g *Guard) AddFightCreature(guid string) {
-	v := normGUIDOf(guid)
-	if v == "" {
-		return
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if v == g.playerGUID || v == g.hire {
-		return
-	}
-	for _, e := range g.extras {
-		if e == v {
-			return
-		}
-	}
-	for _, e := range g.bench {
-		if e == v {
-			return
-		}
-	}
-	for _, e := range g.fight {
-		if e == v {
-			return
-		}
-	}
-	g.fight = append(g.fight, v)
-}
-
-// isFight reports whether guid was named through AddFightCreature.
-func (g *Guard) isFight(guid string) bool {
-	v := normGUIDOf(guid)
-	if v == "" {
-		return false
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.isFightLocked(v)
-}
-
-// isFight reports whether guid was named through AddFightCreature. The caller
-// holds the mutex.
-func (g *Guard) isFightLocked(guid string) bool {
-	for _, e := range g.fight {
-		if e == guid {
-			return true
-		}
-	}
-	return false
-}
-
 // normGUIDOf is the one guid normaliser of the bench: see canonGUID.
 func normGUIDOf(s string) string { return canonGUID(s) }
 
@@ -532,78 +474,8 @@ func (g *Guard) ensureUnits(ctx context.Context) error {
 	}
 	g.mu.Lock()
 	g.lastUnit = key
-	// A trial_units registration ends the serve's fight allowlist too, so the
-	// next fight hand must register it again.
-	g.lastFight = ""
 	g.mu.Unlock()
 	return nil
-}
-
-// fightScope is the fight-end allowlist: the creatures a teardown proved to be
-// fighting a trial character. It is NOT part of the trial scope: those units
-// reach the serve through fight_units, where only gm_kill accepts them, and
-// the teardown clears the list when it is done.
-func (g *Guard) fightScope() []string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return append([]string(nil), g.fight...)
-}
-
-// ensureFightUnits registers the fight allowlist with the serve (fight_units)
-// when it changed. A serve without --allow-gm-units refuses it like
-// trial_units, and the fight end then claims nothing.
-func (g *Guard) ensureFightUnits(ctx context.Context) error {
-	guids := g.fightScope()
-	key := strings.Join(guids, ",")
-	if key == "" {
-		return nil
-	}
-	g.mu.Lock()
-	same := key == g.lastFight
-	g.mu.Unlock()
-	if same {
-		return nil
-	}
-	if _, err := g.client.FightUnits(ctx, guids); err != nil {
-		return fmt.Errorf("fight_units: %w", err)
-	}
-	g.mu.Lock()
-	g.lastFight = key
-	g.mu.Unlock()
-	return nil
-}
-
-// fightClearAttempt bounds one `fight_units` clear call. A fight end's own
-// clear budget is 10 s, so two attempts of this bound always leave the retry a
-// live context even when the first runs out its whole slice.
-var fightClearAttempt = 5 * time.Second
-
-// ClearFightCreatures empties the serve's fight allowlist: the fight end is
-// done, so a creature it named is no longer reachable by any hand. On success
-// the guard's own list is emptied too (a later line is refused on the Go side
-// once the serve no longer accepts the guid). A failed clear is retried once,
-// each attempt on its own bound; a clear that still fails leaves both lists as
-// they are and is reported, so the caller logs it and a later clear can retry.
-// A teardown that named nothing sends nothing, so a serve without the method
-// is never asked for an empty list.
-func (g *Guard) ClearFightCreatures(ctx context.Context) error {
-	if len(g.fightScope()) == 0 {
-		return nil
-	}
-	var err error
-	for range 2 {
-		actx, cancel := context.WithTimeout(ctx, fightClearAttempt)
-		_, err = g.client.FightUnits(actx, nil)
-		cancel()
-		if err == nil {
-			g.mu.Lock()
-			g.fight = nil
-			g.lastFight = ""
-			g.mu.Unlock()
-			return nil
-		}
-	}
-	return fmt.Errorf("fight_units clear: %w", err)
 }
 
 // selectUnit selects guid and waits up to 10 s for the server's echo in the
@@ -642,6 +514,10 @@ func (g *Guard) Send(ctx context.Context, kind string, class GuardTarget, target
 		return err
 	}
 	if !g.allowedTarget(kind, class, target) {
+		if kind == "die" {
+			// `.die` kills the selected unit: the same ledger rule as Kill.
+			return g.refuseKill(kind, target)
+		}
 		return &GmRefused{Text: line}
 	}
 	if fn := g.abortFn(); fn != nil && fn() != "" {
@@ -723,9 +599,6 @@ func (g *Guard) where(guid string) GuardTarget {
 			}
 		}
 	}
-	if g.isFightLocked(v) {
-		return TargetFight
-	}
 	return ""
 }
 
@@ -757,67 +630,40 @@ func (g *Guard) hand(ctx context.Context, kind, guid string, want GuardTarget, c
 	return err
 }
 
-// Kill kills one ledgered summon through the serve's gm_kill hand. A guid the
-// repeat did not summon is refused before anything is sent: that includes a
-// creature the fight end named through AddFightCreature, because the bench
-// never kills a world creature it did not summon.
+// Kill kills one ledgered summon through the serve's gm_kill hand. The bench
+// only ever kills a unit it summoned: a guid with no `summon` row in this run's
+// ledger (a world creature, a pet, a player, anything else) is refused here,
+// before anything is sent, logged and counted (RefusedKills). This is the one
+// gm_kill call site of the package.
 func (g *Guard) Kill(ctx context.Context, guid string) error {
+	if g.where(guid) != TargetSummon {
+		return g.refuseKill("gm_kill", guid)
+	}
 	return g.hand(ctx, "gm_kill", guid, TargetSummon, func() error {
 		return g.client.GMKill(ctx, normGUIDOf(guid))
 	})
 }
 
-// KillFightCreature ends a fight by removing its cause: it kills one creature
-// that the fight end named through AddFightCreature (the serve's gm_kill hand,
-// accepted for a fight_units guid). A guid not named is refused before anything
-// is sent. Nothing else in the bench kills a creature that is not one of the
-// trial's own summons.
-func (g *Guard) KillFightCreature(ctx context.Context, guid string) error {
-	const kind = "gm_kill"
+// refuseKill records one kill attempt on a guid that is not in this run's
+// summon ledger: a log line, a `kill_refused` ledger row and the counter. It
+// returns the refusal the caller reports.
+func (g *Guard) refuseKill(kind, guid string) error {
 	v := normGUIDOf(guid)
-	if g.where(v) == TargetSummon {
-		return g.Kill(ctx, v)
-	}
-	if !g.isFight(v) {
-		return &GmRefused{Text: kind + " " + v + " (not a fight creature of this fight end)"}
-	}
-	return g.fightHandAs(ctx, kind, v, func() error { return g.client.GMKill(ctx, v) })
+	g.mu.Lock()
+	g.refusedKills++
+	g.mu.Unlock()
+	g.Logf("%s %s refused: not a summon in this run's ledger (the bench only kills its own summons)", kind, v)
+	g.ledgerRow(map[string]any{"kind": "kill_refused", "action": kind, "guid": v, "ok": false,
+		"evidence": kind + " " + v + " refused: not a summon in this run's ledger; nothing was sent"})
+	return &GmRefused{Text: kind + " " + v + " (not a summon in this run's ledger)"}
 }
 
-// fightHandAs is the fight end's kill hand: the abort check, the fight list,
-// the trial scope and fight allowlist registration, the ledger row, the call.
-// It registers the trial's own scope first (trial_units), because the daemon
-// proves a fight kill against it: a creature may be killed only while its own
-// target is still a unit of this trial (serveGMKill). It never uses the trial
-// allowlist as its authority, so a fight creature can never be reached by
-// another hand through a stale registration.
-func (g *Guard) fightHandAs(ctx context.Context, kind, guid string, call func() error) error {
-	v := normGUIDOf(guid)
-	if !g.isFight(v) {
-		return &GmRefused{Text: kind + " " + v + " (not a fight creature of this teardown)"}
-	}
-	if fn := g.abortFn(); fn != nil && fn() != "" {
-		return &Disconnected{err: fmt.Errorf("aborted: %s", fn())}
-	}
-	if g.dryRun {
-		g.record(kind, kind+" "+v, v)
-		return nil
-	}
-	if err := g.ensureUnits(ctx); err != nil {
-		return err
-	}
-	if err := g.ensureFightUnits(ctx); err != nil {
-		return err
-	}
-	g.record(kind, kind+" "+v, v)
-	err := call()
-	if IsNoReply(err) {
-		if g.marks != nil {
-			g.marks.Add(map[string]any{"kind": "gm_silent", "kind_detail": kind, "target": v})
-		}
-		return nil
-	}
-	return err
+// RefusedKills is the number of kill attempts this guard refused because the
+// target was not in the run's summon ledger.
+func (g *Guard) RefusedKills() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.refusedKills
 }
 
 // SetHP sets one in-scope unit's health through gm_set_hp (the core sets

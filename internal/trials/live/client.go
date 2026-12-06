@@ -377,23 +377,11 @@ func (c *Client) TrialUnits(ctx context.Context, guids []string) ([]string, erro
 	return out.GUIDs, nil
 }
 
-// GMKill kills one unit with the serve's select-then-`.die` hand.
+// GMKill kills one unit with the serve's select-then-`.die` hand. Only
+// Guard.Kill calls it: the guard refuses any guid that is not in the run's
+// summon ledger first.
 func (c *Client) GMKill(ctx context.Context, guid string) error {
 	return c.call(ctx, "gm_kill", map[string]any{"guid": guid}, nil, 15*time.Second)
-}
-
-// FightUnits replaces the serve's fight-end allowlist (the creatures a
-// teardown proved to be fighting a trial unit) and returns it in force.
-// Only gm_kill accepts those guids, and an empty list clears the list.
-func (c *Client) FightUnits(ctx context.Context, guids []string) ([]string, error) {
-	params := map[string]any{"guids": guids}
-	var out struct {
-		GUIDs []string `json:"guids"`
-	}
-	if err := c.call(ctx, "fight_units", params, &out, 10*time.Second); err != nil {
-		return nil, err
-	}
-	return out.GUIDs, nil
 }
 
 // GMSetHP sets one unit's health through the serve's select-then-`.modify hp`

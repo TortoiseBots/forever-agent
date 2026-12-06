@@ -32,6 +32,17 @@ func logIncompleteReason(err error) (string, bool) {
 	return "", false
 }
 
+// noEventsReason is the setup.json `log_incomplete` text for a repeat whose
+// combat-log watch failed and whose recording holds no event row: "" when the
+// watch started, when the recording holds rows, or when log_incomplete is
+// already set.
+func noEventsReason(watchErr string, rawRows int, already string) string {
+	if watchErr == "" || rawRows > 0 || already != "" {
+		return ""
+	}
+	return "the watch failed (" + trimLen(watchErr, 120) + ") and the recording holds no event row"
+}
+
 // Setup is one repeat's setup phase: read-backs that build setup.json
 // ({bot_name, extra_names, checks}). The A2 round ships only the --dry
 // scripted setup; A3 ports the real one.
@@ -857,8 +868,10 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 	// `log_incomplete`, so the scorer marks a rule that reads another unit's events INVALID instead of calling a
 	// working hire idle. A transient failure (a timeout, a lost reply) is reported as itself: it says nothing about
 	// what this core can do, and marking the log incomplete would hide the in-range FAILs the recording does hold.
+	watchErr := ""
 	if playerGUID != "" && !r.dry() {
 		if err := guard.CombatLogWatch(ctx, playerGUID, "unit"); err != nil && !IsDisconnected(err) {
+			watchErr = err.Error()
 			if reason, incomplete := logIncompleteReason(err); incomplete {
 				setupDoc["log_incomplete"] = trimLen(reason, 200)
 				r.logf("%s rep%d: combat-log watch: %v (the core has no command; the log is in range only)", id, index, err)
@@ -905,6 +918,15 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 		r.noteRep(id, index, false, "disconnected")
 		marks.Add(map[string]any{"kind": "teardown", "rows": []any{}})
 		return &Disconnected{err: fmt.Errorf("%s", lost)}
+	}
+	// A watch that failed AND a recording with no event row at all (smoke 10: the core answered every
+	// watch "You should select a character or a creature", raw-ta.jsonl stayed empty and a hire's Maul
+	// was scored 0 in 185 s) holds nothing to judge a rule on another unit's events by: the scorer marks
+	// those rules INVALID, never FAIL or PASS. A watch that failed while the recording still holds rows
+	// keeps the in-range FAILs the comment above protects.
+	if reason := noEventsReason(watchErr, collect.RawRows(), strOf(setupDoc["log_incomplete"])); reason != "" {
+		setupDoc["log_incomplete"] = reason
+		r.logf("%s rep%d: %s", id, index, reason)
 	}
 	// The situation added the mobs it summoned: setup.json's guid table is
 	// the scorer's role map, so it is rewritten from the repeat's own table.

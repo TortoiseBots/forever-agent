@@ -1,13 +1,17 @@
 package live
 
-// issue347_fix15_test.go: PR #347 round 15 (2026-12-04).
+// issue347_fix15_test.go: PR #347 round 15 (2026-12-04), reworked in round 13
+// (smoke 10, 2026-12-06).
 //
 // Round 14 made the trial teardown end a fight a world mob kept alive with an
-// evade/leash; smoke 9 (2026-12-05) showed that never ended the fight. Round 12
-// of the PR (the lead's decision) ends it by removing its cause: the creature is
-// killed through the guard's fight hand. A creature that cannot be killed leaves
-// the character in combat, marked with its journal kept, and the sweep stops
-// with a line naming the creature (entry, guid).
+// evade/leash; smoke 9 showed that never ended the fight, and round 12 then
+// killed the creature. Smoke 10 killed two WORLD creatures on a fight-cause
+// proof, which the bench must never do: it only kills the units it summoned (a
+// `summon` row in the run's ledger). A world creature that fights a bench
+// character is named (log line, fight_cause row with action world_creature),
+// the fight is waited out, and when it is still on the character is marked
+// with its journal kept and the sweep stops with a line "world creature in the
+// fight: entry N" naming the creature (entry, guid).
 
 import (
 	"context"
@@ -19,11 +23,12 @@ import (
 	"github.com/pjerra/forever-agent/internal/forever/command/tbcmd"
 )
 
-// TestAWorldMobThatCannotBeKilledMakesTheRowInvalidNamingIt: a world mob
-// fights the hire, the serve answers the teardown's gm_kill with an error, and
-// the mob keeps fighting. The teardown must mark the hire (its journal kept),
-// and stop the sweep with a line that names the creature's entry and guid.
-func TestAWorldMobThatCannotBeKilledMakesTheRowInvalidNamingIt(t *testing.T) {
+// TestAWorldMobIsNeverKilledAndMakesTheRowInvalidNamingIt: a world mob
+// fights the hire and keeps fighting. The teardown must send no gm_kill, mark
+// the hire (its journal kept), and stop the sweep with a line that names the
+// creature's entry and guid. A direct kill attempt on it is refused in the
+// guard, logged and counted.
+func TestAWorldMobIsNeverKilledAndMakesTheRowInvalidNamingIt(t *testing.T) {
 	prov, s, bags := bagProv(t)
 	// A tokenless `.tb` reply ends on the runner's quiet window; a clock that
 	// moves a second per read ends it at once (as the player-gear world does).
@@ -59,10 +64,8 @@ func TestAWorldMobThatCannotBeKilledMakesTheRowInvalidNamingIt(t *testing.T) {
 			"dead": false, "target": gHire})
 		return rows
 	}
-	// The serve refuses every kill and the creature keeps fighting: no fresh
+	// The creature keeps fighting and the bench does not kill it: no fresh
 	// read can prove the fight ended, so only the mark-and-stop path is left.
-	s.fake.errCodes["gm_kill"] = []int{-32000, -32000, -32000, -32000, -32000, -32000}
-	s.fake.errMsg["gm_kill"] = "gm refused: die"
 
 	rep := &Repeat{Client: prov.Client, Ledger: prov.Ledger, Marks: NewMarks(""), TrialID: "t",
 		BotName: "Bnwar", Player: "Atank", Server: "test2",
@@ -95,18 +98,18 @@ func TestAWorldMobThatCannotBeKilledMakesTheRowInvalidNamingIt(t *testing.T) {
 	r.tbRunner = s.runner
 	problems, blocked := r.trialTeardownWith(context.Background(), rep, "t")
 
-	if s.fake.callCount("gm_kill") == 0 {
-		t.Fatal("the teardown must try to kill the creature that keeps the fight on")
+	if n := s.fake.callCount("gm_kill"); n != 0 {
+		t.Fatalf("the bench must never send gm_kill to a world creature, saw %d", n)
 	}
 	causes := rep.Ledger.OfKind("fight_cause")
-	if len(causes) == 0 || boolOf(causes[0]["ok"]) || strOf(causes[0]["action"]) != "kill" {
-		t.Fatalf("a failed kill row for the world mob expected: %v", causes)
+	if len(causes) != 1 || boolOf(causes[0]["ok"]) || strOf(causes[0]["action"]) != "world_creature" {
+		t.Fatalf("exactly one unproved world_creature row for the world mob expected: %v", causes)
 	}
 	if g := strOf(causes[0]["guid"]); canonGUID(g) != canonGUID(mob) {
 		t.Fatalf("the fight_cause row must name the world mob, got %q", g)
 	}
 	if !strings.Contains(strOf(causes[0]["evidence"]), "entry 684") {
-		t.Fatalf("the failed kill must name the creature's entry: %v", causes[0])
+		t.Fatalf("the row must name the creature's entry: %v", causes[0])
 	}
 	var settle map[string]any
 	for _, row := range rep.Ledger.OfKind("fight_settle") {
@@ -136,17 +139,23 @@ func TestAWorldMobThatCannotBeKilledMakesTheRowInvalidNamingIt(t *testing.T) {
 		t.Fatalf("a teardown problem must name the creature (entry, guid): %v", problems)
 	}
 	why := blocked["Bnwar"]
-	if !strings.Contains(why, "entry 684") || !strings.Contains(why, canonGUID(mob)) {
+	if !strings.Contains(why, "world creature in the fight: entry 684") || !strings.Contains(why, canonGUID(mob)) {
 		t.Fatalf("the blocked character's reason must name the creature (entry, guid): %q", why)
 	}
-	// The trial's own summon hand still refuses a world creature: only the
-	// fight end's kill reaches it.
-	before := s.fake.callCount("gm_kill")
+	// The summon hand refuses a world creature in the guard itself: nothing
+	// reaches the serve, and the refusal is logged in the ledger and counted.
+	before := guard.RefusedKills()
 	if err := guard.Kill(context.Background(), mob); err == nil {
 		t.Fatal("the summon hand accepted gm_kill on a world creature")
 	}
-	if s.fake.callCount("gm_kill") != before {
+	if s.fake.callCount("gm_kill") != 0 {
 		t.Fatal("a refused gm_kill still reached the serve")
+	}
+	if guard.RefusedKills() != before+1 {
+		t.Fatalf("the refused kill must be counted: before %d, after %d", before, guard.RefusedKills())
+	}
+	if refused := rep.Ledger.OfKind("kill_refused"); len(refused) == 0 || canonGUID(strOf(refused[len(refused)-1]["guid"])) != canonGUID(mob) {
+		t.Fatalf("a kill_refused ledger row naming the creature expected: %v", refused)
 	}
 }
 

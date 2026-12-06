@@ -367,29 +367,21 @@ func anyInCombat(ctx context.Context, client *Client) bool {
 // The fight ends by removing its cause (fightcause.go), not by waiting for the
 // server: the attackers are read from the unit rows, never assumed (a creature
 // in combat within 40 yd whose target is a bench character, or that a bench
-// character targets), and each is killed through the guard's fight hand, one
-// named log line and ledger row per kill with its entry and guid. The trial's
-// own summons were killed by killTeardownSummons just before. Then each bench
+// character targets). The bench never kills a creature it did not summon
+// (smoke 10): a world creature is only named (log line and ledger row with its
+// entry and guid) and the fight is waited out. The trial's own summons were
+// killed by killTeardownSummons just before. Then each bench
 // character that fought gets `.combatstop` and a wait of up to 20 s on its own
 // combat state. A character that still fights is marked
 // (Provisioner.markStuck), its journal is kept, and the returned map stops the
-// sweep with a line naming the creature(s) still attacking. Nothing is claimed
+// sweep with a line "world creature in the fight: entry N" naming the
+// creature(s) still attacking. Nothing is claimed
 // on a read that fails: the gear steps' own fight rule still decides.
 func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provisioner, hires []hireTarget) map[string]string {
 	blocked := map[string]string{}
 	if rep == nil || rep.Client == nil || rep.Guard == nil || r.dry() {
 		return blocked
 	}
-	// Whatever happens below, the fight allowlist is emptied when the step is
-	// done: a creature named for this fight end is reachable by gm_kill only
-	// while it runs.
-	defer func() {
-		clearCtx, cancel := r.teardownCtx(ctx)
-		if err := rep.Guard.ClearFightCreatures(clearCtx); err != nil {
-			r.logf("%s: fight_units clear: %v", rep.TrialID, err)
-		}
-		cancel()
-	}()
 	units, err := rep.Client.Units(ctx, 60)
 	if err != nil {
 		rep.Ledger.Add(map[string]any{"kind": "fight_end", "ok": false,
@@ -453,9 +445,8 @@ func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provis
 	}
 	// Step 1 (the trial's own summons) ran in killTeardownSummons. Step 2: every
 	// other creature that is in combat within 40 yd and has a bench character
-	// in its attack list is killed through the guard's fight hand, one named log
-	// line and one ledger row per kill. Nothing is claimed from a read that
-	// fails.
+	// in its attack list is a world creature: named, never killed. Nothing is
+	// claimed from a read that fails.
 	anyFighting := false
 	for _, u := range byGUID {
 		if bench[normGUIDOf(u.GUID)] && u.InCombat {
@@ -517,7 +508,7 @@ func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provis
 			ev = "the unit row cannot be read after the fight end, so the end is not proved"
 		} else if why != "" {
 			ev = fmt.Sprintf("%s is still in combat after its cause was removed and .combatstop: %s; its journal is kept and no later trial starts", name, why)
-			if len(res.Remaining) > 0 && !strings.Contains(why, "still attacking") {
+			if len(res.Remaining) > 0 && !mentionsAttackers(why) {
 				ev = fmt.Sprintf("%s is still in combat after its cause was removed and .combatstop: %s; still attacking: %s; its journal is kept and no later trial starts", name, why, causeLabels(res.Remaining))
 			}
 			blocked[name] = ev
