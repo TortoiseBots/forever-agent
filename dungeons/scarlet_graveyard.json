@@ -3,7 +3,7 @@
   "name": "scarlet_graveyard",
   "kind": "dungeon",
   "status": "draft (not mapped, not live-checked)",
-  "forever_status": "refused (2026-11-25: 18 Turtle-only units (61971/61972/14693) have no ForeverCore map-189 spawn, 32 more stand 20.3-101.3 yd from any core spawn of their entry and 15 of 57 exported segments do not walk (server NOPATH))",
+  "forever_status": "exported (2026-12-05: the Turtle-only Duke Dreadmoore crypt and Scorn's boss-only leg are dropped (18 units of 61971/61972/14693), the crypt-event rows of the Thalnos leg are re-anchored onto their core spawns, and the stairwell packs' computed stands got approach points; all 97 exported unit rows take a ForeverCore map-189 spawn of their entry (0 missing); plan-export --forever --report writes 3 legs, 48 steps without a navmesh (38 pull, 8 move, 2 boss), 97 unit rows and 2 boss rows and refuses no field; plan-check --forever reports 103 points with 0 issues and 0 walk hops failing the client's own route (37 planned, 3 exempt); plan-scout --forever reports 8 ok, 43 warn and 36 fail of 87 steps; the Karrz import round added kill_first 6490 4292 4296 4303 4289 4291 4297, fleers 4283 4286 4287 4288 4289 4290 4291 4292 4294 4296 4297 4298 4299 4300 4301 4302 4306 4540 6490 and Thalnos' tactics.kill_first 14693; the plan stays draft, no live run yet)",
   "map": 189,
   "entrance": {"x": 1687.27, "y": 1050.09, "z": 18.6773},
   "entrance_trigger": 45,
@@ -24,19 +24,21 @@
     "rogue:dps",
     "hunter:dps"
   ],
+  "fleers": [4283, 4286, 4287, 4288, 4289, 4290, 4291, 4292, 4294, 4296, 4297, 4298, 4299, 4300, 4301, 4302, 4306, 4540, 6490],
   "no_cc": [4308, 6426, 6427, 6488, 6489],
-  "kill_first": [6490],
+  "kill_first": [6490, 4292, 4296, 4303, 4289, 4291, 4297],
   "notes": [
-    "DRAFT: a skeleton from the world database export of map 189 (tools/dungeongen, spec tools/dungeongen/plans.json). The boss order is Vishas, then the hall trash, then Thalnos, Duke Dreadmoore and last Scorn's boss (a Scourge Invasion spawn that is not in the world); the packs are the spawn clusters nearest each boss; walls, doors, stairs and events are unknown to it. Not mapped, not live-checked: do the GM-invisible mapping walk and correct the route before the first run (AUTO-IMPROVE step 0); dungeon_run refuses it without allow_draft.",
+    "DRAFT: a skeleton from the world database export of map 189 (tools/dungeongen, spec tools/dungeongen/plans.json). The boss order is Vishas, then the hall trash, then Thalnos; the packs are the spawn clusters nearest each boss; walls, doors, stairs and events are unknown to it. The Turtle-only Duke Dreadmoore crypt and Scorn's boss-only leg are not on ForeverCore and left the plan on 2026-12-05 (see the notes below). Not mapped, not live-checked: do the GM-invisible mapping walk and correct the route before the first run (AUTO-IMPROVE step 0); dungeon_run refuses it without allow_draft.",
     "A wait_for on a door a lever or key opens needs timeout_s 60 (the default): a linked door can open 30 s after the use.",
     "One of four wings of map 189; the packs are the ones inside the wing's box.",
-    "Duke Dreadmoore (61972) is a Turtle addition in the crypt level (z -3.7): script npc_duke_dreadmoore sets him to 20 % health on reset and yells on aggro and death; his crypt pack is needs_walk until the mapping walk, so his leg is third, before the boss-only Scorn leg",
-    "Scorn 14693 is a Scourge Invasion boss, not a plain spawn: creature guid 2350 is in game_event_creature event 81 ('Scourge Invasion - Boss in instance activation', required_phase 3), and that event's start_time and end_time are 0000-00-00 in game_event, so the core's CheckOneGameEvent (start not after now and now before end) never starts it and the spawn is not in the world (r23 slot 6: 4 pauses on step 51, 'not alive or dead within 30 yd of 1797.2 1308.2 18.7'). No pool_creature and no pool_creature_template row for the entry: the missing unit is the event gate, not a spawn chance. The boss step is the plan's last leg (after Duke Dreadmoore) so his absence stops the run only when everything else is done.",
+    "Duke Dreadmoore (61972) was a Turtle addition in the crypt level (z -3.7): script npc_duke_dreadmoore sets him to 20 % health on reset and yells on aggro and death. ForeverCore has no map-189 spawn of 61972, and the crypt under the courtyard holds no core spawn at all: the nearest core spawn of the crypt trash's entries (4283, 4293, 4306) stands 37-101 yd away in the courtyard. The 2026-12-05 import round dropped his boss row and the four crypt groups; the wing keeps the upper floor.",
+    "Scorn 14693 is a Scourge Invasion boss, not a plain spawn: creature guid 2350 is in game_event_creature event 81 ('Scourge Invasion - Boss in instance activation', required_phase 3), and that event's start_time and end_time are 0000-00-00 in game_event, so the core's CheckOneGameEvent (start not after now and now before end) never starts it and the spawn is not in the world. On ForeverCore he is Bloodmage Thalnos' summon (the tactics table lists 14693 among Thalnos' summons) and has no map-189 spawn: the 2026-12-05 round dropped his boss-only leg and kept him in Thalnos' tactics.kill_first.",
     "Census 2026-10-23 (176 spawns in the box: 136 hostile trash 25-33 rank 1, 4 bosses, 16 Suffering Victim 6547 faction 68 Undercity civilian, 19 Rat 4075 critter, Vorrel Sengutz 3981 quest NPC): the plan pulled 6547 and 4075 as pack members, which a Horde party cannot fight (6547 is friendly, 4075 a critter); they are out of every group and the four pure groups (two in the Vishas leg, two in the Thalnos leg) are gone. Fleers: 4283 4293 4306 6490 (EventAI 47); 4308 6426 6427 6488 6489 61971 do not flee. No healer; the casters are 4306 (Immolate 9276), 6488 (Cleave/Execute) and 6490 Azshir (Soul Siphon 9373, Call of the Grave 17831, Terrify): kill_first 6490. The undead trash cannot be Polymorphed: no_cc 4308 6426 6427 6488 6489 (the plan row has no column for it). No creature_groups; 6488 6489 6490 are rank 1 in the data (7 spawns each), pulled as crypt trash, no skip list.",
-    "Vishas 3983 stands 4.5-6 yd from the Scryer 4293 of the Vishas leg's group 13 (inside his 20 yd detection): that group is gone and 4293 is boss.first. Scorn 14693 stands 9 yd from the Anguished Dead 6426 at 1802.29 1315.75: no pull group lists it, so it stays alive as Scorn's boss.first. The Duke leg is third: its 24-member crypt pull is the plan's only needs_walk point and stays so (the mapping walk has not been done); the Vishas leg, the hall leg and the Thalnos leg do not depend on it. The last leg is Scorn's boss alone.",
-    "The two leg-0 fights of r23 slot 6 that killed the lead and wiped the party are split into pulls of at most 3-4 census units: the 2x4306 at 1754 1126 keep a radius of 5 (was 11.8, which reached the patrolling Scryer's spawn), the 4-unit 4306/4293 pack at 1757 1146 (radius 13.5, and a rat's spawn was one of its anchors) is two groups of two with radius 2.5, the crypt jailer patrol 2583151 has radius 5 (was 10: it reached the other two jailers at 9.3 and 9.5 yd) and the five-unit cluster at 1827 1120 is a group of three (radius 9) and the two jailers (radius 6). Entries and positions are census rows only.",
-    "Patrollers that are their own pull carry their creature_movement path as a patrol block (period estimated): the Scryer 27440 (leg 0 group 3), the Jailer 2583151 (leg 0 group 9), the Sentry 2583107 (leg 0 group 12, a beat between the crypt and the upper floor) and the Jailer 2583146 (the Duke leg's group 6). The wing has no door or lever object; the crypt is open.",
-    "Forever check (2026-11-25, issue #223 batch 2, ForeverCore world DB, tools/dungeongen/export-forever.sh map 189: 369 normal spawns): plan-export --forever writes 5 legs, 58 steps, 49 pulls, 5 moves, 144 units and 4 boss rows and refuses no field. plan-probe --forever on the Forever map-189 tiles reports 50 of the 144 units with no core spawn of their entry within the row's radius and 15 of 57 segments that do not walk (all server NOPATH); plan-check --forever fails 20 of 119 points (19 re-anchored after the first) with 36 findings (18 edge, 8 short hop, 8 climb_anchor, 2 hop_len) and 35 joiners; trash-check reports 40 danger and 7 own segments of 57. The 18 Turtle-only units of 61971 (Scarlet Jailer), 61972 (Duke Dreadmoore) and 14693 (Scorn) have no map-189 spawn in the core, and 32 more stand 20.3-101.3 yd from any core spawn of their entry (4283 6 units, 4293 8, 4306 14, and 6426/6488/6489/6490 one each), so the plan is refused for Forever rather than trimmed for it."
+    "Vishas 3983 stands 4.5-6 yd from the Scryer 4293 of the Vishas leg's group 13 (inside his 20 yd detection): that group is gone and 4293 is boss.first. The Vishas, hall and Thalnos legs do not depend on the dropped Duke and Scorn legs; the Thalnos fight is the plan's last boss.",
+    "The two leg-0 fights of r23 slot 6 that killed the lead and wiped the party are split into pulls of at most 3-4 census units: the 2x4306 at 1754 1126 keep a radius of 5 (was 11.8, which reached the patrolling Scryer's spawn), the 4-unit 4306/4293 pack at 1757 1146 (radius 13.5, and a rat's spawn was one of its anchors) is two groups of two with radius 2.5. The crypt's jailer and five-unit pulls went with the crypt on 2026-12-05.",
+    "Patrollers that are their own pull carry their creature_movement path as a patrol block (period estimated): the Scryer 27440 (leg 0 group 3) is the one left; the crypt Jailer 2583151, the Sentry 2583107 and the Duke leg's Jailer 2583146 went with the crypt on 2026-12-05. The wing has no door or lever object.",
+    "Forever check (2026-12-05, Karrz import batch 2, ForeverCore world DB, tools/dungeongen/export-forever.sh map 189: 369 normal spawns): the 61971/61972/14693 rows and the crypt groups are dropped, the four crypt-event rows of the Thalnos leg are re-anchored onto their core spawns at 1810.06 1416.72 -9.42267, and the computed stands of the stairwell packs got approach points on the mesh. plan-export --forever --report writes 3 legs, 48 steps without a navmesh (38 pull, 8 move, 2 boss), 97 unit rows and 2 boss rows and refuses no field; all 97 exported unit rows take a ForeverCore map-189 spawn of their entry (0 missing); plan-check --forever reports 103 points with 0 issues and 0 walk hops failing the client's own route (37 planned, 3 exempt), 4 warnings and 106 lints (37 fail: edge 42, short hop 21, aggro 2, climb_anchor 5, joiners 36); plan-scout --forever reports 8 ok, 43 warn and 36 fail of 87 steps. The plan stays draft (no live run).",
+    "Tactics lists derived from Karrz's ForeverCore forever-bots (DungeonTacticsData_sm.cpp, commit b441bf74e0), GPL-2.0, used with permission. His route rows were walked and judged; no route point was used (every leg keeps our own walk)."
   ],
   "legs": [
     {
@@ -110,69 +112,6 @@
           ]
         },
         {
-          "entries": [4283, 4283],
-          "positions": [
-            {"x": 1807.01, "y": 1122.8, "z": 7.49033},
-            {"x": 1807, "y": 1119.76, "z": 7.49033}
-          ]
-        },
-        {
-          "entries": [61971],
-          "positions": [
-            {"x": 1824.24, "y": 1120.95, "z": -3.80117}
-          ],
-          "radius": 5,
-          "patrol": {
-            "entries": [61971],
-            "path": [
-              {"x": 1824.24, "y": 1120.95, "z": -3.801},
-              {"x": 1852.8, "y": 1121.16, "z": -3.698},
-              {"x": 1852.46, "y": 1088.98, "z": -3.698},
-              {"x": 1853.69, "y": 1120.83, "z": -3.698}
-            ],
-            "period_s": 37,
-            "period_estimate": true,
-            "source": "creature_movement guid 2583151"
-          }
-        },
-        {
-          "entries": [4306, 4293, 4306],
-          "positions": [
-            {"x": 1821.43, "y": 1118.41, "z": -3.80125},
-            {"x": 1822.55, "y": 1116.47, "z": -3.80125},
-            {"x": 1824.53, "y": 1126.56, "z": -3.80114}
-          ],
-          "radius": 9
-        },
-        {
-          "entries": [61971, 61971],
-          "positions": [
-            {"x": 1833.27, "y": 1118.54, "z": -3.80114},
-            {"x": 1833.3, "y": 1123.92, "z": -3.80114}
-          ],
-          "radius": 6
-        },
-        {
-          "entries": [4283],
-          "positions": [
-            {"x": 1841.84, "y": 1136.73, "z": -3.64746}
-          ],
-          "patrol": {
-            "entries": [4283],
-            "path": [
-              {"x": 1841.84, "y": 1136.73, "z": -3.647},
-              {"x": 1805.63, "y": 1136.18, "z": 7.304},
-              {"x": 1805.36, "y": 1106.13, "z": 7.305},
-              {"x": 1841.78, "y": 1105.82, "z": -3.619},
-              {"x": 1805.16, "y": 1106.11, "z": 7.305},
-              {"x": 1805.04, "y": 1136.2, "z": 7.304}
-            ],
-            "period_s": 69.7,
-            "period_estimate": true,
-            "source": "creature_movement guid 2583107"
-          }
-        },
-        {
           "entries": [4293, 4293],
           "positions": [
             {"x": 1807.84, "y": 1165.98, "z": 6.90374},
@@ -184,7 +123,10 @@
         "entry": 3983,
         "position": {"x": 1786.55, "y": 1124.44, "z": 7.57362},
         "first": [4293]
-      }
+      },
+      "notes": [
+        "walk: ours"
+      ]
     },
     {
       "name": "graveyard_hall",
@@ -331,6 +273,9 @@
             {"x": 1795.38, "y": 1362.76, "z": 18.9709}
           ]
         }
+      ],
+      "notes": [
+        "walk: ours"
       ]
     },
     {
@@ -386,6 +331,9 @@
             {"x": 1780.88, "y": 1429.15, "z": 0.083333},
             {"x": 1778.23, "y": 1434.16, "z": 0.083333},
             {"x": 1777.37, "y": 1429.7, "z": 0.083333}
+          ],
+          "approach": [
+            {"x": 1788.03, "y": 1426.34, "z": 0.26}
           ]
         },
         {
@@ -406,15 +354,21 @@
             {"x": 1773.4, "y": 1401.88, "z": 21.12},
             {"x": 1772.51, "y": 1407.66, "z": 21.4132},
             {"x": 1767.37, "y": 1400.58, "z": 20.8589}
+          ],
+          "approach": [
+            {"x": 1773.4, "y": 1401.9, "z": 21.1}
           ]
         },
         {
           "entries": [6490, 6426, 6488, 6489],
           "positions": [
-            {"x": 1797.23, "y": 1398.2, "z": 23.5132},
-            {"x": 1797.6, "y": 1398.87, "z": 23.5129},
-            {"x": 1797.38, "y": 1398.09, "z": 23.5131},
-            {"x": 1797.72, "y": 1398.45, "z": 23.5127}
+            {"x": 1810.06, "y": 1416.72, "z": -9.42267},
+            {"x": 1810.06, "y": 1416.72, "z": -9.42267},
+            {"x": 1810.06, "y": 1416.72, "z": -9.42267},
+            {"x": 1810.06, "y": 1416.72, "z": -9.42267}
+          ],
+          "approach": [
+            {"x": 1810.06, "y": 1416.72, "z": -9.42267}
           ]
         },
         {
@@ -424,108 +378,25 @@
             {"x": 1742.34, "y": 1406.49, "z": 21.5747},
             {"x": 1742.34, "y": 1406.49, "z": 21.5747},
             {"x": 1742.34, "y": 1406.49, "z": 21.5747}
+          ],
+          "approach": [
+            {"x": 1742.3, "y": 1406.5, "z": 21.6}
           ]
         }
       ],
       "boss": {
         "entry": 4543,
-        "position": {"x": 1820.34, "y": 1416.71, "z": -7.91731}
-      }
-    },
-    {
-      "name": "duke_dreadmoore",
-      "to": {"x": 1842.88, "y": 1132.93, "z": -3.69593},
-      "pull_groups": [
-        {
-          "entries": [4283],
-          "positions": [
-            {"x": 1842.88, "y": 1132.93, "z": -3.69593}
-          ]
+        "position": {"x": 1820.34, "y": 1416.71, "z": -7.91731},
+        "tactics": {
+          "kill_first": [14693]
         },
-        {
-          "entries": [61971],
-          "positions": [
-            {"x": 1862.55, "y": 1121.08, "z": -3.69673}
-          ]
-        },
-        {
-          "entries": [4293, 4306, 61971, 4306, 4293, 61971, 4306, 61971, 4306, 4306, 4306, 4293, 4306, 4293, 61971, 4306, 4306, 4293, 61971, 61971, 61971, 4306, 61971, 61971],
-          "positions": [
-            {"x": 1875.51, "y": 1119.35, "z": -3.69628},
-            {"x": 1877.21, "y": 1122.78, "z": -3.69611},
-            {"x": 1873.81, "y": 1110.5, "z": -3.69674},
-            {"x": 1873.35, "y": 1132.23, "z": -3.69673},
-            {"x": 1873.28, "y": 1136.03, "z": -3.69673},
-            {"x": 1868.83, "y": 1103.64, "z": -3.69674},
-            {"x": 1883.3, "y": 1132.79, "z": -3.69673},
-            {"x": 1885.12, "y": 1112.99, "z": -3.69666},
-            {"x": 1880.59, "y": 1104.19, "z": -3.69668},
-            {"x": 1882.99, "y": 1136.37, "z": -3.69672},
-            {"x": 1883.92, "y": 1104.23, "z": -3.69629},
-            {"x": 1878.51, "y": 1146.83, "z": -3.69646},
-            {"x": 1881.61, "y": 1096.26, "z": -3.69659},
-            {"x": 1845.27, "y": 1094.59, "z": -3.69661},
-            {"x": 1872.38, "y": 1090.63, "z": -3.69665},
-            {"x": 1881.73, "y": 1147.06, "z": -3.69659},
-            {"x": 1841.44, "y": 1094.52, "z": -3.69661},
-            {"x": 1881.09, "y": 1090.53, "z": -3.02108},
-            {"x": 1872.53, "y": 1085.2, "z": -3.69665},
-            {"x": 1873.45, "y": 1156.85, "z": -3.69652},
-            {"x": 1850.61, "y": 1085.48, "z": -3.6965},
-            {"x": 1863.26, "y": 1079.79, "z": -3.69677},
-            {"x": 1880.24, "y": 1082.61, "z": -3.69655},
-            {"x": 1844.98, "y": 1078.19, "z": -3.69659}
-          ],
-          "needs_walk": true
-        },
-        {
-          "entries": [4283],
-          "positions": [
-            {"x": 1842.99, "y": 1109.21, "z": -3.69593}
-          ]
-        },
-        {
-          "entries": [4306, 4306, 4293, 4293],
-          "positions": [
-            {"x": 1860.63, "y": 1146.78, "z": -3.69654},
-            {"x": 1853.09, "y": 1162.9, "z": -3.69651},
-            {"x": 1860.12, "y": 1162.95, "z": -3.69654},
-            {"x": 1863.07, "y": 1162.91, "z": -3.69654}
-          ],
-          "radius": 14
-        },
-        {
-          "entries": [61971],
-          "positions": [
-            {"x": 1871.03, "y": 1154.02, "z": -3.69666}
-          ],
-          "patrol": {
-            "entries": [61971],
-            "path": [
-              {"x": 1871.03, "y": 1154.02, "z": -3.697},
-              {"x": 1871.28, "y": 1134.51, "z": -3.697},
-              {"x": 1852.57, "y": 1134.19, "z": -3.697},
-              {"x": 1852.62, "y": 1153.99, "z": -3.697}
-            ],
-            "period_s": 23.2,
-            "period_estimate": true,
-            "source": "creature_movement guid 2583146"
-          }
-        }
-      ],
-      "boss": {
-        "entry": 61972,
-        "position": {"x": 1881.82, "y": 1087.25, "z": -3.6965}
-      }
-    },
-    {
-      "name": "scorn",
-      "to": {"x": 1797.17, "y": 1308.18, "z": 18.6715},
-      "boss": {
-        "entry": 14693,
-        "position": {"x": 1797.17, "y": 1308.18, "z": 18.6715},
-        "first": [6426]
-      }
+        "approach": [
+          {"x": 1820.34, "y": 1416.71, "z": -7.91731}
+        ]
+      },
+      "notes": [
+        "walk: ours"
+      ]
     }
   ]
 }

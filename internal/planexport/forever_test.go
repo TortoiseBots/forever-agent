@@ -2170,6 +2170,33 @@ func TestForeverScarletArmoryRowsMatchTheCoreSpawns(t *testing.T) {
 
 func TestForeverScarletArmoryUnchanged(t *testing.T) { pinForeverGolden(t, "scarlet_armory") }
 
+// TestForeverScarletGraveyardRowsMatchTheCoreSpawns pins the 2026-12-05 Karrz import batch 2: the Turtle-only Duke
+// Dreadmoore crypt and Scorn's boss-only leg are gone (the core has no map-189 spawn of 61971/61972/14693 and the crypt
+// holds no spawn at all), the four crypt-event rows of the Thalnos leg take their spawns at the crypt point, and the
+// stairwell packs the run's computed stand could not reach carry approach points. Every remaining row takes a free
+// map-189 spawn of its entry under the module's plan match.
+func TestForeverScarletGraveyardRowsMatchTheCoreSpawns(t *testing.T) {
+	pinForeverSpawnRows(t, "scarlet_graveyard", "map189-forever", 189, foreverSpawnPin{
+		Legs: 3, Steps: 48, Pulls: 38, Moves: 8, Packs: 93, First: 1, Units: 97, Bosses: 2,
+		Matched: 96, Near: 1, StepsWithRows: 40, OkSteps: 40,
+	})
+}
+
+func TestForeverScarletGraveyardUnchanged(t *testing.T) { pinForeverGolden(t, "scarlet_graveyard") }
+
+// TestForeverRazorfenKraulRowsMatchTheCoreSpawns pins the 2026-12-05 Karrz import batch 2's row work: the 15 Turtle-only
+// units of 62501/62502/62503, the five rotthorn crypt groups and his Turtle boss are gone, the six rows the report
+// listed take their free core spawn, and every remaining row takes a free map-47 spawn of its entry. The plan stays
+// refused for the walk between the first room and the lower cave (see its forever_status), not for its rows.
+func TestForeverRazorfenKraulRowsMatchTheCoreSpawns(t *testing.T) {
+	pinForeverSpawnRows(t, "razorfen_kraul", "map47-forever", 47, foreverSpawnPin{
+		Legs: 9, Steps: 222, Pulls: 115, Moves: 101, Packs: 167, First: 6, Units: 180, Bosses: 6,
+		Matched: 165, Near: 15, StepsWithRows: 121, OkSteps: 121,
+	})
+}
+
+func TestForeverRazorfenKraulUnchanged(t *testing.T) { pinForeverGolden(t, "razorfen_kraul") }
+
 // TestForeverRazorfenDownsRowsMatchTheCoreSpawns pins the 2026-12-05 Karrz import batch 3: the Turtle-only Death's
 // Head room (62676/62677/62678 packs and boss 62679) is gone, the 7353 row stands on its core spawn 20087206, the rare
 // 7354 row left its pack (its core spawn is 88 yd away), the duplicate patrol notes the module's one-spawn-per-row

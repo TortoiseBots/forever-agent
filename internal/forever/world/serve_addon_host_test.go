@@ -1304,8 +1304,19 @@ func TestServeAddonHostStartAndStopLeaveTheSessionListAsItWas(t *testing.T) {
 		}
 	}
 	a.mustCall(t, "addon_stop", nil)
-	if after, _ := hook.registration(); len(after) != 0 {
-		t.Fatalf("after the stop the session holds %v, want the list it started with (none)", after)
+	// The stop's registration packet goes out on the session loop, but the fake reads it on its own goroutine: wait
+	// for the final list instead of reading it the moment the RPC answers (the same race the refused-start test
+	// fixed with a wait).
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if after, _ := hook.registration(); len(after) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			after, _ := hook.registration()
+			t.Fatalf("after the stop the session holds %v, want the list it started with (none)", after)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	a.stop(t)
 	f.wait(t)
