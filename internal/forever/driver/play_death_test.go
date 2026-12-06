@@ -37,8 +37,9 @@ func playWhispers(f *PlayFake) []PlaySend {
 }
 
 // TestPlayWipeRecovers is the round's first case: a wipe ends the fight, is counted once, and the run recovers — the
-// character releases and walks its ghost back into the instance, every dead bot gets the two whispers ten seconds
-// apart, all five stand together alive, and the pack that wiped the party is pulled again.
+// character releases and walks its ghost back into the instance, every dead bot is raised by the module's own
+// `.bot revive <bot> here` (a commanded bot inside a dungeon waits at its body for it), all five stand together
+// alive, and the pack that wiped the party is pulled again.
 func TestPlayWipeRecovers(t *testing.T) {
 	wiped := false
 	rig := newPlayFightRig(t, playFightPlan(), func(f *PlayFake) {
@@ -69,25 +70,21 @@ func TestPlayWipeRecovers(t *testing.T) {
 	if !rig.fake.Released {
 		t.Fatal("the character never released")
 	}
-	whispers := playWhispers(rig.fake)
-	if len(whispers) != 8 {
-		t.Fatalf("whispers = %v; want 8 (release and corpse run for each of the four bots)", whispers)
+	revives := rig.fake.Lines(".bot revive")
+	if len(revives) != 4 {
+		t.Fatalf("revive lines = %v; want the four dead bots raised", revives)
 	}
-	for i, a := range whispers {
-		word := "release"
-		if i >= 4 {
-			word = "corpse run"
-		}
-		if !strings.HasSuffix(a.Line, ": "+word) {
-			t.Fatalf("whisper %d = %q; want the word %q", i, a.Line, word)
+	for _, a := range revives {
+		if !strings.HasSuffix(a.Line, " here") {
+			t.Fatalf("revive line %q; want the bot brought next to the leader", a.Line)
 		}
 	}
-	if d := whispers[4].At.Sub(whispers[3].At); d < 10*time.Second || d > 12*time.Second {
-		t.Fatalf("the corpse-run whispers came %v after the releases; want about 10 s", d)
+	if whispers := playWhispers(rig.fake); len(whispers) != 0 {
+		t.Fatalf("whispers = %v; want none: the revive raises every dead bot", whispers)
 	}
-	if whispers[0].At.Before(rig.fake.TriggeredAt) {
-		t.Fatalf("the first whisper came %v before the character was back inside the instance; want it alive first",
-			rig.fake.TriggeredAt.Sub(whispers[0].At))
+	if revives[0].At.Before(rig.fake.TriggeredAt) {
+		t.Fatalf("the first revive came %v before the character was back inside the instance; want it alive first",
+			rig.fake.TriggeredAt.Sub(revives[0].At))
 	}
 	if n := playCountLines(rig.fake.Actions, ".bot attack Botone"); n < 2 {
 		t.Fatalf("the tank was ordered %d times; want the pack pulled again after the recovery", n)
@@ -137,7 +134,8 @@ func TestPlayRecoveryTimeout(t *testing.T) {
 		f.AddUnit(Unit{GUID: fightGUID(1), Entry: 11320, Pos: Vec3{38, 8, 0}})
 		f.AddUnit(Unit{GUID: fightGUID(2), Entry: 11319, Pos: Vec3{42, 12, 0}})
 		f.SpawnBosses()
-		f.NoAnswer["bottwo"] = true // the healer stays a ghost
+		f.NoAnswer["bottwo"] = true            // the healer stays a ghost
+		f.ReviveRefuse["bottwo"] = "in-combat" // the module cannot raise it either
 		f.OnFightTick = func(f *PlayFake) {
 			if wiped {
 				return
@@ -610,6 +608,8 @@ func TestPlayWipeFollowsAndSummonsFarRevivedBots(t *testing.T) {
 		f.SpawnBosses()
 		f.NoAnswer["botthree"] = true
 		f.NoAnswer["botfour"] = true
+		f.ReviveRefuse["botthree"] = "in-combat" // the module cannot raise them: they revive by the script below
+		f.ReviveRefuse["botfour"] = "in-combat"
 		f.OnFightTick = func(f *PlayFake) {
 			if wiped {
 				return
@@ -642,6 +642,52 @@ func TestPlayWipeFollowsAndSummonsFarRevivedBots(t *testing.T) {
 	}
 	if summons := rig.fake.Lines(".bot summon Botthree"); len(summons) != 2 {
 		t.Fatalf("Botthree summons = %v; want 2 (cooldown refusal then retry)", summons)
+	}
+}
+
+// TestPlayRecoverySummonsLiveBotsWhileOthersAreDead: the 2026-12-06 try 2 (PR #359): two bots are dead inside the
+// instance and two live bots followed the leader out and wait at the portal on another map. The recovery raises the
+// dead two and fetches the live two (follow, then summon) without waiting ten minutes on any of them.
+func TestPlayRecoverySummonsLiveBotsWhileOthersAreDead(t *testing.T) {
+	wiped := false
+	portal := playFightPlan().Portal.Map
+	rig := newPlayFightRig(t, playFightPlan(), func(f *PlayFake) {
+		f.AddUnit(Unit{GUID: fightGUID(1), Entry: 11320, Pos: Vec3{38, 8, 0}})
+		f.AddUnit(Unit{GUID: fightGUID(2), Entry: 11319, Pos: Vec3{42, 12, 0}})
+		f.SpawnBosses()
+		f.OnFightTick = func(f *PlayFake) {
+			if wiped {
+				return
+			}
+			wiped = true
+			// The leader and two bots died; the tank and the rogue followed it out and stand at the portal outside.
+			f.SelfPhase = PhaseDead
+			f.GoldenOwner.Bots[1].Dead = true // the healer
+			f.GoldenOwner.Bots[2].Dead = true // dps1
+			for _, i := range []int{0, 3} {
+				b := f.GoldenOwner.Bots[i]
+				// They stand at the portal and do not follow the leader back in (the fake's enter moves every
+				// follower): only the recovery's own follow and summon bring them.
+				b.Dead, b.Ghost, b.Map, b.Move = false, false, portal, "stay"
+				f.BotPos[strings.ToLower(b.Name)] = Vec3{200, 0, 0}
+			}
+		}
+	})
+	rig.cfg.Out = t.TempDir()
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "clear" || !res.Clear {
+		t.Fatalf("stop = %q clear = %v; want the recovery to summon the live bots and finish", res.Stop, res.Clear)
+	}
+	if revives := rig.fake.Lines(".bot revive"); len(revives) != 2 {
+		t.Fatalf("revive lines = %v; want the two dead bots raised", revives)
+	}
+	for _, name := range []string{"Botone", "Botfour"} {
+		if _, ok := rig.fake.Line(".bot summon " + name); !ok {
+			t.Fatalf("%s was never summoned while the dead members were still down", name)
+		}
+	}
+	if waits := playTraceEvents(t, res, "recover_wait"); len(waits) != 0 {
+		t.Fatalf("recover_wait came %d time(s); want the live bots fetched at once, not waited on", len(waits))
 	}
 }
 

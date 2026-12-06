@@ -90,6 +90,10 @@ type PlayFake struct {
 	// RosterOffline names the bots (by lower-cased name) whose party row stays while the roster pushes it offline: the
 	// row is there, the member is not. The owner table still has the bot; only the roster's last push disagrees.
 	RosterOffline map[string]bool
+	// ReviveRefuse names the bots (by lower-cased name) whose `.bot revive` is refused with the code given: the module's
+	// own answer for a bot it may not raise (in combat, on a cooldown, a live bot). The run then falls back to the
+	// corpse-run whispers.
+	ReviveRefuse map[string]string
 	// Graveyard is where a released ghost stands, on the plan's portal map: the plan's portal, 40 yd out, unless a test
 	// scripts another point.
 	Graveyard Vec3
@@ -290,7 +294,8 @@ func NewPlayFake(route *Route, clock *VClock, self string, bots ...string) *Play
 	f := &PlayFake{
 		GoldenOwner: owner, Route: route, SelfName: self, SelfPhase: PhaseAlive,
 		BotPos: map[string]Vec3{}, BotHP: map[string][2]int{}, Moved: map[string]bool{}, Stuck: map[string]bool{},
-		NoAnswer: map[string]bool{}, RosterOffline: map[string]bool{}, Rolls: map[wire.GUID][]string{}, NoLoot: map[wire.GUID]bool{},
+		NoAnswer: map[string]bool{}, RosterOffline: map[string]bool{}, ReviveRefuse: map[string]string{},
+		Rolls: map[wire.GUID][]string{}, NoLoot: map[wire.GUID]bool{},
 		NoAggro: map[wire.GUID]int{}, UseNoChange: map[uint32]bool{},
 		BotPower: map[string][3]int{}, BotRegen: map[string]int{}, powerAt: map[string]time.Time{},
 		selfHP: [2]int{1000, 1000},
@@ -817,6 +822,22 @@ func (m *PlayModule) Summon(ctx context.Context, name string) (botcmd.Reply, err
 		m.f.Moved[strings.ToLower(name)] = true
 	}
 	return rep, err
+}
+
+// Revive is `.bot revive <bot> here`: a dead bot is raised and brought next to the agent, unless ReviveRefuse names
+// the module's refusal for it.
+func (m *PlayModule) Revive(ctx context.Context, name string, here bool) (botcmd.Reply, error) {
+	arg := ""
+	if here {
+		arg = "here"
+	}
+	if line, err := botcmd.Line(botcmd.VerbRevive, name, arg); err == nil {
+		m.f.act(line)
+	}
+	if code := m.f.ReviveRefuse[strings.ToLower(name)]; code != "" {
+		return m.GoldenOwner.refuse(botcmd.VerbRevive, name, code, "the module may not raise that bot")
+	}
+	return m.GoldenOwner.Revive(ctx, name, here)
 }
 
 // Whisper says one word of the chat grammar to a bot. A bot that does not answer the corpse-run whisper (NoAnswer)

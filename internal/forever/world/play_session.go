@@ -482,6 +482,14 @@ func (o *playOwner) Summon(ctx context.Context, bot string) (botcmd.Reply, error
 }
 
 // Who reads `.bot who` and answers its header as the Owner port's reply; the rows stay in Rows.
+// Revive is `.bot revive <bot> here`: a dead bot is raised where it stands and brought next to the agent. It is the
+// module's own command for a dead commanded bot in a dungeon, whose body waits for the run's regroup.
+func (o *playOwner) Revive(ctx context.Context, bot string, here bool) (botcmd.Reply, error) {
+	r, err := retryBotNoReply(ctx, o, "revive", func() (botcmd.Reply, error) { return o.c.Revive(ctx, bot, here) })
+	return r, dungeonPortErr(err)
+}
+
+// Who reads `.bot who` and answers its header as the Owner port's reply; the rows stay in Rows.
 func (o *playOwner) Who(ctx context.Context) (botcmd.Reply, error) {
 	rows, err := retryBotNoReply(ctx, o, "who", func() ([]botcmd.WhoRow, error) { return o.c.Who(ctx) })
 	if err != nil {

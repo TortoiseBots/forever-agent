@@ -104,7 +104,7 @@ command channel and the replies the module sends back as system chat. It has two
 | Path | What it is |
 |---|---|
 | `README.md` | The request grammar, the reply shapes, the closed verb set, the refusal-code list, the "no module" line, and the golden-case format. |
-| `golden/cases.txt` | 23 blocks. Each is one request line, the reply lines, and the parse a v1 client must make of them (`verb=… bot=… ok=… code=… text=…`, `who n=…` with rows, or `no-module`). |
+| `golden/cases.txt` | 25 blocks. Each is one request line, the reply lines, and the parse a v1 client must make of them (`verb=… bot=… ok=… code=… text=…`, `who n=…` with rows, or `no-module`). |
 
 `internal/forever/command/botcmd` is the client side. `Line` builds a request; `ParseReply` reads
 one reply; `Classify` answers "no module" for the core's own unknown-command line. Its tests read

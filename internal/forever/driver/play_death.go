@@ -834,17 +834,28 @@ func (p *playRun) wipe(ctx context.Context) string {
 			}
 		}
 	}
+	// A dead bot whose leader is alive in the instance is raised by the module's own command and brought to the
+	// leader: a commanded bot inside a dungeon waits at its body, so the release whispers would leave it a ghost that
+	// cannot run back there (2026-12-06, try 2). A refused raise (a cooldown, a fight, a module without the verb)
+	// falls back to the whispers for whatever is still down.
 	for _, name := range p.downBots() {
-		if !p.whisper(ctx, name, botcmd.WhisperRelease) {
+		if !p.reviveBot(ctx, name) {
 			return ""
 		}
 	}
-	if len(p.downBots()) > 0 && !p.sleep(ctx, p.lim.CorpseWord) {
-		return ""
-	}
-	for _, name := range p.downBots() {
-		if !p.whisper(ctx, name, botcmd.WhisperCorpseRun) {
+	if down := p.downBots(); len(down) > 0 {
+		for _, name := range down {
+			if !p.whisper(ctx, name, botcmd.WhisperRelease) {
+				return ""
+			}
+		}
+		if !p.sleep(ctx, p.lim.CorpseWord) {
 			return ""
+		}
+		for _, name := range p.downBots() {
+			if !p.whisper(ctx, name, botcmd.WhisperCorpseRun) {
+				return ""
+			}
 		}
 	}
 	followed := map[string]bool{}
@@ -906,9 +917,11 @@ func (p *playRun) wipe(ctx context.Context) string {
 			})
 			dumped = true
 		}
-		if len(p.downBots()) == 0 {
+		// A live member still outside is fetched while the dead ones are still being raised: the recovery must not
+		// leave a live bot on another map for ten minutes because a dead member's raise never came.
+		if live := p.liveFarBots(PlayRecoverYd); len(live) > 0 {
 			now := p.now()
-			for _, name := range p.farBots(PlayRecoverYd) {
+			for _, name := range live {
 				if !followed[name] {
 					if _, err := p.follow(ctx, name); p.fatal(err) {
 						return ""
@@ -1024,6 +1037,39 @@ func (p *playRun) downBots() []string {
 	var out []string
 	for _, name := range p.members() {
 		if m, ok := findMember(roster, name); !ok || m.Dead || m.Ghost {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// reviveBot raises one dead member of the party with the module's own `.bot revive <bot> here`, the command for a
+// commanded bot whose body waits inside an instance; it reports false only when the run stopped (the channel failed).
+// A refusal is the module's answer and leaves the member down, for the whispers the caller still sends.
+func (p *playRun) reviveBot(ctx context.Context, name string) bool {
+	rep, err := p.ports.Owner.Revive(ctx, name, true)
+	switch {
+	case err == nil:
+		p.rec.Event(p.now(), "bot_revive", map[string]any{"bot": p.slot(name), "here": true})
+		return true
+	case errors.Is(err, botcmd.ErrRefused):
+		p.rec.Event(p.now(), "bot_revive_refused", map[string]any{"bot": p.slot(name), "code": rep.Code})
+		return true
+	}
+	p.playerErr(err, "revive")
+	return false
+}
+
+// liveFarBots are the bots of the recovery's far set that are not down: the recovery fetches those while the dead
+// members are still the raise's business.
+func (p *playRun) liveFarBots(yd float64) []string {
+	down := map[string]bool{}
+	for _, name := range p.downBots() {
+		down[strings.ToLower(name)] = true
+	}
+	var out []string
+	for _, name := range p.farBots(yd) {
+		if !down[strings.ToLower(name)] {
 			out = append(out, name)
 		}
 	}
