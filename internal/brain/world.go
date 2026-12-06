@@ -118,8 +118,7 @@ func (e losEntry) blockedNow(now time.Time, from, to Vec3) bool {
 // 250 ms while neither end moves a yard. known false means the brain cannot tell, which callers treat as clear. A target the
 // server refused a cast at for line of sight is known blocked for a few seconds, whatever the mesh says (markLOSBlocked).
 func (c *Ctx) LineOfSight(u *world.Unit) (clear, known bool) {
-	s := sightOf(c)
-	if s == nil || u == nil || !c.SelfOK || u.Distance < 0 {
+	if u == nil || !c.SelfOK || u.Distance < 0 {
 		return true, false
 	}
 	from, to := selfPos(c), unitPos(u)
@@ -129,6 +128,11 @@ func (c *Ctx) LineOfSight(u *world.Unit) (clear, known bool) {
 	if had && prev.blockedNow(c.Now, from, to) {
 		e.mu.Unlock()
 		return false, true
+	}
+	s := sightOf(c)
+	if s == nil {
+		e.mu.Unlock()
+		return true, false
 	}
 	if had && c.Now.Sub(prev.at) < losTTL && dist2(prev.from, from) < losMoved && dist2(prev.to, to) < losMoved {
 		e.mu.Unlock()

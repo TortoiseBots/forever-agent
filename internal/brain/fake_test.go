@@ -77,11 +77,29 @@ type fakeGame struct {
 	faces   []world.GUID
 	used    []uint32
 	targets []world.GUID
+	hits    map[[2]world.GUID]bool // the scripted damage: attacker -> victim landed a hit
 	attacks int
 	stops   int
 	cancels int
 	stands  int
 	evs     []events.Event
+}
+
+// Hit is the brain's HitGame: the scene's own record of landed damage.
+func (f *fakeGame) Hit(attacker, victim world.GUID) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.hits[[2]world.GUID{attacker, victim}]
+}
+
+// hit records that attacker landed damage on victim (a tank's first hit on a mob).
+func (f *fakeGame) hit(attacker, victim world.GUID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.hits == nil {
+		f.hits = map[[2]world.GUID]bool{}
+	}
+	f.hits[[2]world.GUID{attacker, victim}] = true
 }
 
 func newFake(known ...uint32) *fakeGame {

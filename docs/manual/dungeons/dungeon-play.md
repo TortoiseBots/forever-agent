@@ -4,7 +4,7 @@ title: forever dungeon-play
 description: Play one dungeon plan as a real character leading four bots, and read the run's record and its pass or fail verdict.
 tags: [dungeons, play, player, command]
 status: stable
-generated: { by: forever-agent docs, at: 2026-12-02T12:35:00Z }
+generated: { by: forever-agent docs, at: 2026-12-05T18:15:00Z }
 sources:
   - id: play-cmd
     resource: cmd/forever-agent/forever_play.go
@@ -20,6 +20,14 @@ sources:
     resource: internal/forever/driver/play_tactics.go
   - id: play-record
     resource: internal/forever/driver/record.go
+  - id: play-brain
+    resource: internal/forever/world/play_brain.go
+  - id: cast-port
+    resource: internal/forever/world/cast_port.go
+  - id: fight
+    resource: internal/forever/world/fight.go
+  - id: brain-presets
+    resource: internal/brain/presets.go
 ---
 
 > **Not yet proven on a live server.** The run machine, its walker and its fight logic are exercised against the scripted (fake) world; no live dungeon run of `forever dungeon-play` has been made yet, so its verdict covers the client side only. See [what has been proven](../getting-started/what-is-forever-agent.md#what-has-been-proven-and-what-has-not).
@@ -29,14 +37,16 @@ sources:
 ```bash
 forever-agent forever dungeon-play --plan FILE --bots TANK,HEALER,DPS,DPS \
     [--rest host:port --rpc host:port --ca FILE --account EMAIL] --character NAME \
-    [--max-minutes N] [--max-wipes N] [--last-leg NAME] [--disband] [--out DIR] [--map] \
-    [--min-active SEC] [--navmesh DIR] [--db2 DIR] [--dry] [--no-preflight | --preflight-only] \
+    [--max-minutes N] [--max-wipes N] [--last-leg NAME] [--disband] [--brain PRESET|ROTATION] \
+    [--out DIR] [--map] [--min-active SEC] [--navmesh DIR] [--db2 DIR] [--dry] \
+    [--no-preflight | --preflight-only] \
     [--serve-dir DIR] [--export FILE] [--soap-user NAME --soap-password-file FILE]
 
 forever-agent forever dungeon-play --plan FILE --tanks NAMES --healers NAMES --dps NAMES \
     [--layout FILE] [--rest host:port --rpc host:port --ca FILE --account EMAIL] --character NAME \
-    [--max-minutes N] [--max-wipes N] [--last-leg NAME] [--disband] [--out DIR] [--map] \
-    [--min-active SEC] [--navmesh DIR] [--db2 DIR] [--dry] [--no-preflight | --preflight-only] \
+    [--max-minutes N] [--max-wipes N] [--last-leg NAME] [--disband] [--brain PRESET|ROTATION] \
+    [--out DIR] [--map] [--min-active SEC] [--navmesh DIR] [--db2 DIR] [--dry] \
+    [--no-preflight | --preflight-only] \
     [--serve-dir DIR] [--export FILE] [--soap-user NAME --soap-password-file FILE]
 ```
 
@@ -50,6 +60,11 @@ five-member party, from a raid plan; see [a player-led raid](#a-player-led-raid)
 
 The run is also judged: a spell judge reads the run's recording and checks that each bot cast what its class and
 role should, and the milestone's rule turns the run and the judge's findings into a single PASS or FAIL.
+
+The run holds the login link the way `forever serve` does, and its waits keep the realm socket alive with the serve
+loop's own ping schedule (every 30 s): the server sends nothing on that socket after the login burst, so without the
+pings a long sit (a patrol hold, a rest, a boss phase) ended a live run at the socket's 60 s read deadline with
+`link-lost`.
 
 # What it does
 
@@ -92,7 +107,8 @@ A player run follows the plan inside the fight:
   the cross, and once the boss and every unit of that order are down an engaged `never_target` add no longer keeps the
   fight open (the run does not wait for a target it may not attack). A unit of that entry is never a stranger pull on
   the leg and no new fight is joined on it: an add that outlived the boss is left alone instead of becoming the next
-  pull. `interrupt`, `dispel` and `no_dispel` stay the server module's own bots' work.
+  pull. `interrupt`, `dispel` and `no_dispel` stay the server module's own bots' work unless the run plays with
+  `--brain` ([below](#the-leaders-class-brain---brain)), whose encounters run them for the leader.
 - **The leader's move out.** In a boss fight, when a live unit casts a `move_out` spell (by id, or by name through the
   Forever spell table) and the leader stands within its `yards`, it stops swinging and walks to `yards + 3 yd`
   (`PlayMoveOutMarginYd`) from the caster along a complete navmesh route, every segment of the route checked against
@@ -109,6 +125,75 @@ A player run follows the plan inside the fight:
 
 A plan boss killed as an add in another fight is recorded killed when a fight's view shows it dead, so the run neither
 pulls it again nor fails `bosses-alive` on it.
+
+## The leader's class brain (`--brain`)
+
+`--brain` hands the leader's own casts to the client class brain (`internal/brain`) instead of the fight-check's fixed
+one-hostile/one-self plan. The value is a preset the brain holds (`frost_mage`, `arms_warrior`, `holy_priest`, ...) or
+a rotation file name. A rotation plays the preset that already carries it, else the one preset whose class list it
+replaces (a rotation that fits no preset, or more than one, is refused and the preset name must be given instead). A
+name that is both a preset and a rotation uses the preset; `rot:` names the rotation file explicitly
+(`--brain rot:frost_mage`). The brain reads the server's own spell data, so its rules never read the Turtle spell
+table. A **class default preset** (`frost_mage`, `arms_warrior`, `ret_paladin`, `marksman_hunter`, `combat_rogue`,
+`shadow_priest`, `enhancement_shaman`, `affliction_warlock`, `feral_cat_druid`) plays the Forever rotation written for
+it (`rot:forever_<spec>_<class>`, for example `forever_frost_mage`) in place of the preset's Go class list; a preset that
+is not a class default (`fire_mage`, `tank_warrior`) plays as it is, and `rot:` still forces a file by name.
+
+- The run's fight tick keeps the **auto-attack swing**: it asks the brain for one action (a cast, a heal, a buff, an
+  interrupt) *before* it closes in, then faces and swings exactly as without the brain. A caster therefore casts at
+  the target from where it stands — the mage's Frostbolt opens at range instead of after walking into melee — and a
+  melee class's own abilities are held to their reach by the spell's range. Once the run's REST has sat the party
+  down, the brain gets one out-of-combat tick too, when the character is alive, out of combat and the rest's budget
+  still has time: that is where its pet calls (Call Pet, Revive Pet) and upkeep run, and a cast there keeps the
+  rest's remaining deadline. The brain has no thread of its own, and its movement is off: the run's walker owns where
+  the leader stands.
+- The brain's fight target is the run's **skull**: the driver's target comes before the tank's pick, the player's
+  selection or a mob on the player, and an empty target (outside the run's fight) is no fight at all, so the REST tick
+  starts nothing. The run's own target is the fight even when the model cannot prove it hostile or in combat (a server
+  whose faction data answers nothing for the mob's template, a combat flag no packet has set yet), from the moment the
+  run names it, before the walk into the swing. A player, an interactive NPC (an escort, a questgiver, a vendor) or a
+  unit the server's own faction data calls friendly or neutral is never forced into that fight, even if the driver's
+  target named it. An action that names its own unit keeps it — an interrupt names the
+  caster, a heal its ally, and a rotation row written for `melee_mob` names the mob on the leader. A rotation row's
+  spell must be in the character's spellbook, at any rank it has learned: a spell the character never trained is
+  simply an entry that cannot run.
+- The plan's boss tactics become the brain's **encounters**. While the boss (or an add the plan names with it) is in
+  view and in combat, the tactics' `kill_first`, `never_target`, `interrupt`, `dispel` and `no_dispel` rows bend the
+  brain's rules, so the leader interrupts the cast the plan names and dispels the aura it names with its own class
+  spells. Without `--brain`, `interrupt` and `dispel` stay the server module's bots' work, as before.
+- A hunter's or warlock's pet is the brain's: **Call Pet**, **Revive Pet** and **Mend Pet** (and the warlock's summon)
+  are cast when the brain's pet strategy asks, and the pet's attack, follow and reaction orders go through the
+  session's own pet action. A character without the class spells simply has no such rule to run.
+- A spell the server refuses the same way **five times in a row** is held for **30 s**: the sixth attempt sends no
+  packet, and the hold ends by itself. This is the run's own guard under the brain's shorter per-refusal holds, so one
+  bad spell cannot become a packet loop. A refusal the server names `bad targets` for a unit the run still sees alive
+  also passes that unit over for 5 s; when the run's own model already has the unit dead (the group killed it inside a
+  long cast), only the unit is passed over, and the spell is free for the fight's next live mob at once.
+- A running cast's **target is watched**: the core judges a spell's target when the spell resolves, so a unit that
+  dies, leaves the model or turns unattackable inside a long cast used to be answered `bad targets` only after the
+  whole cast (a live run lost half its two-second Frostbolts to mobs the group killed in that window), and one that
+  walked around a standing caster was answered `unit not in front` the same way. The run now ends such a cast at
+  once — it cancels it on the core and drains the answer, and the brain passes that unit over as `target gone`, not
+  the spell — and turns the character back to a living target that has drifted out of the front arc (at most one
+  turn per 300 ms, so a mob circling the caster does not draw a packet per tick), so the cast still lands. The watch
+  reads the model every 100 ms, and every 10 ms inside the spell's last 200 ms before its resolve, so a death in
+  that last window is still cancelled before the core judges the target. A target the run can no longer take ends
+  the cast, never a whole cast's wait.
+- One limit of this phase. The run's swing is the **melee** auto-attack it has always sent, and the brain does not
+  move the character: the brain's cast goes out from where the leader stands *before* the tick's walk, but the walk
+  into melee still follows it, so a shot with a minimum range (a hunter's 8 yd) is refused once the leader has closed
+  in, and a ranged engagement band that keeps it there is later work. A cast is waited for on the fight tick, as the
+  fixed plan's casts were, so the fight reads the world again when the server answers; the plan's boss `move_out`
+  casts are the exception, and end the leader's cast the moment one starts, so the leader still walks out of a
+  hazard that begins inside its own cast. One boss cast ends one leader cast: while that same cast still runs the
+  leader's later casts go, so one hazard does not cancel every attempt.
+- The value is checked before a login: an unknown preset or rotation is a usage error. `--dry` is refused with
+  `--brain`, because the dry world has no cast port. With `--serve-dir`, a `brain_start` that is already driving the
+  character in that daemon is refused (`brain_stop it first`): one driver at a time, the same rule the daemon applies
+  between `brain_start` and a dungeon run.
+- Without `--brain` the run keeps the fight-check's fixed plan for the character's class: a caster casts the bolt the
+  spellbook holds first (Fireball, Frostbolt, Shadow Bolt, Smite, Lightning Bolt or Wrath) and a warrior its rage
+  ability, exactly as `forever fight-check` does.
 
 ## The party gate
 
@@ -377,6 +462,7 @@ walks on.
 | `--max-wipes` | 2 | The run's wipe budget: the (n+1)th wipe ends it; `-1` is no budget, 1-20 otherwise. |
 | `--last-leg` | every leg | End the run after that leg's boss. The rest of the route is still walked; a pack of a later leg met on the way is fought there. |
 | `--disband` | off | Disband the group before the bots are logged out. |
+| `--brain` | none | Play the leader's own fights with the class brain: a preset or rotation file name. See [the leader's class brain](#the-leaders-class-brain---brain). |
 | `--out` | none | Folder for the run's trace, summary and combat log; the spell judge reads it, so a live verdict needs it. |
 | `--map` | off | After the run, write its map (SVG and HTML replay) into `--out`. Needs `--out`. |
 | `--min-active` | 30 | Seconds a bot must be alive and in combat to be judged. |

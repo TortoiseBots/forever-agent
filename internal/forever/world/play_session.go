@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pjerra/forever-agent/internal/brain"
 	"github.com/pjerra/forever-agent/internal/forever/chat"
 	"github.com/pjerra/forever-agent/internal/forever/combat"
 	"github.com/pjerra/forever-agent/internal/forever/command"
@@ -32,6 +33,7 @@ import (
 	"github.com/pjerra/forever-agent/internal/forever/party"
 	"github.com/pjerra/forever-agent/internal/forever/sightcmd"
 	"github.com/pjerra/forever-agent/internal/forever/wire"
+	"github.com/pjerra/forever-agent/internal/tactics"
 )
 
 // The adapters' bounds. The reply window is a variable so the tests shorten it.
@@ -739,6 +741,20 @@ type playPlayer struct {
 	attacking bool
 	plan      spellPlan
 	hook      FightHook
+	// brain is the class brain the fights play (--brain): one tick per fight tick, after the swing. nil keeps the
+	// fight-check's fixed plan (hook), byte for byte.
+	brain *brain.Brain
+	// castRefused is what the cast port heard about each spell: a spell the server refused the same way five times in
+	// a row is held (handsOff), so the brain's retries send no packet until the hold ends.
+	castRefused       map[uint32]castRefusal
+	castTargetRefused map[castTargetKey]castRefusal
+	// castPort is the session's cast port. A test replaces it to script outcomes; production leaves it at the
+	// session's own (CastPort).
+	castPort func(context.Context, uint32, wire.GUID) (string, error)
+	// brainLongCast lets the fight's brain cast wait its spell out (the port's own bound); a REST tick keeps the
+	// rest's remaining budget instead (brainRestDeadline, zero outside a REST tick).
+	brainLongCast     bool
+	brainRestDeadline time.Time
 	// stopsAtSwing and contactAtSwing are the fight log's attack-stop and contact counts when the swing started: a
 	// stop the server sent after them, with no contact, is a swing it refused.
 	stopsAtSwing   int
@@ -746,6 +762,16 @@ type playPlayer struct {
 	refused        int
 	lastErrSeq     uint64
 	gaveUp         map[wire.GUID]bool
+	// moveOut are the route's boss move_out cast rules (dungeonPlay sets them): a cast of one of them within its
+	// yards, seen while the leader's own cast waits, ends that cast (moveOutWatch), so the fight loop reads the
+	// world again and walks out of the cast instead of missing one that starts and ends inside the wait.
+	moveOut []tactics.MoveOut
+	// moveOutDone is the cast id of the boss cast that already ended one leader cast: while that same cast still
+	// runs the watch lets the leader's casts go, so one hazard ends at most one of them.
+	moveOutDone wire.GUID
+	// moveOutPending says the watch just ended a cast for a boss move_out cast: the fight tick hands the loop the
+	// hazard before the swing's walk, so the leader walks out instead of chasing the boss back into the cast.
+	moveOutPending bool
 }
 
 func newPlayPlayer(ctx context.Context, s *session) *playPlayer {
@@ -755,7 +781,15 @@ func newPlayPlayer(ctx context.Context, s *session) *playPlayer {
 		s.fight = &fightLog{started: s.Now(), now: s.Now}
 	}
 	s.fight.self = s.self
-	return &playPlayer{ctx: ctx, s: s, gaveUp: map[wire.GUID]bool{}}
+	p := &playPlayer{
+		ctx:               ctx,
+		s:                 s,
+		gaveUp:            map[wire.GUID]bool{},
+		castRefused:       map[uint32]castRefusal{},
+		castTargetRefused: map[castTargetKey]castRefusal{},
+	}
+	p.castPort = s.CastPort
+	return p
 }
 
 // Select is CMSG_SET_SELECTION: the unit `.bot attack` takes for a bot.
@@ -796,13 +830,71 @@ func (p *playPlayer) Attack(guid wire.GUID) error {
 	// The fight log counts a round as contact only with the unit it was told is the target: without this a stop
 	// after real contact would read as a refused swing.
 	s.fight.setTarget(guid)
-	p.plan = planSpells(s.known)
+	p.plan = s.spellPlan()
 	p.hook = s.castBetweenSwings(&p.plan, guid)
 	return nil
 }
 
 // endSwing forgets the target; it sends nothing.
 func (p *playPlayer) endSwing() { p.target, p.attacking = wire.GUID{}, false }
+
+// moveOutWatch ends the leader's cast in flight when the plan's boss cast starts: the fight loop is inside the cast's
+// wait then, so it reads the boss's cast only after the wait, and one that starts and ends inside it would be missed
+// and never walked out of. The leader's own party never trips it (a boss casting the same spell as the leader is
+// another unit, and the party is skipped). One boss cast ends one leader cast: its cast id is remembered while it
+// runs, so the casts after that first one go and the hazard cannot cost a cancelled packet on every attempt; once it
+// has ended (no matching cast runs any more) the next boss cast is new again and ends a cast of its own. It is the
+// session's castWatch: it runs on the cast's wait, between packets, on the session's own goroutine.
+func (p *playPlayer) moveOutWatch(now time.Time) bool {
+	s := p.s
+	if len(p.moveOut) == 0 || s.world == nil {
+		return false
+	}
+	self := s.selfOrMover()
+	// hazard is the matching boss cast in range; its cast id tells this boss cast from the next one.
+	var (
+		hazard    wire.GUID
+		matches   bool
+		hazardSet bool
+	)
+	for _, o := range s.world.Units(s.MoverX(), s.MoverY(), s.MoverZ()) {
+		// The leader and its party (and their pets) are never a hazard to leave.
+		if o.GUID == self || !o.Info.HasUnit || o.Dead || s.eventParty(o.GUID) {
+			continue
+		}
+		cs, ok := s.world.Combat(o.GUID)
+		if !ok || cs.Cast == nil {
+			continue
+		}
+		x, y, z := o.Position(now)
+		dist := objects.Distance(s.MoverX(), s.MoverY(), s.MoverZ(), x, y, z)
+		for _, mo := range p.moveOut {
+			if mo.Cast != nil && mo.Cast.Matches(uint32(max(cs.Cast.SpellID, 0)), func(id uint32) string { return s.spellName(int32(id)) }) && dist <= mo.YardsOf() {
+				matches = true
+				if !hazardSet {
+					hazard, hazardSet = cs.Cast.CastID, true
+				}
+				break
+			}
+		}
+		if hazardSet && !hazard.IsZero() {
+			break // a cast the model names ends this watch's job; the first one is the hazard to remember
+		}
+	}
+	if !matches {
+		// No boss cast of the plan is running: the next one is a new cast, never the one already answered.
+		p.moveOutDone = wire.GUID{}
+		return false
+	}
+	// A cast the model holds no id for cannot be told apart from the next one; it is not remembered (that would
+	// silence the watch for good) and ends this cast as before.
+	if !hazard.IsZero() && hazard == p.moveOutDone {
+		return false // this boss cast already ended one leader cast: the next one goes
+	}
+	p.moveOutDone = hazard
+	p.moveOutPending = true // the fight tick reads the hazard before the chase
+	return true
+}
 
 // StopAttack ends the agent's own attack.
 func (p *playPlayer) StopAttack() error {
@@ -817,10 +909,11 @@ func (p *playPlayer) StopAttack() error {
 	return nil
 }
 
-// FightTick keeps the agent's own fight going for one tick: it closes in on the target, faces it, starts the swing
-// when it is in reach and casts the known spells between swings (the fight-check's own hook). It sends nothing when
-// the swing is already on and the target is in reach, so a tick costs no packet in the steady state. The server
-// ending the attack with no contact three times leaves the target to the bots; a dead target ends the swing.
+// FightTick keeps the agent's own fight going for one tick: with a brain it asks the brain for one action first (a
+// caster casts at the target from where it stands), then it closes in on the target, faces it, starts the swing when
+// it is in reach and, without a brain, casts the known spells between swings (the fight-check's own hook). It sends
+// nothing when the swing is already on and the target is in reach, so a tick costs no packet in the steady state.
+// The server ending the attack with no contact three times leaves the target to the bots; a dead target ends the swing.
 func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 	s := p.s
 	if target.IsZero() {
@@ -836,6 +929,9 @@ func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 		return errors.New("world: no mover (the character's create block never arrived)")
 	}
 	if p.gaveUp[target] {
+		if p.brain != nil {
+			p.tickBrain(ctx, true)
+		}
 		return nil
 	}
 	if p.target != target {
@@ -843,6 +939,9 @@ func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 			return err
 		}
 		if p.target != target {
+			if p.brain != nil {
+				p.tickBrain(ctx, true)
+			}
 			return nil // the target is gone: nothing to swing at
 		}
 	}
@@ -852,7 +951,11 @@ func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 	}
 	obj, ok := s.world.Object(target)
 	if !ok || obj.Dead || (obj.Info.Health <= 0 && obj.Info.MaxHealth > 0) {
-		return p.StopAttack()
+		err := p.StopAttack()
+		if err == nil && p.brain != nil {
+			p.tickBrain(ctx, true)
+		}
+		return err
 	}
 	if p.attacking && s.fight.attackStops > p.stopsAtSwing {
 		// The server ended the attack. With contact it is the end of a fight (an evade, a death on its way); with none
@@ -863,10 +966,47 @@ func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 				s.opts.logf("play: the server ended the swing on %s %d times with no contact; the bots take it", target, p.refused)
 				p.gaveUp[target] = true
 				p.endSwing()
+				if p.brain != nil {
+					p.tickBrain(ctx, true)
+				}
 				return nil
 			}
 		}
 		p.attacking = false
+	}
+	if p.brain != nil {
+		// The brain acts before the walk: a caster casts from where it stands, at the run's target, the way a player
+		// mage opens at range. Ticking only after the walk made every class walk into melee first; a mage then began
+		// its two-second bolt on a mob the group had nearly killed, and the bolt ended on a corpse ("bad targets").
+		// The swing below is still the run's, and a class rule that needs its range is refused by the spell's own.
+		p.tickBrain(ctx, true)
+		if err := ctx.Err(); err != nil {
+			return playPortErr(err)
+		}
+		if err := s.linkDead(); err != nil {
+			return dungeonPortErr(err)
+		}
+		if s.betweenMaps() {
+			return driver.ErrMapChange
+		}
+		if s.mover == nil {
+			return errors.New("world: no mover (the character's create block never arrived)")
+		}
+		if s.selfDead() {
+			p.endSwing()
+			return nil
+		}
+		live, err := s.liveUnit(target)
+		if err != nil {
+			return p.StopAttack()
+		}
+		obj = live
+	}
+	if p.moveOutPending {
+		// The brain's cast ended for a boss move_out cast: the loop reads that cast before the swing walks the
+		// leader back toward the boss, into the hazard the cast asks it to leave.
+		p.moveOutPending = false
+		return nil
 	}
 
 	link := s.transport()
@@ -921,7 +1061,8 @@ func (p *playPlayer) FightTick(ctx context.Context, target wire.GUID) error {
 		p.attacking = true
 		p.stopsAtSwing, p.contactAtSwing = s.fight.attackStops, s.fight.contact
 	}
-	if p.attacking && p.hook != nil {
+	if p.attacking && p.brain == nil && p.hook != nil {
+		// Without a brain the fight-check's own plan casts between swings; the brain ticked above, before the walk.
 		if err := p.hook(ctx, s); err != nil {
 			return playPortErr(err)
 		}
@@ -938,7 +1079,22 @@ func (p *playPlayer) Rest(ctx context.Context, limit time.Duration) error {
 	if p.s.mover == nil {
 		return nil
 	}
+	start := p.s.Now()
 	p.s.rest(ctx, 0.8, limit)
+	if p.brain != nil {
+		// Out of combat, alive and still inside the rest's (and the run's) remaining budget: the brain's pet calls
+		// (Call Pet, Revive Pet) and upkeep are reachable here, never in a fight tick. An ambush, an expired run or a
+		// rest that used its whole limit gets no tick, and a REST cast keeps that effective deadline.
+		deadline := start.Add(limit)
+		if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+			deadline = d
+		}
+		if ctx.Err() == nil && p.s.Now().Before(deadline) && p.Phase() == driver.PhaseAlive && !p.s.selfObject().InCombat {
+			p.brainRestDeadline = deadline
+			p.tickBrain(ctx, false)
+			p.brainRestDeadline = time.Time{}
+		}
+	}
 	return dungeonPortErr(p.s.linkDead())
 }
 

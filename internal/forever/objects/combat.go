@@ -590,6 +590,19 @@ func (w *World) Deaths() []wire.GUID {
 	return out
 }
 
+// CombatExits drains the guids the merges since the last call took out of combat, in merge order. The caller owns the
+// slice; the model starts a new one. A unit that leaves combat, fights again and leaves again appears twice.
+func (w *World) CombatExits() []wire.GUID {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.leftCombat) == 0 {
+		return nil
+	}
+	out := w.leftCombat
+	w.leftCombat = nil
+	return out
+}
+
 // applyDeathLocked derives the dead flag from the values a merge just stored: a unit whose health is zero is dead
 // (Unit::setDeathState sets health 0, Unit.cpp:9584-9587), and a unit whose health came back is alive again (a
 // creature respawn, Creature.cpp:2411-2415). It reports whether this merge is what made the unit dead.

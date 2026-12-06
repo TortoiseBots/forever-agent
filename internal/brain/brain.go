@@ -152,6 +152,7 @@ type memory struct {
 	unknownAt   map[string]time.Time // actions whose spell the spellbook lacks, and when that was last said (unknownEvery)
 	fightStart  time.Time            // the fight began (the first mob to fight after a quiet spell)
 	lastMob     time.Time            // a mob to fight was last seen
+	touchAt     time.Time            // when the tank first stood in melee reach of the fight (Fight.Engaged counts from it)
 	ticks       uint64
 	acted       uint64
 	recent      []Decision
@@ -174,12 +175,23 @@ type memory struct {
 
 	// lastCastTarget is the target of the last cast sent (Ctx.cast); a refusal says which spell, not at whom.
 	lastCastTarget world.GUID
+
+	// badTarget is a unit the server refused as a cast target (it died during the cast, or it is not attackable),
+	// kept off the brain's casts until badTargetUntil: the spell itself is fine, this one target is not.
+	badTarget      world.GUID
+	badTargetUntil time.Time
 }
 
 func (m *memory) hold(spell uint32, until time.Time, reason string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.holds[spell] = hold{until: until, reason: reason}
+}
+
+func (m *memory) clearHold(spell uint32) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.holds, spell)
 }
 
 func (m *memory) held(spell uint32, now time.Time) (string, bool) {
@@ -194,6 +206,19 @@ func (m *memory) held(spell uint32, now time.Time) (string, bool) {
 		return "", false
 	}
 	return h.reason, true
+}
+
+// badTargetHeld reports whether the server refused guid as a cast target a moment ago.
+func (m *memory) badTargetHeld(guid world.GUID, now time.Time) (string, bool) {
+	if guid == 0 {
+		return "", false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.badTarget != guid || !now.Before(m.badTargetUntil) {
+		return "", false
+	}
+	return "bad_target", true
 }
 
 func (m *memory) holdAction(name string, until time.Time, reason string) {
@@ -356,6 +381,11 @@ func (b *Brain) validate() error {
 
 // Strategies are the active strategy names, presets expanded.
 func (b *Brain) Strategies() []string { return slices.Clone(b.names) }
+
+// SetRestOK enables or disables out-of-combat upkeep ticks when the brain is driven directly without a Controller.
+func (b *Brain) SetRestOK(allow bool) {
+	b.restOK = func() bool { return allow }
+}
 
 // newCtx takes the snapshot of the game a tick decides on.
 func (b *Brain) newCtx(now time.Time) *Ctx {
@@ -531,35 +561,56 @@ func (b *Brain) idle(now time.Time, reason string, data map[string]any) {
 
 // holdFor is how long a refused cast keeps its spell from being tried again, by the server's reason.
 var holdFor = map[string]time.Duration{
-	"out_of_range":         1500 * time.Millisecond,
-	"too_close":            time.Second,
-	"no_power":             2 * time.Second,
-	"line_of_sight":        3 * time.Second,
-	"equipped_item":        30 * time.Second, // Shoot without a wand equipped
-	"equipped_item_class":  30 * time.Second,
-	"no_pet":               time.Minute,      // Call Pet of a hunter who has no pet to call (pet.go)
-	"no_ammo":              30 * time.Second, // a hunter's shots without ammo in the quiver (hunter.go)
-	"need_ammo":            30 * time.Second,
-	"not_ready":            500 * time.Millisecond,
-	"not_standing":         time.Second, // sitting: the engine stands the player up first (stand.go)
-	"not_infront":          400 * time.Millisecond,
-	"unit_not_infront":     400 * time.Millisecond,
-	"interrupted":          300 * time.Millisecond,
-	"moving":               500 * time.Millisecond,
-	"spell_in_progress":    400 * time.Millisecond,
-	"targets_dead":         2 * time.Second,
-	"bad_targets":          2 * time.Second,
-	"bad_implicit_targets": 2 * time.Second,
-	"silenced":             2 * time.Second,
-	"immune":               5 * time.Second,
-	"target_enemy":         2 * time.Second,
-	"target_friendly":      2 * time.Second,
+	"out_of_range":                1500 * time.Millisecond,
+	"too_close":                   time.Second,
+	"no_power":                    2 * time.Second,
+	"line_of_sight":               3 * time.Second,
+	"target_not_in_line_of_sight": 3 * time.Second,
+	"equipped_item":               30 * time.Second, // Shoot without a wand equipped
+	"equipped_item_class":         30 * time.Second,
+	"no_pet":                      time.Minute,      // Call Pet of a hunter who has no pet to call (pet.go)
+	"no_ammo":                     30 * time.Second, // a hunter's shots without ammo in the quiver (hunter.go)
+	"need_ammo":                   30 * time.Second,
+	"not_ready":                   500 * time.Millisecond,
+	"not_standing":                time.Second, // sitting: the engine stands the player up first (stand.go)
+	"not_infront":                 400 * time.Millisecond,
+	"unit_not_infront":            400 * time.Millisecond,
+	"interrupted":                 300 * time.Millisecond,
+	"moving":                      500 * time.Millisecond,
+	"spell_in_progress":           400 * time.Millisecond,
+	"targets_dead":                2 * time.Second,
+	"bad_targets":                 2 * time.Second,
+	"bad_implicit_targets":        2 * time.Second,
+	"silenced":                    2 * time.Second,
+	"immune":                      5 * time.Second,
+	"target_enemy":                2 * time.Second,
+	"target_friendly":             2 * time.Second,
 }
 
 const defaultHold = time.Second
 
 // selfBadTargetsHold is how long a cast at the player itself stays off after the server named its target wrong.
 const selfBadTargetsHold = 10 * time.Second
+
+// badTargetHold is how long a unit the server refused as a cast target stays off the brain's casts: a mob that died
+// during the cast is gone anyway, and a unit the server calls unattackable will answer the same way for a while.
+const badTargetHold = 5 * time.Second
+
+// refusalKey is the hold table's name for a server refusal: the 1.12 layer names reasons with underscores
+// ("bad_targets"), the Forever core with spaces ("bad targets"), and a few Forever names say "front" where the
+// table says "infront". Both layers must find the same hold.
+func refusalKey(name string) string {
+	k := strings.ToLower(strings.TrimSpace(name))
+	k = strings.TrimSuffix(k, " (combat)")
+	k = strings.ReplaceAll(k, " ", "_")
+	switch k {
+	case "not_in_front":
+		return "not_infront"
+	case "unit_not_in_front":
+		return "unit_not_infront"
+	}
+	return k
+}
 
 // observeFailures reads the newest refused cast off the spell state and holds that spell back for a moment, so the
 // brain does not repeat a cast the server just refused (out of range, no power, no line of sight, not ready).
@@ -568,6 +619,7 @@ func (b *Brain) observeFailures(c *Ctx) {
 	b.mem.mu.Lock()
 	seen := b.mem.failSeen
 	b.mem.failSeen = cs.Failures
+	last := b.mem.lastCastTarget
 	b.mem.mu.Unlock()
 	if cs.Failures == seen || cs.LastFailure == nil {
 		return
@@ -576,34 +628,44 @@ func (b *Brain) observeFailures(c *Ctx) {
 	if cs.Failures > seen {
 		b.statRefused(f.ReasonName, cs.Failures-seen)
 	}
-	d, ok := holdFor[f.ReasonName]
+	reason := refusalKey(f.ReasonName)
+	d, ok := holdFor[reason]
 	if !ok {
 		d = defaultHold
 	}
-	if f.ReasonName == "bad_targets" {
-		// A refusal of the target for a cast at the player itself is a wrong target, not a moment's matter: it will be the same next
-		// time, so the cast stays off for long.
-		b.mem.mu.Lock()
-		last := b.mem.lastCastTarget
-		b.mem.mu.Unlock()
-		if last == c.Self.GUID {
+	if reason == "bad_targets" {
+		switch {
+		case last == c.Self.GUID:
+			// A refusal of the target for a cast at the player itself is a wrong target, not a moment's matter: it will be the same next
+			// time, so the cast stays off for long.
 			d = selfBadTargetsHold
+		case last != 0:
+			// The server refused the unit this cast named. Keep that unit off the brain's casts; when the snapshot
+			// already has it dead or gone, the group killed the mob inside a long cast (the live #353 row: a 2.16 s
+			// Frostbolt, the mob died, "bad targets") and the spell itself is not at fault, so it is not held: the
+			// next tick aims the bolt at the fight's next live mob.
+			b.mem.mu.Lock()
+			b.mem.badTarget, b.mem.badTargetUntil = last, c.Now.Add(badTargetHold)
+			b.mem.mu.Unlock()
+			if u, ok := c.Unit(last); !ok || u.Dead || (u.MaxHealth > 0 && u.Health == 0) {
+				d = 0
+			}
 		}
 	}
-	b.mem.hold(f.SpellID, c.Now.Add(d), f.ReasonName)
-	if f.ReasonName == "line_of_sight" {
+	if d > 0 {
+		b.mem.hold(f.SpellID, c.Now.Add(d), f.ReasonName)
+	}
+	if reason == "line_of_sight" || reason == "target_not_in_line_of_sight" {
 		// The mesh cannot see every wall; the server just did. Let the position rules know, so the player moves instead of
 		// casting into the wall again when the hold ends.
-		// The refusal does not say whom the cast aimed at: only a cast at the fight's mob is a wall to it (not a heal or a buff, or
-		// a spell at another mob).
-		b.mem.mu.Lock()
-		last := b.mem.lastCastTarget
-		b.mem.mu.Unlock()
-		if mob := ValFight.Get(c).Mob; mob != nil && mob.GUID == last {
-			markLOSBlocked(c, mob)
+		// The refusal does not say whom the cast aimed at: only a cast at a hostile mob is a wall to it (not a heal or a buff).
+		if last != 0 && last != c.Self.GUID {
+			if u, ok := c.Unit(last); ok && hostileMob(u) {
+				markLOSBlocked(c, u)
+			}
 		}
 	}
-	if f.ReasonName == "not_infront" || f.ReasonName == "unit_not_infront" {
+	if reason == "not_infront" || reason == "unit_not_infront" {
 		b.mem.mu.Lock()
 		b.mem.faceUntil = c.Now.Add(3 * time.Second)
 		b.mem.mu.Unlock()
@@ -696,15 +758,28 @@ func castable(c *Ctx, a *Action, m *memory) (bool, string) {
 	if tg == c.Self.GUID {
 		return true, ""
 	}
+	if a.Harmful {
+		// A unit the server refused as a harmful cast's target stays off harmful casts only: a heal or a
+		// resurrection at the same unit is another cast, and an ally a refused resurrection named is not a bad
+		// target for the heal that saves it.
+		if why, bad := m.badTargetHeld(tg, c.Now); bad {
+			return false, why
+		}
+	}
 	u, ok := c.Unit(tg)
 	if !ok {
 		return false, "target_not_in_view"
 	}
-	if u.Dead && !a.Dead {
+	if (u.Dead || (u.MaxHealth > 0 && u.Health == 0)) && !a.Dead {
 		return false, "target_dead"
 	}
-	if a.Harmful && !u.Hostile {
-		return false, "target_not_hostile"
+	if a.Harmful {
+		if !u.Hostile || unitUnattackable(u) {
+			return false, "target_not_hostile"
+		}
+		if clear, known := c.LineOfSight(u); known && !clear {
+			return false, "line_of_sight"
+		}
 	}
 	if meta.RangeMax > 0 {
 		if u.Distance < 0 {
