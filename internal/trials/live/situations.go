@@ -619,6 +619,7 @@ func (t *tankRun) acquireArena(ctx context.Context, level int) (*Arena, string) 
 				t.sit.logf("arena %s quiet", a.ID)
 				t.arena = a
 				t.sit.hold(lock)
+				t.r.Guard.AddStartSpot(a.X, a.Y, a.Z)
 				t.r.Marks.Add(map[string]any{"kind": "arena", "id": a.ID, "map": a.Map,
 					"x": a.X, "y": a.Y, "z": a.Z})
 				return a, ""

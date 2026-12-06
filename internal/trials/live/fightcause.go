@@ -7,19 +7,23 @@ package live
 // by `.combatstop` alone: a mob that is still attacking restarts the fight the
 // moment it is stopped, and the module refuses every gear move on a fighting
 // character. So before any gear move (the setup's and the teardown's) the bench
-// removes what keeps the fight on, but ONLY what it summoned itself:
+// removes what keeps the fight on, but ONLY what it summoned itself and, since
+// round 16, a world creature it can prove is the cause:
 //
 //  1. every creature the trial itself spawned (a `summon` row in this run's
 //     ledger) that is still fighting is killed through Guard.Kill;
 //  2. every other creature that is in combat, within 40 yd, and whose OWN
 //     current target is a bench character's guid (a bench selection of the
 //     creature is never enough, and a pet, guardian or any owned or charmed
-//     unit is skipped) is a WORLD creature. The bench never kills it (smoke 10:
-//     two world creatures were killed on a fight-cause proof): it is named in
-//     one log line and one `fight_cause` ledger row with action
-//     "world_creature", and the fight is waited out. A fight that is still on
-//     after the wait leaves the step unproved with the reason "world creature
-//     in the fight: entry N", so the row is INVALID and the sweep stops;
+//     unit is skipped) is a WORLD creature. Smoke 10 killed two world creatures
+//     on a fight-cause proof that was not one, so it is killed only under every
+//     rule of worldkill.go (a hostile, alive, unowned creature within 60 yd of
+//     a start spot of the trial, at most 3 per trial), as one `fight_cause`
+//     row with action "world_kill". Any other world creature is named in one
+//     log line and one `fight_cause` row with action "world_creature", and the
+//     fight is waited out. A fight that is still on after the wait leaves the
+//     step unproved with the reason "world creature in the fight: entry N", so
+//     the row is INVALID and the sweep stops;
 //  3. then `.combatstop` on the bench character, and a wait of up to 20 s
 //     polling the character's own combat state (unit row and `.tb state`).
 //
@@ -75,6 +79,9 @@ type fightCause struct {
 	Name   string
 	Entry  int
 	Target string
+	// Unit is the row the pass read: the world-kill rules (worldkill.go) decide
+	// on its type, owner, reaction and position.
+	Unit Unit
 }
 
 // label is the creature as every line and reason names it.
@@ -128,7 +135,7 @@ func findFightCausesWith(ctx context.Context, cl *Client, g *Guard, own *Status)
 	if cl == nil || g == nil {
 		return nil, nil
 	}
-	rows, err := cl.Units(ctx, 60)
+	rows, err := cl.UnitsWithReaction(ctx, 60)
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +197,7 @@ func findFightCausesWith(ctx context.Context, cl *Client, g *Guard, own *Status)
 		if !near(u) {
 			continue
 		}
-		out = append(out, fightCause{GUID: v, Name: u.Name, Entry: u.Entry, Target: normGUIDOf(u.Target)})
+		out = append(out, fightCause{GUID: v, Name: u.Name, Entry: u.Entry, Target: normGUIDOf(u.Target), Unit: u})
 	}
 	return out, nil
 }
@@ -227,19 +234,46 @@ func removeFightCausesWith(ctx context.Context, cl *Client, g *Guard, own *Statu
 		bench[normGUIDOf(b)] = true
 	}
 	var sent []fightCause
-	tried := 0 // ledger-summon kills attempted: world creatures never use the budget
+	worldSent := map[string]bool{} // guids of sent that are world creatures (action world_kill)
+	tried := 0                     // ledger-summon kills attempted: world kills have their own bound (worldkill.go)
 	for _, c := range causes {
 		if g.where(c.GUID) != TargetSummon {
-			// A world creature: the bench never kills a unit it did not summon.
-			// It is named once per guard and the fight is waited out.
+			// A world creature: killed only as a proven fight cause (worldkill.go),
+			// every rule decided on the row read now. A creature the rules refuse is
+			// named once per guard and the fight is waited out.
+			why := g.worldKillWhy(c.Unit, bench)
+			if why == "" {
+				tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				fresh, ferr := cl.Unit(tctx, c.GUID)
+				cancel()
+				switch {
+				case ferr != nil && notInView(ferr):
+					continue
+				case ferr != nil:
+					why = "the read before the kill failed: " + trimReason(ferr.Error())
+				default:
+					kctx, kcancel := context.WithTimeout(ctx, 30*time.Second)
+					kerr := g.KillWorldCause(kctx, c.Unit, fresh, bench)
+					kcancel()
+					if kerr != nil {
+						why = trimReason(kerr.Error())
+					}
+				}
+			}
+			if why == "" {
+				g.Logf("fight cause killed (world creature, proven cause): %s was fighting a bench character (target %s)", c.label(), c.Target)
+				sent = append(sent, c)
+				worldSent[c.GUID] = true
+				continue
+			}
 			res.World = append(res.World, c)
 			res.Remaining = append(res.Remaining, c)
 			if g.noteWorldCreature(c.GUID) {
 				g.ledgerRow(map[string]any{"kind": "fight_cause", "action": "world_creature", "guid": c.GUID,
-					"entry": c.Entry, "ok": false, "evidence": worldCreatureReason + ": " + c.label() +
-						" is fighting a bench character (target " + c.Target + "); the bench only kills its own summons, so nothing was sent"})
-				g.Logf("%s: %s is fighting a bench character (target %s); not killed, the bench only kills its own summons",
-					worldCreatureReason, c.label(), c.Target)
+					"entry": c.Entry, "ok": false, "target": c.Target, "evidence": worldCreatureReason + ": " + c.label() +
+						" is fighting a bench character (target " + c.Target + "); not killed (" + why + "), nothing was sent"})
+				g.Logf("%s: %s is fighting a bench character (target %s); not killed: %s",
+					worldCreatureReason, c.label(), c.Target, why)
 			}
 			continue
 		}
@@ -286,6 +320,17 @@ func removeFightCausesWith(ctx context.Context, cl *Client, g *Guard, own *Statu
 		sent = append(sent, c)
 	}
 	// Each kill is proved by a read, never by the call's return.
+	killRow := func(c fightCause, ok bool, evidence string) {
+		row := map[string]any{"kind": "fight_cause", "action": "kill", "guid": c.GUID, "entry": c.Entry, "ok": ok, "evidence": evidence}
+		if worldSent[c.GUID] {
+			// A kill of a unit the bench did not summon is its own action, so an
+			// audit reads every one of them in one place.
+			row["action"] = "world_kill"
+			row["target"] = c.Target
+			row["evidence"] = "world creature, proven fight cause: " + evidence
+		}
+		g.ledgerRow(row)
+	}
 	deadline := time.Now().Add(causeSettle)
 	pending := sent
 	for len(pending) > 0 {
@@ -297,14 +342,12 @@ func removeFightCausesWith(ctx context.Context, cl *Client, g *Guard, own *Statu
 			switch {
 			case uerr != nil && notInView(uerr):
 				res.Killed = append(res.Killed, c)
-				g.ledgerRow(map[string]any{"kind": "fight_cause", "action": "kill", "guid": c.GUID, "entry": c.Entry,
-					"ok": true, "evidence": c.label() + " killed (despawned on the read after)"})
+				killRow(c, true, c.label()+" killed (despawned on the read after)")
 			case uerr != nil:
 				still = append(still, c)
 			case u.Dead:
 				res.Killed = append(res.Killed, c)
-				g.ledgerRow(map[string]any{"kind": "fight_cause", "action": "kill", "guid": c.GUID, "entry": c.Entry,
-					"ok": true, "evidence": c.label() + " killed (reads dead)"})
+				killRow(c, true, c.label()+" killed (reads dead)")
 			default:
 				still = append(still, c)
 			}
@@ -316,8 +359,7 @@ func removeFightCausesWith(ctx context.Context, cl *Client, g *Guard, own *Statu
 		sleepCtx(ctx, causePoll)
 	}
 	for _, c := range pending {
-		g.ledgerRow(map[string]any{"kind": "fight_cause", "action": "kill", "guid": c.GUID, "entry": c.Entry,
-			"ok": false, "evidence": c.label() + " still reads alive (or unreadable) after the kill"})
+		killRow(c, false, c.label()+" still reads alive (or unreadable) after the kill")
 		g.Logf("fight cause still alive after the kill: %s", c.label())
 		res.Remaining = append(res.Remaining, c)
 	}
@@ -393,7 +435,7 @@ func stillAttackingWith(ctx context.Context, cl *Client, g *Guard, res fightCaus
 			entries = append(entries, fmt.Sprintf("entry %d", c.Entry))
 		}
 		out += "; " + worldCreatureReason + ": " + strings.Join(entries, ", ") + " (" + causeLabels(world) +
-			"; the bench only kills its own summons)"
+			"; the bench kills only its own summons and proven fight causes)"
 	}
 	if len(mine) > 0 {
 		out += "; still attacking: " + causeLabels(mine)

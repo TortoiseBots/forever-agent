@@ -144,6 +144,10 @@ const (
 	TargetSelf   GuardTarget = "self"
 	TargetHire   GuardTarget = "hire"
 	TargetSummon GuardTarget = "summon"
+	// TargetWorldCause is a world creature the fight-cause pass proved to be
+	// fighting a bench character and approved for one kill (worldkill.go); it is
+	// the target class of gm_kill and of nothing else.
+	TargetWorldCause GuardTarget = "world_cause"
 )
 
 // Guard is the only path for GM text: Send renders a closed template after
@@ -176,6 +180,12 @@ type Guard struct {
 	cleanup map[string]cleanupSummon
 	// worldSeen is the world creatures already named in the ledger (fightcause.go).
 	worldSeen map[string]bool
+	// worldKillOK is the world creatures approved for the kill in flight,
+	// worldKills the kills this guard has spent of its bound, and spots the
+	// trial's start spots a world kill is measured from (worldkill.go).
+	worldKillOK map[string]bool
+	worldKills  int
+	spots       []startSpot
 }
 
 // GuardOptions carries the ledger, the marks file (for the gm rows), the
@@ -443,6 +453,9 @@ func (g *Guard) scope() []string {
 	for v := range g.cleanup {
 		extras = append(extras, v)
 	}
+	for v := range g.worldKillOK {
+		extras = append(extras, v)
+	}
 	g.mu.Unlock()
 	seen := map[string]bool{}
 	var out []string
@@ -628,6 +641,9 @@ func (g *Guard) where(guid string) GuardTarget {
 	}
 	if _, ok := g.cleanup[v]; ok {
 		return TargetSummon
+	}
+	if g.worldKillOK[v] {
+		return TargetWorldCause
 	}
 	return ""
 }

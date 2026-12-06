@@ -223,6 +223,9 @@ type Unit struct {
 	// guardian or charmed unit carries one, a world creature does not.
 	Owner     string `json:"owner"`
 	OwnerKind string `json:"owner_kind"`
+	// Hostile is the unit's reaction to the session's character, read only when
+	// the call asked for it (UnitsWithReaction); nil when not asked or unknown.
+	Hostile *bool `json:"hostile,omitempty"`
 }
 
 // StatusOf reads `status`.
@@ -264,7 +267,20 @@ func (c *Client) Units(ctx context.Context, within float64) ([]Unit, error) {
 // UnitsFilter reads `units` with the serve's entry and name filters (0 and
 // "" leave them off).
 func (c *Client) UnitsFilter(ctx context.Context, within float64, entry int, name string) ([]Unit, error) {
+	return c.unitsCall(ctx, within, entry, name, false)
+}
+
+// UnitsWithReaction is Units with each creature's reaction to the session's
+// character filled in (Unit.Hostile): the fight-cause proof reads it.
+func (c *Client) UnitsWithReaction(ctx context.Context, within float64) ([]Unit, error) {
+	return c.unitsCall(ctx, within, 0, "", true)
+}
+
+func (c *Client) unitsCall(ctx context.Context, within float64, entry int, name string, reaction bool) ([]Unit, error) {
 	params := map[string]any{"within": within}
+	if reaction {
+		params["reaction"] = true
+	}
 	if entry != 0 {
 		params["entry"] = entry
 	}
@@ -311,6 +327,9 @@ func unitFrom(raw map[string]any) Unit {
 	u.Target = normGUID(raw["target"])
 	u.Owner = normGUID(raw["owner"])
 	u.OwnerKind, _ = raw["owner_kind"].(string)
+	if h, ok := raw["hostile"].(bool); ok {
+		u.Hostile = &h
+	}
 	if x, ok := numOf(raw["x"]); ok {
 		u.X = float32(x)
 	}

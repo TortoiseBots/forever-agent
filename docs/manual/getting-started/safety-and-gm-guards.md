@@ -115,11 +115,13 @@ The daemon has no `fight_units` method and no list of fight creatures any more (
 only a guid the runner registered through `trial_units` (the bench's own units and its summons; a player is refused),
 and a creature that is in combat with a bench character but not registered is refused with `<guid> is not registered
 for the trial` before anything is selected or sent. The serve cannot tell a summon from another registered creature,
-so the proof that a guid is the bench's own summon lives in the bench (see below).
+so the proof that a guid may be killed lives in the bench (see below): the bench registers a world creature only for
+the one kill it has proved (see "A proven fight cause" below), and drops it from the allowlist when the kill is done.
 
 ## What the bench kills
 
-The trials bench only ever kills a unit it summoned in this run. Every ledger row carries a **run id** (new for each
+The trials bench kills two kinds of unit and nothing else: a unit it summoned in this run, and (PR #347 round 16) a
+world creature that is the proven cause of a bench fight, under the rules below. Every ledger row carries a **run id** (new for each
 process run, also when a run is repeated into a non-empty out directory: the old rows stay as history). A `gm_kill` or
 `.die` needs a `summon` row of the **current run id** for the guid, and the live unit's entry must equal the ledgered
 entry (a guid is only unique within one server uptime and the core reuses guids, so a row alone does not prove the
@@ -128,6 +130,27 @@ stands within 3 yd of the spawn point (the caster). With two or more new units o
 came into reach beside the spawn) nothing is claimed: every new unit is named as a `candidate` row and never killed, and
 the step is `INVALID` (`summon not identified`). When the unit list cannot be read before a spawn, nothing is spawned and
 the step is `INVALID` with the reason.
+
+**A proven fight cause** (smoke 11: world creatures at the start spot attacked bench characters at login, and
+`.combatstop` cannot end a fight a live mob restarts, so every setup and gear move failed on `still in combat`). The
+fight end may `gm_kill` a creature with no summon row only when **all** of these hold, each read from the unit rows
+(the row is read again just before the kill and every rule is decided again on it):
+
+* it is a proven fight cause: it is in combat and its own current target is a character of this run's roster (a bench
+  character merely selecting it proves nothing);
+* it is a creature: not a player, and its row names no owner, summoner, creator or charmer (a pet, guardian or charmed
+  unit is its owner's fight);
+* it is alive, in combat and hostile to the session's character (the unit row's own `hostile` reaction; a row that does
+  not carry it proves nothing and nothing is sent);
+* it stands within **60 yd** of one of the trial's start spots: where the session's character stood when the repeat
+  began, and the arena point the situation took (a creature that wandered in from elsewhere is never touched);
+* the repeat has spent fewer than **3** such kills. The next one is refused and the setup or teardown fails with
+  `world creature in the fight: entry <id> (...)` and the named reason, as before the rule.
+
+Every such kill is its own ledger kind, `fight_cause` with action `world_kill` (`entry`, `guid`, `target`, `ok` set by
+the unit read after the kill: dead or gone), and a named log line, so an audit finds every kill of a non-summon in one
+place. A creature the rules refuse is the `fight_cause` row with action `world_creature`, `ok: false` and the rule that
+failed. `trials cleanup` never kills a non-summon.
 
 Every summon row also carries the **realm start time** (unix seconds, `.server info` uptime subtracted from the time of
 the read; read once per run, before the first `.npc add temp`) and the serve dir. A run that cannot read it (the reply
