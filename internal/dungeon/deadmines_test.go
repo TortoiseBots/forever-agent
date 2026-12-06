@@ -61,7 +61,7 @@ func dmLegSteps(p *Plan, name string) (l Leg) {
 
 func TestDeadminesPlanLoads(t *testing.T) {
 	p := loadPlan(t, deadminesPlan)
-	if p.Map != 36 || p.Name != "deadmines" || p.Status != DraftStatus || len(p.Legs) != 15 {
+	if p.Map != 36 || p.Name != "deadmines" || p.Status != DraftStatus || len(p.Legs) != 14 {
 		t.Fatalf("%s %q %d, %d legs", p.Name, p.Status, p.Map, len(p.Legs))
 	}
 	var names []string
@@ -77,7 +77,7 @@ func TestDeadminesPlanLoads(t *testing.T) {
 			}
 		}
 	}
-	if fmt.Sprint(names) != "[mine_a rhahk_zor factory sneed west_area hall gilnid cannon_a cannon dock mr_smite deck_a deck_b captain_greenskin edwin_vancleef]" {
+	if fmt.Sprint(names) != "[mine_a rhahk_zor factory sneed west_area gilnid cannon_a cannon dock mr_smite deck_a deck_b captain_greenskin edwin_vancleef]" {
 		t.Fatalf("%v", names)
 	}
 	// Rhahk'Zor, Sneed's Shredder, Gilnid, Mr. Smite, Captain Greenskin, Edwin VanCleef. The laboratory boss Jared Voss (61961),
@@ -184,8 +184,10 @@ func TestDeadminesDoorsAndEvents(t *testing.T) {
 			t.Errorf("%s: last group %+v first %v", leg, last, l.Boss.First)
 		}
 	}
-	// Greenskin's Defias Companion (3450, no spawn row) and his Pirate are his first; the Squallshaper of his formation is crowd-controlled and killed last.
-	if g := dmLegSteps(p, "captain_greenskin"); fmt.Sprint(g.Boss.First) != "[3450 657]" {
+	// Greenskin's Pirate is his first; the Squallshaper of his formation is crowd-controlled and killed last. The Turtle
+	// Defias Companion (3450, no spawn row) left with the Forever import (2026-12-05): ForeverCore summons none and the
+	// row could never match a map-36 spawn.
+	if g := dmLegSteps(p, "captain_greenskin"); fmt.Sprint(g.Boss.First) != "[657]" {
 		t.Errorf("greenskin first %v", g.Boss.First)
 	}
 }
@@ -305,7 +307,10 @@ func TestDeadminesPlanMatchesTheWorldExport(t *testing.T) {
 			}
 		}
 	}
-	if patrols < 20 {
+	// The 2026-12-05 Forever import trimmed the patrol notes that only repeated a wandering body: the module's plan
+	// match gives one spawn per row, so the notes at a loop point no spawn of the entry stands near are gone; the four
+	// patrols whose body has a spawn there stay.
+	if patrols < 4 {
 		t.Errorf("only %d patrols", patrols)
 	}
 }
@@ -478,6 +483,13 @@ var deadminesExemptions = map[string]deadminesExemption{
 	"79131":   {Reason: "Defias Miner in the mine's west pocket at -100.3 -430.7: 17.9 yd from the laboratory tunnel mouth in 3-D behind a wall (no navmesh link), 2.7-2.9 yd outside its level-17 15 yd aggro radius from the lab_tunnel route: not pulled (TB's f4344311 plan carries the same exemption)"},
 	"2582923": {Reason: "Manufactured Golem 61962 at the hall's east end (-184.0 -528.7): old-server-only, no pull group on the second server (its hall pull group and patrol are dropped with the harvester wing)"},
 	"2583031": {Reason: "Manufactured Golem 61962 in the hall (-188.0 -532.9): old-server-only, no pull group on the second server (its hall pull group and patrol are dropped with the harvester wing)"},
+	// The 2026-12-05 Forever import dropped the upper hall's Turtle-only packs and the patrol block that declared the
+	// west hall's Taskmaster/Wizard: these bodies stand near the route but no pull group owns them any more.
+	"2583026": {Reason: "Defias Overseer of the upper hall's Turtle-only pack at -209.8 -548.7: ForeverCore has no spawn of the entry at that floor; the pack left the plan in the 2026-12-05 Forever import and the body stays 14.3 yd from the gilnid route"},
+	"2583027": {Reason: "Defias Overseer of the upper hall's Turtle-only pack at -200.9 -548.9: ForeverCore has no spawn of the entry at that floor; the pack left the plan in the 2026-12-05 Forever import and the body stays 19.8 yd from the gilnid route"},
+	"79283":   {Reason: "Defias Taskmaster 4417 in the west hall at -239.8 -578.9: the hall leg's 4417/4418 patrol block, which declared it, left the plan with the upper hall's Turtle-only packs in the 2026-12-05 Forever import; it stands 16.4 yd from the west_area route and is in no pull group"},
+	"79284":   {Reason: "Defias Wizard 4418 in the west hall at -229.6 -578.4: the hall leg's 4417/4418 patrol block, which declared it, left the plan with the upper hall's Turtle-only packs in the 2026-12-05 Forever import; it stands 16.1 yd from the west_area route and is in no pull group"},
+	"79285":   {Reason: "Defias Taskmaster 4417 in the west hall at -228.1 -576.6: the hall leg's 4417/4418 patrol block, which declared it, left the plan with the upper hall's Turtle-only packs in the 2026-12-05 Forever import; it stands 17.4 yd from the west_area route and is in no pull group"},
 }
 
 // A plan that says mapped or live-checked has had its route corrected by a mapping walk (README "Dungeon plans"): while an exemption is unsettled,
@@ -506,14 +518,16 @@ func TestDeadminesStatusNeedsSettledExemptions(t *testing.T) {
 }
 
 // The patrol periods were timed on the 2026-10-15 walk (tests/walk-dm/patrol_period.json, 0.6 s polls): each carries the measured round and no
-// period_estimate; the catwalk Overseer 2583051 was out of range of every sampling spot and keeps its calculated 22 s as an estimate.
+// period_estimate. The other measured patrols left the plan in the 2026-12-05 Forever import (see the map below); the
+// catwalk Overseer 2583051 was out of range of every sampling spot and keeps its calculated 22 s as an estimate.
 func TestDeadminesPatrolPeriodsAreMeasured(t *testing.T) {
 	p := loadPlan(t, deadminesPlan)
 	// The Manufactured Golem patrols (2582923, hall and harvester) and the Taskmaster patrols (2583073, harvester) walked the
 	// dropped harvester wing and are gone with it.
-	measured := map[string]float32{"79144": 107.5, "79138": 33, "2583011": 58, "79188": 81, "79189": 37.5, "79147": 66.5, "79152": 49.5, "79374": 86.5,
-		"79171": 112.5, "79170": 70, "79207": 47.5, "79229": 57.5, "79246": 69.5, "79233": 29, "79284": 130.5, "79213": 85,
-		"79214": 65, "79260": 52.5, "79289": 25, "79290": 25, "79302": 68, "79313": 71.5, "79310": 58, "79322": 80}
+	// The 2026-12-05 Forever import trimmed the patrol notes that only repeated a wandering body at a loop point no
+	// ForeverCore spawn of the entry stands near (the module's one-spawn-per-row match cannot place them): the four
+	// patrols whose body has a spawn at their loop start keep their measured round.
+	measured := map[string]float32{"79189": 37.5, "79171": 112.5, "79229": 57.5, "79310": 58}
 	spawn := regexp.MustCompile(`creature_movement of spawn (\d+) `)
 	seen := map[string]bool{}
 	for _, l := range p.Legs {

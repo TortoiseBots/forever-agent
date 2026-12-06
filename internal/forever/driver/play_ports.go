@@ -128,8 +128,13 @@ type PlayerPort interface {
 	// Attack starts the agent's own auto attack on the target and StopAttack ends it.
 	Attack(guid wire.GUID) error
 	StopAttack() error
-	// FightTick keeps the agent's own fight going for one tick: auto attack plus the known spells between swings.
+	// FightTick keeps the agent's own fight going for one tick: the auto attack, and the class brain's next action
+	// when the run was given one (--brain); without a brain it is the fight-check's own fixed spell plan.
 	FightTick(ctx context.Context, target wire.GUID) error
+	// Cast casts one spell through the session's cast port and returns the server's outcome ("success" or its
+	// refusal reason). A spell the server refused the same way five times in a row is held and refused here before
+	// any packet goes out, so a brain cannot loop on it.
+	Cast(ctx context.Context, spell uint32, target wire.GUID) (string, error)
 	// Rest sits the agent down until the party is ready or limit passes. It reports the unit that attacked the
 	// character during the wait (empty when none did), so a caller that must fight back can see it even before the
 	// unit's target field names a party member.

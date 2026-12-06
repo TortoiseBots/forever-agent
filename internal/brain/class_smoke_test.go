@@ -198,6 +198,7 @@ func TestSliceAndDiceIsCastAtTheComboMobNotAtThePlayer(t *testing.T) {
 
 func TestBadTargetsOfACastAtThePlayerBacksOffForLong(t *testing.T) {
 	r, _ := newRogueRig(t, Params{})
+	r.g.addUnit(mob(mobA, selfG), 4, 0) // the mob the first case named is still alive and in view
 	r.tick(100 * time.Millisecond)
 	bad := reasonOf(t, "bad_targets")
 	for _, c := range []struct {
@@ -439,5 +440,80 @@ func TestSwingRefusalCountThatFellBackIsNewsAgain(t *testing.T) {
 	sg.smu.Unlock()
 	if d := r.tick(500 * time.Millisecond); d == nil || d.Action != "face_target" {
 		t.Fatalf("%+v idle %q", d, r.idle())
+	}
+}
+
+// ---- the player run's leader at level 16 (#313 phase 5, live) ----
+//
+// The live player-led runs (#353/#357, 2026-12-02) had a level-16 mage and a level-16 warrior as leader; both cast
+// only upkeep, because the brain saw no fight at all on ForeverCore (its faction data answered nothing for the mobs'
+// templates, and no combat flag had been set yet). The player run now marks its own kill order hostile and in combat
+// (playBrainGame.Units), and these two tests hold the class defaults to the result: at that level the first decision of
+// a fight with a hostile mob in range is a cast at that mob, not a self buff.
+
+func TestFrostMageAtSixteenOpensWithTheBoltAtTheFightTarget(t *testing.T) {
+	g := newFake(spFrostbolt) // the rank the spellbook holds; the level gates what else a mage could cast
+	g.self.Class, g.self.Level = ClassMage, 16
+	g.selected = mobA
+	g.addUnit(mob(mobA, selfG), 20, 0) // the mob attacks the player: no opening delay to wait out
+	r := newRig(t, g, Params{Strategies: []string{"frost_mage"}})
+	d := r.tick(100 * time.Millisecond)
+	if d == nil || d.Result != ResultOK || d.Spell != spFrostbolt || d.Target != mobA {
+		t.Fatalf("the first decision was %+v (idle %q), want Frostbolt at the fight's mob", d, r.idle())
+	}
+	if c := g.lastCast(t); c.spell != spFrostbolt || c.target != mobA {
+		t.Fatalf("the cast was %+v, want Frostbolt at %d", c, mobA)
+	}
+}
+
+func TestArmsWarriorAtSixteenOpensWithAnAbilityAtTheFightTarget(t *testing.T) {
+	// What a level-16 arms warrior has: Battle Stance, Charge, Hamstring, Heroic Strike, Bloodrage, Battle Shout and
+	// Rend. Execute (24), Overpower (12 is a rank of a level-12 ability, but the entry is level 12) and Mortal Strike
+	// (a talent) are not in this book, so the first ability of the fight must be an ordinary one.
+	g := newFake(spBattleSt, spHeroic, spBloodrage, spBattleShout, spRend, spHamstring, spCharge)
+	g.self.Class, g.self.Level = ClassWarrior, 16
+	g.self.PowerType, g.self.Power, g.self.MaxPower = 1, 600, 1000
+	g.self.Health, g.self.MaxHealth = 1200, 1200
+	g.self.Auras = []world.Aura{stanceAura("Battle Shout", spBattleShout), stanceAura(stanceBattle, stanceSpells[stanceBattle])}
+	mf := &meleeFake{posFake: &posFake{fakeGame: g}, dodged: map[world.GUID]time.Time{}}
+	cfg := DefaultConfig()
+	cfg.Now = g.clk.Now
+	b, err := New(mf, cfg, Params{Strategies: []string{"arms_warrior"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &rig{t: t, g: g, b: b}
+	g.selected = mobA
+	g.addUnit(mob(mobA, selfG), 4, 0) // in reach, on the player: the fight opens at once
+	mf.setSwing(mobA)                 // the run's own swing is on, so the brain's action is the ability, not the order
+	d := r.tick(100 * time.Millisecond)
+	if d == nil || d.Result != ResultOK || d.Target != mobA || d.Spell != spRend {
+		t.Fatalf("the first decision was %+v (idle %q), want Rend at the fight's mob", d, r.idle())
+	}
+	if c := g.lastCast(t); c.spell != d.Spell || c.target != mobA {
+		t.Fatalf("the cast was %+v, want spell %d at %d", c, d.Spell, mobA)
+	}
+}
+
+// TestFrostMageAtSixteenInMeleeCastsAtTheTanksMob: in a player-led run the leader stands in melee reach and the tank
+// holds the mob, so neither Frost Nova nor Fire Blast can answer (both wait for a mob on the player). The bolt must
+// still go at the tank's mob once the opening delay is over, which is the cast the live run's record lacked.
+func TestFrostMageAtSixteenInMeleeCastsAtTheTanksMob(t *testing.T) {
+	g := newFake(spFrostbolt)
+	g.self.Class, g.self.Level = ClassMage, 16
+	g.party = []Member{{Name: "Tankard", GUID: tankG, Online: true}}
+	g.addUnit(world.Unit{GUID: tankG, Type: "player", Name: "Tankard", Class: 1, InParty: true, Health: 900, MaxHealth: 900, Target: mobA}, 6, 0)
+	g.addUnit(mob(mobA, tankG), 5, 0)
+	g.selected = mobA
+	r := newRig(t, g, Params{Strategies: []string{"frost_mage"}})
+	if d := r.tick(100 * time.Millisecond); d != nil {
+		t.Fatalf("it opened before the fight's opening delay: %+v", d)
+	}
+	d := r.tick(2200 * time.Millisecond)
+	if d == nil || d.Result != ResultOK || d.Spell != spFrostbolt || d.Target != mobA {
+		t.Fatalf("the first attack decision was %+v (idle %q), want Frostbolt at the tank's mob", d, r.idle())
+	}
+	if c := g.lastCast(t); c.spell != spFrostbolt || c.target != mobA {
+		t.Fatalf("the cast was %+v, want Frostbolt at %d", c, mobA)
 	}
 }

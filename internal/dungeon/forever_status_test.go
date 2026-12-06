@@ -88,8 +88,10 @@ func TestSharedPlansKeepTurtleContent(t *testing.T) {
 		plan    string
 		entries map[uint32]int // Turtle content ForeverCore has no spawn for: entry -> units in the plan
 	}{
-		// Deadmines' Defias Companions (3450) are summoned by the old server's scripts; ForeverCore's summon none.
-		{"deadmines", map[uint32]int{3450: 8}},
+		// Deadmines' Defias Companions (3450, summoned by the old server's scripts; ForeverCore summons none), the upper
+		// hall's Turtle-only Overseer/Craftsman/Engineer packs and the rows that stood on a Turtle-only spawn were dropped
+		// by the 2026-12-05 Karrz import round, so the plan exports (TestForeverDeadminesRowsMatchTheCoreSpawns).
+		{"deadmines", nil},
 		// Shadowfang Keep's Turtle-only east upper court (Sever 14682, Prelate Ironmane 61969, the Spectral Clerics
 		// 61970 and its Rat 4075) was dropped by the 2026-12-01 Forever re-anchor: every row takes a ForeverCore spawn
 		// of its entry (TestForeverShadowfangKeepRowsMatchTheCoreSpawns), so the plan no longer keeps Turtle content.
@@ -98,10 +100,15 @@ func TestSharedPlansKeepTurtleContent(t *testing.T) {
 		// spawns) is not in the plan: the 2026-12-01 Forever round dropped it at the owner's instruction (the
 		// core has no spawn of the wing and no tiles there), so the plan now exports.
 		{"blackfathom_deeps", nil},
-		// Razorfen Kraul's Turtle-only units: Bramblehide Rootshaper (9), its Gnarled Bramblehide (5) and Rotthorn (1).
-		{"razorfen_kraul", map[uint32]int{62501: 9, 62502: 5, 62503: 1}},
-		// Scarlet Graveyard's Turtle spawns: the Scarlet Jailer pack (14), Duke Dreadmoore and Scorn.
-		{"scarlet_graveyard", map[uint32]int{61971: 14, 61972: 1, 14693: 1}},
+		// Razorfen Kraul's Turtle-only units (Bramblehide Rootshaper 62501, its Gnarled Bramblehide 62502 and
+		// Rotthorn 62503) were dropped by the 2026-12-05 Karrz import batch 2, with the rotthorn crypt groups:
+		// the core has no map-47 spawn of them and every remaining row takes a core spawn
+		// (TestForeverRazorfenKraulRowsMatchTheCoreSpawns). The plan stays refused for its walk.
+		{"razorfen_kraul", nil},
+		// Scarlet Graveyard's Turtle spawns (the Scarlet Jailer pack, Duke Dreadmoore and Scorn) were dropped by the
+		// same round: the core has no map-189 spawn of them and the crypt holds no core spawn at all
+		// (TestForeverScarletGraveyardRowsMatchTheCoreSpawns).
+		{"scarlet_graveyard", nil},
 		// Scarlet Library's Turtle boss Brother Wystan (61983) was dropped by the 2026-12-02 Karrz import round:
 		// the core has no map-189 spawn of him and the leg keeps its real pulls (TestForeverScarletLibraryRowsMatchTheCoreSpawns).
 		{"scarlet_library", nil},
@@ -111,10 +118,12 @@ func TestSharedPlansKeepTurtleContent(t *testing.T) {
 		// Scarlet Cathedral has no Turtle-only entry: its Mograine hold is carried as a hold row and pinned by
 		// TestScarletCathedralKeepsMograineHold.
 		{"scarlet_cathedral", nil},
-		// Razorfen Downs' Turtle-only Death's Head room: the Worshipper pack, the Servitor and Battleguard
-		// pairs and packs, and the boss Death Prophet Rakameg.
-		{"razorfen_downs", map[uint32]int{62676: 8, 62677: 14, 62678: 11, 62679: 1}},
-		// Uldaman has no Turtle-only entry: its refused fields are Revilosh's items, the two rituals and the holds.
+		// Razorfen Downs' Turtle-only Death's Head room (the Worshipper pack, the Servitor and Battleguard pairs and
+		// packs, and the boss Death Prophet Rakameg) was dropped by the 2026-12-05 Karrz import round: every row takes
+		// a core spawn.
+		{"razorfen_downs", nil},
+		// Uldaman has no Turtle-only entry: its refused fields are Revelosh's loot_item and use_item and the two rituals
+		// (the holds export since #314).
 		{"uldaman", nil},
 		// Sunken Temple has no Turtle-only entry: its refused fields are the Atal'alarion unit wait and hold.
 		{"sunken_temple", nil},
@@ -201,7 +210,8 @@ func TestSharedPlansKeepTurtleContent(t *testing.T) {
 		// matches the data but needs swimming, so it is blocked.
 		want := ForeverRefused
 		switch tc.plan {
-		case "wailing_caverns", "wailing_caverns-extra", "shadowfang_keep", "scarlet_library", "scarlet_armory", "scarlet_cathedral":
+		case "wailing_caverns", "wailing_caverns-extra", "shadowfang_keep", "scarlet_library", "scarlet_armory", "scarlet_cathedral",
+			"scarlet_graveyard", "razorfen_downs", "deadmines":
 			want = ForeverExported
 		case "blackfathom_deeps":
 			want = ForeverBlocked
@@ -315,18 +325,22 @@ func TestBatchPlansKeepTheirContent(t *testing.T) {
 		pulls, units int
 		hash         string
 	}{
-		{"razorfen_kraul", 9, 0, 122, 194,
-			"26c0ebdf712e41ebc16647f49425739ba891525a066736b824dffd2c10452e41"},
-		{"scarlet_graveyard", 5, 0, 49, 140,
-			"7c5bf4fb0c9ac3a9379209e220f80943bd5fea4727848317f017d4df9750909a"},
+		// Karrz import batch 2 (2026-12-05), under the owner-accepted shared-plan exception above: Razorfen Kraul
+		// dropped its 15 Turtle units, five rotthorn crypt groups and Turtle boss (122 pulls / 194 units -> 115 /
+		// 179), and Scarlet Graveyard dropped its Duke Dreadmoore crypt and Scorn leg (5 legs / 49 pulls / 140 units
+		// -> 3 / 38 / 96, with four crypt rows re-anchored and four approach points added).
+		{"razorfen_kraul", 9, 0, 115, 179,
+			"f23995f6f793d5f87a80478fb40597475e658e7e1055c3bcc1b3b501992c19dc"},
+		{"scarlet_graveyard", 3, 0, 38, 96,
+			"46e2dc2e417e713f22b1cc83e9f7f41855e1cc0842667eea575b4672df075067"},
 		{"scarlet_library", 3, 0, 40, 76,
 			"9c74dffd571dbe8154f265a697fe9e30572809f1c6038f0c92d14bc4f3219a0c"},
 		{"scarlet_armory", 2, 0, 35, 67,
 			"ef736483ecdf6b04220c974a259891aa39cdb3767d01eb496237099f6d0d2f9e"},
 		{"scarlet_cathedral", 2, 0, 53, 95,
 			"e05a8674b2aaa1e4284dfc5081c72efa5899c7e187042aa213c0960847e524e5"},
-		{"razorfen_downs", 4, 0, 79, 238,
-			"05a96166810bfa00ed55ec37bfa5891b984c6116aec30e70365320a311e7fa90"},
+		{"razorfen_downs", 3, 0, 59, 203,
+			"75a429bc09279b7f59fd910647a2b272c9bd6068f65ef4cda66a99efcbdeaf4f"},
 		{"uldaman", 14, 10, 65, 209,
 			"230fefadf7b03ce62d8064caf75895df7184c62529c6b98974d382955dee2388"},
 		{"sunken_temple", 6, 7, 92, 315,
