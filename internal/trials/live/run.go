@@ -32,6 +32,42 @@ func logIncompleteReason(err error) (string, bool) {
 	return "", false
 }
 
+// combatLogMode is the combat-log watch mode for the hire: "group" when the
+// serve's party roster lists the hire (the watch then covers every member),
+// "unit" when it does not or the roster cannot be read.
+func combatLogMode(ctx context.Context, c *Client, hire string) string {
+	rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	info, err := c.Party(rctx)
+	if err != nil || !info.InGroup {
+		return "unit"
+	}
+	for _, m := range info.Members {
+		if normGUIDOf(m.GUID) == hire {
+			return "group"
+		}
+	}
+	return "unit"
+}
+
+// startCombatLogWatch starts the core's GM combat-log watch on the hire (mode
+// "group" when the hire is in the bench party, else "unit") and returns the
+// watch error text ("" when it started) and the setup.json `log_incomplete`
+// text ("" unless the core has no such command). It never watches the GM.
+func (r *Runner) startCombatLogWatch(ctx context.Context, guard *Guard, hire, id string, index int) (watchErr, incomplete string) {
+	mode := combatLogMode(ctx, r.Client, hire)
+	err := guard.CombatLogWatch(ctx, hire, mode)
+	if err == nil || IsDisconnected(err) {
+		return "", ""
+	}
+	if reason, no := logIncompleteReason(err); no {
+		r.logf("%s rep%d: combat-log watch: %v (the core has no command; the log is in range only)", id, index, err)
+		return err.Error(), trimLen(reason, 200)
+	}
+	r.logf("%s rep%d: combat-log watch failed: %v (the repeat goes on; the log may be in range only)", id, index, err)
+	return err.Error(), ""
+}
+
 // noEventsReason is the setup.json `log_incomplete` text for a repeat whose
 // combat-log watch failed and whose recording holds no event row: "" when the
 // watch started, when the recording holds rows, or when log_incomplete is
@@ -862,22 +898,21 @@ func (r *Runner) runRepeat(ctx context.Context, trial map[string]any, trialArg, 
 		return nil
 	}
 	marks.Add(map[string]any{"kind": "setup_ok", "guids": setupDoc["guids"]})
-	// The core's GM combat-log watch on the trial's subject (the player): the serve then collects the fight's rows
-	// from any distance, which is what the hurt-and-heal situations need when the healer stands off. Only a core
-	// that has no such command makes the recording in-range only: that is the case setup.json marks
-	// `log_incomplete`, so the scorer marks a rule that reads another unit's events INVALID instead of calling a
-	// working hire idle. A transient failure (a timeout, a lost reply) is reported as itself: it says nothing about
-	// what this core can do, and marking the log incomplete would hide the in-range FAILs the recording does hold.
+	// The core's GM combat-log watch on the hire: the serve then collects the fight's rows from any distance, which
+	// is what the hurt-and-heal situations need when the healer stands off. The core's `.gm combatlog` reads the
+	// SELECTED unit and refuses the GM itself (cs_gm.cpp: no target, or the target is the GM), so the watch never
+	// names the session's own character. The mode is "group" when the hire is in the bench party (that covers
+	// every member) and "unit" on the hire otherwise. Only a core that has no such command makes the recording
+	// in-range only: that is the case setup.json marks `log_incomplete`, so the scorer marks a rule that reads
+	// another unit's events INVALID instead of calling a working hire idle. A transient failure (a timeout, a lost
+	// reply) is reported as itself: it says nothing about what this core can do, and marking the log incomplete
+	// would hide the in-range FAILs the recording does hold.
 	watchErr := ""
-	if playerGUID != "" && !r.dry() {
-		if err := guard.CombatLogWatch(ctx, playerGUID, "unit"); err != nil && !IsDisconnected(err) {
-			watchErr = err.Error()
-			if reason, incomplete := logIncompleteReason(err); incomplete {
-				setupDoc["log_incomplete"] = trimLen(reason, 200)
-				r.logf("%s rep%d: combat-log watch: %v (the core has no command; the log is in range only)", id, index, err)
-			} else {
-				r.logf("%s rep%d: combat-log watch failed: %v (the repeat goes on; the log may be in range only)", id, index, err)
-			}
+	if hire := normGUIDOf(rep.Guids.Bot); hire != "" && !r.dry() {
+		var incomplete string
+		watchErr, incomplete = r.startCombatLogWatch(ctx, guard, hire, id, index)
+		if incomplete != "" {
+			setupDoc["log_incomplete"] = incomplete
 		}
 	}
 	collect.Start(ctx)

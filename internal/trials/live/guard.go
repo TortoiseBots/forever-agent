@@ -524,6 +524,13 @@ func (g *Guard) Send(ctx context.Context, kind string, class GuardTarget, target
 	if fn := g.abortFn(); fn != nil && fn() != "" {
 		return &Disconnected{err: fmt.Errorf("aborted: %s", fn())}
 	}
+	if kind == "die" {
+		// The same proof as Kill: the live unit is the creature the ledger
+		// recorded, not a world creature that reused the guid.
+		if err := g.proveSummonEntry(ctx, kind, target); err != nil {
+			return err
+		}
+	}
 	if !g.dryRun {
 		if unitLineKinds[kind] {
 			if err := g.ensureUnits(ctx); err != nil {
@@ -640,23 +647,64 @@ func (g *Guard) Kill(ctx context.Context, guid string) error {
 	if g.where(guid) != TargetSummon {
 		return g.refuseKill("gm_kill", guid)
 	}
+	if err := g.proveSummonEntry(ctx, "gm_kill", guid); err != nil {
+		return err
+	}
 	return g.hand(ctx, "gm_kill", guid, TargetSummon, func() error {
 		return g.client.GMKill(ctx, normGUIDOf(guid))
 	})
+}
+
+// proveSummonEntry is the last check before an irreversible kill: the ledger's
+// summon row for guid (this run's, with an entry) must match the live unit's
+// entry. A guid is only unique within one server uptime and the core reuses
+// them, so a row alone does not prove the unit now at that guid is the summon.
+// A refusal is counted and logged like any other refused kill; a unit read
+// that fails sends nothing and returns the read error. A dry run reads
+// nothing and proves nothing.
+func (g *Guard) proveSummonEntry(ctx context.Context, kind, guid string) error {
+	if g.dryRun {
+		return nil
+	}
+	if g.ledger == nil {
+		return g.refuseKill(kind, guid)
+	}
+	want, ok := g.ledger.SummonEntry(guid)
+	if !ok {
+		return g.refuseKillWhy(kind, guid, "its summon row records no entry")
+	}
+	u, err := g.client.Unit(ctx, guid)
+	if err != nil {
+		return fmt.Errorf("%s %s: the unit read before the kill failed: %w", kind, normGUIDOf(guid), err)
+	}
+	if u.Entry != want {
+		return g.refuseKillWhy(kind, guid, fmt.Sprintf("the unit now at that guid is entry %d, the ledgered summon is entry %d", u.Entry, want))
+	}
+	return nil
 }
 
 // refuseKill records one kill attempt on a guid that is not in this run's
 // summon ledger: a log line, a `kill_refused` ledger row and the counter. It
 // returns the refusal the caller reports.
 func (g *Guard) refuseKill(kind, guid string) error {
+	return g.refuseKillWhy(kind, guid, "")
+}
+
+// refuseKillWhy is refuseKill with the reason a ledgered guid was still
+// refused (an entry that does not match, an entry the row never recorded).
+func (g *Guard) refuseKillWhy(kind, guid, why string) error {
 	v := normGUIDOf(guid)
 	g.mu.Lock()
 	g.refusedKills++
 	g.mu.Unlock()
-	g.Logf("%s %s refused: not a summon in this run's ledger (the bench only kills its own summons)", kind, v)
+	reason := "not a summon in this run's ledger"
+	if why != "" {
+		reason = why
+	}
+	g.Logf("%s %s refused: %s (the bench only kills its own summons)", kind, v, reason)
 	g.ledgerRow(map[string]any{"kind": "kill_refused", "action": kind, "guid": v, "ok": false,
-		"evidence": kind + " " + v + " refused: not a summon in this run's ledger; nothing was sent"})
-	return &GmRefused{Text: kind + " " + v + " (not a summon in this run's ledger)"}
+		"evidence": kind + " " + v + " refused: " + reason + "; nothing was sent"})
+	return &GmRefused{Text: kind + " " + v + " (" + reason + ")"}
 }
 
 // RefusedKills is the number of kill attempts this guard refused because the
@@ -692,8 +740,9 @@ func (g *Guard) SetCurrentHP(ctx context.Context, guid string, hp int) error {
 	})
 }
 
-// CombatLogWatch starts (unit, group) or stops (off) the core's GM combat-log watch. A start is held to the trial's
-// own scope; off names no unit and is allowed anywhere.
+// CombatLogWatch starts (unit, group) or stops (off) the core's GM combat-log watch. A start must name the hire
+// (or an extra): the core's `.gm combatlog` reads the selected unit and refuses the GM itself, so the session's own
+// character is never a target. off names no unit and is allowed anywhere.
 func (g *Guard) CombatLogWatch(ctx context.Context, guid, mode string) error {
 	switch mode {
 	case "off":
@@ -705,8 +754,8 @@ func (g *Guard) CombatLogWatch(ctx context.Context, guid, mode string) error {
 		return fmt.Errorf("gm_combatlog: mode must be unit, group or off")
 	}
 	class := g.where(guid)
-	if class != TargetSelf && class != TargetHire {
-		return &GmRefused{Text: "gm_combatlog " + guid + " (outside this trial's scope)"}
+	if class != TargetHire {
+		return &GmRefused{Text: "gm_combatlog " + guid + " (only the hire can be watched, never the GM itself)"}
 	}
 	return g.hand(ctx, "gm_combatlog", guid, class, func() error {
 		return g.client.GMCombatLog(ctx, normGUIDOf(guid), mode)

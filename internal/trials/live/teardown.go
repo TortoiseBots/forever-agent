@@ -471,6 +471,8 @@ func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provis
 	// and a wait of up to 20 s on its own combat state. A character that still
 	// fights is INVALID, naming the creatures that still attack it.
 	playerGUID := normGUIDOf(rep.Guard.PlayerGUID())
+	type stuckChar struct{ name, guid string }
+	var stuck []stuckChar
 	for b := range bench {
 		u, ok := byGUID[b]
 		if !ok || !u.InCombat {
@@ -512,13 +514,48 @@ func (r *Runner) endTeardownFight(ctx context.Context, rep *Repeat, prov *Provis
 				ev = fmt.Sprintf("%s is still in combat after its cause was removed and .combatstop: %s; still attacking: %s; its journal is kept and no later trial starts", name, why, causeLabels(res.Remaining))
 			}
 			blocked[name] = ev
+			stuck = append(stuck, stuckChar{name: name, guid: b})
 			if prov != nil {
 				prov.markStuck(name, ev, nil)
 			}
 		}
 		rep.Ledger.Add(map[string]any{"kind": "fight_settle", "guid": b, "ok": rowOK, "evidence": ev})
 	}
+	// The run stops INVALID with a world creature still in the fight: the bench
+	// never kills it, so the only GM-safe hand left is `.combatstop` for each
+	// character it keeps fighting (the same line the fight end already uses),
+	// sent once more before the stop so the character is not left standing in
+	// a fight it can lose.
+	if len(stuck) > 0 && (len(res.World) > 0 || worldInReasons(blocked)) {
+		for _, c := range stuck {
+			class := TargetHire
+			if c.guid == playerGUID {
+				class = TargetSelf
+			}
+			// A spent fight-end context must not cancel the one hand that is
+			// left: it gets its own short bound.
+			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			err := rep.Guard.Send(cctx, "combatstop", class, c.guid, c.name)
+			cancel()
+			row := map[string]any{"kind": "fight_end", "action": "combatstop_on_invalid", "guid": c.guid,
+				"ok": err == nil, "evidence": ".combatstop " + c.name + " sent before the stop: a world creature is still in the fight and the bench never kills it"}
+			if err != nil {
+				row["evidence"] = ".combatstop " + c.name + " before the stop failed: " + trimReason(err.Error())
+			}
+			rep.Ledger.Add(row)
+		}
+	}
 	return blocked
+}
+
+// worldInReasons reports whether any fight-end reason names a world creature.
+func worldInReasons(blocked map[string]string) bool {
+	for _, why := range blocked {
+		if strings.Contains(why, worldCreatureReason) {
+			return true
+		}
+	}
+	return false
 }
 
 // unitNow is one fresh unit read, bounded on its own.

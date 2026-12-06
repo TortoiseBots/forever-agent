@@ -155,6 +155,9 @@ type tankRun struct {
 	summonWall string
 	fightStart time.Time
 	blocked    bool
+	// blockedWhy is the INVALID reason of a block that is not an unclaimed
+	// summon (an unreadable pre-spawn scan); "" keeps "summon unclaimed".
+	blockedWhy string
 	// strangerWhy is set when a real player came within reach: nothing is
 	// summoned or fought near them, and the repeat ends INVALID.
 	strangerWhy string
@@ -307,7 +310,11 @@ func (t *tankRun) run(ctx context.Context) (map[string]any, error) {
 			return map[string]any{"ok": false, "ended": "real_player", "invalid_reason": t.strangerWhy}, nil
 		}
 		if len(made) == 0 && t.blocked {
-			return map[string]any{"ok": false, "ended": "no mobs", "invalid_reason": "summon unclaimed"}, nil
+			why := "summon unclaimed"
+			if t.blockedWhy != "" {
+				why = t.blockedWhy
+			}
+			return map[string]any{"ok": false, "ended": "no mobs", "invalid_reason": why}, nil
 		}
 		if len(made) == 0 {
 			return map[string]any{"ok": false, "ended": "no mobs",
@@ -755,10 +762,22 @@ func (t *tankRun) summonOne(ctx context.Context, role string) string {
 			known[normGUIDOf(g)] = true
 		}
 		before := map[string]bool{}
-		if rows, err := t.r.Client.UnitsFilter(ctx, 30, entry.Entry, ""); err == nil {
-			for _, u := range rows {
-				before[normGUIDOf(u.GUID)] = true
+		rows, scanErr := t.r.Client.UnitsFilter(ctx, 30, entry.Entry, "")
+		if scanErr != nil {
+			if IsDisconnected(scanErr) {
+				t.blocked = true
+				return ""
 			}
+			// Without the pre-spawn view a fresh unit cannot be told from a
+			// world creature of the same entry: nothing is spawned.
+			why := "the unit list was unreadable before the summon of entry " + itoa(entry.Entry) +
+				", so a new unit could not be told apart: nothing was spawned (" + trimReason(scanErr.Error()) + ")"
+			t.sit.logf("no summon: %s", why)
+			t.blocked, t.blockedWhy = true, why
+			return ""
+		}
+		for _, u := range rows {
+			before[normGUIDOf(u.GUID)] = true
 		}
 		t.summonWall = t.r.Marks.NowISO()
 		if err := t.r.Guard.Send(ctx, "npc_add_temp", TargetNone, "", itoa(entry.Entry)); err != nil {
@@ -771,22 +790,18 @@ func (t *tankRun) summonOne(ctx context.Context, role string) string {
 		}
 		guid, seen := t.claim(ctx, entry.Entry, 5*time.Second, known, before)
 		if guid == "" {
-			// The add went through, so something spawned: every fresh
-			// candidate is ledgered at once and teardown kills it. A spawn
-			// nobody can identify is counted and fails the teardown row.
-			for _, c := range seen {
-				if g, _ := c["guid"].(string); g != "" {
-					t.ledgerSummon(g, entry.Entry, map[string]any{"unclaimed": true})
-				}
-			}
-			if len(seen) == 0 {
-				t.r.Unidentified++
-			}
+			// The add went through but no new unit stands at the spawn point.
+			// Whatever else is new in view is only named (candidate rows, a log
+			// line): a candidate is never a summon row, so nothing here is ever
+			// killed. The spawn is counted unidentified and fails the teardown
+			// row.
+			ledgerCandidateRows(t.r.Ledger, entry.Entry, seen)
+			t.r.Unidentified++
 			row := map[string]any{"kind": "summon_unclaimed", "entry": entry.Entry,
 				"new_units": seen, "arena": t.arenaRow()}
 			t.r.Ledger.Add(row)
 			t.r.Marks.Add(map[string]any{"kind": "summon_unclaimed", "entry": entry.Entry})
-			t.sit.logf("summon entry %d: no unit claimed (new units in view: %d)", entry.Entry, len(seen))
+			t.sit.logf("summon entry %d: no unit claimed within %.0f yd of the spawn point (new units in view, never killed: %d)", entry.Entry, claimYards, len(seen))
 			t.blocked = true
 			return ""
 		}
@@ -829,10 +844,14 @@ func (t *tankRun) ledgerSummon(guid string, entry int, extra map[string]any) {
 	t.r.Ledger.Add(row)
 }
 
+// claimYards is how close to the spawn point (the caster) a new unit must
+// stand to be the summon: the add spawns at the caster's feet.
+const claimYards = 3.0
+
 // claim finds the unit an `.npc add temp` produced: a fresh unit of the
-// entry that was not in view before. Exactly one fresh unit is the summon
-// wherever it stands in the 30-yard scan; two or more need a unit within 3
-// yards of the player (the add spawns at the caster).
+// entry that was not in view before AND stands within claimYards of the spawn
+// point. Any other new unit of the entry (a world creature that walked into the
+// scan) is returned in seen as a candidate only: it is never claimed.
 func (t *tankRun) claim(ctx context.Context, entry int, timeout time.Duration, known, before map[string]bool) (string, []map[string]any) {
 	deadline := t.sit.now().Add(timeout)
 	var seen []map[string]any
@@ -850,16 +869,25 @@ func (t *tankRun) claim(ctx context.Context, entry int, timeout time.Duration, k
 			}
 		}
 		sort.SliceStable(fresh, func(i, j int) bool { return fresh[i].Distance < fresh[j].Distance })
-		if len(fresh) > 0 && fresh[0].Distance <= 3 {
-			return normGUIDOf(fresh[0].GUID), seen
-		}
-		if len(fresh) == 1 {
+		if len(fresh) > 0 && fresh[0].Distance <= claimYards {
 			return normGUIDOf(fresh[0].GUID), seen
 		}
 		if !t.sit.now().Before(deadline) || ctx.Err() != nil {
 			return "", seen
 		}
 		sleepCtx(ctx, 500*time.Millisecond)
+	}
+}
+
+// ledgerCandidateRows names every new unit a spawn left unclaimed as a
+// `candidate` ledger row. Candidate rows are evidence only: the kill list is
+// the `summon` rows, and nothing here writes one.
+func ledgerCandidateRows(l *Ledger, entry int, seen []map[string]any) {
+	for _, c := range seen {
+		if g, _ := c["guid"].(string); g != "" {
+			l.Add(map[string]any{"kind": "candidate", "guid": g, "entry": entry,
+				"distance": c["distance"], "note": "new unit of the spawned entry, not within the claim distance; never a summon, never killed"})
+		}
 	}
 }
 

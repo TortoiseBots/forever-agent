@@ -214,6 +214,30 @@ func TestTrialsCleanupNoSlotsFileFailsLoud(t *testing.T) {
 	}
 }
 
+// TestTrialsCleanupListsAnEarlierRunsSummonsAndNeverKills: a summon row an earlier run wrote is listed
+// (guid, entry, last seen) and, unproved gone, makes the exit non-zero with the clear-by-hand message.
+// Cleanup never reaches a serve to kill: a guid may belong to a world creature now.
+func TestTrialsCleanupListsAnEarlierRunsSummonsAndNeverKills(t *testing.T) {
+	runDir := t.TempDir()
+	ledger := `{"kind":"summon","guid":"0x200118000000C10000000000000010D1","entry":2320,"run":"an-older-run","at":"2026-12-05T10:00:00Z","dir":"` +
+		filepath.Join(runDir, "no-such-serve") + `"}`
+	if err := os.WriteFile(filepath.Join(runDir, "ledger.jsonl"), []byte(ledger+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := run(context.Background(), []string{"trials", "cleanup", runDir}, &out, &errOut); code == exitOK {
+		t.Fatalf("cleanup exited ok with an unproved earlier-run summon (stdout %q)", out.String())
+	}
+	for _, want := range []string{"0x200118000000c10000000000000010d1", "entry 2320", "2026-12-05T10:00:00Z"} {
+		if !strings.Contains(strings.ToLower(out.String()), want) {
+			t.Fatalf("cleanup stdout %q does not list %q", out.String(), want)
+		}
+	}
+	if !strings.Contains(errOut.String(), "by hand") {
+		t.Fatalf("cleanup stderr %q must say to clear by hand", errOut.String())
+	}
+}
+
 // TestTrialsScorePlayerDataFlag: --player-data adds the two aotc player-data rules to the score and
 // the card's own section; the default score keeps the card unchanged and exits the same way.
 func TestTrialsScorePlayerDataFlag(t *testing.T) {

@@ -102,7 +102,8 @@ func TestASummonTargetingABenchCharacterIsKilled(t *testing.T) {
 		}
 	}
 	cl := NewClient(f.rpc())
-	g := NewGuard(cl, GuardOptions{PlayerGUID: gTester, Summons: func() []string { return []string{causeMob} }})
+	sl := summonLedger(684, causeMob)
+	g := NewGuard(cl, GuardOptions{PlayerGUID: gTester, Ledger: sl, Summons: sl.SummonGUIDs})
 	g.AddBench(gHire)
 	res := removeFightCauses(context.Background(), cl, g)
 	if len(res.Killed) != 1 || len(res.Remaining) != 0 {
@@ -171,7 +172,8 @@ func TestAFailedReadBeforeTheKillSendsNothing(t *testing.T) {
 	}}
 	var logs []string
 	cl := NewClient(r)
-	g := NewGuard(cl, GuardOptions{PlayerGUID: gTester, Summons: func() []string { return []string{causeMob} },
+	sl := summonLedger(684, causeMob)
+	g := NewGuard(cl, GuardOptions{PlayerGUID: gTester, Ledger: sl, Summons: sl.SummonGUIDs,
 		Log: func(format string, args ...any) {
 			logs = append(logs, fmt.Sprintf(format, args...))
 		}})

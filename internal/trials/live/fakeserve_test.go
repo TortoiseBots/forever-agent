@@ -287,7 +287,7 @@ func (f *fakeServe) handle(w http.ResponseWriter, r *http.Request) {
 			lines, complete = lines[:limit], false
 		}
 		writeRPCResult(w, req.ID, map[string]any{"sent": p.Line, "complete": complete, "lines": lines})
-	case "gm", "chat", "tbm", "cast", "gm_kill", "gm_set_hp", "gm_aura", "gm_combatlog", "gm_evade", "fight_units",
+	case "gm", "chat", "tbm", "cast", "gm_kill", "gm_set_hp", "gm_aura", "gm_combatlog", "gm_evade",
 		"attack", "stop_attack", "expect_item_change":
 		writeRPCResult(w, req.ID, map[string]any{})
 	default:

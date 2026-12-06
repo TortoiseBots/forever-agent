@@ -174,7 +174,6 @@ sent is in the model.
 | `events` | implemented |
 | `expect_item_change` | implemented |
 | `face` | implemented |
-| `fight_units` | implemented |
 | `follow_start` | implemented |
 | `follow_status` | implemented |
 | `follow_stop` | implemented |

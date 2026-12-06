@@ -305,25 +305,33 @@ func TestDummyFightStartsBeforeTheFirstCast(t *testing.T) {
 	}
 }
 
-// TestDummyLostSpawnReplyIsLedgered: a `.npc add temp` whose reply is lost
-// may still have spawned; the fresh unit is ledgered (so teardown can kill
-// it) and the spawn is counted unidentified, never silently left behind.
-func TestDummyLostSpawnReplyIsLedgered(t *testing.T) {
+// TestDummyLostSpawnReplyIsLedgeredAsCandidates: a `.npc add temp` whose reply
+// is lost may still have spawned; the new unit is named as a candidate row (a
+// candidate is never a summon row, so teardown never kills it) and the spawn is
+// counted unidentified, never silently left behind.
+func TestDummyLostSpawnReplyIsLedgeredAsCandidates(t *testing.T) {
 	h := newDummyHarness(t, 1)
 	h.fake.errCodes["gm"] = []int{-32000} // the add runs (the hook spawns), its reply is lost
 	run := &dummyRun{sit: h.sit, r: h.rep}
 	if guid := run.summonDummy(context.Background(), 2734); guid != "" {
 		t.Fatalf("summonDummy claimed %q after a lost reply: it cannot know the unit is fresh", guid)
 	}
-	summons := h.ledger.OfKind("summon")
-	if len(summons) != 1 {
-		t.Fatalf("ledgered summons = %d, want the 1 unit the lost reply spawned (%v)", len(summons), h.world.lines)
+	if n := len(h.ledger.OfKind("summon")); n != 0 {
+		t.Fatalf("a lost reply wrote %d summon rows (%v); candidates are never summons", n, h.world.lines)
+	}
+	cands := h.ledger.OfKind("candidate")
+	if len(cands) != 1 {
+		t.Fatalf("candidate rows = %d, want the 1 unit the lost reply spawned (%v)", len(cands), h.world.lines)
 	}
 	if h.rep.Unidentified == 0 {
 		t.Fatal("the lost spawn reply was not counted unidentified")
 	}
-	if got := strOf(summons[0]["guid"]); got == "" {
-		t.Fatalf("ledgered summon has no guid: %v", summons[0])
+	if got := strOf(cands[0]["guid"]); got == "" {
+		t.Fatalf("candidate has no guid: %v", cands[0])
+	}
+	fastTeardownRunner().repeatTeardown(context.Background(), h.rep)
+	if len(h.world.killed) != 0 {
+		t.Fatalf("teardown killed %v: a candidate is never killed", h.world.killed)
 	}
 }
 

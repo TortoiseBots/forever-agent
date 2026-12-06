@@ -153,9 +153,9 @@ func (t *dummyRun) bringHire(ctx context.Context, name string) string {
 }
 
 // claim finds the unit an `.npc add temp` produced: a fresh unit of the
-// entry that was not in view before. Exactly one fresh unit is the summon
-// wherever it stands in the 30-yard scan; two or more need a unit within 3
-// yards of the player (the add spawns at the caster).
+// entry that was not in view before AND stands within claimYards of the
+// spawn point (the add spawns at the caster). Any other new unit of the entry
+// is returned in seen as a candidate only: it is never claimed.
 func (t *dummyRun) claim(ctx context.Context, wall string, entry int, timeout time.Duration, known, before map[string]float64) (string, []map[string]any) {
 	_ = wall
 	deadline := t.sit.now().Add(timeout)
@@ -180,10 +180,7 @@ func (t *dummyRun) claim(ctx context.Context, wall string, entry int, timeout ti
 			}
 		}
 		sortUnits(fresh)
-		if len(fresh) > 0 && fresh[0].Distance <= 3 {
-			return normGUIDOf(fresh[0].GUID), seen
-		}
-		if len(fresh) == 1 {
+		if len(fresh) > 0 && fresh[0].Distance <= claimYards {
 			return normGUIDOf(fresh[0].GUID), seen
 		}
 		if !t.sit.now().Before(deadline) || ctx.Err() != nil {

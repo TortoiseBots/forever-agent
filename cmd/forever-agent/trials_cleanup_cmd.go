@@ -11,10 +11,14 @@ import (
 	"github.com/pjerra/forever-agent/internal/trials/live"
 )
 
-// trialsCleanupCmd implements `trials cleanup`: replay the run's ledger —
-// gm_kill every ledgered summon through the guard — then release the
-// slot leases the ledger holds. A lease row the store no longer knows is
-// already gone; a failed release is a leftover row, never silent.
+// trialsCleanupCmd implements `trials cleanup`: list the summons an earlier
+// run left in the run's ledger (guid, entry, last seen) and read each one,
+// then release the slot leases the ledger holds. It never kills: a creature
+// guid is only unique within one server uptime, so an earlier run's summon row
+// may name a world creature now, and the bench only kills what its own run
+// summoned. A summon that is still alive is a leftover and the exit is
+// non-zero. A lease row the store no longer knows is already gone; a failed
+// release is a leftover row, never silent.
 func trialsCleanupCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("trials cleanup", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -51,6 +55,14 @@ func trialsCleanupCmd(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	fmt.Fprintf(stdout, "cleanup %s: %d rows, %d leftovers\n", pos[0], len(rows), leftovers)
+	for _, row := range rows {
+		if live.CleanupRowKind(row) == "mobs_dead" {
+			fmt.Fprintf(stdout, "  %s\n", live.RowEvidence(row))
+		}
+	}
+	if summons := leftoverSummons(rows); summons > 0 {
+		fmt.Fprintf(stderr, "cleanup %s: %d summon(s) of an earlier run still alive or unread; cleanup never kills them (a guid may belong to a world creature now): clear them by hand\n", pos[0], summons)
+	}
 	if failed > 0 {
 		fmt.Fprintf(stderr, "cleanup %s: %d lease releases failed; leases stay until expiry (reap them or pass the slots file)\n", pos[0], failed)
 	}
@@ -68,4 +80,15 @@ func openSlotForCleanup(dir string) (live.RPC, error) {
 		return nil, err
 	}
 	return slotRPC{c}, nil
+}
+
+// leftoverSummons counts the summon rows that are not proved gone.
+func leftoverSummons(rows []map[string]any) int {
+	n := 0
+	for _, row := range rows {
+		if live.CleanupRowKind(row) == "mobs_dead" && !live.RowOK(row) {
+			n++
+		}
+	}
+	return n
 }

@@ -1,6 +1,8 @@
 package live
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -10,8 +12,16 @@ import (
 // Ledger is ledger.jsonl: every summon guid, logged-in bot, aura and GM
 // line, appended as we go so a killed runner still leaves the cleanup
 // trail. `trials cleanup` replays it.
+//
+// Every row carries "run", the id of the process run that wrote it. A Ledger
+// gets a new run id each time it is opened, so rows an older run left in the
+// same file stay as history: only the current run's summon rows are a kill
+// list (Summons, SummonGUIDs, SummonEntry). A guid is only unique within one
+// server uptime, so an older run's summon guid may belong to a world creature
+// now.
 type Ledger struct {
 	path   string
+	runID  string
 	mu     sync.Mutex
 	fileMu sync.Mutex
 	rows   []map[string]any
@@ -20,7 +30,7 @@ type Ledger struct {
 // NewLedger opens path, loading the rows already there; a missing file
 // starts empty. A bad line is skipped, never fatal.
 func NewLedger(path string) *Ledger {
-	l := &Ledger{path: path}
+	l := &Ledger{path: path, runID: newRunID()}
 	if path == "" {
 		return l
 	}
@@ -40,6 +50,18 @@ func NewLedger(path string) *Ledger {
 	}
 	return l
 }
+
+// newRunID is a fresh id for one process run: 8 random bytes in hex.
+func newRunID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "run-" + nowISO()
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// RunID is the id this ledger stamps on every row it writes.
+func (l *Ledger) RunID() string { return l.runID }
 
 func splitLines(s string) []string {
 	var out []string
@@ -63,6 +85,7 @@ func (l *Ledger) Add(row map[string]any) {
 	if _, ok := next["at"]; !ok {
 		next["at"] = nowISO()
 	}
+	next["run"] = l.runID
 	line, err := json.Marshal(next)
 	if err != nil {
 		l.mu.Lock()
@@ -111,8 +134,52 @@ func (l *Ledger) OfKind(kind string) []map[string]any {
 	return out
 }
 
-// Summons returns the summon rows.
-func (l *Ledger) Summons() []map[string]any { return l.OfKind("summon") }
+// Summons returns the summon rows THIS run wrote: the only rows the bench may
+// kill from. Rows of an older run (no run id, or another one) are history.
+func (l *Ledger) Summons() []map[string]any {
+	var out []map[string]any
+	for _, r := range l.OfKind("summon") {
+		if l.ownRow(r) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// OtherRunSummons returns the summon rows an older run wrote into this
+// ledger's file (`trials cleanup` lists them and never kills from them).
+func (l *Ledger) OtherRunSummons() []map[string]any {
+	var out []map[string]any
+	for _, r := range l.OfKind("summon") {
+		if !l.ownRow(r) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// ownRow reports whether row was written by this run.
+func (l *Ledger) ownRow(row map[string]any) bool {
+	id, _ := row["run"].(string)
+	return id != "" && id == l.runID
+}
+
+// SummonEntry is the creature entry a current-run summon row recorded for
+// guid; false when this run ledgered no such summon or its entry is unknown.
+func (l *Ledger) SummonEntry(guid string) (int, bool) {
+	want := normGUIDOf(guid)
+	if want == "" {
+		return 0, false
+	}
+	for _, r := range l.Summons() {
+		if g, _ := r["guid"].(string); normGUIDOf(g) == want {
+			if e := int(intOf(r["entry"])); e > 0 {
+				return e, true
+			}
+		}
+	}
+	return 0, false
+}
 
 // SummonGUIDs returns the summon guids in ledger order.
 func (l *Ledger) SummonGUIDs() []string {

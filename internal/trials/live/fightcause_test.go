@@ -167,8 +167,9 @@ func TestOwnFightIsEndedByKillingTheTrialsOwnSummon(t *testing.T) {
 	}
 	f.hook = w.hook
 	setup := &LiveSetup{CombatWait: 50 * time.Millisecond, CombatPoll: time.Millisecond}
-	g := NewGuard(NewClient(f.rpc()), GuardOptions{PlayerGUID: gTester, Log: w.log,
-		Summons: func() []string { return []string{causeMob} }})
+	sl := summonLedger(684, causeMob)
+	g := NewGuard(NewClient(f.rpc()), GuardOptions{PlayerGUID: gTester, Log: w.log, Ledger: sl,
+		Summons: sl.SummonGUIDs})
 	if why := setup.waitOwnCombat(context.Background(), NewClient(f.rpc()), g); why != "" {
 		t.Fatalf("the player's fight must end once its summoned cause is killed: %s", why)
 	}
@@ -224,8 +225,9 @@ func TestATrialSummonStillAttackingIsKilledAsACause(t *testing.T) {
 	}
 	f.hook = w.hook
 	cl := NewClient(f.rpc())
-	g := NewGuard(cl, GuardOptions{PlayerGUID: gTester, Log: w.log,
-		Summons: func() []string { return []string{causeMob} }})
+	sl := summonLedger(684, causeMob)
+	g := NewGuard(cl, GuardOptions{PlayerGUID: gTester, Log: w.log, Ledger: sl,
+		Summons: sl.SummonGUIDs})
 	g.AddBench(gHire)
 	res := removeFightCauses(context.Background(), cl, g)
 	if len(res.Killed) != 1 || len(res.Remaining) != 0 {

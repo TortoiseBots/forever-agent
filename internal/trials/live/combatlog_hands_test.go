@@ -56,18 +56,21 @@ func TestClientCurrentHPAndCombatLogHands(t *testing.T) {
 func TestGuardCombatLogWatchScope(t *testing.T) {
 	fake := newFakeServe(t)
 	c := NewClient(fake.rpc())
-	g := NewGuard(c, GuardOptions{PlayerGUID: "0x0000000000000001", DryRun: false})
+	g := NewGuard(c, GuardOptions{PlayerGUID: "0x0000000000000001", HireGUID: "0x0000000000000003", DryRun: false})
 	ctx := ctxBackground()
 	if err := g.CombatLogWatch(ctx, "0x0000000000000002", "unit"); err == nil {
 		t.Fatal("a start on a unit outside the trial's scope was allowed")
 	}
-	if err := g.CombatLogWatch(ctx, "0x0000000000000001", "unit"); err != nil {
-		t.Fatalf("a start on the trial's own player was refused: %v", err)
+	if err := g.CombatLogWatch(ctx, "0x0000000000000001", "unit"); err == nil {
+		t.Fatal("a start on the GM's own character was allowed: the core refuses a watch on the GM itself")
+	}
+	if err := g.CombatLogWatch(ctx, "0x0000000000000003", "unit"); err != nil {
+		t.Fatalf("a start on the trial's hire was refused: %v", err)
 	}
 	if err := g.CombatLogWatch(ctx, "", "off"); err != nil {
 		t.Fatalf("off was refused: %v", err)
 	}
-	if err := g.CombatLogWatch(ctx, "0x0000000000000001", "everyone"); err == nil {
+	if err := g.CombatLogWatch(ctx, "0x0000000000000003", "everyone"); err == nil {
 		t.Fatal("a mode outside unit, group and off was allowed")
 	}
 	fake.mu.Lock()

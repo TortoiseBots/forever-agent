@@ -52,12 +52,11 @@ The hands that can damage, kill or buff a **unit** are disabled unless the daemo
 
 | Method | What it does |
 |---|---|
-| `gm_kill` | kills one unit (`.die`); a player is refused; only a `trial_units` guid or a registered `fight_units` creature is killed |
+| `gm_kill` | kills one unit (`.die`); a player is refused; only a `trial_units` guid is killed (the serve has no hand on any other creature) |
 | `gm_set_hp` | sets one unit's health (`.modify hp`; `current_only` sends `.modify currenthp`) |
 | `gm_aura` | puts an aura on one unit, or removes it with `remove: true` |
 | `gm_revive` | sends `.revive <name>`; its own player rule is below |
 | `trial_units` | registers the guids the hands above may act on; also refused without the flag |
-| `fight_units` | registers the creatures the bench proved to be fighting a bench character; only `gm_evade` and `gm_kill` accept them |
 | `gm_evade` | `.npc evade` on one creature (test setup) |
 | `gm_respawn` | `.respawn` on one dead creature (test setup) |
 
@@ -110,28 +109,25 @@ Two extra rules apply to players:
 
 The allowlist outlives a reconnect: a dropped link does not widen or lose it.
 
-## The fight allowlist
+## No hand on a world creature
 
-The trials bench no longer uses `fight_units`: it never kills a world creature (PR #347 round 13; it only kills a unit
-with a `summon` row in its own ledger, see the bench's [fight end](../testing/trials.md)). The method stays on the
-daemon for other callers, as a second, narrower list:
+The daemon has no `fight_units` method and no list of fight creatures any more (PR #347 round 13): `gm_kill` accepts
+only a guid the runner registered through `trial_units` (the bench's own units and its summons; a player is refused),
+and a creature that is in combat with a bench character but not registered is refused with `<guid> is not registered
+for the trial` before anything is selected or sent. The serve cannot tell a summon from another registered creature,
+so the proof that a guid is the bench's own summon lives in the bench (see below).
 
-```json
-{"guids": ["0x200118000000ab00000000000000188d"]}
-```
+## What the bench kills
 
-`fight_units` *replaces* the list and answers `{guids}` in registration order, refuses a zero guid and is refused
-without `--allow-gm-units` like `trial_units`; an empty list clears it. **Only `gm_kill` accepts a guid from this
-list** — every other unit hand (including `gm_evade`) still requires `trial_units`, so a creature registered for the
-fight end can be killed and nothing else. Only a creature whose own current target is a bench character's
-guid, that is in combat and that names no owner or charmer (the row's `owner`) is registered: a creature a bench
-character merely has selected, and any pet, guardian or summoned or charmed unit, is never handed to the list. The
-creature is read again right before its kill and the kill goes out only when that read succeeds and still shows it
-alive, in combat, unowned and targeting the bench; a read that fails (a timeout included) registers and kills nothing.
-The daemon checks the same proof again on its own unit model at the command channel's send boundary (after an earlier
-reply's drain and the GM permission probe, immediately before the line is written; alive, in combat, unowned, and its
-target a guid registered through `trial_units`), so no model update can overtake the proof.
-The next `trial_units` replaces the list.
+The trials bench only ever kills a unit it summoned in this run. Every ledger row carries a **run id** (new for each
+process run, also when a run is repeated into a non-empty out directory: the old rows stay as history). A `gm_kill` or
+`.die` needs a `summon` row of the **current run id** for the guid, and the live unit's entry must equal the ledgered
+entry (a guid is only unique within one server uptime and the core reuses guids, so a row alone does not prove the
+unit now at that guid is the summon). A summon row is written only for a new unit of the spawned entry that stands
+within 3 yd of the spawn point; any other new unit of the entry is named as a `candidate` row and never killed. When the
+unit list cannot be read before a spawn, nothing is spawned and the step is `INVALID` with the reason.
+`trials cleanup` lists an earlier run's summon rows (guid, entry, last seen), reads each unit once and exits non-zero
+while one is still alive; it never kills them, so clear them by hand.
 
 ## Which raw lines are guarded
 

@@ -17,6 +17,15 @@ import (
 
 const worldMob = "0x200118000000C10000000000000010D1"
 
+// summonLedger is a ledger holding this run's summon rows for guids, all of one entry.
+func summonLedger(entry int, guids ...string) *Ledger {
+	l := NewLedger("")
+	for _, g := range guids {
+		l.Add(map[string]any{"kind": "summon", "guid": g, "entry": entry})
+	}
+	return l
+}
+
 // A kill on a guid that is not in the ledger is refused before anything is
 // sent: the one gm_kill call site is Guard.Kill, and `.die` through Send is held
 // to the same rule.

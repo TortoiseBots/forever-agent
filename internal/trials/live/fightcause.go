@@ -227,7 +227,8 @@ func removeFightCausesWith(ctx context.Context, cl *Client, g *Guard, own *Statu
 		bench[normGUIDOf(b)] = true
 	}
 	var sent []fightCause
-	for i, c := range causes {
+	tried := 0 // ledger-summon kills attempted: world creatures never use the budget
+	for _, c := range causes {
 		if g.where(c.GUID) != TargetSummon {
 			// A world creature: the bench never kills a unit it did not summon.
 			// It is named once per guard and the fight is waited out.
@@ -242,10 +243,11 @@ func removeFightCausesWith(ctx context.Context, cl *Client, g *Guard, own *Statu
 			}
 			continue
 		}
-		if i >= maxCauseKills || ctx.Err() != nil {
+		if tried >= maxCauseKills || ctx.Err() != nil {
 			res.Remaining = append(res.Remaining, c)
 			continue
 		}
+		tried++
 		// The snapshot is not enough for an irreversible hand: the creature is
 		// read again and the kill goes out only when that read succeeds and
 		// still proves it alive, in combat, unowned and targeting a bench

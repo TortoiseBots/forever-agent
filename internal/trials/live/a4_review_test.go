@@ -167,12 +167,15 @@ func TestEverySummonIsInGuidsMobsAtOnce(t *testing.T) {
 	}
 }
 
-func TestUnclaimedButSpawnedMobsAreLedgeredAndKilled(t *testing.T) {
+// A spawn nobody can claim (no new unit within the claim distance of the spawn
+// point) leaves only `candidate` rows: nothing is a summon row, so teardown
+// kills nothing, and the spawn is counted unidentified.
+func TestUnclaimedSpawnLeavesCandidateRowsAndNothingIsKilled(t *testing.T) {
 	h := newTankHarness(t, 1, 1)
 	h.fake.hook = func(method string, params map[string]any) {
 		if text, _ := params["text"].(string); method == "gm" && strings.HasPrefix(text, ".npc add temp ") {
 			h.world.mu.Lock()
-			for _, d := range []int{10, 12} { // two fresh units, none within 3 yd: no single claim
+			for _, d := range []int{10, 12} { // two new units, none within 3 yd of the spawn point
 				guid := h.world.guid()
 				h.world.mobs[guid] = map[string]any{"guid": guid, "name": "", "type": "unit", "entry": 2734,
 					"level": 41, "distance": d, "in_combat": false, "dead": false, "health": 500, "max_health": 500}
@@ -187,22 +190,18 @@ func TestUnclaimedButSpawnedMobsAreLedgeredAndKilled(t *testing.T) {
 	if guid := tr.summonOne(context.Background(), "melee"); guid != "" {
 		t.Fatalf("ambiguous summon claimed %s", guid)
 	}
-	spawned := h.world.unitRows()
-	if len(spawned) != 2 {
-		t.Fatalf("the world has %d units", len(spawned))
+	if n := len(h.ledger.OfKind("summon")); n != 0 {
+		t.Fatalf("an unclaimed spawn wrote %d summon rows; candidates are never summons", n)
 	}
-	ledgered := map[string]bool{}
-	for _, g := range h.ledger.SummonGUIDs() {
-		ledgered[g] = true
+	if n := len(h.ledger.OfKind("candidate")); n != 2 {
+		t.Fatalf("candidate rows = %d, want the 2 new units named", n)
 	}
-	for _, u := range spawned {
-		if !ledgered[strAny(u["guid"])] {
-			t.Fatalf("spawned unit %v is outside the ledger", u["guid"])
-		}
+	if h.rep.Unidentified == 0 {
+		t.Fatal("an unclaimed spawn must be counted unidentified")
 	}
 	fastTeardownRunner().repeatTeardown(context.Background(), h.rep)
-	if len(h.world.killed) != 2 {
-		t.Fatalf("teardown killed %v, want both spawned units", h.world.killed)
+	if len(h.world.killed) != 0 {
+		t.Fatalf("teardown killed %v: a candidate is never killed", h.world.killed)
 	}
 }
 
@@ -692,8 +691,10 @@ func TestHealTeardownFailsWhenTheHireIsNotReallyFull(t *testing.T) {
 
 func TestGuardChecksTheGuidForHireAndSummonTargets(t *testing.T) {
 	f := newFakeServe(t)
-	g := NewGuard(NewClient(f.rpc()), GuardOptions{PlayerGUID: gTester, HireGUID: gHire,
-		Summons: func() []string { return []string{"0x00000000000000aa"} }})
+	sl := summonLedger(1234, "0x00000000000000aa")
+	f.units = []map[string]any{{"guid": "0x00000000000000aa", "entry": 1234, "type": "creature", "distance": 3.0}}
+	g := NewGuard(NewClient(f.rpc()), GuardOptions{PlayerGUID: gTester, HireGUID: gHire, Ledger: sl,
+		Summons: sl.SummonGUIDs})
 	ctx := context.Background()
 	stranger := "0x00000000000000ee"
 	var refused *GmRefused
