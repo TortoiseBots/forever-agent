@@ -386,6 +386,13 @@ func TestPlayWalkBackRestWaitsForMana(t *testing.T) {
 	if waited := time.Duration(end[0].T-start[0].T) * time.Millisecond; waited < 19*time.Second {
 		t.Fatalf("the wait lasted %s at full health with half a pool; want it to wait for 80 per cent mana", waited)
 	}
+	walk := playTraceEvents(t, res, "revive_walk_start")
+	if len(walk) != 1 {
+		t.Fatalf("revive_walk_start events = %d; want one with the bars the walk starts at", len(walk))
+	}
+	if mana, _ := walk[0].D["mana"].(float64); mana < 800 {
+		t.Fatalf("revive_walk_start mana = %v; want the 850 the wait reached", walk[0].D["mana"])
+	}
 }
 
 // TestPlayWalkBackRestCapsAtTwoMinutes: a pool that never reaches its bar does not hold the walk: the wait ends at
@@ -411,18 +418,18 @@ func TestPlayWalkBackRestCapsAtTwoMinutes(t *testing.T) {
 }
 
 // TestPlayWalkBackWalkErrorNamesTheLeaderDeath: a walk segment that fails because the leader died outside stops
-// `revive walk: leader died`, the walk's own named loss, not the generic recover the mover's error would give.
+// `revive walk: leader died`, the walk's own named loss, not the generic recover the mover's error would give. The
+// leader dies on both of its walks (the run retries the cycle once), so the named stop comes after the retry.
 func TestPlayWalkBackWalkErrorNamesTheLeaderDeath(t *testing.T) {
 	plan := playFightPlan()
-	killed, walked := false, false
+	killed := 0
 	rig := reviveWalkRig(t, plan, nil, func(f *PlayFake) {
 		f.Graveyard = Vec3{140, 0, 0}
 		f.OnWalk = func(f *PlayFake, to Vec3) {
-			if !f.Released || f.SelfMap != 1 || f.SelfPhase != PhaseAlive || walked {
+			if !f.Released || f.SelfMap != 1 || f.SelfPhase != PhaseAlive {
 				return
 			}
-			walked = true
-			killed = true
+			killed++
 			f.SelfPhase = PhaseDead
 		}
 		f.WalkBlock = func(ctx context.Context) error {
@@ -433,11 +440,84 @@ func TestPlayWalkBackWalkErrorNamesTheLeaderDeath(t *testing.T) {
 		}
 	}, nil)
 	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
-	if !killed {
+	if killed == 0 {
 		t.Fatal("the outside walk never began")
 	}
 	if res.Stop != "revive walk: leader died" {
 		t.Fatalf("stop = %q; want revive walk: leader died (the leader's death is named before the walk's error)", res.Stop)
+	}
+}
+
+// TestPlayWalkBackLeaderDeathRetriesTheCycleOnce: the leader dies on its first walk back and the run releases, rests
+// and walks again instead of stopping. The second death stops the run with the named reason, and only one retry is
+// made. Fails on the tree that stopped at the first death.
+func TestPlayWalkBackLeaderDeathRetriesTheCycleOnce(t *testing.T) {
+	plan := playFightPlan()
+	killed := 0
+	rig := reviveWalkRig(t, plan, nil, func(f *PlayFake) {
+		f.Graveyard = Vec3{140, 0, 0}
+		f.OnWalk = func(f *PlayFake, to Vec3) {
+			if !f.Released || f.SelfMap != 1 || f.SelfPhase != PhaseAlive {
+				return
+			}
+			killed++
+			f.SelfPhase = PhaseDead
+		}
+		f.WalkBlock = func(ctx context.Context) error {
+			if f.Released {
+				return errors.New("the walker lost the route")
+			}
+			return nil
+		}
+	}, nil)
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "revive walk: leader died" {
+		t.Fatalf("stop = %q; want revive walk: leader died after the second death", res.Stop)
+	}
+	if killed != 2 {
+		t.Fatalf("the leader walked and died %d times; want 2 (one retry, then the named stop)", killed)
+	}
+	if n := len(playTraceEvents(t, res, "revive_retry")); n != 1 {
+		t.Fatalf("revive_retry events = %d; want one", n)
+	}
+	if n := len(playTraceEvents(t, res, "revive_rest")); n != 2 {
+		t.Fatalf("revive_rest events = %d; want the rest again before the second walk", n)
+	}
+}
+
+// TestPlayWalkBackLeaderDeathThenSuccessCarriesOn: the first walk's death is forgiven when the second cycle gets
+// the leader back inside: the run does not stop with the named reason.
+func TestPlayWalkBackLeaderDeathThenSuccessCarriesOn(t *testing.T) {
+	plan := playFightPlan()
+	killed := 0
+	rig := reviveWalkRig(t, plan, nil, func(f *PlayFake) {
+		f.Graveyard = Vec3{140, 0, 0}
+		f.OnWalk = func(f *PlayFake, to Vec3) {
+			if killed > 0 || !f.Released || f.SelfMap != 1 || f.SelfPhase != PhaseAlive {
+				return
+			}
+			killed++
+			f.SelfPhase = PhaseDead
+		}
+		f.WalkBlock = func(ctx context.Context) error {
+			if killed == 1 && f.SelfPhase == PhaseDead {
+				return errors.New("the walker lost the route")
+			}
+			return nil
+		}
+	}, nil)
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if killed != 1 {
+		t.Fatal("the leader was never killed on the walk")
+	}
+	if res.Stop == "revive walk: leader died" {
+		t.Fatalf("stop = %q; want the retry's walk to carry on", res.Stop)
+	}
+	if n := len(playTraceEvents(t, res, "revive_retry")); n != 1 {
+		t.Fatalf("revive_retry events = %d; want one", n)
+	}
+	if n := len(playTraceEvents(t, res, "alive_inside")); n == 0 {
+		t.Fatalf("no alive_inside after the retry (stop %q)", res.Stop)
 	}
 }
 

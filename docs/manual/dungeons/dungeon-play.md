@@ -194,8 +194,10 @@ cases end differently:
   leader marks and attacks the next instead of standing idle.
   That fight is the walk's, not the instance's: a bot down inside does not send it into the party's recovery, it never
   marks the instance's pack pulled, and the pull the leader died in is still the pull after the map change. It
-  re-reads the character's phase after every point and leg: a leader killed on the way back
-  stops `revive walk: leader died` and never sends the entrance trigger as a corpse. It never makes a ghost walk for an
+  re-reads the character's phase after every point and leg: a leader killed on the way back never sends the
+  entrance trigger as a corpse. The run then makes the cycle once more (`revive_retry`: release, graveyard rest, walk;
+  `revive_walk_start` records the health and mana the walk starts with) and stops `revive walk: leader died` only when
+  the leader dies on that second walk too. It never makes a ghost walk for an
   alive character and never waits for the bots at the portal (they are inside or down); after the map change it goes
   back to the fight it died in or to the party's recovery, as after any death.
 
@@ -383,7 +385,7 @@ A wipe leaves the leader dead too, and the leader is the agent's own character: 
 way back the release's answer gives ([above](#the-recovery-after-a-release)) — a ghost's walk to the portal, or the
 living walk back for a character the server revived alive outside. That walk starts with the graveyard's rest to 90 per
 cent of health (`revive_rest`), fights what attacks it and stops `revive walk: leader died` if the leader dies on the
-road, so a leader the server stood up at half health on the outer map never walks the open world to the portal at that
+road twice (the first death repeats the release, rest and walk once), so a leader the server stood up at half health on the outer map never walks the open world to the portal at that
 health; the revive alone is not a recovered wipe, which ends only after the bots are raised inside. Because the core's own raise when a ghost arrives
 where its corpse lies cannot be waited on, a ghost that reaches the instance still a ghost finishes the walk the
 player's way: it asks the server where the corpse lies and runs to it inside the instance, past the server's reclaim
