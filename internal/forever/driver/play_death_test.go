@@ -923,6 +923,45 @@ func TestPlayRecoveryTriesATransientRefusalThreeTimes(t *testing.T) {
 	}
 }
 
+// TestPlayRecoveryNoReplyTriesSpentTakeTheWhisperFallback: a party bot whose raise gets no module reply raiseTries
+// times is spent and refused, so the whisper fallback takes it (a release and a corpse run) instead of leaving it to
+// wait for wipe-unrecovered.
+func TestPlayRecoveryNoReplyTriesSpentTakeTheWhisperFallback(t *testing.T) {
+	wiped := false
+	rig := newPlayFightRig(t, playFightPlan(), func(f *PlayFake) {
+		f.AddUnit(Unit{GUID: fightGUID(1), Entry: 11320, Pos: Vec3{38, 8, 0}})
+		f.AddUnit(Unit{GUID: fightGUID(2), Entry: 11319, Pos: Vec3{42, 12, 0}})
+		f.SpawnBosses()
+		f.ReviveNoReply = 1000 // every raise line goes out and no answer ever comes back
+		f.NoAnswer["botfour"] = true
+		f.OnFightTick = func(f *PlayFake) {
+			if wiped {
+				return
+			}
+			wiped = true
+			playWipe(f)
+			f.FreezeRoster()
+		}
+	})
+	rig.cfg.Out = t.TempDir()
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if res.Stop != "wipe-unrecovered" {
+		t.Fatalf("stop = %q; want wipe-unrecovered once the fallback ran out", res.Stop)
+	}
+	if revives := rig.fake.Lines(".bot revive Botfour"); len(revives) != raiseTries {
+		t.Fatalf("revive lines for the silent bot = %v; want exactly %d tries", revives, raiseTries)
+	}
+	var forBot int
+	for _, w := range playWhispers(rig.fake) {
+		if strings.Contains(w.Line, "Botfour") {
+			forBot++
+		}
+	}
+	if forBot != 2 {
+		t.Fatalf("whispers for the silent bot = %d; want its release and corpse run after the spent tries", forBot)
+	}
+}
+
 // TestPlayRecoveryGivesASameMapLiveBotTheWalk: a live member far away on the leader's own map can walk to it, so the
 // recovery gives its follow the regroup path's own window (the summon's 90 s) before it summons it; a member on
 // another map cannot walk across and is summoned at once.

@@ -784,3 +784,66 @@ func rigUnit(f *PlayFake, guid wire.GUID) (Unit, bool) {
 	}
 	return Unit{}, false
 }
+
+// TestPlayGhostReleaseSkipsTheOutsideRouteInOneRoute: a ghost released at a graveyard from which its own walk reaches the
+// portal in one route does not walk the plan's step-wise ground (#359's rule, as the alive walk keeps it): the ridge
+// route backwards and forwards again would only spend the recovery's deadline.
+func TestPlayGhostReleaseSkipsTheOutsideRouteInOneRoute(t *testing.T) {
+	plan := playFightPlan()
+	plan.OutsideRoute = []dungeon.Point{{X: 50}, {X: 80}}
+	var walks []Vec3
+	rig := reviveWalkRig(t, plan, nil, func(f *PlayFake) {
+		f.ReleaseAlive = false
+		f.Graveyard = Vec3{140, 0, 0}
+		f.OnWalk = func(f *PlayFake, to Vec3) {
+			if f.Released && f.SelfMap == 1 && f.SelfPhase == PhaseGhost {
+				walks = append(walks, to)
+			}
+		}
+	}, nil)
+	Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if !rig.fake.Released {
+		t.Fatal("the character never released")
+	}
+	if len(walks) != 1 || dist3(walks[0], Vec3{100, 0, 0}) > 0.5 {
+		t.Fatalf("ghost walks = %v; want only the portal (the direct route is complete)", walks)
+	}
+}
+
+// TestPlayWalkBackDeadlineInsideAnOutsideFightStopsRecover: the recovery's deadline lands inside the fight the walk back
+// makes with an attacker on the road. The fight's own sleep reads the cancelled window as the operator's Ctrl-C, but
+// the run was not interrupted: the recovery ran out of time, so the stop is `recover`.
+func TestPlayWalkBackDeadlineInsideAnOutsideFightStopsRecover(t *testing.T) {
+	attacker := fightGUID(61)
+	portal := Vec3{100, 0, 0}
+	mid := Vec3{120, 0, 0}
+	added := false
+	rig := reviveWalkRig(t, playFightPlan(), func(from, to Vec3) navmesh.Route {
+		if to == portal && f1(from, to) > 25 {
+			return navmesh.Route{Kind: navmesh.RouteComplete, Points: []Vec3{from, mid, portal}, Corners: 3, Start: from, End: portal}
+		}
+		return navmesh.Route{Kind: navmesh.RouteComplete, Points: []Vec3{from, to}, Corners: 2, Start: from, End: to}
+	}, func(f *PlayFake) {
+		f.Graveyard = Vec3{140, 0, 0}
+		f.SetSelfHP(1000, 1000)
+		f.OnWalk = func(f *PlayFake, to Vec3) {
+			if added || !f.Released || f.SelfMap != 1 || f.SelfPhase != PhaseAlive || dist3(to, mid) > 0.5 {
+				return
+			}
+			f.AddUnit(Unit{GUID: attacker, Entry: 900, Pos: mid, Target: f.selfGUID, HP: 100 * playHitPerTick, MaxHP: 100 * playHitPerTick})
+			added = true
+		}
+	}, func(f *PlayFake) {
+		if added && f.Released {
+			time.Sleep(300 * time.Millisecond) // the window's deadline is a real timer: the fight outlasts it
+		}
+	})
+	rig.cfg.Limits.Recover = 100 * time.Millisecond
+	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
+	if !added {
+		t.Fatal("the walk never met the attacker")
+	}
+	if res.Stop != "recover" {
+		t.Fatalf("stop = %q; want recover: the deadline ended the fight, not the operator", res.Stop)
+	}
+}
