@@ -128,6 +128,10 @@ type Plan struct {
 	// Portal is the entrance portal on the outer map (the area trigger of EntranceTrigger): where a remote run's enter phase walks the
 	// lead bot when it has no GM rights.
 	Portal *Portal `json:"portal,omitempty"`
+	// OutsideRoute are points on Portal's map a run walks in order before the portal: the ground the navmesh reaches only in
+	// steps (the ridge above an instance's cave mouth). Every hop is planned on the navmesh, and a plan's points are checked
+	// against it. Empty: straight to the portal. Needs Portal.
+	OutsideRoute []Point `json:"outside_route,omitempty"`
 	// LevelBand is the character levels the dungeon is meant for, low and high (Uldaman 41-45): the prepare step's hired party takes the
 	// middle of it as its level. Empty: the plan gives none.
 	LevelBand []int `json:"level_band,omitempty"`
@@ -194,10 +198,26 @@ func (p *Plan) Leaves() []Leave {
 	return out
 }
 
-// Portal is a point of the outer map: the centre of the entrance's area trigger.
+// Portal is a point of the outer map: the centre of the entrance's area trigger. Reach is the trigger's radius when
+// the plan gives it: a walk that ends within it has entered the trigger, so the entrance may be taken from there.
 type Portal struct {
 	Map uint32 `json:"map"`
 	Point
+	Reach float64 `json:"radius,omitempty"`
+	// Center is the area trigger's own centre when the walkable point stands off it (the centre itself may lie on a polygon no
+	// walk reaches). With it, Reach is measured from Center, and ReachFromPoint says how near Point a walk must end to be in
+	// the trigger. Nil: Point is the centre, as the field always meant.
+	Center *Point `json:"center,omitempty"`
+}
+
+// ReachFromPoint is the distance around Point within which a position is inside the trigger: Reach when the plan gives no
+// centre, else Reach less how far Point stands off the centre (0 when the point itself is not inside).
+func (p *Portal) ReachFromPoint() float64 {
+	if p.Center == nil {
+		return p.Reach
+	}
+	dx, dy, dz := float64(p.X-p.Center.X), float64(p.Y-p.Center.Y), float64(p.Z-p.Center.Z)
+	return math.Max(0, p.Reach-math.Sqrt(dx*dx+dy*dy+dz*dz))
 }
 
 // Leg is one stretch of the dungeon. The driver walks to To, clears PullGroups in order, runs Steps in order, then
@@ -595,6 +615,10 @@ type Boss struct {
 	// the rows carry no patrol path, so the party stands at his point and waits for him, and a round longer than the
 	// default is missed (Wailing Caverns' Kresh walks 525.9 yd at 2.5 yd/s, about 210 s a round: 300).
 	WaitS int `json:"wait_s,omitempty"`
+	// Patrol is the boss's own beat (a roaming boss such as Wailing Caverns' Kresh): the same schema a pull group's
+	// patrol uses, its entries naming the boss. A player-run leg waits at the boss's point as WaitS says and then
+	// sweeps the path when the boss is not seen. Nil: a stationary boss.
+	Patrol *Patrol `json:"patrol,omitempty"`
 	// SkipUnreachable says the boss may stand out of the party's reach by design (Stormwrought Ruins' Eldermaw 62661
 	// swims a pool whose bed navmesh is cut off from the shore; specs/sw-eldermaw.md): plan-export sets the run leader's
 	// skip-unreachable flag on the boss row and carries the reason in its comment. Required to be non-empty when set.
@@ -976,38 +1000,42 @@ type rawPoint struct {
 }
 
 type rawPlan struct {
-	Version     *int              `json:"version"`
-	Name        string            `json:"name"`
-	Kind        string            `json:"kind"`
-	Status      string            `json:"status"`
-	Forever     string            `json:"forever_status"`
-	Team        string            `json:"team"`
-	Fleers      []uint32          `json:"fleers"`
-	Raid        *RaidSpec         `json:"raid"`
-	Map         *uint32           `json:"map"`
-	Entrance    *rawPoint         `json:"entrance"`
-	Trigger     uint32            `json:"entrance_trigger"`
-	Tele        string            `json:"entrance_tele"`
-	Outside     string            `json:"outside_tele"`
-	Portal      *rawPortal        `json:"portal"`
-	Band        []int             `json:"level_band"`
-	TankMinHP   *uint32           `json:"tank_min_hp"`
-	Hire        []string          `json:"hire_composition"`
-	CCPrio      []uint32          `json:"cc_priority"`
-	CCAlways    []uint32          `json:"cc_always"`
-	NoCC        []uint32          `json:"no_cc"`
-	KillFirst   []uint32          `json:"kill_first"`
-	SummonedKF  []uint32          `json:"summoned_kill_first"`
-	Notes       []string          `json:"notes"`
-	PullCeiling *int              `json:"pull_ceiling"`
-	Watchdog    *WatchdogConfig   `json:"watchdog"`
-	Avoid       []rawAvoid        `json:"avoid"`
-	Legs        []json.RawMessage `json:"legs"`
+	Version  *int       `json:"version"`
+	Name     string     `json:"name"`
+	Kind     string     `json:"kind"`
+	Status   string     `json:"status"`
+	Forever  string     `json:"forever_status"`
+	Team     string     `json:"team"`
+	Fleers   []uint32   `json:"fleers"`
+	Raid     *RaidSpec  `json:"raid"`
+	Map      *uint32    `json:"map"`
+	Entrance *rawPoint  `json:"entrance"`
+	Trigger  uint32     `json:"entrance_trigger"`
+	Tele     string     `json:"entrance_tele"`
+	Outside  string     `json:"outside_tele"`
+	Portal   *rawPortal `json:"portal"`
+	// OutsideRoute is Plan.OutsideRoute.
+	OutsideRoute []rawPoint        `json:"outside_route"`
+	Band         []int             `json:"level_band"`
+	TankMinHP    *uint32           `json:"tank_min_hp"`
+	Hire         []string          `json:"hire_composition"`
+	CCPrio       []uint32          `json:"cc_priority"`
+	CCAlways     []uint32          `json:"cc_always"`
+	NoCC         []uint32          `json:"no_cc"`
+	KillFirst    []uint32          `json:"kill_first"`
+	SummonedKF   []uint32          `json:"summoned_kill_first"`
+	Notes        []string          `json:"notes"`
+	PullCeiling  *int              `json:"pull_ceiling"`
+	Watchdog     *WatchdogConfig   `json:"watchdog"`
+	Avoid        []rawAvoid        `json:"avoid"`
+	Legs         []json.RawMessage `json:"legs"`
 }
 
 type rawPortal struct {
 	Map     *uint32 `json:"map"`
 	X, Y, Z *float32
+	Radius  *float32  `json:"radius"`
+	Center  *rawPoint `json:"center"`
 }
 
 type rawWaypoint struct {
@@ -1118,6 +1146,8 @@ type rawBoss struct {
 	Hold      *rawHold   `json:"hold"`
 	// WaitS is Boss.WaitS.
 	WaitS int `json:"wait_s"`
+	// Patrol is Boss.Patrol.
+	Patrol *rawPatrol `json:"patrol"`
 	// SkipUnreachable is Boss.SkipUnreachable.
 	SkipUnreachable string `json:"skip_unreachable"`
 	// SummonOpenStep is Boss.SummonOpenStep.
@@ -1386,6 +1416,35 @@ func Parse(name string, data []byte) (*Plan, error) {
 			c.fail("portal.map", "required (the outer map id)")
 		} else {
 			p.Portal = &Portal{Map: *rp.Portal.Map, Point: c.point("portal", &rawPoint{rp.Portal.X, rp.Portal.Y, rp.Portal.Z})}
+			if rp.Portal.Radius != nil {
+				if r := *rp.Portal.Radius; r <= 0 || r > 100 {
+					c.fail("portal.radius", "%g: the trigger's reach is 1-100 yd", r)
+				} else {
+					p.Portal.Reach = float64(r)
+				}
+			}
+			if rp.Portal.Center != nil {
+				center := c.point("portal.center", rp.Portal.Center)
+				dx, dy, dz := float64(p.Portal.X-center.X), float64(p.Portal.Y-center.Y), float64(p.Portal.Z-center.Z)
+				off := math.Sqrt(dx*dx + dy*dy + dz*dz)
+				switch {
+				case p.Portal.Reach == 0:
+					c.fail("portal.center", "needs portal.radius: the centre only says how the reach is measured")
+				case off >= p.Portal.Reach:
+					c.fail("portal.center", "the portal point is outside the trigger's %g yd reach of the centre %.1f %.1f %.1f, so no walk point is inside it",
+						p.Portal.Reach, center.X, center.Y, center.Z)
+				default:
+					p.Portal.Center = &center
+				}
+			}
+		}
+	}
+	if len(rp.OutsideRoute) > 0 {
+		if rp.Portal == nil {
+			c.fail("outside_route", "needs portal: the points are on the portal's map")
+		}
+		for i := range rp.OutsideRoute {
+			p.OutsideRoute = append(p.OutsideRoute, c.point(fmt.Sprintf("outside_route[%d]", i), &rp.OutsideRoute[i]))
 		}
 	}
 	if rp.Watchdog != nil {
@@ -1822,6 +1881,24 @@ func (c *checker) leg(path string, r *rawLeg) Leg {
 			c.fail(bp+".wait_s", "%d s is outside 1-%d (omit it for the run leader's 60 s)", r.Boss.WaitS, MaxTimeoutS)
 		}
 		b.WaitS = r.Boss.WaitS
+		if rp := r.Boss.Patrol; rp != nil {
+			pp := bp + ".patrol"
+			pat := &Patrol{Entries: rp.Entries, PeriodS: rp.PeriodS, PeriodEstimate: rp.PeriodEstimate, Source: rp.Source}
+			c.entries(pp+".entries", rp.Entries, true)
+			if len(rp.Entries) > 0 && b.Entry != 0 && !slices.Contains(rp.Entries, b.Entry) {
+				c.fail(pp+".entries", "must contain the boss (%d)", b.Entry)
+			}
+			if len(rp.Path) < 2 {
+				c.fail(pp+".path", "needs at least two points")
+			}
+			for j := range rp.Path {
+				pat.Path = append(pat.Path, c.point(fmt.Sprintf("%s.path[%d]", pp, j), &rp.Path[j]))
+			}
+			if rp.PeriodS <= 0 || rp.PeriodS > maxPatrolPeriod {
+				c.fail(pp+".period_s", "%g: one round of the path takes 1-%d seconds", rp.PeriodS, maxPatrolPeriod)
+			}
+			b.Patrol = pat
+		}
 		// An explicit empty string is the same as leaving no_spawn out; a whitespace-only one is refused, as is a first add
 		// on a boss the script summons (CheckNoSpawnBoss reads the reason before the trim).
 		b.NoSpawn = strings.TrimSpace(r.Boss.NoSpawn)

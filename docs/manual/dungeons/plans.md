@@ -65,7 +65,8 @@ pass.
 | `entrance_trigger` | 0 | Area trigger id of the entrance portal; lets a ghost whose corpse lies inside be taken in and revived. |
 | `entrance_tele` | empty | `game_tele` row that puts a character at the entrance inside the instance (letters, digits, `_`). |
 | `outside_tele` | empty | `game_tele` row for the entrance outside, on the outer map. |
-| `portal` | absent | `{"map":N,"x":..,"y":..,"z":..}`: the entrance's area trigger centre on the outer map, where a run without GM rights walks to. |
+| `portal` | absent | `{"map":N,"x":..,"y":..,"z":..,"radius":R,"center":{"x":..,"y":..,"z":..}}`: the entrance's area trigger on the outer map, where a run without GM rights walks to. `radius` (optional, 1-100) is the trigger's reach: a walk that ends within it has entered the trigger, so the entrance is taken from there. `center` (optional, needs `radius`) is the trigger's own centre when the walkable point stands off it (the centre itself can lie on an isolated navmesh polygon): the reach is then measured from the centre, so a walk must end within `radius` less the distance from the point to the centre, and the loader refuses a centre that leaves the point outside the trigger. |
+| `outside_route` | absent | Points on the portal's map a run walks in order before the portal, each hop by the navmesh (`{"x":..,"y":..,"z":..}` each; needs `portal`): the step-wise ground when the mesh does not reach the portal in one route. Both `TRAVEL` and the recovery after a release walk it, and only when the character's own route to the portal is not already complete (a run at the portal or on the cave-mouth side does not walk it backwards). A hop whose route ends on its point is the arrival (a seam the mesh's components meet at); one that ends short is `walk:partial`. A hostile of the open world that attacks the party on the way is fought where it stands and the walk resumes from the hop nearest where the fight left the leader (one walk stops for at most three fights); on the recovery's walk back the leader first waits at the graveyard for regeneration (see [dungeon-play](dungeon-play.md#the-recovery-after-a-release)). |
 | `level_band` | absent | `[low, high]`, `1 <= low <= high <= 60`; the hired party takes the middle. |
 | `tank_min_hp` | absent | Least max health the hired tank should have; below it is a preflight warning. `100`-`20000`. |
 | `hire_composition` | built in | The hired party, one `class` or `class:role` per slot. |
@@ -104,10 +105,11 @@ stay in the shared plan for the Turtle rows) or `live-checked`
 
 The check runs in batches (issue #223); a plan's own `forever_status` and `notes` carry the numbers, and
 `docs/forever/PLAN-STATUS.md` is the one table of every plan's status. Of the classic
-dungeons, `stormwind_stockade`, `ragefire_chasm`, `wailing_caverns`, `shadowfang_keep`, the Naralex event
-(`wailing_caverns-extra`), the three Scarlet Monastery wings the 2026-12-02 import round re-anchored
-(`scarlet_library`, `scarlet_armory`, `scarlet_cathedral`) and `blackfathom_deeps` (its deep-water legs carry the swim
-flag since 2026-12-05) are `exported`, and `deadmines`, `gnomeregan`, `razorfen_kraul`, `scarlet_graveyard`, `razorfen_downs`, `uldaman`,
+dungeons, `stormwind_stockade`, `ragefire_chasm`, `wailing_caverns`, `shadowfang_keep`, `razorfen_downs` and
+`deadmines` (the 2026-12-05 import round), the Naralex event (`wailing_caverns-extra`), the four Scarlet
+Monastery wings the 2026-12-02 and 2026-12-05 import rounds re-anchored (`scarlet_library`, `scarlet_armory`,
+`scarlet_cathedral`, `scarlet_graveyard`), `blackfathom_deeps` (its deep-water legs carry the swim flag since
+2026-12-05) and `ruins_of_lordaeron` (2026-12-05) are `exported`, and `gnomeregan`, `razorfen_kraul`, `uldaman`,
 `sunken_temple`, `zulfarrak`, `maraudon_purple`, `maraudon_orange`, `lower_blackrock_spire`, `blackrock_depths`,
 `scholomance`, the three Dire Maul wings (`dire_maul_east`, `dire_maul_north`, `dire_maul_west`), `stratholme_live` and
 `stratholme_undead` are `refused`, each with the field, the spawns or
@@ -218,7 +220,10 @@ tactics `kill_first` entries, then the boss, never the skull or cross on a `neve
 `ground` rule is not run; see [Boss tactics](boss-tactics.md) and
 [dungeon-play](dungeon-play.md#the-fights-plan-rules)), `needs_walk`, `radius` (search radius for a
 patrolling boss, default 30), `stand_pull`, `approach`, `hold`, `wait_s` (how long to wait at the point for a
-patrolling boss, 1-600), `skip_unreachable` (why the boss may stand out of reach), `no_spawn` (a non-blank reason the boss has no
+patrolling boss, 1-600), `patrol` (the boss's own beat, the same `entries`/`path`/`period_s`/`source` schema a pull
+group's patrol uses, its `entries` naming the boss: a player run waits at the point and then sweeps the path when the
+boss is not there; `plan-export` does not carry it, the run-leader rows have no patrol column),
+`skip_unreachable` (why the boss may stand out of reach), `no_spawn` (a non-blank reason the boss has no
 creature spawn row on the map: `plan-export --forever` then leaves out his own unit row and the boss row waits at his
 point for the summon; an explicit empty string is the same as leaving it out, and a `first` add on the same leg is
 refused — the module's boss search accepts any corpse on the step, so a static add's corpse would end the step as if

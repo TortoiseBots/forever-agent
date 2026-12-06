@@ -3,6 +3,7 @@ package driver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -38,6 +39,12 @@ type PlayVote struct {
 	Vote   string
 }
 
+// PlayCast is one spell the run cast through its Player port: the brain's choice on the fight's tick.
+type PlayCast struct {
+	Spell  uint32
+	Target wire.GUID
+}
+
 // PlayFake is the player run's GroupPort, PlayerPort, World and Walker over one virtual clock; its Module is the
 // Owner port over the same bot table.
 //
@@ -60,6 +67,9 @@ type PlayFake struct {
 	SelfPhase PlayerPhase
 	selfGUID  wire.GUID
 	selfHP    [2]int
+	// selfPower is the agent's own pool as the roster row carries it: the type (0 mana, 1 rage, 2 focus, 3 energy),
+	// its value and its maximum. Zero is no pool at all, as a warrior's row reads it.
+	selfPower [3]int
 
 	// BotPos is where a bot stands before it is told to follow, by normalised name; a bot the map lacks stands at
 	// the agent's side. BotHP is a bot's health and max health (900/900 when the map lacks it).
@@ -87,9 +97,29 @@ type PlayFake struct {
 	// RosterOffline names the bots (by lower-cased name) whose party row stays while the roster pushes it offline: the
 	// row is there, the member is not. The owner table still has the bot; only the roster's last push disagrees.
 	RosterOffline map[string]bool
+	// ReviveRefuse names the bots (by lower-cased name) whose `.bot revive` is refused with the code given: the module's
+	// own answer for a bot it may not raise (in combat, on a cooldown, a live bot). The run then falls back to the
+	// corpse-run whispers.
+	ReviveRefuse map[string]string
+	// ReviveHereRefuse names the bots whose `.bot revive <bot> here` is refused with the code given while a raise
+	// without `here` still stands: the module's summon stamp refusing the destination after a recent summon.
+	ReviveHereRefuse map[string]string
+	// ReviveRefuseOnce names the bots whose next `.bot revive` is refused once: the fight that passes or the stamp
+	// that runs out, which a retried raise meets.
+	ReviveRefuseOnce map[string]string
+	// ReviveError names the bots whose `.bot revive` fails with a transport-style error (not a refusal): the line gate
+	// refusing it, a command channel that broke.
+	ReviveError map[string]string
 	// Graveyard is where a released ghost stands, on the plan's portal map: the plan's portal, 40 yd out, unless a test
 	// scripts another point.
 	Graveyard Vec3
+	// ReleaseAlive makes Release answer like an instance's entrance graveyard: the character is put at the graveyard
+	// ALIVE instead of as a ghost (the core revives it at the teleport), so the recovery walks it back as a living
+	// character. ReviveAfter delays that answer: Release leaves the character dead for that long on the run's clock,
+	// the late revive the release's map change brings.
+	ReleaseAlive bool
+	ReviveAfter  time.Duration
+	releasedAt   time.Time
 
 	units []Unit
 	// objects is the scripted game objects the steps read back (Objects is the PlayerPort's view), and UseNoChange
@@ -141,6 +171,7 @@ type PlayFake struct {
 	// the corpses it tried and may not loot. Votes is every roll the character answered greed (§3.7, D-9).
 	Selected    wire.GUID
 	Attacked    wire.GUID
+	Casts       []PlayCast
 	Looted      []wire.GUID
 	LootRefused []wire.GUID
 	Votes       []PlayVote
@@ -163,9 +194,10 @@ type PlayFake struct {
 	Offer    *RezOffer
 	Used     []uint32
 	Gossips  []int
-	// TriggeredAt is when the entrance trigger was sent; TriggerFails makes it do nothing, so the agent never
-	// arrives on the plan's map.
+	// TriggeredAt is when the entrance trigger was last sent; Triggers counts every send; TriggerFails makes it do
+	// nothing, so the agent never arrives on the plan's map.
 	TriggeredAt  time.Time
+	Triggers     int
 	TriggerFails bool
 	// OnWalk, when set, is asked before a walk of that destination: a test scripts the party's state there.
 	OnWalk func(f *PlayFake, to Vec3)
@@ -175,8 +207,15 @@ type PlayFake struct {
 	// OnRest, when set, is asked before the party is sat down: the pre-boss gate's rows are scripted there, after the
 	// pull's gather and before the gate's first read.
 	OnRest func(f *PlayFake)
-	// PathFunc, when set, answers the walker's route: a test scripts a partial route (the navmesh's edge) or none.
-	PathFunc func(from, to Vec3) navmesh.Route
+	// PathFunc, when set, answers the walker's strict route (Walker.Path): a test scripts a partial route (the
+	// navmesh's edge) or none. PathGoalFunc answers a route goal (Walker.PathGoal) instead; both default to a
+	// straight line.
+	PathFunc     func(from, to Vec3) navmesh.Route
+	PathGoalFunc func(from, to Vec3) navmesh.Route
+	// PathCalls/PathGoalCalls count the routes asked of each method: a test pins that a goal walk takes PathGoal and
+	// a unit/portal goal takes Path.
+	PathCalls     int
+	PathGoalCalls int
 
 	// The fight. A unit the group is ordered onto turns on the tank (and its pack-mates on their own members) after
 	// AggroDelay, and loses playHitPerTick of its health on every FightTick until it dies. BotPower is a bot's power:
@@ -240,6 +279,9 @@ type PlayFake struct {
 	NoAggro map[wire.GUID]int
 	// OnRezPoll is asked on every poll of the resurrect offer: a test scripts a death during the character's wait.
 	OnRezPoll func(f *PlayFake)
+	// RestAttacker is what Rest reports: the unit that attacked the character during the wait, as the live session's
+	// rest sees it before the unit's target field does.
+	RestAttacker wire.GUID
 	// OnUnits, when set, is asked before every read of the view: a test scripts a unit that leaves a snapshot or two (a
 	// delayed push, a range transition) with RemoveUnit and puts it back with AddUnit. The hook must not read the view.
 	OnUnits func(f *PlayFake)
@@ -269,7 +311,9 @@ func NewPlayFake(route *Route, clock *VClock, self string, bots ...string) *Play
 	f := &PlayFake{
 		GoldenOwner: owner, Route: route, SelfName: self, SelfPhase: PhaseAlive,
 		BotPos: map[string]Vec3{}, BotHP: map[string][2]int{}, Moved: map[string]bool{}, Stuck: map[string]bool{},
-		NoAnswer: map[string]bool{}, RosterOffline: map[string]bool{}, Rolls: map[wire.GUID][]string{}, NoLoot: map[wire.GUID]bool{},
+		NoAnswer: map[string]bool{}, RosterOffline: map[string]bool{}, ReviveRefuse: map[string]string{},
+		ReviveHereRefuse: map[string]string{}, ReviveRefuseOnce: map[string]string{}, ReviveError: map[string]string{},
+		Rolls: map[wire.GUID][]string{}, NoLoot: map[wire.GUID]bool{},
 		NoAggro: map[wire.GUID]int{}, UseNoChange: map[uint32]bool{},
 		BotPower: map[string][3]int{}, BotRegen: map[string]int{}, powerAt: map[string]time.Time{},
 		selfHP: [2]int{1000, 1000},
@@ -302,6 +346,11 @@ func (f *PlayFake) SetBotHP(name string, hp, maxHP int) {
 
 // SetSelfHP gives the agent's own character its health and max health (the roster row the agent's own pull reads).
 func (f *PlayFake) SetSelfHP(hp, maxHP int) { f.selfHP = [2]int{hp, maxHP} }
+
+// SetSelfPower gives the agent's own character its pool (the rest gate reads mana as 0): its type, value and maximum.
+func (f *PlayFake) SetSelfPower(ptype, power, maxPower int) {
+	f.selfPower = [3]int{ptype, power, maxPower}
+}
 
 // ClearBosses puts one dead unit of every plan boss in the view: the run's clear is every boss dead.
 func (f *PlayFake) ClearBosses() {
@@ -793,6 +842,33 @@ func (m *PlayModule) Summon(ctx context.Context, name string) (botcmd.Reply, err
 	return rep, err
 }
 
+// Revive is `.bot revive <bot> here`: a dead bot is raised and brought next to the agent, unless ReviveRefuse names
+// the module's refusal for it (ReviveHereRefuse when the refusal is the `here` alone, ReviveRefuseOnce for one attempt).
+func (m *PlayModule) Revive(ctx context.Context, name string, here bool) (botcmd.Reply, error) {
+	arg := ""
+	if here {
+		arg = "here"
+	}
+	if line, err := botcmd.Line(botcmd.VerbRevive, name, arg); err == nil {
+		m.f.act(line)
+	}
+	key := strings.ToLower(name)
+	if msg := m.f.ReviveError[key]; msg != "" {
+		return botcmd.Reply{}, errors.New(msg)
+	}
+	if code := m.f.ReviveRefuse[key]; code != "" {
+		return m.GoldenOwner.refuse(botcmd.VerbRevive, name, code, "the module may not raise that bot")
+	}
+	if code := m.f.ReviveHereRefuse[key]; code != "" && here {
+		return m.GoldenOwner.refuse(botcmd.VerbRevive, name, code, "the module may not bring that bot")
+	}
+	if code := m.f.ReviveRefuseOnce[key]; code != "" {
+		delete(m.f.ReviveRefuseOnce, key)
+		return m.GoldenOwner.refuse(botcmd.VerbRevive, name, code, "the module may not raise that bot yet")
+	}
+	return m.GoldenOwner.Revive(ctx, name, here)
+}
+
 // Whisper says one word of the chat grammar to a bot. A bot that does not answer the corpse-run whisper (NoAnswer)
 // stays a ghost: the recovery then runs out of time.
 func (m *PlayModule) Whisper(ctx context.Context, name, word string) error {
@@ -835,8 +911,9 @@ func (f *PlayFake) Roster() []PartyMember {
 func (f *PlayFake) rosterLive() []PartyMember {
 	out := []PartyMember{{
 		Name: f.SelfName, GUID: f.selfGUID, Online: true, Dead: f.SelfPhase != PhaseAlive,
-		Ghost: f.SelfPhase == PhaseGhost, HP: f.selfHP[0], MaxHP: f.selfHP[1], Pos: f.SelfPos, Map: f.SelfMap,
-		Subgroup: f.raidSubgroupOf(f.SelfName),
+		Ghost: f.SelfPhase == PhaseGhost, HP: f.selfHP[0], MaxHP: f.selfHP[1],
+		PowerType: f.selfPower[0], Power: f.selfPower[1], MaxPower: f.selfPower[2],
+		Pos: f.SelfPos, Map: f.SelfMap, Subgroup: f.raidSubgroupOf(f.SelfName),
 	}}
 	for _, b := range f.GoldenOwner.Bots {
 		key := strings.ToLower(b.Name)
@@ -1130,6 +1207,13 @@ func (f *PlayFake) StopAttack() error {
 	return nil
 }
 
+// Cast records one spell the run cast through the cast port. The scripted world has no cast data to refuse; the
+// live port is the session's own (world.playPlayer.Cast).
+func (f *PlayFake) Cast(_ context.Context, spell uint32, target wire.GUID) (string, error) {
+	f.Casts = append(f.Casts, PlayCast{Spell: spell, Target: target})
+	return "success", nil
+}
+
 // SetCast makes one unit cast a spell (0 stops it): a boss's cast the leader's move_out reads.
 func (f *PlayFake) SetCast(guid wire.GUID, spell uint32) {
 	for i := range f.units {
@@ -1238,20 +1322,41 @@ func (f *PlayFake) friendTarget(g wire.GUID) bool {
 	return false
 }
 
-// Rest sits the agent down; the fake's party is always rested.
-func (f *PlayFake) Rest(ctx context.Context, limit time.Duration) error {
+// Rest sits the agent down; the fake's party is always rested. RestAttacker, when set, is the unit the rest reports
+// as having attacked the character during the wait, and the report is used once, as the live session's is: a later
+// rest the unit was not seen attacking returns none. The live signal can arrive before the unit's target field names
+// a party member.
+func (f *PlayFake) Rest(ctx context.Context, limit time.Duration) (wire.GUID, error) {
 	if f.OnRest != nil {
 		f.OnRest(f)
 	}
-	return nil
+	g := f.RestAttacker
+	f.RestAttacker = wire.EmptyGUID
+	return g, nil
 }
 
-// Phase is the character's state.
-func (f *PlayFake) Phase() PlayerPhase { return f.SelfPhase }
+// Phase is the character's state. A release whose answer is late (ReviveAfter) reads dead until the run's clock passes
+// the delay, then alive: the instance's entrance graveyard revives with the map change, a poll or two after the release.
+func (f *PlayFake) Phase() PlayerPhase {
+	if f.SelfPhase == PhaseDead && f.ReleaseAlive && f.ReviveAfter > 0 && !f.releasedAt.IsZero() &&
+		!f.Clock.Now().Before(f.releasedAt.Add(f.ReviveAfter)) {
+		f.SelfPhase = PhaseAlive
+	}
+	return f.SelfPhase
+}
 
-// Release makes the character a ghost at the graveyard on the plan's portal map.
+// Release makes the character a ghost at the graveyard on the plan's portal map, or alive there when ReleaseAlive
+// scripts an instance's entrance graveyard.
 func (f *PlayFake) Release() error {
-	f.Released, f.SelfPhase = true, PhaseGhost
+	f.Released = true
+	f.SelfPhase = PhaseGhost
+	if f.ReleaseAlive {
+		f.SelfPhase = PhaseAlive
+	}
+	if f.ReleaseAlive && f.ReviveAfter > 0 {
+		f.SelfPhase = PhaseDead
+		f.releasedAt = f.Clock.Now()
+	}
 	if p, mapID := f.portal(); p != nil {
 		f.SelfPos, f.GoldenOwner.SelfMap = f.Graveyard, mapID
 		f.trail = nil // a teleport is no walk: a trailing bot starts over from where the agent stands
@@ -1423,6 +1528,7 @@ func (f *PlayFake) PlayerGUIDOfCounter(uint64) (wire.GUID, bool) { return wire.G
 // EnterAreaTrigger takes the agent into the instance, and every bot that follows its owner with it.
 func (f *PlayFake) EnterAreaTrigger(id int32) error {
 	f.TriggeredAt = f.Clock.Now()
+	f.Triggers++
 	if f.TriggerFails {
 		return nil
 	}
@@ -1465,13 +1571,31 @@ func (f *PlayFake) EncounterOpen() bool { return false }
 
 // Path is a straight line: the fake does not use the map data. A test's PathFunc answers instead.
 func (f *PlayFake) Path(from, to Vec3) (navmesh.Route, error) {
+	f.PathCalls++
 	if f.PathFunc != nil {
 		return f.PathFunc(from, to), nil
 	}
+	return straightRoute(from, to), nil
+}
+
+// PathGoal is Path for a route goal: PathGoalFunc answers when a test sets it, else the same straight line.
+func (f *PlayFake) PathGoal(from, to Vec3) (navmesh.Route, error) {
+	f.PathGoalCalls++
+	if f.PathGoalFunc != nil {
+		return f.PathGoalFunc(from, to), nil
+	}
+	if f.PathFunc != nil {
+		return f.PathFunc(from, to), nil
+	}
+	return straightRoute(from, to), nil
+}
+
+// straightRoute is the fake walker's idle route: a straight line between the two points.
+func straightRoute(from, to Vec3) navmesh.Route {
 	return navmesh.Route{
 		Kind: navmesh.RouteComplete, Corners: 2, Start: from, End: to,
 		Points: []Vec3{from, to}, Length: float32(dist3(from, to)),
-	}, nil
+	}
 }
 
 // Walk moves the agent at 7 yd/s.

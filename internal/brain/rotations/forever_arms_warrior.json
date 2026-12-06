@@ -1,0 +1,216 @@
+{
+  "version": 1,
+  "name": "forever_arms_warrior",
+  "class": "warrior",
+  "spec": "arms",
+  "replaces": [
+    "warrior_melee",
+    "warrior_arms"
+  ],
+  "notes": "Ported from kb_arms_warrior.json to the Forever spell data. Every spell of the Turtle list is in the Forever data; the levels are the data's own (Execute numbers its first rank at 1, Slam at 20, Mortal Strike at 40).",
+  "sources": [
+    "internal/brain/rotations/kb_arms_warrior.json (the Turtle knowledge base rotation this was ported from)",
+    "ForeverCore spell data"
+  ],
+  "priorities": [
+    {
+      "id": "charge",
+      "spell": "Charge",
+      "level": 4,
+      "target": "fight",
+      "band": "move",
+      "when": {
+        "mob_distance_min": 8,
+        "mob_distance_max": 25,
+        "tank_holds": true,
+        "in_combat": false,
+        "stance": [
+          "Battle Stance"
+        ]
+      }
+    },
+    {
+      "id": "auto_attack",
+      "kind": "attack",
+      "when": {},
+      "note": "The swing is the base every entry waits on: it goes first in the order, as in the Go rotation (warrior_melee)."
+    },
+    {
+      "id": "sunder_armor",
+      "spell": "Sunder Armor",
+      "level": 10,
+      "target": "fight",
+      "when": {
+        "mob_in_reach": true,
+        "mob_stacks_below": {
+          "aura": "Sunder Armor",
+          "stacks": 1
+        }
+      },
+      "note": "The KB's opener Sunder: one application, while the mob carries no Sunder yet (the Arms list sunder beyond the opener only in the rage-capped rows of other specs)."
+    },
+    {
+      "id": "bloodrage",
+      "spell": "Bloodrage",
+      "level": 10,
+      "target": "self",
+      "when": {
+        "state": "combat",
+        "mob_distance_max": 12,
+        "self_hp_above": 50,
+        "power_below": 20,
+        "no_self_aura": [
+          "Bloodrage"
+        ]
+      }
+    },
+    {
+      "id": "execute",
+      "spell": "Execute",
+      "level": 1,
+      "target": "fight",
+      "when": {
+        "mob_in_reach": true,
+        "stance": [
+          "Battle Stance",
+          "Berserker Stance"
+        ],
+        "mob_hp_below": 20
+      }
+    },
+    {
+      "id": "mortal_strike",
+      "spell": "Mortal Strike",
+      "target": "fight",
+      "when": {
+        "mob_in_reach": true
+      },
+      "level": 40
+    },
+    {
+      "id": "slam",
+      "spell": "Slam",
+      "level": 20,
+      "target": "fight",
+      "when": {
+        "mob_in_reach": true,
+        "moving": false
+      }
+    },
+    {
+      "id": "overpower",
+      "spell": "Overpower",
+      "level": 12,
+      "target": "fight",
+      "when": {
+        "mob_in_reach": true,
+        "after": "dodge",
+        "stance": [
+          "Battle Stance"
+        ]
+      }
+    },
+    {
+      "id": "hamstring",
+      "spell": "Hamstring",
+      "level": 8,
+      "target": "fight",
+      "when": {
+        "mob_in_reach": true,
+        "stance": [
+          "Battle Stance",
+          "Berserker Stance"
+        ]
+      }
+    },
+    {
+      "id": "heroic_strike",
+      "kind": "next_swing",
+      "spell": "Heroic Strike",
+      "level": 1,
+      "target": "fight",
+      "when": {
+        "mob_in_reach": true,
+        "power_above": 79
+      }
+    },
+    {
+      "id": "sweeping_strikes",
+      "spell": "Sweeping Strikes",
+      "target": "self",
+      "threat": "aoe",
+      "harmful": true,
+      "when": {
+        "mobs_in_reach_min": 2,
+        "stance": [
+          "Battle Stance"
+        ],
+        "no_self_aura": [
+          "Sweeping Strikes"
+        ]
+      },
+      "level": 1
+    },
+    {
+      "id": "mortal_strike_aoe",
+      "spell": "Mortal Strike",
+      "target": "fight",
+      "when": {
+        "mob_in_reach": true,
+        "mobs_in_reach_min": 2
+      },
+      "note": "The single-target Mortal Strike entry has no mob-count condition, so it already plays on a pack; the row stands as the KB's AoE restatement, and the Whirlwind half is the stance part.",
+      "level": 40
+    },
+    {
+      "id": "cleave",
+      "kind": "next_swing",
+      "spell": "Cleave",
+      "level": 20,
+      "target": "fight",
+      "threat": "aoe",
+      "when": {
+        "mob_in_reach": true,
+        "mobs_in_reach_min": 2,
+        "power_above": 49
+      }
+    },
+    {
+      "id": "death_wish",
+      "spell": "Death Wish",
+      "target": "self",
+      "band": "high",
+      "when": {
+        "state": "combat",
+        "mob_hp_below": 20
+      },
+      "level": 1
+    },
+    {
+      "id": "recklessness",
+      "spell": "Recklessness",
+      "level": 50,
+      "target": "self",
+      "band": "high",
+      "when": {
+        "state": "combat",
+        "mob_hp_below": 20
+      }
+    },
+    {
+      "id": "bloodrage_execute",
+      "spell": "Bloodrage",
+      "level": 10,
+      "target": "self",
+      "band": "high",
+      "when": {
+        "state": "combat",
+        "self_hp_above": 50,
+        "mob_hp_below": 20,
+        "no_self_aura": [
+          "Bloodrage"
+        ]
+      }
+    }
+  ]
+}

@@ -81,6 +81,7 @@ func TestDungeonPlansCarryTheTankFloor(t *testing.T) {
 		"maraudon_orange":       3700,
 		"maraudon_purple":       3250,
 		"ragefire_chasm":        800,
+		"ruins_of_lordaeron":    900,
 		"razorfen_downs":        3100,
 		"razorfen_kraul":        2050,
 		"scarlet_armory":        3100,

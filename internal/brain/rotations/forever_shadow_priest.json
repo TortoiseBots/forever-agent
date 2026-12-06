@@ -1,0 +1,112 @@
+{
+  "version": 1,
+  "name": "forever_shadow_priest",
+  "class": "priest",
+  "spec": "shadow",
+  "replaces": [
+    "priest_shadow"
+  ],
+  "notes": "Ported from kb_shadow_priest.json to the Forever spell data. Pain Spike and Berserking are Turtle-only: the Forever data has no row for them, so they are left out.",
+  "sources": [
+    "internal/brain/rotations/kb_shadow_priest.json (the Turtle knowledge base rotation this was ported from)",
+    "ForeverCore spell data"
+  ],
+  "priorities": [
+    {
+      "id": "shadowform",
+      "spell": "Shadowform",
+      "talent": true,
+      "target": "self",
+      "band": "high",
+      "when": {
+        "state": "combat",
+        "no_self_aura": [
+          "Shadowform"
+        ]
+      },
+      "level": 0
+    },
+    {
+      "id": "shadow_word_pain",
+      "spell": "Shadow Word: Pain",
+      "level": 4,
+      "target": "fight",
+      "when": {
+        "mob_hp_above": 30,
+        "no_mob_aura": [
+          "Shadow Word: Pain"
+        ]
+      }
+    },
+    {
+      "id": "mind_blast",
+      "spell": "Mind Blast",
+      "level": 10,
+      "target": "fight",
+      "when": {}
+    },
+    {
+      "id": "vampiric_embrace",
+      "spell": "Vampiric Embrace",
+      "target": "fight",
+      "when": {
+        "mob_hp_above": 30,
+        "no_self_aura": [
+          "Fade"
+        ],
+        "no_mob_aura": [
+          "Vampiric Embrace"
+        ],
+        "members_hurt_min": 2
+      },
+      "note": "moved ahead of the Mind Flay filler (KB priority 5): the filler would win every tick",
+      "level": 30
+    },
+    {
+      "id": "mind_flay",
+      "spell": "Mind Flay",
+      "target": "fight",
+      "when": {
+        "moving": false
+      },
+      "level": 20
+    },
+    {
+      "id": "devouring_plague",
+      "spell": "Devouring Plague",
+      "level": 20,
+      "target": "fight",
+      "when": {
+        "power_above": 30,
+        "no_mob_aura": [
+          "Devouring Plague"
+        ]
+      }
+    },
+    {
+      "id": "holy_nova",
+      "spell": "Holy Nova",
+      "level": 20,
+      "target": "self",
+      "band": "high",
+      "when": {
+        "tank_holds": true,
+        "mobs_near_mob_min": 5
+      }
+    },
+    {
+      "id": "inner_focus",
+      "spell": "Inner Focus",
+      "talent": true,
+      "target": "self",
+      "band": "high",
+      "when": {
+        "state": "combat",
+        "no_self_aura": [
+          "Inner Focus"
+        ]
+      },
+      "level": 0
+    }
+  ]
+}

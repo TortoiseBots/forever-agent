@@ -158,6 +158,28 @@ by 17153 written as 16400 (Mast Room Door) and 16399 (Foundry Door). Wailing Cav
 export is byte-identical to the one before the object rows landed
 (`internal/planexport/testdata/forever/wailing_caverns.sql`).
 
+## Ruins of Lordaeron
+
+`dungeons/ruins_of_lordaeron.json`, map 2999, without `--mmaps`, with `--allow-draft` (the plan is a draft until
+Bjork's leg is seen live):
+
+| Item | Count |
+| --- | --- |
+| Legs | 6 |
+| Steps | 174 (141 pull, 28 move, 4 boss, 1 units hold) |
+| Pull groups | 141 |
+| Pack unit rows | 255 |
+| Patrol unit rows | 3 |
+| Boss unit rows | 4 |
+| Unit rows | 262 |
+| Boss rows | 5 |
+
+The Abandoned (250631) has no spawn: its row is a units hold (the statue's four wave entries in a 65 yd radius, no
+instance data), so the export writes a hold step where a boss step would be, and the plan's five bosses give four
+boss steps. The three Living Monstrosity 250689 waypoint pulls carry `role=patrol` unit rows at their loop's first
+point (`legs[1].pull_groups[23]` and `[28]`, `legs[5].pull_groups[5]`), the kind of pack the 2026-12-05 live run's
+step-44 pause named. Without `--mmaps` the long hops stay in the plan as written.
+
 ## Zul'Gurub leg 0
 
 `dungeons/zul_gurub.json` is a raid plan. Its leg 0 (`high_priestess_jeklik`) is the one marked `forever_checked`

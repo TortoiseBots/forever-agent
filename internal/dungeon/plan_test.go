@@ -50,6 +50,36 @@ func TestParseValid(t *testing.T) {
 	}
 }
 
+// TestBossPatrolAndOutsideRoute: a boss's own beat uses the pull group's patrol schema (entries, path, period_s,
+// source), and outside_route is a top-level list of points on the portal's map. Both round-trip through Marshal.
+func TestBossPatrolAndOutsideRoute(t *testing.T) {
+	const plan = `{"version":1,"name":"t","map":1,"entrance":{"x":0,"y":0,"z":0},
+	"portal":{"map":1,"x":100,"y":0,"z":0,"radius":13},
+	"outside_route":[{"x":50,"y":0,"z":0},{"x":80,"y":0,"z":0}],
+	"legs":[{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},
+	 "patrol":{"entries":[4],"path":[{"x":1,"y":0,"z":0},{"x":9,"y":0,"z":0}],"period_s":30,"source":"spawn 7"}}}]}`
+	p, err := Parse("t.json", []byte(plan))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Portal == nil || p.Portal.Reach != 13 || len(p.OutsideRoute) != 2 || p.OutsideRoute[1].X != 80 {
+		t.Fatalf("portal %+v outside_route %+v", p.Portal, p.OutsideRoute)
+	}
+	b := p.Legs[0].Boss
+	if b == nil || b.Patrol == nil || len(b.Patrol.Path) != 2 || b.Patrol.PeriodS != 30 || b.Patrol.Entries[0] != 4 || b.Patrol.Source != "spawn 7" {
+		t.Fatalf("boss %+v", b)
+	}
+	out, err := Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"outside_route"`, `"patrol"`, `"period_s": 30`, `"radius": 13`} {
+		if !strings.Contains(string(out), want) {
+			t.Fatalf("Marshal dropped %s:\n%s", want, out)
+		}
+	}
+}
+
 // TestPullGroupMemberRadius: a group may name a smaller radius for the match over its positions than the row's Radius,
 // which still has to cover the whole group from its centre (the Ragefire Chasm step-14 merge: 20 for the row, 10 for
 // the match).
@@ -110,6 +140,11 @@ func TestParseErrors(t *testing.T) {
 		{"skip holds boss", leg(`{"to":{"x":0,"y":0,"z":0},"skip":[4],"boss":{"entry":4,"position":{"x":0,"y":0,"z":0}}}`), "legs[1].skip[0]: skips the boss (4)"},
 		{"boss wait over the row limit", leg(`{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},"wait_s":601}}`), "legs[1].boss.wait_s: 601 s is outside 1-600"},
 		{"boss wait negative", leg(`{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},"wait_s":-1}}`), "legs[1].boss.wait_s: -1 s is outside 1-600"},
+		{"boss patrol without the boss", leg(`{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},"patrol":{"entries":[5],"path":[{"x":1,"y":0,"z":0},{"x":9,"y":0,"z":0}],"period_s":30}}}`), "legs[1].boss.patrol.entries: must contain the boss (4)"},
+		{"boss patrol one point", leg(`{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},"patrol":{"entries":[4],"path":[{"x":1,"y":0,"z":0}],"period_s":30}}}`), "legs[1].boss.patrol.path: needs at least two points"},
+		{"boss patrol no period", leg(`{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},"patrol":{"entries":[4],"path":[{"x":1,"y":0,"z":0},{"x":9,"y":0,"z":0}],"period_s":0}}}`), "legs[1].boss.patrol.period_s"},
+		{"outside route without portal", `{"version":1,"name":"t","map":1,"entrance":{"x":0,"y":0,"z":0},"outside_route":[{"x":1,"y":0,"z":0}],"legs":[{"to":{"x":0,"y":0,"z":0}}]}`, "outside_route: needs portal"},
+		{"outside route point without z", `{"version":1,"name":"t","map":1,"entrance":{"x":0,"y":0,"z":0},"portal":{"map":1,"x":0,"y":0,"z":0},"outside_route":[{"x":1,"y":0}],"legs":[{"to":{"x":0,"y":0,"z":0}}]}`, "outside_route[0].z: required"},
 		{"boss hold with skip_unreachable", leg(`{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},"hold":{"instance_data":1,"spot":{"x":1,"y":0,"z":0},"radius":30,"timeout_s":600},"skip_unreachable":"cut off"}}`), "legs[1].boss.skip_unreachable: a boss with a hold cannot be skipped as out of reach"},
 		{"boss hold with stand_pull", leg(`{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},"stand_pull":true,"approach":[{"x":0,"y":0,"z":0}],"hold":{"instance_data":1,"spot":{"x":1,"y":0,"z":0},"radius":30,"timeout_s":600}}}`), "legs[1].boss.stand_pull: a stand_pull boss with a hold is an error"},
 		{"boss stand_pull without approach", leg(`{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0},"stand_pull":true}}`), "legs[1].boss.stand_pull: a stand_pull boss needs an approach point"},
@@ -527,6 +562,59 @@ func TestPullGroupAltEntries(t *testing.T) {
 		b := strings.Replace(src, `"alt_entries":{"forever":{"11372":11371}}`, bad.rep, 1)
 		if _, err := Parse("t.json", []byte(b)); err == nil || !strings.Contains(err.Error(), bad.want) {
 			t.Errorf("%s: err = %v; want %q", bad.name, err, bad.want)
+		}
+	}
+}
+
+// TestPortalCenterMeasuresTheReach: portal.center is the area trigger's own centre when the walkable portal point stands
+// off it. The reach a walk is judged by is then measured from the centre, so a point 7 yd from a 13 yd trigger leaves 6 yd
+// around the point inside it. A centre without a radius, and one that puts the portal point outside the trigger, are
+// refused by name; the pair round-trips through Marshal.
+func TestPortalCenterMeasuresTheReach(t *testing.T) {
+	const plan = `{"version":1,"name":"t","map":1,"entrance":{"x":0,"y":0,"z":0},
+	"portal":{"map":1,"x":93,"y":0,"z":0,"radius":13,"center":{"x":100,"y":0,"z":0}},
+	"legs":[{"to":{"x":0,"y":0,"z":0},"boss":{"entry":4,"position":{"x":0,"y":0,"z":0}}}]}`
+	p, err := Parse("t.json", []byte(plan))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Portal == nil || p.Portal.Center == nil || p.Portal.Center.X != 100 {
+		t.Fatalf("portal %+v", p.Portal)
+	}
+	if got := p.Portal.ReachFromPoint(); got < 5.99 || got > 6.01 {
+		t.Fatalf("reach around the point = %g; want 6 (13 less the 7 yd to the centre)", got)
+	}
+	out, err := Marshal(p)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if again, err := Parse("t.json", out); err != nil || again.Portal == nil || again.Portal.Center == nil || again.Portal.Center.X != 100 {
+		t.Fatalf("Marshal lost the centre: %s, %v", out, err)
+	}
+	for _, bad := range []struct{ name, rep, want string }{
+		{"centre without radius", `"radius":13,"center":{"x":100,"y":0,"z":0}`, `"center":{"x":100,"y":0,"z":0}`},
+		{"centre outside the reach", `"radius":13,"center":{"x":100,"y":0,"z":0}`, `"center":{"x":80,"y":0,"z":0}`},
+	} {
+		b := strings.Replace(plan, bad.rep, bad.want, 1)
+		if bad.name == "centre without radius" {
+			b = strings.Replace(b, `"radius":13,`, "", 1)
+		}
+		if _, err := Parse("t.json", []byte(b)); err == nil || !strings.Contains(err.Error(), "portal.center") {
+			t.Errorf("%s: err = %v; want a portal.center refusal", bad.name, err)
+		}
+	}
+}
+
+// TestPortalRadiusRefused: the portal radius is the area trigger's reach, so 0 (not given), a negative value and one
+// over the plan format's 100 yd bound are refused by name.
+func TestPortalRadiusRefused(t *testing.T) {
+	const tmpl = `{"version":1,"name":"t","map":1,"entrance":{"x":0,"y":0,"z":0},
+	"portal":{"map":1,"x":100,"y":0,"z":0,"radius":%s},
+	"legs":[{"to":{"x":0,"y":0,"z":0}}]}`
+	for _, r := range []string{"0", "-1", "101"} {
+		_, err := Parse("t.json", []byte(fmt.Sprintf(tmpl, r)))
+		if err == nil || !strings.Contains(err.Error(), "portal.radius") {
+			t.Fatalf("radius %s: err = %v; want a portal.radius refusal", r, err)
 		}
 	}
 }

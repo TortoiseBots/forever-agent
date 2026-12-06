@@ -41,46 +41,15 @@ func runMode(mode string) (canonical string, explicit bool, err error) {
 
 // leaderPresets is the preset the agent's character plays in leader mode when the run names none: one per class and role. The role is
 // "dps" unless the run says otherwise; a class without a preset for the role is refused with the list.
-var leaderPresets = map[uint8]map[string]string{
-	brain.ClassWarrior: {"dps": "arms_warrior", "tank": "tank_warrior"},
-	brain.ClassPaladin: {"dps": "ret_paladin", "healer": "holy_paladin"},
-	brain.ClassHunter:  {"dps": "marksman_hunter"},
-	brain.ClassRogue:   {"dps": "combat_rogue"},
-	brain.ClassPriest:  {"dps": "shadow_priest", "healer": "holy_priest"},
-	brain.ClassShaman:  {"dps": "enhancement_shaman", "healer": "resto_shaman"},
-	brain.ClassMage:    {"dps": "frost_mage"},
-	brain.ClassWarlock: {"dps": "affliction_warlock"},
-	brain.ClassDruid:   {"dps": "feral_cat_druid", "tank": "bear_tank_druid", "healer": "resto_druid"},
-}
+var leaderPresets = brain.ClassPresets
 
 // leaderPreset is the default preset of a class and role.
 func leaderPreset(class uint8, role string) (string, error) {
-	role = strings.ToLower(strings.TrimSpace(role))
-	if role == "" {
-		role = "dps"
+	p, err := brain.DefaultPreset(class, role)
+	if err != nil {
+		return "", fmt.Errorf("leader mode: %v", err)
 	}
-	rows, ok := leaderPresets[class]
-	if !ok {
-		return "", fmt.Errorf("leader mode: the character's class (%d) is not known to the brain: pass brain", class)
-	}
-	if p, ok := rows[role]; ok {
-		return p, nil
-	}
-	var have []string
-	for r := range rows {
-		have = append(have, r)
-	}
-	return "", fmt.Errorf("leader mode: %s has no default preset for the role %q (it has %s): pass brain", brain.ClassOf(class).Name, role, strings.Join(sortedStrings(have), ", "))
-}
-
-func sortedStrings(s []string) []string {
-	out := append([]string{}, s...)
-	for i := 1; i < len(out); i++ {
-		for j := i; j > 0 && out[j] < out[j-1]; j-- {
-			out[j], out[j-1] = out[j-1], out[j]
-		}
-	}
-	return out
+	return p, nil
 }
 
 // planEncounters are the plan's bosses that carry tactics, as the brain needs them: the boss entry and the units killed before it
