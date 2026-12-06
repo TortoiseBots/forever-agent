@@ -2,7 +2,7 @@
 
 ## 2026-12-06
 
-* **Fix**: A Forever hunter's **Multi-Shot** keeps the Go hunter's target-area veto: the new rotation condition `when.loose_mobs_near_mob_max: 0` holds the shot while a hostile mob within 12 yd of the fight's mob fights neither the leader nor the tank, since the volley would pull it. A rotation's **Auto Shot** hold also names its mob now: a shot seen at the skull no longer stands for the next mob after the fight moves on, so the repeat is sent at the new mob at once instead of waiting out the old mob's six-second hold. [rotation format](turtle/combat/reference-rotation-format.md), [forever dungeon-play](dungeons/dungeon-play.md#the-leaders-class-brain---brain).
+* **Fix**: The Forever ground-AoE rows keep the Go hunter's target-area veto: the new rotation condition `when.loose_mobs_near_mob_max: 0` holds **Multi-Shot**, **Volley**, frost mage **Blizzard**, affliction warlock **Rain of Fire** and enhancement shaman **Chain Lightning** while a hostile mob within 12 yd of the fight's mob fights neither the leader nor the tank, since the area would pull it. The player-centred rows (Frost Nova, Cone of Cold, Arcane Explosion, Magma Totem) have no such veto: the condition measures around the fight's mob, not around the caster. A rotation's **Auto Shot** hold also names its mob now: a shot seen at the skull no longer stands for the next mob after the fight moves on, so the repeat is sent at the new mob at once instead of waiting out the old mob's six-second hold. [rotation format](turtle/combat/reference-rotation-format.md), [forever dungeon-play](dungeons/dungeon-play.md#the-leaders-class-brain---brain).
 
 ## 2026-12-05
 

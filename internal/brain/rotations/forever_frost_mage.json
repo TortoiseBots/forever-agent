@@ -106,7 +106,8 @@
       "harmful": true,
       "when": {
         "moving": false,
-        "mobs_near_mob_min": 3
+        "mobs_near_mob_min": 3,
+        "loose_mobs_near_mob_max": 0
       }
     },
     {
