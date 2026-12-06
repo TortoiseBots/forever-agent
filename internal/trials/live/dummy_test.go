@@ -311,6 +311,7 @@ func TestDummyFightStartsBeforeTheFirstCast(t *testing.T) {
 // counted unidentified, never silently left behind.
 func TestDummyLostSpawnReplyIsLedgeredAsCandidates(t *testing.T) {
 	h := newDummyHarness(t, 1)
+	h.ledger.beginRealmRead()             // the run's one `.server info` read is done: the lost reply is the add's
 	h.fake.errCodes["gm"] = []int{-32000} // the add runs (the hook spawns), its reply is lost
 	run := &dummyRun{sit: h.sit, r: h.rep}
 	if guid := run.summonDummy(context.Background(), 2734); guid != "" {

@@ -64,6 +64,7 @@ func TestDummySpawnsNothingWhenTheBeforeScanFails(t *testing.T) {
 // A lost spawn reply with the before-scan fine: new units are candidates, never summons.
 func TestALostSpawnReplyWritesCandidateRowsNeverSummonRows(t *testing.T) {
 	h := newDummyHarness(t, 1)
+	h.ledger.beginRealmRead() // the run's one `.server info` read is done: the lost reply is the add's
 	h.fake.errCodes["gm"] = []int{-32000}
 	run := &dummyRun{sit: h.sit, r: h.rep}
 	run.summonDummy(context.Background(), 2734)
