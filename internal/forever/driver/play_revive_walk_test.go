@@ -812,7 +812,9 @@ func TestPlayGhostReleaseSkipsTheOutsideRouteInOneRoute(t *testing.T) {
 
 // TestPlayWalkBackDeadlineInsideAnOutsideFightStopsRecover: the recovery's deadline lands inside the fight the walk back
 // makes with an attacker on the road. The fight's own sleep reads the cancelled window as the operator's Ctrl-C, but
-// the run was not interrupted: the recovery ran out of time, so the stop is `recover`.
+// the run was not interrupted: the recovery ran out of time, so the stop is `recover`. This is the one test that drives
+// the real call sites: the window is a real timer, so it keeps a wide margin (1 s window, 1.5 s fight). The helper's
+// rules are pinned deterministically by TestDeadlineIsRecover*.
 func TestPlayWalkBackDeadlineInsideAnOutsideFightStopsRecover(t *testing.T) {
 	attacker := fightGUID(61)
 	portal := Vec3{100, 0, 0}
@@ -835,15 +837,72 @@ func TestPlayWalkBackDeadlineInsideAnOutsideFightStopsRecover(t *testing.T) {
 		}
 	}, func(f *PlayFake) {
 		if added && f.Released {
-			time.Sleep(300 * time.Millisecond) // the window's deadline is a real timer: the fight outlasts it
+			time.Sleep(1500 * time.Millisecond) // the window's deadline is a real timer: the fight outlasts it
 		}
 	})
-	rig.cfg.Limits.Recover = 100 * time.Millisecond
+	rig.cfg.Limits.Recover = time.Second
 	res := Play(context.Background(), rig.route, rig.ports, rig.cfg)
 	if !added {
 		t.Fatal("the walk never met the attacker")
 	}
 	if res.Stop != "recover" {
 		t.Fatalf("stop = %q; want recover: the deadline ended the fight, not the operator", res.Stop)
+	}
+}
+
+// The deadlineIsRecover rules, each on a playRun that carries only the stop state the helper reads. A window whose
+// deadline is already past is cancelled with context.DeadlineExceeded at once, so these cases need no timing.
+func expiredWindow(t *testing.T, parent context.Context) context.Context {
+	t.Helper()
+	wctx, cancel := context.WithDeadline(parent, time.Now().Add(-time.Second))
+	t.Cleanup(cancel)
+	return wctx
+}
+
+func TestDeadlineIsRecoverRewritesAnInterruptOrRestCutByTheDeadline(t *testing.T) {
+	for _, reason := range []string{"interrupt", "rest"} {
+		p := &playRun{stopReason: reason}
+		p.deadlineIsRecover(context.Background(), expiredWindow(t, context.Background()), false)
+		if p.stopReason != "recover" {
+			t.Errorf("stop %q cut by the recovery deadline: got %q; want recover", reason, p.stopReason)
+		}
+	}
+}
+
+func TestDeadlineIsRecoverKeepsInterruptWhenTheParentIsCancelled(t *testing.T) {
+	parent, cancelParent := context.WithCancel(context.Background())
+	cancelParent()
+	p := &playRun{stopReason: "interrupt"}
+	p.deadlineIsRecover(parent, expiredWindow(t, parent), false)
+	if p.stopReason != "interrupt" {
+		t.Fatalf("operator cancel: stop = %q; want interrupt", p.stopReason)
+	}
+}
+
+func TestDeadlineIsRecoverKeepsInterruptWhenTheWindowIsCancelledNotByDeadline(t *testing.T) {
+	wctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	p := &playRun{stopReason: "interrupt"}
+	p.deadlineIsRecover(context.Background(), wctx, false)
+	if p.stopReason != "interrupt" {
+		t.Fatalf("window cancelled without a deadline: stop = %q; want interrupt", p.stopReason)
+	}
+}
+
+func TestDeadlineIsRecoverLeavesAnyOtherReason(t *testing.T) {
+	for _, reason := range []string{"", "recover", "link-lost", "revive walk: leader died"} {
+		p := &playRun{stopReason: reason}
+		p.deadlineIsRecover(context.Background(), expiredWindow(t, context.Background()), false)
+		if p.stopReason != reason {
+			t.Errorf("stop %q: got %q; want it unchanged", reason, p.stopReason)
+		}
+	}
+}
+
+func TestDeadlineIsRecoverLeavesAWalkThatReachedItsTarget(t *testing.T) {
+	p := &playRun{stopReason: "interrupt"}
+	p.deadlineIsRecover(context.Background(), expiredWindow(t, context.Background()), true)
+	if p.stopReason != "interrupt" {
+		t.Fatalf("walk ok: stop = %q; want interrupt untouched", p.stopReason)
 	}
 }
