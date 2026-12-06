@@ -39,7 +39,7 @@ func TestServeCommandLinesKeepTBMProtocol(t *testing.T) {
 		},
 		{
 			name:   "control characters and bidi are replaced, the |healer field stays",
-			server: []string{"TBM:ACTION_ACK|x|ok|healer|a\rb\x1b[31mc‮d"},
+			server: []string{"TBM:ACTION_ACK|x|ok|healer|a\rb\x1b[31mc\u202ed"},
 			want:   []string{"TBM:ACTION_ACK|x|ok|healer|a b [31mc d"},
 		},
 		{
